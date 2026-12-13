@@ -274,7 +274,7 @@ pub fn emit_checkbox(
         .disabled(disabled)
         .with_toggled(desc.state.toggled());
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -283,7 +283,14 @@ pub fn emit_checkbox(
         focus_visual: (state.focus_visible && !disabled)
             .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
+    };
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Toggle),
+        );
     }
+    out
 }
 
 /// 构成勾选标记的两段二次曲线。

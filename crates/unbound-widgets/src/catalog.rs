@@ -1458,22 +1458,6 @@ where
                 12.5,
             );
             push_glyphs(&mut out, &body_g, Token::TEXT_SECONDARY, 12);
-            let preview_zone = Rect::new(
-                rect.origin.x + rect.size.x * 0.58,
-                rect.origin.y + 34.0,
-                (rect.size.x * 0.42 - 6.0).max(24.0),
-                (rect.size.y - 40.0).max(16.0),
-            );
-            let preview = crate::dock::emit_dock_preview(
-                crate::dock::DockHover {
-                    target: 0,
-                    zone: crate::dock::DockZone::Right,
-                    preview: preview_zone,
-                },
-                DockTokens::standard(),
-                12,
-            );
-            merge_output(&mut out, preview);
             out
         }
         WidgetCatalogId::SplitView => {
@@ -2231,13 +2215,24 @@ where
                 Token::SURFACE,
                 Token::SURFACE_SUNKEN,
             );
-            let splitter = crate::split_pane::emit_split_pane(
-                node,
-                &desc,
-                &split_state,
-                state,
-                SplitPaneTokens::standard(),
-            );
+            let splitter = if variant_idx % 2 == 1 {
+                crate::split_pane::emit_split_pane_with_gutter(
+                    node,
+                    &desc,
+                    &split_state,
+                    state,
+                    SplitPaneTokens::standard(),
+                    None,
+                )
+            } else {
+                crate::split_pane::emit_split_pane(
+                    node,
+                    &desc,
+                    &split_state,
+                    state,
+                    SplitPaneTokens::standard(),
+                )
+            };
             merge_output(&mut out, splitter);
             let g_left = shape("Left Pane", Vec2::new(o.x + 12.0, o.y + 12.0), 12.0);
             let g_right = shape(
@@ -2470,15 +2465,14 @@ where
             let mut entry = ToastEntry::new(1, "Saved", sev).with_message("All changes stored.");
             entry.y_spring.value = 0.0;
             entry.opacity_spring.value = 1.0;
-            let toast_r = Rect::new(o.x, o.y, rect.size.x.min(340.0), 64.0);
-            let mut glyphs = shape(
-                "Saved",
-                Vec2::new(toast_r.origin.x + 36.0, toast_r.origin.y + 12.0),
-                13.0,
-            );
+            let toast_w = rect.size.x.min(340.0);
+            let toast_h = entry.estimated_height(toast_w);
+            let toast_r = Rect::new(o.x, o.y, toast_w, toast_h);
+            let content = entry.content_rect(toast_r);
+            let mut glyphs = shape("Saved", Vec2::new(content.origin.x, content.origin.y), 13.5);
             glyphs.extend(shape(
                 "All changes stored.",
-                Vec2::new(toast_r.origin.x + 36.0, toast_r.origin.y + 32.0),
+                Vec2::new(content.origin.x, content.origin.y + 20.0),
                 12.0,
             ));
             crate::toast::emit_toast(node, &entry, toast_r, &glyphs, state).output

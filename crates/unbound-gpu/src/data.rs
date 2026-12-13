@@ -1547,6 +1547,8 @@ pub struct PushConstants {
     pub scratch_bda5: u64,
 }
 
+const _: () = assert!(core::mem::size_of::<PushConstants>() == 128);
+
 impl PushConstants {
     /// Push Constant 范围字节大小。
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
@@ -1572,6 +1574,24 @@ impl PushConstants {
             ..Default::default()
         }
     }
+
+    /// 构建包含帧前缀、爆炸视图 3D 参数 BDA 与扩展检视参数 BDA 的图形 Pass Push Constant 块。
+    ///
+    /// 复用图形 Pass 空闲的 `scratch_bda`（偏移 88）传递 `ExplodedViewParamsBuf` 地址，
+    /// 并保留 `scratch_bda5`（偏移 120）传递 `GpuInspectorParams` 地址，保持 128B 总尺寸零扩容。
+    #[must_use]
+    pub fn from_frame_with_exploded(
+        frame: FramePushConstants,
+        exploded_params_bda: u64,
+        inspector_params_bda: u64,
+    ) -> Self {
+        Self {
+            frame,
+            scratch_bda: exploded_params_bda,
+            scratch_bda5: inspector_params_bda,
+            ..Default::default()
+        }
+    }
 }
 
 /// Dual-Kawase 模糊 Pass 的 Push Constant。
@@ -1593,7 +1613,7 @@ impl BlurPush {
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
 }
 
-/// 应用内亚克力与背景虚化合成 Pass 的 Push Constant（64 字节，ADR-0067）。
+/// 应用内亚克力与背景虚化合成 Pass 的 Push Constant（80 字节，ADR-0067 / ADR-0069）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct BackdropCompositePush {
@@ -1605,6 +1625,8 @@ pub struct BackdropCompositePush {
     pub tint_color: [f32; 4],
     /// 物理材质参数：`(luminosity_opacity, noise_opacity, saturation, corner_n)`。
     pub params: [f32; 4],
+    /// 扩展调制参数：`(fade_opacity, 0.0, 0.0, 0.0)`；`fade_opacity` 控制整体淡入淡出透明度 `[0.0, 1.0]`。
+    pub extra: [f32; 4],
 }
 
 impl BackdropCompositePush {
@@ -2104,9 +2126,10 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_composite_push_constants_are_64_bytes() {
-        assert_eq!(size_of::<BackdropCompositePush>(), 64);
-        assert_eq!(BackdropCompositePush::SIZE, 64);
+    fn backdrop_composite_push_constants_are_80_bytes() {
+        assert_eq!(size_of::<BackdropCompositePush>(), 80);
+        assert_eq!(align_of::<BackdropCompositePush>(), 4);
+        assert_eq!(BackdropCompositePush::SIZE, 80);
     }
 
     #[test]

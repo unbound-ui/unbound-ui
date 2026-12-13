@@ -9,13 +9,15 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
+use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::selectable_text::ReadOnlyTextSelection;
 use crate::switch::CONTROL_LAYER;
@@ -138,8 +140,10 @@ impl NoticeCopyState {
     }
 }
 
-/// 为提示家族发射紧凑型一键复制按钮（固定 3 个图元：1 个底板 + 2 条图标线段，24 态与反馈态图元数恒定）。
-#[allow(clippy::too_many_arguments)]
+/// 紧凑复制按钮内部标准单色矢量图标光学尺寸（逻辑像素）。
+const COMPACT_COPY_ICON_SIZE: f32 = 14.0;
+
+/// 为提示家族发射紧凑型一键复制按钮（固定 1 个底板图元 + 1 条单色矢量图标指令，24 态与反馈态图元数恒定）。
 pub(crate) fn emit_compact_copy_button(
     rect: Rect,
     z: u16,
@@ -147,7 +151,7 @@ pub(crate) fn emit_compact_copy_button(
     control: ControlState,
     opacity: f32,
     primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
+    icons: &mut Vec<IconDrawCommand>,
 ) {
     let (fill, border, icon_color) = if control.disabled {
         (Token::NONE, Token::NONE, Token::TEXT_DISABLED)
@@ -161,66 +165,27 @@ pub(crate) fn emit_compact_copy_button(
         (Token::NONE, Token::NONE, Token::TEXT_SECONDARY)
     };
 
-    let start = primitives.len();
-    primitives.push(outlined(
-        rect,
-        COPY_CONTROL_RADIUS,
-        fill,
-        border,
-        1.0,
-        0.0,
-        z,
-    ));
+    let clamped_opacity = opacity.clamp(0.0, 1.0);
+    let mut bg = outlined(rect, COPY_CONTROL_RADIUS, fill, border, 1.0, 0.0, z);
+    if clamped_opacity < 1.0 {
+        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(bg.depth_u16(), clamped_opacity);
+    }
+    primitives.push(bg);
 
-    let cx = rect.origin.x + rect.width() * 0.5;
-    let cy = rect.origin.y + rect.height() * 0.5;
-    let icon_z = z.saturating_add(1);
-    if copied {
-        curve_stroke(
-            [cx - 3.5, cy],
-            [cx - 1.0, cy + 2.5],
-            1.5,
-            icon_color,
-            icon_z,
-            primitives,
-            payloads,
-        );
-        curve_stroke(
-            [cx - 1.0, cy + 2.5],
-            [cx + 4.0, cy - 2.5],
-            1.5,
-            icon_color,
-            icon_z,
-            primitives,
-            payloads,
-        );
+    let icon = if copied {
+        FluentIcon::Check
     } else {
-        curve_stroke(
-            [cx - 3.0, cy - 2.5],
-            [cx + 3.0, cy - 2.5],
-            1.4,
-            icon_color,
-            icon_z,
-            primitives,
-            payloads,
-        );
-        curve_stroke(
-            [cx - 3.0, cy + 2.5],
-            [cx + 3.0, cy + 2.5],
-            1.4,
-            icon_color,
-            icon_z,
-            primitives,
-            payloads,
-        );
-    }
-
-    if opacity < 1.0 {
-        for prim in &mut primitives[start..] {
-            prim.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), opacity.clamp(0.0, 1.0));
-        }
-    }
+        FluentIcon::Copy
+    };
+    icons.push(IconDrawCommand::centered(
+        IconSource::fluent(icon),
+        rect,
+        COMPACT_COPY_ICON_SIZE,
+        IconRenderOptions::new(icon_color)
+            .with_opacity(clamped_opacity)
+            .with_disabled(control.disabled)
+            .with_z(z.saturating_add(1)),
+    ));
 }
 
 /// 控件标准圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
@@ -498,7 +463,7 @@ pub fn emit_copy_button(
             .with_cursor(CursorKind::Pointer)
     });
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -506,7 +471,14 @@ pub fn emit_copy_button(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 /// 只读可选中复制输入框状态机（支持选区复制与内嵌复制按钮反馈，禁止内容写入）。
@@ -1114,5 +1086,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compact_copy_button_emits_standard_fluent_icons_with_stable_shape() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::IconAtlas;
+
+        let rect = Rect::new(20.0, 16.0, NOTICE_COPY_BUTTON_SIZE, NOTICE_COPY_BUTTON_SIZE);
+        let mut atlas = IconAtlas::new();
+        let mut resolved_counts = Vec::new();
+
+        for copied in [false, true] {
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let control = ControlState {
+                                phase,
+                                focused,
+                                focus_visible: focused,
+                                disabled,
+                                selected,
+                            };
+                            let mut primitives = Vec::new();
+                            let mut icons = Vec::new();
+                            emit_compact_copy_button(
+                                rect,
+                                10,
+                                copied,
+                                control,
+                                0.5,
+                                &mut primitives,
+                                &mut icons,
+                            );
+
+                            assert_eq!(primitives.len(), 1);
+                            assert_ne!(primitives[0].prim_type(), PrimType::Curve);
+                            assert!(primitives[0].opacity() <= 0.501);
+                            assert_eq!(icons.len(), 1);
+                            let expected_icon = if copied {
+                                FluentIcon::Check
+                            } else {
+                                FluentIcon::Copy
+                            };
+                            assert_eq!(icons[0].source, IconSource::fluent(expected_icon));
+                            assert_eq!(icons[0].rect, rect);
+                            assert_eq!(icons[0].options.size, Some(COMPACT_COPY_ICON_SIZE));
+                            assert_eq!(icons[0].options.disabled, disabled);
+                            assert!((icons[0].options.opacity - 0.5).abs() < 1e-6);
+
+                            let mut out = WidgetOutput {
+                                primitives,
+                                icons,
+                                ..Default::default()
+                            };
+                            IconEmitContext::new(&mut atlas, 1.0)
+                                .resolve_widget_output(&mut out);
+                            assert_eq!(out.primitives.len(), 2);
+                            assert_eq!(out.primitives[1].prim_type(), PrimType::Glyph);
+                            resolved_counts.push(out.primitives.len());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(resolved_counts.len(), 48);
+        assert!(resolved_counts.windows(2).all(|w| w[0] == w[1]));
     }
 }

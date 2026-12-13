@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::Spring;
+use unbound_anim::{MotionPolicy, Spring};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -16,6 +16,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{
     concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
@@ -187,7 +188,16 @@ pub enum TabViewEvent {
         /// 拖拽后索引。
         to_index: usize,
     },
-    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗。
+    /// 标签页拖拽指针首次越过 `36dp` 脱离阈值（或窗口边界）瞬间即时触发，供调用方启动实时撕出。
+    TearOffThresholdCrossed {
+        /// 标签页稳定标识。
+        id: u64,
+        /// 标签页当前索引。
+        index: usize,
+        /// 越过脱离阈值瞬间的窗口局部逻辑坐标。
+        pos_logical: Vec2,
+    },
+    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗（向后兼容旧交互）。
     TearOffRequested {
         /// 标签页稳定标识。
         id: u64,
@@ -713,6 +723,40 @@ impl TabsDesc {
         None
     }
 
+    /// 根据新旧标签索引自动推导水平标签页切换转场方向。
+    ///
+    /// 首次呈现返回 [`NavigationTransitionInfo::Entrance`]，同页返回 [`NavigationTransitionInfo::Suppress`]，
+    /// 向右切返回 [`NavigationTransitionInfo::SlideFromRight`]，向左切返回 [`NavigationTransitionInfo::SlideFromLeft`]。
+    #[must_use]
+    pub const fn infer_transition(
+        &self,
+        previous_index: Option<usize>,
+        next_index: usize,
+    ) -> NavigationTransitionInfo {
+        infer_horizontal_transition(previous_index, next_index)
+    }
+
+    /// 根据新旧标签稳定标识自动推导水平标签页切换转场方向。
+    #[must_use]
+    pub fn infer_transition_by_id(
+        &self,
+        previous_id: Option<u64>,
+        next_id: u64,
+    ) -> NavigationTransitionInfo {
+        if previous_id == Some(next_id) {
+            return NavigationTransitionInfo::Suppress;
+        }
+        let Some(prev_id) = previous_id else {
+            return NavigationTransitionInfo::Entrance;
+        };
+        let prev_index = self.items.iter().position(|item| item.id == prev_id);
+        let next_index = self.items.iter().position(|item| item.id == next_id);
+        match (prev_index, next_index) {
+            (Some(prev), Some(next)) => infer_horizontal_transition(Some(prev), next),
+            _ => NavigationTransitionInfo::Entrance,
+        }
+    }
+
     /// 处理左键点击：优先检测独立关闭按钮与“+”按钮，避免误触标签选中。
     pub fn handle_left_click(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
         if let Some(index) = self.hit_test_close(state.scroll_x, pos) {
@@ -806,7 +850,8 @@ impl TabsDesc {
         None
     }
 
-    /// 处理拖拽移动：更新离窗判定标志，并在标签栏内按水平中心线触发重排事件。
+    /// 处理拖拽移动：越过 `36dp` 脱离阈值瞬间即时发射 [`TabViewEvent::TearOffThresholdCrossed`]，
+    /// 未脱离时在标签栏内按水平中心线触发重排事件。
     pub fn handle_pointer_move(
         &self,
         state: &mut TabsState,
@@ -814,10 +859,20 @@ impl TabsDesc {
         window_bounds_logical: Option<Rect>,
     ) -> Option<TabViewEvent> {
         let mut session = state.dragging?;
+        let was_detached = session.detached;
         session.current_pos = pos;
-        session.detached =
+        let now_detached =
             self.should_tear_off(pos, window_bounds_logical, state.tear_off_threshold);
-        if !session.detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
+        session.detached = now_detached;
+        if now_detached && !was_detached {
+            state.dragging = Some(session);
+            return Some(TabViewEvent::TearOffThresholdCrossed {
+                id: session.id,
+                index: session.current_index,
+                pos_logical: pos,
+            });
+        }
+        if !now_detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
             let tab_w = self.effective_tab_width().max(1.0);
             let rel_x =
                 (pos.x - (self.rect.origin.x + self.shell_left_inset()) + state.scroll_x).max(0.0);
@@ -882,6 +937,8 @@ pub struct TabsState {
     pub dragging: Option<TabDragSession>,
     /// 触发离窗撕裂的逻辑像素阈值（默认 [`TAB_TEAR_OFF_THRESHOLD`]）。
     pub tear_off_threshold: f32,
+    /// 全局动效治理策略（控制减弱动效瞬切与全局速率倍率）。
+    motion_policy: MotionPolicy,
     /// 弹簧是否已定位到静止目标。
     initialised: bool,
 }
@@ -903,6 +960,7 @@ impl TabsState {
             scroll_x: 0.0,
             dragging: None,
             tear_off_threshold: TAB_TEAR_OFF_THRESHOLD,
+            motion_policy: MotionPolicy::normal(),
             initialised: false,
         }
     }
@@ -969,12 +1027,29 @@ impl TabsState {
         self.initialised = true;
     }
 
+    /// 返回当前生效的全局 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 设置全局 [`MotionPolicy`]；开启减弱动效时立即吸附指示器弹簧至目标值。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        if self.motion_policy.reduced_motion {
+            let target_x = self.indicator_x.target;
+            let target_w = self.indicator_w.target;
+            self.indicator_x.snap_to(target_x);
+            self.indicator_w.snap_to(target_w);
+        }
+    }
+
     /// 将弹簧目标对准当前激活标签页。
     ///
-    /// 每帧在 [`Self::advance`] 之前调用一次；调用方读取
+    /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
     /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
-        if !self.initialised {
+        if !self.initialised || self.motion_policy.reduced_motion {
             self.snap(desc);
             return;
         }
@@ -983,10 +1058,18 @@ impl TabsState {
         self.indicator_w.set_target(width);
     }
 
-    /// 推进弹簧物理步进 `dt` 秒，返回是否仍在运动。
+    /// 推进弹簧物理步进 `dt` 秒（遵循内部 [`MotionPolicy`]），返回是否仍在运动。
     pub fn advance(&mut self, dt: f32) -> bool {
-        let moving_x = self.indicator_x.step(dt);
-        let moving_w = self.indicator_w.step(dt);
+        self.advance_with_policy(dt, self.motion_policy)
+    }
+
+    /// 在显式传入的 [`MotionPolicy`] 约束下推进指示器弹簧 `dt` 秒，返回是否仍在运动。
+    ///
+    /// 当 `policy.reduced_motion == true` 时单步瞬切至终态并返回 `false`；
+    /// 否则按 `policy.speed_scale` 等比缩放步进时长。
+    pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        let moving_x = self.indicator_x.step_with_policy(dt, policy);
+        let moving_w = self.indicator_w.step_with_policy(dt, policy);
         moving_x || moving_w
     }
 
@@ -1840,12 +1923,15 @@ pub fn emit_tabs_add_dropdown(
     }
 }
 
-/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn tabs_focus_scope(node: u64) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
 }
 
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
@@ -1910,7 +1996,13 @@ pub fn emit_tabs_with_split_add_control_states(
         if let (Some(mut hit), Some(a11y)) = (tab_out.hit.clone(), tab_out.a11y.clone()) {
             hit.node = item_key;
             hit.z = base_z;
-            out.with_sub_control(item_key, hit, a11y, tab_out.focusable);
+            out.with_sub_control(item_key, hit, a11y, false);
+            if tab_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(tab_out);
 
@@ -1922,7 +2014,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (close_out.hit.clone(), close_out.a11y.clone())
             {
                 close_hit.z = close_hit_z;
-                out.with_sub_control(close_key, close_hit, close_a11y, close_out.focusable);
+                out.with_sub_control(close_key, close_hit, close_a11y, false);
+                if close_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(close_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(close_out);
         }
@@ -1936,7 +2034,13 @@ pub fn emit_tabs_with_split_add_control_states(
         let add_out = emit_tabs_add_scrolled(add_key, desc, st.scroll_x, add_control, tokens);
         if let (Some(mut add_hit), Some(add_a11y)) = (add_out.hit.clone(), add_out.a11y.clone()) {
             add_hit.z = base_z;
-            out.with_sub_control(add_key, add_hit, add_a11y, add_out.focusable);
+            out.with_sub_control(add_key, add_hit, add_a11y, false);
+            if add_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(add_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(add_out);
 
@@ -1956,12 +2060,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (dropdown_out.hit.clone(), dropdown_out.a11y.clone())
             {
                 dropdown_hit.z = base_z;
-                out.with_sub_control(
-                    dropdown_key,
-                    dropdown_hit,
-                    dropdown_a11y,
-                    dropdown_out.focusable,
-                );
+                out.with_sub_control(dropdown_key, dropdown_hit, dropdown_a11y, false);
+                if dropdown_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(dropdown_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(dropdown_out);
         }
@@ -2701,7 +2806,7 @@ mod tests {
             desc.handle_pointer_release(&mut state, tab1_center, (100, 50), Some((1200, 900)), 1.5);
         assert!(drop_inside.is_none());
 
-        // 2) 拖出窗口边界并在 1.5x DPI 下释放，稳定触发 TearOffRequested 并换算屏幕物理坐标。
+        // 2) 拖出 36dp 脱离阈值瞬间即时触发 TearOffThresholdCrossed；释放时仍保留 TearOffRequested 兼容。
         let press_ev2 = desc.handle_pointer_press(&mut state, tab0_center);
         assert!(press_ev2.is_some());
         let outside_pos = Vec2::new(220.0, 120.0);
@@ -2710,7 +2815,14 @@ mod tests {
             outside_pos,
             Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
         );
-        assert!(move_out.is_none());
+        assert_eq!(
+            move_out,
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[0].id,
+                index: 0,
+                pos_logical: outside_pos,
+            })
+        );
         assert!(state.dragging.is_some_and(|d| d.detached));
 
         let tear_ev =
@@ -3118,5 +3230,140 @@ mod tests {
         assert_eq!(tab_a11y.pos_in_set, Some(2));
         assert_eq!(tab_a11y.size_of_set, Some(2));
         assert!(tab_a11y.selected);
+    }
+
+    #[test]
+    fn tab_drag_emits_tear_off_threshold_crossed_immediately_at_36dp_and_keeps_release_compat() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, 40.0),
+            &["Tab A", "Tab B", "Tab C"],
+        );
+        let mut state = TabsState::new(0);
+        let win_bounds = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let tab1_center = desc.tab_rect(1, 0.0).center();
+        assert!(matches!(
+            desc.handle_pointer_press(&mut state, tab1_center),
+            Some(TabViewEvent::Selected { index: 1, .. })
+        ));
+
+        // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
+        let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
+        assert_eq!(desc.handle_pointer_move(&mut state, at_edge, win_bounds), None);
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+
+        // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
+        let crossed = Vec2::new(
+            tab1_center.x,
+            desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 0.5,
+        );
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+        assert!(state.dragging.is_some_and(|d| d.detached));
+
+        // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
+        let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
+        assert_eq!(desc.handle_pointer_move(&mut state, further, win_bounds), None);
+
+        // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, tab1_center, win_bounds),
+            None
+        );
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+
+        // 松手时仍保持 TearOffRequested 兼容事件。
+        assert_eq!(
+            desc.handle_pointer_release(&mut state, crossed, (0, 0), Some((800, 600)), 1.0),
+            Some(TabViewEvent::TearOffRequested {
+                id: desc.items[1].id,
+                index: 1,
+                screen_pos: [crossed.x.round() as i32, crossed.y.round() as i32],
+            })
+        );
+    }
+
+    #[test]
+    fn tabs_infer_transition_derives_horizontal_direction() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, TAB_STRIP_HEIGHT),
+            &["Alpha", "Beta", "Gamma"],
+        );
+        assert_eq!(
+            desc.infer_transition(None, 0),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+        assert_eq!(
+            desc.infer_transition(Some(1), 1),
+            crate::frame::NavigationTransitionInfo::Suppress
+        );
+        assert_eq!(
+            desc.infer_transition(Some(0), 2),
+            crate::frame::NavigationTransitionInfo::SlideFromRight
+        );
+        assert_eq!(
+            desc.infer_transition(Some(2), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromLeft
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(Some(1), 3),
+            crate::frame::NavigationTransitionInfo::SlideFromRight
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(Some(3), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromLeft
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(None, 1),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+    }
+
+    #[test]
+    fn tabs_state_respects_motion_policy_speed_and_reduced_motion() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, TAB_STRIP_HEIGHT),
+            &["First", "Second", "Third"],
+        );
+        let mut normal = TabsState::new(0);
+        normal.sync(&desc);
+        normal.activate(&desc, 2);
+        normal.sync(&desc);
+
+        let mut fast = TabsState::new(0);
+        fast.sync(&desc);
+        fast.activate(&desc, 2);
+        fast.sync(&desc);
+
+        assert!(normal.advance_with_policy(0.016, unbound_anim::MotionPolicy::normal()));
+        let _ = fast.advance_with_policy(0.016, unbound_anim::MotionPolicy::new(false, 2.0));
+        assert!(
+            fast.indicator_x.value > normal.indicator_x.value,
+            "2x speed_scale must advance indicator further in the same dt"
+        );
+
+        let mut reduced = TabsState::new(0);
+        reduced.sync(&desc);
+        reduced.activate(&desc, 2);
+        reduced.sync(&desc);
+        assert!(reduced.is_animating());
+        assert!(!reduced.advance_with_policy(0.001, unbound_anim::MotionPolicy::reduced()));
+        assert!(!reduced.is_animating());
+        assert_eq!(reduced.indicator_x.value, reduced.indicator_target(&desc).0);
+
     }
 }

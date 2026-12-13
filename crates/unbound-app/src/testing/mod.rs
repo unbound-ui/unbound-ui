@@ -1,9 +1,18 @@
 //! L2 无头交互与 L3 离屏渲染共用的统一测试驱动模块。
 
+mod keyboard_a11y;
+mod layout_invariants;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod virtual_desktop;
 
+pub use keyboard_a11y::KeyboardA11yHarness;
+pub use layout_invariants::{
+    LayoutInvariantConfig, LayoutInvariantReport, LayoutViolation,
+    assert_headless_layout_invariants, assert_headless_layout_invariants_with_config,
+    check_headless_layout_invariants, check_headless_layout_invariants_with_config,
+    check_text_input_glyph_clips,
+};
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
 pub use virtual_desktop::{
@@ -376,6 +385,17 @@ impl<A: Application> HeadlessTestHarness<A> {
     #[must_use]
     pub fn drag_snapshot(&self) -> DragDiagnosticsSnapshot {
         self.gestures.drag_snapshot(&self.runtime)
+    }
+
+    /// 检查当前帧的布局越界、兄弟重叠与文本输入裁剪不变量。
+    #[must_use]
+    pub fn check_layout_invariants(&self) -> LayoutInvariantReport {
+        check_headless_layout_invariants(&self.runtime)
+    }
+
+    /// 断言当前帧满足全部布局越界、兄弟重叠与文本输入裁剪不变量。
+    pub fn assert_layout_invariants(&self) {
+        assert_headless_layout_invariants(&self.runtime);
     }
 }
 

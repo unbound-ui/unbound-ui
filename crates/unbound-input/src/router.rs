@@ -19,7 +19,8 @@ use unbound_abi::ZBand;
 use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
-use crate::hit::{HitRegion, PORTAL_LAYER, pick, pick_stack};
+use crate::exploded::{ExplodedLayerIndex, ExplodedRaycastResolver, ExplodedRegionHit};
+use crate::hit::{DEBUG_LAYER, HitRegion, PORTAL_LAYER, pick, pick_stack};
 use crate::pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
@@ -48,6 +49,10 @@ pub struct Router {
     /// 即使在指针静止时也需要知道滚轮转动了多少。
     ///
     last_wheel: Vec2,
+    /// 爆炸视图激活态的按层射线求交器（常规 2D 模式下为 `None`，保持零开销）。
+    exploded_resolver: Option<ExplodedRaycastResolver>,
+    /// 爆炸视图按层 CSR 桶索引（仅在 `exploded_resolver.is_some()` 时维护）。
+    exploded_layer_index: Option<ExplodedLayerIndex>,
 }
 
 impl Default for Router {
@@ -68,6 +73,8 @@ impl Router {
             tool_cursor: CursorKind::Default,
             last_position: None,
             last_wheel: Vec2::ZERO,
+            exploded_resolver: None,
+            exploded_layer_index: None,
         }
     }
 
@@ -78,10 +85,92 @@ impl Router {
     ///
     pub fn set_regions(&mut self, regions: Vec<HitRegion>) {
         self.regions = regions;
+        if self.exploded_resolver.is_some() {
+            self.exploded_layer_index = Some(ExplodedLayerIndex::build(&self.regions));
+        }
         match self.last_position {
             Some(position) => self.refresh_at(position),
             None => self.refresh_cursor(),
         }
+    }
+
+    /// 启用、更新或关闭爆炸视图按层射线求交器。
+    ///
+    /// - 传入 `Some(resolver)` 时构建按层索引并在已记录的 `last_position` 上经由 3D 射线重算 Hover 与光标；
+    /// - 传入 `None` 时立即释放按层索引，恢复零开销 2D 热路径并按 2D 坐标重算 Hover 与光标。
+    pub fn set_exploded_resolver(&mut self, resolver: Option<ExplodedRaycastResolver>) {
+        match resolver {
+            Some(resolver) => {
+                self.exploded_resolver = Some(resolver);
+                if self.exploded_layer_index.is_none() {
+                    self.exploded_layer_index = Some(ExplodedLayerIndex::build(&self.regions));
+                }
+            }
+            None => {
+                self.exploded_resolver = None;
+                self.exploded_layer_index = None;
+            }
+        }
+        match self.last_position {
+            Some(position) => self.refresh_at(position),
+            None => self.refresh_cursor(),
+        }
+    }
+
+    /// 当前激活的爆炸视图按层射线求交器（常规 2D 模式下返回 `None`）。
+    #[must_use]
+    pub fn exploded_resolver(&self) -> Option<&ExplodedRaycastResolver> {
+        self.exploded_resolver.as_ref()
+    }
+
+    /// 当前维护的爆炸视图按层索引（常规 2D 模式下返回 `None`）。
+    #[must_use]
+    pub fn exploded_layer_index(&self) -> Option<&ExplodedLayerIndex> {
+        self.exploded_layer_index.as_ref()
+    }
+
+    /// 使用指定 [`ExplodedRaycastResolver`] 在爆炸视图中按层射线拾取首个命中的宿主区域。
+    #[must_use]
+    pub fn pick_by_layer_ray(
+        &self,
+        resolver: &ExplodedRaycastResolver,
+        screen_pos: Vec2,
+    ) -> Option<ExplodedRegionHit<'_>> {
+        resolver.pick_host_region(
+            &self.regions,
+            self.exploded_layer_index.as_ref(),
+            screen_pos,
+        )
+    }
+
+    /// 使用指定 [`ExplodedRaycastResolver`] 在爆炸视图中按层射线拾取全部命中区域（自近向远、同层按原序）。
+    #[must_use]
+    pub fn pick_stack_by_layer_ray(
+        &self,
+        resolver: &ExplodedRaycastResolver,
+        screen_pos: Vec2,
+    ) -> Vec<ExplodedRegionHit<'_>> {
+        resolver.pick_host_stack(
+            &self.regions,
+            self.exploded_layer_index.as_ref(),
+            screen_pos,
+        )
+    }
+
+    /// 使用指定 [`ExplodedRaycastResolver`] 在屏幕坐标 `screen_pos` 处重算爆炸视图悬停与光标。
+    pub fn refresh_exploded_at(&mut self, screen_pos: Vec2, resolver: &ExplodedRaycastResolver) {
+        self.last_position = Some(screen_pos);
+        if self.pointer.capture().is_none() {
+            let (hover, ancestors) = resolve_exploded_hover_parts(
+                &self.regions,
+                self.exploded_layer_index.as_ref(),
+                resolver,
+                screen_pos,
+            );
+            self.hover = hover;
+            self.hovered_ancestors = ancestors;
+        }
+        self.refresh_cursor_exploded_at(screen_pos, resolver);
     }
 
     /// 当前已注册的可拾取区域列表。
@@ -324,6 +413,17 @@ impl Router {
     /// 2. 同 `layer` 跨 `ZBand` 绝不穿透：`Popup` / `Modal` / `TopMost` / `WindowOverlay` 绝不穿透至 `Flow`；
     /// 3. 显式 `block_ancestor_hover` 屏障立即截断，防止同层浮岛背板或遮罩穿透。
     fn resolve_hover_at(&mut self, position: Vec2) {
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let (hover, ancestors) = resolve_exploded_hover_parts(
+                &self.regions,
+                self.exploded_layer_index.as_ref(),
+                resolver,
+                position,
+            );
+            self.hover = hover;
+            self.hovered_ancestors = ancestors;
+            return;
+        }
         self.hovered_ancestors.clear();
         let mut stack: SmallVec<[(usize, &HitRegion); 8]> = self
             .regions
@@ -374,6 +474,24 @@ impl Router {
     /// 且无需临时向量，因此鼠标移动零分配。
     ///
     fn refresh_cursor_at(&mut self, position: Vec2) {
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let capture_cursor = self.resolve_capture_cursor();
+            let overlay_or_host = resolve_exploded_cursor_parts(
+                &self.regions,
+                self.exploded_layer_index.as_ref(),
+                resolver,
+                position,
+                self.tool_cursor,
+            );
+            self.cursors.clear();
+            if let Some(kind) = capture_cursor {
+                self.cursors.push(CursorSource::Capture, kind);
+            }
+            for (source, kind) in overlay_or_host {
+                self.cursors.push(source, kind);
+            }
+            return;
+        }
         self.cursors.clear();
         if let Some(capture) = self.pointer.capture() {
             // 捕获只说明事件归属，形状仍由被捕获区域声明：文本区域全程保持工字，
@@ -447,6 +565,156 @@ impl Router {
                 .push(CursorSource::CanvasTool, self.tool_cursor);
         }
     }
+
+    fn resolve_capture_cursor(&self) -> Option<CursorKind> {
+        let capture = self.pointer.capture()?;
+        let declared = self
+            .regions
+            .iter()
+            .find(|region| region.node == capture)
+            .and_then(|region| region.cursor)
+            .unwrap_or(CursorKind::Pointer);
+        let kind = if matches!(
+            declared,
+            CursorKind::Text
+                | CursorKind::ResizeEastWest
+                | CursorKind::ResizeNorthSouth
+                | CursorKind::ResizeNorthWestSouthEast
+                | CursorKind::ResizeNorthEastSouthWest
+        ) {
+            declared
+        } else if self.pointer.is_dragging() {
+            CursorKind::Grabbing
+        } else {
+            declared
+        };
+        Some(kind)
+    }
+
+    fn refresh_cursor_exploded_at(&mut self, screen_pos: Vec2, resolver: &ExplodedRaycastResolver) {
+        let capture_cursor = self.resolve_capture_cursor();
+        let entries = resolve_exploded_cursor_parts(
+            &self.regions,
+            self.exploded_layer_index.as_ref(),
+            resolver,
+            screen_pos,
+            self.tool_cursor,
+        );
+        self.cursors.clear();
+        if let Some(kind) = capture_cursor {
+            self.cursors.push(CursorSource::Capture, kind);
+        }
+        for (source, kind) in entries {
+            self.cursors.push(source, kind);
+        }
+    }
+}
+
+fn resolve_exploded_hover_parts(
+    regions: &[HitRegion],
+    index: Option<&ExplodedLayerIndex>,
+    resolver: &ExplodedRaycastResolver,
+    screen_pos: Vec2,
+) -> (Option<u64>, Vec<u64>) {
+    // 2D 调试层（DevTools 抽屉与悬浮 HUD）始终在原始屏幕坐标优先拦截。
+    let mut debug_hits: SmallVec<[(usize, &HitRegion); 4]> = regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.layer == DEBUG_LAYER && r.hit(screen_pos))
+        .collect();
+    if !debug_hits.is_empty() {
+        debug_hits.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.layer, r.z, r.order, idx)));
+        let (_, top) = debug_hits[0];
+        return (Some(top.node), Vec::new());
+    }
+
+    let stack = resolver.pick_host_stack(regions, index, screen_pos);
+    let Some(first) = stack.first() else {
+        return (None, Vec::new());
+    };
+    let top = first.region;
+    let mut ancestors = Vec::new();
+    if top.block_ancestor_hover {
+        return (Some(top.node), ancestors);
+    }
+    let top_exploded_layer = first.plane.layer;
+    let top_layer = top.layer;
+    let top_band = ZBand::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
+    for hit in &stack[1..] {
+        if hit.plane.layer != top_exploded_layer || hit.region.layer != top_layer {
+            break;
+        }
+        let region_band = ZBand::classify(u16::try_from(hit.region.z).unwrap_or(u16::MAX));
+        if region_band != top_band {
+            break;
+        }
+        if hit.region.receive_ancestor_hover
+            && hit.region.node != top.node
+            && !ancestors.contains(&hit.region.node)
+        {
+            ancestors.push(hit.region.node);
+        }
+        if hit.region.block_ancestor_hover {
+            break;
+        }
+    }
+    (Some(top.node), ancestors)
+}
+
+fn resolve_exploded_cursor_parts(
+    regions: &[HitRegion],
+    index: Option<&ExplodedLayerIndex>,
+    resolver: &ExplodedRaycastResolver,
+    screen_pos: Vec2,
+    tool_cursor: CursorKind,
+) -> SmallVec<[(CursorSource, CursorKind); 2]> {
+    let mut out: SmallVec<[(CursorSource, CursorKind); 2]> = SmallVec::new();
+
+    // 2D 调试层优先拦截光标。
+    let mut debug_hit = false;
+    let mut best_debug: Option<((u32, u32, usize), CursorKind)> = None;
+    for (idx, region) in regions.iter().enumerate() {
+        if region.layer != DEBUG_LAYER || !region.hit(screen_pos) {
+            continue;
+        }
+        debug_hit = true;
+        if let Some(kind) = region.cursor {
+            let rank = (region.z, region.order, idx);
+            if best_debug.is_none_or(|(cur, _)| rank > cur) {
+                best_debug = Some((rank, kind));
+            }
+        }
+    }
+    if debug_hit {
+        let kind = best_debug.map_or(CursorKind::Default, |(_, k)| k);
+        out.push((CursorSource::Overlay, kind));
+        return out;
+    }
+
+    let stack = resolver.pick_host_stack(regions, index, screen_pos);
+    let top_layer = stack.first().map(|h| h.region.layer);
+    if let Some(first) = stack.first() {
+        let win_exploded = first.plane.layer;
+        let win_layer = first.region.layer;
+        let best_cursor = stack
+            .iter()
+            .take_while(|h| h.plane.layer == win_exploded && h.region.layer == win_layer)
+            .find_map(|h| h.region.cursor);
+        if let Some(kind) = best_cursor {
+            let source = if win_layer >= PORTAL_LAYER {
+                CursorSource::Overlay
+            } else {
+                kind.source()
+            };
+            out.push((source, kind));
+        } else if win_layer >= PORTAL_LAYER {
+            out.push((CursorSource::Overlay, CursorKind::Default));
+        }
+    }
+    if tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| l < PORTAL_LAYER) {
+        out.push((CursorSource::CanvasTool, tool_cursor));
+    }
+    out
 }
 
 #[cfg(test)]

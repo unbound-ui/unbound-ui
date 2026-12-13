@@ -99,6 +99,13 @@ pub enum AccentMode {
 
 pub use unbound_theme::BackdropPreferenceKind;
 
+pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
+
+/// Serde 默认值辅助函数：旧版 JSON 缺失 `backdrop_strength` 字段时回退 `1.0`。
+const fn default_backdrop_strength() -> f32 {
+    DEFAULT_BACKDROP_STRENGTH
+}
+
 /// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
 #[must_use]
 pub const fn backdrop_preference_to_window_backdrop(
@@ -134,6 +141,9 @@ pub struct AppearanceSettings {
     pub recent_accent_colors: Vec<u32>,
     /// 窗口后景材质偏好（默认 `Mica`）。
     pub backdrop: BackdropPreferenceKind,
+    /// 窗口后景材质效果强度（连续范围 `0.0..=1.0`，默认 `1.0` 表示 `100%` 标准强度）。
+    #[serde(default = "default_backdrop_strength")]
+    pub backdrop_strength: f32,
     /// 是否在标题栏与窗口边框上着色强调色（默认 `false`）。
     pub show_accent_on_title_bar: bool,
 }
@@ -147,12 +157,19 @@ impl Default for AppearanceSettings {
             accent_mode: AccentMode::System,
             recent_accent_colors: Vec::new(),
             backdrop: BackdropPreferenceKind::Mica,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             show_accent_on_title_bar: false,
         }
     }
 }
 
 impl AppearanceSettings {
+    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_backdrop_strength(&self) -> f32 {
+        sanitize_backdrop_strength(self.backdrop_strength)
+    }
+
     /// 将自定义 RGB 色值前置加入最近使用列表，自动规范化为 24 位 RGB、去重并裁剪至最多 6 个。
     pub fn push_recent_accent(&mut self, rgb: u32) {
         let normalized = rgb & RGB24_MASK;
@@ -469,6 +486,19 @@ impl ProxySettingsView {
     }
 }
 
+/// 镜像路由策略模式（控制区域感知、直连原站与镜像优先策略）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRoutingMode {
+    /// 自动模式（默认）：按区域与代理状态智能决定直连原站或测速优选镜像。
+    #[default]
+    Auto,
+    /// 仅直连原站（忽略所有镜像规则，直接请求原始地址）。
+    DirectOnly,
+    /// 镜像优先（始终优先通过已启用镜像节点，失败时按规则回退原站）。
+    MirrorFirst,
+}
+
 /// 网络设置模块纯内存状态（Layer 1 零 I/O）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -477,6 +507,8 @@ pub struct NetworkSettingsState {
     pub profile_mode: NetworkProfileMode,
     /// 代理配置视图态。
     pub proxy: ProxySettingsView,
+    /// 镜像路由策略模式（默认 `Auto` 区域与测速自动优选）。
+    pub mirror_routing_mode: MirrorRoutingMode,
     /// URL 镜像重写规则列表（默认空列表，严守零硬编码域名）。
     pub mirror_rules: Vec<MirrorRuleView>,
     /// 当前表单草稿是否包含未保存修改（不序列化）。
@@ -942,6 +974,12 @@ impl SettingsState {
             system_transparency_enabled,
         );
         backdrop_preference_to_window_backdrop(effective_pref, system_transparency_enabled)
+    }
+
+    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_backdrop_strength(&self) -> f32 {
+        self.appearance.effective_backdrop_strength()
     }
 
     /// 结合可选的操作系统强调色，解析当前实际生效的线性强调色 [`Color`]。

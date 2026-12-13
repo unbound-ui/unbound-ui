@@ -5,14 +5,17 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    ActivationPolicy, CursorKind, FocusId, FocusNode, HitRegion, KeyChord, KeyName, Shape,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{WidgetIntent, WidgetReduceOutcome};
+use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 网格单元间距。
 pub const GRID_VIEW_GAP: f32 = 8.0;
@@ -101,6 +104,75 @@ impl GridViewDesc {
             cell_w.max(0.0),
             cell_h.max(0.0),
         ))
+    }
+}
+
+/// 网格集合视图第 `index` 单元对应的稳定子节点键。
+#[must_use]
+pub const fn grid_view_cell_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64)
+}
+
+/// 归约网格集合视图键盘导航与激活意图（方向键、`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Space`）。
+pub fn reduce_grid_view_key(
+    desc: &GridViewDesc,
+    selected: &mut Option<usize>,
+    chord: &KeyChord,
+) -> WidgetReduceOutcome {
+    let total = desc.cell_count();
+    if desc.disabled || total == 0 || chord.ctrl || chord.alt || chord.meta {
+        return WidgetReduceOutcome::ignored();
+    }
+    let cols = desc.columns.max(1);
+    let page = cols.saturating_mul(desc.rows.clamp(1, 4));
+    match chord.key {
+        KeyName::Named("ArrowLeft") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowRight") => {
+            let next = selected.map_or(0, |cur| (cur + 1).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowUp") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(cols));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowDown") => {
+            let next = selected.map_or(0, |cur| (cur + cols).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Home") => {
+            *selected = Some(0);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+        }
+        KeyName::Named("End") => {
+            let last = total - 1;
+            *selected = Some(last);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+        }
+        KeyName::Named("PageUp") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(page));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("PageDown") => {
+            let next = selected.map_or(0, |cur| (cur + page).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+            let active = selected.unwrap_or(0).min(total - 1);
+            *selected = Some(active);
+            WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                sub_key: Some(active as u64),
+            })
+        }
+        _ => WidgetReduceOutcome::ignored(),
     }
 }
 
@@ -210,12 +282,27 @@ pub fn emit_grid_view(
                 .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::Grid, "Grid view", rect)
+        a11y: Some({
+            let mut root = A11yNode::new(Role::Grid, "Grid view", rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled);
+            root.active_descendant = desc
+                .selected
+                .filter(|&index| index < desc.cell_count())
+                .map(|index| grid_view_cell_node(node, index));
+            root
+        }),
         focusable: !disabled,
+        focus_emits: (!disabled)
+            .then(|| {
+                FocusEmit::Node(
+                    FocusNode::new(FocusId::new(node))
+                        .with_enabled(true)
+                        .with_activation(ActivationPolicy::Custom),
+                )
+            })
+            .into_iter()
+            .collect(),
         focus_visual,
         ..Default::default()
     };
@@ -223,7 +310,7 @@ pub fn emit_grid_view(
     if !disabled {
         for index in 0..desc.cell_count() {
             if let Some(cell) = desc.cell_rect(index) {
-                let key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64);
+                let key = grid_view_cell_node(node, index);
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, cell)

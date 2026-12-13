@@ -212,6 +212,11 @@ impl ProgressState {
         self.shown = value.clamp(0.0, 1.0);
     }
 
+    /// 将不确定态扫描相位重置为静止首帧（用于 `reduced_motion` 降级）。
+    pub fn reset_phase(&mut self) {
+        self.phase = 0.0;
+    }
+
     /// 推进展示值向 `target` 靠拢及扫描动画；返回是否需要重绘。
     pub fn tick(&mut self, dt: f32, target: Option<f32>, animated: bool) -> bool {
         let mut changed = false;
@@ -448,5 +453,39 @@ mod tests {
             .iter()
             .all(|p| p.prim_type() == unbound_gpu::data::PrimType::Arc));
         assert_eq!(output.a11y.expect("progress").value, "In progress");
+    }
+}
+
+#[cfg(test)]
+mod tick_protocol_tests {
+    use unbound_anim::MotionPolicy;
+
+    use crate::ergonomics::{UiWidget, WidgetTickOutcome};
+    use crate::progress::ProgressDesc;
+    use unbound_math::Rect;
+
+    #[test]
+    fn indeterminate_progress_ticks_via_ui_widget_and_stops_on_reduced_motion() {
+        let desc = ProgressDesc::new(Rect::new(0.0, 0.0, 200.0, 8.0)).indeterminate();
+        let mut state = desc.initial_state();
+        assert_eq!(state.phase(), 0.0);
+
+        let probe = desc.tick(&mut state, 0.0, MotionPolicy::default());
+        assert!(probe.keep_animating);
+        assert!(!probe.repaint);
+
+        let outcome = desc.tick(&mut state, 0.25, MotionPolicy::default());
+        assert!(outcome.repaint);
+        assert!(!outcome.relayout);
+        assert!(outcome.keep_animating);
+        assert!(state.phase() > 0.1);
+
+        let reduced = desc.tick(&mut state, 0.25, MotionPolicy::reduced());
+        assert!(reduced.repaint);
+        assert!(!reduced.keep_animating);
+        assert_eq!(state.phase(), 0.0);
+
+        let settled = desc.tick(&mut state, 0.25, MotionPolicy::reduced());
+        assert_eq!(settled, WidgetTickOutcome::IDLE);
     }
 }

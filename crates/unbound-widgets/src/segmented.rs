@@ -7,8 +7,8 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
-    ScopeId, Shape, TabNavigationMode,
+    ActivationPolicy, CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingActivation,
+    RovingOrientation, RovingPolicy, ScopeId, Shape, TabNavigationMode,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -576,18 +576,21 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     out
 }
 
-/// 生成分段单选条第 `index` 段的确定性焦点子节点键。
+/// 生成分段单选条第 `index` 段的确定性焦点子节点键（与 [`segmented_slot_node`] 单一真源统一）。
 #[must_use]
 pub const fn segmented_item_node(node: u64, index: usize) -> u64 {
-    node ^ (0x5345_474D_0000 ^ (index as u64))
+    segmented_slot_node(node, index)
 }
 
-/// 构造分段单选条的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+/// 构造分段单选条的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn segmented_focus_scope(node: u64, enabled: bool) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                .with_activation(RovingActivation::ManualActivate),
+        )
         .with_enabled(enabled)
 }
 
@@ -602,8 +605,9 @@ fn emit_segmented_focus_scope(
         for index in 0..desc.count() {
             let slot_disabled = disabled || desc.is_disabled(index);
             o.push_focus_node(
-                FocusNode::new(FocusId::new(segmented_item_node(node, index)))
-                    .with_enabled(!slot_disabled),
+                FocusNode::new(FocusId::new(segmented_slot_node(node, index)))
+                    .with_enabled(!slot_disabled)
+                    .with_activation(ActivationPolicy::Button),
             );
         }
     });
@@ -936,12 +940,13 @@ pub fn shape_and_emit_segmented_with_state(
                     .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                     .with_cursor(CursorKind::Pointer),
                 a11y,
-                true,
+                false,
             );
         } else {
             out.sub_a11y.push((sub_key, a11y));
         }
     }
+    emit_segmented_focus_scope(&mut out, node, desc, disabled);
 
     out
 }

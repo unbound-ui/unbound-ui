@@ -820,16 +820,16 @@ pub use address_bar::{
     AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
     AddressBarKeyOutcome, AddressBarLayout, AddressBarState, AddressBarTextVisual,
     BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout,
-    DropdownRowContentLayout, PathSegment, SearchIconPlacement, SegmentLayout,
-    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
-    address_bar_owns_node, address_bar_sub_node, compute_dropdown_row_content_layout,
-    compute_layout, compute_text_edit_visual, compute_text_edit_visual_with_blink,
-    emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
-    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
-    emit_address_bar_dropdown_text_overlay_runs, emit_address_bar_text_layer,
-    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
-    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
-    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    DropdownRowContentLayout, PathSegment, ResolvedBreadcrumbDropdownItem, SearchIconPlacement,
+    SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+    address_bar_owns_node, address_bar_sub_node, build_breadcrumb_dropdown_row_rich_text,
+    compute_dropdown_row_content_layout, compute_layout, compute_text_edit_visual,
+    compute_text_edit_visual_with_blink, emit_address_bar, emit_address_bar_chrome,
+    emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
+    emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
+    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
+    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
+    emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, NOTICE_COPY_BUTTON_SIZE,
@@ -1178,9 +1178,10 @@ pub use containers::{
     WrapDesc, emit_border, emit_card, emit_stack,
 };
 pub use context_menu::{
-    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
-    MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
-    MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
+    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuKeyAction, ContextMenuService,
+    ContextMenuState, MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock,
+    MenuHorizontalDirection, MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken,
+    compose_contributions,
 };
 pub use curve_editor::{
     CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
@@ -1202,23 +1203,22 @@ pub use descriptions::{
 };
 pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
-    DockDrag, DockHover, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
-    emit_dock_pane, emit_dock_preview, emit_dock_tab,
+    DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
 pub use docking_overlay::{
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DockCandidatePane, DockCandidateWindow, DockDragProxy,
-    DockDragSource, DockDropKind, DockDropSemantic, DockDropTarget, DockEdge, DockOverlayState,
-    DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA,
-    PREVIEW_BORDER_WIDTH, REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, SHELL_DWELL_SECS,
-    SHELL_DWELL_TOLERANCE_PX, clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay,
-    emit_docking_overlay_with_text, emit_drag_proxy, emit_drag_proxy_with_text, layout_hint_pill,
-    resolve_candidates,
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy, DockDropKind,
+    DockDropSemantic, DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET,
+    NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH, clamp_rect_to_bounds, elide_hint_label, emit_drag_proxy,
+    emit_drag_proxy_with_text, layout_hint_pill,
 };
 pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
     emit_drawer,
 };
-pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome, WidgetTickOutcome,
+};
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
@@ -1408,14 +1408,22 @@ pub use segmented::{
     SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,
 };
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
-pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
+pub use skeleton::{
+    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
+    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode,
+    SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset,
+    SkeletonState, emit_skeleton,
+};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
 pub use soft_wrap::{
     SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VirtualImeWrap,
     VisualCursorPos, VisualSubLine, compute_soft_wrap_max_cols, grapheme_display_cols,
     subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
 };
-pub use spinner::{LoadingOverlayDesc, SpinnerDesc, emit_loading_overlay, emit_spinner};
+pub use spinner::{
+    LoadingOverlayDesc, SPINNER_PERIOD, SpinnerDesc, SpinnerState, emit_loading_overlay,
+    emit_spinner,
+};
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
     emit_split_button_with_glyphs,
@@ -1434,10 +1442,11 @@ pub use tabs::{
     TAB_ADD_DROPDOWN_WIDTH, TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH,
     TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS,
     TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET, TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT,
-    TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey,
-    TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add, emit_tabs_add_dropdown,
-    emit_tabs_strip, emit_tabs_with_control_states, emit_tabs_with_split_add_control_states,
-    reduce_tabs_key, tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node,
+    TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode,
+    TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add,
+    emit_tabs_add_dropdown, emit_tabs_strip, emit_tabs_with_control_states,
+    emit_tabs_with_split_add_control_states, reduce_tabs_key, tab_add_dropdown_node, tab_add_node,
+    tab_close_node, tab_item_node,
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,
@@ -1461,9 +1470,11 @@ pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_pick
 pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};
 pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 pub use toast::{
-    TOAST_ACTION_SIZE, TOAST_CLOSE_SIZE, TOAST_DURATION_MS, TOAST_RADIUS, TOAST_SLIDE_IN,
-    ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick, emit_toast,
-    toast_action_node, toast_close_node, toast_copy_node,
+    TOAST_ACTION_SIZE, TOAST_CLOSE_ICON_SIZE, TOAST_CLOSE_SIZE, TOAST_COMPACT_HEIGHT,
+    TOAST_CONTROL_RADIUS, TOAST_DEFAULT_MAX_VISIBLE, TOAST_DURATION_MS, TOAST_ICON_SIZE,
+    TOAST_MIN_MULTI_HEIGHT, TOAST_RADIUS, TOAST_SLIDE_IN, TOAST_SLIDE_OUT, ToastAnchor,
+    ToastControlStates, ToastEntry, ToastLayout, ToastLifecycle, ToastOutput, ToastSpring,
+    ToastStack, ToastTick, emit_toast, toast_action_node, toast_close_node, toast_copy_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,
@@ -1487,11 +1498,12 @@ pub use tree_table::{
     emit_tree_table, emit_tree_table_with_glyphs,
 };
 pub use tree_view::{
+    TREE_CHEVRON_COLLAPSED_ANGLE_DEG, TREE_CHEVRON_EXPANDED_ANGLE_DEG, TREE_CHEVRON_MOTION,
     TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP, TREE_ICON_SIZE, TREE_ROW_COMPACT,
     TREE_TRAILING_ICON_SIZE, TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc,
     TreeViewEvent, TreeViewRow, TreeViewState, TreeViewTokens, emit_tree_background,
     emit_tree_background_with_hit, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
-    emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit,
+    emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit, tree_chevron_points,
     tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect, tree_toggle_node,
 };
 pub use virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
@@ -1531,7 +1543,7 @@ pub use toggle_split_button::{
     toggle_split_dropdown_node, toggle_split_main_node,
 };
 
-pub use animated_icon::{AnimatedIconDesc, emit_animated_icon};
+pub use animated_icon::{AnimatedIconDesc, AnimatedIconState, emit_animated_icon};
 pub use animated_visual_player::{
     AnimatedVisualPlayerDesc, emit_animated_visual_player, emit_animated_visual_player_with_shaper,
 };
@@ -1558,8 +1570,9 @@ pub use content_presenter::{
     ContentPresenterDesc, emit_content_presenter, emit_content_presenter_with_shaper,
 };
 pub use frame::{
-    FrameDesc, NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, emit_frame,
-    emit_frame_with_shaper,
+    FrameDesc, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame, PageTransitionState,
+    PageTransitionTransform, TransitionMode, emit_frame, emit_frame_with_shaper,
+    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 pub use grid_panel::{
     GridCell, GridPanelDesc, GridTrack, emit_grid_panel, emit_grid_panel_with_shaper,
@@ -1586,7 +1599,9 @@ pub use path_picker::{
     evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
 };
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
-pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
+pub use radio_buttons::{
+    RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,
+};
 pub use relative_panel::{
     RelativeAnchor, RelativeChild, RelativePanelDesc, emit_relative_panel,
     emit_relative_panel_with_shaper, solve_relative_children,
@@ -1641,11 +1656,11 @@ pub use custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, ViewportId,
     clamp_render_scale, compute_viewport_physical_extent, emit_custom_viewport,
 };
-pub use grid_view::{GridViewDesc, emit_grid_view};
+pub use grid_view::{GridViewDesc, emit_grid_view, reduce_grid_view_key};
 pub use headered_content::{HeaderedContentDesc, emit_headered_content};
 pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
 pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
-pub use list_box::{ListBoxDesc, emit_list_box};
+pub use list_box::{ListBoxDesc, emit_list_box, reduce_list_box_key};
 pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
 pub use pixel_inspector::{
     PixelInspectorDesc, PixelSample, emit_pixel_inspector, emit_pixel_inspector_with_shaper,
@@ -2143,6 +2158,12 @@ impl OverlaySurface {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
     }
 
+    /// 创建通知浮卡表面（落入 [`ZBand::TopMost`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
+    #[must_use]
+    pub fn toast(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Toast, bounds)
+    }
+
     /// 配置是否自动以 `bounds` 自裁剪。
     #[must_use]
     pub const fn with_clip_to_bounds(mut self, clip_to_bounds: bool) -> Self {
@@ -2522,6 +2543,7 @@ impl WidgetOutput {
                 | unbound_gpu::data::PrimType::Curve
                 | unbound_gpu::data::PrimType::ProceduralGrid
                 | unbound_gpu::data::PrimType::Triangle
+                | unbound_gpu::data::PrimType::Arc
         );
         let flags = (prim.prim_type_and_flags >> 16) as u16;
         let has_payload_flag = (flags
@@ -2891,6 +2913,24 @@ pub struct SceneCollector {
     ///
     /// 登记时排除语义根，因此这里只含有真实控件的键。
     semantic_nodes: FxHashSet<u64>,
+    /// 上一次完成语义层级重建时的语义控件键集合，用于 O(1) 判定键集是否变化。
+    prev_semantic_nodes: FxHashSet<u64>,
+    /// 本帧是否登记过不在 `prev_semantic_nodes` 中的新语义键。
+    semantic_key_added_this_frame: bool,
+    /// 是否已完成至少一次语义层级重建。
+    semantic_hierarchy_initialized: bool,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：`(child, parent)` 链接列表。
+    sem_links_scratch: Vec<(u64, u64)>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：父键到分组索引的映射。
+    sem_index_scratch: FxHashMap<u64, usize>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：按父键聚合的子节点列表。
+    sem_groups_scratch: Vec<(u64, Vec<u64>)>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：已归属世界树的全部语义子节点集合。
+    sem_moved_scratch: FxHashSet<u64>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：非世界树语义子节点去重集合。
+    sem_seen_extra_scratch: FxHashSet<u64>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：暂存旧子列表以规避借用冲突。
+    sem_existing_scratch: Vec<u64>,
     /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
     focus_tree: FocusTree,
     /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
@@ -2927,6 +2967,8 @@ pub struct SceneCollector {
     next_modal_slot: u16,
     /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
     next_topmost_slot: u16,
+    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `ZBand::TopMost` 基准深度（ADR-0106）。
+    toast_tier_rects: Vec<(u16, Vec<Rect>)>,
     /// 当前发射节点根 `(z_base, ZBand)` 激活的 `ZBand` 上界守卫（`None` 表示不启用外部基准限制）。
     active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
@@ -3343,12 +3385,23 @@ impl SceneCollector {
         self.focus_tree.push_node(node);
     }
 
-    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点。
-    fn replay_focus_emits(&mut self, emits: impl IntoIterator<Item = FocusEmit>) {
+    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点；
+    /// 若提供宿主键 `owner_key`，同时将全部子 [`FocusNode`] 与 [`FocusScope`] 标识写入 `hit_owners`。
+    fn replay_focus_emits(
+        &mut self,
+        owner_key: Option<u64>,
+        emits: impl IntoIterator<Item = FocusEmit>,
+    ) {
         let mut open_depth: usize = 0;
         for emit in emits {
             match emit {
                 FocusEmit::BeginScope(scope) => {
+                    if let Some(owner) = owner_key {
+                        let scope_raw = scope.id.as_focus_id().raw();
+                        if scope_raw != 0 {
+                            self.hit_owners.push((scope_raw, owner));
+                        }
+                    }
                     self.focus_tree.begin_scope(scope);
                     open_depth = open_depth.saturating_add(1);
                 }
@@ -3359,6 +3412,12 @@ impl SceneCollector {
                     }
                 }
                 FocusEmit::Node(node) => {
+                    if let Some(owner) = owner_key {
+                        let node_raw = node.id.raw();
+                        if node_raw != 0 {
+                            self.hit_owners.push((node_raw, owner));
+                        }
+                    }
                     self.focus_tree.push_node(node);
                 }
             }
@@ -3368,9 +3427,12 @@ impl SceneCollector {
         }
     }
 
-    /// 为新的一帧重置收集器，复用既有内存分配。
-    pub fn reset(&mut self, root: u64) {
+    /// 清空每帧绘制、命中、裁剪与辅助缓冲（不动 `Semantics` 持久化状态）。
+    fn clear_frame_buffers(&mut self) {
         self.primitives.clear();
+        self.canvas_primitives.clear();
+        self.canvas_primitive_count = 0;
+        self.canvas_node_spans.clear();
         self.transforms.clear();
         self.clips.clear();
         self.payloads.clear();
@@ -3393,11 +3455,19 @@ impl SceneCollector {
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
+        self.toast_tier_rects.clear();
         self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
-        // 开启帧级增量 Diff：保留既有语义树与已发布状态，避免每帧清空重建导致全量快照退化。
-        self.semantics.begin_frame(root);
+    }
+
+    /// 为新的一帧重置收集器，复用既有内存分配（含完整重置语义树）。
+    pub fn reset(&mut self, root: u64) {
+        self.clear_frame_buffers();
+        self.prev_semantic_nodes.clear();
+        self.semantic_key_added_this_frame = false;
+        self.semantic_hierarchy_initialized = false;
+        self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
         // 若根节点已存在则保留其元数据（标题/窗口边界），仅在缺席时补建默认窗口根。
         // 根不登记进 `semantic_nodes`：它是语义树本身的根，不是某个控件。
@@ -3411,7 +3481,18 @@ impl SceneCollector {
 
     /// 结束当前帧的语义增量 Diff，裁剪本帧未再访问的失活语义节点。
     pub fn end_semantic_frame(&mut self) {
-        self.semantics.end_frame();
+        let _ = self.semantics.end_frame();
+    }
+
+    /// 开启新一帧的增量场景收集：清空渲染与命中缓冲，但保留 `Semantics` 树状态以支持真增量更新。
+    pub fn begin_frame(&mut self, root: u64) {
+        self.clear_frame_buffers();
+        self.semantic_key_added_this_frame = false;
+        if self.semantics.root() != root {
+            self.prev_semantic_nodes.clear();
+            self.semantic_hierarchy_initialized = false;
+        }
+        self.semantics.begin_frame(root);
     }
 
     /// 登记一个控件的语义节点。
@@ -3420,7 +3501,9 @@ impl SceneCollector {
     /// 使该控件在后续的层级重建中被识别为「承载语义」的世界节点。
     /// 语义根不经过本方法登记。
     pub fn upsert_semantic(&mut self, key: u64, node: A11yNode) {
-        self.semantic_nodes.insert(key);
+        if self.semantic_nodes.insert(key) && !self.prev_semantic_nodes.contains(&key) {
+            self.semantic_key_added_this_frame = true;
+        }
         self.semantics.upsert(key, node);
     }
 
@@ -3428,6 +3511,23 @@ impl SceneCollector {
     #[must_use]
     pub fn has_semantic_node(&self, key: u64) -> bool {
         self.semantic_nodes.contains(&key)
+    }
+
+    /// 仅当世界树拓扑变化、语义节点键集变化或尚未完成初始化时重建语义层级。
+    ///
+    /// 返回 `true` 表示执行了重建，`false` 表示命中 O(1) 跳过路径。
+    pub fn rebuild_semantic_hierarchy_if_needed(
+        &mut self,
+        world: &UiWorld,
+        topology_changed: bool,
+    ) -> bool {
+        let semantic_set_changed = self.semantic_key_added_this_frame
+            || self.semantic_nodes.len() != self.prev_semantic_nodes.len();
+        if self.semantic_hierarchy_initialized && !topology_changed && !semantic_set_changed {
+            return false;
+        }
+        self.rebuild_semantic_hierarchy(world);
+        true
     }
 
     /// 依据世界树的层级关系重建语义树的父子结构。
@@ -3442,51 +3542,76 @@ impl SceneCollector {
             return;
         }
         let root = self.semantics.root();
-        // 语义子节点 → 语义父键。
-        let mut links: Vec<(u64, u64)> = Vec::new();
+        // 语义子节点 → 语义父键（复用内部缓冲避免每帧堆分配）。
+        let mut links = std::mem::take(&mut self.sem_links_scratch);
+        links.clear();
         self.collect_semantic_links(world, world.root(), root, &mut links);
         if links.is_empty() {
+            self.sem_links_scratch = links;
+            self.prev_semantic_nodes.clear();
+            self.prev_semantic_nodes
+                .extend(self.semantic_nodes.iter().copied());
+            self.semantic_key_added_this_frame = false;
+            self.semantic_hierarchy_initialized = true;
             return;
         }
         // 按父键分组。分组顺序必须让父节点先于子节点写入：
         // `set_children` 会把子节点从旧父节点摘下，顺序颠倒会让子节点的父链
         // 被后写入的父节点清掉。
-        let mut index_of: FxHashMap<u64, usize> = FxHashMap::default();
-        let mut groups: Vec<(u64, Vec<u64>)> = Vec::new();
-        for (child, parent) in links {
-            let index = match index_of.get(&parent) {
-                Some(index) => *index,
+        self.sem_index_scratch.clear();
+        for (_, children) in &mut self.sem_groups_scratch {
+            children.clear();
+        }
+        let mut group_count = 0usize;
+        for &(child, parent) in &links {
+            let index = match self.sem_index_scratch.get(&parent) {
+                Some(&index) => index,
                 None => {
-                    groups.push((parent, Vec::new()));
-                    let index = groups.len() - 1;
-                    index_of.insert(parent, index);
+                    let index = group_count;
+                    if index < self.sem_groups_scratch.len() {
+                        self.sem_groups_scratch[index].0 = parent;
+                        self.sem_groups_scratch[index].1.clear();
+                    } else {
+                        self.sem_groups_scratch.push((parent, Vec::new()));
+                    }
+                    self.sem_index_scratch.insert(parent, index);
+                    group_count += 1;
                     index
                 }
             };
-            groups[index].1.push(child);
+            self.sem_groups_scratch[index].1.push(child);
         }
-        let moved: FxHashSet<u64> = groups
-            .iter()
-            .flat_map(|(_, children)| children.iter().copied())
-            .collect();
-        let mut seen_extra: FxHashSet<u64> = FxHashSet::default();
-        for (parent, mut children) in groups {
+        self.sem_moved_scratch.clear();
+        for (_, children) in &self.sem_groups_scratch[..group_count] {
+            self.sem_moved_scratch.extend(children.iter().copied());
+        }
+        for idx in 0..group_count {
+            let parent = self.sem_groups_scratch[idx].0;
             // 保留已挂在 `parent` 下的非世界树语义子节点（如 `sub_a11y` / `overlay.a11y`），
             // 避免 `set_children` 覆写子列表时将其从树中摘离沦为孤立节点。
-            // `moved` 已涵盖全部世界树子节点，配合 `seen_extra` 消除 `children.contains` 的 O(N^2) 检查。
-            seen_extra.clear();
-            let existing: Vec<u64> = self.semantics.children_of(parent).to_vec();
-            for child in existing {
-                if !moved.contains(&child)
+            // `sem_moved_scratch` 已涵盖全部世界树子节点，配合 `sem_seen_extra_scratch` 消除 O(N^2) 检查。
+            self.sem_seen_extra_scratch.clear();
+            self.sem_existing_scratch.clear();
+            self.sem_existing_scratch
+                .extend_from_slice(self.semantics.children_of(parent));
+            let children = &mut self.sem_groups_scratch[idx].1;
+            for &child in &self.sem_existing_scratch {
+                if !self.sem_moved_scratch.contains(&child)
                     && self.semantics.is_frame_alive(child)
                     && self.semantics.get(child).is_some()
-                    && seen_extra.insert(child)
+                    && self.sem_seen_extra_scratch.insert(child)
                 {
                     children.push(child);
                 }
             }
-            self.semantics.set_children(parent, &children);
+            self.semantics.set_children(parent, children);
         }
+        self.sem_links_scratch = links;
+        self.prev_semantic_nodes.clear();
+        self.prev_semantic_nodes
+            .extend(self.semantic_nodes.iter().copied());
+        self.semantic_key_added_this_frame = false;
+        self.semantic_hierarchy_initialized = true;
     }
 
     /// 递归收集语义节点与其最近语义祖先的对应关系。
@@ -3840,6 +3965,119 @@ impl SceneCollector {
         }
     }
 
+    /// 当前激活裁剪栈顶的裁剪表索引（无裁剪时返回 `CLIP_NONE`）。
+    #[must_use]
+    pub fn active_clip_index(&self) -> u32 {
+        self.clip_stack
+            .last()
+            .map_or(CLIP_NONE, |entry| entry.index)
+    }
+
+    /// 当前激活变换栈顶的变换表索引（无变换时返回 `0`，即单位变换）。
+    #[must_use]
+    pub fn active_transform_index(&self) -> u32 {
+        self.transform_stack.last().map_or(0, |&(idx, _)| idx)
+    }
+
+    /// 当前激活不透明度栈的累乘不透明度。
+    #[must_use]
+    pub fn active_opacity(&self) -> f32 {
+        self.current_opacity()
+    }
+
+    /// 当前激活的 `ZBand` 上界守卫（若有）。
+    #[must_use]
+    pub const fn active_z_guard(&self) -> Option<(u16, unbound_abi::ZBand)> {
+        self.active_z_guard
+    }
+
+    /// 原地修补已有动画槽位对应的图元与载荷切片（CPU Tier 2 零 `view()` 快路径，ADR-0107）。
+    ///
+    /// 当且仅当新发射的 `output` 与既定切片长度完全匹配（且不含外部变换/裁剪/浮层/表面/聚焦环等结构变化）时，
+    /// 按记录时的 `clip_idx`、`transform_idx`、`opacity`、`z_guard`、`corner_context` 与 `payload_range`
+    /// 原地覆写并返回 `true`；否则不修改任何缓冲并返回 `false`，由调用方无感退回 Tier 1 / 全帧重建。
+    #[expect(clippy::too_many_arguments)]
+    pub fn patch_retained_slot(
+        &mut self,
+        span_key: u64,
+        prim_range: (usize, usize),
+        payload_range: (usize, usize),
+        clip_idx: u32,
+        transform_idx: u32,
+        opacity: f32,
+        z_guard: Option<(u16, unbound_abi::ZBand)>,
+        mut output: WidgetOutput,
+    ) -> bool {
+        if output.pass_layer != PassLayer::Ui
+            || !output.surfaces.is_empty()
+            || !output.transforms.is_empty()
+            || !output.clips.is_empty()
+            || !output.overlays.is_empty()
+            || !output.inspector_params.is_empty()
+            || output.focus_visual.is_some()
+        {
+            return false;
+        }
+        if prim_range.1 < prim_range.0
+            || prim_range.1 > self.primitives.len()
+            || payload_range.1 < payload_range.0
+            || payload_range.1 > self.payloads.len()
+        {
+            return false;
+        }
+        if output.primitives.len() != (prim_range.1 - prim_range.0)
+            || output.payloads.len() != (payload_range.1 - payload_range.0)
+        {
+            return false;
+        }
+
+        for primitive in &mut output.primitives {
+            apply_corner_to_primitive(primitive, self.corner_context);
+        }
+        if opacity < 0.9999 {
+            for primitive in &mut output.primitives {
+                let scaled = (primitive.opacity() * opacity).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+        if transform_idx != 0 {
+            for primitive in &mut output.primitives {
+                if primitive.transform_idx == 0 {
+                    primitive.transform_idx = transform_idx;
+                }
+            }
+        }
+        if clip_idx != CLIP_NONE {
+            for primitive in &mut output.primitives {
+                if primitive.clip_idx == CLIP_NONE {
+                    primitive.clip_idx = clip_idx;
+                }
+            }
+        }
+        if let Some((z_base, band)) = z_guard {
+            for primitive in &mut output.primitives {
+                let raw_z = primitive.depth_u16();
+                let clamped_z = self.clamp_z_for_guard(span_key, z_base, band, raw_z);
+                if clamped_z != raw_z {
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(clamped_z, primitive.opacity());
+                }
+            }
+        }
+        let payload_base = u32::try_from(payload_range.0).unwrap_or(u32::MAX);
+        if payload_base != 0 {
+            for primitive in &mut output.primitives {
+                primitive.extra_payload_idx =
+                    primitive.extra_payload_idx.saturating_add(payload_base);
+            }
+        }
+
+        self.primitives[prim_range.0..prim_range.1].copy_from_slice(&output.primitives);
+        self.payloads[payload_range.0..payload_range.1].copy_from_slice(&output.payloads);
+        true
+    }
+
     /// 将暂存的 [`PassLayer::Canvas`] 图元合入 `primitives` 头部，并返回其数量。
     pub fn finalize_canvas_layer(&mut self) -> u32 {
         let canvas_count = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
@@ -4189,11 +4427,14 @@ impl SceneCollector {
             FocusEmit::EndScope => false,
         });
         if output.focusable && !root_emitted {
+            if span_key != 0 {
+                self.hit_owners.push((span_key, owner_key));
+            }
             self.focus_tree.push_node(
                 FocusNode::new(FocusId::new(span_key)).with_text_input(output.text_input_mode),
             );
         }
-        self.replay_focus_emits(output.focus_emits);
+        self.replay_focus_emits(Some(owner_key), output.focus_emits);
         let mut last_overlay_z = None;
         for overlay in output.overlays {
             let oz =
@@ -4246,12 +4487,13 @@ impl SceneCollector {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别、嵌套层级与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
     fn allocate_overlay_z(
         &mut self,
         overlay_key: u64,
         kind: crate::overlay::OverlayKind,
         nested_level: u8,
+        screen_bounds: Rect,
     ) -> u16 {
         if overlay_key != 0 {
             if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
@@ -4303,6 +4545,32 @@ impl SceneCollector {
                     .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
                     .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
             }
+            crate::overlay::OverlayKind::Toast => {
+                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 基准 `split_z`，
+                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔。
+                let mut reused_z = None;
+                for (tier_z, rects) in &mut self.toast_tier_rects {
+                    if !rects
+                        .iter()
+                        .any(|existing| existing.intersects(&screen_bounds))
+                    {
+                        rects.push(screen_bounds);
+                        reused_z = Some(*tier_z);
+                        break;
+                    }
+                }
+                if let Some(tier_z) = reused_z {
+                    tier_z
+                } else {
+                    let slot = self.next_topmost_slot;
+                    self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                    let tier_z = unbound_abi::ZBand::TOP_MOST_BASE
+                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
+                        .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100));
+                    self.toast_tier_rects.push((tier_z, vec![screen_bounds]));
+                    tier_z
+                }
+            }
         };
         if overlay_key != 0 {
             self.overlay_z_alloc.insert(overlay_key, z);
@@ -4318,7 +4586,28 @@ impl SceneCollector {
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
     ) -> u16 {
-        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
+        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
+        let delta = if let Some((_, affine)) = active_transform {
+            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
+            let projected = affine.transform_rect_bounds(&origin_box).origin;
+            Vec2::new(
+                projected.x - overlay.bounds.origin.x,
+                projected.y - overlay.bounds.origin.y,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
+        if has_delta {
+            overlay.bounds = overlay.bounds.translate(delta);
+        }
+
+        let overlay_z = self.allocate_overlay_z(
+            overlay.key,
+            overlay.kind,
+            overlay.nested_level,
+            overlay.bounds,
+        );
         let had_explicit_backdrop = overlay.backdrop.is_some();
         for primitive in &mut overlay.primitives {
             apply_corner_to_primitive(primitive, self.corner_context);
@@ -4339,22 +4628,6 @@ impl SceneCollector {
             if overlay.backdrop.is_none() {
                 overlay.backdrop = resolved.backdrop;
             }
-        }
-
-        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
-        let delta = if let Some((_, affine)) = active_transform {
-            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
-            let projected = affine.transform_rect_bounds(&origin_box).origin;
-            Vec2::new(
-                projected.x - overlay.bounds.origin.x,
-                projected.y - overlay.bounds.origin.y,
-            )
-        } else {
-            Vec2::ZERO
-        };
-        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
-        if has_delta {
-            overlay.bounds = overlay.bounds.translate(delta);
         }
 
         // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
@@ -4503,6 +4776,9 @@ impl SceneCollector {
             if has_delta {
                 backdrop.rect = backdrop.rect.translate(delta);
             }
+            if active_opacity < 0.9999 {
+                backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
+            }
             backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
             self.backdrops.push(backdrop);
         }
@@ -4531,13 +4807,14 @@ impl SceneCollector {
             && (!overlay.focus_emits.is_empty()
                 || overlay.kind == crate::overlay::OverlayKind::Modal);
         if wrap_overlay_scope {
+            self.hit_owners.push((overlay.key, owner_key));
             let mut scope = FocusScope::new(ScopeId::from_raw(overlay.key));
             if overlay.kind == crate::overlay::OverlayKind::Modal {
                 scope = scope.with_navigation(TabNavigationMode::Cycle);
             }
             self.focus_tree.begin_scope(scope);
         }
-        self.replay_focus_emits(overlay.focus_emits);
+        self.replay_focus_emits(Some(owner_key), overlay.focus_emits);
         if wrap_overlay_scope {
             self.focus_tree.end_scope();
         }
@@ -4854,6 +5131,9 @@ impl<D: WidgetDesc> WidgetHarness<D> {
 pub use tree_search_filter::{
     TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
 };
+
+#[cfg(test)]
+mod keyboard_semantics_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5687,7 +5967,7 @@ mod tests {
         let mut collector = SceneCollector::default();
 
         // 第 1 帧：首次建立语义树并发出完整快照（带 TreeInfo）。
-        collector.reset(1);
+        collector.begin_frame(1);
         collector.upsert_semantic(
             10,
             A11yNode::new(
@@ -5715,7 +5995,7 @@ mod tests {
         assert_eq!(u1.nodes.len(), 3);
 
         // 第 2 帧：节点完全未变，reset 不应清空语义树，导出应返回 None。
-        collector.reset(1);
+        collector.begin_frame(1);
         collector.upsert_semantic(
             10,
             A11yNode::new(
@@ -5743,7 +6023,7 @@ mod tests {
         );
 
         // 第 3 帧：仅保留节点 10，节点 11 失活裁剪，仅下发父节点增量（不带 TreeInfo）。
-        collector.reset(1);
+        collector.begin_frame(1);
         collector.upsert_semantic(
             10,
             A11yNode::new(
@@ -5762,5 +6042,122 @@ mod tests {
         assert!(u3.tree.is_none());
         assert_eq!(u3.nodes.len(), 1);
         assert_eq!(u3.nodes[0].0, accesskit::NodeId(1));
+    }
+
+    #[test]
+    fn collector_begin_frame_preserves_semantics_and_skips_unchanged_hierarchy() {
+        let loc = core::panic::Location::caller();
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let group = world.insert(root, unbound_abi::RawNodeDesc::container().key(10), loc);
+        let _btn_a = world.insert(group, unbound_abi::RawNodeDesc::container().key(20), loc);
+        let _btn_b = world.insert(group, unbound_abi::RawNodeDesc::container().key(30), loc);
+
+        let mut collector = SceneCollector::new(1);
+        collector.begin_frame(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        collector.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        collector.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        assert!(collector.rebuild_semantic_hierarchy_if_needed(&world, true));
+        assert!(!collector.semantics.end_frame());
+
+        assert_eq!(collector.semantics.children_of(1), &[10]);
+        assert_eq!(collector.semantics.children_of(10), &[20, 30]);
+        let initial = collector
+            .semantics
+            .take_update()
+            .expect("first frame must emit full AccessKit snapshot");
+        assert!(initial.tree.is_some());
+        assert!(collector.semantics.is_initialized());
+
+        // 第二帧使用 begin_frame：语义树状态保留，且层级未变化时命中 O(1) 跳过路径。
+        collector.begin_frame(1);
+        assert!(collector.semantics.is_initialized());
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        collector.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        collector.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        assert!(!collector.rebuild_semantic_hierarchy_if_needed(&world, false));
+        assert!(!collector.semantics.end_frame());
+        assert!(collector.semantics.take_update().is_none());
+
+        // 对比全量重建结果，确保与增量跳过路径产出的父子层级完全一致。
+        let mut baseline = SceneCollector::new(1);
+        baseline.reset(1);
+        baseline.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        baseline.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        baseline.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        baseline.rebuild_semantic_hierarchy(&world);
+        assert_eq!(
+            collector.semantics.children_of(1),
+            baseline.semantics.children_of(1)
+        );
+        assert_eq!(
+            collector.semantics.children_of(10),
+            baseline.semantics.children_of(10)
+        );
+
     }
 }

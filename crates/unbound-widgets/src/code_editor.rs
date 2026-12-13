@@ -3940,8 +3940,8 @@ mod tests {
                 pos: Vec2::new(text_x + col_w * 2.0, CODE_EDITOR_PADDING_Y + 4.0),
                 click_count: 1,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(state.drag_selecting);
         let line_h = state.line_height;
         assert!(desc.reduce(
@@ -3949,16 +3949,16 @@ mod tests {
             rect,
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h + 4.0),
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(state.selection.is_some());
         assert!(desc.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
                 pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h),
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(!state.drag_selecting);
 
         // 滚轮向下滚动与翻页。
@@ -3967,8 +3967,8 @@ mod tests {
             rect,
             &WidgetInputEvent::Wheel {
                 delta: Vec2::new(0.0, -2.0),
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(state.scroll_y > 0.0);
         let before_page = state.cursor_line;
         assert!(desc.reduce(
@@ -3980,8 +3980,8 @@ mod tests {
                 shift: false,
                 alt: false,
                 meta: false,
-            })
-        ));
+            }), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(state.cursor_line > before_page);
 
         // IME 预编辑、取消与提交闭环。
@@ -3991,16 +3991,16 @@ mod tests {
             &WidgetInputEvent::ImePreedit {
                 text: "zhong".to_owned(),
                 cursor: Some(5),
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.ime_preedit.as_deref(), Some("zhong"));
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel));
+        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel, &crate::WidgetReduceCtx::default()).consumed);
         assert!(state.ime_preedit.is_none());
         assert!(desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::ImeCommit("ok".to_owned())
-        ));
+            &WidgetInputEvent::ImeCommit("ok".to_owned()), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(state.source.contains("ok"));
 
         // 只读模式下拦截写入、删除与 IME 提交，但允许导航与选区。
@@ -4010,13 +4010,13 @@ mod tests {
         assert!(!ro_desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::TextInput("blocked".to_owned())
-        ));
+            &WidgetInputEvent::TextInput("blocked".to_owned()), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(!ro_desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::ImeCommit("blocked".to_owned())
-        ));
+            &WidgetInputEvent::ImeCommit("blocked".to_owned()), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(!ro_desc.reduce(
             &mut state,
             rect,
@@ -4026,8 +4026,8 @@ mod tests {
                 shift: false,
                 alt: false,
                 meta: false,
-            })
-        ));
+            }), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.source, snapshot);
         assert!(ro_desc.reduce(
             &mut state,
@@ -4038,8 +4038,8 @@ mod tests {
                 shift: false,
                 alt: false,
                 meta: false,
-            })
-        ));
+            }), &crate::WidgetReduceCtx::default()
+        ).consumed);
     }
 
     #[test]

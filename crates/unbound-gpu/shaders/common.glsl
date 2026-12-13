@@ -538,4 +538,33 @@ vec3 linear_to_srgb(vec3 c) {
     return mix(lo, hi, step(vec3(0.0031308), x));
 }
 
+// ---------------------------------------------------------------------------
+// 爆炸视图 3D 参数块与紧凑层级侧表（与 Rust `unbound_gpu::exploded` 严格同布局）。
+// ---------------------------------------------------------------------------
+#define EXPLODED_FLAG_HIDE_SHADOWS   (1u << 0)
+#define EXPLODED_FLAG_BACK_FACE_VIEW (1u << 1)
+#define EXPLODED_NODE_FLAG_HIDDEN    (1u << 0)
+
+struct ExplodedViewParams {
+    mat4     view_proj;          //   0..64  (align 16, Reverse-Z)
+    vec3     cam_pos;            //  64..76  (align 16)
+    float    z_spacing;          //  76..80
+    float    dist_quant_scale;   //  80..84
+    uint     flags;              //  84..88
+    uint     visible_layer_min;  //  88..92
+    uint     visible_layer_max;  //  92..96
+    uint64_t layer_table_bda;    //  96..104 (align 8)
+    uint     layer_table_len;    // 104..108
+    uint     prim_base_index;    // 108..112
+    uvec4    _reserved;          // 112..128
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ExplodedViewParamsBuf {
+    ExplodedViewParams params;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ExplodedLayerBuf {
+    uint layers[];
+};
+
 #endif // UNBOUND_COMMON_GLSL

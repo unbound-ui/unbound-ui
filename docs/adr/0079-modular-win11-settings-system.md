@@ -89,3 +89,17 @@
    - **设置卡片专属分隔线令牌（`Token::SETTINGS_CARD_DIVIDER`）**：在 `unbound-theme` 新增独立语义令牌 `Token::SETTINGS_CARD_DIVIDER` 并注册至全局令牌表与名称映射，不修改既有通用 `Token::CARD_BORDER` 与 `Token::DIVIDER` 色值；双主题校准为 Dark（含不透明与 Mica 透明档位）合成命中 `#1D1D1D`、Light 命中 `#E5E5E5`、HighContrast 保持高对比可见。
    - **多行设置卡片与展开体统一硬边分隔线（`PrimType::Line` + `PrimFlags::NO_AA`）**：废除 `SettingsCard` 行分隔线发射中的展开体内外分叉，普通多行设置卡片与折叠展开体一律通过 `Token::SETTINGS_CARD_DIVIDER` + `PrimType::Line` + `PrimFlags::NO_AA` 发射 `1px` 全宽分隔线；通用非卡片分割线 `DividerDesc::rule()` 继续消费 `Token::DIVIDER`。
    - **GPU 物理像素硬边 opt-in 门控**：`unbound-gpu` 仅对图元类型为 `PRIM_LINE` 且携带 `FLAG_NO_AA` 的轴对齐线段在顶点着色器执行物理像素整数对齐并保证物理像素高度 `>= 1.0`（覆盖 `100% / 125% / 150% / 200%` 缩放及滚动/展开动画态），片元着色器走 `step(sd, 0.0)` 二值硬边绘制；严禁修改不带 `FLAG_NO_AA` 的图元或全局 `PRIM_ROUNDED_RECT` 的描边与覆盖率公式。
+
+## Phase 4 折叠卡展开态仅头部高亮、双行全宽设置卡与无头布局不变量门禁（2026-12-14 补充，关联 #1567 / #1569）
+
+针对设置页长路径输入、展开态折叠卡整框误亮与行容器窄屏越界回归，补充以下框架契约：
+
+1. **`SettingsExpander` 展开态仅高亮折叠头与头底分隔线（Win11 Build `26100` 实机真值对齐）**：
+   - 折叠态（`!show_body`）继续沿用外层单外框 `Token::CARD_BORDER → Token::CARD_BORDER_HOVER` 切换；
+   - 展开态（`show_body`）外层单外框锁定静息 `Token::CARD_BORDER`，悬停或按下反馈严格限定于折叠头背景（`HOVER` / `PRESSED`）以及悬停态下的折叠头底部分隔线（`DividerDesc::settings_card_rule().with_rule_token(Token::CARD_BORDER_HOVER_BOTTOM)`，Light `#E5E5E5 → #CCCCCC`）；展开体背景、内部行分隔线与左/右/底外框保持零像素变化，离开后无残留完整恢复静息态，并维持 `0 × 0 px` 零尺寸抖动与零双边框暗带。
+2. **一等公民双行全宽设置卡 API（`SettingsCardGroup` / `SettingsSection`）**：
+   - 新增 `full_width_card`、`full_width_card_highlighted`、`full_width_card_with_action` 与 `full_width_card_with_action_highlighted`（以及 `SettingsCard::full_width_row_with_icon_slot*` 底层构建器）：上行承接标准图标槽（`24×20px` at `dx = 17px`）、标题/说明与可选右侧 `header_action` 操作槽（承载「重新探测」「保存」「应用」等按钮），下行提供全宽内容槽以自然激活宽态 `PathPicker` 并保持相邻路径框右缘齐平；
+   - **左缩进硬约束**：下行全宽内容槽左缩进严格遵循 `SettingsIconSlot` 规范——有图标时为 **`59px`**（`SETTINGS_ROW_TEXT_INSET`，对齐标题起始线），显式无图标时为 **`17px`**（`SETTINGS_ICONLESS_TEXT_INSET`），超窄回流（`< 440px`）统一下落至 `16px`。
+3. **行容器防溢加固与公共无头布局不变量断言器（`unbound-app::testing`）**：
+   - 为 `SettingsCard::custom_row`、`ViewBuilder::row_between` 与 `ViewBuilder::settings_card` 补齐 `min_width: 0` 防溢约束，防止长文案与嵌套列反向撑破卡片边界；
+   - 在 `unbound_app::testing`（并经 `prelude` 重导出）导出 `check_headless_layout_invariants` / `assert_headless_layout_invariants` / `check_text_input_glyph_clips`（及 `HeadlessTestHarness::check_layout_invariants` / `assert_layout_invariants`），供 `unbound-settings` 与下游应用设置页在 `640px` / `1280px` 双视口无头回归测试中永久拦截卡片右缘越界、流式兄弟重叠与未裁剪文本输入字形（`clip_idx == CLIP_NONE`）。

@@ -372,6 +372,16 @@ pub fn emit_split_button_with_glyphs(
     arrow_a11y.actions.insert(A11yAction::Collapse);
     out.sub_a11y.push((arrow_node, arrow_a11y));
     out.focusable = !disabled;
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(action_node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(arrow_node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
 
     out
 }

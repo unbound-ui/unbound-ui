@@ -14,7 +14,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::code_editor::monospace_col_advance;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
@@ -1071,70 +1071,79 @@ impl UiWidget for HexViewDesc {
         Vec2::new(self.rect.width().max(560.0), self.rect.height().max(220.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let total_len = self.data.len();
-        let row_count = self.row_count();
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
-                desc.font_size = state.font_size;
-                desc.line_height = state.line_height;
-                desc.zoom = state.zoom;
-                if let Some(offset) = desc.hit_test_byte_offset(*pos) {
-                    state.select_byte(offset, total_len);
-                    state.scroll_to_offset(offset, rect.height(), total_len);
-                    return true;
-                }
-                false
-            }
-            WidgetInputEvent::Wheel { delta } => {
-                let prev_y = state.scroll_y;
-                if delta.y.abs() > 1e-4 {
-                    state.scroll_by_rows(-delta.y * 3.0, rect.height(), row_count);
-                }
-                (state.scroll_y - prev_y).abs() > 1e-4
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                if total_len == 0 {
-                    return false;
-                }
-                let cur = state.selected_byte.unwrap_or(0).min(total_len - 1);
-                let next = match chord.key {
-                    KeyName::Named("ArrowLeft") => cur.saturating_sub(1),
-                    KeyName::Named("ArrowRight") => (cur + 1).min(total_len - 1),
-                    KeyName::Named("ArrowUp") => cur.saturating_sub(HEX_VIEW_BYTES_PER_ROW),
-                    KeyName::Named("ArrowDown") => {
-                        cur.saturating_add(HEX_VIEW_BYTES_PER_ROW).min(total_len - 1)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let total_len = self.data.len();
+            let row_count = self.row_count();
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
+                    desc.font_size = state.font_size;
+                    desc.line_height = state.line_height;
+                    desc.zoom = state.zoom;
+                    if let Some(offset) = desc.hit_test_byte_offset(*pos) {
+                        state.select_byte(offset, total_len);
+                        state.scroll_to_offset(offset, rect.height(), total_len);
+                        return WidgetReduceOutcome::consumed();
                     }
-                    KeyName::Named("Home") => 0,
-                    KeyName::Named("End") => total_len - 1,
-                    KeyName::Named("PageUp") => {
-                        let line_h = state.effective_line_height(rect.height());
-                        let pad_y = state.effective_padding_y();
-                        let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
-                            .floor()
-                            .max(1.0) as usize;
-                        cur.saturating_sub(page_rows * HEX_VIEW_BYTES_PER_ROW)
+                    false
+                }
+                WidgetInputEvent::Wheel { delta } => {
+                    let prev_y = state.scroll_y;
+                    if delta.y.abs() > 1e-4 {
+                        state.scroll_by_rows(-delta.y * 3.0, rect.height(), row_count);
                     }
-                    KeyName::Named("PageDown") => {
-                        let line_h = state.effective_line_height(rect.height());
-                        let pad_y = state.effective_padding_y();
-                        let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
-                            .floor()
-                            .max(1.0) as usize;
-                        cur.saturating_add(page_rows * HEX_VIEW_BYTES_PER_ROW)
-                            .min(total_len - 1)
+                    (state.scroll_y - prev_y).abs() > 1e-4
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    if total_len == 0 {
+                        return WidgetReduceOutcome::ignored();
                     }
-                    _ => return false,
-                };
-                state.select_byte(next, total_len);
-                state.scroll_to_offset(next, rect.height(), total_len);
-                true
+                    let cur = state.selected_byte.unwrap_or(0).min(total_len - 1);
+                    let next = match chord.key {
+                        KeyName::Named("ArrowLeft") => cur.saturating_sub(1),
+                        KeyName::Named("ArrowRight") => (cur + 1).min(total_len - 1),
+                        KeyName::Named("ArrowUp") => cur.saturating_sub(HEX_VIEW_BYTES_PER_ROW),
+                        KeyName::Named("ArrowDown") => {
+                            cur.saturating_add(HEX_VIEW_BYTES_PER_ROW).min(total_len - 1)
+                        }
+                        KeyName::Named("Home") => 0,
+                        KeyName::Named("End") => total_len - 1,
+                        KeyName::Named("PageUp") => {
+                            let line_h = state.effective_line_height(rect.height());
+                            let pad_y = state.effective_padding_y();
+                            let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
+                                .floor()
+                                .max(1.0) as usize;
+                            cur.saturating_sub(page_rows * HEX_VIEW_BYTES_PER_ROW)
+                        }
+                        KeyName::Named("PageDown") => {
+                            let line_h = state.effective_line_height(rect.height());
+                            let pad_y = state.effective_padding_y();
+                            let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
+                                .floor()
+                                .max(1.0) as usize;
+                            cur.saturating_add(page_rows * HEX_VIEW_BYTES_PER_ROW)
+                                .min(total_len - 1)
+                        }
+                        _ => return WidgetReduceOutcome::ignored(),
+                    };
+                    state.select_byte(next, total_len);
+                    state.scroll_to_offset(next, rect.height(), total_len);
+                    true
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

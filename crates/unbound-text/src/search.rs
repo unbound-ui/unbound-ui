@@ -907,7 +907,10 @@ fn match_fuzzy_subsequence(
     text_lower: &[char],
     q_lower: &[char],
 ) -> Option<TokenMatch> {
-    if q_lower.is_empty() || q_lower.len() > text_lower.len() {
+    if q_lower.is_empty()
+        || q_lower.len() > text_lower.len()
+        || !q_lower.iter().any(|c| c.is_alphanumeric())
+    {
         return None;
     }
 

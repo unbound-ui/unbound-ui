@@ -246,6 +246,7 @@ impl Application for GalleryApp {
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
         // 初始化即解析默认后景计划，后续每帧再跟随选择变化。
         self.sync_backdrop_plan();
+        ctx.set_backdrop_strength(self.state.backdrop_strength);
         ctx.theme = crate::theme::kind(self.state.theme == ThemeMode::Dark);
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
@@ -342,8 +343,28 @@ impl Application for GalleryApp {
             // （滚动条抓取、滑块、画布平移、框选、卡片重排）会像越过阈值前一样继续跟随指针。
             //
             //
-            AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => {
-                self.pointer_move(pos);
+            AppEvent::DragStart { node, pos, .. } | AppEvent::Drag { node, pos, .. } => {
+                let handled = self.state.active_page == PageId::Settings
+                    && match crate::pages::settings::handle_settings_drag(
+                        node,
+                        &mut self.state,
+                        ctx,
+                        &mut self.updater,
+                    ) {
+                        crate::pages::settings::SettingsClickOutcome::Handled => {
+                            self.sync_backdrop_plan();
+                            true
+                        }
+                        crate::pages::settings::SettingsClickOutcome::HostAction(action) => {
+                            self.sync_backdrop_plan();
+                            self.handle_updater_host_action(action, ctx);
+                            true
+                        }
+                        crate::pages::settings::SettingsClickOutcome::NotHandled => false,
+                    };
+                if !handled {
+                    self.pointer_move(pos);
+                }
             }
             AppEvent::DoubleClick { node, pos } => {
                 if node == 0 && pos.y < crate::layout_tree::TOP_BAR_HEIGHT {
@@ -520,6 +541,10 @@ impl Application for GalleryApp {
         if ctx.locale() != self.state.locale {
             ctx.set_locale_enum(self.state.locale);
         }
+        // 若后景对照页或其他外壳入口更新了后景强度，将其同步至 AppContext。
+        if (ctx.backdrop_strength() - self.state.backdrop_strength).abs() > f32::EPSILON {
+            ctx.set_backdrop_strength(self.state.backdrop_strength);
+        }
 
         if let Some(node) = self.take_focus_request() {
             ctx.request_focus = Some((node, FocusCause::Programmatic));
@@ -621,6 +646,7 @@ impl Application for GalleryApp {
         let draws_self_drawn =
             plan.material_kind != MaterialKind::None && plan.source == BackdropSource::SelfDrawn;
         self.mica.set_enabled(draws_self_drawn);
+        self.mica.set_strength(plan.self_drawn_opacity);
         let was_mica_visible = self.mica.visible();
         let uv_changed = if draws_self_drawn {
             self.mica.sync(plan.texture, plan.uv, view.event_sender())

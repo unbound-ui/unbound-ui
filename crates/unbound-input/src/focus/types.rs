@@ -4,6 +4,7 @@
 //! 确保 `unbound-input` 始终位于依赖图最底层。
 
 use std::fmt;
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Sub, SubAssign};
 
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -144,6 +145,219 @@ pub enum RovingOrientation {
     Both,
 }
 
+/// 焦点节点的标准键盘激活策略。
+///
+/// 供框架键盘分发层在 Step 3 控件与冒泡均未消费按键时执行统一激活：
+/// - `Button`：`Enter` 非重复 `KeyDown` 立即激活；`Space` 按压态于同节点 `KeyUp` 合成 `Click`；
+/// - `Toggle`：仅 `Space` 按压松手切换，放行 `Enter` 给弹窗或表单默认动作；
+/// - `Link`：仅 `Enter` 非重复 `KeyDown` 激活，放行 `Space` 给滚动或浮层；
+/// - `Custom` / `None`：框架永不合成 `Click`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ActivationPolicy {
+    /// 无框架自动激活行为（默认）。
+    #[default]
+    None,
+    /// 按钮类激活（`Enter` KeyDown / `Space` 按压松手）。
+    Button,
+    /// 开关/复选类激活（仅 `Space` 按压松手，放行 `Enter`）。
+    Toggle,
+    /// 链接类激活（仅 `Enter` KeyDown，放行 `Space`）。
+    Link,
+    /// 由控件自行处理键盘激活，框架永不合成 `Click`。
+    Custom,
+}
+
+/// 方向键漫游（Roving）移焦时的激活模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RovingActivation {
+    /// 跟随焦点自动选中（如 `RadioButtons`）。
+    FollowFocus,
+    /// 仅移动焦点，需用户显式按 `Enter`/`Space` 激活（默认，如 `Tabs`、`NavigationView`、`Toolbar`）。
+    #[default]
+    ManualActivate,
+}
+
+/// 作用域级按键捕获让渡位标志（Step 3.5）。
+///
+/// 声明该作用域在 Step 3 聚焦节点未消费按键时，需在 Step 4 框架导航/激活与
+/// Step 5 全局快捷键之前拦截并交由作用域宿主处理的按键类别。
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyCapturePolicy(u8);
+
+impl KeyCapturePolicy {
+    /// 空标志集（默认，不拦截任何框架按键）。
+    pub const EMPTY: Self = Self(0);
+    /// 捕获 `Tab` / `Shift+Tab` 交由作用域宿主处理（如多行代码编辑器缩进）。
+    pub const CAPTURE_TAB: Self = Self(1 << 0);
+    /// 捕获方向键交由作用域宿主处理（抑制框架漫游或默认滚动）。
+    pub const CAPTURE_ARROWS: Self = Self(1 << 1);
+    /// 捕获 `Space` 键交由作用域宿主处理（抑制默认激活或滚动）。
+    pub const CAPTURE_SPACE: Self = Self(1 << 2);
+    /// 捕获可打印字符用于列表/树型控件的即时键入过滤（受 `TextInputMode::None` 与非 IME 门控）。
+    pub const TYPE_TO_FILTER: Self = Self(1 << 3);
+    /// 全部有效捕获位标志并集。
+    pub const ALL: Self = Self(
+        Self::CAPTURE_TAB.0
+            | Self::CAPTURE_ARROWS.0
+            | Self::CAPTURE_SPACE.0
+            | Self::TYPE_TO_FILTER.0,
+    );
+
+    /// 返回空标志集。
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self::EMPTY
+    }
+
+    /// 返回底层 `u8` 位掩码。
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// 从原始位掩码构造并截断未定义高位。
+    #[must_use]
+    pub const fn from_bits_truncate(bits: u8) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
+    /// 判断是否未设置任何捕获标志。
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// 判断当前标志集是否完整包含 `other` 中的所有位。
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// 判断当前标志集与 `other` 是否存在任意公共位。
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// 返回当前标志集与 `other` 的并集。
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// 返回当前标志集与 `other` 的交集。
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// 返回从当前标志集中移除 `other` 后的差集。
+    #[must_use]
+    pub const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// 原地合入 `other` 标志位。
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    /// 原地移除 `other` 标志位。
+    pub fn remove(&mut self, other: Self) {
+        self.0 &= !other.0;
+    }
+}
+
+impl BitOr for KeyCapturePolicy {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl BitOrAssign for KeyCapturePolicy {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.insert(rhs);
+    }
+}
+
+impl BitAnd for KeyCapturePolicy {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        self.intersection(rhs)
+    }
+}
+
+impl BitAndAssign for KeyCapturePolicy {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
+impl BitXor for KeyCapturePolicy {
+    type Output = Self;
+
+    fn bitxor(self, rhs: Self) -> Self::Output {
+        Self(self.0 ^ rhs.0)
+    }
+}
+
+impl BitXorAssign for KeyCapturePolicy {
+    fn bitxor_assign(&mut self, rhs: Self) {
+        self.0 ^= rhs.0;
+    }
+}
+
+impl Sub for KeyCapturePolicy {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        self.difference(rhs)
+    }
+}
+
+impl SubAssign for KeyCapturePolicy {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.remove(rhs);
+    }
+}
+
+/// 弹窗与浮层在聚焦冒泡未消费 `Enter` 时的默认动作策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DefaultActionPolicy {
+    /// 回车触发主确认目标节点（适用于普通确认弹窗）。
+    Confirm(u64),
+    /// 回车触发安全取消目标节点（适用于 `Destructive` 高危确认弹窗）。
+    CancelSafe(u64),
+    /// 禁用默认回车动作（默认，适用于自定义复杂表单）。
+    #[default]
+    None,
+}
+
+impl DefaultActionPolicy {
+    /// 返回默认动作关联的目标节点标识（若存在）。
+    #[must_use]
+    pub const fn target(self) -> Option<u64> {
+        match self {
+            Self::Confirm(id) | Self::CancelSafe(id) => Some(id),
+            Self::None => None,
+        }
+    }
+}
+
+/// 浮层与模态对话框对 `Escape` 键的退栈策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EscapePolicy {
+    /// 允许按 `Escape` 关闭当前浮层（默认）。
+    #[default]
+    Dismiss,
+    /// 强模态：吞没 `Escape`，既不关闭自身也不穿透关闭下层浮层。
+    StrongModal,
+}
+
 /// 作用域级方向键漫游（Roving）策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RovingPolicy {
@@ -153,6 +367,8 @@ pub enum RovingPolicy {
         orientation: RovingOrientation,
         /// 越过首尾边界时是否循环回绕。
         wrap: bool,
+        /// 漫游移焦时的激活模式（默认 [`RovingActivation::ManualActivate`]）。
+        activation: RovingActivation,
     },
     /// 二维网格漫游（日历、色板、图标网格）。
     Grid {
@@ -160,31 +376,76 @@ pub enum RovingPolicy {
         columns: usize,
         /// 水平越界时是否循环回绕。
         wrap: bool,
+        /// 漫游移焦时的激活模式（默认 [`RovingActivation::ManualActivate`]）。
+        activation: RovingActivation,
     },
     /// 层级树漫游（`Up`/`Down`/`Home`/`End` 步进，`Left`/`Right` 返回 `None` 交由控件处理展开/折叠）。
     Tree {
         /// 垂直越过首尾边界时是否循环回绕。
         wrap: bool,
+        /// 漫游移焦时的激活模式（默认 [`RovingActivation::ManualActivate`]）。
+        activation: RovingActivation,
     },
 }
 
 impl RovingPolicy {
-    /// 构造线性漫游策略。
+    /// 构造线性漫游策略（默认 [`RovingActivation::ManualActivate`]）。
     #[must_use]
     pub const fn linear(orientation: RovingOrientation, wrap: bool) -> Self {
-        Self::Linear { orientation, wrap }
+        Self::Linear {
+            orientation,
+            wrap,
+            activation: RovingActivation::ManualActivate,
+        }
     }
 
-    /// 构造网格漫游策略。
+    /// 构造网格漫游策略（默认 [`RovingActivation::ManualActivate`]）。
     #[must_use]
     pub const fn grid(columns: usize, wrap: bool) -> Self {
-        Self::Grid { columns, wrap }
+        Self::Grid {
+            columns,
+            wrap,
+            activation: RovingActivation::ManualActivate,
+        }
     }
 
-    /// 构造树形漫游策略。
+    /// 构造树形漫游策略（默认 [`RovingActivation::ManualActivate`]）。
     #[must_use]
     pub const fn tree(wrap: bool) -> Self {
-        Self::Tree { wrap }
+        Self::Tree {
+            wrap,
+            activation: RovingActivation::ManualActivate,
+        }
+    }
+
+    /// 设置漫游移焦时的激活模式。
+    #[must_use]
+    pub const fn with_activation(self, activation: RovingActivation) -> Self {
+        match self {
+            Self::Linear {
+                orientation, wrap, ..
+            } => Self::Linear {
+                orientation,
+                wrap,
+                activation,
+            },
+            Self::Grid { columns, wrap, .. } => Self::Grid {
+                columns,
+                wrap,
+                activation,
+            },
+            Self::Tree { wrap, .. } => Self::Tree { wrap, activation },
+        }
+    }
+
+    /// 返回当前漫游策略的激活模式。
+    #[must_use]
+    pub const fn activation(self) -> RovingActivation {
+        match self {
+            Self::Linear { activation, .. }
+            | Self::Grid { activation, .. }
+            | Self::Tree { activation, .. } => activation,
+        }
     }
 }
 
@@ -406,12 +667,14 @@ pub struct FocusScope {
     pub self_focusable: bool,
     /// 可选方向键漫游策略。
     pub roving: Option<RovingPolicy>,
+    /// Step 3.5 作用域按键捕获让渡策略（默认空集）。
+    pub key_capture: KeyCapturePolicy,
     /// 是否启用；为 `false` 时整棵子树不可聚焦。
     pub enabled: bool,
 }
 
 impl FocusScope {
-    /// 以默认配置创建作用域（`Local`、非地标、不可自聚焦、无漫游、已启用）。
+    /// 以默认配置创建作用域（`Local`、非地标、不可自聚焦、无漫游、无按键捕获、已启用）。
     #[must_use]
     pub const fn new(id: ScopeId) -> Self {
         Self {
@@ -420,6 +683,7 @@ impl FocusScope {
             is_landmark: false,
             self_focusable: false,
             roving: None,
+            key_capture: KeyCapturePolicy::EMPTY,
             enabled: true,
         }
     }
@@ -452,6 +716,13 @@ impl FocusScope {
         self
     }
 
+    /// 设置 Step 3.5 作用域按键捕获让渡策略。
+    #[must_use]
+    pub const fn with_key_capture(mut self, key_capture: KeyCapturePolicy) -> Self {
+        self.key_capture = key_capture;
+        self
+    }
+
     /// 设置是否启用。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
@@ -475,6 +746,8 @@ pub struct FocusNode {
     pub focusable_when_disabled: bool,
     /// 节点聚焦时的文本编辑与 IME 模式（默认 `TextInputMode::None`）。
     pub text_input: TextInputMode,
+    /// 节点的标准键盘激活策略（默认 [`ActivationPolicy::None`]）。
+    pub activation: ActivationPolicy,
 }
 
 impl FocusNode {
@@ -488,6 +761,7 @@ impl FocusNode {
             enabled: true,
             focusable_when_disabled: false,
             text_input: TextInputMode::None,
+            activation: ActivationPolicy::None,
         }
     }
 
@@ -523,6 +797,13 @@ impl FocusNode {
     #[must_use]
     pub const fn with_text_input(mut self, text_input: TextInputMode) -> Self {
         self.text_input = text_input;
+        self
+    }
+
+    /// 设置节点的标准键盘激活策略。
+    #[must_use]
+    pub const fn with_activation(mut self, activation: ActivationPolicy) -> Self {
+        self.activation = activation;
         self
     }
 }

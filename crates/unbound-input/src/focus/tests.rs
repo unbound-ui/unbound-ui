@@ -1,9 +1,10 @@
 //! 焦点架构（`FocusTree`、`FocusScope`、`FocusManager`）无头单元测试矩阵。
 
 use super::{
-    F6Result, FocusCause, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
-    FocusTrapLevel, FocusTree, FocusVisualPolicy, ReturnFocusEntry, RovingKey, RovingOrientation,
-    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    ActivationPolicy, DefaultActionPolicy, EscapePolicy, F6Result, FocusCause, FocusConfig,
+    FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapLevel, FocusTree,
+    FocusVisualPolicy, KeyCapturePolicy, ReturnFocusEntry, RovingActivation, RovingKey,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 
 const fn fid(raw: u64) -> FocusId {
@@ -1077,4 +1078,279 @@ fn duplicate_nodes_and_scopes_are_deduplicated_safely() {
     assert!(tree.is_focusable(fid(1)));
     assert!(tree.is_focusable(fid(2)));
     assert!(tree.is_focusable(fid(99)));
+}
+
+#[test]
+fn keyboard_policy_defaults_are_backward_compatible() {
+    assert_eq!(ActivationPolicy::default(), ActivationPolicy::None);
+    assert_eq!(
+        RovingActivation::default(),
+        RovingActivation::ManualActivate
+    );
+    assert_eq!(KeyCapturePolicy::default(), KeyCapturePolicy::EMPTY);
+    assert!(KeyCapturePolicy::default().is_empty());
+    assert_eq!(DefaultActionPolicy::default(), DefaultActionPolicy::None);
+    assert_eq!(DefaultActionPolicy::None.target(), None);
+    assert_eq!(EscapePolicy::default(), EscapePolicy::Dismiss);
+
+    let node = FocusNode::new(fid(1));
+    assert_eq!(node.activation, ActivationPolicy::None);
+
+    let scope = FocusScope::new(sid(10));
+    assert_eq!(scope.key_capture, KeyCapturePolicy::EMPTY);
+    assert!(scope.key_capture.is_empty());
+
+    assert_eq!(
+        RovingPolicy::linear(RovingOrientation::Horizontal, true).activation(),
+        RovingActivation::ManualActivate
+    );
+    assert_eq!(
+        RovingPolicy::grid(3, false).activation(),
+        RovingActivation::ManualActivate
+    );
+    assert_eq!(
+        RovingPolicy::tree(true).activation(),
+        RovingActivation::ManualActivate
+    );
+}
+
+#[test]
+fn key_capture_policy_bitflag_operations_and_truncation() {
+    let mut flags = KeyCapturePolicy::CAPTURE_TAB | KeyCapturePolicy::CAPTURE_ARROWS;
+    assert!(!flags.is_empty());
+    assert!(flags.contains(KeyCapturePolicy::CAPTURE_TAB));
+    assert!(flags.contains(KeyCapturePolicy::CAPTURE_ARROWS));
+    assert!(!flags.contains(KeyCapturePolicy::CAPTURE_SPACE));
+    assert!(flags.intersects(KeyCapturePolicy::CAPTURE_TAB | KeyCapturePolicy::TYPE_TO_FILTER));
+
+    flags |= KeyCapturePolicy::TYPE_TO_FILTER;
+    assert!(flags.contains(KeyCapturePolicy::TYPE_TO_FILTER));
+    assert_eq!(
+        flags & (KeyCapturePolicy::CAPTURE_ARROWS | KeyCapturePolicy::CAPTURE_SPACE),
+        KeyCapturePolicy::CAPTURE_ARROWS
+    );
+
+    flags -= KeyCapturePolicy::CAPTURE_ARROWS;
+    assert!(!flags.contains(KeyCapturePolicy::CAPTURE_ARROWS));
+    assert_eq!(
+        flags,
+        KeyCapturePolicy::CAPTURE_TAB.union(KeyCapturePolicy::TYPE_TO_FILTER)
+    );
+
+    let toggled = flags ^ KeyCapturePolicy::CAPTURE_SPACE;
+    assert!(toggled.contains(KeyCapturePolicy::CAPTURE_SPACE));
+    assert_eq!(toggled.difference(KeyCapturePolicy::CAPTURE_SPACE), flags);
+
+    let mut mutable = KeyCapturePolicy::empty();
+    mutable.insert(KeyCapturePolicy::CAPTURE_SPACE);
+    mutable &= KeyCapturePolicy::ALL;
+    mutable ^= KeyCapturePolicy::CAPTURE_TAB;
+    assert!(mutable.contains(KeyCapturePolicy::CAPTURE_SPACE | KeyCapturePolicy::CAPTURE_TAB));
+    mutable.remove(KeyCapturePolicy::CAPTURE_SPACE);
+    assert_eq!(mutable, KeyCapturePolicy::CAPTURE_TAB);
+
+    // 高位未定义标志位必须被截断。
+    let truncated = KeyCapturePolicy::from_bits_truncate(0xFF);
+    assert_eq!(truncated, KeyCapturePolicy::ALL);
+    assert_eq!(truncated.bits(), KeyCapturePolicy::ALL.bits());
+}
+
+#[test]
+fn roving_activation_and_scope_node_policies_roundtrip_and_invalidate_fingerprint() {
+    let follow_linear = RovingPolicy::linear(RovingOrientation::Horizontal, true)
+        .with_activation(RovingActivation::FollowFocus);
+    let follow_grid = RovingPolicy::grid(2, false).with_activation(RovingActivation::FollowFocus);
+    let follow_tree = RovingPolicy::tree(true).with_activation(RovingActivation::FollowFocus);
+
+    assert_eq!(follow_linear.activation(), RovingActivation::FollowFocus);
+    assert_eq!(follow_grid.activation(), RovingActivation::FollowFocus);
+    assert_eq!(follow_tree.activation(), RovingActivation::FollowFocus);
+
+    let mut tree = FocusTree::new();
+    tree.begin_scope(
+        FocusScope::new(sid(100))
+            .with_roving(follow_linear)
+            .with_key_capture(KeyCapturePolicy::CAPTURE_ARROWS | KeyCapturePolicy::TYPE_TO_FILTER),
+    );
+    tree.push_node(FocusNode::new(fid(1)).with_activation(ActivationPolicy::Button));
+    tree.push_node(FocusNode::new(fid(2)).with_activation(ActivationPolicy::Toggle));
+    tree.push_node(FocusNode::new(fid(3)).with_activation(ActivationPolicy::Link));
+    tree.push_node(FocusNode::new(fid(4)).with_activation(ActivationPolicy::Custom));
+    tree.end_scope();
+
+    let scope = tree.scope(sid(100)).expect("scope 100 should exist");
+    assert_eq!(scope.roving, Some(follow_linear));
+    assert_eq!(
+        scope.key_capture,
+        KeyCapturePolicy::CAPTURE_ARROWS | KeyCapturePolicy::TYPE_TO_FILTER
+    );
+    assert_eq!(
+        tree.node(fid(1)).map(|n| n.activation),
+        Some(ActivationPolicy::Button)
+    );
+    assert_eq!(
+        tree.node(fid(2)).map(|n| n.activation),
+        Some(ActivationPolicy::Toggle)
+    );
+    assert_eq!(
+        tree.node(fid(3)).map(|n| n.activation),
+        Some(ActivationPolicy::Link)
+    );
+    assert_eq!(
+        tree.node(fid(4)).map(|n| n.activation),
+        Some(ActivationPolicy::Custom)
+    );
+
+    let fp_initial = tree.fingerprint();
+
+    // 仅改变节点 ActivationPolicy 应刷新拓扑指纹。
+    tree.clear();
+    tree.begin_scope(
+        FocusScope::new(sid(100))
+            .with_roving(follow_linear)
+            .with_key_capture(KeyCapturePolicy::CAPTURE_ARROWS | KeyCapturePolicy::TYPE_TO_FILTER),
+    );
+    tree.push_node(FocusNode::new(fid(1)).with_activation(ActivationPolicy::Toggle));
+    tree.push_node(FocusNode::new(fid(2)).with_activation(ActivationPolicy::Toggle));
+    tree.push_node(FocusNode::new(fid(3)).with_activation(ActivationPolicy::Link));
+    tree.push_node(FocusNode::new(fid(4)).with_activation(ActivationPolicy::Custom));
+    tree.end_scope();
+    let fp_activation_changed = tree.fingerprint();
+    assert_ne!(fp_initial, fp_activation_changed);
+
+    // 仅改变作用域 KeyCapturePolicy 或 RovingActivation 亦应刷新拓扑指纹。
+    tree.clear();
+    tree.begin_scope(
+        FocusScope::new(sid(100))
+            .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+            .with_key_capture(KeyCapturePolicy::CAPTURE_TAB),
+    );
+    tree.push_node(FocusNode::new(fid(1)).with_activation(ActivationPolicy::Toggle));
+    tree.push_node(FocusNode::new(fid(2)).with_activation(ActivationPolicy::Toggle));
+    tree.push_node(FocusNode::new(fid(3)).with_activation(ActivationPolicy::Link));
+    tree.push_node(FocusNode::new(fid(4)).with_activation(ActivationPolicy::Custom));
+    tree.end_scope();
+    assert_ne!(fp_activation_changed, tree.fingerprint());
+}
+
+#[test]
+fn default_action_and_escape_policy_variants() {
+    assert_eq!(DefaultActionPolicy::Confirm(42).target(), Some(42));
+    assert_eq!(DefaultActionPolicy::CancelSafe(99).target(), Some(99));
+    assert_eq!(DefaultActionPolicy::None.target(), None);
+    assert_ne!(
+        DefaultActionPolicy::Confirm(42),
+        DefaultActionPolicy::CancelSafe(42)
+    );
+    assert_ne!(EscapePolicy::Dismiss, EscapePolicy::StrongModal);
+}
+
+#[test]
+fn active_descendant_set_query_and_clear_lifecycle() {
+    let mut manager = FocusManager::default();
+    assert_eq!(manager.active_descendant(), None);
+    assert_eq!(manager.active_descendant_for(fid(10)), None);
+    assert!(!manager.clear_active_descendant());
+
+    // 首次设置返回 true，重复设置相同对返回 false。
+    assert!(manager.set_active_descendant(fid(10), fid(101)));
+    assert!(!manager.set_active_descendant(fid(10), fid(101)));
+    assert_eq!(manager.active_descendant(), Some((fid(10), fid(101))));
+    assert_eq!(manager.active_descendant_for(fid(10)), Some(fid(101)));
+    assert_eq!(manager.active_descendant_for(fid(20)), None);
+
+    // 切换虚拟活动子项返回 true。
+    assert!(manager.set_active_descendant(fid(10), fid(102)));
+    assert_eq!(manager.active_descendant_for(fid(10)), Some(fid(102)));
+
+    // 定向按宿主清除仅在宿主匹配时生效。
+    assert!(!manager.clear_active_descendant_for(fid(20)));
+    assert_eq!(manager.active_descendant(), Some((fid(10), fid(102))));
+    assert!(manager.clear_active_descendant_for(fid(10)));
+    assert_eq!(manager.active_descendant(), None);
+}
+
+#[test]
+fn active_descendant_clears_on_blur_focus_leave_and_host_unmount() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(10)));
+    tree.push_node(FocusNode::new(fid(20)));
+
+    let mut manager = FocusManager::default();
+    manager.request_focus_in_tree(&tree, fid(10), FocusCause::Keyboard);
+    assert!(manager.set_active_descendant(fid(10), fid(101)));
+
+    // 焦点移至其他节点（离开宿主 10）时自动清零。
+    manager.request_focus_in_tree(&tree, fid(20), FocusCause::Keyboard);
+    assert_eq!(manager.active_descendant(), None);
+
+    // 重新聚焦宿主 10 并设置活动后代，显式 blur 时自动清零。
+    manager.request_focus_in_tree(&tree, fid(10), FocusCause::Keyboard);
+    assert!(manager.set_active_descendant(fid(10), fid(102)));
+    assert!(manager.blur().is_some());
+    assert_eq!(manager.active_descendant(), None);
+
+    // 作用域宿主持焦并在域内子节点间移动时保留，离开作用域后清零。
+    tree.clear();
+    tree.begin_scope(FocusScope::new(sid(100)).with_self_focusable(true));
+    tree.push_node(FocusNode::new(fid(101)));
+    tree.push_node(FocusNode::new(fid(102)));
+    tree.end_scope();
+    tree.push_node(FocusNode::new(fid(200)));
+
+    manager.request_focus_in_tree(&tree, fid(101), FocusCause::Keyboard);
+    assert!(manager.set_active_descendant(fid(100), fid(101)));
+    manager.request_focus_in_tree(&tree, fid(102), FocusCause::Keyboard);
+    assert_eq!(manager.active_descendant(), Some((fid(100), fid(101))));
+    manager.request_focus_in_tree(&tree, fid(200), FocusCause::Keyboard);
+    assert_eq!(manager.active_descendant(), None);
+
+    // 宿主节点在下一帧被卸载时，reconcile 自动清零且不产生悬空 ID。
+    manager.request_focus_in_tree(&tree, fid(200), FocusCause::Keyboard);
+    assert!(manager.set_active_descendant(fid(100), fid(101)));
+    tree.clear();
+    tree.push_node(FocusNode::new(fid(200)));
+    assert!(manager.reconcile(&tree).is_none());
+    assert_eq!(manager.active_descendant(), None);
+}
+
+#[test]
+fn active_descendant_clears_on_trap_pop_and_overlay_close() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(1)));
+    tree.begin_scope(FocusScope::new(sid(300)));
+    tree.push_node(FocusNode::new(fid(301)));
+    tree.end_scope();
+
+    let mut manager = FocusManager::default();
+    manager.request_focus_in_tree(&tree, fid(1), FocusCause::Keyboard);
+
+    // 1. pop_trap 清零。
+    manager.push_trap(sid(300), FocusTrapLevel::LightDismiss);
+    assert!(manager.set_active_descendant(fid(300), fid(301)));
+    assert!(manager.pop_trap(sid(300)).is_some());
+    assert_eq!(manager.active_descendant(), None);
+
+    // 2. pop_top_trap 清零。
+    manager.push_trap(sid(300), FocusTrapLevel::Modal);
+    assert!(manager.set_active_descendant(fid(300), fid(301)));
+    assert!(manager.pop_top_trap().is_some());
+    assert_eq!(manager.active_descendant(), None);
+
+    // 3. clear_light_dismiss_traps 清零。
+    manager.push_trap(sid(300), FocusTrapLevel::LightDismiss);
+    assert!(manager.set_active_descendant(fid(300), fid(301)));
+    let removed = manager.clear_light_dismiss_traps();
+    assert_eq!(removed.as_slice(), &[sid(300)]);
+    assert_eq!(manager.active_descendant(), None);
+
+    // 4. restore_return_focus（含 skip_restore == true）亦清零。
+    manager.push_return_focus_for(sid(300));
+    assert!(manager.set_active_descendant(fid(300), fid(301)));
+    assert!(
+        manager
+            .restore_return_focus(&tree, sid(300), true)
+            .is_none()
+    );
+    assert_eq!(manager.active_descendant(), None);
 }

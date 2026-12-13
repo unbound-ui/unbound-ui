@@ -8,6 +8,12 @@ pub use crate::appearance::{
     dwm_material_to_platform,
 };
 pub use crate::backdrop::{MICA_READY_EVENT_ID, MicaBackdrop, is_mica_ready_event};
+pub use crate::collapsible_split_pane::{
+    CollapsibleSplitGeometry, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key, compute_collapsible_split_geometry,
+    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    step_tree_view_chevron_dirty,
+};
 pub use crate::floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, compute_drag_proxy_rect,
 };
@@ -24,10 +30,11 @@ pub use crate::launch::{
     strip_framework_args,
 };
 pub use crate::multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, MultiWindowConfig,
-    MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
-    run_multi_window, run_multi_window_with_config,
+    BeforeGpuRecoveryHook, BeforeRenderHook, MultiWindowConfig, MultiWindowCoordinator,
+    MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry, run_multi_window,
+    run_multi_window_with_config,
 };
+pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
@@ -53,7 +60,12 @@ pub use crate::splash::{
     StartupHandle, WakeHandle,
 };
 pub use crate::state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
-pub use crate::testing::{HeadlessTestHarness, InteractionDriver};
+pub use crate::testing::{
+    HeadlessTestHarness, InteractionDriver, LayoutInvariantConfig, LayoutInvariantReport,
+    LayoutViolation, assert_headless_layout_invariants,
+    assert_headless_layout_invariants_with_config, check_headless_layout_invariants,
+    check_headless_layout_invariants_with_config, check_text_input_glyph_clips,
+};
 #[cfg(feature = "offscreen")]
 pub use crate::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use crate::tray::{
@@ -74,18 +86,15 @@ pub use crate::workspace_delegate::{
     WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta,
 };
 pub use crate::workspace_drag::{
-    AnimatedPanePreview, DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP,
-    DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE, DEFAULT_WATCHDOG_INTERVAL_MS,
-    DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog, FocusSwitchTarget,
-    GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
-    MIN_TEAR_OUT_PREVIEW_SIZE, SecondaryDockPackaging, SlotTransferRequest, TabDragPhase,
-    TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
-    WatchdogVerdict, WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
+    DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragWatchdog, FocusSwitchTarget,
+    GhostWindowDirective, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
+    WatchdogVerdict, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
+    WorkspaceWindowDescriptor,
 };
 pub use crate::workspace_shell::{
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
-    WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WorkspaceShellConfig, WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand,
+    WorkspaceShellEventOutcome, WorkspaceWindowShell,
 };
 pub use crate::{
     ActiveWindowContentOverlay, AppContext, AppEvent, AppEventSender, AppKey, AppRuntime,
@@ -106,6 +115,7 @@ pub use crate::{
     const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
     set_global_locale, should_exit_windowless, ui_key,
 };
+pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 
 pub use accesskit::{Live, Role, Toggled};
 pub use unbound_a11y::{
@@ -139,27 +149,30 @@ pub use unbound_input::{
 pub use unbound_math::{Affine2, Color, Rect, RectAnchor, Vec2};
 pub use unbound_platform::{
     DEFAULT_HEARTBEAT_TIMEOUT_MS, DisplayWorkArea, ExternalDragFeedback, FileDialogConfig,
-    FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose, MainLoopHeartbeat,
-    MainLoopHeartbeatSnapshot, MainLoopPhase, MockTrayBackend, MockTrayNotification,
-    MockTraySnapshot, MonitorBounds, MonitorWorkArea, NoopTrayBackend, OcclusionMonitor,
-    OutboundDragRequest, OutboundFileDragOutcome, OutboundFileDragRequest, PlatformDragPayload,
-    PlatformError, PlatformFileDropEvent, PopupWindowConfig, RenderThrottlePolicy,
-    RenderThrottleState, RescueCallback, ScreenRect, SurfaceAlpha, TaskbarProgressState,
-    TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayHeartbeatState,
-    TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode,
-    TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
-    WindowBackdropMaterial, WindowConfig, WindowId, WindowPlacement, WindowPosition, WindowRegion,
-    WindowRegionPoint, WindowRegionRect, WindowRegionShape, default_tray_backend,
-    enumerate_monitor_work_areas, enumerate_monitors, monitor_for_logical_point,
-    monitor_for_physical_point, notification_urgency, open_file, open_file_async, open_files,
-    open_files_async, pick_folder, pick_folder_async, pick_folders, pick_folders_async,
-    probe_hwnd_occluded, read_system_accent_color, rects_cover, resolve_activation_event,
-    rgba_to_argb32_be, save_file, save_file_async, select_active_menu, select_best_frame,
-    set_mock_dialog_path, set_mock_dialog_paths, set_taskbar_progress, system_accent_color,
+    FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose,
+    MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
+    MockTrayBackend, MockTrayNotification, MockTraySnapshot, MonitorBounds, MonitorWorkArea,
+    NoopTrayBackend, OcclusionMonitor, OutboundDragRequest, OutboundFileDragOutcome,
+    OutboundFileDragRequest, PlatformDragPayload, PlatformError, PlatformFileDropEvent,
+    PopupWindowConfig, RenderThrottlePolicy, RenderThrottleState, RescueCallback, ScreenRect,
+    SurfaceAlpha, TaskbarProgressState, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent,
+    TrayHandle, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId,
+    TrayMenuModel, TrayMenuNode, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame,
+    TrayStatus, TrayThemeMode, TrayWaker, WindowBackdropMaterial, WindowConfig, WindowId,
+    WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint, WindowRegionRect,
+    WindowRegionShape, default_tray_backend, enumerate_monitor_work_areas, enumerate_monitors,
+    monitor_for_logical_point, monitor_for_physical_point, notification_urgency, open_file,
+    open_file_async, open_files, open_files_async, pick_folder, pick_folder_async, pick_folders,
+    pick_folders_async, probe_hwnd_occluded, read_system_accent_color, rects_cover,
+    resolve_activation_event, rgba_to_argb32_be, save_file, save_file_async, select_active_menu,
+    select_best_frame, set_mock_dialog_path, set_mock_dialog_paths, set_taskbar_progress,
+    system_accent_color,
 };
 pub use unbound_text::{
-    PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme, TextStyle, global_pinyin_config,
-    global_shuangpin_scheme, set_global_pinyin_config, set_global_shuangpin_scheme,
+    FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
+    SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, TextStyle, build_highlight_spans,
+    char_ranges_to_byte_ranges, global_pinyin_config, global_pinyin_epoch, global_shuangpin_scheme,
+    set_global_pinyin_config, set_global_shuangpin_scheme,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_theme::{
@@ -172,7 +185,10 @@ pub use unbound_widgets::CONTROL_LAYER;
 pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
-pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use unbound_widgets::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
+};
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
     DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
@@ -272,7 +288,7 @@ pub use unbound_widgets::{
 pub use unbound_widgets::{
     CONTEXT_MENU_ITEM_HEIGHT, Command, CommandPaletteDesc, CommandPaletteState,
     CommandPaletteTokens, ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService,
-    ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
+    ContextMenuState, DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone,
     FixedVirtualList, ImageDesc, ImageSource, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
     MENU_QUICK_ACTION_ICON_SIZE, MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH,
     MENU_QUICK_BAR_HEIGHT, MENU_SEPARATOR_HEIGHT, MENU_SLIDER_ITEM_HEIGHT, MenuComposer,

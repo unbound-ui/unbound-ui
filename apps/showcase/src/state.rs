@@ -13,8 +13,8 @@ use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
     BackdropCapabilities, BackdropCombination, BackdropPlan, BackdropSelection, BackdropSource,
-    DEFAULT_ACRYLIC_TINT_ARGB, MaterialKind, is_illegal_combination, native_available,
-    resolve_combination, selectable,
+    DEFAULT_ACRYLIC_TINT_ARGB, DEFAULT_BACKDROP_STRENGTH, MaterialKind, is_illegal_combination,
+    native_available, resolve_combination, sanitize_backdrop_strength, selectable,
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_icons::FluentIcon;
@@ -703,6 +703,12 @@ pub struct DemoState {
     /// 分段胶囊控件的动画槽位位置。
     pub pill_spring: Spring,
     pub spring_high: bool,
+    /// 可折叠分栏演示动效状态机。
+    pub collapsible_pane: unbound_anim::CollapsiblePaneAnimator,
+    /// 可折叠分栏左侧树视图演示状态（含箭头平滑旋转）。
+    pub collapsible_tree: unbound_widgets::TreeViewState,
+    /// 可折叠分栏目标展开比例。
+    pub collapsible_ratio: f32,
     pub a11y_focus: usize,
     pub frame_ms: f32,
     pub fps: f32,
@@ -786,6 +792,26 @@ impl Default for DemoState {
             spring,
             pill_spring,
             spring_high: false,
+            collapsible_pane: unbound_anim::CollapsiblePaneAnimator::settled(1.0),
+            collapsible_tree: {
+                let mut tree = unbound_widgets::TreeViewState::new(28.0);
+                let roots = collapsible_demo_tree_roots();
+                tree.rebuild(&roots, collapsible_demo_tree_children);
+                tree.set_row_label(1, "Core Crates");
+                tree.set_row_label(2, "unbound-anim");
+                tree.set_row_label(3, "unbound-widgets");
+                tree.set_row_label(4, "unbound-app");
+                tree.set_row_label(5, "Rendering");
+                tree.set_row_label(6, "Vulkan SDF");
+                tree.set_row_label(7, "Glyph Atlas");
+                tree.set_row_label(8, "Showcase");
+                tree.set_row_label(9, "Motion Lab");
+                tree.set_row_label(10, "Parity Diff");
+                tree.set_expanded(1, true, &roots, collapsible_demo_tree_children);
+                tree.snap_chevron_animations();
+                tree
+            },
+            collapsible_ratio: 0.36,
             a11y_focus: 0,
             frame_ms: 4.2,
             fps: 120.0,
@@ -1024,6 +1050,8 @@ pub struct GalleryState {
     pub accent_policy_export: bool,
     /// 亚克力自定义色调（ABGR）。
     pub backdrop_accent_tint: u32,
+    /// 窗口后景效果混合强度（`0.0..=1.0`，默认 `1.0`）。
+    pub backdrop_strength: f32,
     /// Windows 构建号；`None` 表示非 Windows 环境或探测失败。
     pub windows_build: Option<u32>,
     /// 客户区在屏幕坐标系中的物理矩形（后景锚点）。
@@ -1137,6 +1165,7 @@ impl Default for GalleryState {
             premultiplied_alpha_supported: false,
             accent_policy_export: false,
             backdrop_accent_tint: DEFAULT_ACRYLIC_TINT_ARGB,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             windows_build: None,
             window_screen_rect: None,
             active_component: None,
@@ -1505,6 +1534,23 @@ impl GalleryState {
         self.backdrop_accent_tint = argb;
         self.bump();
         true
+    }
+
+    /// 写入窗口后景效果混合强度（`0.0..=1.0`，非有限值回退 `1.0`）；返回是否发生变化。
+    pub fn set_backdrop_strength(&mut self, strength: f32) -> bool {
+        let sanitized = sanitize_backdrop_strength(strength);
+        let changed = (self.backdrop_strength - sanitized).abs() > f32::EPSILON;
+        self.backdrop_strength = sanitized;
+        self.settings_state.appearance.backdrop_strength = sanitized;
+        self.settings_view_state.backdrop_strength_input = sanitized;
+        self.knobs.insert(
+            Self::knob_key(PageId::Backdrop, 0, 0),
+            (sanitized * 100.0).round(),
+        );
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// 某个材质在当前来源与平台能力下是否能被选中。
@@ -1944,6 +1990,21 @@ impl GalleryState {
         }
         self.demo.pill_spring.step(dt);
         if !self.demo.pill_spring.is_settled() {
+            moving = true;
+        }
+        let collapsible_example = &crate::pages::motion::SPRING_EXAMPLES[2];
+        let collapsible_knobs = self.knob_values(PageId::Springs, 2, collapsible_example);
+        let speed_scale = collapsible_knobs.first().copied().unwrap_or(1.0);
+        let reduced_motion = collapsible_knobs.get(1).copied().unwrap_or(0.0) > 0.5;
+        let collapsible_policy = unbound_anim::MotionPolicy::new(reduced_motion, speed_scale);
+        if self.demo.collapsible_pane.step(dt, collapsible_policy) {
+            moving = true;
+        }
+        if self
+            .demo
+            .collapsible_tree
+            .step_chevron_animations(dt, collapsible_policy)
+        {
             moving = true;
         }
         // 以约 30 Hz 重新塑形并重绘动画页面。静态页面永不重建，
@@ -3859,7 +3920,13 @@ pub fn reduce_showcase_component(
                     click_count: 1,
                     shift: false,
                 };
-                desc.reduce(&mut sandbox.calendar_date_picker, rect, &event)
+                desc.reduce(
+                    &mut sandbox.calendar_date_picker,
+                    rect,
+                    &event,
+                    &unbound_widgets::WidgetReduceCtx::default(),
+                )
+                .consumed
             } else {
                 false
             }
@@ -3953,6 +4020,31 @@ pub fn reduce_showcase_component(
             sandbox.focus_text_widget(id, default);
             true
         }
+    }
+}
+
+/// 可折叠分栏演示树视图的顶层分支节点。
+pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    vec![
+        TreeRow::new(1, 0, true),
+        TreeRow::new(5, 0, true),
+        TreeRow::new(8, 0, true),
+    ]
+}
+
+/// 可折叠分栏演示树视图的子节点查询函数。
+pub fn collapsible_demo_tree_children(id: u64) -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    match id {
+        1 => vec![
+            TreeRow::new(2, 1, false),
+            TreeRow::new(3, 1, false),
+            TreeRow::new(4, 1, false),
+        ],
+        5 => vec![TreeRow::new(6, 1, false), TreeRow::new(7, 1, false)],
+        8 => vec![TreeRow::new(9, 1, false), TreeRow::new(10, 1, false)],
+        _ => Vec::new(),
     }
 }
 

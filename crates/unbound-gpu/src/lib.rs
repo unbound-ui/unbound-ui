@@ -27,10 +27,12 @@ pub mod bc7_atlas;
 pub mod curve;
 pub mod custom_pass;
 pub(crate) mod custom_viewport;
+pub mod damage;
 pub mod data;
 pub mod debug;
 pub mod deferred_destroy;
 pub mod device;
+pub mod exploded;
 pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
@@ -68,6 +70,10 @@ pub use custom_pass::{
     ViewportMsaa, ViewportPassContext, ViewportPrePassContext, ViewportReadback,
     ViewportRenderPassDesc, clamp_render_scale, compute_viewport_physical_extent,
 };
+pub use damage::{
+    DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO, DamageRect, FullRedrawReason, PartialRedrawGuards,
+    PartialRedrawPlan, SwapchainDamageRing, evaluate_partial_redraw_plan,
+};
 pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
     GpuClipNode, GpuInspectorParams, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch,
@@ -99,10 +105,11 @@ pub use device::{
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
     InstanceExtensionResolution, MemoryKind, PhysicalDeviceLuid, StartupUploadBatch, TestGpuMode,
     Timeline, VramBudgetAvailability, Win32ExternalSyncCapabilities, build_gpu_vram_telemetry,
-    build_gpu_vram_telemetry_with_device_kind, create_headless_gpu, explain_vk_result,
-    filter_instance_extensions, is_13_backport_device_extension, is_l3_required_from_env,
-    is_optional_device_extension, is_optional_instance_extension, last_init_diagnostics,
-    resolve_device_extensions, sum_device_local_heap_bytes, try_headless_gpu,
+    build_gpu_vram_telemetry_with_device_kind, choose_external_memory_type, create_headless_gpu,
+    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
+    is_l3_required_from_env, is_optional_device_extension, is_optional_instance_extension,
+    last_init_diagnostics, resolve_device_extensions, sum_device_local_heap_bytes,
+    try_headless_gpu,
 };
 pub use frame::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest, Camera,
@@ -136,18 +143,27 @@ pub use vram_inventory::{
     vram_format_needs_linear_source,
 };
 
+pub use exploded::{
+    EXPLODED_FLAG_BACK_FACE_VIEW, EXPLODED_FLAG_HIDE_SHADOWS, EXPLODED_NODE_FLAG_HIDDEN,
+    ExplodedStageStyle, ExplodedViewConfig, ExplodedWireframeConfig, GpuExplodedViewParams,
+    build_fallback_layer_table, build_layer_wireframes, build_stage_primitives,
+    compute_auto_dist_quant_scale, compute_host_scissor, degrade_backdrop_to_proxy,
+    exploded_orbit_eye, exploded_ortho_view_proj, exploded_perspective_view_proj,
+    pack_exploded_layer_entry, resolve_backdrop_layer,
+};
 pub use inspector::{
-    ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalImageDesc,
-    ExternalMemoryHandleKind, ExternalMemoryImporter, ExternalSemaphoreDesc,
+    ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalHeapCache,
+    ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter, ExternalSemaphoreDesc,
     ExternalSemaphoreHandleKind, HDR_EXPOSURE_EV_MAX, HDR_EXPOSURE_EV_MIN, HdrAlphaMode,
     HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    ImportedExternalSemaphore, ImportedExternalTexture, TextureInspectorParams,
-    Win32ExternalSyncBinding, Win32KeyedMutexSync,
+    HeapLeaseId, ImportedExternalSemaphore, ImportedExternalTexture, SampledFormatSupport,
+    TextureInspectorParams, Win32ExternalSyncBinding, Win32KeyedMutexSync,
+    image_aspect_for_sampled_format, is_depth_format, is_srgb_format,
 };
 pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
-    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, MAX_ATLAS_LAYERS,
-    MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode, Tier1WarmupHandle,
+    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExplodedPipelineSet, ExternalTextureFilter,
+    MAX_ATLAS_LAYERS, MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode, Tier1WarmupHandle,
 };
 pub use pipeline_cache::{
     CACHE_HEADER_BYTES, CacheLoadOutcome, PipelineCacheKey, default_pipeline_cache_path,
@@ -160,7 +176,8 @@ pub use texture_blur::{
 };
 pub use tile_atlas::{
     DEFAULT_CELL_PX, DEFAULT_COLD_PAGE_RETAIN_FRAMES, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,
-    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL, TileAllocOutcome,
+    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL, THUMBNAIL128_CELL_PX,
+    THUMBNAIL128_GRID_DIM, THUMBNAIL128_HALO_PX, THUMBNAIL128_TILE_PX, TileAllocOutcome,
     TileAtlasAllocator, TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset,
     TileCellLocation, TilePageTrimOutcome, compute_tile_cell_uv, validate_tile_rgba8_bytes,
 };

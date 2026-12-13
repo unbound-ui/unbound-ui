@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use unbound_gpu::device::GpuError;
+use unbound_gpu::inspector::ExternalImageDesc;
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
 use unbound_gpu::tile_atlas::{
     DEFAULT_COLD_PAGE_RETAIN_FRAMES, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
@@ -20,6 +21,26 @@ use unbound_gpu::tile_atlas::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ResolvedImage;
+
+use crate::assets::{ContentHash128, ContentHasher128};
+
+fn hash_tile_rgba8(
+    srgb: bool,
+    tile_px: u32,
+    halo_px: u32,
+    content_width: u32,
+    content_height: u32,
+    rgba: &[u8],
+) -> ContentHash128 {
+    let mut h = ContentHasher128::new(b"tile-atlas-rgba8-v1");
+    h.write_bool(srgb);
+    h.write_u32(tile_px);
+    h.write_u32(halo_px);
+    h.write_u32(content_width);
+    h.write_u32(content_height);
+    h.write_bytes(rgba);
+    h.finish()
+}
 
 /// 默认固定格 RGBA8 瓦片图集显存预算上限（256 MiB）。
 pub const DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
@@ -93,6 +114,20 @@ pub enum TileAtlasOp {
         /// 紧凑 RGBA8 像素字节（长度精确等于 `width * height * 4`）。
         rgba: Vec<u8>,
     },
+    /// 通过统一轻量化采样着色器将外部显存纹理 GPU-to-GPU 直接写入指定图集格及 Halo（零 CPU 回读）。
+    BlitCellFromExternal {
+        /// 目标逻辑图集页编号。
+        page_id: u32,
+        /// 页内固定格索引。
+        cell_index: u32,
+        /// 外部共享显存图像描述。
+        source: ExternalImageDesc,
+    },
+    /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。
+    EvictExternalHeaps {
+        /// 待驱逐的外部堆缓存键列表。
+        keys: Vec<u64>,
+    },
     /// 销毁已超龄空置的冷图集页并延迟释放其外部 Bindless 槽位。
     DestroyPage {
         /// 待销毁的逻辑图集页编号。
@@ -151,6 +186,19 @@ struct TileRecord {
     content_width: u32,
     content_height: u32,
     status: TileRecordStatus,
+    /// 指向 `TileAtlasAllocator` 内物理格的归属句柄（内容去重共享时多个逻辑句柄共享同一物理格句柄）。
+    owner_handle: TileAtlasHandle,
+    /// 内容寻址去重哈希键（外部 Blit 瓦片无 CPU 像素时为 `None`）。
+    content_key: Option<ContentHash128>,
+}
+
+/// 瓦片图集内容寻址去重物理槽项（引用计数 + 0-ref 延迟 LRU 时间戳）。
+#[derive(Clone, Debug)]
+struct TileContentEntry {
+    owner_handle: TileAtlasHandle,
+    ref_count: usize,
+    zero_ref_since: Option<u64>,
+    handles: Vec<TileAtlasHandle>,
 }
 
 /// 瓦片图集页内的只读 L2 装箱子项描述。
@@ -197,9 +245,16 @@ pub struct TileAtlasPool {
     entries: FxHashMap<TileAtlasHandle, TileRecord>,
     labels: FxHashMap<TileAtlasHandle, Arc<str>>,
     page_slots: FxHashMap<u32, TilePageSlotState>,
+    zero_ref_retain_frames: u64,
+    content_cache: FxHashMap<ContentHash128, TileContentEntry>,
+    owner_to_content: FxHashMap<TileAtlasHandle, ContentHash128>,
     pending_ops: Vec<TileAtlasOp>,
     evicted_handles: Vec<TileAtlasHandle>,
     eviction_count: u64,
+    /// 本池独立的单帧 CPU 字节上传预算节流器（默认 8 格/帧）。
+    upload_budget: TileUploadBudgetThrottler,
+    /// 本池独立的单帧 GPU-to-GPU Blit 预算节流器（默认 64 格/帧）。
+    gpu_blit_budget: TileUploadBudgetThrottler,
     dirty: bool,
 }
 
@@ -237,11 +292,103 @@ impl TileAtlasPool {
             entries: FxHashMap::default(),
             labels: FxHashMap::default(),
             page_slots: FxHashMap::default(),
+            zero_ref_retain_frames: cold_page_retain_frames,
+            content_cache: FxHashMap::default(),
+            owner_to_content: FxHashMap::default(),
             pending_ops: Vec::new(),
             evicted_handles: Vec::new(),
             eviction_count: 0,
+            upload_budget: TileUploadBudgetThrottler::new(DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME),
+            gpu_blit_budget: TileUploadBudgetThrottler::new(DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME),
             dirty: false,
         }
+    }
+
+    /// 构造期配置本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
+    #[must_use]
+    pub fn with_upload_budget_per_frame(mut self, budget: usize) -> Self {
+        self.upload_budget.set_budget_per_frame(budget);
+        self
+    }
+
+    /// 构造期配置本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
+    #[must_use]
+    pub fn with_gpu_blit_budget_per_frame(mut self, budget: usize) -> Self {
+        self.gpu_blit_budget.set_budget_per_frame(budget);
+        self
+    }
+
+    /// 动态调整本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
+    pub fn set_upload_budget_per_frame(&mut self, budget: usize) {
+        self.upload_budget.set_budget_per_frame(budget);
+    }
+
+    /// 动态调整本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
+    pub fn set_gpu_blit_budget_per_frame(&mut self, budget: usize) {
+        self.gpu_blit_budget.set_budget_per_frame(budget);
+    }
+
+    /// 只读访问本池的 CPU 字节上传预算节流器。
+    #[inline]
+    #[must_use]
+    pub const fn upload_budget(&self) -> &TileUploadBudgetThrottler {
+        &self.upload_budget
+    }
+
+    /// 可变访问本池的 CPU 字节上传预算节流器。
+    #[inline]
+    pub fn upload_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
+        &mut self.upload_budget
+    }
+
+    /// 只读访问本池的 GPU-to-GPU 采样写入预算节流器。
+    #[inline]
+    #[must_use]
+    pub const fn gpu_blit_budget(&self) -> &TileUploadBudgetThrottler {
+        &self.gpu_blit_budget
+    }
+
+    /// 可变访问本池的 GPU-to-GPU 采样写入预算节流器。
+    #[inline]
+    pub fn gpu_blit_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
+        &mut self.gpu_blit_budget
+    }
+
+    /// 在帧初重置本池 CPU 上传与 GPU Blit 两路预算计数器。
+    pub fn begin_frame_budgets(&mut self) {
+        self.upload_budget.begin_frame();
+        self.gpu_blit_budget.begin_frame();
+    }
+
+    /// 按指定页预设重新配置本图集池几何规格（如切换至 [`TileAtlasPagePreset::Thumbnail128`]）。
+    ///
+    /// 若新布局与当前布局相同则无操作；若布局变更，会发出既有活跃页的 [`TileAtlasOp::DestroyPage`]
+    /// 并将既有驻留句柄回退为 `Evicted`，按新规格重新推导最大活跃页数上限。
+    pub fn reconfigure_preset(&mut self, preset: TileAtlasPagePreset) {
+        let new_layout = preset.to_layout();
+        if self.allocator.layout() == new_layout {
+            return;
+        }
+        let mut page_ids: Vec<u32> = self.page_slots.keys().copied().collect();
+        page_ids.sort_unstable();
+        self.pending_ops
+            .retain(|op| matches!(op, TileAtlasOp::EvictExternalHeaps { .. }));
+        for page_id in page_ids {
+            self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
+        }
+        self.page_slots.clear();
+        self.content_cache.clear();
+        self.owner_to_content.clear();
+        for (&handle, record) in &mut self.entries {
+            if record.status == TileRecordStatus::Resident {
+                record.status = TileRecordStatus::Evicted;
+                self.evicted_handles.push(handle);
+            }
+        }
+        let max_pages = max_pages_for_budget(new_layout, self.vram_budget_bytes);
+        let retain_frames = self.allocator.cold_page_retain_frames();
+        self.allocator = TileAtlasAllocator::new(new_layout, max_pages, retain_frames);
+        self.dirty = true;
     }
 
     /// 标记当前瓦片图集池是否已挂载真实 GPU 渲染器。
@@ -289,12 +436,8 @@ impl TileAtlasPool {
                 self.page_slots.remove(&page_id);
                 self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
             }
-            for handle in outcome.evicted_keys {
-                if let Some(record) = self.entries.get_mut(&handle) {
-                    record.status = TileRecordStatus::Evicted;
-                }
-                self.eviction_count = self.eviction_count.saturating_add(1);
-                self.evicted_handles.push(handle);
+            for owner in outcome.evicted_keys {
+                self.mark_owner_evicted(owner);
             }
             self.dirty = true;
         }
@@ -303,6 +446,53 @@ impl TileAtlasPool {
     /// 动态调整冷页保留帧数阈值。
     pub fn set_cold_page_retain_frames(&mut self, frames: u64) {
         self.allocator.set_cold_page_retain_frames(frames);
+    }
+
+    /// 动态调整去重瓦片 0-ref 延迟 LRU 保留帧数阈值（`0` 表示引用归零当即释放物理格）。
+    pub fn set_zero_ref_retain_frames(&mut self, frames: u64) {
+        self.zero_ref_retain_frames = frames;
+        if frames == 0 {
+            let _ = self.reclaim_zero_ref_tiles();
+        }
+    }
+
+    /// 查询当前去重瓦片 0-ref 延迟 LRU 保留帧数阈值。
+    #[inline]
+    #[must_use]
+    pub const fn zero_ref_retain_frames(&self) -> u64 {
+        self.zero_ref_retain_frames
+    }
+
+    /// 立即回收全部引用计数为 0 的去重瓦片物理格，返回回收的物理格数量。
+    pub fn reclaim_zero_ref_tiles(&mut self) -> usize {
+        let keys: Vec<ContentHash128> = self
+            .content_cache
+            .iter()
+            .filter_map(|(&key, entry)| (entry.ref_count == 0).then_some(key))
+            .collect();
+        let count = keys.len();
+        for key in keys {
+            self.release_zero_ref_content_key(key);
+        }
+        if count > 0 {
+            self.dirty = true;
+        }
+        count
+    }
+
+    /// 查询指定瓦片句柄底层物理格当前的共享引用计数（未找到或已释放返回 `0`）。
+    #[must_use]
+    pub fn tile_ref_count(&self, handle: TileAtlasHandle) -> usize {
+        let Some(record) = self.entries.get(&handle) else {
+            return 0;
+        };
+        if record.status != TileRecordStatus::Resident {
+            return 0;
+        }
+        match record.content_key {
+            Some(key) => self.content_cache.get(&key).map_or(1, |e| e.ref_count),
+            None => 1,
+        }
     }
 
     /// 为指定瓦片句柄设置或清除可读调试标签（供 VRAM 盘点 L2 视图展示）。
@@ -365,6 +555,66 @@ impl TileAtlasPool {
     ///
     /// # Errors
     /// 当内容尺寸越界、像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
+    fn alloc_handle_id(&mut self) -> TileAtlasHandle {
+        let handle = TileAtlasHandle(self.next_handle_id);
+        self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
+        handle
+    }
+
+    fn release_zero_ref_content_key(&mut self, key: ContentHash128) -> bool {
+        let Some(entry) = self.content_cache.remove(&key) else {
+            return false;
+        };
+        self.owner_to_content.remove(&entry.owner_handle);
+        let _ = self.allocator.release(&entry.owner_handle);
+        true
+    }
+
+    fn evict_oldest_zero_ref_if_full(&mut self) {
+        let max_cells = self
+            .allocator
+            .max_pages()
+            .saturating_mul(self.allocator.layout().cells_per_page() as usize);
+        if self.allocator.resident_count() < max_cells {
+            return;
+        }
+        let oldest = self
+            .content_cache
+            .iter()
+            .filter_map(|(&key, entry)| {
+                (entry.ref_count == 0).then_some((entry.zero_ref_since.unwrap_or(0), key.0, key))
+            })
+            .min_by_key(|&(since, hash, _)| (since, hash))
+            .map(|(_, _, key)| key);
+        if let Some(key) = oldest {
+            self.release_zero_ref_content_key(key);
+        }
+    }
+
+    fn mark_owner_evicted(&mut self, owner: TileAtlasHandle) {
+        if let Some(key) = self.owner_to_content.remove(&owner) {
+            if let Some(entry) = self.content_cache.remove(&key) {
+                for h in entry.handles {
+                    if let Some(record) = self.entries.get_mut(&h) {
+                        if record.status == TileRecordStatus::Resident {
+                            record.status = TileRecordStatus::Evicted;
+                            record.content_key = None;
+                            self.eviction_count = self.eviction_count.saturating_add(1);
+                            self.evicted_handles.push(h);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if let Some(record) = self.entries.get_mut(&owner) {
+            record.status = TileRecordStatus::Evicted;
+            record.content_key = None;
+        }
+        self.eviction_count = self.eviction_count.saturating_add(1);
+        self.evicted_handles.push(owner);
+    }
+
     pub fn upload_tile_with_content_size(
         &mut self,
         content_width: u32,
@@ -384,21 +634,252 @@ impl TileAtlasPool {
         }
         validate_tile_rgba8_bytes(layout, &rgba)?;
 
-        let handle = TileAtlasHandle(self.next_handle_id);
-        self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
+        let content_key = hash_tile_rgba8(
+            self.srgb,
+            layout.tile_px,
+            layout.halo_px,
+            content_width,
+            content_height,
+            &rgba,
+        );
 
+        // 内容寻址去重命中：零额外物理格分配与零 GPU 上传，递增引用计数复用既有物理格。
+        if let Some(existing_owner) = self
+            .content_cache
+            .get(&content_key)
+            .map(|entry| entry.owner_handle)
+        {
+            if self.allocator.locate(&existing_owner).is_some() {
+                let handle = self.alloc_handle_id();
+                if let Some(entry) = self.content_cache.get_mut(&content_key) {
+                    entry.ref_count = entry.ref_count.saturating_add(1);
+                    entry.zero_ref_since = None;
+                    entry.handles.push(handle);
+                }
+                let _ = self.allocator.touch(&existing_owner);
+                self.entries.insert(
+                    handle,
+                    TileRecord {
+                        content_width,
+                        content_height,
+                        status: TileRecordStatus::Resident,
+                        owner_handle: existing_owner,
+                        content_key: Some(content_key),
+                    },
+                );
+                self.dirty = true;
+                return Ok(handle);
+            }
+            if let Some(stale) = self.content_cache.remove(&content_key) {
+                self.owner_to_content.remove(&stale.owner_handle);
+            }
+        }
+
+        self.evict_oldest_zero_ref_if_full();
+        let handle = self.alloc_handle_id();
         let outcome = self.allocator.allocate_or_evict(handle)?;
-        self.apply_alloc_outcome(handle, content_width, content_height, outcome, rgba)?;
+        self.apply_alloc_outcome(
+            handle,
+            handle,
+            Some(content_key),
+            content_width,
+            content_height,
+            outcome,
+            rgba,
+        )?;
+        self.content_cache.insert(
+            content_key,
+            TileContentEntry {
+                owner_handle: handle,
+                ref_count: 1,
+                zero_ref_since: None,
+                handles: vec![handle],
+            },
+        );
+        self.owner_to_content.insert(handle, content_key);
         Ok(handle)
     }
 
-    /// 更新已有瓦片句柄的 RGBA8 像素内容；若该句柄曾被满页 LRU 淘汰，则重新分配并驻留。
+    /// 更新已有瓦片句柄的 RGBA8 像素内容；若该句柄曾被满页 LRU 淘汰，则重新分配并驻留；
+    /// 若该句柄与其他句柄共享物理格（`ref_count > 1`），自动触发写时脱离（COW）防踩踏。
     ///
     /// # Errors
     /// 当句柄不存在、已释放、像素长度不匹配或图集分配失败时返回 [`GpuError`]。
     pub fn update_tile(&mut self, handle: TileAtlasHandle, rgba: Vec<u8>) -> Result<(), GpuError> {
         let layout = self.allocator.layout();
         validate_tile_rgba8_bytes(layout, &rgba)?;
+
+        let old_record = match self.entries.get(&handle).copied() {
+            Some(record) if record.status != TileRecordStatus::Released => record,
+            Some(_) => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} has already been released",
+                    handle.0
+                )));
+            }
+            None => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} does not exist",
+                    handle.0
+                )));
+            }
+        };
+
+        let content_width = old_record.content_width;
+        let content_height = old_record.content_height;
+        let new_content_key = hash_tile_rgba8(
+            self.srgb,
+            layout.tile_px,
+            layout.halo_px,
+            content_width,
+            content_height,
+            &rgba,
+        );
+
+        // 先从旧内容去重项脱离，判定原物理格是否仍被其他共享句柄持有。
+        let mut can_reuse_old_owner = true;
+        if let Some(old_key) = old_record.content_key {
+            if let Some(entry) = self.content_cache.get_mut(&old_key) {
+                entry.handles.retain(|h| *h != handle);
+                entry.ref_count = entry.ref_count.saturating_sub(1);
+                if entry.ref_count > 0 {
+                    // 仍有其他句柄共享旧物理格，必须触发 COW 分配新物理格。
+                    can_reuse_old_owner = false;
+                } else {
+                    let removed_owner = entry.owner_handle;
+                    self.content_cache.remove(&old_key);
+                    self.owner_to_content.remove(&removed_owner);
+                }
+            }
+        }
+
+        // 若新像素内容已在去重缓存中驻留，直接复用既有物理格并释放旧独占格。
+        if let Some(existing_owner) = self
+            .content_cache
+            .get(&new_content_key)
+            .map(|entry| entry.owner_handle)
+        {
+            if self.allocator.locate(&existing_owner).is_some() {
+                if can_reuse_old_owner && old_record.owner_handle != existing_owner {
+                    let _ = self.allocator.release(&old_record.owner_handle);
+                }
+                if let Some(entry) = self.content_cache.get_mut(&new_content_key) {
+                    entry.ref_count = entry.ref_count.saturating_add(1);
+                    entry.zero_ref_since = None;
+                    entry.handles.push(handle);
+                }
+                let _ = self.allocator.touch(&existing_owner);
+                self.entries.insert(
+                    handle,
+                    TileRecord {
+                        content_width,
+                        content_height,
+                        status: TileRecordStatus::Resident,
+                        owner_handle: existing_owner,
+                        content_key: Some(new_content_key),
+                    },
+                );
+                self.evicted_handles.retain(|h| *h != handle);
+                self.dirty = true;
+                return Ok(());
+            }
+            if let Some(stale) = self.content_cache.remove(&new_content_key) {
+                self.owner_to_content.remove(&stale.owner_handle);
+            }
+        }
+
+        let target_owner = if can_reuse_old_owner {
+            old_record.owner_handle
+        } else {
+            self.evict_oldest_zero_ref_if_full();
+            self.alloc_handle_id()
+        };
+        let outcome = self.allocator.allocate_or_evict(target_owner)?;
+        self.apply_alloc_outcome(
+            handle,
+            target_owner,
+            Some(new_content_key),
+            content_width,
+            content_height,
+            outcome,
+            rgba,
+        )?;
+        self.content_cache.insert(
+            new_content_key,
+            TileContentEntry {
+                owner_handle: target_owner,
+                ref_count: 1,
+                zero_ref_since: None,
+                handles: vec![handle],
+            },
+        );
+        self.owner_to_content.insert(target_owner, new_content_key);
+        Ok(())
+    }
+
+    /// 分配新句柄并入队一次外部显存纹理到满格图集的 GPU-to-GPU 采样写入任务（零 CPU 回读）。
+    ///
+    /// # Errors
+    /// 当外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external(
+        &mut self,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let tile_px = self.allocator.layout().tile_px;
+        self.blit_tile_from_external_with_content_size(tile_px, tile_px, source)
+    }
+
+    /// 分配新句柄并入队一次外部显存纹理到指定内容尺寸图集格的 GPU-to-GPU 采样写入任务。
+    ///
+    /// # Errors
+    /// 当内容尺寸越界、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external_with_content_size(
+        &mut self,
+        content_width: u32,
+        content_height: u32,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let layout = self.allocator.layout();
+        if content_width == 0
+            || content_height == 0
+            || content_width > layout.tile_px
+            || content_height > layout.tile_px
+        {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile content size {content_width}x{content_height} must be in 1..={}",
+                layout.tile_px
+            )));
+        }
+        source
+            .validate()
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+
+        let handle = TileAtlasHandle(self.next_handle_id);
+        self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
+
+        let outcome = self.allocator.allocate_or_evict(handle)?;
+        self.apply_alloc_outcome_for_external_blit(
+            handle,
+            content_width,
+            content_height,
+            outcome,
+            source,
+        )?;
+        Ok(handle)
+    }
+
+    /// 使用外部显存纹理 GPU-to-GPU 原地覆写已有瓦片句柄；若句柄曾被淘汰则重新分配驻留。
+    ///
+    /// # Errors
+    /// 当句柄不存在、已释放、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn update_tile_from_external(
+        &mut self,
+        handle: TileAtlasHandle,
+        source: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        source
+            .validate()
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
 
         let (content_width, content_height) = match self.entries.get(&handle) {
             Some(record) if record.status != TileRecordStatus::Released => {
@@ -419,12 +900,82 @@ impl TileAtlasPool {
         };
 
         let outcome = self.allocator.allocate_or_evict(handle)?;
-        self.apply_alloc_outcome(handle, content_width, content_height, outcome, rgba)
+        self.apply_alloc_outcome_for_external_blit(
+            handle,
+            content_width,
+            content_height,
+            outcome,
+            source,
+        )
     }
 
+    /// 入队显式驱逐外部共享显存缓存键的操作，供窗口运行器在帧初转发给 GPU 渲染器。
+    pub fn evict_external_heaps(&mut self, keys: Vec<u64>) {
+        if keys.is_empty() {
+            return;
+        }
+        self.pending_ops
+            .push(TileAtlasOp::EvictExternalHeaps { keys });
+        self.dirty = true;
+    }
+
+    fn apply_alloc_outcome_for_external_blit(
+        &mut self,
+        handle: TileAtlasHandle,
+        content_width: u32,
+        content_height: u32,
+        outcome: unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>,
+        source: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        let layout = self.allocator.layout();
+        if outcome.created_page {
+            self.pending_ops.push(TileAtlasOp::CreatePage {
+                page_id: outcome.location.page_id,
+                layout,
+                srgb: self.srgb,
+            });
+            let slot_state = if self.gpu_backed {
+                TilePageSlotState::Pending
+            } else {
+                TilePageSlotState::Ready(Self::fallback_page_slot(outcome.location.page_id))
+            };
+            self.page_slots.insert(outcome.location.page_id, slot_state);
+        }
+
+        if let Some(evicted_owner) = outcome.evicted {
+            self.mark_owner_evicted(evicted_owner);
+        }
+
+        self.pending_ops.push(TileAtlasOp::BlitCellFromExternal {
+            page_id: outcome.location.page_id,
+            cell_index: outcome.location.cell_index,
+            source,
+        });
+
+        self.entries.insert(
+            handle,
+            TileRecord {
+                content_width,
+                content_height,
+                status: TileRecordStatus::Resident,
+                owner_handle: handle,
+                content_key: None,
+            },
+        );
+        self.evicted_handles.retain(|h| *h != handle);
+        self.dirty = true;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal allocation outcome helper binding logical/physical handles and content key"
+    )]
     fn apply_alloc_outcome(
         &mut self,
         handle: TileAtlasHandle,
+        owner_handle: TileAtlasHandle,
+        content_key: Option<ContentHash128>,
         content_width: u32,
         content_height: u32,
         outcome: unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>,
@@ -450,12 +1001,8 @@ impl TileAtlasPool {
             self.page_slots.insert(outcome.location.page_id, slot_state);
         }
 
-        if let Some(evicted_handle) = outcome.evicted {
-            if let Some(evicted_record) = self.entries.get_mut(&evicted_handle) {
-                evicted_record.status = TileRecordStatus::Evicted;
-            }
-            self.eviction_count = self.eviction_count.saturating_add(1);
-            self.evicted_handles.push(evicted_handle);
+        if let Some(evicted_owner) = outcome.evicted {
+            self.mark_owner_evicted(evicted_owner);
         }
 
         self.pending_ops.push(TileAtlasOp::UploadCell {
@@ -474,6 +1021,8 @@ impl TileAtlasPool {
                 content_width,
                 content_height,
                 status: TileRecordStatus::Resident,
+                owner_handle,
+                content_key,
             },
         );
         self.evicted_handles.retain(|h| *h != handle);
@@ -483,10 +1032,16 @@ impl TileAtlasPool {
 
     /// 刷新指定瓦片的 LRU 活跃度，返回该瓦片当前是否处于驻留状态。
     pub fn touch(&mut self, handle: TileAtlasHandle) -> bool {
-        self.allocator.touch(&handle).is_some()
+        let Some(record) = self.entries.get(&handle) else {
+            return false;
+        };
+        if record.status != TileRecordStatus::Resident {
+            return false;
+        }
+        self.allocator.touch(&record.owner_handle).is_some()
     }
 
-    /// 释放指定瓦片占用的固定格并将句柄标记为已释放。
+    /// 释放指定瓦片逻辑句柄；当共享物理格的引用计数归零后进入 0-ref 延迟 LRU 回收。
     pub fn release_tile(&mut self, handle: TileAtlasHandle) -> bool {
         let Some(record) = self.entries.get_mut(&handle) else {
             return false;
@@ -494,16 +1049,58 @@ impl TileAtlasPool {
         if record.status == TileRecordStatus::Released {
             return false;
         }
-        let _ = self.allocator.release(&handle);
+        let owner_handle = record.owner_handle;
+        let content_key = record.content_key.take();
         record.status = TileRecordStatus::Released;
         self.labels.remove(&handle);
+
+        if let Some(key) = content_key {
+            let mut release_now = false;
+            if let Some(entry) = self.content_cache.get_mut(&key) {
+                entry.handles.retain(|h| *h != handle);
+                entry.ref_count = entry.ref_count.saturating_sub(1);
+                if entry.ref_count == 0 {
+                    if self.zero_ref_retain_frames == 0 {
+                        release_now = true;
+                    } else {
+                        entry.zero_ref_since = Some(self.allocator.current_frame());
+                    }
+                }
+            }
+            if release_now {
+                self.release_zero_ref_content_key(key);
+            }
+        } else {
+            let _ = self.allocator.release(&owner_handle);
+        }
         self.dirty = true;
         true
     }
 
-    /// 推进一帧逻辑时钟并自动回收所有超龄空置的冷图集页，返回被回收的 `page_id` 列表。
+    /// 推进一帧逻辑时钟、重置单帧上传/GPU Blit 预算、回收超龄 0-ref 去重物理格并回收超龄空置冷页，
+    /// 返回被回收的 `page_id` 列表。
     pub fn advance_frame(&mut self) -> Vec<u32> {
-        let _ = self.allocator.advance_frame();
+        self.begin_frame_budgets();
+        let current_frame = self.allocator.advance_frame();
+        let expired_keys: Vec<ContentHash128> = self
+            .content_cache
+            .iter()
+            .filter_map(|(&key, entry)| {
+                if entry.ref_count == 0
+                    && entry.zero_ref_since.is_some_and(|since| {
+                        current_frame.saturating_sub(since) >= self.zero_ref_retain_frames
+                    })
+                {
+                    Some(key)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for key in expired_keys {
+            self.release_zero_ref_content_key(key);
+            self.dirty = true;
+        }
         let reclaimed = self.allocator.reclaim_cold_pages();
         for &page_id in &reclaimed {
             self.page_slots.remove(&page_id);
@@ -539,10 +1136,22 @@ impl TileAtlasPool {
             }
             Err(_) => {
                 *state = TilePageSlotState::Failed;
-                let failed_handles = self.allocator.remove_page(page_id);
-                for handle in failed_handles {
-                    if let Some(record) = self.entries.get_mut(&handle) {
+                let failed_owners = self.allocator.remove_page(page_id);
+                for owner in failed_owners {
+                    if let Some(key) = self.owner_to_content.remove(&owner) {
+                        if let Some(entry) = self.content_cache.remove(&key) {
+                            for h in entry.handles {
+                                if let Some(record) = self.entries.get_mut(&h) {
+                                    record.status = TileRecordStatus::Failed;
+                                    record.content_key = None;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(record) = self.entries.get_mut(&owner) {
                         record.status = TileRecordStatus::Failed;
+                        record.content_key = None;
                     }
                 }
             }
@@ -557,7 +1166,7 @@ impl TileAtlasPool {
         if record.status != TileRecordStatus::Resident {
             return None;
         }
-        let loc = self.allocator.locate(&handle)?;
+        let loc = self.allocator.locate(&record.owner_handle)?;
         let TilePageSlotState::Ready(bindless_slot) = self.page_slots.get(&loc.page_id).copied()?
         else {
             return None;
@@ -594,7 +1203,7 @@ impl TileAtlasPool {
             if record.status != TileRecordStatus::Resident {
                 continue;
             }
-            let Some(loc) = self.allocator.locate(&handle) else {
+            let Some(loc) = self.allocator.locate(&record.owner_handle) else {
                 continue;
             };
             if loc.page_id != page_id {
@@ -631,7 +1240,7 @@ impl TileAtlasPool {
         let record = self.entries.get(&handle)?;
         match record.status {
             TileRecordStatus::Resident => {
-                let loc = self.allocator.locate(&handle)?;
+                let loc = self.allocator.locate(&record.owner_handle)?;
                 match self.page_slots.get(&loc.page_id).copied() {
                     Some(TilePageSlotState::Ready(bindless_slot)) => {
                         Some(TileAtlasEntryState::Ready {
@@ -662,7 +1271,10 @@ impl TileAtlasPool {
         self.page_slots.clear();
         self.pending_ops.clear();
         self.evicted_handles.clear();
+        self.content_cache.clear();
+        self.owner_to_content.clear();
         for record in self.entries.values_mut() {
+            record.content_key = None;
             if record.status == TileRecordStatus::Resident {
                 record.status = TileRecordStatus::Evicted;
             }
@@ -719,8 +1331,11 @@ impl TileAtlasPool {
     }
 }
 
-/// 默认单帧瓦片上传预算（常规显存下的基线值）。
+/// 默认单帧瓦片 CPU 字节上传预算（常规显存下的基线值）。
 pub const DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME: usize = 8;
+
+/// 默认单帧 GPU-to-GPU 外部采样写入预算（无 CPU 回读，单帧可安全批处理 64 格）。
+pub const DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME: usize = 64;
 
 /// 单帧瓦片上传预算节流器。
 ///
@@ -871,13 +1486,17 @@ mod tests {
         let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
         let page_bytes = layout.page_vram_bytes();
         let mut pool = TileAtlasPool::with_layout(layout, page_bytes * 3, 60);
-        let cell_bytes = vec![0xCCu8; layout.cell_byte_len()];
-
-        let h0 = pool.upload_tile(cell_bytes.clone()).expect("tile 0");
+        let h0 = pool
+            .upload_tile(vec![0xC1u8; layout.cell_byte_len()])
+            .expect("tile 0");
         let _ = pool.advance_frame();
-        let h1 = pool.upload_tile(cell_bytes.clone()).expect("tile 1");
+        let h1 = pool
+            .upload_tile(vec![0xC2u8; layout.cell_byte_len()])
+            .expect("tile 1");
         let _ = pool.advance_frame();
-        let h2 = pool.upload_tile(cell_bytes).expect("tile 2");
+        let h2 = pool
+            .upload_tile(vec![0xC3u8; layout.cell_byte_len()])
+            .expect("tile 2");
         let _ = pool.take_ops();
         let _ = pool.take_dirty();
 
@@ -913,11 +1532,13 @@ mod tests {
         let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
         let page_bytes = layout.page_vram_bytes();
         let mut pool = TileAtlasPool::with_layout(layout, page_bytes, 60);
-        let cell_bytes = vec![0x55u8; layout.cell_byte_len()];
-
-        let h0 = pool.upload_tile(cell_bytes.clone()).expect("tile 0");
+        let h0 = pool
+            .upload_tile(vec![0x51u8; layout.cell_byte_len()])
+            .expect("tile 0");
         let _ = pool.advance_frame();
-        let h1 = pool.upload_tile(cell_bytes).expect("tile 1 evicts tile 0");
+        let h1 = pool
+            .upload_tile(vec![0x52u8; layout.cell_byte_len()])
+            .expect("tile 1 evicts tile 0");
 
         assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
         assert!(pool.resolve(h1).is_some());
@@ -931,19 +1552,20 @@ mod tests {
         };
         let page_bytes = layout.page_vram_bytes();
         let mut pool = TileAtlasPool::with_layout(layout, page_bytes, 60);
-        let cell_bytes = vec![0x33u8; layout.cell_byte_len()];
+        let bytes0 = vec![0x31u8; layout.cell_byte_len()];
+        let bytes1 = vec![0x32u8; layout.cell_byte_len()];
 
-        let Ok(h0) = pool.upload_tile(cell_bytes.clone()) else {
+        let Ok(h0) = pool.upload_tile(bytes0.clone()) else {
             panic!("tile 0 upload should succeed");
         };
         let _ = pool.advance_frame();
-        let Ok(h1) = pool.upload_tile(cell_bytes.clone()) else {
+        let Ok(h1) = pool.upload_tile(bytes1) else {
             panic!("tile 1 upload should evict tile 0");
         };
         assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
 
         // 上层尚未消费 take_evicted_handles() 前重新上传 h0，应从待通知淘汰列表中去重。
-        assert!(pool.update_tile(h0, cell_bytes).is_ok());
+        assert!(pool.update_tile(h0, bytes0).is_ok());
         assert!(pool.resolve(h0).is_some());
         assert_eq!(pool.take_evicted_handles(), vec![h1]);
     }
@@ -1004,5 +1626,144 @@ mod tests {
         assert_eq!(pool.tile_label(h0), Some("tile://thumb/0-renamed"));
         assert!(pool.release_tile(h0));
         assert_eq!(pool.tile_label(h0), None);
+    }
+
+    #[test]
+    fn thumbnail128_pool_preset_and_independent_budgets_work() {
+        let mut pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128)
+            .with_upload_budget_per_frame(12)
+            .with_gpu_blit_budget_per_frame(48);
+        assert_eq!(pool.layout().tile_px, 128);
+        assert_eq!(pool.layout().halo_px, 2);
+        assert_eq!(pool.layout().cell_px(), 132);
+        assert_eq!(pool.layout().grid_dim, 15);
+        assert_eq!(pool.layout().cells_per_page(), 225);
+        assert_eq!(pool.upload_budget().budget_per_frame(), 12);
+        assert_eq!(pool.gpu_blit_budget().budget_per_frame(), 48);
+
+        let default_pool = TileAtlasPool::default();
+        assert_eq!(
+            default_pool.layout(),
+            TileAtlasPagePreset::Standard2080.to_layout()
+        );
+        assert_eq!(
+            default_pool.upload_budget().budget_per_frame(),
+            DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME
+        );
+        assert_eq!(
+            default_pool.gpu_blit_budget().budget_per_frame(),
+            DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME
+        );
+
+        assert_eq!(pool.gpu_blit_budget_mut().try_consume_n(100), 48);
+        assert_eq!(pool.gpu_blit_budget().remaining_this_frame(), 0);
+        let _ = pool.advance_frame();
+        assert_eq!(pool.gpu_blit_budget().remaining_this_frame(), 48);
+
+        pool.reconfigure_preset(TileAtlasPagePreset::Standard2080);
+        assert_eq!(pool.layout().tile_px, 512);
+    }
+
+    #[test]
+    fn blit_tile_from_external_and_evict_heaps_emit_ops() {
+        let mut pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128);
+        let desc = ExternalImageDesc::from_format(
+            256,
+            256,
+            unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+            0x1234,
+            256 * 256 * 4,
+        )
+        .with_memory_offset(4096)
+        .with_heap_cache_key(99);
+
+        let h0 = pool
+            .blit_tile_from_external(desc)
+            .expect("blit tile from external should succeed");
+        assert!(pool.resolve(h0).is_some());
+        pool.evict_external_heaps(vec![99, 100]);
+
+        let ops = pool.take_ops();
+        assert_eq!(ops.len(), 3);
+        assert!(matches!(ops[0], TileAtlasOp::CreatePage { page_id: 0, .. }));
+        assert_eq!(
+            ops[1],
+            TileAtlasOp::BlitCellFromExternal {
+                page_id: 0,
+                cell_index: 0,
+                source: desc,
+            }
+        );
+        assert_eq!(
+            ops[2],
+            TileAtlasOp::EvictExternalHeaps {
+                keys: vec![99, 100],
+            }
+        );
+    }
+
+    #[test]
+    fn tile_content_dedup_shares_single_cell_and_reclaims_after_release() {
+        let layout = TileAtlasLayout::custom(64, 2, 2).expect("2x2 tile layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 0);
+        let tile_bytes = vec![0xA5u8; layout.cell_byte_len()];
+
+        // 连续提交 3 份相同内容瓦片：仅分配 1 个物理格、仅发出 1 次 UploadCell。
+        let h0 = pool.upload_tile(tile_bytes.clone()).expect("h0");
+        let h1 = pool.upload_tile(tile_bytes.clone()).expect("h1");
+        let h2 = pool.upload_tile(tile_bytes).expect("h2");
+        assert_ne!(h0, h1);
+        assert_ne!(h1, h2);
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert_eq!(pool.tile_ref_count(h0), 3);
+        assert_eq!(pool.resolve(h0), pool.resolve(h1));
+        assert_eq!(pool.resolve(h0), pool.resolve(h2));
+
+        let ops = pool.take_ops();
+        let upload_count = ops
+            .iter()
+            .filter(|op| matches!(op, TileAtlasOp::UploadCell { .. }))
+            .count();
+        assert_eq!(upload_count, 1);
+
+        // 逐一释放，前两次保持物理格驻留，全部释放后物理格归零。
+        assert!(pool.release_tile(h0));
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert!(pool.release_tile(h1));
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert!(pool.release_tile(h2));
+        assert_eq!(pool.resident_tile_count(), 0);
+    }
+
+    #[test]
+    fn tile_update_on_shared_handle_triggers_cow_and_delayed_lru_reclaims() {
+        let layout = TileAtlasLayout::custom(64, 2, 2).expect("2x2 tile layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 2);
+        let bytes_a = vec![0x11u8; layout.cell_byte_len()];
+        let bytes_b = vec![0x22u8; layout.cell_byte_len()];
+
+        let h0 = pool.upload_tile(bytes_a.clone()).expect("h0");
+        let h1 = pool.upload_tile(bytes_a).expect("h1");
+        let _ = pool.take_ops();
+        let loc_before = pool.resolve(h0).expect("h0 resolved");
+        assert_eq!(pool.resolve(h1), Some(loc_before));
+
+        // 对共享句柄 h1 执行 update_tile 必须触发 COW 分配独立物理格，h0 保持原格不变。
+        pool.update_tile(h1, bytes_b).expect("cow update h1");
+        let loc_h0 = pool.resolve(h0).expect("h0 still resolved");
+        let loc_h1 = pool.resolve(h1).expect("h1 resolved on new cell");
+        assert_eq!(loc_h0, loc_before);
+        assert_ne!(loc_h1.cell_index, loc_h0.cell_index);
+        assert_eq!(pool.resident_tile_count(), 2);
+
+        // 释放全部句柄后进入 2 帧延迟 LRU，2 帧后物理格归零。
+        assert!(pool.release_tile(h0));
+        assert!(pool.release_tile(h1));
+        assert_eq!(pool.resident_tile_count(), 2);
+        let _ = pool.advance_frame();
+        assert_eq!(pool.resident_tile_count(), 2);
+        let _ = pool.advance_frame();
+        assert_eq!(pool.resident_tile_count(), 0);
     }
 }

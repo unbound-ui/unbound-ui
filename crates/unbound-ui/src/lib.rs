@@ -18,6 +18,7 @@ pub mod layout;
 pub mod navigation;
 pub mod settings;
 pub mod text;
+pub mod welcome;
 
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
@@ -47,16 +48,17 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKGROUND_BLUR_STRENGTH,
-    DisplaySettings, FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption,
-    MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, NoopSettingsHooks, PROMPT_ACTION_ASK,
-    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
-    PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
-    PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
-    PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings, ReducedMotionMode,
-    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
-    SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
-    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKDROP_STRENGTH,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, DisplaySettings, FontSettings, JsonSettingsStore,
+    LanguageSettings, Locale, LocaleOption, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
+    NoopSettingsHooks, PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual,
+    PromptActionOption, PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry,
+    PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    PromptsAndBehaviorSettings, ReducedMotionMode, SETTINGS_DEVTOOLS_OPEN_KEY,
+    SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
+    SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
+    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
     SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
@@ -65,10 +67,11 @@ pub use settings::{
     SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
     SettingsSearchIndex, SettingsSection, SettingsState, SettingsStrings, SettingsUpdateHero,
     SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, background_blur_radius, compute_readability_scrim,
-    compute_readability_scrim_for_surface, format_settings_metadata,
-    resolve_effective_backdrop_preference, settings_prompt_decision_clear_key,
-    settings_prompt_decision_select_key, window_close_prompt_descriptor,
+    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, apply_settings_to_facade_context,
+    background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
+    format_settings_metadata, resolve_effective_backdrop_preference, sanitize_backdrop_strength,
+    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
+    window_close_prompt_descriptor,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
@@ -78,7 +81,19 @@ pub use unbound_app::splash::{
     StartupHandle,
 };
 pub use unbound_widgets as widgets;
-pub use unbound_widgets::ergonomics::UiWidget;
+pub use unbound_widgets::ergonomics::{
+    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+pub use welcome::{
+    DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+    DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WELCOME_CLOSE_BUTTON_KEY,
+    WELCOME_PRIMARY_ACTION_KEY, WELCOME_SCROLL_PERSIST_KEY, WELCOME_SECONDARY_ACTION_KEY,
+    WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder, WelcomeBadgeTone, WelcomeCardInteraction,
+    WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig, WelcomeHero, WelcomeLayoutMode,
+    WelcomePageModel, WelcomeQuickAction, WelcomeRenderHooks, WelcomeSection, WelcomeStrings,
+    WelcomeViewConfig, WelcomeViewState, apply_welcome_event, decode_action_key, encode_action_key,
+    render_welcome_view, resolve_welcome_columns,
+};
 
 pub use unbound_app::{
     A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause,
@@ -108,7 +123,13 @@ pub use unbound_platform::{
     WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
     is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
 };
-pub use unbound_text::{SpanColor, ansi, syntax};
+pub use unbound_text::{
+    FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
+    SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, SpanColor, TextSpan, TextStyle,
+    ansi, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
+    global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
+    set_global_shuangpin_scheme, syntax,
+};
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
@@ -196,6 +217,13 @@ pub use unbound_app::flyout::{
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
 };
+pub use unbound_app::{
+    CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
+    collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
+    collapsible_split_spacer_key, compute_collapsible_split_geometry,
+    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    step_tree_view_chevron_dirty,
+};
 
 #[cfg(test)]
 mod reexport_tests {
@@ -279,6 +307,37 @@ mod reexport_tests {
             super::LayoutDirection::default(),
             super::LayoutDirection::Ltr
         );
+    }
+
+    #[test]
+    fn facade_reexports_welcome_subsystem_types_and_view_entrypoints() {
+        let model = super::WelcomePageModel::new(super::WelcomeHero::new("App", "Welcome"))
+            .with_section(super::WelcomeSection::new("s1", "Start").with_card(
+                super::WelcomeCardItem::toggle("c1", "Option", "Desc", false),
+            ));
+        let state = super::WelcomeViewState::from_model(&model);
+        assert_eq!(state.layout_mode, super::WelcomeLayoutMode::WorkspaceTab);
+        assert_eq!(
+            super::resolve_welcome_columns(1200.0, super::DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT),
+            2
+        );
+        let strings = super::WelcomeStrings::for_locale(super::Locale::EnUs);
+        assert!(!strings.primary_action_label.is_empty());
+        let _cfg = super::WelcomeViewConfig::new(super::Locale::EnUs);
+        let _hooks = super::NoopWelcomeHooks;
+    }
+
+    #[test]
+    fn facade_reexports_collapsible_pane_animator_and_split_helpers() {
+        let mut animator = super::CollapsiblePaneAnimator::settled(0.0);
+        animator.trigger(super::CollapsiblePaneTransition::Appear);
+        assert!(animator.is_animating());
+        assert!(animator.should_mount_content());
+        let desc =
+            unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(0.0, 0.0, 1000.0, 600.0));
+        let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
+        assert!(geom.mount_first);
+        assert!(geom.transitioning);
     }
 }
 

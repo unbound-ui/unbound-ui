@@ -5,9 +5,10 @@
 //! 并决定每个字形或小图落在哪一页；本模块按需懒分配每张 `2048×2048` 独立 2D GPU 纹理并负责
 //! 将像素搬运到对应位置。
 //!
-//! 冷启动时每个图集仅预热第 0 页（1 页 R8 = 4 MiB + 1 页 RGBA8 = 16 MiB = 20 MiB），
-//! 其余层槽位在描述符中指向 1×1 占位纹理；当 [`AtlasSet::upload_batch`] 首次写入更高层时
-//! 自动创建对应 2D 页并递增绑定代次，供渲染管线刷新 Bindless 描述符。
+//! 冷启动时 R8 与 RGBA8 图集均不预分配第 0 页（0 页 = 0 MiB），全部层槽位在描述符中指向
+//! 1×1 占位纹理；当 [`AtlasSet::upload_batch`] 首次写入任意层（含第 0 页）时按需懒创建对应
+//! 2D 页并递增绑定代次，供渲染管线刷新 Bindless 描述符；长期空置的页可通过
+//! [`AtlasTexture::free_page`] 释放并归还显存。
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -72,12 +73,46 @@ pub const fn atlas_vram_bytes(r8_pages: u32, rgba_pages: u32) -> u64 {
         .saturating_add((rgba_pages as u64).saturating_mul(AtlasKind::Rgba8.page_vram_bytes()))
 }
 
+/// 返回图集页默认运行时图像用途标志（移除 `TRANSFER_SRC`，以恢复硬件隐式色彩压缩 DCC/CCS/AFBC）。
+#[must_use]
+pub const fn default_atlas_page_usage() -> vk::ImageUsageFlags {
+    vk::ImageUsageFlags::from_raw(
+        vk::ImageUsageFlags::SAMPLED.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
+    )
+}
+
+/// 按读回调试开关计算图集页创建时使用的 Vulkan 图像用途标志。
+#[must_use]
+pub const fn atlas_page_usage(readback_enabled: bool) -> vk::ImageUsageFlags {
+    if readback_enabled {
+        vk::ImageUsageFlags::from_raw(
+            default_atlas_page_usage().as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw(),
+        )
+    } else {
+        default_atlas_page_usage()
+    }
+}
+
+/// 判断默认构造是否应开启图集读回用途（单元测试 `cfg(test)` 或环境变量 `UNBOUND_ATLAS_READBACK` 开启）。
+fn default_readback_enabled() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("UNBOUND_ATLAS_READBACK").is_some_and(|v| v != "0" && !v.is_empty())
+    }
+}
+
 /// 单张按需懒分配的 `2048×2048` 独立 2D 图集页。
 #[derive(Debug)]
 struct AtlasPage {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// 该页创建时使用的 Vulkan 图像用途标志。
+    usage: vk::ImageUsageFlags,
     /// 该页当前的 Vulkan 图像布局。
     ///
     /// 从未写入的页为 `UNDEFINED`；首次上传后转为 `SHADER_READ_ONLY_OPTIMAL`。
@@ -89,9 +124,14 @@ struct AtlasPage {
 }
 
 impl AtlasPage {
-    /// 创建一张独立的 `2048×2048` 2D 图集页及其设备本地显存与图像视图。
-    fn new(gpu: &Gpu, kind: AtlasKind) -> Result<Self, GpuError> {
+    /// 创建一张独立的 `2048×2048` 2D 图集页及其设备本地显存与图像视图（初始布局为 `UNDEFINED`）。
+    fn new_uninitialized(
+        gpu: &Gpu,
+        kind: AtlasKind,
+        readback_enabled: bool,
+    ) -> Result<Self, GpuError> {
         let device = &gpu.device;
+        let usage = atlas_page_usage(readback_enabled);
         // SAFETY: 在有效设备上创建 2D 图像、分配显存并创建视图；任一中途步骤失败均清理已创建句柄。
         unsafe {
             let image = device.create_image(
@@ -107,11 +147,7 @@ impl AtlasPage {
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(
-                        vk::ImageUsageFlags::SAMPLED
-                            | vk::ImageUsageFlags::TRANSFER_DST
-                            | vk::ImageUsageFlags::TRANSFER_SRC,
-                    )
+                    .usage(usage)
                     .initial_layout(vk::ImageLayout::UNDEFINED),
                 None,
             )?;
@@ -165,10 +201,88 @@ impl AtlasPage {
                 image,
                 memory,
                 view,
+                usage,
                 layout: vk::ImageLayout::UNDEFINED,
                 allocation_bytes: requirements.size,
             })
         }
+    }
+
+    /// 将新建图集页清零并转换至 `SHADER_READ_ONLY_OPTIMAL`，避免 Lavapipe 等驱动采样未初始化显存。
+    ///
+    /// # Safety
+    /// `cmd` 必须处于合法录制状态且 `image` 归本图集持有。
+    unsafe fn record_clear_to_read(gpu: &Gpu, cmd: vk::CommandBuffer, image: vk::Image) {
+        let subresource_range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let to_clear = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::NONE)
+            .src_access_mask(vk::AccessFlags2::NONE)
+            .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(subresource_range)];
+        let to_read = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(subresource_range)];
+        // SAFETY: 由调用方保证 `cmd` 处于录制状态且 `image` 合法。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_clear),
+            );
+            gpu.device.cmd_clear_color_image(
+                cmd,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+                &[subresource_range],
+            );
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+        }
+    }
+
+    /// 创建一张独立的 `2048×2048` 2D 图集页并通过单次命令完成清零初始化。
+    fn new(gpu: &Gpu, kind: AtlasKind, readback_enabled: bool) -> Result<Self, GpuError> {
+        let mut page = Self::new_uninitialized(gpu, kind, readback_enabled)?;
+        let cmd = match gpu.begin_single_time() {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                // SAFETY: 新建页尚未提交给任何命令缓冲区。
+                unsafe { page.destroy(&gpu.device) };
+                return Err(err);
+            }
+        };
+        // SAFETY: `cmd` 归本调用所有且 `page.image` 刚创建完成。
+        unsafe { Self::record_clear_to_read(gpu, *cmd, page.image) };
+        if let Err(err) = gpu.end_single_time(cmd) {
+            // SAFETY: 提交失败，新建页不再被 GPU 引用。
+            unsafe { page.destroy(&gpu.device) };
+            return Err(err);
+        }
+        page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        Ok(page)
     }
 
     /// 销毁该页的视图、图像与显存。
@@ -204,17 +318,20 @@ pub struct AtlasPageInfo {
 
 /// 两个图集纹理之一（按需分页懒分配的独立 2D 纹理集合）。
 ///
-/// 构造时仅预先分配第 0 页；后续层在首次写入时由 [`Self::ensure_page_allocated`] 懒创建，
-/// 使图集可在 `Arc` 共享的同时按需扩展并维持最小冷启动显存占用。
+/// 构造时不预分配任何页（包括第 0 页）；所有层在首次写入时由 [`Self::ensure_page_allocated`]
+/// 按需懒创建，长期空置的页可通过 [`Self::free_page`] 释放并归还显存，使图集可在 `Arc`
+/// 共享的同时维持零冷启动显存占用。
 pub struct AtlasTexture {
     /// 允许按需扩展的最大层数上限。
     max_layers: u32,
-    /// 按层索引存放的独立 2D 图集页；长度为 `max_layers`，构造时仅填充第 0 页。
+    /// 按层索引存放的独立 2D 图集页；长度为 `max_layers`，构造时全为 `None`。
     pages: Mutex<Vec<Option<AtlasPage>>>,
-    /// 当前已实际分配显存的页数（冷启动为 `1`，释放后归 `0`）。
+    /// 当前已实际分配显存的页数（冷启动与全部释放后均为 `0`）。
     allocated_pages: AtomicU32,
-    /// 绑定代次；每新分配一页单调自增，供管线同步刷新 Bindless 描述符。
+    /// 绑定代次；每次新分配或释放单页均单调自增，供管线同步刷新 Bindless 描述符。
     binding_generation: AtomicU64,
+    /// 新建图集页时是否附带 `TRANSFER_SRC` 读回用途标志（运行时默认关闭以恢复硬件隐式压缩）。
+    readback_enabled: AtomicBool,
     kind: AtlasKind,
     /// 设备的共享句柄，使图集即便生命周期长于创建它的 [`Gpu`] 也能自行释放资源。
     lifetime: crate::device::DeviceLifetime,
@@ -278,25 +395,60 @@ impl Drop for AtlasTexture {
 }
 
 impl AtlasTexture {
-    /// 创建按需分页图集，最大层数上限为 `layers`（至少为 1），冷启动仅预热第 0 页。
+    /// 创建按需分页图集，最大层数上限为 `layers`（至少为 1），冷启动不预分配任何页（含第 0 页）。
+    ///
+    /// 运行时默认关闭 `TRANSFER_SRC` 读回用途以恢复硬件隐式压缩；在 `cfg(test)` 单测或设置
+    /// `UNBOUND_ATLAS_READBACK=1` 时默认开启。
     ///
     /// # Errors
-    /// 透传 Vulkan 内存分配错误。
+    /// 保留 `Result` 签名以兼容既有调用方。
     pub fn new(gpu: &Gpu, kind: AtlasKind, layers: u32) -> Result<Self, GpuError> {
+        Self::new_with_readback(gpu, kind, layers, default_readback_enabled())
+    }
+
+    /// 按显式读回调试开关创建按需分页图集（冷启动不预分配任何页）。
+    ///
+    /// # Errors
+    /// 保留 `Result` 签名以兼容既有调用方。
+    pub fn new_with_readback(
+        gpu: &Gpu,
+        kind: AtlasKind,
+        layers: u32,
+        readback_enabled: bool,
+    ) -> Result<Self, GpuError> {
         let max_layers = layers.max(1);
-        let first_page = AtlasPage::new(gpu, kind)?;
         let mut pages = Vec::with_capacity(max_layers as usize);
-        pages.push(Some(first_page));
         pages.resize_with(max_layers as usize, || None);
         Ok(Self {
             max_layers,
             pages: Mutex::new(pages),
-            allocated_pages: AtomicU32::new(1),
+            allocated_pages: AtomicU32::new(0),
             binding_generation: AtomicU64::new(1),
+            readback_enabled: AtomicBool::new(readback_enabled),
             kind,
             lifetime: gpu.lifetime.clone(),
             freed: AtomicBool::new(false),
         })
+    }
+
+    /// 动态切换后续新分配图集页是否附带 `TRANSFER_SRC` 读回用途标志。
+    pub fn set_readback_enabled(&self, enabled: bool) {
+        self.readback_enabled.store(enabled, Ordering::Release);
+    }
+
+    /// 查询当前新分配图集页是否开启 `TRANSFER_SRC` 读回用途标志。
+    #[must_use]
+    pub fn is_readback_enabled(&self) -> bool {
+        self.readback_enabled.load(Ordering::Acquire)
+    }
+
+    /// 返回指定已分配图集页创建时的 Vulkan 图像用途标志；未分配或越界时返回 `None`。
+    #[must_use]
+    pub fn page_usage(&self, layer: u32) -> Option<vk::ImageUsageFlags> {
+        let pages = self.pages.lock().ok()?;
+        pages
+            .get(layer as usize)
+            .and_then(|slot| slot.as_ref().map(|page| page.usage))
     }
 
     /// 确保指定图层对应的 2D 图集页已分配。
@@ -324,11 +476,82 @@ impl AtlasTexture {
         if slot.is_some() {
             return Ok(false);
         }
-        let page = AtlasPage::new(gpu, self.kind)?;
+        let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
+        let page = AtlasPage::new(gpu, self.kind, readback_enabled)?;
         *slot = Some(page);
         self.allocated_pages.fetch_add(1, Ordering::AcqRel);
         self.binding_generation.fetch_add(1, Ordering::AcqRel);
         Ok(true)
+    }
+
+    /// 在已有启动合并命令批次 `batch` 内按需懒分配指定图层并录制清零初始化，避免嵌套 `begin_single_time` 死锁。
+    fn ensure_page_allocated_in_batch(
+        &self,
+        gpu: &Gpu,
+        batch: &mut crate::device::StartupUploadBatch<'_>,
+        layer: u32,
+    ) -> Result<bool, GpuError> {
+        if layer >= self.max_layers {
+            return Err(GpuError::Allocation(format!(
+                "atlas layer {layer} is out of range ({} layers)",
+                self.max_layers
+            )));
+        }
+        let mut pages = self
+            .pages
+            .lock()
+            .map_err(|_| GpuError::Allocation("atlas pages lock poisoned".into()))?;
+        if self.freed.load(Ordering::Acquire) {
+            return Err(GpuError::Allocation("atlas texture has been freed".into()));
+        }
+        let slot = &mut pages[layer as usize];
+        if slot.is_some() {
+            return Ok(false);
+        }
+        let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
+        let mut page = AtlasPage::new_uninitialized(gpu, self.kind, readback_enabled)?;
+        // SAFETY: `batch.cmd()` 处于合法录制状态且 `page.image` 刚创建完成。
+        unsafe { AtlasPage::record_clear_to_read(gpu, batch.cmd(), page.image) };
+        page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        *slot = Some(page);
+        self.allocated_pages.fetch_add(1, Ordering::AcqRel);
+        self.binding_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(true)
+    }
+
+    /// 释放指定图层对应的空置图集页并同步扣减已分配页数、显存统计与递增绑定代次。
+    ///
+    /// 调用方须确保该层已不再被任何在飞命令缓冲区采样。若该层原本已分配并成功释放返回 `true`，
+    /// 若越界、尚未分配或图集已整体释放则返回 `false`（幂等）。
+    pub fn free_page(&self, layer: u32) -> bool {
+        if layer >= self.max_layers {
+            return false;
+        }
+        let taken = {
+            let Ok(mut pages) = self.pages.lock() else {
+                return false;
+            };
+            let Some(slot) = pages.get_mut(layer as usize) else {
+                return false;
+            };
+            let page = slot.take();
+            if page.is_some() {
+                self.allocated_pages.fetch_sub(1, Ordering::AcqRel);
+                self.binding_generation.fetch_add(1, Ordering::AcqRel);
+            }
+            page
+        };
+        let Some(page) = taken else {
+            return false;
+        };
+        if self.lifetime.is_alive() {
+            let device = self.lifetime.device();
+            // SAFETY: 设备仍存活且页资源已从槽位独占取出；调用方保证该页不再被在飞命令缓冲区引用。
+            unsafe {
+                page.destroy(device);
+            }
+        }
+        true
     }
 
     /// 返回指定图层的图像视图；若该层越界或尚未按需分配则返回 `None`。
@@ -596,19 +819,55 @@ pub(crate) fn atlas_layer_counts(layers: u32) -> (u32, u32) {
 impl AtlasSet {
     /// 创建覆盖率与彩色两个按需分页图集。
     ///
-    /// `layers` 作为最大层数上限，冷启动仅预热第 0 页（1 页 R8 = 4 MiB + 1 页 RGBA8 = 16 MiB
-    /// = 20 MiB）；RGBA 图集上限为 [`crate::pipeline::EXTERNAL_TEXTURE_BASE`] 层，
+    /// `layers` 作为最大层数上限，冷启动不预分配第 0 页（0 页 R8 + 0 页 RGBA8 = 0 MiB），
+    /// 首次写入对应层时按需懒分配；RGBA 图集上限为 [`crate::pipeline::EXTERNAL_TEXTURE_BASE`] 层，
     /// 因为该绑定剩余槽位属于外部纹理。
     ///
     /// # Errors
     /// 透传 Vulkan 内存分配错误。
     pub fn new(gpu: &Gpu, layers: u32) -> Result<Self, GpuError> {
+        Self::new_with_readback(gpu, layers, default_readback_enabled())
+    }
+
+    /// 按显式读回调试开关创建覆盖率与彩色两个按需分页图集（冷启动不预分配第 0 页）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 内存分配错误。
+    pub fn new_with_readback(
+        gpu: &Gpu,
+        layers: u32,
+        readback_enabled: bool,
+    ) -> Result<Self, GpuError> {
         let (r8_layers, rgba_layers) = atlas_layer_counts(layers);
         Ok(Self {
-            r8: AtlasTexture::new(gpu, AtlasKind::R8, r8_layers)?,
-            rgba: AtlasTexture::new(gpu, AtlasKind::Rgba8, rgba_layers)?,
+            r8: AtlasTexture::new_with_readback(gpu, AtlasKind::R8, r8_layers, readback_enabled)?,
+            rgba: AtlasTexture::new_with_readback(
+                gpu,
+                AtlasKind::Rgba8,
+                rgba_layers,
+                readback_enabled,
+            )?,
             staging: Mutex::new(AtlasStagingState::new()),
         })
+    }
+
+    /// 动态切换后续新分配图集页是否附带 `TRANSFER_SRC` 读回用途标志。
+    pub fn set_readback_enabled(&self, enabled: bool) {
+        self.r8.set_readback_enabled(enabled);
+        self.rgba.set_readback_enabled(enabled);
+    }
+
+    /// 查询当前新分配图集页是否开启 `TRANSFER_SRC` 读回用途标志。
+    #[must_use]
+    pub fn is_readback_enabled(&self) -> bool {
+        self.r8.is_readback_enabled() && self.rgba.is_readback_enabled()
+    }
+
+    /// 释放指定图集类型的单个空置图集页并同步扣减显存统计与递增绑定代次。
+    ///
+    /// 若该层原本已分配并成功释放返回 `true`，若越界或尚未分配返回 `false`。
+    pub fn free_page(&self, kind: AtlasKind, layer: u32) -> bool {
+        self.get(kind).free_page(layer)
     }
 
     /// 返回与 `kind` 匹配的图集引用。
@@ -1005,6 +1264,8 @@ impl AtlasSet {
             }
         }
         if pending.is_empty() {
+            // 第 0 页采用懒分配策略：冷启动尚无已分配页时无需清零显存，但仍标记启动阶段已完成以保持合并批次计数契约。
+            batch.mark_recorded();
             return;
         }
         let cmd = batch.cmd();
@@ -1116,7 +1377,7 @@ impl AtlasSet {
             Vec::with_capacity(layers.len());
         for &(kind, layer) in &layers {
             let atlas = self.get(kind);
-            atlas.ensure_page_allocated(gpu, layer)?;
+            atlas.ensure_page_allocated_in_batch(gpu, batch, layer)?;
             let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
                 return Err(GpuError::Allocation(format!(
                     "atlas page ({kind:?}, {layer}) missing after allocation"
@@ -1596,7 +1857,7 @@ mod tests {
     }
 
     #[test]
-    fn lazy_paging_allocates_page_zero_at_cold_start_and_expands_on_demand() {
+    fn lazy_paging_defers_page_zero_expands_on_demand_and_frees_empty_pages() {
         const MIB: u64 = 1024 * 1024;
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::test_device() else {
@@ -1604,14 +1865,32 @@ mod tests {
         };
 
         let atlases = AtlasSet::new(&gpu, ATLAS_LAYERS).expect("atlas set");
-        // 冷启动仅预热第 0 页：1 页 R8 (4 MiB) + 1 页 RGBA8 (16 MiB) = 20 MiB。
-        assert_eq!(atlases.allocated_page_counts(), (1, 1));
-        assert_eq!(atlases.vram_bytes(), 20 * MIB);
-        assert!(atlases.r8.layer_view(0).is_some());
+        // 冷启动不预分配第 0 页：R8 与 RGBA8 物理页数均为 0，消除空置 16 MiB RGBA8 页。
+        assert_eq!(atlases.allocated_page_counts(), (0, 0));
+        assert_eq!(atlases.vram_bytes(), 0);
+        assert!(atlases.r8.layer_view(0).is_none());
         assert!(atlases.r8.layer_view(1).is_none());
-        assert!(atlases.rgba.layer_view(0).is_some());
+        assert!(atlases.rgba.layer_view(0).is_none());
         assert!(atlases.rgba.layer_view(1).is_none());
         let gen0 = atlases.binding_generation();
+
+        // 首次上传到 R8 第 0 页应按需懒分配该页，同时 RGBA8 仍保持 0 页。
+        let r8_page0 = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            data: vec![0x55; 16],
+        };
+        atlases.upload(&gpu, &r8_page0).expect("upload r8 page 0");
+        assert_eq!(atlases.allocated_page_counts(), (1, 0));
+        assert_eq!(atlases.vram_bytes(), 4 * MIB);
+        assert!(atlases.r8.layer_view(0).is_some());
+        assert!(atlases.rgba.layer_view(0).is_none());
+        let gen_after_r8_0 = atlases.binding_generation();
+        assert!(gen_after_r8_0 > gen0);
 
         // 上传到 R8 第 2 页应按需懒分配该页，同时保持第 1 页未分配。
         let r8_upload = AtlasUpload {
@@ -1624,12 +1903,12 @@ mod tests {
             data: vec![0xAB; 16],
         };
         atlases.upload(&gpu, &r8_upload).expect("upload r8 page 2");
-        assert_eq!(atlases.allocated_page_counts(), (2, 1));
-        assert_eq!(atlases.vram_bytes(), 24 * MIB);
+        assert_eq!(atlases.allocated_page_counts(), (2, 0));
+        assert_eq!(atlases.vram_bytes(), 8 * MIB);
         assert!(atlases.r8.layer_view(1).is_none());
         assert!(atlases.r8.layer_view(2).is_some());
         let gen1 = atlases.binding_generation();
-        assert!(gen1 > gen0);
+        assert!(gen1 > gen_after_r8_0);
 
         let readback = atlases
             .read_layer(&gpu, AtlasKind::R8, 2, 16, 16, 4, 4)
@@ -1640,7 +1919,7 @@ mod tests {
         atlases
             .upload(&gpu, &r8_upload)
             .expect("re-upload r8 page 2");
-        assert_eq!(atlases.allocated_page_counts(), (2, 1));
+        assert_eq!(atlases.allocated_page_counts(), (2, 0));
         assert_eq!(atlases.binding_generation(), gen1);
 
         // 上传到 RGBA8 第 1 页应按需懒分配 RGBA8 页并递增代次。
@@ -1656,10 +1935,42 @@ mod tests {
         atlases
             .upload(&gpu, &rgba_upload)
             .expect("upload rgba page 1");
-        assert_eq!(atlases.allocated_page_counts(), (2, 2));
-        assert_eq!(atlases.vram_bytes(), 40 * MIB);
+        assert_eq!(atlases.allocated_page_counts(), (2, 1));
+        assert_eq!(atlases.vram_bytes(), 24 * MIB);
+        assert!(atlases.rgba.layer_view(0).is_none());
         assert!(atlases.rgba.layer_view(1).is_some());
-        assert!(atlases.binding_generation() > gen1);
+        let gen2 = atlases.binding_generation();
+        assert!(gen2 > gen1);
+
+        // 通过 `free_page` 释放空置 RGBA8 页并同步扣减显存统计、递增绑定代次。
+        assert!(atlases.free_page(AtlasKind::Rgba8, 1));
+        assert!(!atlases.free_page(AtlasKind::Rgba8, 1));
+        assert!(!atlases.free_page(AtlasKind::R8, ATLAS_LAYERS));
+        assert_eq!(atlases.allocated_page_counts(), (2, 0));
+        assert_eq!(atlases.vram_bytes(), 8 * MIB);
+        assert!(atlases.rgba.layer_view(1).is_none());
+        let gen3 = atlases.binding_generation();
+        assert!(gen3 > gen2);
+
+        // 释放后再次上传到同一层可正常重新分配并读回最新像素。
+        let rgba_reupload = AtlasUpload {
+            kind: AtlasKind::Rgba8,
+            layer: 1,
+            x: 4,
+            y: 4,
+            width: 2,
+            height: 2,
+            data: [0x44, 0x55, 0x66, 0xFF].repeat(4),
+        };
+        atlases
+            .upload(&gpu, &rgba_reupload)
+            .expect("re-upload rgba page 1 after free_page");
+        assert_eq!(atlases.allocated_page_counts(), (2, 1));
+        assert_eq!(atlases.vram_bytes(), 24 * MIB);
+        let rgba_readback = atlases
+            .read_layer(&gpu, AtlasKind::Rgba8, 1, 4, 4, 2, 2)
+            .expect("readback rgba page 1");
+        assert_eq!(rgba_readback, rgba_reupload.data);
 
         // 幂等释放后页数与显存统计归零。
         atlases.free();
@@ -1667,6 +1978,75 @@ mod tests {
         assert_eq!(atlases.allocated_page_counts(), (0, 0));
         assert_eq!(atlases.vram_bytes(), 0);
         assert!(atlases.r8.layer_view(0).is_none());
+        gpu.destroy();
+    }
+
+    #[test]
+    fn runtime_atlas_page_omits_transfer_src_unless_readback_enabled() {
+        let runtime_usage = default_atlas_page_usage();
+        assert!(runtime_usage.contains(vk::ImageUsageFlags::SAMPLED));
+        assert!(runtime_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        assert!(
+            !runtime_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC),
+            "runtime atlas pages must omit TRANSFER_SRC to preserve hardware compression"
+        );
+        assert_eq!(atlas_page_usage(false), runtime_usage);
+        assert!(atlas_page_usage(true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        // 关闭读回开关时，实际创建的图集页不包含 `TRANSFER_SRC`。
+        let atlases = AtlasSet::new_with_readback(&gpu, 4, false).expect("runtime atlas set");
+        assert!(!atlases.is_readback_enabled());
+        let upload_page0 = AtlasUpload {
+            kind: AtlasKind::Rgba8,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            data: [0x10, 0x20, 0x30, 0xFF].repeat(4),
+        };
+        atlases
+            .upload(&gpu, &upload_page0)
+            .expect("upload page 0 without transfer_src");
+        let page0_usage = atlases
+            .rgba
+            .page_usage(0)
+            .expect("page 0 should be allocated");
+        assert!(!page0_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(page0_usage.contains(vk::ImageUsageFlags::SAMPLED));
+        assert!(page0_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+
+        // 打开运行期调试读回开关后，新分配的图集页按需附加 `TRANSFER_SRC` 且可完整读回。
+        atlases.set_readback_enabled(true);
+        assert!(atlases.is_readback_enabled());
+        let upload_page1 = AtlasUpload {
+            kind: AtlasKind::Rgba8,
+            layer: 1,
+            x: 2,
+            y: 2,
+            width: 2,
+            height: 2,
+            data: [0xAA, 0xBB, 0xCC, 0xFF].repeat(4),
+        };
+        atlases
+            .upload(&gpu, &upload_page1)
+            .expect("upload page 1 with transfer_src");
+        let page1_usage = atlases
+            .rgba
+            .page_usage(1)
+            .expect("page 1 should be allocated");
+        assert!(page1_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        let readback = atlases
+            .read_layer(&gpu, AtlasKind::Rgba8, 1, 2, 2, 2, 2)
+            .expect("readback page 1");
+        assert_eq!(readback, upload_page1.data);
+
+        atlases.free();
         gpu.destroy();
     }
 }

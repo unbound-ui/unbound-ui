@@ -16,7 +16,7 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
 };
 
 /// 掩码字符（U+25CF 实心圆点）。以转义书写，避免在源码里引入非 ASCII 字面量。
@@ -252,37 +252,46 @@ impl UiWidget for PasswordBoxDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                if desc.reveal_rect().contains_point(*pos) {
-                    state.toggle_reveal();
-                    true
-                } else {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    if desc.reveal_rect().contains_point(*pos) {
+                        state.toggle_reveal();
+                        true
+                    } else {
+                        true
+                    }
+                }
+                WidgetInputEvent::TextInput(text) => {
+                    state.insert_text(text);
                     true
                 }
-            }
-            WidgetInputEvent::TextInput(text) => {
-                state.insert_text(text);
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
-                // 避免 `KeyChord` 归一化小写吞掉大写字母或与桌面文本投递产生重复插入。
-                if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
-                {
-                    false
-                } else {
-                    state.handle_key(chord)
+                WidgetInputEvent::KeyDown(chord) => {
+                    // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
+                    // 避免 `KeyChord` 归一化小写吞掉大写字母或与桌面文本投递产生重复插入。
+                    if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                    {
+                        false
+                    } else {
+                        state.handle_key(chord)
+                    }
                 }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

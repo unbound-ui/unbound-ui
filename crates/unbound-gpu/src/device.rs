@@ -73,6 +73,21 @@ fn choose_memory_type(types: &[vk::MemoryType], bits: u32, kind: MemoryKind) -> 
     }
 }
 
+/// 为跨 API / 外部显存句柄选择驱动兼容的内存类型索引（带多级回退探测）。
+///
+/// 优先选择设备本地内存（`DEVICE_LOCAL`）；若外部句柄的 `memoryTypeBits` 仅允许宿主可见
+/// 或其他驱动特定堆，则依次回退至 `HOST_VISIBLE | HOST_COHERENT` 与首个被允许的合法位索引。
+#[must_use]
+pub fn choose_external_memory_type(types: &[vk::MemoryType], bits: u32) -> Option<u32> {
+    choose_memory_type(types, bits, MemoryKind::DeviceLocal)
+        .or_else(|| choose_memory_type(types, bits, MemoryKind::HostVisible))
+        .or_else(|| {
+            (0..types.len())
+                .find(|&index| index < 32 && (bits & (1u32 << index)) != 0)
+                .map(|index| index as u32)
+        })
+}
+
 /// 渲染器与驱动协商启用的全部能力快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuFeatures {
@@ -879,6 +894,35 @@ impl Default for GpuConfig {
     }
 }
 
+/// 保守 GPU 恢复路径剥离的非必需呈现扩展列表。
+///
+/// 发生 `VK_ERROR_DEVICE_LOST` 后重建设备时移除这 4 项扩展，避免再次触发
+/// 驱动侧呈现步调或交换链维护扩展的兼容问题。
+pub const CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS: &[&str] = &[
+    "VK_EXT_present_mode_fifo_latest_ready",
+    "VK_KHR_present_mode_fifo_latest_ready",
+    "VK_KHR_present_wait",
+    "VK_EXT_swapchain_maintenance1",
+];
+
+/// 从设备扩展请求列表中就地剥离保守 GPU 恢复禁用的非必需呈现扩展。
+pub fn strip_optional_present_extensions(device_extensions: &mut Vec<String>) {
+    device_extensions.retain(|ext| {
+        !CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS
+            .iter()
+            .any(|stripped| ext == stripped)
+    });
+}
+
+impl GpuConfig {
+    /// 返回剥离全部非必需呈现扩展后的保守恢复配置。
+    #[must_use]
+    pub fn without_optional_present_extensions(mut self) -> Self {
+        strip_optional_present_extensions(&mut self.device_extensions);
+        self
+    }
+}
+
 /// Vulkan 设备的共享句柄，使生命周期长于 [`Gpu`] 的对象仍能安全释放自身。
 ///
 /// Vulkan 要求所有子对象必须在设备之前销毁。图集以 `Arc` 形式交给应用层，
@@ -1223,6 +1267,7 @@ pub fn is_optional_device_extension(name: &str) -> bool {
             | "VK_KHR_external_semaphore_win32"
             | "VK_KHR_win32_keyed_mutex"
             | "VK_EXT_memory_budget"
+            | "VK_KHR_incremental_present"
     )
 }
 
@@ -1487,6 +1532,9 @@ impl Gpu {
         let requested_device_extensions = {
             let mut exts = config.device_extensions.clone();
             push_unique(&mut exts, "VK_EXT_memory_budget");
+            if exts.iter().any(|e| e == "VK_KHR_swapchain") {
+                push_unique(&mut exts, "VK_KHR_incremental_present");
+            }
             #[cfg(windows)]
             {
                 push_unique(&mut exts, "VK_KHR_external_memory_win32");
@@ -2477,6 +2525,12 @@ impl Gpu {
     #[must_use]
     pub fn memory_type_index_for_bits(&self, bits: u32, kind: MemoryKind) -> Option<u32> {
         choose_memory_type(self.memory_types(), bits, kind)
+    }
+
+    /// 为外部显存导入句柄查找驱动兼容的内存类型索引（优先设备本地，缺失时安全回退）。
+    #[must_use]
+    pub fn external_memory_type_index_for_bits(&self, bits: u32) -> Option<u32> {
+        choose_external_memory_type(self.memory_types(), bits)
     }
 
     /// 创建缓冲区并绑定其设备内存。
@@ -3926,5 +3980,73 @@ mod tests {
             Err(GpuError::UnsupportedFeatures(ref list))
                 if list.as_slice() == ["VK_KHR_external_semaphore_win32"]
         ));
+    }
+
+    #[test]
+    fn conservative_recovery_strips_all_four_optional_present_extensions() {
+        let config = GpuConfig {
+            app_name: "Unbound App (Recovered)".to_string(),
+            instance_extensions: vec![
+                "VK_KHR_surface".to_string(),
+                "VK_KHR_win32_surface".to_string(),
+            ],
+            device_extensions: vec![
+                "VK_KHR_swapchain".to_string(),
+                "VK_EXT_swapchain_maintenance1".to_string(),
+                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+                "VK_KHR_present_wait".to_string(),
+                "VK_KHR_dynamic_rendering".to_string(),
+                "VK_KHR_synchronization2".to_string(),
+            ],
+            ..Default::default()
+        }
+        .without_optional_present_extensions();
+
+        assert_eq!(
+            config.device_extensions,
+            vec![
+                "VK_KHR_swapchain".to_string(),
+                "VK_KHR_dynamic_rendering".to_string(),
+                "VK_KHR_synchronization2".to_string(),
+            ]
+        );
+        for stripped in CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS {
+            assert!(
+                !config.device_extensions.iter().any(|e| e == stripped),
+                "conservative recovery config must strip {stripped}"
+            );
+        }
+
+        let mut instance_exts = config.instance_extensions.clone();
+        resolve_instance_extension_dependencies(&mut instance_exts, &config.device_extensions);
+        let has_surface_maint = instance_exts
+            .iter()
+            .any(|e| e == "VK_EXT_surface_maintenance1");
+        let has_caps2 = instance_exts
+            .iter()
+            .any(|e| e == "VK_KHR_get_surface_capabilities2");
+        assert!(!has_surface_maint);
+        assert!(!has_caps2);
+
+        let all_available_dev_exts = vec![
+            "VK_KHR_swapchain".to_string(),
+            "VK_EXT_swapchain_maintenance1".to_string(),
+            "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+            "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+            "VK_KHR_present_wait".to_string(),
+            "VK_KHR_present_id".to_string(),
+            "VK_KHR_dynamic_rendering".to_string(),
+            "VK_KHR_synchronization2".to_string(),
+        ];
+        let resolved = resolve_device_extensions(
+            &config.device_extensions,
+            &all_available_dev_exts,
+            &instance_exts,
+            vk::API_VERSION_1_3,
+        );
+        assert!(resolved.missing_required.is_empty());
+        assert_eq!(resolved.enabled, vec!["VK_KHR_swapchain".to_string()]);
+        assert!(!resolved.enabled.iter().any(|e| e == "VK_KHR_present_id"));
     }
 }

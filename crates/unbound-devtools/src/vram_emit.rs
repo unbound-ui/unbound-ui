@@ -17,6 +17,7 @@ use unbound_gpu::{
 use unbound_icons::FluentIcon;
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use super::emit::{
@@ -755,36 +756,38 @@ enum VramVisibleRow {
     },
 }
 
+fn sub_item_matches_query(matcher: &SearchMatcher, item: &VramSubItem, query: &str) -> bool {
+    let fields = [
+        SearchField::new(&item.label, 100),
+        SearchField::new(&item.meta, 80),
+    ];
+    matcher.match_fields(&fields, query).is_some()
+}
+
 fn resource_matches_query(
+    matcher: &SearchMatcher,
     res: &VramResourceSummary,
-    query_lower: &str,
+    query: &str,
     sub_items: Option<&[VramSubItem]>,
     strings: &DevToolsStrings,
 ) -> bool {
-    if query_lower.is_empty() {
-        return true;
-    }
-    if let Some(lbl) = res.debug_label.as_deref()
-        && lbl.to_ascii_lowercase().contains(query_lower)
-    {
+    if query.is_empty() {
         return true;
     }
     let display = format_vram_resource_display_name(res, strings);
-    if display.to_ascii_lowercase().contains(query_lower) {
-        return true;
-    }
-    if res.format.to_ascii_lowercase().contains(query_lower) {
-        return true;
-    }
     let id_str = format!("#{}", res.id);
-    if id_str.contains(query_lower) {
+    let fields = [
+        SearchField::new(res.debug_label.as_deref().unwrap_or(""), 100),
+        SearchField::new(&display, 90),
+        SearchField::new(&res.format, 70),
+        SearchField::new(&id_str, 60),
+    ];
+    if matcher.match_fields(&fields, query).is_some() {
         return true;
     }
     if let Some(items) = sub_items {
         for item in items {
-            if item.label.to_ascii_lowercase().contains(query_lower)
-                || item.meta.to_ascii_lowercase().contains(query_lower)
-            {
+            if sub_item_matches_query(matcher, item, query) {
                 return true;
             }
         }
@@ -821,7 +824,8 @@ fn filtered_sorted_resource_indices(
     state: &VramInspectorState,
     strings: &DevToolsStrings,
 ) -> Vec<usize> {
-    let query_lower = state.search_query.trim().to_ascii_lowercase();
+    let query = state.search_query.trim();
+    let matcher = SearchMatcher::new();
     let mut indices: Vec<usize> = snapshot
         .resources
         .iter()
@@ -832,7 +836,7 @@ fn filtered_sorted_resource_indices(
             {
                 return false;
             }
-            resource_matches_query(res, &query_lower, None, strings)
+            resource_matches_query(&matcher, res, query, None, strings)
         })
         .map(|(i, _)| i)
         .collect();
@@ -854,8 +858,9 @@ fn build_visible_rows(
     state: &DevToolsState,
     strings: &DevToolsStrings,
 ) -> Vec<VramVisibleRow> {
-    let query_lower = state.vram.search_query.trim().to_ascii_lowercase();
-    let search_active = !query_lower.is_empty();
+    let query = state.vram.search_query.trim();
+    let search_active = !query.is_empty();
+    let matcher = SearchMatcher::new();
 
     if state.vram.view_mode == VramViewMode::List {
         let mut indices: Vec<usize> = snapshot
@@ -869,7 +874,7 @@ fn build_visible_rows(
                     return false;
                 }
                 let subs = snapshot.vram_sub_items_slice(res.id);
-                resource_matches_query(res, &query_lower, subs, strings)
+                resource_matches_query(&matcher, res, query, subs, strings)
             })
             .map(|(i, _)| i)
             .collect();
@@ -909,8 +914,9 @@ fn build_visible_rows(
             .filter(|(_, r)| r.category == cat)
             .filter(|(_, r)| {
                 resource_matches_query(
+                    &matcher,
                     r,
-                    &query_lower,
+                    query,
                     snapshot.vram_sub_items_slice(r.id),
                     strings,
                 )
@@ -977,10 +983,7 @@ fn build_visible_rows(
                 let matching: Vec<u32> = if search_active {
                     subs.iter()
                         .enumerate()
-                        .filter(|(_, item)| {
-                            item.label.to_ascii_lowercase().contains(&query_lower)
-                                || item.meta.to_ascii_lowercase().contains(&query_lower)
-                        })
+                        .filter(|(_, item)| sub_item_matches_query(&matcher, item, query))
                         .map(|(i, _)| i as u32)
                         .collect()
                 } else {
@@ -1034,8 +1037,9 @@ fn build_visible_rows_with_subs(
     state: &DevToolsState,
     strings: &DevToolsStrings,
 ) -> Vec<VramVisibleRow> {
-    let query_lower = state.vram.search_query.trim().to_ascii_lowercase();
-    let search_active = !query_lower.is_empty();
+    let query = state.vram.search_query.trim();
+    let search_active = !query.is_empty();
+    let matcher = SearchMatcher::new();
 
     if state.vram.view_mode == VramViewMode::List {
         let mut indices: Vec<usize> = ctx
@@ -1050,7 +1054,7 @@ fn build_visible_rows_with_subs(
                     return false;
                 }
                 let subs = ctx.sub_items_map.get(&res.id).map(|s| s.as_ref());
-                resource_matches_query(res, &query_lower, subs, strings)
+                resource_matches_query(&matcher, res, query, subs, strings)
             })
             .map(|(i, _)| i)
             .collect();
@@ -1091,7 +1095,7 @@ fn build_visible_rows_with_subs(
             .filter(|(_, r)| r.category == cat)
             .filter(|(_, r)| {
                 let subs = ctx.sub_items_map.get(&r.id).map(|s| s.as_ref());
-                resource_matches_query(r, &query_lower, subs, strings)
+                resource_matches_query(&matcher, r, query, subs, strings)
             })
             .map(|(i, _)| i)
             .collect();
@@ -1155,10 +1159,7 @@ fn build_visible_rows_with_subs(
                 let matching: Vec<u32> = if search_active {
                     subs.iter()
                         .enumerate()
-                        .filter(|(_, item)| {
-                            item.label.to_ascii_lowercase().contains(&query_lower)
-                                || item.meta.to_ascii_lowercase().contains(&query_lower)
-                        })
+                        .filter(|(_, item)| sub_item_matches_query(&matcher, item, query))
                         .map(|(i, _)| i as u32)
                         .collect()
                 } else {
@@ -4813,8 +4814,9 @@ mod tests {
 
         let toast_bg = emitted
             .output
-            .primitives
+            .overlays
             .iter()
+            .flat_map(|ov| ov.primitives.iter())
             .find(|p| {
                 p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
                     && p.size[0] >= 80.0

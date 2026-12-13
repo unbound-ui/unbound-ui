@@ -42,7 +42,7 @@ pub(super) struct EmitCtx {
 }
 
 /// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域。
-pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
+pub(crate) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
     if z_base > 0 {
         let is_portal = i32::from(z_base) >= PORTAL_Z_BASE;
         for prim in &mut out.primitives {
@@ -74,6 +74,7 @@ pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
 enum MeasurableText<'a> {
     Plain(&'a str, &'a TextStyle),
     Rich(&'a unbound_widgets::RichTextLineDesc),
+    Alert(&'a unbound_widgets::AlertDesc),
 }
 
 fn build_measurable_text_map(
@@ -88,6 +89,11 @@ fn build_measurable_text_map(
             WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
                 Some((entry.node, MeasurableText::Rich(desc)))
             }
+            WidgetSpec::UiWidget(w) => w
+                .as_any()
+                .downcast_ref::<unbound_widgets::AlertDesc>()
+                .filter(|desc| desc.rect.height() <= 0.0)
+                .map(|desc| (entry.node, MeasurableText::Alert(desc))),
             _ => None,
         })
         .collect()
@@ -137,6 +143,7 @@ fn measure_text_node(
                 shaped.height.max(min_h).ceil(),
             )
         }
+        MeasurableText::Alert(desc) => desc.measure_for_width(width, text_engine),
     }
 }
 
@@ -196,6 +203,7 @@ fn solve_pending_layout(
 impl<A: Application> AppRuntime<A> {
     /// 求解延迟控件布局并按控件族分派图元发射。
     pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
+        self.last_frame_ran_layout = false;
         self.caret_blink.begin_frame();
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -220,6 +228,7 @@ impl<A: Application> AppRuntime<A> {
             self.last_layout_stats =
                 self.layout
                     .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
+            self.last_frame_ran_layout = true;
             self.world.clear_dirty();
             self.resolve_frame_avoidance_exclusion_zones();
             self.has_active_avoidance_animations = false;
@@ -258,6 +267,7 @@ impl<A: Application> AppRuntime<A> {
                     None,
                 );
                 self.layout_initialized = true;
+                self.last_frame_ran_layout = true;
             } else if !dirty_boundaries.is_empty() {
                 self.last_layout_stats = solve_pending_layout(
                     &mut self.layout,
@@ -268,6 +278,7 @@ impl<A: Application> AppRuntime<A> {
                     font_scale,
                     Some(&dirty_boundaries),
                 );
+                self.last_frame_ran_layout = true;
             } else {
                 self.last_layout_stats = LayoutStats::default();
             }
@@ -283,6 +294,8 @@ impl<A: Application> AppRuntime<A> {
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
 
         self.mounted_widgets.clear();
+        self.active_tick_widgets.clear();
+        self.retained_anim_slots.clear();
         self.focusable_containers.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();
@@ -299,6 +312,13 @@ impl<A: Application> AppRuntime<A> {
         self.active_address_bars.clear();
         self.frame_address_bar_overlays.clear();
         self.active_search_boxes.clear();
+        let capture_exploded_layers =
+            self.exploded_view.is_active() && !self.exploded_view.is_frozen();
+        if capture_exploded_layers {
+            self.exploded_raw_prim_tags.clear();
+            self.exploded_raw_canvas_tags.clear();
+            self.exploded_raw_region_tags.clear();
+        }
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
@@ -328,6 +348,8 @@ impl<A: Application> AppRuntime<A> {
                 continue;
             }
             let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
+            let prims_before = self.collector.primitives.len();
+            let canvas_before = self.collector.canvas_primitives.len();
             let regions_before = self.collector.regions.len();
             let hit_owners_before = self.collector.hit_owners.len();
             if is_tooltip_entry {
@@ -385,14 +407,9 @@ impl<A: Application> AppRuntime<A> {
                 .set_active_z_guard(Some((entry.z_base, crate::z_band_for_base(entry.z_base))));
             match &entry.spec {
                 WidgetSpec::UiWidget(..) => self.emit_ui_widget(entry, ctx),
-                WidgetSpec::Button(..) => self.emit_button(entry, ctx),
-                WidgetSpec::Checkbox(..) => self.emit_checkbox(entry, ctx),
-                WidgetSpec::Switch(..) => self.emit_switch(entry, ctx),
-                WidgetSpec::Slider(..) => self.emit_slider(entry, ctx),
                 WidgetSpec::Progress { .. } => self.emit_progress(entry, ctx),
                 WidgetSpec::Badge(..) => self.emit_badge(entry, ctx),
                 WidgetSpec::Divider(..) => self.emit_divider(entry, ctx),
-                WidgetSpec::Alert(..) => self.emit_alert(entry, ctx),
                 WidgetSpec::Image(..) => self.emit_image(entry, ctx),
                 WidgetSpec::ProceduralGrid(..) => self.emit_procedural_grid(entry, ctx),
                 WidgetSpec::GradientSurface(..) => self.emit_gradient_surface(entry, ctx),
@@ -426,9 +443,7 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::CustomViewport(..) => self.emit_custom_viewport(entry, ctx),
                 WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
                 WidgetSpec::TreeView(..) => self.emit_tree_view(entry, ctx),
-                WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
                 WidgetSpec::ColumnHeaderBar(..) => self.emit_column_header_bar(entry, ctx),
-                WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
                 WidgetSpec::ContextMenu(..) => self.emit_context_menu(entry, ctx),
@@ -488,10 +503,56 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.regions.truncate(regions_before);
                 self.collector.hit_owners.truncate(hit_owners_before);
             }
+            if capture_exploded_layers {
+                let prims_after = self.collector.primitives.len();
+                let canvas_after = self.collector.canvas_primitives.len();
+                let regions_after = self.collector.regions.len();
+                if prims_after > prims_before
+                    || canvas_after > canvas_before
+                    || regions_after > regions_before
+                {
+                    let depth = self.world.get(entry.node).map(|n| n.depth).unwrap_or(0);
+                    let tag = crate::exploded_view::RawLayerTag {
+                        z_band: unbound_devtools::ExplodedZBand::from_z(entry.z_base),
+                        z_base: entry.z_base,
+                        depth,
+                        node: entry.node,
+                    };
+                    if prims_after > prims_before {
+                        self.exploded_raw_prim_tags.resize(prims_after, tag);
+                    }
+                    if canvas_after > canvas_before {
+                        self.exploded_raw_canvas_tags.resize(canvas_after, tag);
+                    }
+                    if regions_after > regions_before {
+                        self.exploded_raw_region_tags.resize(regions_after, tag);
+                    }
+                }
+            }
         }
         self.collector.set_active_z_guard(None);
+        let post_menu_prims_before = self.collector.primitives.len();
+        let post_menu_regions_before = self.collector.regions.len();
         self.emit_builtin_text_context_menu(raster_scale);
         self.emit_active_context_menu_tooltip();
+        if capture_exploded_layers {
+            let post_prims_after = self.collector.primitives.len();
+            let post_regions_after = self.collector.regions.len();
+            let popup_tag = crate::exploded_view::RawLayerTag {
+                z_band: unbound_devtools::ExplodedZBand::Popup,
+                z_base: 10_000,
+                depth: 0,
+                node: unbound_world::no_node(),
+            };
+            if post_prims_after > post_menu_prims_before {
+                self.exploded_raw_prim_tags
+                    .resize(post_prims_after, popup_tag);
+            }
+            if post_regions_after > post_menu_regions_before {
+                self.exploded_raw_region_tags
+                    .resize(post_regions_after, popup_tag);
+            }
+        }
         for stale_key in self.registered_address_bar_overlays.drain() {
             if !self.frame_address_bar_overlays.contains(&stale_key) {
                 self.overlays.unregister_hub_overlay(stale_key);

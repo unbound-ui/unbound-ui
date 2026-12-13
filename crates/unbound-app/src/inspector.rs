@@ -886,6 +886,8 @@ impl Inspector {
                         has_violation: violation_keys.contains(&key),
                         is_hidden,
                         is_portal,
+                        exploded_layer: 0,
+                        z_band: unbound_devtools::ExplodedZBand::Flow,
                     });
                 }
 
@@ -1328,6 +1330,8 @@ fn build_projected_fallback_nodes(
                 has_violation: violation_keys.contains(&id),
                 is_hidden,
                 is_portal: false,
+                exploded_layer: 0,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
             for &child in children.iter().rev() {
                 stack.push((child, Some(id), depth.saturating_add(1)));
@@ -1369,6 +1373,8 @@ fn build_projected_fallback_nodes(
                 has_violation: false,
                 is_hidden: false,
                 is_portal: false,
+                exploded_layer: 0,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
             synthetic_root
         };
@@ -1405,6 +1411,8 @@ fn build_projected_fallback_nodes(
                 has_violation: violation_keys.contains(&key),
                 is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
                 is_portal,
+                exploded_layer: 0,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
         }
     }
@@ -1459,6 +1467,8 @@ fn build_projected_selected_detail(
         a11y: build_a11y_info(node.key, semantics),
         missing_a11y_reason: None,
         primitive_count: node.primitive_count,
+        exploded_layer: node.exploded_layer,
+        z_band: node.z_band,
     }
 }
 
@@ -1548,6 +1558,8 @@ fn build_selected_detail(
         a11y,
         missing_a11y_reason,
         primitive_count,
+        exploded_layer: 0,
+        z_band: unbound_devtools::ExplodedZBand::Flow,
     }
 }
 
@@ -2481,6 +2493,8 @@ mod tests {
                     has_violation: false,
                     is_hidden: false,
                     is_portal: false,
+                    exploded_layer: 0,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
                 DevToolsNodeItem {
                     key: 2,
@@ -2497,6 +2511,8 @@ mod tests {
                     has_violation: false,
                     is_hidden: false,
                     is_portal: false,
+                    exploded_layer: 0,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
                 DevToolsNodeItem {
                     key: 3,
@@ -2513,6 +2529,8 @@ mod tests {
                     has_violation: true,
                     is_hidden: false,
                     is_portal: false,
+                    exploded_layer: 0,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
             ],
             violations: vec![ViolationEntry {

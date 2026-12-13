@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -42,9 +42,16 @@ use crate::local_package::{
 use crate::network::mirror::{MirrorHealthTracker, build_rewrite_candidates_with_health};
 use crate::network::profile::SharedNetworkProfile;
 use crate::network::transport::{
-    DownloadChunkCallback, FileDownloadResponse, HttpDownloadResponse, MirrorHttpClient,
+    DEFAULT_DOWNLOAD_CONNECTIONS, DEFAULT_MIN_CHUNKED_BYTES, DownloadChunkCallback,
+    FileDownloadResponse, HttpDownloadResponse, MAX_DOWNLOAD_CONNECTIONS, MirrorHttpClient,
     MirrorRequestOptions, ResumableDownloadRequest, RetryPolicy,
 };
+
+/// 增量更新多文件并发下载默认线程数。
+pub const DEFAULT_MAX_CONCURRENT_FILES: usize = 4;
+
+/// 增量更新多文件并发下载最大线程数上限。
+pub const MAX_CONCURRENT_FILES: usize = 8;
 use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
 
 /// 制品下载抽象接缝（生产环境绑定 [`MirrorHttpClient`]，单测可注入内存/回环桩实现零外网确定性验证）。
@@ -298,6 +305,10 @@ pub struct IncrementalUpdateRequest {
     pub signature_verifier: Option<Arc<dyn ManifestSignatureVerifier + Send + Sync>>,
     /// 当增量清单不可用时的可选整包兜底信息。
     pub full_package_fallback: Option<FullPackageFallback>,
+    /// 多文件增量/单文件归档并发下载最大线程数（`0` 或未设置时按默认 [`DEFAULT_MAX_CONCURRENT_FILES`]）。
+    pub max_concurrent_downloads: usize,
+    /// 单文件多线程 HTTP `Range` 分片并发连接数（`0` 时按默认 [`DEFAULT_DOWNLOAD_CONNECTIONS`]）。
+    pub max_connections_per_file: usize,
 }
 
 impl std::fmt::Debug for IncrementalUpdateRequest {
@@ -1119,7 +1130,6 @@ impl UpdateCoordinator {
         );
 
         let started_at = Instant::now();
-        let mut completed_bytes: u64 = 0;
         let mut actual_downloaded_bytes: u64 = 0;
 
         let mut prepared_files: Vec<(String, Vec<u8>, String, bool)> = Vec::new();
@@ -1141,8 +1151,8 @@ impl UpdateCoordinator {
             .map(|f| (f.path.as_str(), f.component.as_str()))
             .collect();
 
+        let mut download_actions: Vec<&PlanAction> = Vec::new();
         for action in &plan.actions {
-            ensure_not_paused_or_cancelled(handle)?;
             match action {
                 PlanAction::Skip { path, .. } => {
                     skipped_count += 1;
@@ -1153,122 +1163,283 @@ impl UpdateCoordinator {
                 PlanAction::Remove { path } => {
                     removed_files.push(path.clone());
                 }
-                PlanAction::ApplyDelta {
-                    path,
-                    delta,
-                    fallback_full,
-                } => {
-                    let delta_cache_path = cache_artifact_path(
-                        &downloads_dir,
-                        &delta.patch_sha256,
-                        &format!("{path}.pjdelta"),
-                    );
-                    let dl_req = build_resumable_request(
-                        delta_cache_path,
-                        Some(delta.patch_sha256.clone()),
-                        Some(delta.patch_size),
-                        &manifest.version,
-                        handle,
-                    );
-                    let mut chunk_cb =
-                        |chunk_done: u64, _item_total: Option<u64>, mirror: Option<&str>| {
-                            let agg = completed_bytes.saturating_add(chunk_done);
-                            let speed = compute_speed(agg, started_at);
-                            self.update_job_context(
-                                job_id,
-                                None,
-                                Some(agg),
-                                Some(Some(total_expected.max(agg))),
-                                Some(mirror.map(ToOwned::to_owned)),
-                                None,
-                            );
-                            self.reporter.report(UpdateProgressSnapshot::new(
-                                job_id,
-                                UpdateProgressPhase::Downloading,
-                                agg,
-                                Some(total_expected.max(agg)),
-                                speed,
-                                format!("downloading delta for {path}"),
-                                mirror.map(ToOwned::to_owned),
-                            ));
-                        };
-
-                    let delta_attempt = (|| -> UpdaterResult<(Vec<u8>, u64)> {
-                        let resp = fetcher.download_to_file_resumable(
-                            &delta.patch_url,
-                            &dl_req,
-                            Some(&mut chunk_cb),
-                        )?;
-                        let patch_bytes = fs::read(&resp.dest_path)?;
-                        verify_sha256(&delta.patch_url, &patch_bytes, &delta.patch_sha256)?;
-                        let local_path = req.app_dir.join(path);
-                        let old_bytes = fs::read(&local_path)?;
-                        let reconstructed = apply_delta(&old_bytes, &patch_bytes)?;
-                        verify_sha256(path, &reconstructed, &delta.target_sha256)?;
-                        Ok((reconstructed, resp.total_bytes))
-                    })();
-
-                    match delta_attempt {
-                        Ok((reconstructed, patch_len)) => {
-                            completed_bytes = completed_bytes.saturating_add(delta.patch_size);
-                            actual_downloaded_bytes =
-                                actual_downloaded_bytes.saturating_add(patch_len);
-                            prepared_files.push((
-                                path.clone(),
-                                reconstructed,
-                                fallback_full.sha256.clone(),
-                                fallback_full.executable,
-                            ));
-                            delta_applied_paths.push(path.clone());
-                        }
-                        Err(UpdaterError::Cancelled) => return Err(UpdaterError::Cancelled),
-                        Err(UpdaterError::Paused) => return Err(UpdaterError::Paused),
-                        Err(_) => {
-                            // 差分失败自动降级单文件归档下载（仍走持久化缓存与断点续传）
-                            let (bytes, dl_len) = self.download_single_file_archive(
-                                fetcher,
-                                fallback_full,
-                                &downloads_dir,
-                                &manifest.version,
-                                handle,
-                                completed_bytes,
-                                total_expected,
-                                started_at,
-                            )?;
-                            completed_bytes =
-                                completed_bytes.saturating_add(fallback_full.archive_size);
-                            actual_downloaded_bytes =
-                                actual_downloaded_bytes.saturating_add(dl_len);
-                            prepared_files.push((
-                                path.clone(),
-                                bytes,
-                                fallback_full.sha256.clone(),
-                                fallback_full.executable,
-                            ));
-                            fallback_single_file_paths.push(path.clone());
-                        }
-                    }
+                PlanAction::ApplyDelta { .. } | PlanAction::DownloadFull { .. } => {
+                    download_actions.push(action);
                 }
-                PlanAction::DownloadFull { file } => {
-                    let (bytes, dl_len) = self.download_single_file_archive(
-                        fetcher,
-                        file,
-                        &downloads_dir,
-                        &manifest.version,
-                        handle,
-                        completed_bytes,
-                        total_expected,
-                        started_at,
-                    )?;
-                    completed_bytes = completed_bytes.saturating_add(file.archive_size);
-                    actual_downloaded_bytes = actual_downloaded_bytes.saturating_add(dl_len);
-                    prepared_files.push((
-                        file.path.clone(),
-                        bytes,
-                        file.sha256.clone(),
-                        file.executable,
+            }
+        }
+
+        enum DownloadedActionKind {
+            Delta,
+            FallbackSingleFile,
+            FullFile,
+        }
+
+        struct DownloadedActionOutcome {
+            path: String,
+            content: Vec<u8>,
+            expected_sha256: String,
+            executable: bool,
+            downloaded_len: u64,
+            kind: DownloadedActionKind,
+        }
+
+        let max_connections = effective_connections_per_file(req.max_connections_per_file);
+        if !download_actions.is_empty() {
+            let task_count = download_actions.len();
+            let worker_count =
+                effective_concurrent_files(req.max_concurrent_downloads).min(task_count);
+            let per_file_bytes: Vec<AtomicU64> =
+                (0..task_count).map(|_| AtomicU64::new(0)).collect();
+            let next_task = AtomicUsize::new(0);
+            let abort_flag = AtomicBool::new(false);
+            let slots: Mutex<Vec<Option<UpdaterResult<DownloadedActionOutcome>>>> =
+                Mutex::new((0..task_count).map(|_| None).collect());
+
+            let report_slot_progress =
+                |slot: usize, item_done: u64, mirror: Option<&str>, detail: String| {
+                    per_file_bytes[slot].store(item_done, Ordering::Relaxed);
+                    let agg: u64 = per_file_bytes
+                        .iter()
+                        .map(|b| b.load(Ordering::Relaxed))
+                        .sum();
+                    let speed = compute_speed(agg, started_at);
+                    self.update_job_context(
+                        job_id,
+                        None,
+                        Some(agg),
+                        Some(Some(total_expected.max(agg))),
+                        Some(mirror.map(ToOwned::to_owned)),
+                        None,
+                    );
+                    self.reporter.report(UpdateProgressSnapshot::new(
+                        job_id,
+                        UpdateProgressPhase::Downloading,
+                        agg,
+                        Some(total_expected.max(agg)),
+                        speed,
+                        detail,
+                        mirror.map(ToOwned::to_owned),
                     ));
-                    full_file_downloaded_paths.push(file.path.clone());
+                };
+
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    let download_actions_ref = &download_actions;
+                    let next_task_ref = &next_task;
+                    let abort_flag_ref = &abort_flag;
+                    let slots_ref = &slots;
+                    let per_file_bytes_ref = &per_file_bytes;
+                    let report_ref = &report_slot_progress;
+                    let downloads_dir_ref = &downloads_dir;
+                    scope.spawn(move || {
+                        loop {
+                            if abort_flag_ref.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let slot = next_task_ref.fetch_add(1, Ordering::Relaxed);
+                            if slot >= task_count {
+                                break;
+                            }
+                            if let Err(ctrl_err) = ensure_not_paused_or_cancelled(handle) {
+                                abort_flag_ref.store(true, Ordering::Release);
+                                let mut guard = slots_ref
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                guard[slot] = Some(Err(ctrl_err));
+                                break;
+                            }
+
+                            let outcome: UpdaterResult<DownloadedActionOutcome> =
+                                match download_actions_ref[slot] {
+                                    PlanAction::ApplyDelta {
+                                        path,
+                                        delta,
+                                        fallback_full,
+                                    } => {
+                                        let delta_cache_path = cache_artifact_path(
+                                            downloads_dir_ref,
+                                            &delta.patch_sha256,
+                                            &format!("{path}.pjdelta"),
+                                        );
+                                        let dl_req = build_resumable_request(
+                                            delta_cache_path,
+                                            Some(delta.patch_sha256.clone()),
+                                            Some(delta.patch_size),
+                                            &manifest.version,
+                                            handle,
+                                            max_connections,
+                                        );
+                                        let mut chunk_cb = |chunk_done: u64,
+                                                            _item_total: Option<u64>,
+                                                            mirror: Option<&str>| {
+                                            report_ref(
+                                                slot,
+                                                chunk_done,
+                                                mirror,
+                                                format!("downloading delta for {path}"),
+                                            );
+                                        };
+
+                                        let delta_attempt = (|| -> UpdaterResult<(Vec<u8>, u64)> {
+                                            let resp = fetcher.download_to_file_resumable(
+                                                &delta.patch_url,
+                                                &dl_req,
+                                                Some(&mut chunk_cb),
+                                            )?;
+                                            let patch_bytes = fs::read(&resp.dest_path)?;
+                                            verify_sha256(
+                                                &delta.patch_url,
+                                                &patch_bytes,
+                                                &delta.patch_sha256,
+                                            )?;
+                                            let local_path = req.app_dir.join(path);
+                                            let old_bytes = fs::read(&local_path)?;
+                                            let reconstructed =
+                                                apply_delta(&old_bytes, &patch_bytes)?;
+                                            verify_sha256(
+                                                path,
+                                                &reconstructed,
+                                                &delta.target_sha256,
+                                            )?;
+                                            Ok((reconstructed, resp.total_bytes))
+                                        })();
+
+                                        match delta_attempt {
+                                            Ok((reconstructed, patch_len)) => {
+                                                per_file_bytes_ref[slot]
+                                                    .store(delta.patch_size, Ordering::Relaxed);
+                                                Ok(DownloadedActionOutcome {
+                                                    path: path.clone(),
+                                                    content: reconstructed,
+                                                    expected_sha256: fallback_full.sha256.clone(),
+                                                    executable: fallback_full.executable,
+                                                    downloaded_len: patch_len,
+                                                    kind: DownloadedActionKind::Delta,
+                                                })
+                                            }
+                                            Err(UpdaterError::Cancelled) => {
+                                                Err(UpdaterError::Cancelled)
+                                            }
+                                            Err(UpdaterError::Paused) => Err(UpdaterError::Paused),
+                                            Err(_) => {
+                                                // 差分失败自动降级单文件归档下载（仍走持久化缓存与断点续传）
+                                                per_file_bytes_ref[slot]
+                                                    .store(0, Ordering::Relaxed);
+                                                self.download_single_file_archive_with_cb(
+                                                    fetcher,
+                                                    fallback_full,
+                                                    downloads_dir_ref,
+                                                    &manifest.version,
+                                                    handle,
+                                                    max_connections,
+                                                    &mut |done, mirror| {
+                                                        report_ref(
+                                                            slot,
+                                                            done,
+                                                            mirror,
+                                                            format!(
+                                                                "downloading {}",
+                                                                fallback_full.path
+                                                            ),
+                                                        );
+                                                    },
+                                                )
+                                                .map(|(bytes, dl_len)| {
+                                                    per_file_bytes_ref[slot].store(
+                                                        fallback_full.archive_size,
+                                                        Ordering::Relaxed,
+                                                    );
+                                                    DownloadedActionOutcome {
+                                                        path: path.clone(),
+                                                        content: bytes,
+                                                        expected_sha256: fallback_full
+                                                            .sha256
+                                                            .clone(),
+                                                        executable: fallback_full.executable,
+                                                        downloaded_len: dl_len,
+                                                        kind: DownloadedActionKind::FallbackSingleFile,
+                                                    }
+                                                })
+                                            }
+                                        }
+                                    }
+                                    PlanAction::DownloadFull { file } => {
+                                        self.download_single_file_archive_with_cb(
+                                            fetcher,
+                                            file,
+                                            downloads_dir_ref,
+                                            &manifest.version,
+                                            handle,
+                                            max_connections,
+                                            &mut |done, mirror| {
+                                                report_ref(
+                                                    slot,
+                                                    done,
+                                                    mirror,
+                                                    format!("downloading {}", file.path),
+                                                );
+                                            },
+                                        )
+                                        .map(|(bytes, dl_len)| {
+                                            per_file_bytes_ref[slot]
+                                                .store(file.archive_size, Ordering::Relaxed);
+                                            DownloadedActionOutcome {
+                                                path: file.path.clone(),
+                                                content: bytes,
+                                                expected_sha256: file.sha256.clone(),
+                                                executable: file.executable,
+                                                downloaded_len: dl_len,
+                                                kind: DownloadedActionKind::FullFile,
+                                            }
+                                        })
+                                    }
+                                    PlanAction::Skip { .. } | PlanAction::Remove { .. } => {
+                                        continue;
+                                    }
+                                };
+
+                            if outcome.is_err() {
+                                abort_flag_ref.store(true, Ordering::Release);
+                            }
+                            let mut guard = slots_ref
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard[slot] = Some(outcome);
+                        }
+                    });
+                }
+            });
+
+            ensure_not_paused_or_cancelled(handle)?;
+
+            let completed_slots = slots
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for slot_result in completed_slots {
+                let outcome = match slot_result {
+                    Some(res) => res?,
+                    None => {
+                        return Err(UpdaterError::network(
+                            "concurrent download worker terminated before completing all files",
+                            None,
+                        ));
+                    }
+                };
+                actual_downloaded_bytes =
+                    actual_downloaded_bytes.saturating_add(outcome.downloaded_len);
+                prepared_files.push((
+                    outcome.path.clone(),
+                    outcome.content,
+                    outcome.expected_sha256,
+                    outcome.executable,
+                ));
+                match outcome.kind {
+                    DownloadedActionKind::Delta => delta_applied_paths.push(outcome.path),
+                    DownloadedActionKind::FallbackSingleFile => {
+                        fallback_single_file_paths.push(outcome.path);
+                    }
+                    DownloadedActionKind::FullFile => full_file_downloaded_paths.push(outcome.path),
                 }
             }
         }
@@ -1345,19 +1516,16 @@ impl UpdateCoordinator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn download_single_file_archive(
+    fn download_single_file_archive_with_cb(
         &self,
         fetcher: &dyn ArtifactFetcher,
         file: &pengj_updater::ManifestFile,
         downloads_dir: &Path,
         version: &str,
         handle: &ActiveJobHandle,
-        base_completed: u64,
-        total_expected: u64,
-        started_at: Instant,
+        max_connections: usize,
+        on_progress: &mut dyn FnMut(u64, Option<&str>),
     ) -> UpdaterResult<(Vec<u8>, u64)> {
-        let job_id = handle.job_id;
-        let path_label = file.path.clone();
         let cache_path = cache_artifact_path(downloads_dir, &file.archive_sha256, &file.path);
         let dl_req = build_resumable_request(
             cache_path,
@@ -1365,28 +1533,11 @@ impl UpdateCoordinator {
             Some(file.archive_size),
             version,
             handle,
+            max_connections,
         );
 
         let mut chunk_cb = |chunk_done: u64, _item_total: Option<u64>, mirror: Option<&str>| {
-            let agg = base_completed.saturating_add(chunk_done);
-            let speed = compute_speed(agg, started_at);
-            self.update_job_context(
-                job_id,
-                None,
-                Some(agg),
-                Some(Some(total_expected.max(agg))),
-                Some(mirror.map(ToOwned::to_owned)),
-                None,
-            );
-            self.reporter.report(UpdateProgressSnapshot::new(
-                job_id,
-                UpdateProgressPhase::Downloading,
-                agg,
-                Some(total_expected.max(agg)),
-                speed,
-                format!("downloading {path_label}"),
-                mirror.map(ToOwned::to_owned),
-            ));
+            on_progress(chunk_done, mirror);
         };
 
         let resp =
@@ -1449,6 +1600,7 @@ impl UpdateCoordinator {
             Some(fallback.size),
             &fallback.target_version,
             handle,
+            effective_connections_per_file(req.max_connections_per_file),
         );
 
         let started_at = Instant::now();
@@ -1505,14 +1657,17 @@ impl UpdateCoordinator {
 
         extractor.extract(&resp.dest_path, &extract_dir)?;
 
-        // 收集解压后的所有文件，并显式排除 `.portable` 标记文件
+        // 收集解压后的文件，显式排除 `.portable` 标记并跳过与安装目录字节完全一致的文件
         let mut entries = Vec::new();
         let mut downloaded_paths = Vec::new();
+        let mut skipped_count: usize = 0;
         collect_extracted_entries_excluding_portable(
             &extract_dir,
             &extract_dir,
+            &req.app_dir,
             &mut entries,
             &mut downloaded_paths,
+            &mut skipped_count,
         )?;
 
         let staged_manifest_path = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
@@ -1538,7 +1693,7 @@ impl UpdateCoordinator {
             full_package_bytes: dl_bytes,
             saved_bytes: 0,
             savings_ratio: 0.0,
-            skipped_components: 0,
+            skipped_components: skipped_count as u32,
             is_incremental: false,
         };
 
@@ -1548,7 +1703,7 @@ impl UpdateCoordinator {
             delta_applied_paths: Vec::new(),
             fallback_single_file_paths: Vec::new(),
             full_file_downloaded_paths: downloaded_paths,
-            skipped_count: 0,
+            skipped_count,
             staging_dir,
             handoff,
         })
@@ -1645,8 +1800,18 @@ impl UpdateCoordinator {
 
             let mut staged_entries = Vec::with_capacity(verified.files.len());
             let mut staged_paths = Vec::with_capacity(verified.files.len());
+            let mut skipped_count: usize = 0;
             for file in &verified.files {
                 ensure_not_paused_or_cancelled(&handle)?;
+                if is_target_file_identical(
+                    &req.app_dir,
+                    &file.relative_path,
+                    file.bytes.len() as u64,
+                    &file.sha256,
+                ) {
+                    skipped_count += 1;
+                    continue;
+                }
                 let entry = write_staged_file(
                     &staging_dir,
                     &file.relative_path,
@@ -1690,6 +1855,7 @@ impl UpdateCoordinator {
                 verification_level: verified.verification_level,
                 stripped_top_level_dir: verified.stripped_top_level_dir,
                 staged_paths,
+                skipped_count,
                 staging_dir,
                 handoff,
             })
@@ -1726,13 +1892,14 @@ impl UpdateCoordinator {
         &self,
         updates_dir: &Path,
         launcher: &dyn ProcessLauncher,
+        known_capability: Option<InstallCapability>,
     ) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
         let handoff = self.pending_handoff().ok_or_else(|| {
             UpdaterError::Handoff(String::from(
                 "no staged ReadyToRestart update handoff is available",
             ))
         })?;
-        commit_and_launch_updater(&handoff, updates_dir, launcher)
+        commit_and_launch_updater(&handoff, updates_dir, launcher, known_capability)
     }
 
     /// 宿主退出钩子：若存在有效未过期的 `updates/pending-update.json`，则在退出临界区拉起外部更新器。
@@ -1740,8 +1907,9 @@ impl UpdateCoordinator {
         &self,
         updates_dir: &Path,
         launcher: &dyn ProcessLauncher,
+        known_capability: Option<InstallCapability>,
     ) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
-        run_exit_handoff(updates_dir, launcher)
+        run_exit_handoff(updates_dir, launcher, known_capability)
     }
 
     fn finish_with_error(&self, handle: &ActiveJobHandle, err: &UpdaterError) {
@@ -1805,12 +1973,29 @@ impl UpdateCoordinator {
     }
 }
 
+fn effective_concurrent_files(configured: usize) -> usize {
+    if configured == 0 {
+        DEFAULT_MAX_CONCURRENT_FILES
+    } else {
+        configured.clamp(1, MAX_CONCURRENT_FILES)
+    }
+}
+
+fn effective_connections_per_file(configured: usize) -> usize {
+    if configured == 0 {
+        DEFAULT_DOWNLOAD_CONNECTIONS
+    } else {
+        configured.clamp(1, MAX_DOWNLOAD_CONNECTIONS)
+    }
+}
+
 fn build_resumable_request(
     dest_path: PathBuf,
     expected_sha256: Option<String>,
     expected_total_bytes: Option<u64>,
     version: &str,
     handle: &ActiveJobHandle,
+    max_connections: usize,
 ) -> ResumableDownloadRequest {
     let mut opts = MirrorRequestOptions::public_read_only();
     opts.cancel_flag = Some(Arc::clone(&handle.cancel_flag));
@@ -1823,6 +2008,8 @@ fn build_resumable_request(
         version: Some(version.to_string()),
         options: opts,
         retry_policy: RetryPolicy::default(),
+        max_connections: max_connections.clamp(1, MAX_DOWNLOAD_CONNECTIONS),
+        min_chunked_bytes: DEFAULT_MIN_CHUNKED_BYTES,
     }
 }
 
@@ -1896,18 +2083,47 @@ fn write_staged_file(
     })
 }
 
+/// 比对 `app_dir` 目标文件大小与 SHA-256；仅当目标文件存在且字节完全一致时返回 `true`。
+fn is_target_file_identical(
+    app_dir: &Path,
+    relative_path: &str,
+    expected_len: u64,
+    expected_sha256: &str,
+) -> bool {
+    let target_path = app_dir.join(relative_path);
+    let Ok(meta) = fs::metadata(&target_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != expected_len {
+        return false;
+    }
+    let Ok(existing_bytes) = fs::read(&target_path) else {
+        return false;
+    };
+    sha256_hex(&existing_bytes).eq_ignore_ascii_case(expected_sha256.trim())
+}
+
 fn collect_extracted_entries_excluding_portable(
     root: &Path,
     current: &Path,
+    app_dir: &Path,
     out_entries: &mut Vec<StagedReplacementEntry>,
     out_paths: &mut Vec<String>,
+    skipped_count: &mut usize,
 ) -> UpdaterResult<()> {
     let mut read_dir: Vec<_> = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
     read_dir.sort_by_key(|e| e.file_name());
     for entry in read_dir {
         let path = entry.path();
         if path.is_dir() {
-            collect_extracted_entries_excluding_portable(root, &path, out_entries, out_paths)?;
+            collect_extracted_entries_excluding_portable(
+                root,
+                &path,
+                app_dir,
+                out_entries,
+                out_paths,
+                skipped_count,
+            )?;
         } else if path.is_file() {
             if path
                 .file_name()
@@ -1924,6 +2140,12 @@ fn collect_extracted_entries_excluding_portable(
             let rel_posix = rel.to_string_lossy().replace('\\', "/");
             let bytes = fs::read(&path)?;
             let digest = sha256_hex(&bytes);
+            if is_target_file_identical(app_dir, &rel_posix, bytes.len() as u64, &digest) {
+                // 目标文件字节与 SHA-256 完全一致，直接跳过写入 manifest.entries
+                let _ = fs::remove_file(&path);
+                *skipped_count += 1;
+                continue;
+            }
             out_paths.push(rel_posix.clone());
             out_entries.push(StagedReplacementEntry {
                 relative_path: rel_posix,
@@ -2217,6 +2439,8 @@ mod tests {
                 expected_sha256: sha256_hex(&pkg_bytes),
                 size: pkg_bytes.len() as u64,
             }),
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
         };
 
         let finalized = Arc::new(Mutex::new(Vec::<(u64, JobTerminalState)>::new()));
@@ -2301,6 +2525,8 @@ mod tests {
                 expected_sha256: sha256_hex(&pkg_bytes),
                 size: pkg_bytes.len() as u64,
             }),
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
         };
 
         let coordinator = UpdateCoordinator::default();
@@ -2477,6 +2703,8 @@ mod tests {
             relaunch_exe: app_dir.join("app.exe"),
             signature_verifier: None,
             full_package_fallback: None,
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
         };
 
         let coordinator = UpdateCoordinator::default();
@@ -2512,7 +2740,11 @@ mod tests {
         };
         assert_eq!(launch_count.load(Ordering::SeqCst), 0);
         let _plan = coordinator
-            .commit_and_restart(&updates_dir, &launcher)
+            .commit_and_restart(
+                &updates_dir,
+                &launcher,
+                Some(InstallCapability::WritableUserOrPortable),
+            )
             .unwrap();
         assert_eq!(launch_count.load(Ordering::SeqCst), 1);
 
@@ -2554,6 +2786,8 @@ mod tests {
                 expected_sha256: sha256_hex(&pkg_bytes),
                 size: pkg_bytes.len() as u64,
             }),
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
         };
 
         let coordinator = UpdateCoordinator::default();
@@ -3160,6 +3394,299 @@ mod tests {
             coordinator.stage_local_package(&req_tampered, None),
             Err(UpdaterError::CoreUpdate(UpdateError::Signature(_)))
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multifile_concurrent_staging_downloads_in_parallel_and_preserves_order() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct ConcurrentCountingFetcher {
+            inner: MemoryFetcher,
+            in_flight: AtomicUsize,
+            max_in_flight: AtomicUsize,
+            delay: std::time::Duration,
+        }
+
+        impl ArtifactFetcher for ConcurrentCountingFetcher {
+            fn fetch_bytes(
+                &self,
+                url: &str,
+                cancel_flag: Option<Arc<AtomicBool>>,
+                on_chunk: Option<DownloadChunkCallback<'_>>,
+            ) -> UpdaterResult<HttpDownloadResponse> {
+                if !url.ends_with(".json") {
+                    let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
+                    std::thread::sleep(self.delay);
+                    let res = self.inner.fetch_bytes(url, cancel_flag, on_chunk);
+                    self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    return res;
+                }
+                self.inner.fetch_bytes(url, cancel_flag, on_chunk)
+            }
+        }
+
+        let root = unique_dir("multifile-concurrent");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let base_url = "https://releases.example.org/v3.0.0";
+        let mut inner = MemoryFetcher::new();
+        let mut manifest_files = Vec::new();
+        for idx in 0..4 {
+            let name = format!("module-{idx}.bin");
+            let data = format!("payload-content-for-module-{idx}").into_bytes();
+            let sha = sha256_hex(&data);
+            let url = format!("{base_url}/{name}");
+            inner = inner.insert(url.clone(), data.clone());
+            manifest_files.push(ManifestFile {
+                path: name,
+                component: String::from("core"),
+                size: data.len() as u64,
+                sha256: sha.clone(),
+                executable: idx == 0,
+                archive_url: url,
+                archive_size: data.len() as u64,
+                archive_sha256: sha,
+                compression: String::from("none"),
+            });
+        }
+
+        let manifest = UpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            version: String::from("3.0.0"),
+            platform: String::from("linux-x64"),
+            channel: String::from("stable"),
+            published_at: String::from("2026-01-01T00:00:00Z"),
+            components: vec![ComponentSpec {
+                id: String::from("core"),
+                immutable: false,
+            }],
+            files: manifest_files,
+            deltas: Vec::new(),
+            removed_files: Vec::new(),
+            full_package: None,
+            signature_ed25519_hex: None,
+        };
+        inner = inner.insert(
+            format!("{base_url}/update-manifest-linux-x64.json"),
+            manifest.to_json_pretty().into_bytes(),
+        );
+
+        let fetcher = ConcurrentCountingFetcher {
+            inner,
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            delay: std::time::Duration::from_millis(60),
+        };
+
+        let req = IncrementalUpdateRequest {
+            target_platform: String::from("linux-x64"),
+            asset_base_url: String::from(base_url),
+            manifest_url_override: None,
+            current_version: String::from("2.0.0"),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("module-0.bin"),
+            signature_verifier: None,
+            full_package_fallback: None,
+            max_concurrent_downloads: 4,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let report = coordinator
+            .stage_incremental_update(&fetcher, &req, None)
+            .unwrap();
+
+        assert!(
+            fetcher.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "expected concurrent multi-file downloads, max_in_flight={}",
+            fetcher.max_in_flight.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            report.full_file_downloaded_paths,
+            vec![
+                "module-0.bin",
+                "module-1.bin",
+                "module-2.bin",
+                "module-3.bin"
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_package_fallback_skips_unchanged_files_by_size_and_sha256() {
+        let root = unique_dir("full-fallback-delta-skip");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(app_dir.join("assets")).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let unchanged_bytes = b"identical-shared-library-bytes".to_vec();
+        let old_app_bytes = b"old-app-binary-v1".to_vec();
+        let new_app_bytes = b"new-app-binary-v2".to_vec();
+        let same_len_diff_bytes = b"old-same-len-file".to_vec();
+        let new_same_len_bytes = b"new-same-len-file".to_vec();
+        let added_bytes = b"brand-new-asset".to_vec();
+
+        fs::write(app_dir.join("assets/unchanged.dll"), &unchanged_bytes).unwrap();
+        fs::write(app_dir.join("app.bin"), &old_app_bytes).unwrap();
+        fs::write(app_dir.join("same_len.dat"), &same_len_diff_bytes).unwrap();
+
+        let updater_bin = app_dir.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let pkg_bytes = b"mock-full-archive".to_vec();
+        let pkg_url = "https://releases.example.org/v2.0.0/app-full.tar.gz";
+
+        let fetcher = MemoryFetcher::new().insert(pkg_url, pkg_bytes.clone());
+        let extractor = MemoryArchiveExtractor::new()
+            .with_file("assets/unchanged.dll", unchanged_bytes)
+            .with_file("app.bin", new_app_bytes)
+            .with_file("same_len.dat", new_same_len_bytes)
+            .with_file("added.dat", added_bytes)
+            .with_file(PORTABLE_MARKER_FILE_NAME, b"marker".to_vec());
+
+        let req = IncrementalUpdateRequest {
+            target_platform: String::from("linux-x64"),
+            asset_base_url: String::from("https://releases.example.org/v2.0.0"),
+            manifest_url_override: None,
+            current_version: String::from("1.0.0"),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            signature_verifier: None,
+            full_package_fallback: Some(FullPackageFallback {
+                target_version: String::from("2.0.0"),
+                url: String::from(pkg_url),
+                expected_sha256: sha256_hex(&pkg_bytes),
+                size: pkg_bytes.len() as u64,
+            }),
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let report = coordinator
+            .stage_incremental_update_with_extractor(&fetcher, &extractor, &req, None)
+            .unwrap();
+
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.delta.skipped_components, 1);
+        assert!(
+            !report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "assets/unchanged.dll")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "app.bin")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "same_len.dat")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "added.dat")
+        );
+
+        let manifest_raw = fs::read_to_string(&report.handoff.staged_manifest_path).unwrap();
+        let staged_manifest: StagedTransactionManifest =
+            serde_json::from_str(&manifest_raw).unwrap();
+        let manifest_paths: Vec<&str> = staged_manifest
+            .entries
+            .iter()
+            .map(|e| e.relative_path.as_str())
+            .collect();
+        assert!(!manifest_paths.contains(&"assets/unchanged.dll"));
+        assert!(manifest_paths.contains(&"app.bin"));
+        assert!(manifest_paths.contains(&"same_len.dat"));
+        assert!(manifest_paths.contains(&"added.dat"));
+        assert!(
+            !report
+                .staging_dir
+                .join("extracted/assets/unchanged.dll")
+                .exists()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_skips_unchanged_files_by_size_and_sha256() {
+        let root = unique_dir("local-pkg-delta-skip");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(app_dir.join("res")).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let unchanged_res = b"unchanged-resource-payload";
+        let old_app = b"old-app-v1";
+        let new_app = b"new-app-v2";
+        let added_doc = b"release-notes";
+
+        fs::write(app_dir.join("res/unchanged.dat"), unchanged_res).unwrap();
+        fs::write(app_dir.join("app.bin"), old_app).unwrap();
+
+        let updater_bin = app_dir.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let zip_bytes = build_test_zip(&[
+            ("release-2.0.0/app.bin", new_app),
+            ("release-2.0.0/res/unchanged.dat", unchanged_res),
+            ("release-2.0.0/added.txt", added_doc),
+            ("release-2.0.0/.portable", b"1"),
+        ]);
+        let zip_path = root.join("offline-2.0.0.zip");
+        fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let req = LocalPackageStageRequest {
+            archive_path: zip_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.0.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some(sha256_hex(&zip_bytes)),
+            signature_verifier: None,
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.staged_paths, vec!["added.txt", "app.bin"]);
+        assert!(!report.staging_dir.join("files/res/unchanged.dat").exists());
+
+        let manifest_raw = fs::read_to_string(&report.handoff.staged_manifest_path).unwrap();
+        let staged_manifest: StagedTransactionManifest =
+            serde_json::from_str(&manifest_raw).unwrap();
+        let manifest_paths: Vec<&str> = staged_manifest
+            .entries
+            .iter()
+            .map(|e| e.relative_path.as_str())
+            .collect();
+        assert_eq!(manifest_paths, vec!["added.txt", "app.bin"]);
 
         let _ = fs::remove_dir_all(&root);
     }

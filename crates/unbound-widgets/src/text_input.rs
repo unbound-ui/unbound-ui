@@ -20,11 +20,11 @@
 //! 已测量的光标/选区矩形由调用方提供：文本引擎了解塑形步进宽度，而本 crate 故意不耦合这些细节。
 //!
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_gpu::data::{
-    CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement,
-};
+use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
@@ -81,6 +81,10 @@ const FOCUS_BAR_HEIGHT: f32 = 2.0;
 const INNER_BUTTON_WIDTH: f32 = 30.0;
 /// 内嵌按钮的外边距。对齐 WinUI `TextBoxInnerButtonMargin = 0,4,4,4`。
 const INNER_BUTTON_MARGIN: f32 = 4.0;
+/// 局部裁剪表中文本内容区裁剪节点的固定索引（`0` 为外轮廓圆角裁剪，`1` 为文本内容区 AABB 裁剪）。
+pub const TEXT_INPUT_CLIP_IDX: u32 = 1;
+/// 水平滚动时为 1.5px 光标预留的右侧余量，防止光标贴边时被文本裁剪区切半。
+const CARET_SCROLL_MARGIN: f32 = 2.0;
 
 /// 文本输入框可识别的用户操作。
 ///
@@ -393,6 +397,36 @@ impl TextInputDesc {
         )
     }
 
+    /// 计算文本内容区的可见裁剪与布局矩形（用于局部文本裁剪、水平滚动视口与指针命中）。
+    ///
+    /// 常规宽度左右各留 `11px` 内边距（窄宽度 `< 96px` 收缩至 `6px`），上下各留 `2px`；
+    /// 开启 `copyable` 时右侧自动扣除内嵌复制按钮宽及其左右边距，避免长文本覆盖复制按钮。
+    #[must_use]
+    pub fn text_content_rect(&self) -> Rect {
+        self.text_content_rect_for(false, self.disabled)
+    }
+
+    /// 结合当前文本非空态与禁用态计算文本内容区矩形。
+    ///
+    /// 当开启 `copyable`，或开启 `clearable` 且当前存在可清除文本时，右侧统一扣除内嵌按钮占位宽。
+    #[must_use]
+    pub fn text_content_rect_for(&self, has_text: bool, disabled: bool) -> Rect {
+        let pad_x = text_input_horizontal_padding(self.rect.width());
+        let has_trailing_button =
+            self.copyable || (self.clearable && has_text && !disabled && !self.read_only);
+        let right_inset = if has_trailing_button {
+            INNER_BUTTON_WIDTH + INNER_BUTTON_MARGIN * 2.0
+        } else {
+            pad_x
+        };
+        Rect::new(
+            self.rect.origin.x + pad_x,
+            self.rect.origin.y + 2.0,
+            (self.rect.width() - pad_x - right_inset).max(0.0),
+            (self.rect.height() - 4.0).max(0.0),
+        )
+    }
+
     fn editable(&self) -> bool {
         !self.disabled && !self.read_only
     }
@@ -414,6 +448,60 @@ struct Snapshot {
     anchor: usize,
 }
 
+/// 内部可变水平滚动偏移（以 `f32::to_bits()` 存储在 `AtomicU32` 中）。
+///
+/// 允许声明式 `emit_laid_out` 在只读 `&TextEditState` 视图下依据真实字体塑形结果
+/// 同步回写 `scroll_x`（聚焦态光标跟随、失焦态归零），从而与下一次 `reduce` 指针命中坐标保持一致。
+struct ScrollOffset(AtomicU32);
+
+impl ScrollOffset {
+    fn new(value: f32) -> Self {
+        let clamped = if value.is_finite() {
+            value.max(0.0)
+        } else {
+            0.0
+        };
+        Self(AtomicU32::new(clamped.to_bits()))
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, value: f32) {
+        let clamped = if value.is_finite() {
+            value.max(0.0)
+        } else {
+            0.0
+        };
+        self.0.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Default for ScrollOffset {
+    fn default() -> Self {
+        Self(AtomicU32::new(0))
+    }
+}
+
+impl Clone for ScrollOffset {
+    fn clone(&self) -> Self {
+        Self::new(self.get())
+    }
+}
+
+impl core::fmt::Debug for ScrollOffset {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("ScrollOffset").field(&self.get()).finish()
+    }
+}
+
+impl PartialEq for ScrollOffset {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
 /// 单个文本输入框的可编辑状态。
 ///
 /// 光标与锚点均是进入 [`Self::text`] 的**字节偏移**，且始终位于 UTF-8 边界上。
@@ -423,7 +511,7 @@ pub struct TextEditState {
     text: String,
     cursor: usize,
     anchor: usize,
-    scroll_x: f32,
+    scroll_x: ScrollOffset,
     preedit: Option<(usize, usize)>,
     /// 组合开始前的缓冲区快照，用于取消或提交时形成单个撤销步骤。
     preedit_origin: Option<Snapshot>,
@@ -488,8 +576,8 @@ impl TextEditState {
 
     /// 水平滚动偏移量（逻辑像素）。
     #[must_use]
-    pub const fn scroll_x(&self) -> f32 {
-        self.scroll_x
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x.get()
     }
 
     /// 若输入法组合输入激活，返回预编辑字节区间。
@@ -540,7 +628,7 @@ impl TextEditState {
 
     /// 设置水平滚动偏移量，夹紧至非负值。
     pub fn set_scroll_x(&mut self, scroll_x: f32) {
-        self.scroll_x = scroll_x.max(0.0);
+        self.scroll_x.set(scroll_x);
     }
 
     /// 滚动最小距离使光标落入可见窗口内。
@@ -549,11 +637,58 @@ impl TextEditState {
     /// 光标将被保持在 `[scroll_x, scroll_x + viewport_width]` 范围内。
     pub fn ensure_caret_visible(&mut self, caret_x: f32, viewport_width: f32) {
         let viewport_width = viewport_width.max(0.0);
-        if caret_x < self.scroll_x {
-            self.scroll_x = caret_x.max(0.0);
-        } else if caret_x > self.scroll_x + viewport_width {
-            self.scroll_x = (caret_x - viewport_width).max(0.0);
+        let mut next = self.scroll_x.get();
+        if caret_x < next {
+            next = caret_x.max(0.0);
+        } else if caret_x > next + viewport_width {
+            next = (caret_x - viewport_width).max(0.0);
         }
+        self.scroll_x.set(next);
+    }
+
+    /// 依据聚焦态、光标未滚动横坐标、可见视口宽度与文本总宽度同步 `scroll_x` 并返回最新值。
+    ///
+    /// - 失焦态（`!focused`）直接复位为 `0.0`，左对齐展示文本开头（对齐 WinUI `TextBox`）；
+    /// - 聚焦态（`focused`）先将滚动偏移钳制在内容可滚范围内，再按最小距离滚动以保证光标及右侧余量完整可见。
+    #[must_use]
+    pub fn sync_scroll_for_viewport(
+        &self,
+        focused: bool,
+        caret_x: f32,
+        viewport_width: f32,
+        content_width: f32,
+    ) -> f32 {
+        if !focused {
+            self.scroll_x.set(0.0);
+            return 0.0;
+        }
+        let viewport_width = if viewport_width.is_finite() {
+            viewport_width.max(0.0)
+        } else {
+            0.0
+        };
+        let content_width = if content_width.is_finite() {
+            content_width.max(0.0)
+        } else {
+            0.0
+        };
+        let max_scroll = (content_width + CARET_SCROLL_MARGIN - viewport_width).max(0.0);
+        let mut next = self.scroll_x.get().clamp(0.0, max_scroll);
+        if caret_x.is_finite() {
+            let caret_x = caret_x.max(0.0);
+            if caret_x < next {
+                next = caret_x;
+            } else if caret_x + CARET_SCROLL_MARGIN > next + viewport_width {
+                next = (caret_x + CARET_SCROLL_MARGIN - viewport_width).max(0.0);
+            }
+        }
+        self.scroll_x.set(next);
+        next
+    }
+
+    /// 在归约阶段使用估算宽度同步聚焦态水平滚动偏移。
+    pub fn sync_scroll_estimate(&mut self, caret_x: f32, viewport_width: f32, content_width: f32) {
+        let _ = self.sync_scroll_for_viewport(true, caret_x, viewport_width, content_width);
     }
 
     /// 将光标移动到指定字节偏移并夹紧到字符边界。
@@ -581,19 +716,22 @@ impl TextEditState {
         local_x: f32,
         extend: bool,
     ) {
-        let offset = shaped.hit_byte_index(&self.text, Vec2::new(local_x + self.scroll_x, 0.0));
+        let x = local_x + self.scroll_x.get();
+        let offset = shaped.hit_byte_index(&self.text, Vec2::new(x, 0.0));
         self.set_cursor(offset, extend);
     }
 
     /// 拖拽到 `local_x`（相对于文本原点）时扩展选区。
     pub fn drag_to(&mut self, shaped: &unbound_text::ShapedText, local_x: f32) {
-        let offset = shaped.hit_byte_index(&self.text, Vec2::new(local_x + self.scroll_x, 0.0));
+        let x = local_x + self.scroll_x.get();
+        let offset = shaped.hit_byte_index(&self.text, Vec2::new(x, 0.0));
         self.set_cursor(offset, true);
     }
 
     /// 选中 `local_x` 处的单词（双击）。
     pub fn double_click_at(&mut self, shaped: &unbound_text::ShapedText, local_x: f32) {
-        let offset = shaped.hit_byte_index(&self.text, Vec2::new(local_x + self.scroll_x, 0.0));
+        let x = local_x + self.scroll_x.get();
+        let offset = shaped.hit_byte_index(&self.text, Vec2::new(x, 0.0));
         if let Some((start, end)) = word_range(&self.text, offset) {
             self.anchor = start;
             self.cursor = end;
@@ -1179,11 +1317,17 @@ pub fn emit_text_input(
         z,
     ));
 
-    // 局部圆角裁剪节点：供聚焦态 2px 强调底线与常态 1px 强描边底线共用，
-    // 使底线铺满全宽并在左下/右下圆角处沿控件外轮廓平滑裁切贴合。
-    let mut clips = Vec::with_capacity(1);
+    // 局部裁剪表（ADR-0042）：
+    // - `clips[0]`（`corner_clip_idx`）：控件外轮廓圆角裁剪，供底边强调条与强描边底线共用；
+    // - `clips[1]`（`text_clip_idx`）：文本内容区硬裁剪，自动扣除内嵌复制/清除按钮宽度，
+    //   统一绑定至选区、光标、预编辑下划线与所有字形图元，杜绝长文本溢出右缘或遮挡按钮。
+    let mut clips = Vec::with_capacity(2);
     let corner_clip_idx = clips.len() as u32;
     clips.push(rounded_clip_node(rect, desc.radius));
+    let text_clip_rect = desc.text_content_rect_for(!edit.text().is_empty(), state.disabled);
+    let text_clip_idx = clips.len() as u32;
+    debug_assert_eq!(text_clip_idx, TEXT_INPUT_CLIP_IDX);
+    clips.push(GpuClipNode::from_aabb(text_clip_rect.to_min_max_array()));
 
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     // 始终写入图元池，仅调整不透明度，避免聚焦时重建图元索引。
@@ -1218,6 +1362,7 @@ pub fn emit_text_input(
         Default::default(),
         SubElement::Background as u16,
     );
+    selection.clip_idx = text_clip_idx;
     set_opacity(
         &mut selection,
         if visual.selection.is_some() && !state.disabled {
@@ -1236,6 +1381,7 @@ pub fn emit_text_input(
         Default::default(),
         SubElement::Content as u16,
     );
+    caret.clip_idx = text_clip_idx;
     set_opacity(
         &mut caret,
         if state.focused && !state.disabled && visual.caret_visible {
@@ -1259,6 +1405,7 @@ pub fn emit_text_input(
         Default::default(),
         SubElement::Content as u16,
     );
+    preedit.clip_idx = text_clip_idx;
     set_opacity(
         &mut preedit,
         if edit.preedit().is_some() && visual.preedit.is_some() && !state.disabled {
@@ -1296,7 +1443,7 @@ pub fn emit_text_input(
             border_width: f16::f32_to_f16(0.0),
             shadow_blur: f16::f32_to_f16(0.0),
             transform_idx: 0,
-            clip_idx: CLIP_NONE,
+            clip_idx: text_clip_idx,
             fill_token_or_uv: u32::from(ink.raw()),
             border_token_or_tex: quad.layer,
             prim_type_and_flags: GpuPrimitiveInstance::pack_type(
@@ -1365,10 +1512,12 @@ pub fn emit_text_input(
     bottom_stroke.clip_idx = corner_clip_idx;
     primitives.push(bottom_stroke);
 
-
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, TEXT_INPUT_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Text)
     });
     let effective_disabled = state.disabled || desc.disabled;
@@ -2053,9 +2202,13 @@ mod tests {
             ..Default::default()
         };
         let out = emit_text_input(1, &d, focused, &edit, &visual, &mut []);
-        assert_eq!(out.clips.len(), 1);
+        assert_eq!(out.clips.len(), 2);
         assert_eq!(out.clips[0].aabb_clip, d.rect.to_min_max_array());
         assert_eq!(out.clips[0].rounded_clip_0, d.rect.to_center_half());
+        assert_eq!(
+            out.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip,
+            d.text_content_rect().to_min_max_array()
+        );
 
         let bar = out.primitives[2];
         assert_eq!(bar.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));

@@ -16,7 +16,7 @@ use crate::date_picker::days_in_month;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
 };
 
 /// 英文月份全称清单。
@@ -730,41 +730,50 @@ impl UiWidget for DatePickerWheelDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                for col in WheelColumn::ALL {
-                    let col_r = if state.open {
-                        desc.column_rect(col)
-                    } else {
-                        desc.trigger_column_rect(col)
-                    };
-                    if col_r.contains_point(*pos) {
-                        state.active_column = col;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    for col in WheelColumn::ALL {
+                        let col_r = if state.open {
+                            desc.column_rect(col)
+                        } else {
+                            desc.trigger_column_rect(col)
+                        };
+                        if col_r.contains_point(*pos) {
+                            state.active_column = col;
+                            state.open = !state.open;
+                            return WidgetReduceOutcome::consumed();
+                        }
+                    }
+                    if desc.trigger_rect().contains_point(*pos) {
                         state.open = !state.open;
-                        return true;
+                        true
+                    } else {
+                        false
                     }
                 }
-                if desc.trigger_rect().contains_point(*pos) {
-                    state.open = !state.open;
+                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                WidgetInputEvent::Wheel { delta } => {
+                    let step = if delta.y > 0.0 { 1 } else { -1 };
+                    state.advance(state.active_column, step);
                     true
-                } else {
-                    false
                 }
+                _ => false,
             }
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
-            WidgetInputEvent::Wheel { delta } => {
-                let step = if delta.y > 0.0 { 1 } else { -1 };
-                state.advance(state.active_column, step);
-                true
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

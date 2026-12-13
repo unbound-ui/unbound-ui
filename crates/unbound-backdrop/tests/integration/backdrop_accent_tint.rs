@@ -32,6 +32,7 @@ fn inputs(selection: BackdropSelection, build: u32, accent_policy_export: bool) 
         primary_screen_scale: 1.5,
         dark: false,
         self_drawn_ready: false,
+        strength: 1.0,
     }
 }
 

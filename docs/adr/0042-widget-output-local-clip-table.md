@@ -11,6 +11,7 @@ Status: accepted
 1. **在 `WidgetOutput` 中引入局部裁剪表（`clips: Vec<GpuClipNode>`）**：控件可在内部自由声明局部裁剪节点并将图元的 `clip_idx` 指向该表局部索引（未裁剪仍为 `CLIP_NONE`）。
 2. **合入阶段自动重定位并求交**：`SceneCollector::push` 与展台 `Canvas::control_output` 在消费 `WidgetOutput` 时，按外层 `clip_stack` 栈顶对局部裁剪节点逐个求交并追加到全局裁剪表，再重定位图元的 `clip_idx`。求交规则为：AABB 取精确矩形交集；圆角 SDF 槽位按顺序填入空闲槽（`rounded_clip_0/1`），若外层已占满 2 槽则保留外层圆角并叠加精确 AABB 交集，全程零额外渲染 Pass。
 3. **WinUI 3 硬边界视口裁剪**：`NavigationView` 主菜单行图元统一绑定 `GpuClipNode::from_aabb(layout.menu_viewport_rect)`，页脚、分隔线、滚动条与浮层保持在主菜单裁剪之外；`CalendarView` 内容网格外框同样通过 `WidgetOutput::clips` 自洽裁剪，不在滚动边界引入离屏渐隐遮罩 Pass。
+4. **单行文本输入家族局部裁剪表（`TextInput` / `SearchBox` / `PathPicker`）**：`emit_text_input` 在局部裁剪表中维护两条固定槽位——`clips[0]`（`corner_clip_idx`）为控件外轮廓圆角裁剪（供聚焦强调底线与常态底边强描边共用），`clips[1]`（`TEXT_INPUT_CLIP_IDX`）为文本内容区 AABB 硬裁剪（自动扣除内嵌复制/清除按钮宽；`SearchBox` 进一步收窄至左侧放大镜图标槽与右侧清空按钮/快捷键徽章之间）。所有字形、选区、光标与预编辑下划线图元统一绑定 `TEXT_INPUT_CLIP_IDX`，严禁以 `CLIP_NONE` 裸发射，并与水平滚动 `scroll_x` 协同防止长路径溢出右缘或遮挡右侧按钮。
 
 ## Considered Options
 

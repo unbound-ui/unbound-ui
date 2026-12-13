@@ -908,34 +908,47 @@ mod tests {
         // 3. 指针点击与拖拽：底部为 min，顶部为 max。
         let rect = Rect::new(0.0, 0.0, 32.0, 200.0);
         let mut state = crate::UiWidget::initial_state(&v_unlabeled);
-        assert!(crate::UiWidget::reduce(
-            &v_unlabeled,
-            &mut state,
-            rect,
-            &crate::WidgetInputEvent::PointerDown {
-                pos: Vec2::new(16.0, 200.0),
-                click_count: 1,
-                shift: false,
-            },
-        ));
+        let reduce_ctx = crate::WidgetReduceCtx::default();
+        assert!(
+            crate::UiWidget::reduce(
+                &v_unlabeled,
+                &mut state,
+                rect,
+                &crate::WidgetInputEvent::PointerDown {
+                    pos: Vec2::new(16.0, 200.0),
+                    click_count: 1,
+                    shift: false,
+                },
+                &reduce_ctx,
+            )
+            .consumed
+        );
         assert_eq!(state, 0.0);
-        assert!(crate::UiWidget::reduce(
-            &v_unlabeled,
-            &mut state,
-            rect,
-            &crate::WidgetInputEvent::PointerDrag {
-                pos: Vec2::new(16.0, 0.0),
-            },
-        ));
+        assert!(
+            crate::UiWidget::reduce(
+                &v_unlabeled,
+                &mut state,
+                rect,
+                &crate::WidgetInputEvent::PointerDrag {
+                    pos: Vec2::new(16.0, 0.0),
+                },
+                &reduce_ctx,
+            )
+            .consumed
+        );
         assert_eq!(state, 100.0);
-        assert!(crate::UiWidget::reduce(
-            &v_unlabeled,
-            &mut state,
-            rect,
-            &crate::WidgetInputEvent::PointerDrag {
-                pos: Vec2::new(16.0, 100.0),
-            },
-        ));
+        assert!(
+            crate::UiWidget::reduce(
+                &v_unlabeled,
+                &mut state,
+                rect,
+                &crate::WidgetInputEvent::PointerDrag {
+                    pos: Vec2::new(16.0, 100.0),
+                },
+                &reduce_ctx,
+            )
+            .consumed
+        );
         assert_eq!(state, 50.0);
 
         // 4. 键盘导航：Up/Down/Home/End 通过 `UiWidget::reduce` 更新状态。
@@ -949,7 +962,9 @@ mod tests {
                 &crate::WidgetInputEvent::KeyDown(unbound_input::KeyChord::new(
                     unbound_input::KeyName::Named(name),
                 )),
+                &reduce_ctx,
             )
+            .consumed
         };
         assert!(send_key(&mut kstate, "ArrowUp"));
         assert_eq!(kstate, 55.0);

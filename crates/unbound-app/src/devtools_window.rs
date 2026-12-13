@@ -413,17 +413,23 @@ impl DevToolsWindowSurface {
                     canvas_primitive_count: 0,
                 };
                 self.renderer.set_clear_alpha(1.0);
-                if let Err(err) = self
-                    .renderer
-                    .render_into_swapchain(&scene, &image, actual_w, actual_h)
-                {
-                    self.swapchain_dirty = true;
-                    return Err(format!("devtools window render failed: {err:?}"));
-                }
-                match self.swapchain.present_outcome(
+                let present_damage = match self.renderer.render_into_swapchain_ring(
+                    &scene,
+                    &mut self.swapchain,
+                    &image,
+                    None,
+                ) {
+                    Ok((_, dmg)) => dmg,
+                    Err(err) => {
+                        self.swapchain_dirty = true;
+                        return Err(format!("devtools window render failed: {err:?}"));
+                    }
+                };
+                match self.swapchain.present_outcome_with_damage(
                     &self.renderer.gpu,
                     image.index,
                     image.render_finished,
+                    present_damage,
                 ) {
                     Ok(unbound_gpu::surface::PresentOutcome::Optimal) => {
                         self.dirty = false;

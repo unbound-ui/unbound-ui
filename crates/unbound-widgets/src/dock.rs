@@ -473,128 +473,6 @@ impl DockZone {
     }
 }
 
-/// 进行中的标签页拖拽状态。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DockDrag {
-    /// 被拖拽的标签页。
-    pub tab: u64,
-    /// 拖拽起始所在的标签组。
-    pub from: usize,
-    /// 当前指针位置。
-    pub pointer: Vec2,
-    /// 指针是否已离开所有停靠面板（调用方据此可将其转为浮动窗口）。
-    pub detached: bool,
-}
-
-/// 拖拽悬停在面板上时产生的预览。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DockHover {
-    /// 目标标签组。
-    pub target: usize,
-    /// 组内的落点区域。
-    pub zone: DockZone,
-    /// 预览绘制的矩形。
-    pub preview: Rect,
-}
-
-impl DockHover {
-    /// 对停靠树上的指针位置进行分类。
-    #[must_use]
-    pub fn resolve(tree: &DockTree, root: Rect, pointer: Vec2) -> Option<Self> {
-        let pane = tree
-            .layout(root)
-            .into_iter()
-            .find(|pane| pane.rect.contains_point(pointer))?;
-        let zone = DockZone::from_pointer(pane.rect, pointer);
-        Some(Self {
-            target: pane.node,
-            zone,
-            preview: zone.preview(pane.rect),
-        })
-    }
-}
-
-/// 停靠区的实时状态。
-#[derive(Clone, Debug, PartialEq)]
-pub struct DockState {
-    /// 面板树。
-    pub tree: DockTree,
-    /// 当前进行的拖拽（若有）。
-    pub drag: Option<DockDrag>,
-    /// 指针下方的落点预览（若有）。
-    pub hover: Option<DockHover>,
-}
-
-impl DockState {
-    /// 基于给定面板树创建停靠区状态。
-    #[must_use]
-    pub fn new(tree: DockTree) -> Self {
-        Self {
-            tree,
-            drag: None,
-            hover: None,
-        }
-    }
-
-    /// 开始拖拽标签页。
-    pub fn begin_drag(&mut self, tab: u64, from: usize, pointer: Vec2) {
-        self.drag = Some(DockDrag {
-            tab,
-            from,
-            pointer,
-            detached: false,
-        });
-        self.hover = None;
-    }
-
-    /// 移动拖拽并重新计算落点预览。
-    pub fn drag_to(&mut self, root: Rect, pointer: Vec2) {
-        let Some(drag) = self.drag.as_mut() else {
-            return;
-        };
-        drag.pointer = pointer;
-        self.hover = DockHover::resolve(&self.tree, root, pointer);
-        drag.detached = self.hover.is_none();
-    }
-
-    /// 完成拖拽：将标签页移至预览区域。
-    ///
-    /// 返回面板树是否发生变化。
-    pub fn drop_drag(&mut self) -> bool {
-        let Some(drag) = self.drag.take() else {
-            return false;
-        };
-        let Some(hover) = self.hover.take() else {
-            return false;
-        };
-        self.tree.move_tab(drag.tab, hover.target, hover.zone)
-    }
-
-    /// 放弃拖拽，不做任何移动。
-    pub fn cancel_drag(&mut self) {
-        self.drag = None;
-        self.hover = None;
-    }
-
-    /// 判断当前是否正在拖拽标签页。
-    #[must_use]
-    pub fn is_dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
-    /// 激活指定组内的某个标签页。
-    pub fn activate(&mut self, group: usize, index: usize) -> bool {
-        let Some(DockNode::Tabs { tabs, active }) = self.tree.node_mut(group) else {
-            return false;
-        };
-        if index >= tabs.len() || *active == index {
-            return false;
-        }
-        *active = index;
-        true
-    }
-}
-
 /// 停靠区绘制使用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DockTokens {
@@ -759,23 +637,6 @@ pub fn emit_dock_tab(
     }
 }
 
-/// 发射半透明拖放预览。
-#[must_use]
-pub fn emit_dock_preview(hover: DockHover, tokens: DockTokens, z: u16) -> WidgetOutput {
-    let rect = hover.preview;
-    WidgetOutput {
-        primitives: vec![outlined(
-            rect,
-            DOCK_CORNER,
-            tokens.preview,
-            tokens.preview_border,
-            DOCK_BORDER,
-            0.0,
-            z,
-        )],
-        ..WidgetOutput::default()
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -907,31 +768,6 @@ mod tests {
             Rect::new(0.0, 150.0, 400.0, 150.0)
         );
         assert_eq!(DockZone::Center.preview(rect), rect);
-    }
-
-    #[test]
-    fn a_drag_recomputes_the_preview_and_drops_the_tab() {
-        let mut state = DockState::new(tree());
-        let root = Rect::new(0.0, 0.0, 400.0, 300.0);
-        state.begin_drag(2, 0, Vec2::new(60.0, 10.0));
-        state.drag_to(root, Vec2::new(390.0, 150.0));
-        let hover = state.hover.expect("a preview inside the panel");
-        assert_eq!(hover.zone, DockZone::Right);
-        assert!(state.drop_drag());
-        assert!(!state.is_dragging());
-        let panes = state.tree.layout(root);
-        assert_eq!(panes.len(), 2);
-        assert_eq!(panes[1].tabs[0].id, 2);
-    }
-
-    #[test]
-    fn dragging_outside_every_panel_marks_the_drag_detached() {
-        let mut state = DockState::new(tree());
-        let root = Rect::new(0.0, 0.0, 400.0, 300.0);
-        state.begin_drag(1, 0, Vec2::new(10.0, 10.0));
-        state.drag_to(root, Vec2::new(900.0, 900.0));
-        assert!(state.drag.expect("drag").detached);
-        assert!(!state.drop_drag(), "a detached drop moves nothing");
     }
 
     #[test]

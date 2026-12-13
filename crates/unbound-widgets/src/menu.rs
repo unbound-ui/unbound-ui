@@ -15,6 +15,7 @@ use unbound_input::{
 };
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
+use unbound_text::pinyin::{PinyinConfig, PinyinMatcher, global_pinyin_config};
 use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
@@ -1737,6 +1738,28 @@ impl PartialEq for MenuState {
 
 impl Eq for MenuState {}
 
+/// 判断菜单项首字符 `first` 是否匹配单字符快速跳转键 `needle`（小写）。
+///
+/// 优先直接比对首字符大小写；若 `needle` 为 ASCII 小写字母且 `first` 为汉字，
+/// 则按当前全局 [`PinyinConfig`] 检查该字所有读音（含多音字）的全拼首字母与双拼声母键。
+fn matches_typeahead_initial(first: char, needle: char, pinyin_cfg: PinyinConfig) -> bool {
+    if first.to_lowercase().next() == Some(needle) {
+        return true;
+    }
+    if !needle.is_ascii_lowercase() {
+        return false;
+    }
+    let readings = PinyinMatcher::readings(first);
+    if readings.is_empty() {
+        return false;
+    }
+    readings.iter().any(|&syllable| {
+        (pinyin_cfg.enable_full_initials && syllable.starts_with(needle))
+            || (pinyin_cfg.enable_shuangpin_initials
+                && pinyin_cfg.shuangpin_scheme.initial_key(syllable) == Some(needle))
+    })
+}
+
 impl MenuState {
     /// 创建无高亮行的菜单状态。
     #[must_use]
@@ -1826,16 +1849,18 @@ impl MenuState {
         true
     }
 
-    /// 高亮下一个标签以 `ch` 开头的行。
+    /// 高亮下一个标签首字符匹配 `ch` 的可选行。
     ///
     /// 搜索大小写不敏感，且从当前高亮之后开始，因此重复输入同一字母会在匹配项间循环。
-    /// 返回新的高亮索引。
+    /// 当 `ch` 为 ASCII 字母且菜单项首字符为汉字时，跟随全局 [`PinyinConfig`] 支持全拼首字母、
+    /// 双拼声母键以及常见多音字读音快速跳转。返回新的高亮索引。
     pub fn typeahead(&mut self, desc: &MenuDesc, ch: char) -> Option<usize> {
         let items = self.open_items(desc);
         if items.is_empty() || ch.is_control() {
             return self.highlighted;
         }
         let needle = ch.to_lowercase().next()?;
+        let pinyin_cfg = global_pinyin_config();
         let start = self.highlighted.map_or(0, |index| index + 1);
         for step in 0..items.len() {
             let index = (start + step) % items.len();
@@ -1845,7 +1870,7 @@ impl MenuState {
                     .label
                     .chars()
                     .next()
-                    .is_some_and(|first| first.to_lowercase().next() == Some(needle))
+                    .is_some_and(|first| matches_typeahead_initial(first, needle, pinyin_cfg))
             {
                 self.highlighted = Some(index);
                 return Some(index);

@@ -33,14 +33,41 @@ pub const DRAG_HUD_MIN_WIDTH: f32 = 136.0;
 /// 反馈胶囊最大宽度。
 pub const DRAG_HUD_MAX_WIDTH: f32 = 440.0;
 
-/// 单行反馈胶囊高度。
+/// 单行反馈胶囊高度（含主行 CJK 安全行高与上下内边距）。
 pub const DRAG_HUD_SINGLE_LINE_HEIGHT: f32 = 32.0;
 
-/// 双行（含次级说明、面包屑、常驻按键提示或进度条）反馈胶囊高度。
-pub const DRAG_HUD_TWO_LINE_HEIGHT: f32 = 48.0;
+/// 双行（含次级说明、面包屑、常驻按键提示或进度条）反馈胶囊高度（含 CJK 行高余量）。
+pub const DRAG_HUD_TWO_LINE_HEIGHT: f32 = 56.0;
 
-/// 三行（主文案 + 次级说明/面包屑 + 底部常驻按键提示行）反馈胶囊高度。
-pub const DRAG_HUD_THREE_LINE_HEIGHT: f32 = 66.0;
+/// 三行（主文案 + 次级说明/面包屑 + 底部常驻按键提示行）反馈胶囊高度（含 CJK 行高余量）。
+pub const DRAG_HUD_THREE_LINE_HEIGHT: f32 = 76.0;
+
+/// 主文案字号（逻辑像素）。
+const DRAG_HUD_PRIMARY_FONT_SIZE: f32 = 12.0;
+
+/// 次级说明/面包屑字号（逻辑像素）。
+const DRAG_HUD_SECONDARY_FONT_SIZE: f32 = 10.5;
+
+/// 底部按键提示字号（逻辑像素）。
+const DRAG_HUD_HINTS_FONT_SIZE: f32 = 10.0;
+
+/// 反馈胶囊标准上下内边距（逻辑像素）。
+const DRAG_HUD_PAD_Y: f32 = 6.0;
+
+/// 反馈胶囊紧凑模式最小上下内边距（逻辑像素）。
+const DRAG_HUD_MIN_PAD_Y: f32 = 3.0;
+
+/// 相邻文本行之间的最小垂直间距（逻辑像素）。
+const DRAG_HUD_ROW_GAP: f32 = 2.0;
+
+/// 底部按键提示分隔线带总高度（含 1px 分隔线与上下留白，逻辑像素）。
+const DRAG_HUD_HINTS_SEP_GAP: f32 = 5.0;
+
+/// CJK 文本安全行高倍率（覆盖 CJK 字体 ascent + descent 余量）。
+const DRAG_HUD_CJK_LINE_RATIO: f32 = 1.5;
+
+/// CJK 文本额外垂直安全余量（吸收 `AlignY::Middle` 视觉偏置）。
+const DRAG_HUD_CJK_LINE_EXTRA: f32 = 2.0;
 
 /// 反馈胶囊圆角半径。
 pub const DRAG_HUD_CORNER_RADIUS: f32 = 8.0;
@@ -889,7 +916,32 @@ pub fn emit_drag_feedback_hud(
     )
 }
 
+/// 计算反馈胶囊单行最小安全高度（结合 CJK 行高倍率与垂直安全余量）。
+fn hud_baseline_line_height(font_size: f32) -> f32 {
+    (font_size * DRAG_HUD_CJK_LINE_RATIO).ceil() + DRAG_HUD_CJK_LINE_EXTRA
+}
+
+/// 在具备 [`TextCtx`] 时基于字体真实测量高度与 CJK 安全倍率计算单行最小排版高度。
+fn hud_measured_line_height(
+    text_ctx: Option<&mut TextCtx<'_>>,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+) -> f32 {
+    let base = hud_baseline_line_height(font_size);
+    match text_ctx {
+        Some(ctx) => {
+            let measured = ctx.measure_line(text, font_size, weight).y;
+            (measured.ceil() + DRAG_HUD_CJK_LINE_EXTRA).max(base)
+        }
+        None => base,
+    }
+}
+
 /// 发射统一拖拽反馈胶囊图元，并在未提供预塑形字形时使用 [`TextCtx`] 自动塑形主/次文案与角标。
+///
+/// 基于真实字体行高（含 CJK 行高余量）与上下内边距进行垂直排版；当容器高度受限时，
+/// 按信息优先级（主行 > 次级说明/面包屑 > 底部按键提示）逐级折叠次要行，严禁纵向半截裁切。
 #[must_use]
 pub fn emit_drag_feedback_hud_with_text(
     spec: &DragFeedbackHudSpec,
@@ -921,23 +973,141 @@ pub fn emit_drag_feedback_hud_with_text(
     ));
 
     // 2. 左侧 3px 语义色条。
+    let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
     let bar_rect = Rect::new(
         rect.origin.x + 2.0,
-        rect.origin.y + 6.0,
+        rect.origin.y + bar_inset,
         DRAG_HUD_ACCENT_BAR_WIDTH,
-        (rect.size.y - 12.0).max(2.0),
+        (rect.size.y - bar_inset * 2.0).max(2.0),
     );
     primitives.push(surface(bar_rect, 1.5, accent, z));
 
-    // 3. 可选 `+ Copy` 角标。
+    // 3. 测量各行真实 CJK 安全行高。
+    let primary_h = hud_measured_line_height(
+        text_ctx.as_deref_mut(),
+        &layout.primary_label,
+        DRAG_HUD_PRIMARY_FONT_SIZE,
+        500,
+    );
+    let has_secondary = !secondary_glyphs.is_empty() || layout.secondary_label.is_some();
+    let secondary_h = has_secondary.then(|| {
+        hud_measured_line_height(
+            text_ctx.as_deref_mut(),
+            layout.secondary_label.as_deref().unwrap_or(""),
+            DRAG_HUD_SECONDARY_FONT_SIZE,
+            400,
+        )
+    });
+    let has_hints = layout.key_hints_label.is_some();
+    let hints_h = has_hints.then(|| {
+        hud_measured_line_height(
+            text_ctx.as_deref_mut(),
+            layout.key_hints_label.as_deref().unwrap_or(""),
+            DRAG_HUD_HINTS_FONT_SIZE,
+            400,
+        )
+    });
+
+    // 4. 可选底部 `HoldGate` 进度条（仅当剩余高度仍足以完整容纳主行时发射，避免挤压裁切主行）。
+    let mut progress_reserved_h = 0.0_f32;
+    if let Some(progress) = layout.hold_progress {
+        let track_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0).max(0.0);
+        let needed_progress_h = DRAG_HUD_PROGRESS_HEIGHT + 5.0;
+        if track_w > 4.0 && rect.size.y >= primary_h + needed_progress_h + DRAG_HUD_MIN_PAD_Y * 2.0
+        {
+            let track_rect = Rect::new(
+                rect.origin.x + DRAG_HUD_PAD_X,
+                rect.max().y - DRAG_HUD_PROGRESS_HEIGHT - 3.0,
+                track_w,
+                DRAG_HUD_PROGRESS_HEIGHT,
+            );
+            primitives.push(surface(track_rect, 1.5, tokens.progress_track, z));
+            let fill_w = (track_w * progress.clamp(0.0, 1.0)).max(0.0);
+            if fill_w > 0.5 {
+                let fill_rect = Rect::new(
+                    track_rect.origin.x,
+                    track_rect.origin.y,
+                    fill_w,
+                    DRAG_HUD_PROGRESS_HEIGHT,
+                );
+                primitives.push(surface(fill_rect, 1.5, tokens.progress_fill, z));
+            }
+            progress_reserved_h = needed_progress_h;
+        }
+    }
+
+    // 5. 按信息优先级（主行 > 次级说明 > 按键提示）动态决定显示行集，容器受限时逐级折叠次要行。
+    let avail_h = (rect.size.y - progress_reserved_h).max(0.0);
+    let min_pad_2 = DRAG_HUD_MIN_PAD_Y * 2.0;
+    let (primary_slot, secondary_slot, hints_slot) =
+        if let (Some(sh), Some(hh)) = (secondary_h, hints_h) {
+            let block_3 = primary_h + DRAG_HUD_ROW_GAP + sh + DRAG_HUD_HINTS_SEP_GAP + hh;
+            let block_2 = primary_h + DRAG_HUD_ROW_GAP + sh;
+            if avail_h >= block_3 + min_pad_2 {
+                let p_y = rect.origin.y + (avail_h - block_3) * 0.5;
+                let s_y = p_y + primary_h + DRAG_HUD_ROW_GAP;
+                let sep_y = s_y + sh + (DRAG_HUD_HINTS_SEP_GAP - 1.0) * 0.5;
+                let h_y = s_y + sh + DRAG_HUD_HINTS_SEP_GAP;
+                (
+                    Some((p_y, primary_h)),
+                    Some((s_y, sh)),
+                    Some((sep_y, h_y, hh)),
+                )
+            } else if avail_h >= block_2 + min_pad_2 {
+                let p_y = rect.origin.y + (avail_h - block_2) * 0.5;
+                let s_y = p_y + primary_h + DRAG_HUD_ROW_GAP;
+                (Some((p_y, primary_h)), Some((s_y, sh)), None)
+            } else if avail_h >= primary_h {
+                let p_y = rect.origin.y + (avail_h - primary_h) * 0.5;
+                (Some((p_y, primary_h)), None, None)
+            } else {
+                (None, None, None)
+            }
+        } else if let Some(sh) = secondary_h {
+            let block_2 = primary_h + DRAG_HUD_ROW_GAP + sh;
+            if avail_h >= block_2 + min_pad_2 {
+                let p_y = rect.origin.y + (avail_h - block_2) * 0.5;
+                let s_y = p_y + primary_h + DRAG_HUD_ROW_GAP;
+                (Some((p_y, primary_h)), Some((s_y, sh)), None)
+            } else if avail_h >= primary_h {
+                let p_y = rect.origin.y + (avail_h - primary_h) * 0.5;
+                (Some((p_y, primary_h)), None, None)
+            } else {
+                (None, None, None)
+            }
+        } else if let Some(hh) = hints_h {
+            let block_2 = primary_h + DRAG_HUD_HINTS_SEP_GAP + hh;
+            if avail_h >= block_2 + min_pad_2 {
+                let p_y = rect.origin.y + (avail_h - block_2) * 0.5;
+                let sep_y = p_y + primary_h + (DRAG_HUD_HINTS_SEP_GAP - 1.0) * 0.5;
+                let h_y = p_y + primary_h + DRAG_HUD_HINTS_SEP_GAP;
+                (Some((p_y, primary_h)), None, Some((sep_y, h_y, hh)))
+            } else if avail_h >= primary_h {
+                let p_y = rect.origin.y + (avail_h - primary_h) * 0.5;
+                (Some((p_y, primary_h)), None, None)
+            } else {
+                (None, None, None)
+            }
+        } else if avail_h >= primary_h {
+            let p_y = rect.origin.y + (avail_h - primary_h) * 0.5;
+            (Some((p_y, primary_h)), None, None)
+        } else {
+            (None, None, None)
+        };
+
+    // 6. 可选 `+ Copy` 角标（与主行垂直对齐，且不越出胶囊边界）。
     let mut badge_reserved_w = 0.0_f32;
-    if let Some(badge) = &layout.badge_label {
+    if let (Some(badge), Some((p_y, p_h))) = (&layout.badge_label, primary_slot) {
         let badge_w = (estimate_text_width(badge, 6.8, 11.0) + 12.0).clamp(44.0, 96.0);
-        let badge_h = 18.0_f32.min((rect.size.y - 8.0).max(12.0));
+        let badge_h = 18.0_f32.min(p_h).min((rect.size.y - 4.0).max(12.0));
         if rect.size.x > badge_w + DRAG_HUD_PAD_X * 2.0 + 24.0 {
+            let badge_y = (p_y + (p_h - badge_h) * 0.5).clamp(
+                rect.origin.y + 2.0,
+                (rect.max().y - badge_h - 2.0).max(rect.origin.y),
+            );
             let badge_rect = Rect::new(
                 rect.max().x - DRAG_HUD_PAD_X - badge_w,
-                rect.origin.y + 6.0,
+                badge_y,
                 badge_w,
                 badge_h,
             );
@@ -946,7 +1116,7 @@ pub fn emit_drag_feedback_hud_with_text(
                 let shaped = ctx.shape_line_ellipsized(
                     badge,
                     badge_rect,
-                    10.5,
+                    DRAG_HUD_SECONDARY_FONT_SIZE,
                     600,
                     AlignX::Center,
                     AlignY::Middle,
@@ -963,83 +1133,10 @@ pub fn emit_drag_feedback_hud_with_text(
         }
     }
 
-    // 4. 可选底部 `HoldGate` 进度条。
-    let mut progress_reserved_h = 0.0_f32;
-    if let Some(progress) = layout.hold_progress {
-        let track_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0).max(0.0);
-        if track_w > 4.0 {
-            let track_rect = Rect::new(
-                rect.origin.x + DRAG_HUD_PAD_X,
-                rect.max().y - DRAG_HUD_PROGRESS_HEIGHT - 4.0,
-                track_w,
-                DRAG_HUD_PROGRESS_HEIGHT,
-            );
-            primitives.push(surface(track_rect, 1.5, tokens.progress_track, z));
-            let fill_w = (track_w * progress.clamp(0.0, 1.0)).max(0.0);
-            if fill_w > 0.5 {
-                let fill_rect = Rect::new(
-                    track_rect.origin.x,
-                    track_rect.origin.y,
-                    fill_w,
-                    DRAG_HUD_PROGRESS_HEIGHT,
-                );
-                primitives.push(surface(fill_rect, 1.5, tokens.progress_fill, z));
-            }
-            progress_reserved_h = DRAG_HUD_PROGRESS_HEIGHT + 6.0;
-        }
-    }
-
-    // 5. 主文案、次级说明与底部常驻按键提示行字形层（保证三行互不重叠、不裁剪）。
+    // 7. 发射主文案、次级说明与底部按键提示行字形（折叠掉的行不发射分隔线与字形）。
     let text_x = rect.origin.x + DRAG_HUD_PAD_X + 2.0;
     let primary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0 - badge_reserved_w).max(0.0);
     let secondary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0).max(0.0);
-    let content_h = (rect.size.y - progress_reserved_h).max(12.0);
-    let has_secondary = !secondary_glyphs.is_empty() || layout.secondary_label.is_some();
-    let has_hints = layout.key_hints_label.is_some();
-
-    let (primary_rect, secondary_rect, hints_rect) = match (has_secondary, has_hints) {
-        (true, true) => {
-            let usable_h = (content_h - 6.0).max(36.0);
-            let p_y = rect.origin.y + 3.0;
-            let p_h = (usable_h * 0.36).max(14.0);
-            let s_y = p_y + p_h;
-            let s_h = (usable_h * 0.31).max(12.0);
-            let h_y = s_y + s_h + 2.0;
-            let h_h = (rect.origin.y + content_h - 3.0 - h_y).max(12.0);
-            (
-                Rect::new(text_x, p_y, primary_w, p_h),
-                Rect::new(text_x, s_y, secondary_w, s_h),
-                Rect::new(text_x, h_y, secondary_w, h_h),
-            )
-        }
-        (false, true) => {
-            let usable_h = (content_h - 6.0).max(24.0);
-            let p_y = rect.origin.y + 3.0;
-            let p_h = (usable_h * 0.52).max(15.0);
-            let h_y = p_y + p_h + 2.0;
-            let h_h = (rect.origin.y + content_h - 3.0 - h_y).max(12.0);
-            (
-                Rect::new(text_x, p_y, primary_w, p_h),
-                Rect::new(text_x, p_y, 0.0, 0.0),
-                Rect::new(text_x, h_y, secondary_w, h_h),
-            )
-        }
-        (true, false) => {
-            let p_h = (content_h * 0.55).max(14.0);
-            let s_y = rect.origin.y + (content_h * 0.52).max(16.0);
-            let s_h = (content_h - (s_y - rect.origin.y)).max(12.0);
-            (
-                Rect::new(text_x, rect.origin.y + 2.0, primary_w, p_h),
-                Rect::new(text_x, s_y, secondary_w, s_h),
-                Rect::new(text_x, s_y, 0.0, 0.0),
-            )
-        }
-        (false, false) => (
-            Rect::new(text_x, rect.origin.y + 2.0, primary_w, content_h),
-            Rect::new(text_x, rect.origin.y, 0.0, 0.0),
-            Rect::new(text_x, rect.origin.y, 0.0, 0.0),
-        ),
-    };
 
     if !primary_glyphs.is_empty() {
         glyphs(
@@ -1049,12 +1146,13 @@ pub fn emit_drag_feedback_hud_with_text(
             &mut primitives,
             &mut payloads,
         );
-    } else if let Some(ctx) = text_ctx.as_mut() {
-        if primary_rect.size.x > 4.0 {
+    } else if let (Some((p_y, p_h)), Some(ctx)) = (primary_slot, text_ctx.as_mut()) {
+        if primary_w > 4.0 {
+            let primary_rect = Rect::new(text_x, p_y, primary_w, p_h);
             let shaped = ctx.shape_line_ellipsized(
                 &layout.primary_label,
                 primary_rect,
-                12.0,
+                DRAG_HUD_PRIMARY_FONT_SIZE,
                 500,
                 AlignX::Left,
                 AlignY::Middle,
@@ -1070,21 +1168,26 @@ pub fn emit_drag_feedback_hud_with_text(
     }
 
     if !secondary_glyphs.is_empty() {
-        glyphs(
-            secondary_glyphs,
-            tokens.secondary_text,
-            z,
-            &mut primitives,
-            &mut payloads,
-        );
-    } else if let (Some(secondary), Some(ctx)) =
-        (layout.secondary_label.as_deref(), text_ctx.as_mut())
-    {
-        if secondary_rect.size.x > 4.0 {
+        if secondary_slot.is_some() {
+            glyphs(
+                secondary_glyphs,
+                tokens.secondary_text,
+                z,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    } else if let (Some((s_y, s_h)), Some(secondary), Some(ctx)) = (
+        secondary_slot,
+        layout.secondary_label.as_deref(),
+        text_ctx.as_mut(),
+    ) {
+        if secondary_w > 4.0 {
+            let secondary_rect = Rect::new(text_x, s_y, secondary_w, s_h);
             let shaped = ctx.shape_line_ellipsized(
                 secondary,
                 secondary_rect,
-                10.5,
+                DRAG_HUD_SECONDARY_FONT_SIZE,
                 400,
                 AlignX::Left,
                 AlignY::Middle,
@@ -1099,21 +1202,18 @@ pub fn emit_drag_feedback_hud_with_text(
         }
     }
 
-    // 6. 底部常驻按键引导提示行（即使未按 Alt/Ctrl，只要 `key_hints` 非空即布局并渲染）。
-    if let Some(hints_text) = layout.key_hints_label.as_deref() {
-        if hints_rect.size.x > 4.0 {
-            let sep_rect = Rect::new(
-                hints_rect.origin.x,
-                (hints_rect.origin.y - 1.5).max(rect.origin.y + 2.0),
-                hints_rect.size.x,
-                1.0,
-            );
+    if let (Some((sep_y, h_y, h_h)), Some(hints_text)) =
+        (hints_slot, layout.key_hints_label.as_deref())
+    {
+        if secondary_w > 4.0 {
+            let sep_rect = Rect::new(text_x, sep_y, secondary_w, 1.0);
             primitives.push(surface(sep_rect, 0.0, Token::DIVIDER, z));
             if let Some(ctx) = text_ctx.as_mut() {
+                let hints_rect = Rect::new(text_x, h_y, secondary_w, h_h);
                 let shaped = ctx.shape_line_ellipsized(
                     hints_text,
                     hints_rect,
-                    10.0,
+                    DRAG_HUD_HINTS_FONT_SIZE,
                     400,
                     AlignX::Left,
                     AlignY::Middle,
@@ -1834,8 +1934,37 @@ impl DragFeedbackHudWidget {
 impl UiWidget for DragFeedbackHudWidget {
     type State = ();
 
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        build_drag_hud_layout(&self.spec).preferred_size
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let layout = build_drag_hud_layout(&self.spec);
+        let p_h = hud_measured_line_height(
+            Some(text_ctx),
+            &layout.primary_label,
+            DRAG_HUD_PRIMARY_FONT_SIZE,
+            500,
+        );
+        let s_h = layout.secondary_label.as_deref().map(|s| {
+            hud_measured_line_height(Some(text_ctx), s, DRAG_HUD_SECONDARY_FONT_SIZE, 400)
+        });
+        let h_h = layout
+            .key_hints_label
+            .as_deref()
+            .map(|k| hud_measured_line_height(Some(text_ctx), k, DRAG_HUD_HINTS_FONT_SIZE, 400));
+        let progress_h = if layout.hold_progress.is_some() {
+            DRAG_HUD_PROGRESS_HEIGHT + 5.0
+        } else {
+            0.0
+        };
+        let mut measured_h = DRAG_HUD_PAD_Y * 2.0 + p_h + progress_h;
+        if let Some(sh) = s_h {
+            measured_h += DRAG_HUD_ROW_GAP + sh;
+        }
+        if let Some(hh) = h_h {
+            measured_h += DRAG_HUD_HINTS_SEP_GAP + hh;
+        }
+        Vec2::new(
+            layout.preferred_size.x,
+            layout.preferred_size.y.max(measured_h.ceil()),
+        )
     }
 
     fn emit_laid_out(
@@ -2904,5 +3033,119 @@ mod tests {
             build_drag_hud_layout_with_labels(&overridden, &custom).primary_label,
             "Depot bloque"
         );
+    }
+
+    #[test]
+    fn drag_hud_cjk_zero_vertical_clipping_and_progressive_row_folding() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: "移动到目标文件夹".to_owned(), // lang-ok: CJK layout test fixture
+            hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理素材库".to_owned()], // lang-ok: CJK layout test fixture
+            duplicate_copy: true,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: vec!["Ctrl 复制".to_owned(), "Esc 取消".to_owned()], // lang-ok: CJK layout test fixture
+        };
+
+        let layout = build_drag_hud_layout(&spec);
+        assert!(layout.preferred_size.y >= DRAG_HUD_THREE_LINE_HEIGHT);
+
+        let check_no_clip = |out: &WidgetOutput, rect: Rect, label: &str| -> usize {
+            let glyphs: Vec<&GpuPrimitiveInstance> = out
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Glyph)
+                .collect();
+            for g in &glyphs {
+                assert!(
+                    g.local_pos[1] >= rect.origin.y - 0.5
+                        && g.local_pos[1] + g.size[1] <= rect.max().y + 0.5,
+                    "{label}: glyph [{}, {}] clipped outside [{}, {}]",
+                    g.local_pos[1],
+                    g.local_pos[1] + g.size[1],
+                    rect.origin.y,
+                    rect.max().y
+                );
+            }
+            glyphs.len()
+        };
+
+        // 1. 首选高度（76dp）：完整展示三行 CJK + 分隔线且零裁切。
+        let rect_full = Rect::new(0.0, 0.0, layout.preferred_size.x, layout.preferred_size.y);
+        let out_full = emit_drag_feedback_hud_with_text(
+            &spec,
+            rect_full,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(&mut text_ctx),
+            900,
+        );
+        let full_glyphs = check_no_clip(&out_full, rect_full, "full 3-line");
+        assert!(full_glyphs > 0);
+        assert!(
+            out_full
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::DIVIDER.raw()))
+        );
+
+        // 2. 受限 56dp：自动折叠最低优先级的按键提示行与分隔线，完整保留主行与次级说明且零裁切。
+        let rect_56 = Rect::new(0.0, 0.0, layout.preferred_size.x, 56.0);
+        let out_56 = emit_drag_feedback_hud_with_text(
+            &spec,
+            rect_56,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(&mut text_ctx),
+            900,
+        );
+        let glyphs_56 = check_no_clip(&out_56, rect_56, "56dp 2-line folded");
+        assert!(glyphs_56 > 0 && glyphs_56 < full_glyphs);
+        assert!(
+            !out_56
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::DIVIDER.raw()))
+        );
+
+        // 3. 受限 44dp：进一步折叠次级说明行，仅保留主行完整可读且零裁切。
+        let rect_44 = Rect::new(0.0, 0.0, layout.preferred_size.x, 44.0);
+        let out_44 = emit_drag_feedback_hud_with_text(
+            &spec,
+            rect_44,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(&mut text_ctx),
+            900,
+        );
+        let glyphs_44 = check_no_clip(&out_44, rect_44, "44dp 1-line folded");
+        assert!(glyphs_44 > 0 && glyphs_44 < glyphs_56);
+
+        // 4. 极端紧凑视口 28dp：主行仍完整落在容器内，严禁半截裁切。
+        let rect_28 = Rect::new(0.0, 0.0, layout.preferred_size.x, 28.0);
+        let out_28 = emit_drag_feedback_hud_with_text(
+            &spec,
+            rect_28,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(&mut text_ctx),
+            900,
+        );
+        let glyphs_28 = check_no_clip(&out_28, rect_28, "28dp compact");
+        assert!(glyphs_28 > 0);
     }
 }

@@ -58,8 +58,8 @@
 
 | 控件 | 适用意图 | 典型场景 |
 | :--- | :--- | :--- |
-| `NavigationView` | 应用级主导航（左侧可折叠导航轨或顶部导航栏） | 设置中心、多模块工具主壳层 |
-| `TabView` | 同构多文档/多目录并行工作区（支持新建/关闭/拖拽） | 浏览器式多标签工作台、多文件编辑器 |
+| `NavigationView` | 应用级主导航（左侧可折叠导航轨或顶部导航栏；配合 `ViewBuilder::navigation_content_host()` 实现方向自适应切页与 `MountPolicy::LazyKeepAlive` 保活） | 设置中心、多模块工具主壳层 |
+| `TabView` | 同构多文档/多目录并行工作区（支持新建/关闭/拖拽；配合 `ViewBuilder::tab_content_host()` 实现 `TransitionMode::DualSlide` / `TransitionMode::SingleEnter` 与作用域保活） | 浏览器式多标签工作台、多文件编辑器 |
 | `SelectorBar` / `Pivot` | 同一页面内 2–6 个平级视图分片切换（不可关闭） | 详情面板的「属性 / 元数据 / 历史」分栏 |
 | `BreadcrumbBar` / `AddressBar` | 层级路径展示与快速回溯（`AddressBar` 支持编辑直输路径） | 文件管理器、嵌套分类钻取 |
 | `Frame` | 支持前进/后退栈的页面路由容器 | 二级设置页钻入、向导流程 |
@@ -99,7 +99,7 @@
   - 分栏、折叠与停靠：`SplitView`、`TwoPaneView`、`GridSplitter`、`ContentSizer`、`PropertySizer`、`Dock`、`Expander`、`BladeView`、`FlipSide`
   - 装饰与空态：`EmptyState`、`Watermark`、`NinePatch`、`Shadow`、`DropShadowPanel`、`OpacityMaskView`、`AppWindow`
 - **状态、媒体与滚动（Status, Media & Scrolling）**：
-  - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形等待）、`Shimmer`（骨架屏占位）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
+  - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形解析矢量等待，兼作无预设默认回退）、`Shimmer`（结构化 `SkeletonPreset::*` 骨架占位，配合 `LoadingGateState::new()` 防闪烁门控）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
   - 图像与图标：`Image`、`ImageEx`、`ImageCropper`、`PersonPicture`、`AvatarGroup`、`FontIcon`、`SymbolIcon`、`BitmapIcon`、`PathIcon`、`ImageIcon`、`AnimatedIcon`、`AnimatedVisualPlayer`、`LottieVisualSource`、`RivePlayer`、`RadialGradientBrush`、`TileControl`
   - 媒体与外部宿主：`MediaPlayerElement`、`MediaTransportControls`、`CameraPreview`、`CaptureElement`、`WebView2`、`MapControl`
   - 滚动：`ScrollView`（首选现代滚动容器，配合 `ScrollPersistence`）、`ScrollViewer`、`ScrollPresenter`、`AnnotatedScrollBar`、`RefreshContainer`、`ParallaxView`
@@ -111,5 +111,5 @@
 ## 3. 选型收尾自检
 
 1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
-2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼。
+2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼；需要承载全宽路径选择器或长文本输入框（`TextBox`）时，使用 `SettingsSection::full_width_card()` / `SettingsSection::full_width_card_with_action()`（或 `SettingsCardGroup::full_width_card()` / `SettingsCardGroup::full_width_card_with_action()`），上行放置图标、标题说明与可选右侧操作按钮，下行全宽内容槽自动遵循有图标 `59px` / 无图标 `17px` 左缩进（ADR-0079），严禁将全宽输入框塞进单行设置卡尾部槽位。
 3. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。

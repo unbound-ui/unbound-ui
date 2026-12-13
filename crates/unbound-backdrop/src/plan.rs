@@ -229,6 +229,19 @@ pub fn system_material_request(material: MaterialKind) -> Option<DwmMaterial> {
 /// `GradientColor`，让亚克力保持半透明。
 pub const DEFAULT_ACRYLIC_TINT_ARGB: u32 = 0xCC1F1F1F;
 
+/// 默认后景效果强度（`1.0` 表示 100% 标准后景透出）。
+pub const DEFAULT_BACKDROP_STRENGTH: f32 = 1.0;
+
+/// 规范化后景效果强度：非有限值（`NaN` / `±inf`）回退默认 `1.0`，其余钳制到 `0.0..=1.0`。
+#[must_use]
+pub fn sanitize_backdrop_strength(strength: f32) -> f32 {
+    if strength.is_finite() {
+        strength.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_BACKDROP_STRENGTH
+    }
+}
+
 /// 一个亚克力自定义色调预设。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AcrylicTintPreset {
@@ -322,6 +335,26 @@ pub struct BackdropInputs {
     pub dark: bool,
     /// 自绘纹理是否已经就绪（用于根背景透明性）。
     pub self_drawn_ready: bool,
+    /// 后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    pub strength: f32,
+}
+
+impl Default for BackdropInputs {
+    fn default() -> Self {
+        Self {
+            selection: BackdropSelection::new(MaterialKind::None, BackdropSource::Auto),
+            windows_build: None,
+            premultiplied_alpha_supported: false,
+            accent_policy_export: false,
+            accent_tint_argb: DEFAULT_ACRYLIC_TINT_ARGB,
+            window_screen_rect: None,
+            primary_screen_rect: None,
+            primary_screen_scale: 1.0,
+            dark: false,
+            self_drawn_ready: false,
+            strength: DEFAULT_BACKDROP_STRENGTH,
+        }
+    }
 }
 
 /// 后景计划：启动、切换与生成共同消费的唯一结果。
@@ -337,11 +370,13 @@ pub struct BackdropPlan {
     pub unavailable: Option<UnavailableReason>,
     /// 固定合成方式，只由平台能力决定。
     pub composition: BackdropCompositeAlpha,
-    /// 清屏 alpha：真正请求到系统材质时 0，其余路径 1。
+    /// 清屏 alpha：原生系统材质路径下按 `1.0 - strength` 连续插值，其余路径保持 `1.0`。
     ///
-    /// 拿不到系统材质请求的路径（含实验档与所有自绘路径）一律保持 1，
+    /// 拿不到系统材质请求的路径（含实验档与所有自绘路径）一律保持 `1.0`，
     /// 否则窗口会变成「透明却没有材质」的空壳。
     pub clear_alpha: f32,
+    /// 自绘后景绘制不透明度：自绘路径下等于规范化后的 `strength`，其余路径为 `0.0`。
+    pub self_drawn_opacity: f32,
     /// 根背景是否应为透明，交给后景透出。
     pub root_background_transparent: bool,
     /// 需要请求的 DWM 材质。
@@ -365,6 +400,7 @@ impl Default for BackdropPlan {
             unavailable: None,
             composition: BackdropCompositeAlpha::Opaque,
             clear_alpha: 1.0,
+            self_drawn_opacity: 0.0,
             root_background_transparent: false,
             material: DwmMaterial::None,
             accent_tint: None,
@@ -394,6 +430,7 @@ impl BackdropPlan {
             unavailable: None,
             composition,
             clear_alpha,
+            self_drawn_opacity: 0.0,
             root_background_transparent: premultiplied_alpha_supported,
             material: DwmMaterial::None,
             accent_tint: None,
@@ -458,7 +495,13 @@ impl BackdropPlan {
         } else {
             None
         };
-        let clear_alpha = if has_system_request { 0.0 } else { 1.0 };
+        let strength = sanitize_backdrop_strength(inputs.strength);
+        let clear_alpha = if has_system_request {
+            (1.0 - strength).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let self_drawn_opacity = if self_drawn { strength } else { 0.0 };
         Self {
             material_kind: combination.material,
             source: combination.source,
@@ -466,8 +509,9 @@ impl BackdropPlan {
             unavailable: combination.unavailable,
             composition,
             clear_alpha,
-            root_background_transparent: clear_alpha == 0.0
-                || (self_drawn && inputs.self_drawn_ready),
+            self_drawn_opacity,
+            root_background_transparent: clear_alpha < 0.999
+                || (self_drawn && inputs.self_drawn_ready && self_drawn_opacity > 0.001),
             material,
             accent_tint,
             texture,
@@ -568,6 +612,7 @@ mod tests {
             primary_screen_scale: 1.5,
             dark: false,
             self_drawn_ready: false,
+            strength: DEFAULT_BACKDROP_STRENGTH,
         }
     }
 
@@ -714,6 +759,11 @@ mod tests {
                         plan.clear_alpha,
                         if has_system_request { 0.0 } else { 1.0 },
                         "material {material:?} source {source:?} must set the clear alpha"
+                    );
+                    assert_eq!(
+                        plan.self_drawn_opacity,
+                        if self_drawn { 1.0 } else { 0.0 },
+                        "material {material:?} source {source:?} must set the self-drawn opacity"
                     );
                     assert_eq!(
                         plan.material,
@@ -1118,5 +1168,114 @@ mod tests {
         assert_eq!(unsupported.clear_alpha, 1.0);
         assert!(!unsupported.root_background_transparent);
         assert_eq!(unsupported.material, DwmMaterial::None);
+    }
+
+    #[test]
+    fn strength_sanitization_and_isomorphic_dual_path_outputs() {
+        let cases = [
+            (0.0_f32, 0.0_f32),
+            (0.25, 0.25),
+            (0.5, 0.5),
+            (1.0, 1.0),
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+            (f32::NEG_INFINITY, 1.0),
+            (-0.5, 0.0),
+            (1.5, 1.0),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_backdrop_strength(raw), expected);
+
+            // 原生 DWM 路径：clear_alpha = 1.0 - strength，self_drawn_opacity = 0.0，
+            // 且 strength == 0.0 时保留系统材质通道避免 DWM 帧重算闪烁。
+            let mut native_input = inputs(
+                BackdropSelection::new(MaterialKind::Mica, BackdropSource::Native),
+                Some(26100),
+                true,
+            );
+            native_input.strength = raw;
+            let native_plan = BackdropPlan::derive(native_input);
+            assert!((native_plan.clear_alpha - (1.0 - expected)).abs() < 1e-6);
+            assert_eq!(native_plan.self_drawn_opacity, 0.0);
+            assert_eq!(native_plan.material, DwmMaterial::Mica);
+            assert_eq!(
+                native_plan.root_background_transparent,
+                (1.0 - expected) < 0.999
+            );
+
+            // 原生 AccentPolicy 路径：同样遵循 clear_alpha = 1.0 - strength 且保留 accent_tint 通道。
+            let mut accent_input = inputs(
+                BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::Native),
+                Some(26100),
+                true,
+            );
+            accent_input.strength = raw;
+            let accent_plan = BackdropPlan::derive(accent_input);
+            assert!((accent_plan.clear_alpha - (1.0 - expected)).abs() < 1e-6);
+            assert_eq!(accent_plan.self_drawn_opacity, 0.0);
+            assert_eq!(accent_plan.accent_tint, Some(DEFAULT_ACRYLIC_TINT_ARGB));
+            assert_eq!(
+                accent_plan.root_background_transparent,
+                (1.0 - expected) < 0.999
+            );
+
+            // 自绘路径：clear_alpha 恒为 1.0，self_drawn_opacity = strength，
+            // root_background_transparent 仅在纹理就绪且 self_drawn_opacity > 0.001 时为 true。
+            let mut self_input = inputs(
+                BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+                Some(26100),
+                true,
+            );
+            self_input.strength = raw;
+            self_input.self_drawn_ready = false;
+            let self_not_ready = BackdropPlan::derive(self_input);
+            assert_eq!(self_not_ready.clear_alpha, 1.0);
+            assert!((self_not_ready.self_drawn_opacity - expected).abs() < 1e-6);
+            assert!(!self_not_ready.root_background_transparent);
+
+            self_input.self_drawn_ready = true;
+            let self_ready = BackdropPlan::derive(self_input);
+            assert_eq!(self_ready.clear_alpha, 1.0);
+            assert!((self_ready.self_drawn_opacity - expected).abs() < 1e-6);
+            assert_eq!(self_ready.root_background_transparent, expected > 0.001);
+
+            // 关闭路径（MaterialKind::None）：无论强度如何均挂起为不透明且无自绘不透明度。
+            let mut none_input = inputs(
+                BackdropSelection::new(MaterialKind::None, BackdropSource::Auto),
+                Some(26100),
+                true,
+            );
+            none_input.strength = raw;
+            none_input.self_drawn_ready = true;
+            let none_plan = BackdropPlan::derive(none_input);
+            assert_eq!(none_plan.clear_alpha, 1.0);
+            assert_eq!(none_plan.self_drawn_opacity, 0.0);
+            assert!(!none_plan.root_background_transparent);
+            assert_eq!(none_plan.material, DwmMaterial::None);
+            assert_eq!(none_plan.accent_tint, None);
+        }
+    }
+
+    #[test]
+    fn zero_strength_retains_system_channel_without_transparent_root() {
+        for material in [
+            MaterialKind::FollowSystem,
+            MaterialKind::Mica,
+            MaterialKind::MicaAlt,
+            MaterialKind::Acrylic,
+        ] {
+            let mut input = inputs(
+                BackdropSelection::new(material, BackdropSource::Native),
+                Some(26100),
+                true,
+            );
+            input.strength = 0.0;
+            let plan = BackdropPlan::derive(input);
+            assert_eq!(plan.material, expected_system_request(material).unwrap());
+            assert_eq!(plan.clear_alpha, 1.0);
+            assert_eq!(plan.self_drawn_opacity, 0.0);
+            assert!(!plan.root_background_transparent);
+        }
     }
 }

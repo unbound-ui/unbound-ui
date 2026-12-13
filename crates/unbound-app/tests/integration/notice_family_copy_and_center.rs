@@ -65,7 +65,8 @@ impl Application for NoticeFamilyApp {
                     ),
                 );
                 let mut toast = ToastEntry::new(42, "Export complete", Severity::Success)
-                    .with_message("Saved report to disk.");
+                    .with_message("Saved report to disk.")
+                    .copyable(true);
                 toast.y_spring.value = 0.0;
                 toast.opacity_spring.value = 1.0;
                 root.toast(TOAST_KEY, toast);
@@ -174,7 +175,8 @@ fn all_five_notice_widgets_copy_to_clipboard_and_reset_after_1500ms() {
     // 3. ToastEntry（标题 + 正文）
     let toast_rect = runtime.widget_rect(TOAST_KEY).expect("toast laid out");
     let mut toast_probe = ToastEntry::new(42, "Export complete", Severity::Success)
-        .with_message("Saved report to disk.");
+        .with_message("Saved report to disk.")
+        .copyable(true);
     toast_probe.y_spring.value = 0.0;
     let toast_copy = toast_probe.copy_rect(toast_rect).expect("toast copy rect");
     click_at(
@@ -273,7 +275,8 @@ fn all_five_notice_widgets_keep_icons_copy_and_close_vertically_centered() {
 
     let toast_rect = runtime.widget_rect(TOAST_KEY).expect("toast rect");
     let toast = ToastEntry::new(42, "Export complete", Severity::Success)
-        .with_message("Saved report to disk.");
+        .with_message("Saved report to disk.")
+        .copyable(true);
     assert_centered(toast_rect, toast.icon_rect(toast_rect), "toast icon");
     assert_centered(
         toast_rect,

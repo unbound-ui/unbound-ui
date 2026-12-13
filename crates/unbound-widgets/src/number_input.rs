@@ -12,7 +12,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{ActivationPolicy, CursorKind, FocusId, FocusNode, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -22,7 +22,7 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
 };
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, FocusEmit, WidgetOutput};
 
 /// 微调按钮的宽度。对齐 WinUI `NumberBoxSpinButtonStyle` 的 `MinWidth = 32`。
 pub const SPIN_WIDTH: f32 = 32.0;
@@ -621,7 +621,8 @@ pub fn emit_number_input(
     a11y.actions.insert(A11yAction::Decrement);
     a11y.actions.insert(A11yAction::SetValue);
 
-    let text_input_mode = if !control.disabled {
+    // 仅在显式进入文本编辑态时声明 Active，滑动步进态保持 None 以隔离输入法与全局快捷键。
+    let text_input_mode = if !control.disabled && state.is_editing() {
         unbound_input::TextInputMode::active_with_cursor_area(
             true,
             [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
@@ -636,6 +637,17 @@ pub fn emit_number_input(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_emits: (!control.disabled)
+            .then(|| {
+                FocusEmit::Node(
+                    FocusNode::new(FocusId::new(node))
+                        .with_enabled(true)
+                        .with_text_input(text_input_mode)
+                        .with_activation(ActivationPolicy::Custom),
+                )
+            })
+            .into_iter()
+            .collect(),
         text_input_mode,
         ..Default::default()
     }

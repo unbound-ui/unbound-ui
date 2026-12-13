@@ -441,15 +441,18 @@ pub fn resolve_showcase_effective_backdrop(
     )
 }
 
-/// 将当前设置态的生效后景同步至 Showcase 材质选择与 [`AppContext`]。
+/// 将当前设置态的生效后景与后景强度同步至 Showcase 材质选择与 [`AppContext`]。
 pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
     let (material, window_backdrop) = resolve_showcase_effective_backdrop(
         &state.settings_state,
         ctx.theme,
         state.system_transparency_enabled,
     );
+    let strength = state.settings_state.effective_backdrop_strength();
     state.backdrop_selection.material = material;
+    state.set_backdrop_strength(strength);
     ctx.set_backdrop(Some(window_backdrop));
+    ctx.set_backdrop_strength(strength);
 }
 
 /// 将 `SettingsState` 的全部核心偏好一次性同步至 Showcase 状态与 [`AppContext`]（用于重置后回写）。
@@ -523,7 +526,9 @@ pub fn apply_settings_event_to_showcase(
                 .resolve_accent_color(state.system_accent);
             state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
         }
-        SettingsEvent::BackdropChanged(_) | SettingsEvent::BackgroundChanged(_) => {
+        SettingsEvent::BackdropChanged(_)
+        | SettingsEvent::BackdropStrengthChanged(_)
+        | SettingsEvent::BackgroundChanged(_) => {
             sync_effective_backdrop_to_showcase(state, ctx);
         }
         SettingsEvent::UiScaleChanged(_) => {
@@ -636,6 +641,21 @@ pub enum SettingsClickOutcome {
     HostAction(BridgeHostAction),
 }
 
+/// 处理设置页面内支持连续拖拽控件（滑块、色盘等）的实时预览分发。
+///
+/// 非拖拽型控件返回 [`SettingsClickOutcome::NotHandled`]，交由外层回退常规指针移动逻辑。
+pub fn handle_settings_drag(
+    node: u64,
+    state: &mut GalleryState,
+    ctx: &mut AppContext,
+    updater: &mut ShowcaseUpdater,
+) -> SettingsClickOutcome {
+    if !SettingsActionDecoder::is_draggable_control_key(node) {
+        return SettingsClickOutcome::NotHandled;
+    }
+    handle_settings_click(node, state, ctx, updater)
+}
+
 /// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块、内置设置事件与真实更新桥接）。
 pub fn handle_settings_click(
     node: u64,
@@ -666,6 +686,9 @@ pub fn handle_settings_click(
         }
         _ => {}
     }
+
+    // 先拉取最新滑块与文本输入瞬态缓冲，确保点击或拖拽滑块时解码读到当前帧数值。
+    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state);
 
     let decoded = if state.locale == Locale::EnUs {
         SettingsActionDecoder::decode(
@@ -796,5 +819,67 @@ mod tests {
             resolve_showcase_effective_backdrop(&state.settings_state, ThemeKind::Dark, false);
         assert_eq!(mat_off, MaterialKind::None);
         assert_eq!(win_off, WindowBackdropMaterial::None);
+    }
+
+    #[test]
+    fn showcase_backdrop_strength_event_syncs_state_and_context() {
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        ctx.theme = ThemeKind::Dark;
+
+        let ev = SettingsEvent::BackdropStrengthChanged(0.42);
+        apply_event(&mut state.settings_state, &ev);
+        apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+        assert!((state.backdrop_strength - 0.42).abs() < 1e-6);
+        assert!((ctx.backdrop_strength() - 0.42).abs() < 1e-6);
+
+        // 非有限与越界值应经统一入口规范化。
+        let nan_ev = SettingsEvent::BackdropStrengthChanged(f32::NAN);
+        apply_event(&mut state.settings_state, &nan_ev);
+        apply_settings_event_to_showcase(&mut state, &nan_ev, &mut ctx);
+        assert!((state.backdrop_strength - 1.0).abs() < 1e-6);
+        assert!((ctx.backdrop_strength() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn showcase_handle_settings_drag_routes_draggable_sliders_and_ignores_toggles() {
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        let mut updater = ShowcaseUpdater::new_default();
+
+        // 非拖拽型开关不得在 Drag 事件中误触发状态翻转。
+        let prev_pixel_snap = state.pixel_snap;
+        assert_eq!(
+            handle_settings_drag(ACTION_EXTRA_PIXEL_SNAP, &mut state, &mut ctx, &mut updater),
+            SettingsClickOutcome::NotHandled
+        );
+        assert_eq!(state.pixel_snap, prev_pixel_snap);
+
+        // 后景强度滑块拖拽经通用设置页分发更新状态与上下文。
+        state.settings_view_state.backdrop_strength_input = 0.35;
+        assert_eq!(
+            handle_settings_drag(
+                unbound_settings::SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+                &mut state,
+                &mut ctx,
+                &mut updater,
+            ),
+            SettingsClickOutcome::Handled
+        );
+        assert!((state.backdrop_strength - 0.35).abs() < 1e-6);
+        assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
+
+        // 圆角超椭圆指数滑块同样走统一拖拽通道。
+        state.settings_view_state.corner_custom_n_input = 3.5;
+        assert_eq!(
+            handle_settings_drag(
+                unbound_settings::SETTINGS_SLIDER_CORNER_N_KEY,
+                &mut state,
+                &mut ctx,
+                &mut updater,
+            ),
+            SettingsClickOutcome::Handled
+        );
+        assert!((state.settings_state.appearance.corner.custom_n - 3.5).abs() < 1e-6);
     }
 }

@@ -297,6 +297,74 @@ impl BreadcrumbState {
     pub fn close(&mut self) {
         self.overflow_open = false;
     }
+
+    /// 归约面包屑键盘导航：支持 `ArrowLeft`/`ArrowRight`/`Home`/`End` 定位与 `Enter` 激活。
+    #[must_use]
+    pub fn handle_key(
+        &mut self,
+        desc: &BreadcrumbDesc,
+        focused_index: &mut usize,
+        chord: &unbound_input::KeyChord,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if desc.crumbs.is_empty()
+            || chord.ctrl
+            || chord.alt
+            || chord.meta
+        {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        let max_focusable = desc.crumbs.len().saturating_sub(2);
+        match chord.key {
+            unbound_input::KeyName::Named("ArrowLeft") => {
+                *focused_index = focused_index.saturating_sub(1);
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("ArrowRight") => {
+                *focused_index = (*focused_index + 1).min(max_focusable);
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("Home") => {
+                *focused_index = 0;
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("End") => {
+                *focused_index = max_focusable;
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("Enter") => {
+                let idx = (*focused_index).min(max_focusable);
+                if idx + 1 < desc.crumbs.len() {
+                    let sub_key = desc.crumbs[idx].id;
+                    crate::ergonomics::WidgetReduceOutcome::with_intent(
+                        crate::ergonomics::WidgetIntent::Activate {
+                            sub_key: Some(sub_key),
+                        },
+                    )
+                } else {
+                    crate::ergonomics::WidgetReduceOutcome::ignored()
+                }
+            }
+            unbound_input::KeyName::Named("Escape") if self.overflow_open => {
+                self.close();
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
+    }
+}
+
+/// 构造面包屑导航栏的声明式 [`unbound_input::FocusScope`]（水平 `ManualActivate` 漫游）。
+#[must_use]
+pub const fn breadcrumb_focus_scope(node: u64) -> unbound_input::FocusScope {
+    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_navigation(unbound_input::TabNavigationMode::Once)
+        .with_roving(
+            unbound_input::RovingPolicy::linear(
+                unbound_input::RovingOrientation::Horizontal,
+                false,
+            )
+            .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
 }
 
 /// 面包屑绘制使用的颜色槽位。
@@ -464,7 +532,7 @@ pub fn emit_crumb(
     let mut a11y = A11yNode::new(Role::Link, crumb.label.clone(), slot.rect).disabled(disabled);
     a11y.selected = current;
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -473,7 +541,14 @@ pub fn emit_crumb(
         focusable: !disabled && !current,
         focus_visual,
         ..Default::default()
+    };
+    if !disabled && !current {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(crumb.id))
+                .with_activation(unbound_input::ActivationPolicy::Link),
+        );
     }
+    out
 }
 
 /// 发射用于展开隐藏头部的省略号。

@@ -20,8 +20,8 @@ use pengj_updater::ManifestSignatureVerifier;
 
 use crate::signature::Ed25519ManifestVerifier;
 use unbound_settings::{
-    MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
-    NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
+    MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode as SettingsMirrorRoutingMode,
+    MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
     SettingsEvent, SettingsState, UpdateChannel, UpdateDeltaSummary,
     UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
@@ -29,20 +29,22 @@ use unbound_settings::{
 };
 
 use crate::engine::{
-    ArtifactFetcher, CoordinatorPhase, IncrementalUpdateRequest, MirrorArtifactFetcher,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
+    ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
+    MAX_CONCURRENT_FILES, MirrorArtifactFetcher, UpdateCheckSummary, UpdateCoordinator,
+    UpdateDeltaMetrics, UpdateDownloadLinks,
 };
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::handoff::{
     ExternalUpdaterLaunchPlan, InstallCapability, ProcessLauncher, SystemProcessLauncher,
-    detect_install_capability,
+    cleanup_legacy_updater_artifacts, detect_install_capability,
 };
 use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use crate::network::{
-    DetectedSystemProxy, ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand,
-    MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode, NetworkProfileMode,
+    DEFAULT_DOWNLOAD_CONNECTIONS, DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS,
+    ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
+    MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, NetworkProfileMode,
     NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
-    detect_system_proxy,
+    detect_system_proxy, shared_mirror_race_cache,
 };
 use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
 
@@ -77,6 +79,8 @@ pub struct AppUpdaterConfig {
     pub asset_base_url_override: Option<String>,
     /// 可选显式清单 URL 覆盖（便于自定义发布端点或离线测试）。
     pub manifest_url_override: Option<String>,
+    /// 可选签名远程镜像目录 URL（`mirrors.json`，必须配合 `signature_verifier` 验签后方可生效）。
+    pub remote_mirrors_url: Option<String>,
     /// 可选共享网络档案命名空间覆盖。
     pub network_namespace: Option<String>,
     /// 可选本应用独立网络档案路径覆盖。
@@ -89,6 +93,10 @@ pub struct AppUpdaterConfig {
     pub auto_check: bool,
     /// 是否默认开启应用正常退出时自动交接已暂存更新。
     pub apply_on_exit: bool,
+    /// 多文件增量更新最大并发下载线程数（默认 [`DEFAULT_MAX_CONCURRENT_FILES`]）。
+    pub max_concurrent_downloads: usize,
+    /// 单文件多线程 HTTP `Range` 分片最大并发连接数（默认 [`DEFAULT_DOWNLOAD_CONNECTIONS`]）。
+    pub max_connections_per_file: usize,
     /// 后台线程状态变化时触发的唤醒回调（宿主可传入 `WakeHandle::wake()`）。
     pub on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -135,12 +143,15 @@ impl AppUpdaterConfig {
             relaunch_exe: None,
             asset_base_url_override: None,
             manifest_url_override: None,
+            remote_mirrors_url: None,
             network_namespace: None,
             app_network_profile_path: None,
             install_capability_override: None,
             managed_readonly_hint: None,
             auto_check: true,
             apply_on_exit: true,
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
             on_wake: None,
         }
     }
@@ -149,6 +160,18 @@ impl AppUpdaterConfig {
     #[must_use]
     pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
         self.channel = channel;
+        self
+    }
+
+    /// 配置签名远程镜像目录 URL（`mirrors.json`），用于动态刷新内置镜像池。
+    #[must_use]
+    pub fn with_remote_mirrors_url(mut self, url: impl Into<String>) -> Self {
+        let trimmed = url.into().trim().to_string();
+        self.remote_mirrors_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
         self
     }
 
@@ -214,6 +237,18 @@ impl AppUpdaterConfig {
     pub const fn with_lifecycle_flags(mut self, auto_check: bool, apply_on_exit: bool) -> Self {
         self.auto_check = auto_check;
         self.apply_on_exit = apply_on_exit;
+        self
+    }
+
+    /// 设置多线程并发下载参数（多文件并发线程数与单文件分片连接数，自动安全钳制）。
+    #[must_use]
+    pub fn with_download_concurrency(
+        mut self,
+        max_concurrent_downloads: usize,
+        max_connections_per_file: usize,
+    ) -> Self {
+        self.max_concurrent_downloads = max_concurrent_downloads.clamp(1, MAX_CONCURRENT_FILES);
+        self.max_connections_per_file = max_connections_per_file.clamp(1, MAX_DOWNLOAD_CONNECTIONS);
         self
     }
 
@@ -627,6 +662,12 @@ pub fn profile_to_network_settings(
         })
         .collect();
 
+    let mirror_routing_mode = match profile.mirror_routing_mode {
+        MirrorRoutingMode::Auto => SettingsMirrorRoutingMode::Auto,
+        MirrorRoutingMode::DirectOnly => SettingsMirrorRoutingMode::DirectOnly,
+        MirrorRoutingMode::MirrorFirst => SettingsMirrorRoutingMode::MirrorFirst,
+    };
+
     NetworkSettingsState {
         profile_mode,
         proxy: ProxySettingsView {
@@ -641,6 +682,7 @@ pub fn profile_to_network_settings(
             timeout_secs: u16::try_from(profile.proxy.timeout_secs).unwrap_or(u16::MAX),
             detected_system_proxy: None,
         },
+        mirror_routing_mode,
         mirror_rules,
         is_dirty: false,
         connectivity_status: None,
@@ -655,6 +697,11 @@ pub fn network_settings_to_profile(
     existing: &SharedNetworkProfile,
 ) -> SharedNetworkProfile {
     let mut profile = existing.clone();
+    profile.mirror_routing_mode = match view.mirror_routing_mode {
+        SettingsMirrorRoutingMode::Auto => MirrorRoutingMode::Auto,
+        SettingsMirrorRoutingMode::DirectOnly => MirrorRoutingMode::DirectOnly,
+        SettingsMirrorRoutingMode::MirrorFirst => MirrorRoutingMode::MirrorFirst,
+    };
     profile.proxy.mode = match view.proxy.mode {
         SettingsProxyMode::Auto => ProxyMode::Auto,
         SettingsProxyMode::Manual => ProxyMode::Manual,
@@ -788,7 +835,8 @@ impl UpdaterBackend for DefaultUpdaterBackend {
         profile: &SharedNetworkProfile,
         user_agent: &str,
     ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
-        let client = MirrorHttpClient::new(profile.clone(), user_agent)?;
+        let client = MirrorHttpClient::new(profile.clone(), user_agent)?
+            .with_race_cache(shared_mirror_race_cache());
         Ok(Arc::new(MirrorArtifactFetcher::new(client)))
     }
 
@@ -916,6 +964,8 @@ impl AppUpdaterRuntime {
         backend: Arc<dyn UpdaterBackend>,
     ) -> UpdaterResult<Self> {
         let app_dir = config.resolved_app_dir();
+        let updates_dir = config.resolved_updates_dir();
+        let _ = cleanup_legacy_updater_artifacts(&updates_dir, Some(&app_dir), None);
         let install_capability = config
             .install_capability_override
             .unwrap_or_else(|| detect_install_capability(&app_dir));
@@ -1301,8 +1351,11 @@ impl AppUpdaterRuntime {
         }
         let updates_dir = self.config.resolved_updates_dir();
         let launcher = self.backend.process_launcher();
-        self.coordinator
-            .commit_and_restart(&updates_dir, launcher.as_ref())
+        self.coordinator.commit_and_restart(
+            &updates_dir,
+            launcher.as_ref(),
+            Some(self.install_capability),
+        )
     }
 
     /// 宿主正常退出钩子：若开启了 `apply_on_exit` 且存在有效未过期的 `pending-update.json`，
@@ -1317,7 +1370,11 @@ impl AppUpdaterRuntime {
         }
         let updates_dir = self.config.resolved_updates_dir();
         let launcher = self.backend.process_launcher();
-        self.coordinator.on_exit(&updates_dir, launcher.as_ref())
+        self.coordinator.on_exit(
+            &updates_dir,
+            launcher.as_ref(),
+            Some(self.install_capability),
+        )
     }
 
     /// 保存网络配置草稿至活跃档案并立即热重载生效。
@@ -1637,6 +1694,61 @@ impl AppUpdaterRuntime {
         self.active_profile().export_toml_redacted()
     }
 
+    /// 从配置的 `remote_mirrors_url` 拉取并验证 Ed25519 签名远程镜像目录，更新内置镜像节点池。
+    ///
+    /// 严格 Fail-Closed：若未配置 `signature_verifier` 或 `remote_mirrors_url`，直接拒绝执行。
+    pub fn refresh_signed_mirrors_from_remote(&self) -> UpdaterResult<usize> {
+        let Some(ref verifier) = self.config.signature_verifier else {
+            return Err(UpdaterError::InvalidConfig(
+                "cannot refresh remote mirrors without an Ed25519 signature verifier".to_string(),
+            ));
+        };
+        let Some(url) = self
+            .config
+            .remote_mirrors_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(UpdaterError::InvalidConfig(
+                "remote_mirrors_url is not configured".to_string(),
+            ));
+        };
+
+        let profile = self.active_profile();
+        let client = MirrorHttpClient::new(profile.clone(), self.config.user_agent())?;
+        let catalog = client.fetch_signed_mirror_catalog(url, verifier.as_ref())?;
+
+        let mut merged = profile;
+        let applied_count = merged.apply_signed_mirror_catalog(&catalog)?;
+
+        let mode = {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.save_active(&merged)?;
+            if store.active_path() == store.shared_path() {
+                NetworkProfileMode::InheritShared
+            } else {
+                NetworkProfileMode::AppOverride
+            }
+        };
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = merged.clone();
+        }
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = profile_to_network_settings(&merged, mode);
+        }
+        notify_wake(&self.config.on_wake);
+        Ok(applied_count)
+    }
+
     /// 从用户指定 URL 异步导入镜像规则集并更新当前档案。
     pub fn import_mirror_rules_from_url_async(&self, url: String) {
         let backend = Arc::clone(&self.backend);
@@ -1784,6 +1896,8 @@ impl AppUpdaterRuntime {
             relaunch_exe: self.config.resolved_relaunch_exe(),
             signature_verifier: self.config.signature_verifier.clone(),
             full_package_fallback: None,
+            max_concurrent_downloads: self.config.max_concurrent_downloads,
+            max_connections_per_file: self.config.max_connections_per_file,
         }
     }
 }
@@ -2254,5 +2368,51 @@ mod tests {
         let cfg_zero = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
             .with_ed25519_public_key_hex(Some(zero_pub_hex));
         assert!(cfg_zero.signature_verifier.is_none());
+    }
+
+    #[test]
+    fn mirror_routing_mode_round_trips_between_profile_and_settings() {
+        for (profile_mode, settings_mode) in [
+            (MirrorRoutingMode::Auto, SettingsMirrorRoutingMode::Auto),
+            (
+                MirrorRoutingMode::DirectOnly,
+                SettingsMirrorRoutingMode::DirectOnly,
+            ),
+            (
+                MirrorRoutingMode::MirrorFirst,
+                SettingsMirrorRoutingMode::MirrorFirst,
+            ),
+        ] {
+            let profile = SharedNetworkProfile {
+                mirror_routing_mode: profile_mode,
+                ..SharedNetworkProfile::default()
+            };
+            let view = profile_to_network_settings(&profile, NetworkProfileMode::InheritShared);
+            assert_eq!(view.mirror_routing_mode, settings_mode);
+
+            let back = network_settings_to_profile(&view, &SharedNetworkProfile::default());
+            assert_eq!(back.mirror_routing_mode, profile_mode);
+        }
+    }
+
+    #[test]
+    fn refresh_signed_mirrors_fails_closed_without_signature_verifier() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound-updater-remote-mirrors-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_paths(tmp.clone(), tmp.join("updates"), tmp.join("app"))
+            .with_remote_mirrors_url("https://example.invalid/mirrors.json")
+            .without_signature_verifier();
+        let runtime = AppUpdaterRuntime::new(cfg).unwrap();
+        let err = runtime
+            .refresh_signed_mirrors_from_remote()
+            .expect_err("must fail closed when signature verifier is absent");
+        assert!(err.to_string().contains("signature verifier"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

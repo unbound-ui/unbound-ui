@@ -42,7 +42,7 @@
    - 窗口事件循环启动前后台预热核心 UI 字体（Windows 同时并行执行 `Gpu::new`），与原生建窗完全重叠；
    - 默认启动契约演进为「零白屏延迟显窗 + 首帧直出真实主壳」，`SplashConfig` 转为显式 opt-in，且不透明 `SplashPhase::Showing` 期间跳过底层 `runtime.frame(0.0)`（详见 ADR-0070）；
    - `AppIcon::framework_default()` 按当前生效深浅主题按需懒解码 PNG；
-   - Win32 OLE 拖放注册、Tier 1 管线空闲预热与全量 `fontdb` 后台扫描统一后置至 First Present 之后触发；**Win32 AccessKit UIA（`PlatformA11y::for_win32` / `SubclassingAdapter`）显式豁免此延迟列表，必须在 `ShowWindow` 之前完成轻量子类化挂载**（窗口可见后 `IsWindowVisible(hwnd)` 为真会导致 `WM_GETOBJECT` 拦截永久失效，而显窗前轻量子类化依托惰性激活在无辅助技术接入时几乎零启动开销，详见 ADR-0107）；
+   - Win32 OLE 拖放注册、Tier 1 管线空闲预热与全量 `fontdb` 后台扫描统一后置至 First Present 之后触发；**Win32 AccessKit UIA（`PlatformA11y::for_win32` / `SubclassingAdapter`）显式豁免此延迟列表，必须在 `ShowWindow` 之前完成轻量子类化挂载**（窗口可见后 `IsWindowVisible(hwnd)` 为真会导致 `WM_GETOBJECT` 拦截永久失效，而显窗前轻量子类化依托惰性激活在无辅助技术接入时几乎零启动开销，详见 ADR-0113）；
    - 在自举展台可执行入口（`apps/showcase/src/main.rs`）声明 `mimalloc` 为 `#[global_allocator]`（仅接管 Rust 堆分配，不劫持 C/C++ CRT，严禁在库 crate 内部强制安装全局分配器）。
 
 ## Considered Options

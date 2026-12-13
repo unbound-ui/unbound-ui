@@ -15,6 +15,7 @@
 pub mod commands;
 pub mod cursor;
 pub mod dnd;
+pub mod exploded;
 pub mod focus;
 pub mod hit;
 pub mod keymap;
@@ -34,10 +35,20 @@ pub use cursor::{
     CustomCursorId, RotatedCursorKind, quantize_cursor_angle_5deg, quantize_cursor_dpr,
 };
 pub use dnd::{DragOver, DragPayload, PayloadArena};
+pub use exploded::{
+    EXPLODED_FOV_Y_DEG, EXPLODED_GRAZING_Z_EPSILON, EXPLODED_LOCKED_PLANE_BUFFER_FACTOR,
+    EXPLODED_MAX_INITIAL_STACK_PX, EXPLODED_PAN_LIMIT_FACTOR, EXPLODED_PITCH_MAX_DEG,
+    EXPLODED_PITCH_MIN_DEG, EXPLODED_Z_SPACING_DEFAULT_MAX, EXPLODED_Z_SPACING_MAX,
+    EXPLODED_Z_SPACING_MIN, EXPLODED_ZOOM_MAX, EXPLODED_ZOOM_MIN, EXPLODED_ZOOM_STEP,
+    ExplodedCamera, ExplodedCameraPreset, ExplodedInspectorHit, ExplodedLayerIndex,
+    ExplodedPlaneHit, ExplodedProjection, ExplodedRay, ExplodedRaycastResolver, ExplodedRegionHit,
+    Vec3, mul_mat4_vec4,
+};
 pub use focus::{
-    DEFAULT_LAST_FOCUSED_CAPACITY, F6Result, FocusCause, FocusChanged, FocusConfig, FocusId,
-    FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapEntry, FocusTrapLevel, FocusTree,
-    FocusVisualPolicy, FocusVisualState, ReturnFocusEntry, RovingKey, RovingOrientation,
+    ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy, EscapePolicy, F6Result,
+    FocusCause, FocusChanged, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
+    FocusTrapEntry, FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState,
+    KeyCapturePolicy, ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation,
     RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 pub use hit::{

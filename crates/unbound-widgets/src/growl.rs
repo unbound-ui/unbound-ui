@@ -387,6 +387,7 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     }
 
     // 尾部复制按钮与关闭按钮（均按容器高度垂直居中）。
+    let mut icons = Vec::new();
     let copy_rect = desc.copy_rect();
     if let Some(copy_r) = copy_rect {
         emit_compact_copy_button(
@@ -396,7 +397,7 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             state,
             1.0,
             &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
     }
 
@@ -481,6 +482,7 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
@@ -597,9 +599,28 @@ mod tests {
         let bot_pad = desc.rect.max().y - content.max().y;
         assert!((top_pad - bot_pad).abs() < 1e-3);
 
+        use unbound_icons::{FluentIcon, IconSource};
+
+        let default_out = emit_growl(1, &desc, ControlState::default());
+        assert_eq!(default_out.icons.len(), 1);
+        assert_eq!(
+            default_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        let mut copied_desc = desc.clone();
+        copied_desc.copied = true;
+        let copied_out = emit_growl(1, &copied_desc, ControlState::default());
+        assert_eq!(copied_out.primitives.len(), default_out.primitives.len());
+        assert_eq!(copied_out.icons.len(), 1);
+        assert_eq!(
+            copied_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
+
         let no_copy = desc.copyable(false);
         assert!(no_copy.copy_rect().is_none());
         let out = emit_growl(1, &no_copy, ControlState::default());
         assert!(!out.sub_hits.iter().any(|h| h.node == crate::growl::growl_copy_node(1)));
+        assert!(out.icons.is_empty());
     }
 }

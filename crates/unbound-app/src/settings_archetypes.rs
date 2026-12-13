@@ -20,7 +20,7 @@ use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
     SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
-    WidgetOutput,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};
@@ -401,11 +401,17 @@ impl UiWidget for HeroPrimaryButtonWidget {
         Vec2::new(width, geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(
@@ -458,16 +464,14 @@ impl<'a> ViewBuilder<'a> {
         outer_desc.flex_shrink = 0.0;
 
         let effective_icon = if desc.checking {
-            let progress = if self.ctx.motion_policy.reduced_motion {
-                0.0
-            } else {
-                self.has_active_icon_animations.set(true);
-                ((self.ctx.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32
-            };
-            SettingsIconSlot::animated(unbound_icons::AnimatedIconSource::new(
+            let mut src = unbound_icons::AnimatedIconSource::new(
                 unbound_icons::AnimatedIconPreset::SyncSpin,
-                progress,
-            ))
+                0.0,
+            );
+            if self.ctx.motion_policy.reduced_motion {
+                src.reduced_motion = true;
+            }
+            SettingsIconSlot::animated(src)
         } else {
             desc.icon
         };

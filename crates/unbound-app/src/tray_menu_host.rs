@@ -12,7 +12,9 @@ use unbound_platform::{
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
 use unbound_theme::ThemeKind;
 use unbound_theme::typography::font_size;
-use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
+use unbound_widgets::context_menu::{
+    ContextClose, ContextKey, ContextMenuKeyAction, ContextMenuState,
+};
 use unbound_widgets::menu::{
     CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc, MenuItem,
     emit_menu_with_text_ctx, measure_menu_width,
@@ -777,62 +779,34 @@ impl TrayCustomMenuHost {
     pub fn handle_key(&mut self, host: &ManagedTrayHost, key: ContextKey) -> Option<TrayMenuId> {
         let session = self.session.as_mut()?;
         session.back_row_hovered = false;
-        match key {
-            ContextKey::Right => {
-                if session.context_state.menu.expand(&session.menu_desc) {
-                    let _ = session
-                        .context_state
-                        .menu
-                        .move_highlight(&session.menu_desc, true);
-                    session.recompute_popup_rect();
-                }
+        match session
+            .context_state
+            .handle_keyboard_session(&session.menu_desc, key)
+        {
+            ContextMenuKeyAction::SubmenuOpened { .. }
+            | ContextMenuKeyAction::SubmenuClosed { .. } => {
+                session.recompute_popup_rect();
                 None
             }
-            ContextKey::Enter => {
-                if let Some(hl) = session.context_state.menu.highlighted {
-                    let is_submenu = session
-                        .context_state
-                        .menu
-                        .open_items(&session.menu_desc)
-                        .get(hl)
-                        .is_some_and(MenuItem::has_submenu);
-                    if is_submenu {
-                        if session.context_state.menu.expand(&session.menu_desc) {
-                            let _ = session
-                                .context_state
-                                .menu
-                                .move_highlight(&session.menu_desc, true);
-                            session.recompute_popup_rect();
-                        }
-                        return None;
-                    }
+            ContextMenuKeyAction::Activated {
+                open_path,
+                item_index,
+            } => {
+                let tray_id = session.tray_id;
+                let command_id = session
+                    .mapped_menu
+                    .resolve_command_id(&open_path, item_index);
+                self.session = None;
+                if let Some(menu_id) = command_id {
+                    let _ = host.dispatch_custom_menu_command(tray_id, menu_id);
                 }
-                let path = session.context_state.menu.open_path.clone();
-                let activated = session
-                    .context_state
-                    .key(&session.menu_desc, ContextKey::Enter);
-                if let Some(index) = activated {
-                    let tray_id = session.tray_id;
-                    let command_id = session.mapped_menu.resolve_command_id(&path, index);
-                    self.session = None;
-                    if let Some(menu_id) = command_id {
-                        let _ = host.dispatch_custom_menu_command(tray_id, menu_id);
-                    }
-                    command_id
-                } else {
-                    None
-                }
+                command_id
             }
-            other => {
-                let prev_path = session.context_state.menu.open_path.clone();
-                let _ = session.context_state.key(&session.menu_desc, other);
-                if !session.context_state.is_open() {
-                    self.session = None;
-                } else if session.context_state.menu.open_path != prev_path {
-                    session.recompute_popup_rect();
-                }
+            ContextMenuKeyAction::Dismissed => {
+                self.session = None;
                 None
             }
+            ContextMenuKeyAction::Moved(_) | ContextMenuKeyAction::Ignored => None,
         }
     }
 

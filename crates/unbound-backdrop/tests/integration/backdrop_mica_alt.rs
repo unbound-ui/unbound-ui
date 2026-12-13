@@ -209,6 +209,7 @@ fn inputs(
         primary_screen_scale: 1.5,
         dark: false,
         self_drawn_ready,
+        strength: 1.0,
     }
 }
 

@@ -1128,7 +1128,7 @@ pub fn emit_button_with_tokens(
     // 「当前选的是哪一个」。丢掉它，Agent 就只能靠读视觉样式去猜。
     a11y.selected = desc.active_selected;
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -1137,7 +1137,14 @@ pub fn emit_button_with_tokens(
         focusable: !blocked,
         focus_visual,
         ..Default::default()
+    };
+    if !blocked {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 /// 将单个统一图标（[`WidgetIcon`]）以延迟绘制指令形式锚定于 `left` 并垂直居中。

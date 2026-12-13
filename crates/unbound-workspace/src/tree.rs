@@ -234,6 +234,21 @@ impl TabSlot {
         }
     }
 
+    /// 递归将槽位中匹配的逻辑 `ContentId` 替换为新标识（供实时 `Ctrl` 复制提交后回填业务克隆 ID）。
+    pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
+        match &mut self.kind {
+            TabSlotKind::Page(cid) => {
+                if *cid == from {
+                    *cid = to;
+                    true
+                } else {
+                    false
+                }
+            }
+            TabSlotKind::Nested(sub) => sub.replace_content_id(from, to),
+        }
+    }
+
     /// 递归收集并返回该槽位内部包含的全部叶子 `ContentId` 列表。
     #[must_use]
     pub fn leaf_content_ids(&self) -> Vec<ContentId> {
@@ -661,6 +676,28 @@ impl LayoutNode {
                 }
             }
         }
+    }
+
+    /// 递归替换布局树中匹配 `from` 的叶子 `ContentId` 为 `to`。
+    pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
+        let mut replaced = false;
+        match self {
+            Self::TabGroup(group) => {
+                for slot in &mut group.slots {
+                    if slot.replace_content_id(from, to) {
+                        replaced = true;
+                    }
+                }
+            }
+            Self::Split(split) => {
+                for child in &mut split.children {
+                    if child.replace_content_id(from, to) {
+                        replaced = true;
+                    }
+                }
+            }
+        }
+        replaced
     }
 
     /// 统计当前顶层工作区包含的槽位总数（不穿透进入 `Nested` 子树）。

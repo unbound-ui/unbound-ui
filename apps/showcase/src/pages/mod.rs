@@ -889,6 +889,7 @@ impl KnobSpec {
         match label {
             "Active" => "激活状态",
             "Active Only" => "仅显示活跃",
+            "Backdrop Strength" => "后景材质强度",
             "Crosshair" => "十字准星",
             "Expand Subfolders" => "展开子文件夹",
             "Fallback Value" => "回退数值",
@@ -1719,6 +1720,7 @@ pub enum DemoKind {
     Springs {
         easing: bool,
     },
+    CollapsiblePane,
     A11y {
         focus_rings: bool,
     },
@@ -2009,6 +2011,10 @@ impl ExampleDef {
                 "交互式三次贝塞尔曲线 (Cubic Easing)",
                 "直接拖拽两个控制点手柄重塑缓动曲线，或通过右侧预设加载标准曲线。",
             ),
+            DemoKind::CollapsiblePane => (
+                "可折叠分栏与树箭头旋转 (Collapsible Pane & Tree Chevron)",
+                "演练入场、展开、折叠、中途反相推挤过渡与树节点箭头 0°↔90° 平滑旋转，支持倍速与减弱动画切换。",
+            ),
             DemoKind::A11y { focus_rings: false } => (
                 "无障碍语义树镜像 (Semantic Tree)",
                 "点击左侧按钮切换焦点，右侧面板实时镜像导出的语义节点角色、名称与聚焦状态。",
@@ -2213,6 +2219,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::Marquee { snapping } => canvas::marquee(ctx, snapping),
         DemoKind::Undo => canvas::undo(ctx),
         DemoKind::Springs { easing } => motion::springs(ctx, easing),
+        DemoKind::CollapsiblePane => motion::collapsible_pane(ctx),
         DemoKind::A11y { focus_rings } => motion::a11y(ctx, focus_rings),
         DemoKind::Telemetry { graph } => motion::telemetry(ctx, graph),
         DemoKind::About => motion::about(ctx),

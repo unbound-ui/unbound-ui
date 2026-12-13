@@ -393,3 +393,394 @@ fn gpu_vram_telemetry_sums_device_local_heaps_and_falls_back_without_budget_ext(
     assert_eq!(zero_fallback.budget_bytes, 0);
     assert_eq!(zero_fallback.usage_bytes, 0);
 }
+
+#[test]
+fn tile_atlas_thumbnail128_preset_geometry_capacity_and_uv_contract() {
+    assert_eq!(
+        TileAtlasPagePreset::default(),
+        TileAtlasPagePreset::Standard2080
+    );
+
+    let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+    assert_eq!(layout.tile_px, 128);
+    assert_eq!(layout.halo_px, 2);
+    assert_eq!(layout.cell_px(), 132);
+    assert_eq!(layout.grid_dim, 15);
+    assert_eq!(layout.cells_per_page(), 225);
+    assert_eq!(layout.page_px(), 1980);
+
+    let page_f = layout.page_px() as f32;
+    let expected_span = 128.0 / page_f;
+    let expected_gap = 4.0 / page_f;
+
+    for cell in 0..layout.cells_per_page() {
+        let [u0, v0, u1, v1] = compute_tile_cell_uv(layout, cell).expect("cell UV must exist");
+        assert!(((u1 - u0) - expected_span).abs() < 1e-6);
+        assert!(((v1 - v0) - expected_span).abs() < 1e-6);
+        assert!(u0 > 0.0 && v0 > 0.0 && u1 < 1.0 && v1 < 1.0);
+    }
+
+    let uv_00 = layout.cell_uv_bounds(0).expect("cell 0");
+    let uv_10 = layout.cell_uv_bounds(1).expect("cell 1");
+    let uv_01 = layout.cell_uv_bounds(15).expect("cell 15");
+    assert!(((uv_10[0] - uv_00[2]) - expected_gap).abs() < 1e-6);
+    assert!(((uv_01[1] - uv_00[3]) - expected_gap).abs() < 1e-6);
+}
+
+#[test]
+fn gpu_tile_atlas_dynamic_format_probe_and_headless_external_blit_degradation() {
+    let _guard = unbound_gpu::device::gpu_test_guard();
+    let Some(gpu) = unbound_gpu::device::test_device() else {
+        return;
+    };
+    let mut renderer =
+        unbound_gpu::Renderer::new(gpu, 256, 256).expect("offscreen renderer creation failed");
+
+    // 动态格式探测：RGBA8 / sRGB / Depth 必须被物理设备报告为可采样（或准确反映硬件能力），UNDEFINED 不可采样。
+    let rgba = renderer.probe_external_sampled_format(vk::Format::R8G8B8A8_UNORM);
+    assert!(rgba.sampled_image);
+    assert!(!rgba.is_depth);
+    assert!(!rgba.is_srgb);
+    assert_eq!(rgba.aspect_mask(), vk::ImageAspectFlags::COLOR);
+
+    let srgb = renderer.probe_external_sampled_format(vk::Format::R8G8B8A8_SRGB);
+    assert!(srgb.sampled_image);
+    assert!(!srgb.is_depth);
+    assert!(srgb.is_srgb);
+
+    let depth = renderer.probe_external_sampled_format(vk::Format::D32_SFLOAT);
+    assert!(depth.is_depth);
+    assert_eq!(depth.aspect_mask(), vk::ImageAspectFlags::DEPTH);
+
+    let undef = renderer.probe_external_sampled_format(vk::Format::UNDEFINED);
+    assert!(!undef.sampled_image);
+
+    // 创建 Thumbnail128 图集页并在无头/非 Win32 环境下调用外部句柄 Blit，应安全降级返回结构化错误而非崩溃。
+    let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+    let _slot = renderer
+        .create_tile_atlas_page(0, layout, false)
+        .expect("Thumbnail128 page creation should succeed");
+    assert_eq!(renderer.tile_atlas_active_page_count(), 1);
+
+    let dummy_desc = unbound_gpu::ExternalImageDesc::from_format(
+        64,
+        64,
+        unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+        unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+        0x1234,
+        64 * 64 * 4,
+    )
+    .with_heap_cache_key(42);
+    let err = renderer
+        .stage_tile_atlas_cell_blit_from_external(0, 0, dummy_desc)
+        .expect_err("invalid or unsupported external handle must degrade cleanly with GpuError");
+    match err {
+        unbound_gpu::GpuError::UnsupportedFeatures(_)
+        | unbound_gpu::GpuError::Vulkan(_)
+        | unbound_gpu::GpuError::InvalidArgument(_)
+        | unbound_gpu::GpuError::Allocation(_) => {}
+        other => panic!("unexpected error kind on external blit degradation: {other:?}"),
+    }
+
+    assert_eq!(renderer.evict_external_heaps(&[42, 43]), 0);
+    renderer.destroy();
+}
+
+#[test]
+fn gpu_tile_atlas_compute_blit_rgba_and_depth_without_consuming_bindless_slots() {
+    use unbound_gpu::data::{
+        BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, ImageChannelMask,
+        PassLayer, PrimFlags, PrimType, SubElement,
+    };
+    use unbound_gpu::frame::{Camera, SceneUpload};
+    use unbound_math::Color;
+    use unbound_theme::Token;
+
+    let _guard = unbound_gpu::device::gpu_test_guard();
+    let Some(gpu) = unbound_gpu::device::test_device() else {
+        return;
+    };
+    let mut renderer =
+        unbound_gpu::Renderer::new(gpu, 256, 256).expect("offscreen renderer creation failed");
+    let mut lut = vec![[0u16; 4]; 512];
+    lut[usize::from(Token::SURFACE.raw())] = Color::from_srgb8(10, 10, 14, 255).to_rgba16f();
+    renderer.write_theme(&lut).expect("upload theme LUT");
+
+    let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+    let page_slot = renderer
+        .create_tile_atlas_page(0, layout, false)
+        .expect("create Thumbnail128 page");
+
+    let shared_gpu = renderer.shared_gpu();
+    let device = &shared_gpu.device;
+
+    // 辅助函数：在当前 GPU 上创建 16×16 源图像并用纯色/深度值初始化至 SHADER_READ_ONLY_OPTIMAL。
+    let create_and_clear_src = |format: vk::Format,
+                                is_depth: bool|
+     -> (vk::Image, vk::DeviceMemory, vk::ImageView) {
+        let aspect = if is_depth {
+            vk::ImageAspectFlags::DEPTH
+        } else {
+            vk::ImageAspectFlags::COLOR
+        };
+        let img_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format)
+            .extent(vk::Extent3D {
+                width: 16,
+                height: 16,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        // SAFETY: 独立测试图像与内存由本测试完整管理并在结尾释放。
+        unsafe {
+            let image = device
+                .create_image(&img_info, None)
+                .expect("create src image");
+            let req = device.get_image_memory_requirements(image);
+            let mem_type = shared_gpu
+                .external_memory_type_index_for_bits(req.memory_type_bits)
+                .expect("find memory type");
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(mem_type);
+            let memory = device
+                .allocate_memory(&alloc_info, None)
+                .expect("alloc src mem");
+            device
+                .bind_image_memory(image, memory, 0)
+                .expect("bind src mem");
+
+            let view_info = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(format)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: aspect,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            let view = device
+                .create_image_view(&view_info, None)
+                .expect("create src view");
+
+            let pool_info = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(shared_gpu.families.graphics)
+                .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+            let cmd_pool = device
+                .create_command_pool(&pool_info, None)
+                .expect("create cmd pool");
+            let cmd = device
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(cmd_pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .expect("alloc cmd")[0];
+            device
+                .begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .expect("begin cmd");
+
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: aspect,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            let to_dst = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .image(image)
+                .subresource_range(range);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&to_dst)),
+            );
+
+            if is_depth {
+                let clear_depth = vk::ClearDepthStencilValue {
+                    depth: 0.5,
+                    stencil: 0,
+                };
+                device.cmd_clear_depth_stencil_image(
+                    cmd,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &clear_depth,
+                    &[range],
+                );
+            } else {
+                let clear_color = vk::ClearColorValue {
+                    float32: [0.85, 0.25, 0.15, 1.0],
+                };
+                device.cmd_clear_color_image(
+                    cmd,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &clear_color,
+                    &[range],
+                );
+            }
+
+            let to_read = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image(image)
+                .subresource_range(range);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(std::slice::from_ref(&to_read)),
+            );
+
+            device.end_command_buffer(cmd).expect("end cmd");
+            let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
+            let submit =
+                vk::SubmitInfo2::default().command_buffer_infos(std::slice::from_ref(&cmd_info));
+            shared_gpu
+                .submit_graphics_queue2(&[submit], vk::Fence::null())
+                .expect("submit clear");
+            shared_gpu.wait_graphics_queue_idle();
+            device.destroy_command_pool(cmd_pool, None);
+
+            (image, memory, view)
+        }
+    };
+
+    let (rgba_img, rgba_mem, rgba_view) = create_and_clear_src(vk::Format::R8G8B8A8_UNORM, false);
+    let depth_support = renderer.probe_external_sampled_format(vk::Format::D32_SFLOAT);
+    let depth_src = if depth_support.sampled_image {
+        Some(create_and_clear_src(vk::Format::D32_SFLOAT, true))
+    } else {
+        None
+    };
+
+    // 批量暂存 GPU-to-GPU 采样写入：cell 0 = RGBA8，cell 1 = Depth（若设备支持 D32_SFLOAT 采样）。
+    renderer
+        .stage_tile_atlas_cell_blit_from_borrowed_image(
+            0,
+            0,
+            rgba_img,
+            rgba_view,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+        .expect("stage RGBA8 compute blit");
+    if let Some((d_img, _, d_view)) = depth_src {
+        renderer
+            .stage_tile_atlas_cell_blit_from_borrowed_image(
+                0,
+                1,
+                d_img,
+                d_view,
+                vk::Format::D32_SFLOAT,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            )
+            .expect("stage Depth compute blit");
+    }
+
+    let sample_cell =
+        |renderer: &mut unbound_gpu::Renderer, cell: u32, generation: u64| -> [u8; 4] {
+            let [u0, v0, u1, v1] = layout.cell_uv_bounds(cell).expect("cell UV");
+            let payload =
+                GpuPayload::image_with_channel([u0, v0], [u1, v1], ImageChannelMask::Rgba, true);
+            let prim = GpuPrimitiveInstance {
+                chunk_id: [0, 0],
+                local_pos: [32.0, 32.0],
+                size: [192.0, 192.0],
+                corner_radii: [0, 0, 0, 0],
+                border_width: 0,
+                shadow_blur: 0,
+                transform_idx: 0,
+                clip_idx: CLIP_NONE,
+                fill_token_or_uv: u32::from(Token::NONE.raw()),
+                border_token_or_tex: page_slot,
+                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                    PrimType::Image,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+                ),
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1, 1.0),
+                extra_payload_idx: 0,
+            };
+            let scene = SceneUpload {
+                primitives: &[prim],
+                transforms: &[GpuTransform::IDENTITY],
+                clips: &[],
+                payloads: &[payload],
+                generation,
+                camera: Camera::ui((256.0, 256.0), 1.0),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: false,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            renderer
+                .render(&scene)
+                .expect("render blitted tile atlas cell");
+            let pixels = renderer.read_pixels().expect("read pixels");
+            let idx = ((128 * 256 + 128) * 4) as usize;
+            [
+                pixels[idx + 2],
+                pixels[idx + 1],
+                pixels[idx],
+                pixels[idx + 3],
+            ]
+        };
+
+    let rgba_px = sample_cell(&mut renderer, 0, 1);
+    assert!(
+        rgba_px[0] > 180 && rgba_px[1] < 110 && rgba_px[2] < 90 && rgba_px[3] == 255,
+        "expected warm red-orange from RGBA8 compute blit, got {rgba_px:?}"
+    );
+
+    if depth_src.is_some() {
+        let depth_px = sample_cell(&mut renderer, 1, 2);
+        assert!(
+            depth_px[0] > 90
+                && depth_px[0] < 170
+                && depth_px[0].abs_diff(depth_px[1]) <= 4
+                && depth_px[1].abs_diff(depth_px[2]) <= 4
+                && depth_px[3] == 255,
+            "expected mid-gray from D32_SFLOAT depth=0.5 compute blit, got {depth_px:?}"
+        );
+    }
+
+    shared_gpu.wait_idle();
+    // SAFETY: 设备已空闲，安全销毁测试借用的源图像句柄。
+    unsafe {
+        device.destroy_image_view(rgba_view, None);
+        device.destroy_image(rgba_img, None);
+        device.free_memory(rgba_mem, None);
+        if let Some((d_img, d_mem, d_view)) = depth_src {
+            device.destroy_image_view(d_view, None);
+            device.destroy_image(d_img, None);
+            device.free_memory(d_mem, None);
+        }
+    }
+    renderer.destroy();
+}

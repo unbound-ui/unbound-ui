@@ -1,0 +1,126 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// ---------------------------------------------------------------------------
+// 爆炸视图 3D 视锥剔除、层范围过滤与 64 位距离+层内序排序键生成。
+//
+// 严格复用既有 128B PushConstants（通过 `scratch_bda4` 传入 `ExplodedViewParamsBuf` BDA），
+// 构造完整 64 位排序键：
+//   [63..48: dist_key 16 | 47..32: z16_eff 16 | 31..29: sub_eff 3 | 28..0: order_eff 29]
+// 保证 360° 正反视角与层间穿行下所有半透明图元、阴影、字形与 1px AA 边缘均严格按
+// Painter's Order 由远及近混合，且永不与 `SENTINEL (0xFFFFFFFFFFFFFFFF)` 冲突。
+// ---------------------------------------------------------------------------
+
+#include "common.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer KeyBuf {
+    uint64_t k[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer IndexBuf {
+    uint i[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer CursorBuf {
+    uint c[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.prim_count) {
+        return;
+    }
+
+    ExplodedViewParams ep = ExplodedViewParamsBuf(pc.scratch_bda4).params;
+
+    // 读取独立紧凑层级侧表（低 16 位为 layer_index，高 16 位为 node_flags）。
+    uint layer_entry = 0u;
+    uint table_idx = ep.prim_base_index + i;
+    if (ep.layer_table_bda != 0ul && table_idx < ep.layer_table_len) {
+        layer_entry = ExplodedLayerBuf(ep.layer_table_bda).layers[table_idx];
+    }
+    uint layer_idx = layer_entry & 0xFFFFu;
+    uint node_flags = (layer_entry >> 16) & 0xFFFFu;
+
+    // 层范围过滤与单图元隐藏标记剔除。
+    if (layer_idx < ep.visible_layer_min
+        || layer_idx > ep.visible_layer_max
+        || (node_flags & EXPLODED_NODE_FLAG_HIDDEN) != 0u) {
+        return;
+    }
+
+    PrimBuf prims = PrimBuf(pc.primitives_bda);
+    Prim p = prims.p[i];
+
+    bool hide_shadows = (ep.flags & EXPLODED_FLAG_HIDE_SHADOWS) != 0u;
+    float shadow = hide_shadows ? 0.0 : unpack_shadow(p.border_and_shadow);
+    float aa_pad = 2.0;
+    float pad = shadow > 0.0 ? max(shadow * 3.0, aa_pad) : aa_pad;
+
+    Transform t = TransformBuf(pc.transforms_bda).t[p.transform_idx & TRANSFORM_INDEX_MASK];
+    mat2 m = mat2(t.linear.x, t.linear.y, t.linear.z, t.linear.w);
+    vec2 trans = t.translation;
+
+    vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
+    vec2 lo = vec2(-pad);
+    vec2 hi = p.size + vec2(pad);
+    vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
+    vec2 c0 = eff_origin + m * vec2(lo.x, lo.y);
+    vec2 c1 = eff_origin + m * vec2(hi.x, lo.y);
+    vec2 c2 = eff_origin + m * vec2(lo.x, hi.y);
+    vec2 c3 = eff_origin + m * vec2(hi.x, hi.y);
+
+    // 2D 平面裁剪盒快速剔除（chunk 局部空间）。
+    if (p.clip_idx != CLIP_NONE) {
+        ClipNode c = ClipBuf(pc.clips_bda).c[p.clip_idx];
+        vec2 aabb_lo = min(min(c0, c1), min(c2, c3)) - chunk_base;
+        vec2 aabb_hi = max(max(c0, c1), max(c2, c3)) - chunk_base;
+        if (aabb_lo.x >= c.aabb.z || aabb_hi.x <= c.aabb.x ||
+            aabb_lo.y >= c.aabb.w || aabb_hi.y <= c.aabb.y) {
+            return;
+        }
+    }
+
+    uint z16 = p.z_opacity >> 16;
+    float z_world = float(layer_idx) * ep.z_spacing + float(z16) * 1e-5;
+
+    // 齐次裁剪空间 6 平面视锥相交测试（兼容 Reverse-Z 与任意 w 符号，避免近平面翻转误剔）。
+    vec4 h0 = ep.view_proj * vec4(c0, z_world, 1.0);
+    vec4 h1 = ep.view_proj * vec4(c1, z_world, 1.0);
+    vec4 h2 = ep.view_proj * vec4(c2, z_world, 1.0);
+    vec4 h3 = ep.view_proj * vec4(c3, z_world, 1.0);
+
+    bool out_left   = (h0.x + h0.w < 0.0) && (h1.x + h1.w < 0.0) && (h2.x + h2.w < 0.0) && (h3.x + h3.w < 0.0);
+    bool out_right  = (h0.w - h0.x < 0.0) && (h1.w - h1.x < 0.0) && (h2.w - h2.x < 0.0) && (h3.w - h3.x < 0.0);
+    bool out_top    = (h0.y + h0.w < 0.0) && (h1.y + h1.w < 0.0) && (h2.y + h2.w < 0.0) && (h3.y + h3.w < 0.0);
+    bool out_bottom = (h0.w - h0.y < 0.0) && (h1.w - h1.y < 0.0) && (h2.w - h2.y < 0.0) && (h3.w - h3.y < 0.0);
+    bool out_far    = (h0.z < 0.0) && (h1.z < 0.0) && (h2.z < 0.0) && (h3.z < 0.0);
+    bool out_near   = (h0.w - h0.z < 0.0) && (h1.w - h1.z < 0.0) && (h2.w - h2.z < 0.0) && (h3.w - h3.z < 0.0);
+    if (out_left || out_right || out_top || out_bottom || out_far || out_near) {
+        return;
+    }
+
+    // 完整 64 位排序键：[63..48: dist_key 16 | 47..32: z16_eff 16 | 31..29: sub_eff 3 | 28..0: order_eff 29]。
+    // 限制 dist_key <= 0xFFFE，保证永不与哨兵 0xFFFFFFFFFFFFFFFF 冲突。
+    float dz = abs(z_world - ep.cam_pos.z);
+    uint dist_q = min(uint(dz * ep.dist_quant_scale + 0.5), 0xFFFEu);
+    uint dist_key = 0xFFFEu - dist_q;
+
+    bool back_view = ((ep.flags & EXPLODED_FLAG_BACK_FACE_VIEW) != 0u) || (ep.cam_pos.z < z_world);
+    uint sub = (p.type_flags >> 16) & 0x7u;
+    uint order = min(i, 0x1FFFFFFFu);
+
+    uint z16_eff = back_view ? (0xFFFFu - z16) : z16;
+    uint sub_eff = back_view ? (7u - sub) : sub;
+    uint order_eff = back_view ? (0x1FFFFFFFu - order) : order;
+
+    uint64_t key = (uint64_t(dist_key) << 48)
+        | (uint64_t(z16_eff) << 32)
+        | (uint64_t(sub_eff) << 29)
+        | uint64_t(order_eff);
+
+    uint slot = atomicAdd(CursorBuf(pc.scratch_bda2).c[0], 1u);
+    KeyBuf(pc.scratch_bda).k[slot] = key;
+    IndexBuf(pc.scratch_bda3).i[slot] = i;
+}

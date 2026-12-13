@@ -1,0 +1,288 @@
+//! 开始页强类型事件流、确定性动作键编解码器与纯函数状态归约器。
+
+use unbound_app::{AppContext, AppEvent, AppKey};
+
+use super::model::{WelcomeCardInteraction, WelcomePageModel};
+use super::state::WelcomeViewState;
+
+/// 确定性动作键高 16 位魔数标记（`"WE"`），避免与宿主或设置系统动作键碰撞。
+const ACTION_TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
+const ACTION_TAG: u64 = 0x5745_0000_0000_0000;
+
+/// 动作分类码（位于高 32 位的低 16 位）。
+const KIND_SECTION_TOGGLE: u16 = 0x0001;
+const KIND_CARD_ACTIVATE: u16 = 0x0002;
+const KIND_CARD_TOGGLE: u16 = 0x0003;
+const KIND_QUICK_ACTION: u16 = 0x0004;
+const KIND_SHOW_ON_STARTUP: u16 = 0x0005;
+const KIND_PRIMARY_ACTION: u16 = 0x0006;
+const KIND_SECONDARY_ACTION: u16 = 0x0007;
+const KIND_CLOSE: u16 = 0x0008;
+
+/// 「下次启动时显示」勾选框确定性动作键。
+pub const WELCOME_SHOW_ON_STARTUP_KEY: u64 = encode_action_key(KIND_SHOW_ON_STARTUP, 0);
+/// 底部主操作按钮确定性动作键。
+pub const WELCOME_PRIMARY_ACTION_KEY: u64 = encode_action_key(KIND_PRIMARY_ACTION, 0);
+/// 底部次操作按钮确定性动作键。
+pub const WELCOME_SECONDARY_ACTION_KEY: u64 = encode_action_key(KIND_SECONDARY_ACTION, 0);
+/// 独立关闭按钮确定性动作键。
+pub const WELCOME_CLOSE_BUTTON_KEY: u64 = encode_action_key(KIND_CLOSE, 0);
+
+/// 将动作分类码与 32 位负载编码为确定性节点动作键。
+#[must_use]
+pub const fn encode_action_key(kind: u16, payload: u32) -> u64 {
+    ACTION_TAG | ((kind as u64) << 32) | (payload as u64)
+}
+
+/// 解码由 [`encode_action_key`] 生成的动作键；若高 16 位魔数不匹配则返回 `None`。
+#[must_use]
+pub const fn decode_action_key(key: u64) -> Option<(u16, u32)> {
+    if (key & ACTION_TAG_MASK) != ACTION_TAG {
+        return None;
+    }
+    let kind = ((key >> 32) & 0xFFFF) as u16;
+    let payload = (key & 0xFFFF_FFFF) as u32;
+    Some((kind, payload))
+}
+
+/// 将 `(section_idx, card_idx)` 压缩为 32 位确定性负载（高 16 位分组索引，低 16 位卡片索引）。
+#[must_use]
+const fn pack_card_index(section_idx: usize, card_idx: usize) -> u32 {
+    (((section_idx as u32) & 0xFFFF) << 16) | ((card_idx as u32) & 0xFFFF)
+}
+
+/// 解包 `(section_idx, card_idx)` 压缩负载。
+#[must_use]
+const fn unpack_card_index(payload: u32) -> (usize, usize) {
+    let section_idx = ((payload >> 16) & 0xFFFF) as usize;
+    let card_idx = (payload & 0xFFFF) as usize;
+    (section_idx, card_idx)
+}
+
+/// 开始页对外发射的强类型事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WelcomeEvent {
+    /// 切换可折叠分组展开状态。
+    SectionToggled {
+        /// 目标分组标识。
+        section_id: String,
+        /// 切换后的展开状态。
+        expanded: bool,
+    },
+    /// 激活指定引导卡片动作。
+    CardActivated(String),
+    /// 切换指定引导卡片内置开关。
+    CardToggled {
+        /// 目标卡片标识。
+        card_id: String,
+        /// 切换后的开启状态。
+        enabled: bool,
+    },
+    /// 触发指定快捷操作瓷贴。
+    QuickActionTriggered(String),
+    /// 切换「下次启动时显示」勾选状态。
+    ShowOnStartupChanged(bool),
+    /// 触发底部主操作按钮（负载为 `primary_action_id`）。
+    PrimaryActionTriggered(String),
+    /// 触发底部次操作按钮（负载为 `secondary_action_id`）。
+    SecondaryActionTriggered(String),
+    /// 请求关闭当前开始页。
+    CloseRequested,
+}
+
+/// 开始页确定性动作键编解码器。
+#[derive(Copy, Clone, Debug, Default)]
+pub struct WelcomeActionDecoder;
+
+impl WelcomeActionDecoder {
+    /// 生成第 `section_idx` 个分组标题折叠按钮的确定性动作键。
+    #[must_use]
+    pub const fn section_toggle_key(section_idx: usize) -> u64 {
+        encode_action_key(KIND_SECTION_TOGGLE, section_idx as u32)
+    }
+
+    /// 生成第 `section_idx` 组第 `card_idx` 张动作型卡片的确定性动作键。
+    #[must_use]
+    pub const fn card_action_key(section_idx: usize, card_idx: usize) -> u64 {
+        encode_action_key(KIND_CARD_ACTIVATE, pack_card_index(section_idx, card_idx))
+    }
+
+    /// 生成第 `section_idx` 组第 `card_idx` 张开关型卡片内置开关的确定性动作键。
+    #[must_use]
+    pub const fn card_toggle_key(section_idx: usize, card_idx: usize) -> u64 {
+        encode_action_key(KIND_CARD_TOGGLE, pack_card_index(section_idx, card_idx))
+    }
+
+    /// 生成第 `action_idx` 个快捷操作瓷贴的确定性动作键。
+    #[must_use]
+    pub const fn quick_action_key(action_idx: usize) -> u64 {
+        encode_action_key(KIND_QUICK_ACTION, action_idx as u32)
+    }
+
+    /// 将命中的控件节点键解码为强类型 [`WelcomeEvent`]。
+    ///
+    /// - 对越界索引、已禁用控件或非开始页动作键安全返回 `None`；
+    /// - 本方法纯只读无副作用，宿主可先检查事件后再调用 [`apply_welcome_event`]。
+    #[must_use]
+    pub fn decode(
+        key: u64,
+        model: &WelcomePageModel,
+        view_state: &WelcomeViewState,
+    ) -> Option<WelcomeEvent> {
+        let (kind, payload) = decode_action_key(key)?;
+        match kind {
+            KIND_SECTION_TOGGLE => {
+                let section = model.sections.get(payload as usize)?;
+                if !section.collapsible {
+                    return None;
+                }
+                let next = !view_state.is_section_expanded(&section.id);
+                Some(WelcomeEvent::SectionToggled {
+                    section_id: section.id.clone(),
+                    expanded: next,
+                })
+            }
+            KIND_CARD_ACTIVATE => {
+                let (section_idx, card_idx) = unpack_card_index(payload);
+                let card = model.sections.get(section_idx)?.cards.get(card_idx)?;
+                if card.disabled {
+                    return None;
+                }
+                match card.interaction {
+                    WelcomeCardInteraction::Action => {
+                        Some(WelcomeEvent::CardActivated(card.id.clone()))
+                    }
+                    WelcomeCardInteraction::Toggle { enabled } => Some(WelcomeEvent::CardToggled {
+                        card_id: card.id.clone(),
+                        enabled: !enabled,
+                    }),
+                    WelcomeCardInteraction::CustomSlot(_)
+                    | WelcomeCardInteraction::Informational => None,
+                }
+            }
+            KIND_CARD_TOGGLE => {
+                let (section_idx, card_idx) = unpack_card_index(payload);
+                let card = model.sections.get(section_idx)?.cards.get(card_idx)?;
+                if card.disabled {
+                    return None;
+                }
+                match card.interaction {
+                    WelcomeCardInteraction::Toggle { enabled } => Some(WelcomeEvent::CardToggled {
+                        card_id: card.id.clone(),
+                        enabled: !enabled,
+                    }),
+                    _ => None,
+                }
+            }
+            KIND_QUICK_ACTION => {
+                let action = model.quick_actions.get(payload as usize)?;
+                if action.disabled {
+                    return None;
+                }
+                Some(WelcomeEvent::QuickActionTriggered(action.id.clone()))
+            }
+            KIND_SHOW_ON_STARTUP => {
+                if !model.footer.show_on_startup_visible {
+                    return None;
+                }
+                Some(WelcomeEvent::ShowOnStartupChanged(
+                    !model.footer.show_on_startup,
+                ))
+            }
+            KIND_PRIMARY_ACTION => {
+                let action_id = model.footer.primary_action_id.as_ref()?;
+                Some(WelcomeEvent::PrimaryActionTriggered(action_id.clone()))
+            }
+            KIND_SECONDARY_ACTION => {
+                let action_id = model.footer.secondary_action_id.as_ref()?;
+                Some(WelcomeEvent::SecondaryActionTriggered(action_id.clone()))
+            }
+            KIND_CLOSE => Some(WelcomeEvent::CloseRequested),
+            _ => None,
+        }
+    }
+
+    /// 统一解码 [`AppEvent`]（支持指针点击与焦点控件的 `Enter` / `Space` 键盘激活）。
+    ///
+    /// 宿主在 `Application::reduce` 中仅需一行调用即可同时承接鼠标点击与键盘无障碍激活。
+    #[must_use]
+    pub fn decode_app_event(
+        event: &AppEvent,
+        ctx: &AppContext,
+        model: &WelcomePageModel,
+        view_state: &WelcomeViewState,
+    ) -> Option<WelcomeEvent> {
+        match event {
+            AppEvent::Click { node, .. } => Self::decode(*node, model, view_state),
+            AppEvent::Key {
+                key: AppKey::Enter | AppKey::Space,
+                pressed: true,
+                modifiers,
+            } if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
+                let focused = ctx.focused_raw()?;
+                Self::decode(focused, model, view_state)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// 纯函数开始页状态归约器。
+///
+/// 对纯内存状态类事件（分组折叠、卡片开关、启动时显示）确定性更新 `model` 与 `view_state`，
+/// 返回 `true` 表示数据或瞬态状态已变更；对纯意图类事件（卡片激活、快捷操作、主/次按钮、关闭请求）
+/// 仅同步记录逻辑焦点标识（如适用）并返回 `false`，由宿主执行外部业务副作用。
+pub fn apply_welcome_event(
+    model: &mut WelcomePageModel,
+    view_state: &mut WelcomeViewState,
+    event: &WelcomeEvent,
+) -> bool {
+    match event {
+        WelcomeEvent::SectionToggled {
+            section_id,
+            expanded,
+        } => {
+            view_state.focused_item_id = Some(section_id.clone());
+            view_state.set_section_expanded(section_id.clone(), *expanded)
+        }
+        WelcomeEvent::CardToggled { card_id, enabled } => {
+            view_state.focused_item_id = Some(card_id.clone());
+            let Some(card) = model.find_card_mut(card_id) else {
+                return false;
+            };
+            if card.disabled {
+                return false;
+            }
+            match &mut card.interaction {
+                WelcomeCardInteraction::Toggle { enabled: current } => {
+                    if *current == *enabled {
+                        false
+                    } else {
+                        *current = *enabled;
+                        true
+                    }
+                }
+                _ => false,
+            }
+        }
+        WelcomeEvent::ShowOnStartupChanged(enabled) => {
+            if model.footer.show_on_startup == *enabled {
+                false
+            } else {
+                model.footer.show_on_startup = *enabled;
+                true
+            }
+        }
+        WelcomeEvent::CardActivated(card_id) => {
+            view_state.focused_item_id = Some(card_id.clone());
+            false
+        }
+        WelcomeEvent::QuickActionTriggered(action_id) => {
+            view_state.focused_item_id = Some(action_id.clone());
+            false
+        }
+        WelcomeEvent::PrimaryActionTriggered(_)
+        | WelcomeEvent::SecondaryActionTriggered(_)
+        | WelcomeEvent::CloseRequested => false,
+    }
+}

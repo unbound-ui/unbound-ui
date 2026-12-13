@@ -55,6 +55,7 @@ pub type FormMutator = Box<dyn FnMut(&mut dyn Any, &WidgetValue)>;
 pub struct FormBindingStore {
     bindings: FxHashMap<u64, FormMutator>,
     commit_bindings: FxHashMap<u64, FormMutator>,
+    mutation_seq: u64,
 }
 
 impl FormBindingStore {
@@ -62,7 +63,14 @@ impl FormBindingStore {
         Self {
             bindings: FxHashMap::default(),
             commit_bindings: FxHashMap::default(),
+            mutation_seq: 0,
         }
+    }
+
+    /// 返回表单绑定表的单调递增变更序号（用于记忆化非纯副作用检测）。
+    #[must_use]
+    pub(crate) const fn mutation_seq(&self) -> u64 {
+        self.mutation_seq
     }
 
     /// 清空所有注册的绑定（含实时变更与提交绑定）。
@@ -79,6 +87,7 @@ impl FormBindingStore {
 
     /// 注册一个通用的提交突变器（在 Enter、有变更失焦或对话框回填完成时触发）。
     pub fn insert_commit(&mut self, key: u64, mutator: FormMutator) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.commit_bindings.insert(key, mutator);
     }
 
@@ -108,6 +117,7 @@ impl FormBindingStore {
 
     /// 注册一个通用的表单突变器。
     pub fn insert(&mut self, key: u64, mutator: FormMutator) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.bindings.insert(key, mutator);
     }
 

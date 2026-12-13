@@ -109,9 +109,9 @@ fn main() {
 
         let mod_name = path.file_stem().unwrap().to_str().unwrap();
 
-        // 基础设施与组合层模块（与规则 1 同一白名单）没有独立的展示目录条目，
-        // 跳过“目录声明 / 重导出 / 发射覆盖”三项检查。
-        if ALLOWED_BARE_MODS.contains(&mod_name) {
+        // 基础设施与组合层模块（与规则 1 同一白名单）及纯单元测试模块（`*_tests.rs`）
+        // 没有独立的展示目录条目，跳过“目录声明 / 重导出 / 发射覆盖”三项检查。
+        if ALLOWED_BARE_MODS.contains(&mod_name) || mod_name.ends_with("_tests") {
             continue;
         }
 

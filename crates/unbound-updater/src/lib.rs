@@ -29,43 +29,55 @@ pub mod runtime;
 pub mod signature;
 
 pub use engine::{
-    ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
-    IncrementalUpdateRequest, JobTerminalState, MirrorArtifactFetcher, StagedUpdateReport,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
-    derive_github_release_page_url, version_downloads_dir, version_staging_dir,
+    ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES,
+    FullPackageFallback, IncrementalUpdateRequest, JobTerminalState, MAX_CONCURRENT_FILES,
+    MirrorArtifactFetcher, StagedUpdateReport, UpdateCheckSummary, UpdateCoordinator,
+    UpdateDeltaMetrics, UpdateDownloadLinks, derive_github_release_page_url, version_downloads_dir,
+    version_staging_dir,
 };
 pub use error::{UpdaterError, UpdaterResult};
 pub use handoff::{
     DEFAULT_HANDOFF_TTL_SECS, DEFAULT_UPDATER_LOG_FILE_NAME, DEFAULT_WAIT_TIMEOUT_MS,
-    ExternalUpdaterLaunchPlan, HANDOFF_SCHEMA_VERSION, InstallCapability,
-    PENDING_HANDOFF_FILE_NAME, PORTABLE_MARKER_FILE_NAME, PendingUpdateHandoff, ProcessLauncher,
-    STAGED_MANIFEST_FILE_NAME, StagedReplacementEntry, StagedTransactionManifest,
-    SystemProcessLauncher, classify_install_capability, commit_and_launch_updater,
-    current_unix_secs, detect_install_capability, format_windows_command_line,
-    prepare_external_updater_launch, run_exit_handoff,
+    ExternalUpdaterLaunchPlan, HANDOFF_SCHEMA_VERSION, InstallCapability, LEGACY_RUNNER_PREFIX,
+    LEGACY_TMP_DIR_NAME, PENDING_HANDOFF_FILE_NAME, PORTABLE_MARKER_FILE_NAME,
+    PendingUpdateHandoff, ProcessLauncher, ROLLBACK_BACKUP_DIR_NAME, STAGED_MANIFEST_FILE_NAME,
+    StagedReplacementEntry, StagedTransactionManifest, SystemProcessLauncher,
+    WINDOWS_ELEVATED_SHOW_CMD, build_rollback_backup_dir, classify_install_capability,
+    cleanup_legacy_updater_artifacts, commit_and_launch_updater, current_unix_secs,
+    detect_install_capability, format_windows_command_line, prepare_external_updater_launch,
+    run_exit_handoff,
 };
 pub use local_package::{
     LocalPackageArchiveFormat, LocalPackageStageReport, LocalPackageStageRequest,
     LocalPackageVerificationLevel,
 };
 pub use network::{
-    BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX, BackoffSleeper,
-    DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS, DEFAULT_MIRROR_COOLDOWN_SECS,
-    DEFAULT_MIRROR_FAILURE_THRESHOLD, DEFAULT_NETWORK_NAMESPACE, DEFAULT_RETRY_BASE_DELAY_MS,
-    DEFAULT_RETRY_MAX_DELAY_MS, DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback,
-    ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH, FORCED_LOOPBACK_NO_PROXY,
-    FileDownloadResponse, HttpDownloadResponse, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
-    ManualProxyEndpoint, MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker,
-    MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode,
-    NETWORK_PROFILE_FILE_NAME, NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
-    NETWORK_PROFILE_SCHEMA_VERSION_V2, NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig,
-    ParsedContentRange, ProxyAuth, ProxyMode, ProxyProtocol, ResumableDownloadRequest,
-    ResumablePartMeta, RetryPolicy, RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule,
-    WinInetProxySettings, build_reqwest_client, build_rewrite_candidates,
+    BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX,
+    BUILTIN_GITHUB_RELEASE_MATCH_HOSTS, BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES,
+    DEFAULT_DOWNLOAD_CONNECTIONS, DEFAULT_GITHUB_PROBE_ORIGIN_URL,
+    DEFAULT_GITHUB_RELEASE_PROBE_ORIGIN_URL, DEFAULT_LOW_SPEED_LIMIT_BPS,
+    DEFAULT_LOW_SPEED_WINDOW_SECS, DEFAULT_MAX_REDIRECTS, DEFAULT_MIN_CHUNKED_BYTES,
+    DEFAULT_MIRROR_COOLDOWN_SECS, DEFAULT_MIRROR_FAILURE_THRESHOLD, DEFAULT_MIRROR_RACE_TTL_SECS,
+    DEFAULT_NETWORK_NAMESPACE, DEFAULT_ORIGIN_FAST_THRESHOLD_MS, DEFAULT_RACE_PROBE_BYTES,
+    DEFAULT_RACE_TIMEOUT_SECS, DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_DELAY_MS,
+    DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback, ENV_NETWORK_NAMESPACE,
+    ENV_NETWORK_PROFILE_PATH, ENV_REGION_HINT, FORCED_LOOPBACK_NO_PROXY, FileDownloadResponse,
+    HttpDownloadResponse, LocalRegionHint, MAX_DOWNLOAD_CONNECTIONS, MAX_SIGNED_MIRROR_RULES,
+    MAX_SIGNED_MIRRORS_BYTES, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS, ManualProxyEndpoint,
+    MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker, MirrorHttpClient, MirrorLatencyBand,
+    MirrorProbeResult, MirrorRaceCache, MirrorRaceCacheEntry, MirrorRaceMeasurement,
+    MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, NETWORK_PROFILE_FILE_NAME,
+    NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
+    NETWORK_PROFILE_SCHEMA_VERSION_V2, NETWORK_PROFILE_SCHEMA_VERSION_V3, NetworkProfileMode,
+    NetworkProfileStore, NetworkProxyConfig, ParsedContentRange, ProxyAuth, ProxyMode,
+    ProxyProtocol, ResumableChunkMeta, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
+    RewrittenCandidate, SIGNED_MIRRORS_SCHEMA_VERSION, SharedNetworkProfile, SignedMirrorCatalog,
+    UrlMirrorRule, WinInetProxySettings, build_reqwest_client, build_rewrite_candidates,
     build_rewrite_candidates_with_health, build_rewrite_candidates_with_health_at,
-    detect_system_proxy, is_loopback_host, is_same_origin, parse_content_range,
-    parse_retry_after_header, parse_wininet_proxy_settings, part_file_path, part_meta_path,
-    redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
+    classify_region_from_signals, detect_local_region_hint, detect_system_proxy, is_loopback_host,
+    is_same_origin, parse_content_range, parse_retry_after_header, parse_wininet_proxy_settings,
+    part_file_path, part_meta_path, rank_race_measurements, redact_proxy_url,
+    resolve_shared_profile_path, shared_mirror_race_cache, sort_rules_by_latency,
     strip_sensitive_auth_headers, write_file_atomic_private,
 };
 pub use progress::{
@@ -86,5 +98,5 @@ pub use signature::{
 // 重导出 pengj-updater 核心清单、版本与通用外部更新器配置类型，便于宿主复用
 pub use pengj_updater::{
     ExternalUpdaterOptions, ManifestSignatureVerifier, ReleaseChannel, SemVer, UpdateManifest,
-    VersionPolicy,
+    VersionPolicy, cleanup_rollback_backups, cleanup_stale_backup_dirs,
 };

@@ -14,7 +14,7 @@ use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeKind, ThemePreference, Token};
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
@@ -323,7 +323,7 @@ pub fn emit_theme_mode_toggle(
         a11y.actions = A11yActions::from_iter([A11yAction::Click, A11yAction::Focus]);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -332,7 +332,14 @@ pub fn emit_theme_mode_toggle(
         focusable: !state.disabled,
         focus_visual,
         ..WidgetOutput::default()
+    };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 impl UiWidget for ThemeModeToggleDesc {
@@ -363,24 +370,35 @@ impl UiWidget for ThemeModeToggleDesc {
         Vec2::new(w.max(h), h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.state.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
         match event {
             // `WidgetInputEvent::PointerDown` 仅携带位置与连击数，主键过滤由 `unbound-app` 派发层保证。
             WidgetInputEvent::PointerDown { .. } => {
                 *state = state.cycle_three_state();
-                true
+                WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("Enter") | KeyName::Char(' ') => {
-                    *state = state.cycle_three_state();
-                    true
+            WidgetInputEvent::KeyDown(chord) => {
+                if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
                 }
-                _ => false,
-            },
-            _ => false,
+                match chord.key {
+                    KeyName::Named("Enter") | KeyName::Named("Space") | KeyName::Char(' ') => {
+                        *state = state.cycle_three_state();
+                        WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
         }
     }
 

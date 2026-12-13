@@ -28,8 +28,7 @@ use unbound_widgets::content_presenter::{
 use unbound_widgets::content_sizer::{ContentSizerDesc, emit_content_sizer};
 use unbound_widgets::divider::{DividerDesc, DividerTokens, emit_divider};
 use unbound_widgets::dock::{
-    DockHover, DockNode, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane,
-    emit_dock_preview, emit_dock_tab,
+    DockNode, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
 use unbound_widgets::dock_layout::{
     DockLayoutDesc, DockLayoutEdge, DockLayoutItem, emit_dock_layout_with_shaper,
@@ -1313,8 +1312,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Dock => {
             let active_idx = ctx.state.sandbox.dock_active_tab.min(2);
             let split_right = ctx.state.sandbox.dock_split_right || ctx.knob_on(1);
-            let show_preview = ctx.knob_on(2);
-            let preview_zone_idx = ctx.state.sandbox.dock_preview_zone % 4;
             let dock_stage = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
@@ -1440,55 +1437,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.payloads,
                     );
                 }
-            }
-            if show_preview && !split_right {
-                let (zone, preview_zone) = match preview_zone_idx {
-                    0 => (
-                        DockZone::Left,
-                        Rect::new(
-                            dock_stage.origin.x + 6.0,
-                            dock_stage.origin.y + 34.0,
-                            (dock_stage.size.x * 0.42 - 6.0).max(24.0),
-                            (dock_stage.size.y - 40.0).max(16.0),
-                        ),
-                    ),
-                    2 => (
-                        DockZone::Bottom,
-                        Rect::new(
-                            dock_stage.origin.x + 6.0,
-                            dock_stage.origin.y + dock_stage.size.y * 0.56,
-                            (dock_stage.size.x - 12.0).max(24.0),
-                            (dock_stage.size.y * 0.44 - 6.0).max(16.0),
-                        ),
-                    ),
-                    3 => (
-                        DockZone::Center,
-                        Rect::new(
-                            dock_stage.origin.x + dock_stage.size.x * 0.16,
-                            dock_stage.origin.y + 42.0,
-                            (dock_stage.size.x * 0.68).max(24.0),
-                            (dock_stage.size.y - 54.0).max(16.0),
-                        ),
-                    ),
-                    _ => (
-                        DockZone::Right,
-                        Rect::new(
-                            dock_stage.origin.x + dock_stage.size.x * 0.58,
-                            dock_stage.origin.y + 34.0,
-                            (dock_stage.size.x * 0.42 - 6.0).max(24.0),
-                            (dock_stage.size.y - 40.0).max(16.0),
-                        ),
-                    ),
-                };
-                out.append_child_primitives(emit_dock_preview(
-                    DockHover {
-                        target: 0,
-                        zone,
-                        preview: preview_zone,
-                    },
-                    tokens,
-                    12,
-                ));
             }
             out
         }

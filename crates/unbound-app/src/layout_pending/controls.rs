@@ -158,7 +158,54 @@ impl<A: Application> AppRuntime<A> {
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets
             .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
-        widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
+        let is_active_tick = {
+            let mut store_mut = self.widget_state.borrow_mut();
+            widget.ensure_state_erased(entry.key, &mut store_mut);
+            let active = widget
+                .tick_erased(entry.key, 0.0, self.ctx.motion_policy, &mut store_mut)
+                .keep_animating;
+            if active {
+                self.active_tick_widgets.push(entry.key);
+            }
+            active
+        };
+        if let Some(controlled) = widget
+            .as_any()
+            .downcast_ref::<crate::ControlledAddressBarWidget>()
+        {
+            self.emit_address_bar(entry, ctx, &controlled.desc, &controlled.external_state);
+            return;
+        }
+        if widget.as_any().is::<unbound_widgets::TabsDesc>() {
+            let mut store_mut = self.widget_state.borrow_mut();
+            if let Some(tabs_state) = store_mut.get_mut::<unbound_widgets::TabsState>(entry.key) {
+                tabs_state.set_motion_policy(self.ctx.motion_policy);
+                if tabs_state.is_animating() {
+                    self.active_content_animations
+                        .borrow_mut()
+                        .tabs
+                        .push(entry.key);
+                }
+            }
+        } else if let Some(nav_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::NavigationViewDesc>()
+        {
+            let mut resolved = nav_desc.clone();
+            resolved.rect = rect;
+            let mut store_mut = self.widget_state.borrow_mut();
+            if let Some(nav_state) =
+                store_mut.get_mut::<unbound_widgets::NavigationViewState>(entry.key)
+            {
+                nav_state.set_motion_policy(self.ctx.motion_policy, &resolved);
+                if nav_state.is_animating() {
+                    self.active_content_animations
+                        .borrow_mut()
+                        .nav_views
+                        .push((entry.key, resolved));
+                }
+            }
+        }
         if let Some(tv_desc) = widget
             .as_any()
             .downcast_ref::<unbound_widgets::TerminalViewDesc>()
@@ -412,6 +459,25 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.z = u32::from(scrim_z);
             }
         }
+        let can_record_tier2 = is_active_tick
+            && widget.supports_tier2_direct_patch_erased()
+            && output.pass_layer == unbound_gpu::data::PassLayer::Ui
+            && output.surfaces.is_empty()
+            && output.transforms.is_empty()
+            && output.clips.is_empty()
+            && output.overlays.is_empty()
+            && output.inspector_params.is_empty()
+            && output.focus_visual.is_none();
+        let tier2_meta = can_record_tier2.then(|| {
+            (
+                self.collector.primitives.len(),
+                self.collector.payloads.len(),
+                self.collector.active_clip_index(),
+                self.collector.active_transform_index(),
+                self.collector.active_opacity(),
+                self.collector.active_z_guard(),
+            )
+        });
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -421,140 +487,24 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
-    }
-
-    /// 发射扁平按钮控件。
-    #[inline(never)]
-    pub(super) fn emit_button(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Button(desc) = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let mut desc = desc.clone();
-        desc.rect = rect;
-        desc.widget_icon =
-            resolve_widget_icon(&self.asset_hub, core::mem::take(&mut desc.widget_icon));
-        let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-            entry.z_base,
-        );
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            output,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
-    }
-
-    /// 发射复选框控件。
-    #[inline(never)]
-    pub(super) fn emit_checkbox(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Checkbox(desc) = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let mut desc = desc.clone();
-        desc.rect = rect;
-        let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &desc.state, &mut text_ctx),
-            entry.z_base,
-        );
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            output,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
-    }
-
-    /// 发射切换开关控件。
-    #[inline(never)]
-    pub(super) fn emit_switch(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Switch(desc) = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let mut desc = desc.clone();
-        desc.rect = rect;
-        let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &desc.on, &mut text_ctx),
-            entry.z_base,
-        );
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            output,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
-    }
-
-    /// 发射连续滑动条控件。
-    #[inline(never)]
-    pub(super) fn emit_slider(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Slider(desc) = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let mut desc = desc.clone();
-        desc.rect = rect;
-        let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &desc.value, &mut text_ctx),
-            entry.z_base,
-        );
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            output,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
+        if let Some((prim_start, payload_start, clip_idx, transform_idx, active_opacity, z_guard)) =
+            tier2_meta
+        {
+            let prim_end = self.collector.primitives.len();
+            let payload_end = self.collector.payloads.len();
+            self.retained_anim_slots.push(crate::RetainedAnimSlot {
+                key: entry.key,
+                rect,
+                control_state: state,
+                z_base: entry.z_base,
+                prim_range: (prim_start, prim_end),
+                payload_range: (payload_start, payload_end),
+                clip_idx,
+                transform_idx,
+                active_opacity,
+                z_guard,
+            });
+        }
     }
 
     /// 发射进度条或环形进度指示器控件。
@@ -647,45 +597,6 @@ impl<A: Application> AppRuntime<A> {
         desc.rect = rect;
         let output = apply_z_base(
             desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-            entry.z_base,
-        );
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            output,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
-    }
-
-    /// 发射状态提示横幅控件。
-    #[inline(never)]
-    pub(super) fn emit_alert(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Alert(desc) = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let mut desc = desc.clone();
-        desc.rect = rect;
-        let copy_state = self
-            .widget_state
-            .borrow()
-            .get::<unbound_widgets::NoticeCopyState>(entry.key)
-            .cloned()
-            .unwrap_or_default();
-        let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &copy_state, &mut text_ctx),
             entry.z_base,
         );
         push_resolved_widget_output(

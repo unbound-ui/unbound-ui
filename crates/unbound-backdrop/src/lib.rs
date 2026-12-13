@@ -42,9 +42,9 @@ pub use mica::{
 };
 pub use plan::{
     ACRYLIC_TINT_PRESETS, AcrylicTintPreset, BackdropCompositeAlpha, BackdropInputs, BackdropPlan,
-    DEFAULT_ACRYLIC_TINT_ARGB, DwmMaterial, MATERIAL_REQUEST_TABLE, MaterialChannel,
-    MaterialRequest, PixelRect, UvRect, WallpaperTexture, material_channel, sample_uv,
-    system_material_request,
+    DEFAULT_ACRYLIC_TINT_ARGB, DEFAULT_BACKDROP_STRENGTH, DwmMaterial, MATERIAL_REQUEST_TABLE,
+    MaterialChannel, MaterialRequest, PixelRect, UvRect, WallpaperTexture, material_channel,
+    sample_uv, sanitize_backdrop_strength, system_material_request,
 };
 pub use rgba_image::RgbaImage;
 pub use selection::{

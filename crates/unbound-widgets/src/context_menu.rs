@@ -656,14 +656,54 @@ pub enum ContextKey {
     Up,
     /// 高亮下一个可选菜单项。
     Down,
+    /// 跳至当前层级首个可选菜单项。
+    Home,
+    /// 跳至当前层级末尾可选菜单项。
+    End,
     /// 打开高亮项的子菜单。
     Right,
     /// 关闭当前子菜单层级或整个菜单。
     Left,
-    /// 激活当前高亮项。
+    /// 激活当前高亮项（若为子菜单项则展开子菜单）。
     Enter,
-    /// 关闭菜单。
+    /// 空格激活当前高亮项（若为子菜单项则展开子菜单）。
+    Space,
+    /// 关闭当前子菜单层级或在根层关闭整个菜单。
     Escape,
+    /// 首字母快速定位（Typeahead）。
+    Char(char),
+}
+
+/// 上下文菜单键盘会话的显式动作归约结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContextMenuKeyAction {
+    /// 高亮项在当前菜单层级内移动。
+    Moved(Option<usize>),
+    /// 展开了子菜单并自动定位首个可选子项。
+    SubmenuOpened {
+        /// 展开后的完整子菜单路径。
+        open_path: Vec<usize>,
+        /// 子菜单中自动高亮的首个可选子项索引。
+        highlighted: Option<usize>,
+    },
+    /// 收起了最内层子菜单并恢复父级高亮。
+    SubmenuClosed {
+        /// 收起后的剩余子菜单路径。
+        open_path: Vec<usize>,
+        /// 恢复高亮的父菜单项索引。
+        highlighted: Option<usize>,
+    },
+    /// 激活了叶子菜单项，返回 `(open_path, item_index)` 且菜单已关闭。
+    Activated {
+        /// 被激活项所在的子菜单路径（根层为空）。
+        open_path: Vec<usize>,
+        /// 被激活项在当前层级中的索引。
+        item_index: usize,
+    },
+    /// 根层 `Escape` 或 `Left` 关闭了整个菜单。
+    Dismissed,
+    /// 按键未产生状态变化。
+    Ignored,
 }
 
 /// 上下文菜单水平展开方向。
@@ -1027,44 +1067,119 @@ impl ContextMenuState {
         .rect
     }
 
-    /// 归约单次按键。
+    /// 归约浮层键盘会话单次按键，返回包含子菜单路径与展开/收起/激活语义的 [`ContextMenuKeyAction`]。
     ///
-    /// 当 Enter 选中某项时返回被激活项的索引。Escape 会关闭菜单；
-    /// 调用方可通过 [`Self::is_open`] 或 [`Self::take_close_reason`] 观察状态。
-    pub fn key(&mut self, desc: &MenuDesc, key: ContextKey) -> Option<usize> {
+    /// - `Up`/`Down`/`Home`/`End`/`Char(ch)`：在当前展开层级内高亮导航或首字母定位；
+    /// - `Right`：若高亮项含子菜单则展开并自动高亮首个可选子项；
+    /// - `Enter`/`Space`：若高亮项含子菜单则展开，否则返回 `Activated { open_path, item_index }` 并关闭菜单；
+    /// - `Left`/`Escape`：逐级收起子菜单；仅在根层关闭整个菜单并返回 `Dismissed`。
+    pub fn handle_keyboard_session(
+        &mut self,
+        desc: &MenuDesc,
+        key: ContextKey,
+    ) -> ContextMenuKeyAction {
         match key {
             ContextKey::Up => {
-                self.menu.move_highlight(desc, false);
-                None
+                let hl = self.menu.move_highlight(desc, false);
+                ContextMenuKeyAction::Moved(hl)
             }
             ContextKey::Down => {
-                self.menu.move_highlight(desc, true);
-                None
+                let hl = self.menu.move_highlight(desc, true);
+                ContextMenuKeyAction::Moved(hl)
+            }
+            ContextKey::Home => {
+                let first = self
+                    .menu
+                    .open_items(desc)
+                    .iter()
+                    .position(crate::menu::MenuItem::selectable);
+                self.menu.highlighted = first;
+                ContextMenuKeyAction::Moved(first)
+            }
+            ContextKey::End => {
+                let last = self
+                    .menu
+                    .open_items(desc)
+                    .iter()
+                    .rposition(crate::menu::MenuItem::selectable);
+                self.menu.highlighted = last;
+                ContextMenuKeyAction::Moved(last)
+            }
+            ContextKey::Char(ch) => {
+                let hl = self.menu.typeahead(desc, ch);
+                ContextMenuKeyAction::Moved(hl)
             }
             ContextKey::Right => {
-                self.menu.expand(desc);
-                None
-            }
-            ContextKey::Left => {
-                if !self.menu.collapse() {
-                    self.close(ContextClose::Escape);
+                if self.menu.expand(desc) {
+                    let highlighted = self.menu.move_highlight(desc, true);
+                    ContextMenuKeyAction::SubmenuOpened {
+                        open_path: self.menu.open_path.clone(),
+                        highlighted,
+                    }
+                } else {
+                    ContextMenuKeyAction::Ignored
                 }
-                None
             }
-            ContextKey::Enter => {
-                let activated = self.menu.activate(desc);
-                if activated.is_some() {
+            ContextKey::Left | ContextKey::Escape => {
+                if self.menu.collapse() {
+                    ContextMenuKeyAction::SubmenuClosed {
+                        open_path: self.menu.open_path.clone(),
+                        highlighted: self.menu.highlighted,
+                    }
+                } else {
+                    self.close(ContextClose::Escape);
+                    ContextMenuKeyAction::Dismissed
+                }
+            }
+            ContextKey::Enter | ContextKey::Space => {
+                if let Some(hl) = self.menu.highlighted {
+                    let is_submenu = self
+                        .menu
+                        .open_items(desc)
+                        .get(hl)
+                        .is_some_and(crate::menu::MenuItem::has_submenu);
+                    if is_submenu && self.menu.expand(desc) {
+                        let highlighted = self.menu.move_highlight(desc, true);
+                        return ContextMenuKeyAction::SubmenuOpened {
+                            open_path: self.menu.open_path.clone(),
+                            highlighted,
+                        };
+                    }
+                }
+                let open_path = self.menu.open_path.clone();
+                if let Some(item_index) = self.menu.activate(desc) {
                     self.close(ContextClose::Selection);
+                    ContextMenuKeyAction::Activated {
+                        open_path,
+                        item_index,
+                    }
+                } else {
+                    ContextMenuKeyAction::Ignored
                 }
-                activated
-            }
-            ContextKey::Escape => {
-                if !self.menu.collapse() {
-                    self.close(ContextClose::Escape);
-                }
-                None
             }
         }
+    }
+
+    /// 归约单次按键并在激活叶子项时返回 `(open_path, item_index)`。
+    pub fn key_with_path(
+        &mut self,
+        desc: &MenuDesc,
+        key: ContextKey,
+    ) -> Option<(Vec<usize>, usize)> {
+        match self.handle_keyboard_session(desc, key) {
+            ContextMenuKeyAction::Activated {
+                open_path,
+                item_index,
+            } => Some((open_path, item_index)),
+            _ => None,
+        }
+    }
+
+    /// 归约单次按键（向后兼容签名，内部委托至 [`Self::handle_keyboard_session`]）。
+    ///
+    /// 当 `Enter`/`Space` 激活叶子项时返回被激活项在当前层级的索引；`Escape` 逐级收起或在根层关闭菜单。
+    pub fn key(&mut self, desc: &MenuDesc, key: ContextKey) -> Option<usize> {
+        self.key_with_path(desc, key).map(|(_, index)| index)
     }
 }
 

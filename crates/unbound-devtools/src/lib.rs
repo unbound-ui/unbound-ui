@@ -24,6 +24,7 @@ use unbound_gpu::data::ImageChannelMask;
 use unbound_gpu::{GpuVramInventorySnapshot, TlsfTopologySnapshot, VramCategory, VramSubItem};
 use unbound_math::{Rect, Vec2};
 use unbound_text::ansi::AnsiSpan;
+use unbound_text::search::{SearchField, SearchMatcher};
 
 use unbound_widgets::performance_monitor::{
     CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
@@ -33,6 +34,7 @@ use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod console_emit;
 mod emit;
+mod exploded_hud;
 mod i18n;
 mod perf_emit;
 mod vram_emit;
@@ -55,10 +57,21 @@ pub use console_emit::{
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
+    ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
     compute_char_x_offsets, compute_detail_content_height, compute_panel_layout,
-    compute_tree_content_height, emit_devtools_highlight_overlay,
+    compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
+    emit_devtools_exploded_highlight_overlay_with_text_ctx, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
-    emit_devtools_panel_with_text_ctx,
+    emit_devtools_panel_with_text_ctx, project_exploded_box_screen_aabb,
+};
+pub use exploded_hud::{
+    EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_KEY_BASE, EXPLODED_HUD_KEY_MASK,
+    EXPLODED_HUD_NARROW_BREAKPOINT, EXPLODED_HUD_TOP_HEIGHT, EXPLODED_HUD_Z_BASE,
+    EXPLODED_HUD_Z_MAX, EXPLODED_Z_SPACING_FINE_STEP, EXPLODED_Z_SPACING_MAX,
+    EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode,
+    ExplodedHudControl, ExplodedHudLayout, ExplodedHudOutput, ExplodedHudState,
+    ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
+    emit_exploded_hud_with_text_ctx, is_exploded_hud_key, z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
     DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, is_cjk_wide_char,
@@ -2560,6 +2573,52 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
     }
 }
 
+/// 爆炸视图五段式绘制深度分区（与 `unbound-abi::ZBand` 一一对应）。
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum ExplodedZBand {
+    /// 常规流层（`0..=999`）。
+    #[default]
+    Flow,
+    /// 窗口内容覆盖层（`1_000..=9_999`）。
+    WindowOverlay,
+    /// 锚定浮层 / 菜单 / 弹板层（`10_000..=49_999`）。
+    Popup,
+    /// 模态对话框与抽屉层（`50_000..=59_999`）。
+    Modal,
+    /// 全局顶层提示与拖拽反馈层（`60_000..=64_999`）。
+    TopMost,
+}
+
+impl ExplodedZBand {
+    /// 按 `ZBand` 区间边界将原始 `u16` 绘制深度归类为对应分区。
+    #[inline]
+    #[must_use]
+    pub const fn from_z(z: u16) -> Self {
+        match z {
+            0..=999 => Self::Flow,
+            1_000..=9_999 => Self::WindowOverlay,
+            10_000..=49_999 => Self::Popup,
+            50_000..=59_999 => Self::Modal,
+            _ => Self::TopMost,
+        }
+    }
+
+    /// 返回用于 2D 投影标签展示的分区短名（英文）。
+    #[inline]
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flow => "Flow",
+            Self::WindowOverlay => "WindowOverlay",
+            Self::Popup => "Popup",
+            Self::Modal => "Modal",
+            Self::TopMost => "TopMost",
+        }
+    }
+}
+
 /// Elements 树中的单个节点只读摘要项（扁平先序排列）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsNodeItem {
@@ -2591,6 +2650,10 @@ pub struct DevToolsNodeItem {
     pub is_hidden: bool,
     /// 节点是否位于 Portal 浮层子树内。
     pub is_portal: bool,
+    /// 节点在 3D 爆炸视图中的压实逻辑层号（常规 2D 模式默认为 `0`）。
+    pub exploded_layer: u16,
+    /// 节点所属的五段式绘制深度分区。
+    pub z_band: ExplodedZBand,
 }
 
 /// 选中节点的四层盒模型度量（顺序统一为 `[top, right, bottom, left]`）。
@@ -2740,6 +2803,10 @@ pub struct DevToolsSelectedDetail {
     pub missing_a11y_reason: Option<A11yGapKind>,
     /// 该节点发射的 GPU 图元数量。
     pub primitive_count: u32,
+    /// 节点在 3D 爆炸视图中的压实逻辑层号（常规 2D 模式默认为 `0`）。
+    pub exploded_layer: u16,
+    /// 节点所属的五段式绘制深度分区。
+    pub z_band: ExplodedZBand,
 }
 
 /// 单条输入事件冒泡轨迹记录。
@@ -3763,7 +3830,7 @@ impl DevToolsState {
         }
     }
 
-    /// 使用调用方预小写的搜索词判断单条控制台日志是否通过过滤条件（避免热路径逐条重复分配）。
+    /// 使用调用方预处理后的搜索词判断单条控制台日志是否通过过滤条件（统一走 `SearchMatcher`，支持中英文、全拼、双拼与首字母）。
     #[must_use]
     pub fn console_matches_entry_with_query(
         &self,
@@ -3776,11 +3843,15 @@ impl DevToolsState {
         if !self.console_source_filter.matches(entry.source) {
             return false;
         }
-        let Some(q_lower) = query_lower else {
+        let Some(query) = query_lower.map(str::trim).filter(|q| !q.is_empty()) else {
             return true;
         };
-        entry.plain_text.to_ascii_lowercase().contains(q_lower)
-            || entry.target.to_ascii_lowercase().contains(q_lower)
+        let matcher = SearchMatcher::new();
+        let fields = [
+            SearchField::new(&entry.plain_text, 100),
+            SearchField::new(&entry.target, 80),
+        ];
+        matcher.match_fields(&fields, query).is_some()
     }
 
     /// 判断单条控制台日志是否通过当前的级别、来源与搜索词过滤条件。
@@ -3934,11 +4005,11 @@ impl DevToolsState {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        let needle = trimmed.to_lowercase();
+        let matcher = SearchMatcher::new();
         nodes
             .iter()
             .enumerate()
-            .filter_map(|(idx, node)| node_matches_query(node, &needle).then_some(idx))
+            .filter_map(|(idx, node)| node_matches_query(&matcher, node, trimmed).then_some(idx))
             .collect()
     }
 
@@ -5037,9 +5108,9 @@ impl DevToolsState {
     }
 }
 
-/// 有搜索词时忽略大小写匹配 `tag` / `label` / `display_name` / `semantic_id` / `#key`，并保留全部祖先路径，返回原始下标。
+/// 有搜索词时通过 `SearchMatcher` 匹配 `tag` / `label` / `display_name` / `semantic_id` / `#key`，并保留全部祖先路径，返回原始下标。
 fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
-    let needle = trimmed_query.to_lowercase();
+    let matcher = SearchMatcher::new();
     let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
     for node in nodes {
         parent_map.insert(node.key, node.parent_key);
@@ -5047,7 +5118,7 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
 
     let mut visible_keys: FxHashSet<u64> = FxHashSet::default();
     for node in nodes {
-        if node_matches_query(node, &needle) {
+        if node_matches_query(&matcher, node, trimmed_query) {
             visible_keys.insert(node.key);
             let mut ancestor = node.parent_key;
             let mut guard = 0usize;
@@ -5068,26 +5139,17 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
         .collect()
 }
 
-/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
-fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
-    if node.tag.to_lowercase().contains(needle_lower) {
-        return true;
-    }
-    if node.label.to_lowercase().contains(needle_lower) {
-        return true;
-    }
-    if let Some(display_name) = node.display_name.as_deref() {
-        if display_name.to_lowercase().contains(needle_lower) {
-            return true;
-        }
-    }
-    if let Some(semantic_id) = node.semantic_id.as_deref() {
-        if semantic_id.to_lowercase().contains(needle_lower) {
-            return true;
-        }
-    }
+/// 判断单个节点是否通过 `SearchMatcher` 命中搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
+fn node_matches_query(matcher: &SearchMatcher, node: &DevToolsNodeItem, query: &str) -> bool {
     let key_tag = format!("#{}", node.key);
-    key_tag.contains(needle_lower)
+    let fields = [
+        SearchField::new(&node.tag, 100),
+        SearchField::new(&node.label, 100),
+        SearchField::new(node.display_name.as_deref().unwrap_or(""), 90),
+        SearchField::new(node.semantic_id.as_deref().unwrap_or(""), 80),
+        SearchField::new(&key_tag, 60),
+    ];
+    matcher.match_fields(&fields, query).is_some()
 }
 
 /// 沿 `parent_key` 向上收集从根节点到 `selected_key` 的祖先链（返回 `nodes` 下标顺序：根 -> 选中节点）。
@@ -5226,6 +5288,8 @@ mod tests {
             has_violation: false,
             is_hidden: false,
             is_portal: false,
+            exploded_layer: 0,
+            z_band: crate::ExplodedZBand::Flow,
         }
     }
 

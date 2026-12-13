@@ -147,30 +147,39 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
     );
 
     // 向下滚动再向上滚动验证 `follow_tail_active` 暂停与 `End` 键恢复。
-    let _ = desc.reduce(
-        &mut state,
-        rect,
-        &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
-    );
+    let _ = desc
+        .reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(state.follow_tail_active);
     let bottom_scroll = state.scroll_y;
     assert!(bottom_scroll > 0.0);
 
-    let _ = desc.reduce(
-        &mut state,
-        rect,
-        &WidgetInputEvent::Wheel {
-            delta: Vec2::new(0.0, 5.0),
-        },
-    );
+    let _ = desc
+        .reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, 5.0),
+            },
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(!state.follow_tail_active);
     assert!(state.scroll_y < bottom_scroll);
 
-    let _ = desc.reduce(
-        &mut state,
-        rect,
-        &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
-    );
+    let _ = desc
+        .reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(state.follow_tail_active);
     assert!((state.scroll_y - bottom_scroll).abs() < 1.0);
 }

@@ -113,6 +113,10 @@ pub struct SettingsStrings {
     pub backdrop_acrylic: &'static str,
     /// 后景材质：无。
     pub backdrop_none: &'static str,
+    /// 后景效果强度行标题。
+    pub backdrop_strength_label: &'static str,
+    /// 后景效果强度行说明副标题。
+    pub backdrop_strength_description: &'static str,
     /// 圆角系统折叠卡标题。
     pub corner_label: &'static str,
     /// 圆角系统折叠卡说明。
@@ -273,6 +277,16 @@ pub struct SettingsStrings {
     pub network_btn_test_connectivity: &'static str,
     /// URL 镜像重写规则区块标题。
     pub network_mirrors_section: &'static str,
+    /// 镜像路由策略行标题。
+    pub network_mirror_routing_label: &'static str,
+    /// 镜像路由策略行说明。
+    pub network_mirror_routing_desc: &'static str,
+    /// 镜像路由策略：自动（区域与测速）。
+    pub network_mirror_routing_auto: &'static str,
+    /// 镜像路由策略：仅直连原站。
+    pub network_mirror_routing_direct: &'static str,
+    /// 镜像路由策略：镜像优先。
+    pub network_mirror_routing_mirror_first: &'static str,
     /// 空镜像规则提示。
     pub network_mirrors_empty: &'static str,
     /// 添加常见源骨架按钮。
@@ -548,6 +562,8 @@ impl SettingsStrings {
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
         backdrop_none: "None (Solid)",
+        backdrop_strength_label: "Backdrop strength",
+        backdrop_strength_description: "Adjust the blend intensity of Mica, Tabbed, or Acrylic backdrop",
         corner_label: "Corner system",
         corner_description: "Choose global corner curve preset, radius scale, or superellipse curvature",
         corner_preset_sharp: "None (Sharp)",
@@ -628,6 +644,11 @@ impl SettingsStrings {
         network_proxy_timeout_label: "Request timeout",
         network_btn_test_connectivity: "Test connectivity",
         network_mirrors_section: "URL mirror rewrite rules",
+        network_mirror_routing_label: "Mirror routing policy",
+        network_mirror_routing_desc: "Auto-select by region and latency, stay direct, or prefer mirrors",
+        network_mirror_routing_auto: "Auto (Region & Speed)",
+        network_mirror_routing_direct: "Direct only (Origin)",
+        network_mirror_routing_mirror_first: "Mirror first",
         network_mirrors_empty: "No mirror rules configured. Add a common source skeleton or import rules.",
         network_mirrors_add_skeleton: "Add common source skeleton",
         network_mirrors_probe_all: "Probe latency",
@@ -793,6 +814,8 @@ impl SettingsStrings {
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",
         backdrop_none: "无（纯色）",
+        backdrop_strength_label: "后景效果强度",
+        backdrop_strength_description: "调节云母、Tabbed 或亚克力后景材质的透出强弱",
         corner_label: "圆角系统",
         corner_description: "调整全局圆角曲率预设、圆角尺度或超椭圆连续曲率",
         corner_preset_sharp: "无圆角（直角）",
@@ -873,6 +896,11 @@ impl SettingsStrings {
         network_proxy_timeout_label: "请求超时",
         network_btn_test_connectivity: "连通性自检",
         network_mirrors_section: "URL 镜像重写规则",
+        network_mirror_routing_label: "镜像路由策略",
+        network_mirror_routing_desc: "控制下载时按区域与测速自动优选、仅直连原站或始终优先镜像",
+        network_mirror_routing_auto: "自动（区域与测速）",
+        network_mirror_routing_direct: "仅直连原站",
+        network_mirror_routing_mirror_first: "镜像优先",
         network_mirrors_empty: "尚未配置镜像规则，可添加常见源骨架或导入规则。",
         network_mirrors_add_skeleton: "添加常见源骨架",
         network_mirrors_probe_all: "手动测速",

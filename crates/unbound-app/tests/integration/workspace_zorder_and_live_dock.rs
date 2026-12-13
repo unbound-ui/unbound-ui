@@ -17,9 +17,9 @@ use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DragCancelReason, EventOutcome,
-    MultiWindowCoordinator, SecondaryDockPackaging, ViewBuilder, WorkspaceContentRenderContext,
-    WorkspaceDelegate, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
-    WorkspaceTabMeta, WorkspaceWindowShell,
+    MultiWindowCoordinator, ViewBuilder, WorkspaceContentRenderContext, WorkspaceDelegate,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowShell,
 };
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_input::{CursorKind, PointerButton};
@@ -742,33 +742,52 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
         )
         .expect("create nested inside secondary split");
 
-    // 打包整个分屏副窗为 WrappedNestedWorkbench（故意复用冲突的 SlotId(1)）。
-    let colliding_package = SecondaryDockPackaging::WrappedNestedWorkbench(TabSlot {
-        id: SlotId::new(1),
-        kind: TabSlotKind::Nested(Box::new(ws_sec.root().clone())),
-        pinned: false,
-        custom_title: Some("SecondarySplit".to_owned()),
-        color_group_id: None,
-    });
-
     let viewport = Vec2::new(1100.0, 680.0);
     let (app, handles) = LiveDockShellApp::new(ws_main, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, viewport);
     rt.frame(0.0);
 
-    // Part A：整窗回靠至主窗标签栏，验证全子树 NodeId/SlotId 递归重映射零冲突。
-    let dock_candidate = DockCandidate::TabBarInsert {
-        window_id: WorkspaceWindowId::new(1),
-        target_group_id: main_gid,
-        insert_index: 2,
-    };
+    // Part A：经由唯一权威实时停靠引擎 begin_live_whole_window_drag 将分屏副窗实时合入主窗标签栏，
+    // 验证全子树 NodeId/SlotId 递归重映射零冲突。
     {
-        let mut shell = rt.app().shell.borrow_mut();
-        let mut delegate = rt.app().delegate.borrow_mut();
-        assert!(
-            shell.apply_whole_window_dock(&dock_candidate, colliding_package, &mut *delegate),
-            "apply_whole_window_dock must remap colliding NodeId(1)/SlotId(1) and succeed"
+        let main_entry = rt
+            .app()
+            .shell
+            .borrow()
+            .live_window_entry(LayoutRect::new(0.0, 0.0, 1100.0, 680.0));
+        let sec_entry = LiveWindowEntry::new(
+            WorkspaceWindowId::new(2),
+            false,
+            LayoutRect::new(1200.0, 0.0, 640.0, 480.0),
+            ws_sec,
+            SnapshotLayoutMetrics::default(),
         );
+        let mut coord = WorkspaceDragCoordinator::new();
+        let _ = coord
+            .begin_live_whole_window_drag(
+                vec![sec_entry, main_entry],
+                WorkspaceWindowId::new(2),
+                Point2D::new(1300.0, 16.0),
+                100,
+                DragPolicy::default(),
+                0,
+                1.0,
+            )
+            .expect("begin live whole window drag");
+        let _ = coord.update_live_tab_drag_at(
+            Point2D::new(300.0, 18.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        );
+        let _ = coord.commit_live_tab_drag().expect("commit whole window");
+        let final_windows = coord.take_last_live_windows();
+        let main_after = final_windows
+            .into_iter()
+            .find(|w| w.window_id == WorkspaceWindowId::new(1))
+            .expect("main window");
+
+        let mut shell = rt.app().shell.borrow_mut();
+        *shell.workspace_mut() = main_after.workspace;
         // 激活刚回靠的嵌套工作台槽位，确保其内部分屏在下一帧真实渲染。
         let docked_slot_id = shell
             .workspace()
@@ -776,8 +795,9 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
             .find_group(main_gid)
             .expect("main group")
             .slots
-            .last()
-            .expect("docked slot")
+            .iter()
+            .find(|s| matches!(s.kind, TabSlotKind::Nested(_)))
+            .expect("docked nested slot")
             .id;
         shell
             .workspace_mut()
@@ -1272,41 +1292,34 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     rt_main.pointer_up(drag_outside, PointerButton::Left);
     rt_main.frame(1.0 / 60.0);
 
-    let transfers = rt_main.app().shell.borrow_mut().drain_pending_transfers();
-    assert_eq!(
-        transfers.len(),
-        1,
-        "tear-out must emit 1 SlotTransferRequest"
-    );
-    let req = &transfers[0];
-    assert_eq!(req.candidate, DockCandidate::TearOut);
-    let mut transferred_ids: Vec<u64> = req.content_ids.iter().map(|c| c.raw()).collect();
+    // 实时停靠引擎已在拖出窗外瞬间完成拆离并自动解包嵌套分屏为独立真窗。
+    let detached_entry = {
+        let shell = rt_main.app().shell.borrow();
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        coord
+            .last_live_windows()
+            .and_then(|wins| {
+                wins.iter()
+                    .find(|w| w.window_id != WorkspaceWindowId::new(1))
+                    .cloned()
+            })
+            .expect("live tear-out must produce detached secondary LiveWindowEntry")
+    };
+    let ws_sec = detached_entry.workspace;
+    assert!(matches!(ws_sec.root(), LayoutNode::Split(_)));
+    let mut transferred_ids: Vec<u64> = ws_sec
+        .root()
+        .collect_content_ids()
+        .iter()
+        .map(|c| c.raw())
+        .collect();
     transferred_ids.sort_unstable();
     assert_eq!(
         transferred_ids,
         vec![301, 302],
-        "SlotTransferRequest.content_ids must recursively carry all split leaf ContentIds"
+        "live detached secondary window must recursively carry all split leaf ContentIds"
     );
-
-    // 从主窗拆离并解包为真实独立副窗 Workspace，挂载至第二个真实 WorkspaceWindowShell。
-    let (detached_slot, _, _) = rt_main
-        .app()
-        .shell
-        .borrow_mut()
-        .workspace_mut()
-        .detach_tab_for_transfer(req.slot_id)
-        .expect("detach nested split slot from main shell");
-    let ws_sec = Workspace::from_detached_slot(
-        WorkspaceWindowId::new(2),
-        detached_slot,
-        WorkspacePolicy::default(),
-    )
-    .expect("from_detached_slot must unwrap nested split");
-    assert!(matches!(ws_sec.root(), LayoutNode::Split(_)));
-
-    let sec_bounds = req
-        .desired_window_bounds
-        .expect("desired_window_bounds must be populated");
+    let sec_bounds = detached_entry.bounds;
     let sec_viewport = Vec2::new(sec_bounds.width as f32, sec_bounds.height as f32);
     let plat_sec = PlatformWindowId(2);
     mw.register_headless_window(
@@ -1344,36 +1357,60 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
         "dual_shell_secondary_split_after_tear_out",
     );
 
-    // 阶段 3：将第二个真实 WorkspaceWindowShell 的分屏树打包回靠至主窗，
+    // 阶段 3：经由 begin_live_whole_window_drag 将第二个真实 WorkspaceWindowShell 的分屏树实时回靠至主窗，
     // 验证回靠后主窗全量叶子存活、ID 无冲突且嵌套双分屏真实渲染通过三层防假绿断言。
-    let sec_root_clone = rt_sec.app().shell.borrow().workspace().root().clone();
-    let redock_pkg = SecondaryDockPackaging::WrappedNestedWorkbench(TabSlot {
-        id: SlotId::new(1),
-        kind: TabSlotKind::Nested(Box::new(sec_root_clone)),
-        pinned: false,
-        custom_title: Some("RedockedSplit".to_owned()),
-        color_group_id: None,
-    });
-    let redock_candidate = DockCandidate::TabBarInsert {
-        window_id: WorkspaceWindowId::new(1),
-        target_group_id: main_gid,
-        insert_index: 1,
-    };
     {
-        let mut main_shell = rt_main.app().shell.borrow_mut();
-        let mut main_delegate = rt_main.app().delegate.borrow_mut();
-        assert!(
-            main_shell.apply_whole_window_dock(&redock_candidate, redock_pkg, &mut *main_delegate),
-            "re-docking secondary split shell back into main shell must succeed"
+        let main_entry = rt_main
+            .app()
+            .shell
+            .borrow()
+            .live_window_entry(LayoutRect::new(0.0, 0.0, 1040.0, 640.0));
+        let sec_entry = rt_sec
+            .app()
+            .shell
+            .borrow()
+            .live_window_entry(LayoutRect::new(
+                1080.0,
+                120.0,
+                sec_bounds.width,
+                sec_bounds.height,
+            ));
+        let sec_wid = sec_entry.window_id;
+        let mut coord = shared_coord.lock().expect("shared coord");
+        let _ = coord
+            .begin_live_whole_window_drag(
+                vec![sec_entry, main_entry],
+                sec_wid,
+                Point2D::new(1120.0, 136.0),
+                200,
+                DragPolicy::default(),
+                1000,
+                1.0,
+            )
+            .expect("begin whole window redock");
+        let _ = coord.update_live_tab_drag_at(
+            Point2D::new(260.0, 18.0),
+            WorkspaceDragModifiers::default(),
+            1016,
         );
+        let _ = coord.commit_live_tab_drag().expect("commit redock");
+        let final_windows = coord.take_last_live_windows();
+        let main_after = final_windows
+            .into_iter()
+            .find(|w| w.window_id == WorkspaceWindowId::new(1))
+            .expect("main window");
+
+        let mut main_shell = rt_main.app().shell.borrow_mut();
+        *main_shell.workspace_mut() = main_after.workspace;
         let redocked_slot_id = main_shell
             .workspace()
             .root()
             .find_group(main_gid)
             .expect("main group")
             .slots
-            .last()
-            .expect("redocked slot")
+            .iter()
+            .find(|s| matches!(s.kind, TabSlotKind::Nested(_)))
+            .expect("redocked nested slot")
             .id;
         main_shell
             .workspace_mut()
@@ -1483,4 +1520,146 @@ fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
         non_bg_pixels > total_pixels / 10,
         "detached split window must have >10% non-background pixels (got {non_bg_pixels}/{total_pixels})"
     );
+}
+
+#[test]
+fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero_ghosts() {
+    // 1. 构造双窗场景：窗口 A（单标签源窗）与窗口 B（多标签目标窗）。
+    let (ws_a, _, slots_a) = make_workspace(1, false, &[101], WorkspacePolicy::default());
+    let (ws_b, _, _slots_b) = make_workspace(2, true, &[201, 202], WorkspacePolicy::default());
+
+    let entry_a = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        false,
+        LayoutRect::new(900.0, 0.0, 600.0, 480.0),
+        ws_a,
+        SnapshotLayoutMetrics::default(),
+    );
+    let entry_b = LiveWindowEntry::new(
+        WorkspaceWindowId::new(2),
+        true,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        ws_b,
+        SnapshotLayoutMetrics::default(),
+    );
+
+    let cfg_b = make_window_config("MainB", 800, 600);
+    let cfg_a = make_window_config("SecA", 600, 480);
+    let mut mw =
+        MultiWindowCoordinator::new(cfg_b.clone(), |_: PlatformWindowId, _: &WindowConfig| {
+            EmptyHostApp
+        });
+    let plat_b = PlatformWindowId(2);
+    let plat_a = PlatformWindowId(1);
+    mw.register_headless_window(plat_b, cfg_b);
+    mw.register_headless_window(plat_a, cfg_a);
+
+    let mut window_map = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(1), plat_a);
+    window_map.insert(WorkspaceWindowId::new(2), plat_b);
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![entry_a, entry_b],
+            LiveTabDragStartParams {
+                source_window: WorkspaceWindowId::new(1),
+                slot_id: slots_a[0],
+                press_cursor: Point2D::new(980.0, 16.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 3,
+            },
+            DragPolicy::default(),
+            0,
+            1.0,
+        )
+        .expect("begin single-tab secondary drag");
+
+    // 2. 越过脱离阈值进入整窗跟随，随后拖入窗口 B 标签条触发即时吸回（进入试停隐藏保活态）。
+    let move_step = coord
+        .update_live_tab_drag_at(
+            Point2D::new(980.0, 120.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("start single-tab move");
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &move_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+
+    let reattach_step = coord
+        .update_live_tab_drag_at(
+            Point2D::new(220.0, 16.0),
+            WorkspaceDragModifiers::default(),
+            32,
+        )
+        .expect("reattach single-tab source into target tab strip");
+    assert!(
+        matches!(
+            reattach_step.action,
+            LiveTabDragAction::ReattachedToTabStrip { .. }
+        ),
+        "expected ReattachedToTabStrip, got {:?}",
+        reattach_step.action
+    );
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &reattach_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+
+    // 试停期：单标签源窗 A 仅隐藏保活（仍在 window_map 且未排入延迟关窗队列），零幽灵窗。
+    assert_eq!(mw.window_visible(plat_a), Some(false));
+    assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
+    assert!(mw.drain_deferred_window_closes().is_empty());
+    assert!(mw.drag_proxy_ghost().is_none());
+
+    // 3. 松手提交：必须消费 step.destroyed_windows，从 window_map 移除 A 并排入 schedule_deferred_window_close。
+    let commit_step = coord.commit_live_tab_drag().expect("commit reattached tab");
+    assert!(
+        commit_step
+            .destroyed_windows
+            .contains(&WorkspaceWindowId::new(1)),
+        "commit must export hidden single-tab source window in destroyed_windows"
+    );
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &commit_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+    assert!(
+        !window_map.contains_key(&WorkspaceWindowId::new(1)),
+        "destroyed single-tab source window must be removed from window_map on commit"
+    );
+    let scheduled_closes = mw.drain_deferred_window_closes();
+    assert_eq!(
+        scheduled_closes,
+        vec![plat_a],
+        "commit must schedule deferred close for destroyed hidden single-tab source window"
+    );
+    assert!(mw.drag_proxy_ghost().is_none());
 }

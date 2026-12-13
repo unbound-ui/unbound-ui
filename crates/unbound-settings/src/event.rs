@@ -20,8 +20,8 @@ use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, NetworkProfileMode, NetworkSettingsState, SettingsState,
-    UpdateChannel,
+    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, NetworkProfileMode,
+    NetworkSettingsState, SettingsState, UpdateChannel, sanitize_backdrop_strength,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -60,6 +60,8 @@ pub enum SettingsEvent {
     AccentModeChanged(AccentMode),
     /// 切换窗口后景材质偏好（Mica / Tabbed / Acrylic / None）。
     BackdropChanged(BackdropPreferenceKind),
+    /// 拖动连续滑块调整窗口后景效果强度（自动规范化到 `0.0..=1.0`，非有限值回退 `1.0`）。
+    BackdropStrengthChanged(f32),
     /// 切换是否在标题栏与窗口边框上显示强调色。
     ShowAccentOnTitleBarChanged(bool),
     /// 更新窗口背景个性化配置。
@@ -242,6 +244,8 @@ pub struct SettingsViewState {
     pub nav_drawer_open: bool,
     /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
     pub corner_custom_n_input: f32,
+    /// 窗口后景效果强度滑块的最新瞬态值缓冲。
+    pub backdrop_strength_input: f32,
 }
 
 impl Default for SettingsViewState {
@@ -282,6 +286,7 @@ impl Default for SettingsViewState {
             content_scroll,
             nav_drawer_open: false,
             corner_custom_n_input: CORNER_N_ROUND,
+            backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
         }
     }
 }
@@ -389,6 +394,9 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::BackdropChanged(backdrop) => {
             state.appearance.backdrop = *backdrop;
+        }
+        SettingsEvent::BackdropStrengthChanged(strength) => {
+            state.appearance.backdrop_strength = sanitize_backdrop_strength(*strength);
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(show) => {
             state.appearance.show_accent_on_title_bar = *show;
@@ -523,8 +531,8 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
     }
 }
 
-/// 将 [`SettingsState`] 中的主题、强调色、窗口后景材质、界面缩放、动效速度、减弱动态效果
-/// 与平滑滚动统一同步到 [`unbound_app::AppContext`]，作为框架级标准同步入口。
+/// 将 [`SettingsState`] 中的主题、强调色、窗口后景材质与效果强度、界面缩放、动效速度、
+/// 减弱动态效果与平滑滚动统一同步到 [`unbound_app::AppContext`]，作为框架级标准同步入口。
 pub fn apply_settings_to_context(
     state: &SettingsState,
     ctx: &mut unbound_app::AppContext,
@@ -551,6 +559,7 @@ pub fn apply_settings_to_context(
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_corner_settings(state.appearance.corner);
     ctx.set_backdrop(Some(target_backdrop));
+    ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
     ctx.set_ui_font_family(state.display.font.ui_font_family.clone());
     ctx.set_mono_font_family(state.display.font.mono_font_family.clone());

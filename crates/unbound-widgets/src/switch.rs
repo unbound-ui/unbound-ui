@@ -452,7 +452,7 @@ pub fn emit_switch(
             Toggled::False
         });
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -461,7 +461,14 @@ pub fn emit_switch(
         focus_visual: (state.focus_visible && !state.disabled)
             .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
+    };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Toggle),
+        );
     }
+    out
 }
 
 #[cfg(test)]

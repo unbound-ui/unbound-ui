@@ -31,7 +31,8 @@ use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 // ============================================================================
@@ -1512,10 +1513,19 @@ impl UiWidget for WorkspaceTabStripWidget {
         Vec2::new(320.0, h)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
-        // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
+            // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2238,9 +2248,18 @@ impl UiWidget for WorkspaceContentOverlayScrim {
         Vec2::new(1.0, 1.0)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 消费指针按压，阻断事件穿透至底层分屏分隔条与标签条。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 消费指针按压，阻断事件穿透至底层分屏分隔条与标签条。
+            matches!(event, WidgetInputEvent::PointerDown { .. })
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2441,8 +2460,14 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         )
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(
@@ -2636,7 +2661,14 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         for key in focus_order {
             let mut focus_node = FocusNode::new(FocusId::new(key));
             if key == input_key {
-                focus_node = focus_node.with_text_input(TextInputMode::active(true));
+                let cursor_area = [
+                    geom.input_rect.origin.x + 8.0,
+                    geom.input_rect.origin.y + 4.0,
+                    2.0,
+                    (geom.input_rect.size.y - 8.0).max(12.0),
+                ];
+                focus_node = focus_node
+                    .with_text_input(TextInputMode::active_with_cursor_area(true, cursor_area));
             }
             overlay.push_focus_node(focus_node);
         }
