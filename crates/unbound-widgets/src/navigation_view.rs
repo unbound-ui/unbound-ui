@@ -14,7 +14,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
-use unbound_anim::{Spring, SpringPreset};
+use unbound_anim::{MotionPolicy, Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{DuotonePreset, FluentColorIcon, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -26,7 +26,12 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use crate::frame::{
+    NavigationTransitionInfo, infer_horizontal_transition, infer_vertical_transition,
+};
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{glyphs, outlined, surface};
@@ -678,6 +683,8 @@ pub struct NavigationViewState {
     pub search_focused: bool,
     /// 是否启用弹簧动效（无头测试与 Parity 可关闭或调用 `snap_animations`）。
     pub animations_enabled: bool,
+    /// 全局动效治理策略（控制减弱动效瞬切与全局速率倍率）。
+    pub motion_policy: MotionPolicy,
     /// 窗格宽度弹簧。
     pub pane_width_spring: Spring,
     /// 选中指示条主轴起点弹簧。
@@ -710,6 +717,7 @@ impl Default for NavigationViewState {
             search_box: SearchBoxState::new(),
             search_focused: false,
             animations_enabled: true,
+            motion_policy: MotionPolicy::normal(),
             pane_width_spring: Spring::new(SpringPreset::Gentle, NAVIGATION_VIEW_OPEN_PANE_LENGTH),
             indicator_pos_spring: Spring::new(SpringPreset::Snappy, 0.0),
             indicator_len_spring: Spring::new(
@@ -790,11 +798,63 @@ impl NavigationViewState {
         }
     }
 
-    /// 推进所有弹簧动效 `dt` 秒；若仍有动效在运行返回 `true`。
-    pub fn tick(&mut self, dt: f32, desc: &NavigationViewDesc) -> bool {
-        if !self.animations_enabled {
+    /// 返回当前生效的全局 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 设置全局 [`MotionPolicy`]；开启减弱动效时立即吸附所有弹簧至终态。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy, desc: &NavigationViewDesc) {
+        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        if self.motion_policy.reduced_motion {
             self.snap_animations(desc);
-            return false;
+        }
+    }
+
+    /// 返回当前是否仍有弹簧动画或滚动条保持计时器处于活跃状态。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        let springs_moving = !self.pane_width_spring.is_settled()
+            || !self.indicator_pos_spring.is_settled()
+            || !self.indicator_len_spring.is_settled()
+            || !self.overlay_progress_spring.is_settled();
+        let timer_active = self.scrollbar_recent_scroll_timer > 0.0
+            && !self.pane_hovered
+            && !self.scrollbar_hovered
+            && self.scrollbar_drag.is_none();
+        springs_moving || timer_active
+    }
+
+    /// 推进所有弹簧动效 `dt` 秒（遵循内部 [`MotionPolicy`]）；若仍有动效在运行返回 `true`。
+    pub fn tick(&mut self, dt: f32, desc: &NavigationViewDesc) -> bool {
+        self.tick_with_policy(dt, desc, self.motion_policy)
+    }
+
+    /// 在显式传入的 [`MotionPolicy`] 约束下推进所有弹簧动效 `dt` 秒；若仍有动效在运行返回 `true`。
+    ///
+    /// 当 `policy.reduced_motion == true` 或 `animations_enabled == false` 时单步瞬切所有弹簧至终态；
+    /// 否则按 `policy.speed_scale` 等比缩放弹簧步进时长，收敛后返回 `false`。
+    pub fn tick_with_policy(
+        &mut self,
+        dt: f32,
+        desc: &NavigationViewDesc,
+        policy: MotionPolicy,
+    ) -> bool {
+        let normalized = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        if !self.animations_enabled || normalized.reduced_motion {
+            self.snap_animations(desc);
+            let mut timer_active = false;
+            if self.scrollbar_recent_scroll_timer > 0.0
+                && !self.pane_hovered
+                && !self.scrollbar_hovered
+                && self.scrollbar_drag.is_none()
+            {
+                self.scrollbar_recent_scroll_timer =
+                    (self.scrollbar_recent_scroll_timer - dt.max(0.0)).max(0.0);
+                timer_active = self.scrollbar_recent_scroll_timer > 0.0;
+            }
+            return timer_active;
         }
         self.pane_width_spring
             .set_target(self.target_pane_width(desc));
@@ -812,10 +872,10 @@ impl NavigationViewState {
             }
             self.indicator_len_spring.set_target(target_len);
         }
-        let a = self.pane_width_spring.step(dt);
-        let b = self.indicator_pos_spring.step(dt);
-        let c = self.indicator_len_spring.step(dt);
-        let d = self.overlay_progress_spring.step(dt);
+        let a = self.pane_width_spring.step_with_policy(dt, normalized);
+        let b = self.indicator_pos_spring.step_with_policy(dt, normalized);
+        let c = self.indicator_len_spring.step_with_policy(dt, normalized);
+        let d = self.overlay_progress_spring.step_with_policy(dt, normalized);
         let mut timer_active = false;
         if self.scrollbar_recent_scroll_timer > 0.0
             && !self.pane_hovered
@@ -824,7 +884,7 @@ impl NavigationViewState {
         {
             self.scrollbar_recent_scroll_timer =
                 (self.scrollbar_recent_scroll_timer - dt.max(0.0)).max(0.0);
-            timer_active = true;
+            timer_active = self.scrollbar_recent_scroll_timer > 0.0;
         }
         a || b || c || d || timer_active
     }
@@ -851,7 +911,7 @@ impl NavigationViewState {
         }
         let target_w = self.target_pane_width(desc);
         self.pane_width_spring.set_target(target_w);
-        if !self.animations_enabled {
+        if !self.animations_enabled || self.motion_policy.reduced_motion {
             self.pane_width_spring.snap_to(target_w);
         }
     }
@@ -878,7 +938,7 @@ impl NavigationViewState {
         self.pane_width_spring.set_target(target_w);
         self.overlay_progress_spring
             .set_target(if self.is_overlay_open(desc) { 1.0 } else { 0.0 });
-        if !self.animations_enabled {
+        if !self.animations_enabled || self.motion_policy.reduced_motion {
             self.snap_animations(desc);
         }
     }
@@ -1058,8 +1118,10 @@ impl NavigationViewState {
             return;
         }
         self.selected_item_id = item_id;
-        // 触发选中指示条连接滑动弹性伸长。
-        self.indicator_len_spring.velocity += 220.0;
+        // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用动效时不注入初速度）。
+        if self.animations_enabled && !self.motion_policy.reduced_motion {
+            self.indicator_len_spring.velocity += 220.0;
+        }
         self.events.push(NavigationViewEvent::SelectionChanged {
             selected_item_id: item_id,
             is_settings_selected: is_settings || item_id == Some(NAVIGATION_VIEW_SETTINGS_ID),
@@ -1574,6 +1636,71 @@ pub struct NavigationViewDesc {
 }
 
 impl NavigationViewDesc {
+    /// 递归收集可选导航项的顺序、深度与分区（主菜单 / 页脚）。
+    fn collect_transition_entries(
+        items: &[NavigationViewMenuItem],
+        depth: usize,
+        is_footer: bool,
+        out: &mut Vec<(u64, usize, bool)>,
+    ) {
+        for entry in items {
+            if let NavigationViewMenuItem::Item(item) = entry {
+                out.push((item.id, depth, is_footer));
+                if !item.children.is_empty() {
+                    Self::collect_transition_entries(&item.children, depth + 1, is_footer, out);
+                }
+            }
+        }
+    }
+
+    /// 根据当前导航栏布局模式与新旧选中项标识自动推导内容转场方向。
+    ///
+    /// - 首次出现（`previous_id == None`）返回 [`NavigationTransitionInfo::Entrance`]；
+    /// - 选中项未变化返回 [`NavigationTransitionInfo::Suppress`]；
+    /// - 顶部导航（[`NavigationViewPaneDisplayMode::Top`]）按扁平索引差推导
+    ///   [`NavigationTransitionInfo::SlideFromRight`] / [`NavigationTransitionInfo::SlideFromLeft`]；
+    /// - 侧边导航（`Auto` / `Left` / `LeftCompact` / `LeftMinimal`）在同级同分区条目间推导
+    ///   [`NavigationTransitionInfo::SlideFromBottom`] / [`NavigationTransitionInfo::SlideFromTop`]，
+    ///   跨层级或跨主菜单与页脚/`Settings` 分区时返回 [`NavigationTransitionInfo::Entrance`] 微升。
+    #[must_use]
+    pub fn infer_transition(
+        &self,
+        previous_id: Option<u64>,
+        next_id: u64,
+    ) -> NavigationTransitionInfo {
+        if previous_id == Some(next_id) {
+            return NavigationTransitionInfo::Suppress;
+        }
+        let Some(prev_id) = previous_id else {
+            return NavigationTransitionInfo::Entrance;
+        };
+
+        let mut entries = Vec::new();
+        Self::collect_transition_entries(&self.menu_items, 0, false, &mut entries);
+        Self::collect_transition_entries(&self.footer_menu_items, 0, true, &mut entries);
+        if self.is_settings_visible {
+            entries.push((NAVIGATION_VIEW_SETTINGS_ID, 0, true));
+        }
+
+        let prev_pos = entries.iter().position(|(id, _, _)| *id == prev_id);
+        let next_pos = entries.iter().position(|(id, _, _)| *id == next_id);
+        let (Some(prev_idx), Some(next_idx)) = (prev_pos, next_pos) else {
+            return NavigationTransitionInfo::Entrance;
+        };
+
+        if self.pane_display_mode == NavigationViewPaneDisplayMode::Top {
+            return infer_horizontal_transition(Some(prev_idx), next_idx);
+        }
+
+        let (_, prev_depth, prev_footer) = entries[prev_idx];
+        let (_, next_depth, next_footer) = entries[next_idx];
+        if prev_depth == next_depth && prev_footer == next_footer {
+            infer_vertical_transition(Some(prev_idx), next_idx)
+        } else {
+            NavigationTransitionInfo::Entrance
+        }
+    }
+
     /// 创建默认 `NavigationViewDesc`（对齐 WinUI 3 官方默认值）。
     #[must_use]
     pub fn new(rect: Rect, menu_items: Vec<NavigationViewMenuItem>) -> Self {
@@ -4869,6 +4996,92 @@ mod tests {
         assert!(
             keyboard_focused.output.focus_visual.is_some(),
             "keyboard-focused NavigationView with focus_visible must emit focus_visual"
+        );
+    }
+
+    #[test]
+    fn navigation_view_infer_transition_handles_top_and_sidebar_modes() {
+        let items = vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::item(
+                NavigationViewItem::new(2, "Library").with_children(vec![
+                    NavigationViewMenuItem::item(NavigationViewItem::new(21, "Pinned")),
+                ]),
+            ),
+            NavigationViewMenuItem::item(NavigationViewItem::new(3, "Explore")),
+        ];
+
+        let top_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1280.0, 720.0), items.clone())
+            .pane_display_mode(NavigationViewPaneDisplayMode::Top);
+        assert_eq!(
+            top_desc.infer_transition(None, 1),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+        assert_eq!(
+            top_desc.infer_transition(Some(1), 1),
+            crate::frame::NavigationTransitionInfo::Suppress
+        );
+        assert_eq!(
+            top_desc.infer_transition(Some(1), 3),
+            crate::frame::NavigationTransitionInfo::SlideFromRight
+        );
+        assert_eq!(
+            top_desc.infer_transition(Some(3), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromLeft
+        );
+
+        let left_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1280.0, 720.0), items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::Left);
+        assert_eq!(
+            left_desc.infer_transition(Some(1), 3),
+            crate::frame::NavigationTransitionInfo::SlideFromBottom
+        );
+        assert_eq!(
+            left_desc.infer_transition(Some(3), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromTop
+        );
+        // 跨层级或跳转至 Settings 页脚时使用 Entrance 微升。
+        assert_eq!(
+            left_desc.infer_transition(Some(1), 21),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+        assert_eq!(
+            left_desc.infer_transition(Some(1), NAVIGATION_VIEW_SETTINGS_ID),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+    }
+
+    #[test]
+    fn navigation_view_state_respects_motion_policy() {
+        let items = vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(3, "Tools")),
+        ];
+        let desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1280.0, 720.0), items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+            .selected_item(Some(1));
+
+        let mut normal = NavigationViewState::from_desc(&desc);
+        let mut fast = NavigationViewState::from_desc(&desc);
+        normal.set_pane_open(false, &desc);
+        fast.set_pane_open(false, &desc);
+
+        assert!(normal.tick_with_policy(0.016, &desc, unbound_anim::MotionPolicy::normal()));
+        let _ = fast.tick_with_policy(0.016, &desc, unbound_anim::MotionPolicy::new(false, 2.0));
+        assert!(
+            fast.pane_width_spring.value < normal.pane_width_spring.value,
+            "2x speed_scale must collapse pane further in the same dt"
+        );
+
+        let mut reduced = NavigationViewState::from_desc(&desc);
+        reduced.set_pane_open(false, &desc);
+        assert!(reduced.is_animating());
+        assert!(!reduced.tick_with_policy(0.001, &desc, unbound_anim::MotionPolicy::reduced()));
+        assert!(!reduced.is_animating());
+        assert_eq!(
+            reduced.pane_width_spring.value,
+            desc.compact_pane_length
         );
     }
 }

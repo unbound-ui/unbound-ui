@@ -1412,7 +1412,12 @@ pub use segmented::{
     SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,
 };
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
-pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
+pub use skeleton::{
+    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
+    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode,
+    SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset,
+    SkeletonState, emit_skeleton,
+};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
 pub use soft_wrap::{
     SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VirtualImeWrap,
@@ -1420,7 +1425,8 @@ pub use soft_wrap::{
     subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
 };
 pub use spinner::{
-    LoadingOverlayDesc, SpinnerDesc, SpinnerState, emit_loading_overlay, emit_spinner,
+    LoadingOverlayDesc, SPINNER_PERIOD, SpinnerDesc, SpinnerState, emit_loading_overlay,
+    emit_spinner,
 };
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
@@ -1567,8 +1573,9 @@ pub use content_presenter::{
     ContentPresenterDesc, emit_content_presenter, emit_content_presenter_with_shaper,
 };
 pub use frame::{
-    FrameDesc, NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, emit_frame,
-    emit_frame_with_shaper,
+    FrameDesc, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame, PageTransitionState,
+    PageTransitionTransform, TransitionMode, emit_frame, emit_frame_with_shaper,
+    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 pub use grid_panel::{
     GridCell, GridPanelDesc, GridTrack, emit_grid_panel, emit_grid_panel_with_shaper,

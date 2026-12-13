@@ -47,6 +47,7 @@ mod slot_fixtures;
 mod stable_shape;
 mod switch_spring;
 mod symbol_font_fallback;
+mod tab_nav_loading_contract;
 mod text_input;
 mod tooltip_timer;
 mod unified_icon_system_regression;

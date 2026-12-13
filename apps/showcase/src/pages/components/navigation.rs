@@ -2,6 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use accesskit::Role;
+use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MountPolicy};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
@@ -12,7 +13,9 @@ use unbound_widgets::breadcrumb::{
     BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens, Crumb, emit_crumb, emit_crumb_ellipsis,
     emit_crumb_separator,
 };
-use unbound_widgets::frame::{FrameDesc, emit_frame_with_shaper};
+use unbound_widgets::frame::{
+    FrameDesc, NavigationTransitionInfo, TransitionMode, emit_frame_with_shaper,
+};
 use unbound_widgets::navigation_view::{
     NAVIGATION_VIEW_OPEN_PANE_LENGTH, NAVIGATION_VIEW_PANE_TOGGLE_ID,
     NavigationViewBackButtonVisible, NavigationViewDesc, NavigationViewItem,
@@ -45,6 +48,8 @@ const KNOBS_NAVIGATION_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Settings", true),
     KnobSpec::toggle("Search", false),
     KnobSpec::toggle("BackButton", false),
+    KnobSpec::segmented("Transition", &["DualSlide", "SingleEnter", "CrossFade"], 0),
+    KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
 ];
 
 const KNOBS_TAB_VIEW: &[KnobSpec] = &[
@@ -53,6 +58,8 @@ const KNOBS_TAB_VIEW: &[KnobSpec] = &[
     KnobSpec::segmented("WidthMode", &["Fixed", "Adaptive"], 0),
     KnobSpec::toggle("Closable", true),
     KnobSpec::toggle("Addable", true),
+    KnobSpec::segmented("Transition", &["DualSlide", "SingleEnter", "CrossFade"], 0),
+    KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
 ];
 
 const KNOBS_PIVOT: &[KnobSpec] = &[
@@ -128,10 +135,10 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
         WidgetCatalogId::NavigationView => Some(
-            "let desc = NavigationViewDesc::new(rect, menu_items)\n    .pane_display_mode(NavigationViewPaneDisplayMode::Left)\n    .is_settings_visible(true);\nemit_navigation_view(node, &desc, state, &nav_state, &mut text_ctx);",
+            "let host = ContentTransitionHostDesc::navigation(pages, active_id, pane_mode)\n    .with_transition_mode(TransitionMode::DualSlide)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, page_id| render_page(ui, page_id));",
         ),
         WidgetCatalogId::TabView => Some(
-            "let desc = TabsDesc::new(rect, &[\"One\", \"Two\", \"Three\"])\n    .with_style(TabViewStyle::Standard)\n    .with_addable(true);\nemit_tabs_with_control_states(node, &desc, &tabs_state, &mut text_ctx, tab_st, close_st, add_st);",
+            "let host = ContentTransitionHostDesc::tabs(pages, active_tab_id)\n    .with_transition_mode(TransitionMode::DualSlide)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, tab_id| render_tab(ui, tab_id));",
         ),
         WidgetCatalogId::Pivot => Some(
             "let desc = PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"])\n    .with_gap(12.0)\n    .with_selected(0);\nemit_pivot_item(item_node, &desc, idx, item_state, &quads);",
@@ -209,6 +216,38 @@ fn begin_stage(
 /// 将分段旋钮的浮点索引安全转换为 `usize`。
 fn knob_index(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     ctx.knob(index).round().max(0.0) as usize
+}
+
+/// 将转场旋钮索引映射为 [`TransitionMode`] 及可读标签。
+fn transition_mode_from_knob(index: usize) -> (TransitionMode, &'static str) {
+    match index {
+        1 => (TransitionMode::SingleEnter, "SingleEnter"),
+        2 => (TransitionMode::CrossFade, "CrossFade"),
+        _ => (TransitionMode::DualSlide, "DualSlide"),
+    }
+}
+
+/// 将挂载策略旋钮索引映射为 [`MountPolicy`] 及可读标签。
+fn mount_policy_from_knob(index: usize) -> (MountPolicy, &'static str) {
+    match index {
+        1 => (MountPolicy::Eager, "Eager"),
+        2 => (MountPolicy::LazyUnmount, "LazyUnmount"),
+        _ => (MountPolicy::lazy_keep_alive(Some(4)), "LazyKeepAlive(4)"),
+    }
+}
+
+/// 返回转场方向枚举的简洁英文标识。
+const fn transition_info_label(info: NavigationTransitionInfo) -> &'static str {
+    match info {
+        NavigationTransitionInfo::SlideFromRight => "SlideFromRight",
+        NavigationTransitionInfo::SlideFromLeft => "SlideFromLeft",
+        NavigationTransitionInfo::SlideFromBottom => "SlideFromBottom",
+        NavigationTransitionInfo::SlideFromTop => "SlideFromTop",
+        NavigationTransitionInfo::DrillIn => "DrillIn",
+        NavigationTransitionInfo::DrillOut => "DrillOut",
+        NavigationTransitionInfo::Entrance => "Entrance",
+        NavigationTransitionInfo::Suppress => "Suppress",
+    }
 }
 
 /// 在舞台下方绘制结构化内容或状态预览卡片，充分利用扩容后的舞台高度。
@@ -377,6 +416,8 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let settings_visible = ctx.knob_on(2);
     let show_search = ctx.knob_on(3);
     let show_back = ctx.knob_on(4);
+    let (transition_mode, transition_label) = transition_mode_from_knob(knob_index(ctx, 5));
+    let (mount_policy, mount_label) = mount_policy_from_knob(knob_index(ctx, 6));
 
     let mut desc = NavigationViewDesc::new(
         stage,
@@ -436,22 +477,39 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     }
     ctx.canvas.widget_output(id, node, &nav_out.output);
 
+    // 构造真实内容切换宿主描述符，按 Top / Left 窗格模式推导方向并展示保活策略。
+    let prev_item_id = if page_idx > 0 {
+        Some(demo_ids[page_idx - 1])
+    } else {
+        None
+    };
+    let inferred_dir = desc.infer_transition(prev_item_id, selected_item_id);
+    let host_pages: Vec<ContentPageSpec> = demo_ids
+        .iter()
+        .map(|&pid| ContentPageSpec::new(pid))
+        .collect();
+    let host_desc = ContentTransitionHostDesc::navigation(host_pages, selected_item_id, pane_mode)
+        .with_transition_mode(transition_mode)
+        .with_default_mount_policy(mount_policy);
+    let axis_label = match host_desc.axis {
+        unbound_widgets::frame::NavigationAxis::Horizontal => "Horizontal",
+        unbound_widgets::frame::NavigationAxis::Vertical => "Vertical",
+        unbound_widgets::frame::NavigationAxis::Hierarchical => "Hierarchical",
+    };
+    let dir_summary = format!("{} ({axis_label})", transition_info_label(inferred_dir));
+
     // 在非覆盖遮挡状态下，于主内容区渲染当前选中导航项对应的真实内容卡片。
     let overlay_blocking = nav_out.layout.is_overlay && nav_state.is_pane_open;
     let content_r = nav_out.layout.content_inner_rect;
     if !overlay_blocking && content_r.size.x >= 140.0 && content_r.size.y >= 72.0 {
         let locale = ctx.state.locale;
-        let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match page_idx {
+        let (title, subtitle): (&str, &str) = match page_idx {
             1 => (
                 locale.pick("Active Sessions", "活跃会话"),
                 locale.pick(
                     "3 active GPU render sessions connected to this workspace.",
                     "当前工作区已连接 3 个活跃 GPU 渲染会话。",
                 ),
-                &[
-                    ("Primary GPU", "Vulkan 1.3 · 120 FPS"),
-                    ("Frame Budget", "4.2 ms / 8.3 ms"),
-                ],
             ),
             2 => (
                 locale.pick("Analytics Overview", "分析概览"),
@@ -459,7 +517,6 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     "Layout, text shaping, and draw call metrics from the last build.",
                     "来自最近一次构建的布局、文本塑形与绘制调用指标。",
                 ),
-                &[("Draw Calls", "14 / frame"), ("Atlas Occupancy", "38%")],
             ),
             3 => (
                 locale.pick("Account & Profile", "账户与偏好"),
@@ -467,31 +524,22 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     "Manage workspace sync, theme presets, and accessibility options.",
                     "管理工作区同步、主题预设与无障碍选项。",
                 ),
-                &[
-                    ("Sync Status", "Up to date"),
-                    ("Theme Mode", "System Fluent"),
-                ],
             ),
             _ => (
                 locale.pick("Workspace Home", "工作区主页"),
                 locale.pick(
-                    "Select items in the navigation pane or toggle collapse.",
-                    "点击导航栏条目切换页面，或点击左上角按钮折叠窗格。",
+                    "Select items in the navigation pane or switch Top / Left pane modes.",
+                    "点击导航栏切换页面，或切换 Top / Left 窗格模式观察方向自适应转场。",
                 ),
-                &[
-                    ("Pane Mode", mode_label),
-                    (
-                        "Pane State",
-                        if nav_state.is_pane_open {
-                            "Open"
-                        } else {
-                            "Collapsed"
-                        },
-                    ),
-                ],
             ),
         };
-        draw_detail_card(ctx, content_r, title, subtitle, rows, None);
+        let rows = [
+            ("Pane Mode", mode_label),
+            ("Transition", transition_label),
+            ("Inferred Direction", dir_summary.as_str()),
+            ("MountPolicy", mount_label),
+        ];
+        draw_detail_card(ctx, content_r, title, subtitle, &rows, None);
     }
 }
 
@@ -518,6 +566,8 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     };
     let closable = ctx.knob_on(3);
     let addable = ctx.knob_on(4);
+    let (transition_mode, transition_label) = transition_mode_from_knob(knob_index(ctx, 5));
+    let (mount_policy, mount_label) = mount_policy_from_knob(knob_index(ctx, 6));
 
     let bar_h = stage.size.y.min(36.0);
     let mut desc = TabsDesc::new(
@@ -622,6 +672,25 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         "Tip: Click a tab to switch · Click + to add · Click × to close",
         "提示：点击标签切换内容 · 点击 + 新增标签 · 点击 × 关闭标签",
     );
+    let prev_tab = active.checked_sub(1);
+    let inferred_dir = desc.infer_transition(prev_tab, active);
+    let tab_pages: Vec<ContentPageSpec> = (0..count)
+        .map(|idx| ContentPageSpec::new(idx as u64 + 1))
+        .collect();
+    let host_desc = ContentTransitionHostDesc::tabs(tab_pages, active as u64 + 1)
+        .with_transition_mode(transition_mode)
+        .with_default_mount_policy(mount_policy);
+    let effective_policy_mode = if host_desc.default_mount_policy.keeps_alive() {
+        mount_label
+    } else if host_desc.default_mount_policy.is_lazy() {
+        "LazyUnmount"
+    } else {
+        "Eager"
+    };
+    let transition_summary = format!(
+        "{transition_label} · {}",
+        transition_info_label(inferred_dir)
+    );
     draw_detail_card(
         ctx,
         content_r,
@@ -631,6 +700,11 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             (locale.pick("Active Tab", "当前标签"), active_title),
             (locale.pick("Position", "位置"), &tab_num),
             (locale.pick("Chrome Style", "外观样式"), style_str),
+            (locale.pick("Transition", "转场模式"), &transition_summary),
+            (
+                locale.pick("MountPolicy", "保活策略"),
+                effective_policy_mode,
+            ),
         ],
         Some(tip),
     );

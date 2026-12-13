@@ -6,7 +6,11 @@
 //!
 
 use accesskit::Role;
-use unbound_anim::CubicBezier;
+use unbound_anim::{CubicBezier, MotionPolicy};
+use unbound_app::{
+    ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState, MountPolicy,
+    PageTransitionTransform, TransitionMode, WidgetStateStore,
+};
 use unbound_backdrop::{BackdropCombination, BackdropPlan, BackdropSource, MaterialKind};
 use unbound_headless::{Frame, FrameBuilder, NodeKind};
 use unbound_icons::FluentIcon;
@@ -412,6 +416,12 @@ pub struct GalleryApp {
     pending_standalone_launches: Vec<crate::standalone_demo::StandaloneDemoKind>,
     /// 最近一帧 Shift 修饰键按住状态（用于 3D 视口 `Shift + Left` 平移手势）。
     pub(crate) shift_held: bool,
+    /// 顶层导航方向自适应内容切换宿主状态机（双轨转场与 `MountPolicy` 保活）。
+    pub content_host: ContentTransitionHostState,
+    /// 顶层导航内容切换宿主绑定的作用域级控件状态池（`ScopedFreeze`）。
+    content_scope_store: WidgetStateStore,
+    /// 顶层导航与内容切页统一消费的全局 [`MotionPolicy`]。
+    content_motion_policy: MotionPolicy,
 }
 
 /// 等待宿主执行的剪贴板动作。
@@ -496,6 +506,16 @@ impl GalleryApp {
         let init_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
         let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None, true);
         let nav_view = NavigationViewState::from_desc(&init_nav_desc);
+        let init_page_scope = Self::page_scope_id(state.active_page);
+        let mut content_host =
+            ContentTransitionHostState::new(init_page_scope, MountPolicy::lazy_keep_alive(Some(8)));
+        let mut content_scope_store = WidgetStateStore::new();
+        let init_host_desc = build_shell_content_host_desc(&state, init_nav_desc.pane_display_mode);
+        let _ = content_host.sync(
+            &init_host_desc,
+            MotionPolicy::normal(),
+            &mut content_scope_store,
+        );
         // 10 个控件分类默认折叠，首屏导航树保持简洁直观（ADR 0036）。
         let nav_layout = init_nav_desc.compute_layout(&nav_view);
         let tree = ShellTree::new();
@@ -602,6 +622,68 @@ impl GalleryApp {
             demo_hub: None,
             pending_standalone_launches: Vec::new(),
             shift_held: false,
+            content_host,
+            content_scope_store,
+            content_motion_policy: MotionPolicy::normal(),
+        }
+    }
+
+    /// 将顶层页面映射为稳定的内容切换宿主作用域 ID。
+    #[must_use]
+    const fn page_scope_id(page: PageId) -> u64 {
+        page.index() as u64 + 1
+    }
+
+    /// 返回外壳当前生效的全局 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.content_motion_policy
+    }
+
+    /// 更新外壳顶层导航与内容切换宿主消费的全局 [`MotionPolicy`]（减弱动效立即瞬切）。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.content_motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        let nav_desc = build_navigation_view_desc(
+            &self.state,
+            self.layout.viewport,
+            None,
+            self.nav_view.is_pane_open,
+        );
+        self.nav_view
+            .set_motion_policy(self.content_motion_policy, &nav_desc);
+        self.sync_shell_content_host(nav_desc.pane_display_mode, false);
+    }
+
+    /// 同步顶层导航内容切换宿主的方向推导、双轨转场与 `ScopedFreeze` 作用域保活状态。
+    fn sync_shell_content_host(
+        &mut self,
+        pane_mode: NavigationViewPaneDisplayMode,
+        prime_step: bool,
+    ) {
+        let prev_scope = self.content_host.active_page_id();
+        let host_desc = build_shell_content_host_desc(&self.state, pane_mode);
+        self.content_scope_store.begin_frame();
+        let sync_res = self.content_host.sync(
+            &host_desc,
+            self.content_motion_policy,
+            &mut self.content_scope_store,
+        );
+        let active_scope = Self::page_scope_id(self.state.active_page);
+        self.content_scope_store.enter_scope(active_scope);
+        let saved_scroll = self.content_scope_store.use_state::<f32>(active_scope);
+        *saved_scroll = self.state.content_scroll;
+        self.content_scope_store.exit_scope(active_scope);
+        let _ = self.content_scope_store.end_frame();
+        if prime_step
+            && prev_scope.is_some()
+            && prev_scope != Some(active_scope)
+            && !self.content_motion_policy.reduced_motion
+            && sync_res.needs_animation
+        {
+            // 切页当帧推进一小步，确保首帧即呈现平滑位移与淡入而非全透明。
+            let _ = self
+                .content_host
+                .tick(1.0 / 60.0, self.content_motion_policy);
         }
     }
 
@@ -1397,6 +1479,7 @@ impl GalleryApp {
     fn navigate_internal(&mut self, page: PageId, nav_item_id: u64) {
         self.state.navigate(page);
         self.nav_view.selected_item_id = Some(nav_item_id);
+        self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
         self.state.demo.modal_open = false;
@@ -1422,6 +1505,7 @@ impl GalleryApp {
             None => target::id(Target::NavPage(PageId::Components.index() as u8)),
         };
         self.nav_view.selected_item_id = Some(item_id);
+        self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
         self.state.demo.modal_open = false;
@@ -1442,6 +1526,7 @@ impl GalleryApp {
         }
         let item_id = target::id(Target::NavComponent(id as u8));
         self.nav_view.selected_item_id = Some(item_id);
+        self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
         self.state.demo.modal_open = false;
@@ -1874,6 +1959,8 @@ impl GalleryApp {
         } else {
             None
         };
+        self.sync_shell_content_host(nav_desc.pane_display_mode, false);
+        let page_transition_transform = self.content_host.transition().current_transform();
         let mut search_desc = self.search_box_desc();
         search_desc.rect = layout.search;
         let GalleryApp {
@@ -1977,7 +2064,12 @@ impl GalleryApp {
         canvas.landmark_scope(
             unbound_input::ScopeId::from_raw(SHOWCASE_CONTENT_LANDMARK_SCOPE),
             |canvas| {
+                let page_prim_start = canvas.span_start();
                 draw_page(canvas, state, &layout, &page_layout);
+                apply_page_transition_transform(
+                    &mut canvas.scene.primitives[page_prim_start..],
+                    page_transition_transform,
+                );
                 draw_shell_update_banner(canvas, state, &layout, updater);
             },
         );
@@ -2128,7 +2220,10 @@ impl GalleryApp {
             None,
             self.nav_view.is_pane_open,
         );
-        let nav_moving = self.nav_view.tick(dt, &nav_desc);
+        let nav_moving = self
+            .nav_view
+            .tick_with_policy(dt, &nav_desc, self.content_motion_policy);
+        let content_moving = self.content_host.tick(dt, self.content_motion_policy);
         let demo_moving = self.state.tick(dt);
         let curtain_moving = self.state.active_page == PageId::Parity
             && self.state.parity_inspector.tick_curtain(dt);
@@ -2164,10 +2259,10 @@ impl GalleryApp {
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
         let layout_moving = nav_moving || demo_moving || curtain_moving || tooltip_changed;
-        if nav_moving || demo_moving || curtain_moving || custom_vp_moving {
+        if nav_moving || content_moving || demo_moving || curtain_moving || custom_vp_moving {
             self.state.bump();
         }
-        let any_moving = layout_moving || tooltip_pending || custom_vp_moving;
+        let any_moving = layout_moving || content_moving || tooltip_pending || custom_vp_moving;
         (any_moving, layout_moving)
     }
 
@@ -7135,6 +7230,61 @@ fn draw_shell_update_badge(
     let control = canvas.control_state(node, false, false);
     let out = unbound_widgets::emit_update_status_badge(node, &desc, control, &[]);
     canvas.control_output(node, &out);
+}
+
+/// 为展厅顶层导航构造方向自适应内容切换宿主描述符（重型视口页自动降级为 `SingleEnter`）。
+fn build_shell_content_host_desc(
+    state: &GalleryState,
+    pane_mode: NavigationViewPaneDisplayMode,
+) -> ContentTransitionHostDesc {
+    let pages: Vec<ContentPageSpec> = PageId::ALL
+        .iter()
+        .map(|&page| {
+            let mut spec = ContentPageSpec::new(page.index() as u64 + 1);
+            if matches!(page, PageId::Viewport | PageId::Parity) {
+                // 重型视口与对照检视页显式采用单页入场，守住帧预算。
+                spec = spec.with_transition_mode(TransitionMode::SingleEnter);
+            }
+            spec
+        })
+        .collect();
+    ContentTransitionHostDesc::navigation(pages, state.active_page.index() as u64 + 1, pane_mode)
+        .with_transition_mode(TransitionMode::DualSlide)
+        .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(8)))
+}
+
+/// 将当前帧页面转场位移与透明度应用到内容区图元区间（静止态零开销直接跳过）。
+fn apply_page_transition_transform(
+    primitives: &mut [unbound_gpu::data::GpuPrimitiveInstance],
+    transform: PageTransitionTransform,
+) {
+    if !transform.active {
+        return;
+    }
+    let ox = if transform.offset_x.is_finite() {
+        transform.offset_x
+    } else {
+        0.0
+    };
+    let oy = if transform.offset_y.is_finite() {
+        transform.offset_y
+    } else {
+        0.0
+    };
+    let alpha = if transform.opacity.is_finite() {
+        transform.opacity.clamp(0.25, 1.0)
+    } else {
+        1.0
+    };
+    for prim in primitives {
+        prim.local_pos[0] += ox;
+        prim.local_pos[1] += oy;
+        if alpha < 1.0 {
+            let scaled = (prim.opacity() * alpha).clamp(0.0, 1.0);
+            prim.z_and_opacity =
+                unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), scaled);
+        }
+    }
 }
 
 fn draw_page(

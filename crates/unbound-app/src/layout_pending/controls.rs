@@ -176,6 +176,36 @@ impl<A: Application> AppRuntime<A> {
             self.emit_address_bar(entry, ctx, &controlled.desc, &controlled.external_state);
             return;
         }
+        if widget.as_any().is::<unbound_widgets::TabsDesc>() {
+            let mut store_mut = self.widget_state.borrow_mut();
+            if let Some(tabs_state) = store_mut.get_mut::<unbound_widgets::TabsState>(entry.key) {
+                tabs_state.set_motion_policy(self.ctx.motion_policy);
+                if tabs_state.is_animating() {
+                    self.active_content_animations
+                        .borrow_mut()
+                        .tabs
+                        .push(entry.key);
+                }
+            }
+        } else if let Some(nav_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::NavigationViewDesc>()
+        {
+            let mut resolved = nav_desc.clone();
+            resolved.rect = rect;
+            let mut store_mut = self.widget_state.borrow_mut();
+            if let Some(nav_state) =
+                store_mut.get_mut::<unbound_widgets::NavigationViewState>(entry.key)
+            {
+                nav_state.set_motion_policy(self.ctx.motion_policy, &resolved);
+                if nav_state.is_animating() {
+                    self.active_content_animations
+                        .borrow_mut()
+                        .nav_views
+                        .push((entry.key, resolved));
+                }
+            }
+        }
         if let Some(tv_desc) = widget
             .as_any()
             .downcast_ref::<unbound_widgets::TerminalViewDesc>()
