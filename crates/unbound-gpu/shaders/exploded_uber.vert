@@ -61,7 +61,7 @@ void main() {
     }
     uint layer_idx = layer_entry & 0xFFFFu;
 
-    vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
+    vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE;
 
     Transform t = transforms.t[p.transform_idx & TRANSFORM_INDEX_MASK];
     mat2 m = mat2(t.linear.x, t.linear.y, t.linear.z, t.linear.w);

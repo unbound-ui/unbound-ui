@@ -115,7 +115,7 @@ fn make_front_or_back_config(
     back_face: bool,
 ) -> ExplodedViewConfig {
     let fov_y = 35.0_f32.to_radians();
-    let target = [0.0, 0.0, target_z];
+    let target = [width as f32 * 0.5, height as f32 * 0.5, target_z];
     let eye = exploded_orbit_eye(
         target,
         yaw_deg.to_radians(),
@@ -790,5 +790,134 @@ fn exploded_perspective_textured_quad_has_no_diagonal_crease() {
     assert!(
         max_x - min_x <= 2,
         "perspective texture seam bent diagonally (affine crease detected): {split_xs:?}"
+    );
+}
+
+/// 回归验证 #1595：真实 `Camera::ui`（`camera_local = [W/2, H/2]`）下 3D 爆炸视图须在逻辑世界空间
+/// `[0..W] × [0..H]` 中与 `ExplodedCamera` 居中对齐，不得整体向左上角偏移半个视口。
+#[test]
+fn exploded_camera_ui_centers_primitives_without_half_viewport_offset() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let (w, h) = (200u32, 200u32);
+    let mut renderer = Renderer::new(gpu, w, h).expect("renderer");
+    set_test_theme_clear(
+        &mut renderer,
+        Color::from_srgb8(16, 18, 22, 255),
+        Color::from_srgb8(0, 0, 0, 40),
+    );
+    let transforms = [GpuTransform::IDENTITY];
+
+    // 左上角绿块、中心红块、右下角蓝块，验证四角与中心均精确落位而非偏移 `-(W/2, H/2)`。
+    let prims = [
+        make_direct_rect(10.0, 10.0, 30.0, 30.0, [30, 220, 60, 255], 10, 1.0),
+        make_direct_rect(70.0, 70.0, 60.0, 60.0, [230, 35, 35, 255], 20, 1.0),
+        make_direct_rect(160.0, 160.0, 30.0, 30.0, [30, 90, 235, 255], 30, 1.0),
+    ];
+    let scene = build_scene(w, h, &prims, &transforms, &[], &[], &[], 1);
+
+    let fov_y = 35.0_f32.to_radians();
+    let dist_1to1 = (h as f32 * 0.5) / (fov_y * 0.5).tan();
+    let cfg = make_front_or_back_config(w, h, 0.0, 0.0, 0.0, 0.0, dist_1to1, false);
+    renderer.set_exploded_view(Some(cfg));
+    renderer.render(&scene).expect("centered 3d render");
+    let px = renderer.read_pixels().expect("centered 3d readback");
+
+    let top_left = pixel_rgba(&px, w, 25, 25);
+    assert!(
+        top_left.1 > 180 && top_left.0 < 80,
+        "top-left marker must remain visible at (25, 25) without off-screen shift: {top_left:?}"
+    );
+    let center = pixel_rgba(&px, w, 100, 100);
+    assert!(
+        center.0 > 180 && center.2 < 80,
+        "center marker must align at viewport center (100, 100): {center:?}"
+    );
+    let bottom_right = pixel_rgba(&px, w, 175, 175);
+    assert!(
+        bottom_right.2 > 180 && bottom_right.0 < 80,
+        "bottom-right marker must stay at (175, 175) instead of shifting to center: {bottom_right:?}"
+    );
+}
+
+/// 回归验证 #1595：分数高 DPI 缩放（125%）下 3D 渲染段硬件 Scissor 须按物理像素与
+/// `host_content_vp` 精确对齐，既不在宿主内容区内提前裁边，也不向 2D 叠加区溢出。
+#[test]
+fn exploded_fractional_dpi_host_scissor_aligns_without_clipping_or_leak() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let dpi_scale = 1.25_f32;
+    // 物理 300×200，对应逻辑 240×160。
+    let (phys_w, phys_h) = (300u32, 200u32);
+    let (logical_w, logical_h) = (240.0_f32, 160.0_f32);
+    let mut renderer = Renderer::new(gpu, phys_w, phys_h).expect("renderer");
+    set_test_theme_clear(
+        &mut renderer,
+        Color::from_srgb8(18, 20, 24, 255),
+        Color::from_srgb8(0, 0, 0, 40),
+    );
+    let transforms = [GpuTransform::IDENTITY];
+
+    // 段 1（3D）：逻辑全宽红块 `[0..240, 20..140]`，受 `host_content_vp = [0, 0, 140, 160]`
+    // 裁剪至物理 `x ∈ [0..175]`。
+    let prim_3d = make_direct_rect(0.0, 20.0, 240.0, 120.0, [235, 35, 35, 255], 10, 1.0);
+    // 段 2（2D）：右侧停靠区蓝块 `[176..232, 40..120]`（物理 `x ∈ [220..290]`）。
+    let prim_2d = make_direct_rect(176.0, 40.0, 56.0, 80.0, [30, 120, 240, 255], 100, 1.0);
+    let prims = [prim_3d, prim_2d];
+
+    let fov_y = 35.0_f32.to_radians();
+    let dist_1to1 = (logical_h * 0.5) / (fov_y * 0.5).tan();
+    let target = [logical_w * 0.5, logical_h * 0.5, 0.0];
+    let eye = exploded_orbit_eye(target, 0.0, 0.0, dist_1to1);
+    let view_proj =
+        exploded_perspective_view_proj(eye, target, fov_y, logical_w / logical_h, 1.0, 4000.0);
+    let cfg = ExplodedViewConfig {
+        view_proj,
+        cam_pos: eye,
+        z_spacing: 0.0,
+        exploded_3d_count: Some(1),
+        host_content_vp: Some([0.0, 0.0, 140.0, 160.0]),
+        ..Default::default()
+    };
+    renderer.set_exploded_view(Some(cfg));
+
+    let scene = SceneUpload {
+        primitives: &prims,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 1,
+        camera: Camera::ui((phys_w as f32, phys_h as f32), dpi_scale),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: true,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer.render(&scene).expect("high-dpi split pass render");
+    let px = renderer.read_pixels().expect("high-dpi readback");
+
+    // 物理 x=168（逻辑 134.4 < 140）必须保持红色，证明 Scissor 未按逻辑像素误裁在 x=140。
+    let near_edge_inside = pixel_rgba(&px, phys_w, 168, 100);
+    assert!(
+        near_edge_inside.0 > 180 && near_edge_inside.2 < 70,
+        "high-DPI host scissor clipped 3D content prematurely before physical x=175: {near_edge_inside:?}"
+    );
+    // 物理 x=190（175 < 190 < 220）必须保持清屏暗色，无 3D 溢出。
+    let gutter = pixel_rgba(&px, phys_w, 190, 100);
+    assert!(
+        gutter.0 < 40 && gutter.1 < 40 && gutter.2 < 45,
+        "high-DPI 3D primitive leaked past physical scissor x=175: {gutter:?}"
+    );
+    // 物理 x=255（2D 蓝块中心）必须保持纯蓝。
+    let overlay = pixel_rgba(&px, phys_w, 255, 100);
+    assert!(
+        overlay.2 > 190 && overlay.0 < 60,
+        "high-DPI 2D overlay did not render cleanly: {overlay:?}"
     );
 }
