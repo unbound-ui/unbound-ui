@@ -8,9 +8,11 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::Rect;
+use unbound_anim::MotionPolicy;
+use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
+use crate::ergonomics::{TextCtx, UiWidget, WidgetTickOutcome};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
@@ -91,6 +93,90 @@ impl AnimatedIconDesc {
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect).with_progress(0.0)
+    }
+
+    /// 返回当前动态图标预设是否需要持续循环动画驱动。
+    #[must_use]
+    pub const fn is_continuous_animation(&self) -> bool {
+        self.preset.is_continuous() && !self.reduced_motion
+    }
+}
+
+/// [`AnimatedIconDesc`] 在声明式控件树中的自驱循环相位状态（ADR-0107）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnimatedIconState {
+    phase: f32,
+}
+
+impl AnimatedIconState {
+    /// 创建归零初始状态。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { phase: 0.0 }
+    }
+
+    /// 当前归一化循环相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub const fn phase(&self) -> f32 {
+        self.phase
+    }
+
+    /// 按时间步长 `dt`（秒）与全局动效策略推进自驱循环相位（周期 1.2s）。
+    pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if policy.reduced_motion {
+            if self.phase.abs() > f32::EPSILON {
+                self.phase = 0.0;
+                return WidgetTickOutcome::repaint_once();
+            }
+            return WidgetTickOutcome::IDLE;
+        }
+        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+        let changed = if effective_dt > 0.0 {
+            self.phase = (self.phase + effective_dt / 1.2).rem_euclid(1.0);
+            true
+        } else {
+            false
+        };
+        WidgetTickOutcome {
+            repaint: changed,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+}
+
+impl UiWidget for AnimatedIconDesc {
+    type State = AnimatedIconState;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(24.0), self.rect.height().max(24.0))
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.is_continuous_animation() {
+            return WidgetTickOutcome::IDLE;
+        }
+        state.tick(dt, policy)
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.is_continuous_animation()
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if self.is_continuous_animation() {
+            desc.progress = (self.progress + state.phase).rem_euclid(1.0);
+        }
+        emit_animated_icon(node, &desc, control)
     }
 }
 
@@ -255,5 +341,44 @@ mod tests {
             resolved_counts.windows(2).all(|w| w[0] == w[1]),
             "{resolved_counts:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tick_protocol_tests {
+    use unbound_anim::MotionPolicy;
+    use unbound_icons::AnimatedIconPreset;
+    use unbound_math::Rect;
+
+    use crate::animated_icon::AnimatedIconDesc;
+    use crate::ergonomics::{UiWidget, WidgetTickOutcome};
+
+    #[test]
+    fn continuous_animated_icon_ticks_and_stops_on_reduced_motion() {
+        let desc = AnimatedIconDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0))
+            .with_preset(AnimatedIconPreset::SyncSpin);
+        assert!(desc.is_continuous_animation());
+
+        let mut state = desc.initial_state();
+        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::default());
+        assert!(outcome.repaint);
+        assert!(outcome.keep_animating);
+        assert!(state.phase() > 0.2);
+
+        let reduced = desc.tick(&mut state, 0.3, MotionPolicy::reduced());
+        assert!(reduced.repaint);
+        assert!(!reduced.keep_animating);
+        assert_eq!(state.phase(), 0.0);
+    }
+
+    #[test]
+    fn transition_animated_icon_is_idle_on_tick() {
+        let desc = AnimatedIconDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0))
+            .with_preset(AnimatedIconPreset::MenuToBack);
+        assert!(!desc.is_continuous_animation());
+
+        let mut state = desc.initial_state();
+        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::default());
+        assert_eq!(outcome, WidgetTickOutcome::IDLE);
     }
 }

@@ -42,7 +42,7 @@ pub(super) struct EmitCtx {
 }
 
 /// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域。
-pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
+pub(crate) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
     if z_base > 0 {
         let is_portal = i32::from(z_base) >= PORTAL_Z_BASE;
         for prim in &mut out.primitives {
@@ -196,6 +196,7 @@ fn solve_pending_layout(
 impl<A: Application> AppRuntime<A> {
     /// 求解延迟控件布局并按控件族分派图元发射。
     pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
+        self.last_frame_ran_layout = false;
         self.caret_blink.begin_frame();
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -220,6 +221,7 @@ impl<A: Application> AppRuntime<A> {
             self.last_layout_stats =
                 self.layout
                     .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
+            self.last_frame_ran_layout = true;
             self.world.clear_dirty();
             self.resolve_frame_avoidance_exclusion_zones();
             self.has_active_avoidance_animations = false;
@@ -258,6 +260,7 @@ impl<A: Application> AppRuntime<A> {
                     None,
                 );
                 self.layout_initialized = true;
+                self.last_frame_ran_layout = true;
             } else if !dirty_boundaries.is_empty() {
                 self.last_layout_stats = solve_pending_layout(
                     &mut self.layout,
@@ -268,6 +271,7 @@ impl<A: Application> AppRuntime<A> {
                     font_scale,
                     Some(&dirty_boundaries),
                 );
+                self.last_frame_ran_layout = true;
             } else {
                 self.last_layout_stats = LayoutStats::default();
             }
@@ -283,6 +287,8 @@ impl<A: Application> AppRuntime<A> {
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
 
         self.mounted_widgets.clear();
+        self.active_tick_widgets.clear();
+        self.retained_anim_slots.clear();
         self.focusable_containers.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();

@@ -731,6 +731,12 @@ pub struct Swapchain {
     skip_present_wait_once: bool,
     /// 本交换链是否已向图形/呈现队列提交过获取或呈现操作；销毁前须确保队列引用全部退役。
     used_on_queue: bool,
+    /// `VK_KHR_incremental_present` 扩展已启用，可通过 `VkPresentRegionsKHR` 向合成器透传脏区。
+    has_incremental_present: bool,
+    /// 当前 WSI 后端是否保证交换链图像在呈现后保留历史像素内容（局部重绘前提）。
+    preserves_contents: bool,
+    /// 每张交换链图像的物理像素脏区历史环（ADR-0107）。
+    damage_ring: crate::damage::SwapchainDamageRing,
 }
 
 impl core::fmt::Debug for Swapchain {
@@ -997,6 +1003,7 @@ impl Swapchain {
             && gpu.features.present_wait
             && gpu.features.present_id;
 
+        let swapchain_image_count = images.len();
         Ok(Self {
             swapchain,
             khr_swapchain,
@@ -1024,6 +1031,15 @@ impl Swapchain {
             consecutive_timeouts: 0,
             skip_present_wait_once: false,
             used_on_queue: false,
+            has_incremental_present: gpu
+                .enabled_device_extensions
+                .iter()
+                .any(|name| name == "VK_KHR_incremental_present"),
+            preserves_contents: true,
+            damage_ring: crate::damage::SwapchainDamageRing::new(
+                swapchain_image_count,
+                (extent.width, extent.height),
+            ),
         })
     }
 
@@ -1057,6 +1073,56 @@ impl Swapchain {
     #[must_use]
     pub fn image_count(&self) -> u32 {
         u32::try_from(self.images.len()).unwrap_or(u32::MAX)
+    }
+
+    /// 是否已启用 `VK_KHR_incremental_present` 扩展以透传 `VkPresentRegionsKHR`。
+    #[must_use]
+    pub const fn has_incremental_present(&self) -> bool {
+        self.has_incremental_present
+    }
+
+    /// 当前交换链是否声明保留历史图像像素内容。
+    #[must_use]
+    pub const fn preserves_contents(&self) -> bool {
+        self.preserves_contents
+    }
+
+    /// 覆写 WSI 后端内容保真能力声明（不支持保真时安全降级回全帧重绘）。
+    pub fn set_preserves_contents(&mut self, preserves: bool) {
+        self.preserves_contents = preserves;
+        if !preserves {
+            self.damage_ring.invalidate_all();
+        }
+    }
+
+    /// 只读访问本交换链的每图脏区历史环。
+    #[must_use]
+    pub const fn damage_ring(&self) -> &crate::damage::SwapchainDamageRing {
+        &self.damage_ring
+    }
+
+    /// 可变访问本交换链的每图脏区历史环。
+    pub fn damage_ring_mut(&mut self) -> &mut crate::damage::SwapchainDamageRing {
+        &mut self.damage_ring
+    }
+
+    /// 记录本帧脏区并解析指定交换链图像的局部/全帧渲染计划。
+    #[must_use]
+    pub fn plan_image_damage(
+        &mut self,
+        image_index: u32,
+        frame_damage: Option<crate::damage::DamageRect>,
+        mut guards: crate::damage::PartialRedrawGuards,
+    ) -> crate::damage::PartialRedrawPlan {
+        guards.wsi_preserves_contents = guards.wsi_preserves_contents && self.preserves_contents;
+        self.damage_ring.record_frame_damage(frame_damage);
+        self.damage_ring
+            .plan_image_render(image_index, self.extent, guards)
+    }
+
+    /// 标记指定交换链图像已完成本帧渲染并消费其累积脏区。
+    pub fn commit_image_rendered(&mut self, image_index: u32) {
+        self.damage_ring.commit_rendered(image_index);
     }
 
     /// 导出供显存盘点使用的交换链几何与估算显存元数据。
@@ -1116,6 +1182,11 @@ impl Swapchain {
     ) -> Result<(), GpuError> {
         gpu.wait_idle();
         let mut replacement = Self::with_old(gpu, surface, width, height, config, self.swapchain)?;
+        // 继承旧交换链的 WSI 保真降级标志与局部重绘面积阈值，防止缩放重建覆盖配置。
+        replacement.preserves_contents = self.preserves_contents;
+        replacement
+            .damage_ring
+            .set_max_area_ratio(self.damage_ring.max_area_ratio());
         // 窗口仍在拖拽期间合成器可能丢弃呈现请求，下一帧不得阻塞等待。
         replacement.skip_present_wait_once = true;
         let mut old = core::mem::replace(self, replacement);
@@ -1221,6 +1292,20 @@ impl Swapchain {
         index: u32,
         render_finished: vk::Semaphore,
     ) -> Result<PresentOutcome, GpuError> {
+        self.present_outcome_with_damage(gpu, index, render_finished, None)
+    }
+
+    /// 呈现已获取的图像，并在驱动支持 `VK_KHR_incremental_present` 时透传局部脏区提示。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 错误（含表面丢失）。
+    pub fn present_outcome_with_damage(
+        &mut self,
+        gpu: &Gpu,
+        index: u32,
+        render_finished: vk::Semaphore,
+        damage: Option<crate::damage::DamageRect>,
+    ) -> Result<PresentOutcome, GpuError> {
         let swapchains = [self.swapchain];
         // 呈现信息接收的是图像索引，而非图像句柄本身。
         let indices = [index];
@@ -1239,11 +1324,35 @@ impl Swapchain {
             p_present_ids: present_ids.as_ptr(),
             _marker: core::marker::PhantomData,
         };
-        let p_next = if self.has_present_wait {
+        let mut p_next = if self.has_present_wait {
             &present_id_struct as *const vk::PresentIdKHR as *const core::ffi::c_void
         } else {
             core::ptr::null()
         };
+
+        // 可选透传 `VK_KHR_incremental_present` 脏区提示；不支持该扩展的驱动（含 Lavapipe）自动跳过。
+        let clamped_damage = damage
+            .map(|rect| rect.clamp_to_extent(self.extent.0, self.extent.1))
+            .filter(|rect| !rect.is_empty());
+        let rect_layer = clamped_damage
+            .map(crate::damage::DamageRect::to_vk_rect_layer)
+            .unwrap_or_default();
+        let present_region = vk::PresentRegionKHR {
+            rectangle_count: u32::from(clamped_damage.is_some()),
+            p_rectangles: &rect_layer,
+            _marker: core::marker::PhantomData,
+        };
+        let present_regions_struct = vk::PresentRegionsKHR {
+            s_type: vk::StructureType::PRESENT_REGIONS_KHR,
+            p_next,
+            swapchain_count: 1,
+            p_regions: &present_region,
+            _marker: core::marker::PhantomData,
+        };
+        if self.has_incremental_present && clamped_damage.is_some() {
+            p_next =
+                &present_regions_struct as *const vk::PresentRegionsKHR as *const core::ffi::c_void;
+        }
 
         let present_info = vk::PresentInfoKHR {
             s_type: vk::StructureType::PRESENT_INFO_KHR,

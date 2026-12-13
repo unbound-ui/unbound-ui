@@ -280,6 +280,12 @@ pub struct OffscreenTestHarness<A: Application> {
     scene_generation: u64,
     /// 最近一次已上传至 GPU 渲染器的 `AppRuntime::scene_revision` 修订号。
     uploaded_scene_revision: Option<u64>,
+    /// 是否启用 GPU 局部重绘（`Renderer::render_with_damage`）以供 L3 像素一致性回归测试验证。
+    partial_redraw_enabled: bool,
+    /// 最近一帧 GPU 实际执行的物理像素局部重绘脏区（全帧回退时为 `None`）。
+    last_gpu_render_damage: Option<unbound_gpu::damage::DamageRect>,
+    /// 最近一帧触发 GPU 全帧回退的原因（局部重绘成功时为 `None`）。
+    last_gpu_full_redraw_reason: Option<unbound_gpu::damage::FullRedrawReason>,
     last_frame: Option<RgbaImage>,
     last_report: Option<FrameReport>,
     failure_dump_dir: Option<PathBuf>,
@@ -339,6 +345,9 @@ impl<A: Application> OffscreenTestHarness<A> {
             bc7_fallback_standalone: FxHashMap::default(),
             scene_generation: 0,
             uploaded_scene_revision: None,
+            partial_redraw_enabled: false,
+            last_gpu_render_damage: None,
+            last_gpu_full_redraw_reason: None,
             last_frame: None,
             last_report: None,
             failure_dump_dir: None,
@@ -598,12 +607,32 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer.resize(w, h).map_err(|e| e.to_string())
     }
 
+    /// 开启或关闭离屏 GPU 局部重绘路径（`Renderer::render_with_damage`），供 L3 逐像素一致性回归对比。
+    pub fn set_partial_redraw_enabled(&mut self, enabled: bool) {
+        self.partial_redraw_enabled = enabled;
+    }
+
+    /// 返回最近一帧 GPU 实际执行的物理像素局部重绘脏区（全帧回退时为 `None`）。
+    #[must_use]
+    pub const fn last_gpu_render_damage(&self) -> Option<unbound_gpu::damage::DamageRect> {
+        self.last_gpu_render_damage
+    }
+
+    /// 返回最近一帧触发 GPU 全帧回退的原因（局部重绘成功时为 `None`）。
+    #[must_use]
+    pub const fn last_gpu_full_redraw_reason(
+        &self,
+    ) -> Option<unbound_gpu::damage::FullRedrawReason> {
+        self.last_gpu_full_redraw_reason
+    }
+
     /// 推进并离屏渲染单帧，同步全部纹理/3D 视口资源并回读 RGBA8 像素。
     pub fn render_frame(&mut self, dt: f32) -> Result<RgbaImage, String> {
         if let Some(hook) = self.on_before_render.as_mut() {
             hook(&mut self.runtime);
         }
 
+        let prev_revision = self.runtime.scene_revision();
         let _ = self.runtime.tick_with_clock(dt, dt);
         let mut report = self.runtime.frame(0.0);
 
@@ -678,8 +707,10 @@ impl<A: Application> OffscreenTestHarness<A> {
             }
 
             let current_revision = self.runtime.scene_revision();
-            let scene_stale = self.uploaded_scene_revision != Some(current_revision);
-            if self.scene_generation == 0 || report.diff.bumps_generation() || scene_stale {
+            let scene_stale = self.uploaded_scene_revision != Some(prev_revision) || needs_rebuild;
+            let bumps_gen =
+                self.scene_generation == 0 || report.diff.bumps_generation() || scene_stale;
+            if bumps_gen {
                 self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
             }
             let (actual_w, actual_h) = renderer.size();
@@ -689,14 +720,19 @@ impl<A: Application> OffscreenTestHarness<A> {
             let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
             let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
             let scene_data = self.runtime.scene();
+            let dirty_ranges = if bumps_gen {
+                &[][..]
+            } else {
+                report.diff.ranges()
+            };
             let scene = crate::scene_upload_with_canvas_camera(
                 scene_data,
                 &backdrops,
                 camera,
                 canvas_camera,
                 self.scene_generation,
-                report.diff.ranges(),
-                report.aux_changed || scene_stale,
+                dirty_ranges,
+                report.aux_changed || bumps_gen,
             );
 
             let mut appearance = crate::appearance::WindowAppearance::new();
@@ -709,7 +745,16 @@ impl<A: Application> OffscreenTestHarness<A> {
             );
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
-            renderer.render(&scene).map_err(|e| e.to_string())?;
+            if self.partial_redraw_enabled {
+                let frame_damage = if bumps_gen { None } else { report.damage_rect };
+                renderer
+                    .render_with_damage(&scene, frame_damage)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                renderer.render(&scene).map_err(|e| e.to_string())?;
+            }
+            self.last_gpu_render_damage = renderer.last_frame_render_damage();
+            self.last_gpu_full_redraw_reason = renderer.last_frame_full_redraw_reason();
             let swapchain_meta = unbound_gpu::vram_inventory::SwapchainVramMeta {
                 width: actual_w,
                 height: actual_h,

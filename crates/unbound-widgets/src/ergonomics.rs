@@ -678,7 +678,63 @@ pub enum WidgetInputEvent {
     Paste(String),
 }
 
-/// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约与图元发射。
+/// 声明式控件按时间步进后的状态变更与保活结果（ADR-0107）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WidgetTickOutcome {
+    /// 本次步进是否改变了视觉绘制结果（需重绘）。
+    pub repaint: bool,
+    /// 本次步进是否改变了固有尺寸或几何布局（需重排）。
+    pub relayout: bool,
+    /// 控件是否仍需在后续帧继续接收 `tick` 步进。
+    pub keep_animating: bool,
+}
+
+impl WidgetTickOutcome {
+    /// 无变更且无需后续动画保活的静止结果。
+    pub const IDLE: Self = Self {
+        repaint: false,
+        relayout: false,
+        keep_animating: false,
+    };
+
+    /// 仅触发一次重绘并结束保活（如 `reduced_motion` 切回静止帧）。
+    #[must_use]
+    pub const fn repaint_once() -> Self {
+        Self {
+            repaint: true,
+            relayout: false,
+            keep_animating: false,
+        }
+    }
+
+    /// 触发纯绘制刷新并继续在后续帧保活推进。
+    #[must_use]
+    pub const fn repaint_and_continue() -> Self {
+        Self {
+            repaint: true,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+
+    /// 触发重排重绘并继续在后续帧保活推进。
+    #[must_use]
+    pub const fn relayout_and_continue() -> Self {
+        Self {
+            repaint: true,
+            relayout: true,
+            keep_animating: true,
+        }
+    }
+
+    /// 本次步进是否产生了视觉或布局变更。
+    #[must_use]
+    pub const fn is_dirty(self) -> bool {
+        self.repaint || self.relayout
+    }
+}
+
+/// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约、时间步进与图元发射。
 pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 存储在 `WidgetStateStore` 中的持久化控件状态。
     type State: Default + Send + Sync + 'static;
@@ -696,6 +752,26 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
 
     /// 在持久化状态上归约控件级输入事件，若状态发生变更则返回 `true`。
     fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
+        false
+    }
+
+    /// 按时间步长 `dt`（秒）与全局动效策略推进控件内部动画状态（默认空实现，保持零破坏）。
+    ///
+    /// 运行时在挂载探测阶段可能传入 `dt == 0.0` 查询 `keep_animating` 活跃性，
+    /// 此时不应修改相位但应如实返回是否需要持续保活。
+    fn tick(
+        &self,
+        _state: &mut Self::State,
+        _dt: f32,
+        _policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        WidgetTickOutcome::IDLE
+    }
+
+    /// 声明该控件在当前配置下是否满足 CPU Tier 2 原语槽位直写契约（ADR-0107）。
+    ///
+    /// 仅当控件满足「恒定图元数 + 恒定载荷数 + 纯视觉自驱推进（无布局/浮层/热区结构变化）」时返回 `true`。
+    fn supports_tier2_direct_patch(&self) -> bool {
         false
     }
 
@@ -2303,6 +2379,52 @@ impl UiWidget for ProgressDesc {
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(160.0), self.rect.height().max(12.0))
+    }
+
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        if let Some(target) = self.value {
+            let clamped = target.clamp(0.0, 1.0);
+            if policy.reduced_motion {
+                let prev = state.shown();
+                state.jump_to(clamped);
+                return WidgetTickOutcome {
+                    repaint: (state.shown() - prev).abs() > f32::EPSILON,
+                    relayout: false,
+                    keep_animating: false,
+                };
+            }
+            let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+            let changed = state.tick(effective_dt, Some(clamped), false);
+            let converged = (state.shown() - clamped).abs() <= 0.001;
+            return WidgetTickOutcome {
+                repaint: changed,
+                relayout: false,
+                keep_animating: !converged,
+            };
+        }
+        if policy.reduced_motion {
+            if state.phase().abs() > f32::EPSILON {
+                state.reset_phase();
+                return WidgetTickOutcome::repaint_once();
+            }
+            return WidgetTickOutcome::IDLE;
+        }
+        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+        let changed = state.tick(effective_dt, None, true);
+        WidgetTickOutcome {
+            repaint: changed,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.value.is_none()
     }
 
     fn emit_laid_out(

@@ -1061,6 +1061,17 @@ pub enum AnimatedIconPreset {
     MenuToClose,
 }
 
+impl AnimatedIconPreset {
+    /// 是否为持续循环类动态图标预设（在 `reduced_motion` 下退化为静止首帧）。
+    #[must_use]
+    pub const fn is_continuous(self) -> bool {
+        matches!(
+            self,
+            Self::RefreshSpin | Self::SyncSpin | Self::Spinner | Self::Pulse
+        )
+    }
+}
+
 /// 形态 8：动态/状态图标源。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct AnimatedIconSource {

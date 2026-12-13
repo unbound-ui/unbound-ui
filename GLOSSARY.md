@@ -1418,3 +1418,25 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 **磁盘管线缓存五元组失效键（Pipeline Cache 5-Tuple Key）**：
 磁盘持久化 `VkPipelineCache` 头部绑定的五个正交失效维度：`vendor_id`、`device_id`、`driver_version`、`pipeline_cache_uuid` 与编译期全部内嵌 SPIR-V 着色器的聚合 `spirv_sha256` 指纹；任一维度变化、文件截断或载荷校验失败均触发静默丢弃与安全重建。
 *避免使用*：仅按驱动版本或文件名缓存管线、向驱动直接喂入未经校验的磁盘字节流
+
+## 声明式动画保活与局部重绘（ADR-0107）
+
+**`AnimationDemand`（帧级动画驱动需求）**：
+`AppRuntime` 统一聚合的帧级声明式动画驱动契约，区分随刷新率持续推进的 `Continuous`、按帧率上限持续推进的 `AtFps(u32)` 与单次延迟唤醒的 `After(Duration)`。持续需求仅经 `FramePacer::set_animating(true)` 节拍保活，离散定时则走 `next_wake()` 单次唤醒，绝不与 `DirtyFlags::LAYOUT` 绑定，也不得在保活路径中调用 `window.request_redraw()` 或 `pacer.request_immediate()`。
+*避免使用*：散落的 `has_active_icon_animations` 布尔特判、用 `needs_rebuild()` 代理动画保活、靠忙等 `request_redraw()` 驱动连续动画
+
+**`WidgetTickOutcome`（控件时间步进结果）**：
+`UiWidget::tick(&self, state, dt, policy)` 返回的正交步进结果结构体，以 `repaint`、`relayout` 与 `keep_animating` 三个字段显式区分纯视觉刷新、几何重排与后续帧保活需求；运行时在挂载探测阶段传入 `dt == 0.0` 查询初始保活状态而不推进相位，并在 `reduced_motion == true` 时收敛至静止帧。
+*避免使用*：用单一 `bool` 混同重绘与重排语义、在纯视觉动画帧强制置位 `force_rebuild`
+
+**`SpinnerDesc::spinning()`（框架自驱旋转模式）**：
+加载环控件的框架自驱声明入口，挂载后由运行时自动经 `UiWidget::tick` 推进持久化 `SpinnerState` 相位并完成保活与 `PRIM_ARC` 矢量直绘，同时保留 `SpinnerDesc::new(rect, phase)` 显式相位构造以保持向后兼容。
+*避免使用*：在业务视图层用 `SystemTime::now()` 手算旋转相位、写死静态相位常量冒充加载旋转、用图集帧动画替代解析矢量圆弧
+
+**Tier 1 / Tier 2 零布局局部重绘（`CpuRedrawTier`）**：
+CPU 侧两级零布局快路径体系：Tier 1（`Tier1ZeroLayout`）在纯 `DirtyFlags::PAINT` 帧跳过 Taffy 布局并在热区未变时跳过 `HitRouter` 重建；Tier 2（`Tier2DirectPatch`）在仅由满足「恒定图元数 + 恒定载荷数」的内置自驱动画槽位（`RetainedAnimSlot`）触发时进一步跳过整棵 `app.view()`，原地直写图元/载荷切片并经 `diff_primitives_with_damage` 自动推导物理像素脏区，一旦检测到结构变化则自动无感回退至 Tier 1 或全帧。
+*避免使用*：每帧无条件重跑整棵 `app.view()` 与全量布局、绕过自动回退守卫强行复用过期图元切片
+
+**Swapchain Damage Ring（交换链每图脏区历史环）与 `render_damage`**：
+GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状态的多缓冲局部重绘机制（`SwapchainDamageRing` + `DamageRect`）。合并且通过 `PartialRedrawGuards` 全部守卫校验后的物理像素脏区 `render_damage` 经 `PushConstants::scratch_bda5`（4×`u16` 小端编码，不突破 128B 上限）传入 `cull.comp` 剔除静态图元，并配合 `LOAD_OP_LOAD` + `cmd_set_scissor` + Pass 内 `cmd_clear_attachments` 消除半透明残影，最终由 `render_into_swapchain_ring` 透传给 `present_outcome_with_damage`（可选启用 `VK_KHR_incremental_present`）；命中任一守卫（首帧、缩放、毛玻璃、3D 视口、>40% 面积等）即确定性回退全帧 `LOAD_OP_CLEAR`。
+*避免使用*：常驻额外全屏离屏颜色表面加 Blit 拷贝、扩容 `PushConstants` 超过 128B、在未渲染过的交换链图像上直接执行 `LOAD_OP_LOAD`

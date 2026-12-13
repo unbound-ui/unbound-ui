@@ -1223,6 +1223,7 @@ pub fn is_optional_device_extension(name: &str) -> bool {
             | "VK_KHR_external_semaphore_win32"
             | "VK_KHR_win32_keyed_mutex"
             | "VK_EXT_memory_budget"
+            | "VK_KHR_incremental_present"
     )
 }
 
@@ -1487,6 +1488,9 @@ impl Gpu {
         let requested_device_extensions = {
             let mut exts = config.device_extensions.clone();
             push_unique(&mut exts, "VK_EXT_memory_budget");
+            if exts.iter().any(|e| e == "VK_KHR_swapchain") {
+                push_unique(&mut exts, "VK_KHR_incremental_present");
+            }
             #[cfg(windows)]
             {
                 push_unique(&mut exts, "VK_KHR_external_memory_win32");

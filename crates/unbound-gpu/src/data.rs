@@ -1547,6 +1547,8 @@ pub struct PushConstants {
     pub scratch_bda5: u64,
 }
 
+const _: () = assert!(core::mem::size_of::<PushConstants>() == 128);
+
 impl PushConstants {
     /// Push Constant 范围字节大小。
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;

@@ -518,7 +518,7 @@ pub struct AppContext {
     supports_global_window_positioning: bool,
     dirty: bool,
     theme_dirty: bool,
-    animation_requested: bool,
+    animation_requested: std::cell::Cell<bool>,
     scale_osd: ManagedScaleOsd,
     pending_ops: Vec<PendingContextOp>,
     wake: WakeHandle,
@@ -1061,16 +1061,56 @@ impl AppContext {
         self.dirty = true;
     }
 
-    /// 请求持续推进一帧过渡动画；帧提交完成后自动续订重绘，动画收敛后恢复静止零功耗。
-    pub fn request_animation_frame(&mut self) {
-        self.animation_requested = true;
-        self.dirty = true;
+    /// 请求持续推进一帧过渡动画；通过内部可变性支持在 `UnboundApp::draw(&self, ...)` 中零破坏调用（ADR-0107）。
+    pub fn request_animation_frame(&self) {
+        self.animation_requested.set(true);
+    }
+
+    /// 返回当前帧是否已收到动画保活请求。
+    #[must_use]
+    pub fn is_animation_requested(&self) -> bool {
+        self.animation_requested.get()
+    }
+
+    /// 消费并重置本帧的动画保活请求。
+    pub(crate) fn take_animation_requested(&self) -> bool {
+        self.animation_requested.replace(false)
     }
 
     /// 获取可传入后台线程的窗口唤醒句柄。
     #[must_use]
     pub fn wake_handle(&self) -> WakeHandle {
         self.wake.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        Self {
+            viewport: Rect::new(0.0, 0.0, 800.0, 600.0),
+            physical_size: (800, 600),
+            cursor: Vec2::ZERO,
+            scale: 1.0,
+            ui_scale: 1.0,
+            theme: ThemeKind::Dark,
+            system_accent: None,
+            transparency_enabled: true,
+            surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
+            reduced_motion: false,
+            title_bar_height: 32.0,
+            console_drawer_height: 0.0,
+            backdrop_active: false,
+            window_focused: true,
+            window_maximized: false,
+            supports_global_window_positioning: false,
+            dirty: false,
+            theme_dirty: false,
+            animation_requested: std::cell::Cell::new(false),
+            scale_osd: ManagedScaleOsd::new(),
+            pending_ops: Vec::new(),
+            wake: WakeHandle::new(),
+        }
     }
 }
 
@@ -1595,9 +1635,15 @@ struct RunnerHost<A: UnboundApp> {
     gpu: Option<GpuResources>,
     init_error: Arc<Mutex<Option<String>>>,
     scene_generation: u64,
+    previous_primitives: Vec<unbound_gpu::GpuPrimitiveInstance>,
+    previous_transforms: Vec<unbound_gpu::GpuTransform>,
+    previous_clips: Vec<unbound_gpu::GpuClipNode>,
+    previous_payloads: Vec<unbound_gpu::GpuPayload>,
+    previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
     modifiers: Modifiers,
+    started_at: Instant,
     last_frame_instant: Option<Instant>,
     show_control_indicator: bool,
     last_control_activity: Option<Instant>,
@@ -2008,9 +2054,11 @@ impl<A: UnboundApp> RunnerHost<A> {
         let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
+        let elapsed_secs = now.saturating_duration_since(self.started_at).as_secs_f64();
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
             .with_corner_context(self.ctx.corner_context())
+            .with_animation_context(elapsed_secs, self.ctx.reduced_motion)
             .with_viewport_slots(&self.viewport_slots);
 
         match splash_phase {
@@ -2108,6 +2156,9 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
         }
 
+        if canvas.animation_requested() {
+            self.ctx.request_animation_frame();
+        }
         BuiltFrameScene {
             primitives: canvas.primitives,
             transforms: canvas.transforms,
@@ -3637,6 +3688,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 静止零功耗核心门控：若无脏数据、无交换链重建且节拍器未请求帧，立即返回不占 CPU/GPU。
         if !self.ctx.dirty
+            && !self.ctx.is_animation_requested()
             && !self.swapchain_dirty
             && !self.splash.is_active()
             && !self.ctx.is_scale_osd_animating()
@@ -3724,7 +3776,6 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 批量上传新光栅化的字形到 GPU AtlasSet。
         self.upload_pending_glyphs();
-        self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
         self.ctx.dirty = false;
 
         let Some(gpu_res) = self.gpu.as_mut() else {
@@ -3780,6 +3831,40 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.theme_set.palette(self.ctx.theme),
             self.ctx.transparency_enabled,
         );
+        let structure_changed =
+            transforms != self.previous_transforms || clips != self.previous_clips;
+        let inspector_changed = inspector_params != self.previous_inspector_params;
+        let aux_changed = payloads != self.previous_payloads || inspector_changed;
+        let force_whole = self.scene_generation == 0
+            || self.swapchain_dirty
+            || !matches!(self.splash.phase(), SplashPhase::Done);
+        let diff_res = unbound_widgets::diff::diff_primitives_with_damage(
+            &self.previous_primitives,
+            &primitives,
+            &self.previous_payloads,
+            &payloads,
+            &transforms,
+            &clips,
+            structure_changed || force_whole,
+            scale,
+            width,
+            height,
+        );
+        let bumps_gen = self.scene_generation == 0 || diff_res.diff.bumps_generation();
+        if bumps_gen {
+            self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+        }
+        let dirty_ranges = if bumps_gen {
+            &[][..]
+        } else {
+            diff_res.diff.ranges()
+        };
+        let frame_damage = if bumps_gen || inspector_changed {
+            None
+        } else {
+            diff_res.damage
+        };
+
         let upload = SceneUpload {
             primitives: &primitives,
             transforms: &transforms,
@@ -3788,8 +3873,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             generation: self.scene_generation,
             camera: Camera::ui((width as f32, height as f32), scale),
             key_prefix: (PassLayer::Ui as u64) << 56,
-            dirty_ranges: &[],
-            aux_changed: true,
+            dirty_ranges,
+            aux_changed: aux_changed || bumps_gen,
             backdrops: &gpu_backdrops,
             canvas_camera: None,
             canvas_primitive_count: 0,
@@ -3800,13 +3885,34 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         } else {
             renderer.write_inspector_params(&inspector_params);
         }
-        if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
-            eprintln!("warning: render_into_swapchain failed: {err}");
-            self.swapchain_dirty = true;
-            return Flow::Continue;
-        }
+        let present_damage =
+            match renderer.render_into_swapchain_ring(&upload, swapchain, &image, frame_damage) {
+                Ok((_, dmg)) => dmg,
+                Err(err) => {
+                    eprintln!("warning: render_into_swapchain failed: {err}");
+                    self.swapchain_dirty = true;
+                    return Flow::Continue;
+                }
+            };
 
-        match swapchain.present_outcome(&renderer.gpu, image.index, image.render_finished) {
+        self.previous_primitives.clear();
+        self.previous_primitives.extend_from_slice(&primitives);
+        self.previous_transforms.clear();
+        self.previous_transforms.extend_from_slice(&transforms);
+        self.previous_clips.clear();
+        self.previous_clips.extend_from_slice(&clips);
+        self.previous_payloads.clear();
+        self.previous_payloads.extend_from_slice(&payloads);
+        self.previous_inspector_params.clear();
+        self.previous_inspector_params
+            .extend_from_slice(&inspector_params);
+
+        match swapchain.present_outcome_with_damage(
+            &renderer.gpu,
+            image.index,
+            image.render_finished,
+            present_damage,
+        ) {
             Ok(PresentOutcome::Optimal) => {}
             Ok(PresentOutcome::Recreate) => {
                 self.swapchain_dirty = true;
@@ -3843,13 +3949,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             || (matches!(self.splash.phase(), SplashPhase::Showing)
                 && self.splash.config().show_progress_ring)
             || self.ctx.is_scale_osd_animating()
-            || self.ctx.animation_requested;
+            || self.ctx.take_animation_requested();
         state.pacer.set_animating(keep_animating);
         if keep_animating {
-            self.ctx.animation_requested = false;
             self.ctx.dirty = true;
-            state.pacer.request_immediate(Instant::now());
-            window.request_redraw();
         }
         Flow::Continue
     }
@@ -3951,7 +4054,7 @@ fn run_app_headless<A: UnboundApp>(
                 .supports_global_positioning,
         dirty: true,
         theme_dirty: false,
-        animation_requested: false,
+        animation_requested: std::cell::Cell::new(false),
         scale_osd,
         pending_ops: Vec::new(),
         wake,
@@ -4267,7 +4370,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
                 .supports_global_positioning,
         dirty: true,
         theme_dirty: true,
-        animation_requested: false,
+        animation_requested: std::cell::Cell::new(false),
         scale_osd: ManagedScaleOsd::new(),
         pending_ops: Vec::new(),
         wake,
@@ -4305,9 +4408,15 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         gpu: None,
         init_error: Arc::clone(&init_error),
         scene_generation: 0,
+        previous_primitives: Vec::new(),
+        previous_transforms: Vec::new(),
+        previous_clips: Vec::new(),
+        previous_payloads: Vec::new(),
+        previous_inspector_params: Vec::new(),
         swapchain_dirty: false,
         last_title_press: None,
         modifiers: Modifiers::default(),
+        started_at: Instant::now(),
         last_frame_instant: None,
         show_control_indicator: config.show_control_indicator,
         last_control_activity: None,
@@ -4406,7 +4515,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                     .supports_global_positioning,
             dirty: true,
             theme_dirty: false,
-            animation_requested: false,
+            animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
@@ -4719,7 +4828,7 @@ mod tests {
             supports_global_window_positioning: true,
             dirty: false,
             theme_dirty: false,
-            animation_requested: false,
+            animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
@@ -5066,7 +5175,7 @@ mod tests {
             supports_global_window_positioning: true,
             dirty: false,
             theme_dirty: false,
-            animation_requested: false,
+            animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),

@@ -458,16 +458,14 @@ impl<'a> ViewBuilder<'a> {
         outer_desc.flex_shrink = 0.0;
 
         let effective_icon = if desc.checking {
-            let progress = if self.ctx.motion_policy.reduced_motion {
-                0.0
-            } else {
-                self.has_active_icon_animations.set(true);
-                ((self.ctx.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32
-            };
-            SettingsIconSlot::animated(unbound_icons::AnimatedIconSource::new(
+            let mut src = unbound_icons::AnimatedIconSource::new(
                 unbound_icons::AnimatedIconPreset::SyncSpin,
-                progress,
-            ))
+                0.0,
+            );
+            if self.ctx.motion_policy.reduced_motion {
+                src.reduced_motion = true;
+            }
+            SettingsIconSlot::animated(src)
         } else {
             desc.icon
         };
