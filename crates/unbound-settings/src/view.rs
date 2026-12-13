@@ -3268,7 +3268,7 @@ fn render_background_path_picker_row(
 ) {
     card.full_width_row_with_icon_slot_highlighted(
         row_key,
-        SettingsIconSlot::None,
+        SettingsIconSlot::ExplicitlyIconless,
         title,
         "",
         highlighted,
@@ -5449,7 +5449,7 @@ fn render_updates_module(
                         |body| {
                             body.full_width_row_with_icon_slot(
                                 mix_key(mod_key, 0x32),
-                                SettingsIconSlot::None,
+                                SettingsIconSlot::ExplicitlyIconless,
                                 strings.updates_local_package_title,
                                 "",
                                 |slot, _| {

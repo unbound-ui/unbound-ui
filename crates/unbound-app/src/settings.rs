@@ -198,6 +198,9 @@ pub enum SettingsCardDensity {
 }
 
 /// 包含自动分割线与行排版管理的 Win11 规范设置卡片构建器。
+/// 设置行/卡片内部槽位回调类型别名，避免动态分发闭包参数触发 `clippy::type_complexity`。
+type SettingsSlotCallback<'a> = &'a mut dyn FnMut(&mut ViewBuilder<'_>, u64);
+
 pub struct SettingsCard<'a, 'b> {
     pub view: &'b mut ViewBuilder<'a>,
     pub card_key: u64,
@@ -749,8 +752,8 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         title: String,
         subtitle: String,
         highlighted: bool,
-        header_action: Option<&mut dyn FnMut(&mut ViewBuilder<'_>, u64)>,
-        content: &mut dyn FnMut(&mut ViewBuilder<'_>, u64),
+        header_action: Option<SettingsSlotCallback<'_>>,
+        content: SettingsSlotCallback<'_>,
     ) -> NodeId {
         use unbound_theme::typography::geometry as geo;
 

@@ -1922,18 +1922,21 @@ where
         16.0,
         16.0,
     );
-    out.icons.push(IconDrawCommand::centered(
-        IconSource::fluent(FluentIcon::Search),
-        search_icon_rect,
-        16.0,
-        IconRenderOptions::new(if control.disabled {
-            Token::TEXT_DISABLED
-        } else {
-            Token::TEXT_SECONDARY
-        })
-        .with_disabled(control.disabled)
-        .with_z(desc.z.saturating_add(1)),
-    ));
+    out.icons.push(
+        IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Search),
+            search_icon_rect,
+            16.0,
+            IconRenderOptions::new(if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_SECONDARY
+            })
+            .with_disabled(control.disabled)
+            .with_z(desc.z.saturating_add(1)),
+        )
+        .with_clip(0),
+    );
 
     // InlineGhost 幽灵后缀字形同样绑定至文本内容区局部裁剪节点，避免溢出搜索框右缘。
     if desc.completion == CompletionMode::InlineGhost && !visual.ghost_glyphs.is_empty() {
@@ -1954,12 +1957,15 @@ where
     if !state.edit.text().is_empty() && !control.disabled {
         let clear_rect = desc.clear_button_rect();
         let clear_key = search_box_clear_node(node);
-        out.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Close),
-            clear_rect,
-            12.0,
-            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(desc.z.saturating_add(2)),
-        ));
+        out.icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Close),
+                clear_rect,
+                12.0,
+                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(desc.z.saturating_add(2)),
+            )
+            .with_clip(0),
+        );
         out.with_sub_control(
             clear_key,
             HitRegion::new(clear_key, CONTROL_LAYER, u32::from(desc.z) + 2, clear_rect)
