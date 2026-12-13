@@ -354,11 +354,12 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 right_inset,
                 pad_y,
             ))
-            .gap(if narrow { 8.0 } else { 2.0 });
+            .gap(if narrow { 8.0 } else { 2.0 })
+            .radius(unbound_theme::CornerRole::Card.base_radius());
         if highlighted {
             row_desc = row_desc
-                .radius(unbound_theme::CornerRole::Card.base_radius())
-                .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
+                .outline(unbound_theme::Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
         }
         row_desc.min_width = Dim::px(0.0);
         row_desc.min_height = Dim::px(min_h);
@@ -489,11 +490,12 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 right_inset,
                 pad_y,
             ))
-            .gap(if narrow { 8.0 } else { 2.0 });
+            .gap(if narrow { 8.0 } else { 2.0 })
+            .radius(unbound_theme::CornerRole::Card.base_radius());
         if highlighted {
             row_desc = row_desc
-                .radius(unbound_theme::CornerRole::Card.base_radius())
-                .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
+                .outline(unbound_theme::Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
         }
         row_desc.min_width = Dim::px(0.0);
         row_desc.min_height = Dim::px(min_h);

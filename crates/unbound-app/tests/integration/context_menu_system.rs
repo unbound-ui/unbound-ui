@@ -314,35 +314,54 @@ fn tree_view_background_right_click_dispatches_context_menu_and_context_target_h
     rt.pointer_move(Vec2::new(600.0, 400.0));
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    let (row2_start, _) = rt.scene().node_spans[&2];
-    let row2_bg = rt.scene().primitives[row2_start as usize];
+    let (row2_start, row2_end) = rt.scene().node_spans[&2];
+    let row2_prims = &rt.scene().primitives[row2_start as usize..row2_end as usize];
+    let row2_bg = row2_prims[0];
     assert_eq!(
         row2_bg.fill_token_or_uv,
         u32::from(unbound_theme::Token::NAV_HOVER.raw()),
         "context_target unselected row must keep hover background fill"
     );
     assert_eq!(
-        row2_bg.border_token_or_tex,
-        u32::from(unbound_theme::Token::FOCUS_RING.raw()),
-        "context_target row must render focus ring border"
+        row2_bg.border_width, 0,
+        "context_target row background must not draw inward border"
     );
-    assert_eq!(row2_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+    let Some(row2_outline) = row2_prims
+        .iter()
+        .find(|p| p.prim_type() == unbound_gpu::data::PrimType::Stroke)
+    else {
+        panic!("context_target row must emit outset Stroke outline");
+    };
+    assert_eq!(
+        row2_outline.border_token_or_tex,
+        u32::from(unbound_theme::Token::FOCUS_RING.raw()),
+        "context_target row must render focus ring outset outline"
+    );
+    assert_eq!(
+        row2_outline.border_width,
+        unbound_math::f16::f32_to_f16(1.5)
+    );
+    assert!((row2_outline.opacity() - 1.0).abs() < 0.01);
 
     // 5. 清除 context_target 后恢复静息态。
     rt.app().tree.borrow_mut().set_context_target(None);
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    let (row2_start, _) = rt.scene().node_spans[&2];
-    let row2_bg = rt.scene().primitives[row2_start as usize];
+    let (row2_start, row2_end) = rt.scene().node_spans[&2];
+    let row2_prims = &rt.scene().primitives[row2_start as usize..row2_end as usize];
+    let row2_bg = row2_prims[0];
     assert_eq!(
         row2_bg.fill_token_or_uv,
         u32::from(unbound_theme::Token::NONE.raw())
     );
-    assert_eq!(
-        row2_bg.border_token_or_tex,
-        u32::from(unbound_theme::Token::NONE.raw())
-    );
     assert_eq!(row2_bg.border_width, 0);
+    assert!(
+        row2_prims
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::Stroke)
+            .all(|p| p.opacity() < 0.01),
+        "cleared context_target row must hide outset outline"
+    );
 }
 
 const TREE_ROW_CTX_KEY: u64 = 0x7101;

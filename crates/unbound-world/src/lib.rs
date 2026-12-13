@@ -1991,6 +1991,92 @@ mod tests {
     }
 
     #[test]
+    fn set_desc_outline_fields_mark_paint_dirty_without_layout_dirty() {
+        let (mut w, root) = world();
+        let base = RawNodeDesc::container()
+            .size(160.0, 90.0)
+            .flags(NodeFlags::CLIP);
+        let card = w.insert(root, base, loc());
+
+        // 仅变更 outline_color 与 OUTLINE_RGBA 标志位：零 layout_dirty，标记 paint_dirty。
+        w.clear_dirty();
+        let mut color_updated = base;
+        color_updated.outline_color = unbound_abi::pack_rgba8([0, 120, 212, 255]);
+        color_updated.flags |= NodeFlags::OUTLINE_RGBA.bits();
+        w.set_desc(card, color_updated);
+        let stats = w.stats();
+        assert_eq!(
+            stats.layout_dirty, 0,
+            "outline_color change must not mark layout_dirty"
+        );
+        assert!(
+            !stats.topology_dirty,
+            "outline_color change must not mark topology_dirty"
+        );
+        assert_eq!(
+            stats.paint_dirty, 1,
+            "outline_color change must mark paint_dirty"
+        );
+
+        // 仅变更 outline_width：零 layout_dirty，标记 paint_dirty。
+        w.clear_dirty();
+        let mut width_updated = color_updated;
+        width_updated.outline_width = 2.0;
+        w.set_desc(card, width_updated);
+        let stats = w.stats();
+        assert_eq!(
+            stats.layout_dirty, 0,
+            "outline_width change must not mark layout_dirty"
+        );
+        assert!(
+            !stats.topology_dirty,
+            "outline_width change must not mark topology_dirty"
+        );
+        assert_eq!(
+            stats.paint_dirty, 1,
+            "outline_width change must mark paint_dirty"
+        );
+
+        // 仅变更 outline_offset：零 layout_dirty，标记 paint_dirty。
+        w.clear_dirty();
+        let mut offset_updated = width_updated;
+        offset_updated.outline_offset = 1.5;
+        w.set_desc(card, offset_updated);
+        let stats = w.stats();
+        assert_eq!(
+            stats.layout_dirty, 0,
+            "outline_offset change must not mark layout_dirty"
+        );
+        assert!(
+            !stats.topology_dirty,
+            "outline_offset change must not mark topology_dirty"
+        );
+        assert_eq!(
+            stats.paint_dirty, 1,
+            "outline_offset change must mark paint_dirty"
+        );
+
+        // 仅变更 outline_z_offset：零 layout_dirty，标记 paint_dirty。
+        w.clear_dirty();
+        let mut z_updated = offset_updated;
+        z_updated.outline_z_offset = unbound_abi::OUTLINE_Z_ELEVATED;
+        w.set_desc(card, z_updated);
+        let stats = w.stats();
+        assert_eq!(
+            stats.layout_dirty, 0,
+            "outline_z_offset change must not mark layout_dirty"
+        );
+        assert!(
+            !stats.topology_dirty,
+            "outline_z_offset change must not mark topology_dirty"
+        );
+        assert_eq!(
+            stats.paint_dirty, 1,
+            "outline_z_offset change must mark paint_dirty"
+        );
+    }
+
+    #[test]
     fn rounded_clip_canonicalizes_and_preserves_corner_n() {
         let default_clip = RoundedClip::default();
         assert!((default_clip.corner_n - CORNER_N_ROUND).abs() < 1e-6);

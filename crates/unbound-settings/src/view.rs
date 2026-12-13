@@ -2338,11 +2338,6 @@ pub fn render_theme_preview_card_selector(
 ) {
     let strings = SettingsStrings::for_locale(config.locale);
     let selector_key = mix_key(mod_key, 0x100);
-    let (border_token, border_width) = if highlighted {
-        (Token::PRIMARY, 2.0)
-    } else {
-        (Token::CARD_BORDER, 1.0)
-    };
     let mut container_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
@@ -2350,7 +2345,12 @@ pub fn render_theme_preview_card_selector(
         .gap(12.0)
         .radius(CornerRole::Card.base_radius())
         .fill_token(u32::from(Token::CARD_BG.raw()))
-        .border(u32::from(border_token.raw()), border_width);
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    if highlighted {
+        container_desc = container_desc
+            .outline(Token::PRIMARY.raw(), 2.0)
+            .outline_elevated(true);
+    }
     container_desc.flex_shrink = 0.0;
 
     col.container(selector_key, container_desc, |section| {
@@ -2421,20 +2421,21 @@ pub fn render_theme_preview_card_selector(
                     } else {
                         Token::CARD_BG
                     };
-                    let (card_border, card_border_w, card_pad) = if selected {
-                        (Token::PRIMARY, 2.0, 7.0)
-                    } else {
-                        (Token::CARD_BORDER, 1.0, 8.0)
-                    };
+                    // 保持静态 1px 结构边与恒定 8px 内边距，选中态以纯外扩 outline 表达（ADR-0084）。
                     let mut card_desc = RawNodeDesc::container()
                         .column()
                         .width(Dim::px(184.0))
-                        .padding(Edges::all(card_pad))
+                        .padding(Edges::all(8.0))
                         .gap(8.0)
                         .radius(8.0)
                         .fill_token(u32::from(fill_token.raw()))
-                        .border(u32::from(card_border.raw()), card_border_w)
+                        .border(u32::from(Token::CARD_BORDER.raw()), 1.0)
                         .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+                    if selected {
+                        card_desc = card_desc
+                            .outline(Token::PRIMARY.raw(), 2.0)
+                            .outline_elevated(true);
+                    }
                     card_desc.max_width = Dim::percent(100.0);
                     card_desc.flex_shrink = 0.0;
 
@@ -2449,7 +2450,7 @@ pub fn render_theme_preview_card_selector(
                                 .with_size(168.0, 96.0)
                                 .with_backdrop_label(label);
                         card.settings_preview_card_with_layout(
-                            mix_key(card_key, 0x1),
+                            mix_key(card_key, 0x10),
                             preview_layout,
                             preview_desc,
                         );
@@ -2461,8 +2462,13 @@ pub fn render_theme_preview_card_selector(
                             .gap(8.0)
                             .pointer_through();
                         footer_desc.flex_shrink = 0.0;
-                        card.container(mix_key(card_key, 0x2), footer_desc, |footer| {
-                            // 标准 Win11 单选圆点（16px 外环 + 选中态 6px 内圆点）。
+                        card.container(mix_key(card_key, 0x20), footer_desc, |footer| {
+                            // 标准 Win11 单选圆点（恒定节点树与恒宽 1px 外环，以颜色与透明度切换选中态，零 topology_dirty/layout_dirty）。
+                            let (outer_fill, outer_border) = if selected {
+                                (Token::PRIMARY, Token::PRIMARY)
+                            } else {
+                                (Token::NONE, Token::OUTLINE_STRONG)
+                            };
                             let mut radio_outer = RawNodeDesc::container()
                                 .row()
                                 .width(Dim::px(16.0))
@@ -2470,36 +2476,26 @@ pub fn render_theme_preview_card_selector(
                                 .align(Align::Center)
                                 .justify(unbound_abi::Justify::Center)
                                 .radius(8.0)
+                                .fill_token(u32::from(outer_fill.raw()))
+                                .border(u32::from(outer_border.raw()), 1.0)
                                 .pointer_through();
                             radio_outer.flex_shrink = 0.0;
-                            if selected {
-                                radio_outer =
-                                    radio_outer.fill_token(u32::from(Token::PRIMARY.raw()));
-                            } else {
-                                radio_outer =
-                                    radio_outer.border(u32::from(Token::OUTLINE_STRONG.raw()), 1.0);
-                            }
-                            footer.container(mix_key(card_key, 0x3), radio_outer, |dot| {
-                                if selected {
-                                    let mut inner = RawNodeDesc::container()
-                                        .width(Dim::px(6.0))
-                                        .height(Dim::px(6.0))
-                                        .radius(3.0)
-                                        .fill_token(u32::from(Token::ON_PRIMARY.raw()))
-                                        .pointer_through();
-                                    inner.flex_shrink = 0.0;
-                                    dot.container(mix_key(card_key, 0x4), inner, |_| {});
-                                }
+                            footer.container(mix_key(card_key, 0x30), radio_outer, |dot| {
+                                let mut inner = RawNodeDesc::container()
+                                    .width(Dim::px(6.0))
+                                    .height(Dim::px(6.0))
+                                    .radius(3.0)
+                                    .fill_token(u32::from(Token::ON_PRIMARY.raw()))
+                                    .opacity(if selected { 1.0 } else { 0.0 })
+                                    .pointer_through();
+                                inner.flex_shrink = 0.0;
+                                dot.container(mix_key(card_key, 0x40), inner, |_| {});
                             });
                             footer.text_primary(
-                                mix_key(card_key, 0x5),
+                                mix_key(card_key, 0x50),
                                 label,
                                 typography::font_size::BODY,
-                                if selected {
-                                    typography::weight::SEMIBOLD
-                                } else {
-                                    typography::weight::REGULAR
-                                },
+                                typography::weight::REGULAR,
                             );
                         });
                     });
