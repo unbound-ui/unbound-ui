@@ -4814,8 +4814,9 @@ mod tests {
 
         let toast_bg = emitted
             .output
-            .primitives
+            .overlays
             .iter()
+            .flat_map(|ov| ov.primitives.iter())
             .find(|p| {
                 p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
                     && p.size[0] >= 80.0

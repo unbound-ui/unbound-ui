@@ -20,6 +20,7 @@ mod control_plane;
 mod control_plane_l3;
 #[cfg(feature = "control-plane")]
 mod ctl_cli;
+mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod declarative_ergonomics;
 mod devtools_inspector_l2;
@@ -84,6 +85,7 @@ mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;
 mod virtual_viewport;
 mod win11_settings_conformance;
+mod window_close_stack_and_policy;
 mod window_region_contract;
 mod workspace_acceptance_gates;
 mod workspace_live_drag;

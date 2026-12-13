@@ -1461,9 +1461,11 @@ pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_pick
 pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};
 pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 pub use toast::{
-    TOAST_ACTION_SIZE, TOAST_CLOSE_SIZE, TOAST_DURATION_MS, TOAST_RADIUS, TOAST_SLIDE_IN,
-    ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick, emit_toast,
-    toast_action_node, toast_close_node, toast_copy_node,
+    TOAST_ACTION_SIZE, TOAST_CLOSE_ICON_SIZE, TOAST_CLOSE_SIZE, TOAST_COMPACT_HEIGHT,
+    TOAST_CONTROL_RADIUS, TOAST_DEFAULT_MAX_VISIBLE, TOAST_DURATION_MS, TOAST_ICON_SIZE,
+    TOAST_MIN_MULTI_HEIGHT, TOAST_RADIUS, TOAST_SLIDE_IN, TOAST_SLIDE_OUT, ToastAnchor,
+    ToastControlStates, ToastEntry, ToastLayout, ToastLifecycle, ToastOutput, ToastSpring,
+    ToastStack, ToastTick, emit_toast, toast_action_node, toast_close_node, toast_copy_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,
@@ -2141,6 +2143,12 @@ impl OverlaySurface {
     #[must_use]
     pub fn tooltip(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
+    }
+
+    /// 创建通知浮卡表面（落入 [`ZBand::TopMost`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
+    #[must_use]
+    pub fn toast(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Toast, bounds)
     }
 
     /// 配置是否自动以 `bounds` 自裁剪。
@@ -2905,6 +2913,8 @@ pub struct SceneCollector {
     corner_context: CornerContext,
     /// 当前激活的裁剪作用域栈（携带 `ClipKind` 以区分布局裁剪与滚动视口裁剪）。
     clip_stack: Vec<ClipStackEntry>,
+    /// 缓存裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`，随 `push_clip`/`pop_clip` 同步维护。
+    top_scroll_clip: Option<(u32, Rect)>,
     /// 各控件对应的 Focus Adorner 图元半开区间（固定 2 槽：`[inner, outer]`）。
     focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
     /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
@@ -2925,6 +2935,8 @@ pub struct SceneCollector {
     next_modal_slot: u16,
     /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
     next_topmost_slot: u16,
+    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `ZBand::TopMost` 基准深度（ADR-0106）。
+    toast_tier_rects: Vec<(u16, Vec<Rect>)>,
     /// 当前发射节点根 `(z_base, ZBand)` 激活的 `ZBand` 上界守卫（`None` 表示不启用外部基准限制）。
     active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
@@ -3102,6 +3114,14 @@ pub struct ZBandOverflowRecord {
     pub attempted_z: u16,
     /// 钳制后的最终深度（`== band.max()`）。
     pub clamped_z: u16,
+}
+
+/// 判断全局圆角上下文是否处于默认恒等态（`scale == 1.0` 且标准圆弧 `n == 2.0`）。
+#[inline]
+fn is_identity_corner_context(corner: CornerContext) -> bool {
+    !corner.settings.is_sharp()
+        && (corner.settings.effective_radius_scale() - 1.0).abs() <= f32::EPSILON
+        && (corner.settings.effective_n() - 2.0).abs() <= f32::EPSILON
 }
 
 /// 将全局圆角上下文应用到单个 GPU 图元实例（豁免 `PrimFlags::CORNER_EXEMPT` 与非圆角图元）。
@@ -3372,6 +3392,7 @@ impl SceneCollector {
         self.node_spans.clear();
         self.backdrops.clear();
         self.clip_stack.clear();
+        self.top_scroll_clip = None;
         self.focus_adorner_spans.clear();
         self.focus_adorner_contexts.clear();
         self.transform_stack.clear();
@@ -3382,6 +3403,7 @@ impl SceneCollector {
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
+        self.toast_tier_rects.clear();
         self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
@@ -3451,14 +3473,17 @@ impl SceneCollector {
             .iter()
             .flat_map(|(_, children)| children.iter().copied())
             .collect();
+        let mut seen_extra: FxHashSet<u64> = FxHashSet::default();
         for (parent, mut children) in groups {
             // 保留已挂在 `parent` 下的非世界树语义子节点（如 `sub_a11y` / `overlay.a11y`），
             // 避免 `set_children` 覆写子列表时将其从树中摘离沦为孤立节点。
+            // `moved` 已涵盖全部世界树子节点，配合 `seen_extra` 消除 `children.contains` 的 O(N^2) 检查。
+            seen_extra.clear();
             let existing: Vec<u64> = self.semantics.children_of(parent).to_vec();
             for child in existing {
                 if !moved.contains(&child)
-                    && !children.contains(&child)
                     && self.semantics.get(child).is_some()
+                    && seen_extra.insert(child)
                 {
                     children.push(child);
                 }
@@ -3566,22 +3591,31 @@ impl SceneCollector {
             bounds,
             kind,
         });
+        if kind == ClipKind::ScrollViewport {
+            self.top_scroll_clip = Some((index, bounds));
+        }
         index
     }
 
     /// 返回当前裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`；若无滚动祖先则返回 `None`。
     #[must_use]
-    pub fn active_scroll_clip(&self) -> Option<(u32, Rect)> {
-        self.clip_stack
-            .iter()
-            .rev()
-            .find(|entry| entry.kind == ClipKind::ScrollViewport)
-            .map(|entry| (entry.index, entry.bounds))
+    pub const fn active_scroll_clip(&self) -> Option<(u32, Rect)> {
+        self.top_scroll_clip
     }
 
     /// 关闭最内层裁剪作用域。
     pub fn pop_clip(&mut self) {
-        self.clip_stack.pop();
+        if matches!(
+            self.clip_stack.pop(),
+            Some(entry) if entry.kind == ClipKind::ScrollViewport
+        ) {
+            self.top_scroll_clip = self
+                .clip_stack
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == ClipKind::ScrollViewport)
+                .map(|entry| (entry.index, entry.bounds));
+        }
     }
 
     /// 为随后推入的所有控件开启变换作用域，直至调用 [`Self::pop_transform`]。
@@ -3839,47 +3873,89 @@ impl SceneCollector {
         self.push_with_owner(key, key, output);
     }
 
+    /// 单趟融合图元后处理并直接写入目标图元缓冲（透明/变换/裁剪/Z守卫/载荷重定位 + `max_z` 统计）。
+    #[expect(clippy::too_many_arguments)]
+    #[inline]
+    fn finalize_and_push_primitive(
+        &mut self,
+        mut primitive: GpuPrimitiveInstance,
+        is_canvas: bool,
+        span_key: u64,
+        scale_opacity: bool,
+        active_opacity: f32,
+        local_transform_base: Option<u32>,
+        active_transform_idx: Option<u32>,
+        local_clip_base: Option<u32>,
+        active_clip_idx: Option<u32>,
+        z_guard: Option<(u16, unbound_abi::ZBand)>,
+        payload_base: u32,
+        max_z: &mut u16,
+    ) {
+        let raw_z = primitive.depth_u16();
+        let final_z = if let Some((z_base, band)) = z_guard {
+            self.clamp_z_for_guard(span_key, z_base, band, raw_z)
+        } else {
+            raw_z
+        };
+        if scale_opacity {
+            let scaled = (primitive.opacity() * active_opacity).clamp(0.0, 1.0);
+            primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(final_z, scaled);
+        } else if final_z != raw_z {
+            primitive.z_and_opacity =
+                GpuPrimitiveInstance::pack_z_opacity(final_z, primitive.opacity());
+        }
+        if final_z > *max_z {
+            *max_z = final_z;
+        }
+
+        if let Some(base) = local_transform_base {
+            let raw_idx = primitive.transform_index();
+            if raw_idx != 0 {
+                let anim_bit = primitive.transform_idx & unbound_gpu::TRANSFORM_ANIMATED_BIT;
+                let mapped =
+                    base.saturating_add(raw_idx - 1) & unbound_gpu::data::TRANSFORM_INDEX_MASK;
+                primitive.transform_idx = anim_bit | mapped;
+            } else if let Some(transform_idx) = active_transform_idx {
+                primitive.transform_idx = transform_idx;
+            }
+        } else if let Some(transform_idx) =
+            active_transform_idx.filter(|_| primitive.transform_idx == 0)
+        {
+            primitive.transform_idx = transform_idx;
+        }
+
+        if primitive.clip_idx == CLIP_NONE {
+            if let Some(clip_idx) = active_clip_idx {
+                primitive.clip_idx = clip_idx;
+            }
+        } else if let Some(clip_base) = local_clip_base {
+            primitive.clip_idx = primitive.clip_idx.saturating_add(clip_base);
+        }
+
+        if payload_base != 0 {
+            primitive.extra_payload_idx = primitive.extra_payload_idx.saturating_add(payload_base);
+        }
+
+        if is_canvas {
+            self.canvas_primitives.push(primitive);
+        } else {
+            self.primitives.push(primitive);
+        }
+    }
+
     /// 追加控件输出：以 `span_key` 索引节点图元范围、语义与焦点，同时将全部命中热区归属至 `owner_key`。
     ///
     /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
     /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
-        for primitive in &mut output.primitives {
-            apply_corner_to_primitive(primitive, self.corner_context);
-        }
-        if !output.surfaces.is_empty() {
-            let active_transform = self.transform_stack.last().copied();
-            let mut surface_primitives = Vec::with_capacity(output.surfaces.len() * 2);
-            for mut chrome in output.surfaces.drain(..) {
-                if chrome.node == 0 {
-                    chrome.node = owner_key;
-                }
-                let resolved = chrome.resolve(self.surface_context);
-                surface_primitives.extend(resolved.primitives);
-                if let Some(mut backdrop) = resolved.backdrop {
-                    if let Some((_, affine)) = active_transform {
-                        backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
-                    }
-                    self.push_resolved_backdrop(backdrop);
-                }
-            }
-            if !surface_primitives.is_empty() {
-                surface_primitives.extend(output.primitives);
-                output.primitives = surface_primitives;
-            }
-        }
-
         let active_opacity = self.current_opacity();
-        if active_opacity < 0.9999 {
-            for primitive in &mut output.primitives {
-                let scaled = (primitive.opacity() * active_opacity).clamp(0.0, 1.0);
-                primitive.z_and_opacity =
-                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
-            }
-        }
-
+        let scale_opacity = active_opacity < 0.9999;
         let active_transform = self.transform_stack.last().copied();
-        if !output.transforms.is_empty() {
+        let active_transform_idx = active_transform.map(|(idx, _)| idx);
+
+        let local_transform_base = if output.transforms.is_empty() {
+            None
+        } else {
             if self.transforms.is_empty() {
                 self.transforms.push(GpuTransform::IDENTITY);
             }
@@ -3895,24 +3971,8 @@ impl SceneCollector {
                 };
                 self.transforms.push(composed);
             }
-            for primitive in &mut output.primitives {
-                let raw_idx = primitive.transform_index();
-                if raw_idx != 0 {
-                    let anim_bit = primitive.transform_idx & unbound_gpu::TRANSFORM_ANIMATED_BIT;
-                    let mapped =
-                        base.saturating_add(raw_idx - 1) & unbound_gpu::data::TRANSFORM_INDEX_MASK;
-                    primitive.transform_idx = anim_bit | mapped;
-                } else if let Some((transform_idx, _)) = active_transform {
-                    primitive.transform_idx = transform_idx;
-                }
-            }
-        } else if let Some((transform_idx, _)) = active_transform {
-            for primitive in &mut output.primitives {
-                if primitive.transform_idx == 0 {
-                    primitive.transform_idx = transform_idx;
-                }
-            }
-        }
+            Some(base)
+        };
         if let Some((_, affine)) = active_transform {
             if let Some(node) = output.a11y.as_mut() {
                 node.bounds = affine.transform_rect_bounds(&node.bounds);
@@ -3924,6 +3984,7 @@ impl SceneCollector {
             .last()
             .copied()
             .map(|entry| (entry.index, entry.bounds));
+        let active_clip_idx = active_clip.map(|(idx, _)| idx);
         let local_clip_base = if output.clips.is_empty() {
             None
         } else {
@@ -3947,31 +4008,14 @@ impl SceneCollector {
             Some(base)
         };
 
-        for primitive in &mut output.primitives {
-            if primitive.clip_idx == CLIP_NONE {
-                if let Some((clip_idx, _)) = active_clip {
-                    primitive.clip_idx = clip_idx;
-                }
-            } else if let Some(clip_base) = local_clip_base {
-                primitive.clip_idx = primitive.clip_idx.saturating_add(clip_base);
-            }
-        }
-
         if let Some((_, clip_rect)) = active_clip {
             if let Some(node) = output.a11y.as_mut() {
                 node.bounds = node.bounds.intersect(&clip_rect);
             }
         }
 
-        if let Some((z_base, band)) = self.active_z_guard {
-            for primitive in &mut output.primitives {
-                let raw_z = primitive.depth_u16();
-                let clamped_z = self.clamp_z_for_guard(span_key, z_base, band, raw_z);
-                if clamped_z != raw_z {
-                    primitive.z_and_opacity =
-                        GpuPrimitiveInstance::pack_z_opacity(clamped_z, primitive.opacity());
-                }
-            }
+        let z_guard = self.active_z_guard;
+        if let Some((z_base, band)) = z_guard {
             if let Some(hit) = output.hit.as_mut() {
                 hit.z = self.clamp_hit_z_for_guard(hit.node, z_base, band, hit.z);
             }
@@ -3996,48 +4040,101 @@ impl SceneCollector {
         // 这些索引。否则第二个标签的字形会读到第一个标签的 UV，每段文字
         // 都会渲染成其它文字的乱码混合。
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
-        if payload_base != 0 {
-            for primitive in &mut output.primitives {
-                primitive.extra_payload_idx =
-                    primitive.extra_payload_idx.saturating_add(payload_base);
+        let corner_ctx = self.corner_context;
+        let apply_corner = !is_identity_corner_context(corner_ctx);
+        let is_canvas = output.pass_layer == PassLayer::Canvas;
+        let expected_additional = output.primitives.len() + output.surfaces.len() * 2;
+        let start = if is_canvas {
+            self.canvas_primitives.reserve(expected_additional);
+            u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX)
+        } else {
+            self.primitives.reserve(expected_additional);
+            u32::try_from(self.primitives.len()).unwrap_or(u32::MAX)
+        };
+
+        let mut max_z: u16 = 0;
+
+        // 先按顺序直写 `surfaces` 解析图元（省去中间 `surface_primitives` 搬移），再单趟写入 `output.primitives`。
+        if !output.surfaces.is_empty() {
+            for mut chrome in output.surfaces.drain(..) {
+                if chrome.node == 0 {
+                    chrome.node = owner_key;
+                }
+                let resolved = chrome.resolve(self.surface_context);
+                for primitive in resolved.primitives {
+                    self.finalize_and_push_primitive(
+                        primitive,
+                        is_canvas,
+                        span_key,
+                        scale_opacity,
+                        active_opacity,
+                        local_transform_base,
+                        active_transform_idx,
+                        local_clip_base,
+                        active_clip_idx,
+                        z_guard,
+                        payload_base,
+                        &mut max_z,
+                    );
+                }
+                if let Some(mut backdrop) = resolved.backdrop {
+                    if let Some((_, affine)) = active_transform {
+                        backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
+                    }
+                    self.push_resolved_backdrop(backdrop);
+                }
             }
         }
 
-        let focus_band = if let Some((_, band)) = self.active_z_guard {
-            band
-        } else {
-            let max_z = output
-                .primitives
-                .iter()
-                .map(GpuPrimitiveInstance::depth_u16)
-                .max()
-                .unwrap_or(0);
-            unbound_abi::ZBand::classify(max_z)
-        };
-        let z_outer = focus_band.max();
-        let z_inner = z_outer.saturating_sub(1);
-        let focus_ctx = FocusAdornerContext {
-            scroll_clip: self.active_scroll_clip(),
-            active_clip_idx: active_clip.map(|(idx, _)| idx),
-            active_transform_idx: active_transform.map(|(idx, _)| idx),
-            active_transform: active_transform.map(|(_, affine)| affine),
-            z_inner,
-            z_outer,
-            opacity: active_opacity,
-        };
-        self.focus_adorner_contexts.insert(span_key, focus_ctx);
+        for mut primitive in output.primitives {
+            if apply_corner {
+                apply_corner_to_primitive(&mut primitive, corner_ctx);
+            }
+            self.finalize_and_push_primitive(
+                primitive,
+                is_canvas,
+                span_key,
+                scale_opacity,
+                active_opacity,
+                local_transform_base,
+                active_transform_idx,
+                local_clip_base,
+                active_clip_idx,
+                z_guard,
+                payload_base,
+                &mut max_z,
+            );
+        }
 
-        if output.pass_layer == PassLayer::Canvas {
-            let start = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
-            self.canvas_primitives.extend(output.primitives);
+        if is_canvas {
             let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
             self.canvas_node_spans.insert(span_key, (start, end));
         } else {
-            let start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            self.primitives.extend(output.primitives);
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.node_spans.insert(span_key, (start, end));
-            if let Some(focus_spec) = output.focus_visual {
+        }
+
+        // 仅当控件可聚焦或携带焦点装饰时记录 `focus_adorner_contexts`，避免大量静态装饰控件污染哈希表。
+        if output.focusable || output.focus_visual.is_some() {
+            let focus_band = if let Some((_, band)) = z_guard {
+                band
+            } else {
+                unbound_abi::ZBand::classify(max_z)
+            };
+            let z_outer = focus_band.max();
+            let z_inner = z_outer.saturating_sub(1);
+            let focus_ctx = FocusAdornerContext {
+                scroll_clip: self.active_scroll_clip(),
+                active_clip_idx,
+                active_transform_idx,
+                active_transform: active_transform.map(|(_, affine)| affine),
+                z_inner,
+                z_outer,
+                opacity: active_opacity,
+            };
+            self.focus_adorner_contexts.insert(span_key, focus_ctx);
+
+            if let Some(focus_spec) = output.focus_visual.filter(|_| !is_canvas) {
                 let adorner_prims =
                     build_focus_adorner_primitives_in_context(focus_spec, focus_ctx);
                 let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
@@ -4152,12 +4249,13 @@ impl SceneCollector {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别、嵌套层级与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
     fn allocate_overlay_z(
         &mut self,
         overlay_key: u64,
         kind: crate::overlay::OverlayKind,
         nested_level: u8,
+        screen_bounds: Rect,
     ) -> u16 {
         if overlay_key != 0 {
             if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
@@ -4209,6 +4307,32 @@ impl SceneCollector {
                     .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
                     .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
             }
+            crate::overlay::OverlayKind::Toast => {
+                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 基准 `split_z`，
+                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔。
+                let mut reused_z = None;
+                for (tier_z, rects) in &mut self.toast_tier_rects {
+                    if !rects
+                        .iter()
+                        .any(|existing| existing.intersects(&screen_bounds))
+                    {
+                        rects.push(screen_bounds);
+                        reused_z = Some(*tier_z);
+                        break;
+                    }
+                }
+                if let Some(tier_z) = reused_z {
+                    tier_z
+                } else {
+                    let slot = self.next_topmost_slot;
+                    self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                    let tier_z = unbound_abi::ZBand::TOP_MOST_BASE
+                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
+                        .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100));
+                    self.toast_tier_rects.push((tier_z, vec![screen_bounds]));
+                    tier_z
+                }
+            }
         };
         if overlay_key != 0 {
             self.overlay_z_alloc.insert(overlay_key, z);
@@ -4224,7 +4348,28 @@ impl SceneCollector {
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
     ) -> u16 {
-        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
+        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
+        let delta = if let Some((_, affine)) = active_transform {
+            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
+            let projected = affine.transform_rect_bounds(&origin_box).origin;
+            Vec2::new(
+                projected.x - overlay.bounds.origin.x,
+                projected.y - overlay.bounds.origin.y,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
+        if has_delta {
+            overlay.bounds = overlay.bounds.translate(delta);
+        }
+
+        let overlay_z = self.allocate_overlay_z(
+            overlay.key,
+            overlay.kind,
+            overlay.nested_level,
+            overlay.bounds,
+        );
         let had_explicit_backdrop = overlay.backdrop.is_some();
         for primitive in &mut overlay.primitives {
             apply_corner_to_primitive(primitive, self.corner_context);
@@ -4245,22 +4390,6 @@ impl SceneCollector {
             if overlay.backdrop.is_none() {
                 overlay.backdrop = resolved.backdrop;
             }
-        }
-
-        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
-        let delta = if let Some((_, affine)) = active_transform {
-            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
-            let projected = affine.transform_rect_bounds(&origin_box).origin;
-            Vec2::new(
-                projected.x - overlay.bounds.origin.x,
-                projected.y - overlay.bounds.origin.y,
-            )
-        } else {
-            Vec2::ZERO
-        };
-        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
-        if has_delta {
-            overlay.bounds = overlay.bounds.translate(delta);
         }
 
         // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
@@ -4408,6 +4537,9 @@ impl SceneCollector {
             }
             if has_delta {
                 backdrop.rect = backdrop.rect.translate(delta);
+            }
+            if active_opacity < 0.9999 {
+                backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
             }
             backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
             self.backdrops.push(backdrop);

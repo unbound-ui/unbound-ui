@@ -97,6 +97,8 @@ pub struct BackdropRequest {
     pub saturation: f32,
     /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
     pub corner_n: f32,
+    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，同步调制两 Pass 擦除与预乘合成）。
+    pub fade_opacity: f32,
 }
 
 impl BackdropRequest {
@@ -105,6 +107,18 @@ impl BackdropRequest {
     #[must_use]
     pub fn with_corner_n(mut self, n: f32) -> Self {
         self.corner_n = unbound_math::corner::canonicalize_corner_n(n);
+        self
+    }
+
+    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
+    #[inline]
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.fade_opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self
     }
 }
@@ -122,6 +136,7 @@ impl Default for BackdropRequest {
             noise_opacity: 0.0,
             saturation: 0.0,
             corner_n: unbound_math::corner::CORNER_N_ROUND,
+            fade_opacity: 1.0,
         }
     }
 }
@@ -1808,6 +1823,11 @@ impl BackdropBlurPipeline {
                 } else {
                     unbound_math::corner::CORNER_N_ROUND
                 };
+                let fade_opacity = if request.fade_opacity.is_finite() {
+                    request.fade_opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
                 let push = BackdropCompositePush {
                     rect: request.rect,
                     radii: request.corner_radii,
@@ -1818,6 +1838,7 @@ impl BackdropBlurPipeline {
                         request.saturation,
                         corner_n,
                     ],
+                    extra: [fade_opacity, 0.0, 0.0, 0.0],
                 };
                 device.cmd_push_constants(
                     cmd,
@@ -2240,5 +2261,18 @@ mod tests {
         let pipeline = BackdropBlurPipeline::new();
         assert_eq!(pipeline.last_frame_stats(), BackdropBlurStats::default());
         assert_eq!(pipeline.last_frame_kawase_pyramid_count(), 0);
+    }
+    #[test]
+    fn backdrop_request_fade_opacity_defaults_to_one_and_clamps() {
+        let default_req = BackdropRequest::default();
+        assert!((default_req.fade_opacity - 1.0).abs() < 1e-6);
+
+        let half = default_req.with_opacity(0.45);
+        assert!((half.fade_opacity - 0.45).abs() < 1e-6);
+
+        assert_eq!(default_req.with_opacity(-0.5).fade_opacity, 0.0);
+        assert_eq!(default_req.with_opacity(1.8).fade_opacity, 1.0);
+        assert_eq!(default_req.with_opacity(f32::NAN).fade_opacity, 1.0);
+        assert_eq!(default_req.with_opacity(f32::INFINITY).fade_opacity, 1.0);
     }
 }

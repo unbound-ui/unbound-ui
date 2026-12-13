@@ -5,9 +5,9 @@
 //
 // 通过特化常量 `BACKDROP_PASS_MODE` 复用同一片元着色器模块：
 // - Pass 1（`BACKDROP_PASS_MODE == 1u`，`backdrop_erase`）：
-//   仅计算圆角矩形 SDF 覆盖率 `cov = clamp(0.5 - sd, 0.0, 1.0)` 并输出
-//   `vec4(0.0, 0.0, 0.0, cov)`，配合 Color/Alpha 均为 `ZERO / ONE_MINUS_SRC_ALPHA`
-//   的混合状态将圆角内原始未模糊像素擦除为 `dst * (1 - cov)`；
+//   计算圆角矩形 SDF 覆盖率与淡入淡出权重 `eff_cov = cov * fade_opacity` 并输出
+//   `vec4(0.0, 0.0, 0.0, eff_cov)`，配合 Color/Alpha 均为 `ZERO / ONE_MINUS_SRC_ALPHA`
+//   的混合状态将圆角内原始未模糊像素擦除为 `dst * (1 - cov * fade_opacity)`；
 // - Pass 2（`BACKDROP_PASS_MODE == 0u`，`backdrop_composite`）：
 //   采样全分辨率模糊背景，依次完成：
 //   1. 预乘 Alpha 感知背景还原（兼容实底内容与透明 DWM Mica/Tabbed 后景穿透区）；
@@ -16,9 +16,9 @@
 //      将明度收敛至目标色调可读区间；
 //   4. 色调叠层（Tint Overlay）与透明后景连续 Alpha 混合；
 //   5. 屏幕空间 Interleaved Gradient Noise 微噪点，消除深色渐变色带；
-//   6. 输出预乘 `vec4(srgb_to_linear(final_srgb) * effective_alpha * cov, effective_alpha * cov)`
-//      （纯模糊回退分支输出 `texel * cov`），配合 Color/Alpha 均为 `ONE / ONE` 的
-//      混合状态得到精确 `dst * (1 - cov) + src_premul * cov`。
+//   6. 输出预乘 `vec4(srgb_to_linear(final_srgb) * effective_alpha * eff_cov, effective_alpha * eff_cov)`
+//      （纯模糊回退分支输出 `texel * eff_cov`），配合 Color/Alpha 均为 `ONE / ONE` 的
+//      混合状态得到精确 `dst * (1 - cov * fade_opacity) + src_premul * cov * fade_opacity`。
 // ---------------------------------------------------------------------------
 
 layout(constant_id = 0) const uint BACKDROP_PASS_MODE = 0u;
@@ -39,6 +39,8 @@ layout(push_constant) uniform BackdropCompositePush {
     vec4 tint_color;
     // 物理材质参数：x = luminosity_opacity，y = noise_opacity，z = saturation，w = corner_n（<= 0 回退 2.0）。
     vec4 params;
+    // 扩展调制参数：x = fade_opacity（整体淡入淡出透明度 [0.0, 1.0]），yzw 保留为 0。
+    vec4 extra;
 } pc;
 
 // 与 `common.glsl` / `unbound_math::sd_superellipse_box` 严格一致的超椭圆圆角矩形 SDF。
@@ -115,12 +117,14 @@ void main() {
     float corner_n = (pc.params.w > 0.0) ? pc.params.w : 2.0;
     float sd = sd_superellipse_box(gl_FragCoord.xy - center, pc.rect.zw * 0.5, pc.radii, corner_n);
     float cov = clamp(0.5 - sd, 0.0, 1.0);
-    if (cov <= 0.0) {
+    float fade_op = clamp(pc.extra.x, 0.0, 1.0);
+    float eff_cov = cov * fade_op;
+    if (eff_cov <= 0.0) {
         discard;
     }
 
     if (BACKDROP_PASS_MODE == BACKDROP_PASS_ERASE) {
-        out_color = vec4(0.0, 0.0, 0.0, cov);
+        out_color = vec4(0.0, 0.0, 0.0, eff_cov);
         return;
     }
 
@@ -133,7 +137,7 @@ void main() {
     float sat = pc.params.z;
 
     if (tint_op <= 0.0 && lum_op <= 0.0 && noise_op <= 0.0 && sat <= 0.0) {
-        out_color = texel * cov;
+        out_color = texel * eff_cov;
         return;
     }
 
@@ -174,6 +178,6 @@ void main() {
     // 既彻底消除未模糊 `SHARP_DST` 透射，又保留 DWM 云母通透感与圆角几何 AA。
     float translucent_alpha = clamp(tint_op + lum_op * 0.25, 0.58, 0.84);
     float effective_alpha = mix(translucent_alpha, 1.0, bg_cov);
-    float out_alpha = effective_alpha * cov;
+    float out_alpha = effective_alpha * eff_cov;
     out_color = vec4(srgb_to_linear(final_srgb) * out_alpha, out_alpha);
 }

@@ -863,26 +863,34 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         atlas.begin_frame((idx + 1) as u64);
 
         let mut def_out = emit_alert(10, &default_alert, &[], control_state(disabled));
-        assert!(
-            def_out.icons.is_empty(),
-            "default AlertDesc must not emit WidgetIcon commands"
+        assert_eq!(
+            def_out.icons.len(),
+            1,
+            "default copyable AlertDesc must emit only the compact copy FluentIcon::Copy command"
+        );
+        assert_eq!(
+            def_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
         );
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_out);
         default_alert_counts.push(def_out.primitives.len());
-        assert_eq!(def_out.primitives.len(), 8);
+        assert_eq!(def_out.primitives.len(), 7);
 
         let mut ov_out = emit_alert(11, &override_alert, &[], control_state(disabled));
-        assert_eq!(ov_out.icons.len(), 1);
+        assert_eq!(ov_out.icons.len(), 2);
         assert_eq!(ov_out.icons[0].options.disabled, disabled);
+        assert_eq!(ov_out.icons[1].source, IconSource::fluent(FluentIcon::Copy));
+        assert_eq!(ov_out.icons[1].options.disabled, disabled);
         let pre_len = ov_out.primitives.len();
-        assert_eq!(pre_len, 5);
+        assert_eq!(pre_len, 3);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_out);
         override_alert_counts.push(ov_out.primitives.len());
-        assert_eq!(ov_out.primitives.len(), 6);
+        assert_eq!(ov_out.primitives.len(), 5);
+        assert_eq!(ov_out.primitives[pre_len + 1].prim_type(), PrimType::Glyph);
 
         let icon_prim = &ov_out.primitives[pre_len];
         if high_contrast {
@@ -906,13 +914,14 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
     assert!(default_alert_counts.windows(2).all(|w| w[0] == w[1]));
     assert!(override_alert_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 2. ToastEntry：默认 Severity vs 覆写 FluentColorIcon。
-    let toast_rect = Rect::new(900.0, 600.0, 320.0, 64.0);
-    let mut default_toast = ToastEntry::new(20, "Sync finished", Severity::Success);
+    // 2. ToastEntry：默认语义图标 vs 覆写 FluentColorIcon（顶层 OverlaySurface::toast 通道）。
+    let toast_rect = Rect::new(900.0, 600.0, 320.0, 68.0);
+    let mut default_toast = ToastEntry::new(20, "Sync finished", Severity::Success).copyable(true);
     default_toast.y_spring.value = 0.0;
     default_toast.opacity_spring.value = 1.0;
 
     let mut override_toast = ToastEntry::new(21, "Sync finished", Severity::Success)
+        .copyable(true)
         .with_icon(FluentColorIcon::TaskCenter);
     override_toast.y_spring.value = 0.0;
     override_toast.opacity_spring.value = 1.0;
@@ -923,15 +932,26 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         atlas.begin_frame((idx + 20) as u64);
 
         let mut def_res = emit_toast(20, &default_toast, toast_rect, &[], control_state(disabled));
-        assert!(
-            def_res.output.icons.is_empty(),
-            "default ToastEntry must not emit WidgetIcon commands"
+        let def_ov = &def_res.output.overlays[0];
+        assert_eq!(
+            def_ov.icons.len(),
+            3,
+            "copyable ToastEntry must emit leading semantic icon + close icon + copy icon"
         );
+        assert_eq!(
+            def_ov.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
+        assert_eq!(
+            def_ov.icons[1].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert_eq!(def_ov.icons[2].source, IconSource::fluent(FluentIcon::Copy));
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_res.output);
-        default_toast_counts.push(def_res.output.primitives.len());
-        assert_eq!(def_res.output.primitives.len(), 9);
+        default_toast_counts.push(def_res.output.overlays[0].primitives.len());
+        assert_eq!(def_res.output.overlays[0].primitives.len(), 5);
 
         let mut ov_res = emit_toast(
             21,
@@ -940,17 +960,31 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             &[],
             control_state(disabled),
         );
-        assert_eq!(ov_res.output.icons.len(), 1);
-        assert_eq!(ov_res.output.icons[0].options.disabled, disabled);
-        let pre_len = ov_res.output.primitives.len();
-        assert_eq!(pre_len, 8);
+        let ov_surface = &ov_res.output.overlays[0];
+        assert_eq!(ov_surface.icons.len(), 3);
+        assert_eq!(ov_surface.icons[0].options.disabled, disabled);
+        assert_eq!(
+            ov_surface.icons[1].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert_eq!(
+            ov_surface.icons[2].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        assert_eq!(ov_surface.icons[2].options.disabled, disabled);
+        let pre_len = ov_surface.primitives.len();
+        assert_eq!(pre_len, 2);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_res.output);
-        override_toast_counts.push(ov_res.output.primitives.len());
-        assert_eq!(ov_res.output.primitives.len(), 9);
+        override_toast_counts.push(ov_res.output.overlays[0].primitives.len());
+        assert_eq!(ov_res.output.overlays[0].primitives.len(), 5);
+        assert_eq!(
+            ov_res.output.overlays[0].primitives[pre_len + 2].prim_type(),
+            PrimType::Glyph
+        );
 
-        let icon_prim = &ov_res.output.primitives[pre_len];
+        let icon_prim = &ov_res.output.overlays[0].primitives[pre_len];
         if high_contrast {
             assert_eq!(icon_prim.prim_type(), PrimType::Glyph);
             let expected = if disabled {
@@ -976,4 +1010,125 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         WidgetIcon::from(FluentColorIcon::TaskCenter),
         WidgetIcon::fluent_color(FluentColorIcon::TaskCenter)
     );
+}
+
+#[test]
+fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
+    use unbound_widgets::banner::{BannerDesc, emit_banner};
+    use unbound_widgets::callout::{CalloutDesc, CalloutState, emit_callout};
+    use unbound_widgets::growl::{GrowlDesc, GrowlSeverity, emit_growl};
+
+    let rect = Rect::new(0.0, 0.0, 420.0, 64.0);
+    let mut atlas = IconAtlas::new();
+    let scenarios = [(false, false), (true, false), (false, true), (true, true)];
+
+    for (name, emit_fn) in [
+        (
+            "Alert",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = AlertDesc::new(rect, Severity::Info, "Notice");
+                desc.copied = copied;
+                emit_alert(1, &desc, &[], ctrl)
+            }) as Box<dyn Fn(bool, ControlState) -> unbound_widgets::WidgetOutput>,
+        ),
+        (
+            "Banner",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = BannerDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_banner(2, &desc, ctrl, &[])
+            }),
+        ),
+        (
+            "Callout",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = CalloutDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_callout(3, &desc, &CalloutState::new(), ctrl)
+            }),
+        ),
+        (
+            "Growl",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = GrowlDesc::new(rect, GrowlSeverity::Info, "Notice", "Detail");
+                desc.copied = copied;
+                emit_growl(4, &desc, ctrl)
+            }),
+        ),
+        (
+            "Toast",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut entry = ToastEntry::new(5, "Notice", Severity::Info).copyable(true);
+                entry.copied = copied;
+                entry.y_spring.value = 0.0;
+                entry.opacity_spring.value = 1.0;
+                emit_toast(5, &entry, rect, &[], ctrl).output
+            }),
+        ),
+    ] {
+        let mut raw_counts = Vec::new();
+        let mut resolved_counts = Vec::new();
+        for copied in [false, true] {
+            let expected_icon = if copied {
+                FluentIcon::Check
+            } else {
+                FluentIcon::Copy
+            };
+            for (idx, (disabled, high_contrast)) in scenarios.into_iter().enumerate() {
+                atlas.begin_frame((idx + 100) as u64);
+                let mut out = emit_fn(copied, control_state(disabled));
+                let is_overlay = !out.overlays.is_empty();
+                let (pre_len, icon_count) = if is_overlay {
+                    let ov = &out.overlays[0];
+                    assert!(
+                        ov.icons
+                            .iter()
+                            .any(|ic| ic.source == IconSource::fluent(expected_icon)),
+                        "{name} (copied={copied}) overlay must emit {expected_icon:?}"
+                    );
+                    (ov.primitives.len(), ov.icons.len())
+                } else {
+                    assert_eq!(
+                        out.icons.len(),
+                        1,
+                        "{name} (copied={copied}) must emit exactly 1 copy icon command"
+                    );
+                    assert_eq!(
+                        out.icons[0].source,
+                        IconSource::fluent(expected_icon),
+                        "{name} (copied={copied}) must emit {expected_icon:?}"
+                    );
+                    (out.primitives.len(), out.icons.len())
+                };
+                raw_counts.push(pre_len);
+                IconEmitContext::new(&mut atlas, 1.0)
+                    .with_high_contrast(high_contrast)
+                    .resolve_widget_output(&mut out);
+                let prims = if is_overlay {
+                    &out.overlays[0].primitives
+                } else {
+                    &out.primitives
+                };
+                assert_eq!(
+                    prims.len(),
+                    pre_len + icon_count,
+                    "{name} (copied={copied}) icons must resolve to 1 glyph primitive each"
+                );
+                assert_eq!(
+                    prims[pre_len + icon_count - 1].prim_type(),
+                    PrimType::Glyph,
+                    "{name} copy icon must stay monochrome (ADR-0078)"
+                );
+                resolved_counts.push(prims.len());
+            }
+        }
+        assert!(
+            raw_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} raw primitive counts diverged across copied/disabled states: {raw_counts:?}"
+        );
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} resolved primitive counts diverged across copied/disabled/HC states: {resolved_counts:?}"
+        );
+    }
 }

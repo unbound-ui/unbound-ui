@@ -22,7 +22,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use taffy::AvailableSpace;
 use taffy::prelude::*;
 use taffy::{Layout, LayoutInput, LayoutOutput, TaffyTree};
-use unbound_abi::{Align, Dim, DimUnit, Display, FlexDirection, Justify, NodeFlags, Position};
+use unbound_abi::{
+    Align, Dim, DimUnit, Display, Edges, FlexDirection, Justify, NodeFlags, Position, RawNodeDesc,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_world::{NodeId, UiWorld};
 
@@ -183,7 +185,11 @@ pub fn style_for(world: &UiWorld, id: NodeId) -> Style {
     let Some(node) = world.get(id) else {
         return Style::default();
     };
-    let d = &node.desc;
+    style_for_desc(&node.desc)
+}
+
+/// 直接基于 `RawNodeDesc` 构造 Taffy 样式，供热路径避免重复查询世界树。
+fn style_for_desc(d: &RawNodeDesc) -> Style {
     let clips_x = d.is_clipping() || d.has(NodeFlags::SCROLL_X);
     let clips_y = d.is_clipping() || d.has(NodeFlags::SCROLL_Y);
     let mut style = Style {
@@ -380,26 +386,27 @@ fn rect_of(layout: &Layout) -> Rect {
     )
 }
 
-/// 非递归的前序遍历，依次产出 `(node, children)`。
-fn preorder(world: &UiWorld, root: NodeId) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    let mut stack = vec![root];
+/// 非递归前序遍历，将 `root` 子树节点按前序写入复用的 `out` 缓冲区，避免逐节点分配临时 `Vec`。
+fn preorder_into(world: &UiWorld, root: NodeId, out: &mut Vec<NodeId>, stack: &mut Vec<NodeId>) {
+    out.clear();
+    stack.clear();
+    if world.get(root).is_none() {
+        return;
+    }
+    stack.push(root);
     while let Some(id) = stack.pop() {
         out.push(id);
-        let mut kids = Vec::new();
+        let start = stack.len();
         let mut child = world.get(id).map(|n| n.first_child);
         while let Some(c) = child {
             if c.is_none() {
                 break;
             }
-            kids.push(c);
+            stack.push(c);
             child = world.get(c).map(|n| n.next_sibling);
         }
-        for c in kids.into_iter().rev() {
-            stack.push(c);
-        }
+        stack[start..].reverse();
     }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -417,9 +424,156 @@ fn hash_text(text: Option<&str>) -> u64 {
     hasher.finish()
 }
 
-/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹、通用测量指纹与子列表缓存。
+/// 影响 `style_for_desc` 输出的 `RawNodeDesc` 标志位掩码。
+const LAYOUT_STYLE_FLAGS_MASK: u32 = NodeFlags::CLIP.bits()
+    | NodeFlags::SCROLL_X.bits()
+    | NodeFlags::SCROLL_Y.bits()
+    | NodeFlags::WRAP.bits();
+
+/// 网格容器的显式轨道快照，仅 `Display::Grid` 节点按需分配。
+struct GridTracksKey {
+    cols: [Dim; 8],
+    rows: [Dim; 8],
+    col_count: u8,
+    row_count: u8,
+}
+
+/// 节点描述符中影响 `taffy::Style` 生成的轻量级布局快照。
+///
+/// 仅当布局相关字段与缓存快照不一致时才调用 `style_for_desc` 构建 `taffy::Style`，
+/// 避免每帧对未变更节点重复构造/克隆大体积 `Style` 及网格轨道 `Vec`。
+struct LayoutStyleKey {
+    width: Dim,
+    height: Dim,
+    min_width: Dim,
+    min_height: Dim,
+    max_width: Dim,
+    max_height: Dim,
+    padding: Edges,
+    margin: Edges,
+    inset: Edges,
+    gap_row: f32,
+    gap_column: f32,
+    flex_grow: f32,
+    flex_shrink: f32,
+    flex_basis: Dim,
+    aspect_ratio: f32,
+    border_width: f32,
+    display: u8,
+    direction: u8,
+    align_items: u8,
+    align_self: u8,
+    justify: u8,
+    position: u8,
+    layout_flags: u32,
+    grid_col_start: i16,
+    grid_row_start: i16,
+    grid_col_span: u8,
+    grid_row_span: u8,
+    /// 仅当 `display == Display::Grid` 时保存网格轨道定义。
+    grid_tracks: Option<Box<GridTracksKey>>,
+}
+
+impl LayoutStyleKey {
+    fn from_desc(d: &RawNodeDesc) -> Self {
+        let grid_tracks = if d.display_kind() == Display::Grid {
+            Some(Box::new(GridTracksKey {
+                cols: d.grid_cols,
+                rows: d.grid_rows,
+                col_count: d.grid_col_count,
+                row_count: d.grid_row_count,
+            }))
+        } else {
+            None
+        };
+        Self {
+            width: d.width,
+            height: d.height,
+            min_width: d.min_width,
+            min_height: d.min_height,
+            max_width: d.max_width,
+            max_height: d.max_height,
+            padding: d.padding,
+            margin: d.margin,
+            inset: d.inset,
+            gap_row: d.gap_row,
+            gap_column: d.gap_column,
+            flex_grow: d.flex_grow,
+            flex_shrink: d.flex_shrink,
+            flex_basis: d.flex_basis,
+            aspect_ratio: d.aspect_ratio,
+            border_width: d.border_width,
+            display: d.display,
+            direction: d.direction,
+            align_items: d.align_items,
+            align_self: d.align_self,
+            justify: d.justify,
+            position: d.position,
+            layout_flags: d.flags & LAYOUT_STYLE_FLAGS_MASK,
+            grid_col_start: d.grid_col_start,
+            grid_row_start: d.grid_row_start,
+            grid_col_span: d.grid_col_span,
+            grid_row_span: d.grid_row_span,
+            grid_tracks,
+        }
+    }
+
+    /// 精确比对 `RawNodeDesc` 中所有参与 `style_for_desc` 计算的字段，避免漏更新。
+    fn matches_desc(&self, d: &RawNodeDesc) -> bool {
+        if self.width != d.width
+            || self.height != d.height
+            || self.min_width != d.min_width
+            || self.min_height != d.min_height
+            || self.max_width != d.max_width
+            || self.max_height != d.max_height
+            || self.padding != d.padding
+            || self.margin != d.margin
+            || self.inset != d.inset
+            || self.gap_row.to_bits() != d.gap_row.to_bits()
+            || self.gap_column.to_bits() != d.gap_column.to_bits()
+            || self.flex_grow.to_bits() != d.flex_grow.to_bits()
+            || self.flex_shrink.to_bits() != d.flex_shrink.to_bits()
+            || self.flex_basis != d.flex_basis
+            || self.aspect_ratio.to_bits() != d.aspect_ratio.to_bits()
+            || self.border_width.to_bits() != d.border_width.to_bits()
+            || self.display != d.display
+            || self.direction != d.direction
+            || self.align_items != d.align_items
+            || self.align_self != d.align_self
+            || self.justify != d.justify
+            || self.position != d.position
+            || self.layout_flags != (d.flags & LAYOUT_STYLE_FLAGS_MASK)
+            || self.grid_col_start != d.grid_col_start
+            || self.grid_row_start != d.grid_row_start
+            || self.grid_col_span != d.grid_col_span
+            || self.grid_row_span != d.grid_row_span
+        {
+            return false;
+        }
+        if d.display_kind() == Display::Grid {
+            let Some(tracks) = self.grid_tracks.as_deref() else {
+                return false;
+            };
+            let cols = usize::from(d.grid_col_count).min(d.grid_cols.len());
+            let rows = usize::from(d.grid_row_count).min(d.grid_rows.len());
+            tracks.col_count == d.grid_col_count
+                && tracks.row_count == d.grid_row_count
+                && tracks.cols[..cols] == d.grid_cols[..cols]
+                && tracks.rows[..rows] == d.grid_rows[..rows]
+        } else {
+            self.grid_tracks.is_none()
+        }
+    }
+
+    #[inline]
+    fn is_absolute(&self) -> bool {
+        Position::from_u8(self.position) == Position::Absolute
+    }
+}
+
+/// 节点最近一次同步到 Taffy 的布局样式快照、固有测量尺寸、文本指纹、通用测量指纹与子列表缓存。
 struct NodeSyncCache {
-    style: Style,
+    layout_key: LayoutStyleKey,
     measure: Option<Vec2>,
     text_hash: u64,
     measure_fingerprint: u64,
@@ -445,6 +599,16 @@ pub struct LayoutEngine {
     rects: FxHashMap<NodeId, Rect>,
     /// 上一次 `collect` 访问过的节点列表，在多次求解间复用以减少分配。
     changed: Vec<NodeId>,
+    /// 复用的前序遍历结果缓冲区，避免每帧重复分配。
+    scratch_order: Vec<NodeId>,
+    /// 复用的前序遍历显式栈缓冲区，避免每帧重复分配。
+    scratch_stack: Vec<NodeId>,
+    /// 复用的存活节点集合缓冲区，避免每帧重建 `FxHashSet`。
+    scratch_live: FxHashSet<NodeId>,
+    /// 复用的子节点 Taffy ID 缓冲区，避免同步阶段逐节点分配 `Vec`。
+    scratch_children: Vec<taffy::NodeId>,
+    /// 复用的死节点检测缓冲区，避免全树同步时每帧分配 `Vec`。
+    scratch_dead: Vec<NodeId>,
 }
 
 impl Default for LayoutEngine {
@@ -470,6 +634,11 @@ impl LayoutEngine {
             cache: FxHashMap::default(),
             rects: FxHashMap::default(),
             changed: Vec::new(),
+            scratch_order: Vec::new(),
+            scratch_stack: Vec::new(),
+            scratch_live: FxHashSet::default(),
+            scratch_children: Vec::new(),
+            scratch_dead: Vec::new(),
         }
     }
 
@@ -479,6 +648,12 @@ impl LayoutEngine {
         self.map.clear();
         self.cache.clear();
         self.rects.clear();
+        self.changed.clear();
+        self.scratch_order.clear();
+        self.scratch_stack.clear();
+        self.scratch_live.clear();
+        self.scratch_children.clear();
+        self.scratch_dead.clear();
     }
 
     #[must_use]
@@ -493,23 +668,32 @@ impl LayoutEngine {
     /// 会在未重跑定位流程的包含块中残留失效 `SlotMap` 键；整树单次重建可一次性消除悬空引用，
     /// 同时避免旧实现中“先全量同步再销毁重插”的 2 倍构建开销。
     fn rebuild_tree(&mut self, world: &UiWorld, root: NodeId) {
-        let order = preorder(world, root);
-        let live: FxHashSet<NodeId> = order.iter().copied().collect();
+        preorder_into(
+            world,
+            root,
+            &mut self.scratch_order,
+            &mut self.scratch_stack,
+        );
+        self.scratch_live.clear();
+        self.scratch_live.extend(self.scratch_order.iter().copied());
         self.taffy = new_taffy_tree();
         self.map.clear();
         self.cache.clear();
         self.rects.clear();
-        for id in &order {
-            let style = style_for(world, *id);
-            let measure = world.get(*id).and_then(|n| n.measure);
-            let text_hash = hash_text(world.text(*id));
-            let measure_fingerprint = world.measure_fingerprint(*id);
-            if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
-                self.map.insert(*id, t);
+        for &id in &self.scratch_order {
+            let Some(node) = world.get(id) else {
+                continue;
+            };
+            let style = style_for_desc(&node.desc);
+            let measure = node.measure;
+            let text_hash = hash_text(world.text(id));
+            let measure_fingerprint = node.measure_fingerprint;
+            if let Ok(t) = self.taffy.new_leaf_with_context(style, id) {
+                self.map.insert(id, t);
                 self.cache.insert(
-                    *id,
+                    id,
                     NodeSyncCache {
-                        style,
+                        layout_key: LayoutStyleKey::from_desc(&node.desc),
                         measure,
                         text_hash,
                         measure_fingerprint,
@@ -518,19 +702,22 @@ impl LayoutEngine {
                 );
             }
         }
-        for id in &order {
-            let Some(t) = self.map.get(id).copied() else {
+        for &id in &self.scratch_order {
+            let Some(t) = self.map.get(&id).copied() else {
                 continue;
             };
-            let kids: Vec<taffy::NodeId> = world
-                .children(*id)
-                .filter(|c| live.contains(c))
-                .filter_map(|c| self.map.get(&c).copied())
-                .collect();
-            if !kids.is_empty() {
-                let _ = self.taffy.set_children(t, &kids);
-                if let Some(cached) = self.cache.get_mut(id) {
-                    cached.children = kids;
+            self.scratch_children.clear();
+            self.scratch_children.extend(
+                world
+                    .children(id)
+                    .filter(|c| self.scratch_live.contains(c))
+                    .filter_map(|c| self.map.get(&c).copied()),
+            );
+            if !self.scratch_children.is_empty() {
+                let _ = self.taffy.set_children(t, &self.scratch_children);
+                if let Some(cached) = self.cache.get_mut(&id) {
+                    cached.children.clear();
+                    cached.children.extend_from_slice(&self.scratch_children);
                 }
             }
         }
@@ -539,37 +726,45 @@ impl LayoutEngine {
     /// 增量同步世界树节点到 Taffy：仅在样式、固有测量尺寸、文本内容或子节点列表实际变化时
     /// 写入 Taffy，以保留 Taffy 内部布局缓存并避免无关子树失效。
     pub fn sync(&mut self, world: &UiWorld, root: NodeId) {
-        let dead: Vec<NodeId> = self
-            .map
-            .keys()
-            .filter(|id| !world.contains(**id))
-            .copied()
-            .collect();
-        let dead_has_absolute = dead.iter().any(|id| {
-            self.cache
-                .get(id)
-                .is_some_and(|c| c.style.position == taffy::Position::Absolute)
-        });
-        if dead_has_absolute {
-            // 被移除节点含绝对定位项时直接以世界根节点重建一次，防止包含块 `hoisted_children`
-            // 残留悬空键，同时避免子树 `sync` 丢失其余分支。
-            self.rebuild_tree(world, world.root());
-            return;
+        let is_full_tree = root == world.root();
+        if is_full_tree {
+            self.scratch_dead.clear();
+            self.scratch_dead
+                .extend(self.map.keys().copied().filter(|id| !world.contains(*id)));
+            let dead_has_absolute = self.scratch_dead.iter().any(|id| {
+                self.cache
+                    .get(id)
+                    .is_some_and(|c| c.layout_key.is_absolute())
+            });
+            if dead_has_absolute {
+                // 被移除节点含绝对定位项时直接以世界根节点重建一次，防止包含块 `hoisted_children`
+                // 残留悬空键，同时避免子树 `sync` 丢失其余分支。
+                self.rebuild_tree(world, world.root());
+                return;
+            }
         }
 
-        let order = preorder(world, root);
-        // 第一阶段：创建缺失节点，并仅在样式、固有测量或文本变更时更新/标脏。
-        for id in &order {
-            let style = style_for(world, *id);
-            let measure = world.get(*id).and_then(|n| n.measure);
-            let text_hash = hash_text(world.text(*id));
-            let measure_fingerprint = world.measure_fingerprint(*id);
-            match self.map.get(id).copied() {
+        preorder_into(
+            world,
+            root,
+            &mut self.scratch_order,
+            &mut self.scratch_stack,
+        );
+        // 第一阶段：创建缺失节点，并仅在布局样式快照、固有测量或文本变更时更新/标脏。
+        for &id in &self.scratch_order {
+            let Some(node) = world.get(id) else {
+                continue;
+            };
+            let measure = node.measure;
+            let text_hash = hash_text(world.text(id));
+            let measure_fingerprint = node.measure_fingerprint;
+            match self.map.get(&id).copied() {
                 Some(t) => {
-                    if let Some(cached) = self.cache.get_mut(id) {
-                        if cached.style != style {
-                            let _ = self.taffy.set_style(t, style.clone());
-                            cached.style = style;
+                    if let Some(cached) = self.cache.get_mut(&id) {
+                        if !cached.layout_key.matches_desc(&node.desc) {
+                            let style = style_for_desc(&node.desc);
+                            let _ = self.taffy.set_style(t, style);
+                            cached.layout_key = LayoutStyleKey::from_desc(&node.desc);
                             cached.measure = measure;
                             cached.text_hash = text_hash;
                             cached.measure_fingerprint = measure_fingerprint;
@@ -583,11 +778,12 @@ impl LayoutEngine {
                             cached.measure_fingerprint = measure_fingerprint;
                         }
                     } else {
-                        let _ = self.taffy.set_style(t, style.clone());
+                        let style = style_for_desc(&node.desc);
+                        let _ = self.taffy.set_style(t, style);
                         self.cache.insert(
-                            *id,
+                            id,
                             NodeSyncCache {
-                                style,
+                                layout_key: LayoutStyleKey::from_desc(&node.desc),
                                 measure,
                                 text_hash,
                                 measure_fingerprint,
@@ -597,12 +793,13 @@ impl LayoutEngine {
                     }
                 }
                 None => {
-                    if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
-                        self.map.insert(*id, t);
+                    let style = style_for_desc(&node.desc);
+                    if let Ok(t) = self.taffy.new_leaf_with_context(style, id) {
+                        self.map.insert(id, t);
                         self.cache.insert(
-                            *id,
+                            id,
                             NodeSyncCache {
-                                style,
+                                layout_key: LayoutStyleKey::from_desc(&node.desc),
                                 measure,
                                 text_hash,
                                 measure_fingerprint,
@@ -616,35 +813,41 @@ impl LayoutEngine {
 
         // 第二阶段：在所有存活节点均已创建后，仅在子列表实际变化时更新父子关系。
         // 只挂接本次遍历实际到达的存活节点，防止第三阶段清理前把死节点挂入 Taffy。
-        let live: FxHashSet<NodeId> = order.iter().copied().collect();
-        for id in &order {
-            let Some(t) = self.map.get(id).copied() else {
+        self.scratch_live.clear();
+        self.scratch_live.extend(self.scratch_order.iter().copied());
+        for &id in &self.scratch_order {
+            let Some(t) = self.map.get(&id).copied() else {
                 continue;
             };
-            let kids: Vec<taffy::NodeId> = world
-                .children(*id)
-                .filter(|c| live.contains(c))
-                .filter_map(|c| self.map.get(&c).copied())
-                .collect();
+            self.scratch_children.clear();
+            self.scratch_children.extend(
+                world
+                    .children(id)
+                    .filter(|c| self.scratch_live.contains(c))
+                    .filter_map(|c| self.map.get(&c).copied()),
+            );
             let unchanged = self
                 .cache
-                .get(id)
-                .is_some_and(|cached| cached.children == kids);
+                .get(&id)
+                .is_some_and(|cached| cached.children == self.scratch_children);
             if !unchanged {
-                let _ = self.taffy.set_children(t, &kids);
-                if let Some(cached) = self.cache.get_mut(id) {
-                    cached.children = kids;
+                let _ = self.taffy.set_children(t, &self.scratch_children);
+                if let Some(cached) = self.cache.get_mut(&id) {
+                    cached.children.clear();
+                    cached.children.extend_from_slice(&self.scratch_children);
                 }
             }
         }
 
-        // 第三阶段：增量移除已离开世界树的非绝对定位节点并清理对应缓存与脏矩形。
-        for id in &dead {
-            if let Some(taffy_id) = self.map.remove(id) {
-                let _ = self.taffy.remove(taffy_id);
+        // 第三阶段：仅全树同步时增量移除已离开世界树的非绝对定位节点并清理对应缓存与脏矩形。
+        if is_full_tree {
+            for &id in &self.scratch_dead {
+                if let Some(taffy_id) = self.map.remove(&id) {
+                    let _ = self.taffy.remove(taffy_id);
+                }
+                self.cache.remove(&id);
+                self.rects.remove(&id);
             }
-            self.cache.remove(id);
-            self.rects.remove(id);
         }
     }
 
@@ -829,10 +1032,11 @@ impl LayoutEngine {
         let mut visited = 0u32;
         for (chunk, boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
             let placement = world.node(boundary).rect;
-            let changed: Vec<NodeId> = chunk.iter().map(|(id, _)| *id).collect();
             visited += chunk.len() as u32;
+            self.changed.clear();
             for (id, r) in chunk {
                 self.rects.insert(id, r);
+                self.changed.push(id);
             }
             // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
             // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，
@@ -851,7 +1055,7 @@ impl LayoutEngine {
                     rect.size.y = height;
                 }
             }
-            world.apply_rects_from(&self.rects, &changed, boundary);
+            world.apply_rects_from(&self.rects, &self.changed, boundary);
         }
         LayoutStats {
             nodes_visited: visited,
@@ -929,10 +1133,11 @@ impl LayoutEngine {
                 }
             }
             let placement = world.node(boundary).rect;
-            let changed: Vec<NodeId> = chunk.iter().map(|(id, _)| *id).collect();
             visited += chunk.len() as u32;
+            self.changed.clear();
             for (id, r) in chunk {
                 self.rects.insert(id, r);
+                self.changed.push(id);
             }
             let (fixed_width, fixed_height) = definite_size(world, boundary);
             if let Some(rect) = self.rects.get_mut(&boundary) {
@@ -944,7 +1149,7 @@ impl LayoutEngine {
                     rect.size.y = height;
                 }
             }
-            world.apply_rects_from(&self.rects, &changed, boundary);
+            world.apply_rects_from(&self.rects, &self.changed, boundary);
         }
         LayoutStats {
             nodes_visited: visited,
@@ -1114,8 +1319,14 @@ impl LayoutEngine {
     ///
     fn collect(&mut self, world: &UiWorld, root: NodeId) -> u32 {
         self.changed.clear();
+        preorder_into(
+            world,
+            root,
+            &mut self.scratch_order,
+            &mut self.scratch_stack,
+        );
         let mut visited = 0u32;
-        for id in preorder(world, root) {
+        for &id in &self.scratch_order {
             if let Some(t) = self.map.get(&id) {
                 if let Ok(layout) = self.taffy.layout(*t) {
                     self.rects.insert(id, rect_of(layout));
@@ -1153,25 +1364,26 @@ impl LayoutEngine {
 /// 返回该子树的矩形映射，由调用方合并回世界树。这是并行计算的基本单元：
 /// 无共享状态，也不要求 `TaffyTree` 实现 `Sync`。
 fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId, Rect)> {
-    let order = preorder(world, root);
+    let mut order = Vec::new();
+    let mut stack = Vec::new();
+    preorder_into(world, root, &mut order, &mut stack);
     if order.is_empty() {
         return Vec::new();
     }
     let mut tree = new_taffy_tree();
     let mut created: FxHashMap<NodeId, taffy::NodeId> =
         FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
-    for id in &order {
+    for &id in &order {
         let t = tree
-            .new_leaf_with_context(style_for(world, *id), *id)
+            .new_leaf_with_context(style_for(world, id), id)
             .expect("leaf");
-        created.insert(*id, t);
+        created.insert(id, t);
     }
-    for id in &order {
-        let kids: Vec<taffy::NodeId> = world
-            .children(*id)
-            .filter_map(|c| created.get(&c).copied())
-            .collect();
-        let _ = tree.set_children(created[id], &kids);
+    let mut kids: Vec<taffy::NodeId> = Vec::new();
+    for &id in &order {
+        kids.clear();
+        kids.extend(world.children(id).filter_map(|c| created.get(&c).copied()));
+        let _ = tree.set_children(created[&id], &kids);
     }
     let root_t = created[&root];
     let _ = tree.compute_layout_with_measure(
@@ -1205,25 +1417,26 @@ fn solve_isolated_with_measurer<F>(
 where
     F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
 {
-    let order = preorder(world, root);
+    let mut order = Vec::new();
+    let mut stack = Vec::new();
+    preorder_into(world, root, &mut order, &mut stack);
     if order.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let mut tree = new_taffy_tree();
     let mut created: FxHashMap<NodeId, taffy::NodeId> =
         FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
-    for id in &order {
+    for &id in &order {
         let t = tree
-            .new_leaf_with_context(style_for(world, *id), *id)
+            .new_leaf_with_context(style_for(world, id), id)
             .expect("leaf");
-        created.insert(*id, t);
+        created.insert(id, t);
     }
-    for id in &order {
-        let kids: Vec<taffy::NodeId> = world
-            .children(*id)
-            .filter_map(|c| created.get(&c).copied())
-            .collect();
-        let _ = tree.set_children(created[id], &kids);
+    let mut kids: Vec<taffy::NodeId> = Vec::new();
+    for &id in &order {
+        kids.clear();
+        kids.extend(world.children(id).filter_map(|c| created.get(&c).copied()));
+        let _ = tree.set_children(created[&id], &kids);
     }
     let root_t = created[&root];
     let mut measured: Vec<(NodeId, Vec2)> = Vec::new();
@@ -1265,7 +1478,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_abi::{Edges, RawNodeDesc};
 
     fn loc() -> &'static core::panic::Location<'static> {
         core::panic::Location::caller()
@@ -2339,5 +2551,114 @@ mod tests {
             "restored height should return to 40px, got {}",
             rect_restored.size.y
         );
+    }
+
+    /// 仅变更纯绘制属性（如 `fill` / `opacity`）时，`LayoutStyleKey` 必须命中缓存且不触发
+    /// Taffy 重测；当布局属性或网格轨道变更时，必须精准更新布局结果。
+    #[test]
+    fn paint_only_desc_change_skips_taffy_remeasure_while_layout_change_updates() {
+        use std::cell::Cell;
+
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(320.0);
+        w.node_mut(root).desc.height = Dim::px(200.0);
+
+        let mut text_desc = RawNodeDesc::container()
+            .width(Dim::px(160.0))
+            .flags(NodeFlags::WRAP);
+        text_desc.fill = 0x1122_33FF;
+        let text_node = w.insert(root, text_desc, loc());
+        w.set_text(text_node, "Stable wrapped text");
+
+        let viewport = Vec2::new(320.0, 200.0);
+        let mut engine = LayoutEngine::new();
+        let measure_calls = Cell::new(0usize);
+
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                return Vec2::new(known_w.unwrap_or(160.0), 32.0);
+            }
+            Vec2::ZERO
+        });
+        let calls_after_initial = measure_calls.get();
+        assert!(calls_after_initial >= 1);
+
+        // 仅修改纯绘制字段：不得触发 Taffy 标脏与重复测量。
+        w.node_mut(text_node).desc.fill = 0xFF00_00FF;
+        w.node_mut(text_node).desc.opacity = 0.5;
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                return Vec2::new(known_w.unwrap_or(160.0), 99.0);
+            }
+            Vec2::ZERO
+        });
+        assert_eq!(
+            measure_calls.get(),
+            calls_after_initial,
+            "paint-only changes must not invalidate cached Taffy style"
+        );
+        assert_eq!(engine.rect(text_node).expect("rect").size.y, 32.0);
+
+        // 修改布局字段（宽度）：必须失效缓存并重新布局。
+        w.node_mut(text_node).desc.width = Dim::px(240.0);
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                return Vec2::new(known_w.unwrap_or(240.0), 48.0);
+            }
+            Vec2::ZERO
+        });
+        assert!(
+            measure_calls.get() > calls_after_initial,
+            "layout field changes must update Taffy style and trigger remeasure"
+        );
+        assert_eq!(
+            engine.rect(text_node).expect("rect").size,
+            Vec2::new(240.0, 48.0)
+        );
+    }
+
+    /// 非根节点子树 `sync` 不得误扫全树死节点，后续全树 `sync` 必须彻底清理已删除节点。
+    #[test]
+    fn subtree_sync_defers_global_dead_scan_until_full_tree_sync() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(400.0);
+        w.node_mut(root).desc.height = Dim::px(300.0);
+        let card_a = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(150.0, 100.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let card_b = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(150.0, 100.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, Vec2::new(400.0, 300.0));
+        let count_before = engine.node_count();
+        assert_eq!(count_before, 3);
+
+        // 删除 card_b 后仅同步无关的 card_a 子树，跳过全树死节点扫描。
+        w.remove(card_b);
+        engine.sync(&w, card_a);
+        assert_eq!(
+            engine.node_count(),
+            count_before,
+            "subtree sync should not scan unrelated nodes across the entire map"
+        );
+
+        // 随后执行根节点全树同步，必须将已删除的 card_b 彻底清理。
+        engine.sync(&w, root);
+        assert_eq!(engine.node_count(), 2);
+        assert!(engine.rect(card_b).is_none());
     }
 }

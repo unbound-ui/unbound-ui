@@ -630,7 +630,10 @@ impl<A: Application> AppRuntime<A> {
     /// 发射领域无关的通用外部 GPU 视口控件并登记本帧视口同步元数据与输入仲裁策略。
     #[inline(never)]
     pub(super) fn emit_custom_viewport(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::CustomViewport {
+        let WidgetSpec::CustomViewport(spec) = &entry.spec else {
+            return;
+        };
+        let crate::CustomViewportSpec {
             viewport_id,
             size,
             radius,
@@ -648,10 +651,7 @@ impl<A: Application> AppRuntime<A> {
             cursor,
             alt,
             z,
-        } = &entry.spec
-        else {
-            return;
-        };
+        } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
@@ -688,6 +688,7 @@ impl<A: Application> AppRuntime<A> {
                             .map(|(slot, _, _)| slot)
                     })
                 });
+            let band_max = crate::z_band_for_base(entry.z_base).max();
             let resolved_desc = unbound_widgets::CustomViewportDesc {
                 viewport_id: *viewport_id,
                 size: *size,
@@ -705,7 +706,7 @@ impl<A: Application> AppRuntime<A> {
                 consume_wheel: *consume_wheel,
                 cursor: *cursor,
                 alt: alt.as_str(),
-                z: entry.z_base.saturating_add(*z),
+                z: entry.z_base.saturating_add(*z).min(band_max),
             };
             let mut out =
                 unbound_widgets::emit_custom_viewport(entry.key, rect, &resolved_desc, state);
@@ -761,7 +762,8 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let raster_scale = ctx.raster_scale;
-        let effective_z_base = entry.z_base.saturating_add(*z_offset);
+        let band_max = crate::z_band_for_base(entry.z_base).max();
+        let effective_z_base = entry.z_base.saturating_add(*z_offset).min(band_max);
         let emit_ctx = CustomLayoutEmitContext {
             key: entry.key,
             rect: ctx.rect,
@@ -778,15 +780,19 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut out = emitter.emit(&emit_ctx, &mut text_ctx);
-        if *z_offset > 0 && i32::from(entry.z_base) < PORTAL_Z_BASE {
-            let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
-            let floor_z = effective_z_base.min(max_flow_z);
+        if *z_offset > 0 {
+            let floor_z = effective_z_base;
             for prim in &mut out.primitives {
                 if prim.depth_u16() < floor_z {
                     prim.z_and_opacity = unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
                         floor_z,
                         prim.opacity(),
                     );
+                }
+            }
+            for cmd in &mut out.icons {
+                if cmd.options.z < floor_z {
+                    cmd.options.z = floor_z;
                 }
             }
             if let Some(hit) = out.hit.as_mut() {

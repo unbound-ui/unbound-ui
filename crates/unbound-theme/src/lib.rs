@@ -489,6 +489,8 @@ impl Token {
     pub const ICON_ACCENT_SOFT: Self = Self(147);
     /// Win11 双层高对比度键盘焦点框内层衬边颜色（1px，对应 WinUI 3 `FocusStrokeColorInner`）。
     pub const FOCUS_RING_INNER: Self = Self(148);
+    /// 设置卡片与折叠展开体内部 `1px` 清晰硬边分隔线颜色（Dark `#1D1D1D` / Light `#E5E5E5` / HighContrast 纯白）。
+    pub const SETTINGS_CARD_DIVIDER: Self = Self(149);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -669,6 +671,7 @@ impl Token {
             Self::ICON_ACCENT => Some("ICON_ACCENT"),
             Self::ICON_ACCENT_SOFT => Some("ICON_ACCENT_SOFT"),
             Self::FOCUS_RING_INNER => Some("FOCUS_RING_INNER"),
+            Self::SETTINGS_CARD_DIVIDER => Some("SETTINGS_CARD_DIVIDER"),
             _ => None,
         }
     }
@@ -681,7 +684,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 146] = [
+pub const TOKENS: [Token; 147] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -828,6 +831,7 @@ pub const TOKENS: [Token; 146] = [
     Token::ICON_ACCENT,
     Token::ICON_ACCENT_SOFT,
     Token::FOCUS_RING_INNER,
+    Token::SETTINGS_CARD_DIVIDER,
 ];
 
 /// 当前激活的主题。
@@ -1018,6 +1022,10 @@ impl ThemeSet {
                 (Token::NAV_HOVER, Color::from_srgb8(236, 238, 244, 255)),
                 (Token::NAV_SELECTED, Color::from_srgb8(228, 235, 253, 255)),
                 (Token::DIVIDER, Color::from_srgb8(234, 236, 242, 255)),
+                (
+                    Token::SETTINGS_CARD_DIVIDER,
+                    Color::from_srgb8(229, 229, 229, 255),
+                ),
                 (Token::CODE_BG, Color::from_srgb8(28, 32, 41, 255)),
                 (Token::CODE_TEXT, Color::from_srgb8(215, 220, 234, 255)),
                 (Token::OVERLAY_BG, Color::from_srgb8(255, 255, 255, 255)),
@@ -1292,6 +1300,10 @@ impl ThemeSet {
                 (Token::NAV_HOVER, Color::from_srgb8(34, 36, 44, 255)),
                 (Token::NAV_SELECTED, Color::from_srgb8(34, 52, 84, 255)),
                 (Token::DIVIDER, Color::from_srgb8(36, 38, 46, 255)),
+                (
+                    Token::SETTINGS_CARD_DIVIDER,
+                    Color::from_srgb8(29, 29, 29, 255),
+                ),
                 (Token::CODE_BG, Color::from_srgb8(13, 14, 18, 255)),
                 (Token::CODE_TEXT, Color::from_srgb8(212, 218, 232, 255)),
                 (Token::OVERLAY_BG, Color::from_srgb8(26, 27, 33, 255)),
@@ -1579,6 +1591,7 @@ impl ThemeSet {
             (Token::NAV_HOVER, Color::from_srgb8(40, 40, 40, 255)),
             (Token::NAV_SELECTED, Color::from_srgb8(255, 230, 0, 255)),
             (Token::DIVIDER, Color::WHITE),
+            (Token::SETTINGS_CARD_DIVIDER, Color::WHITE),
             (Token::CODE_BG, Color::BLACK),
             (Token::CODE_TEXT, Color::WHITE),
             (Token::OVERLAY_BG, Color::BLACK),

@@ -448,11 +448,12 @@ impl<'a> ViewBuilder<'a> {
             .column()
             .width(Dim::percent(100.0))
             .padding(Edges::ltrb(0.0, 0.0, 0.0, desc.bottom_gap))
-            .gap(10.0);
+            .gap(10.0)
+            .radius(unbound_theme::CornerRole::Card.base_radius());
         if desc.highlighted {
             outer_desc = outer_desc
-                .radius(unbound_theme::CornerRole::Card.base_radius())
-                .border(u32::from(Token::PRIMARY.raw()), 1.5);
+                .outline(Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
         }
         outer_desc.flex_shrink = 0.0;
 
@@ -773,14 +774,12 @@ impl<'a> ViewBuilder<'a> {
             })
             .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
-            .border(
-                u32::from(if desc.highlighted {
-                    Token::PRIMARY.raw()
-                } else {
-                    Token::CARD_BORDER.raw()
-                }),
-                if desc.highlighted { 1.5 } else { 1.0 },
-            );
+            .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+        if desc.highlighted {
+            card_desc = card_desc
+                .outline(Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
+        }
         card_desc.min_width = Dim::px(0.0);
         card_desc.min_height = Dim::px(geo::SETTINGS_CARD_MIN_HEIGHT);
         card_desc.flex_shrink = 0.0;
@@ -1072,7 +1071,7 @@ mod tests {
         let idle_btn_rect = rt.widget_rect(BTN_KEY).unwrap();
 
         // 2. 切换至检查中态：隐藏副文案、显示 293×3px 进度条、按钮与 Hero 外框零布局跳动
-        rt.state = true;
+        *rt.state_mut() = true;
         rt.request_full_rebuild();
         let _ = rt.frame(0.016);
 

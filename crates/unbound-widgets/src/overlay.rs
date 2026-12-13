@@ -677,6 +677,8 @@ pub struct BackdropRequest {
     pub saturation: Option<f32>,
     /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
     pub corner_n: f32,
+    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，透传至 GPU `BackdropCompositePush`）。
+    pub opacity: f32,
 }
 
 impl BackdropRequest {
@@ -695,6 +697,7 @@ impl BackdropRequest {
             noise_opacity: None,
             saturation: None,
             corner_n: unbound_math::corner::CORNER_N_ROUND,
+            opacity: 1.0,
         })
     }
 
@@ -737,6 +740,17 @@ impl BackdropRequest {
     #[must_use]
     pub const fn with_preset(mut self, preset: AcrylicPreset) -> Self {
         self.preset = preset;
+        self
+    }
+
+    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self
     }
 
@@ -1171,6 +1185,8 @@ pub enum OverlayKind {
     Menu,
     /// 非交互式工具提示。
     Tooltip,
+    /// 顶层通知浮卡（落入 `ZBand::TopMost`，同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
+    Toast,
     /// 带遮罩的模态对话框。
     Modal,
 }
@@ -1180,7 +1196,11 @@ impl OverlayKind {
     #[must_use]
     pub const fn layer(self) -> PassLayer {
         match self {
-            Self::WindowOverlay | Self::Popover | Self::Menu | Self::Tooltip => PassLayer::Overlay,
+            Self::WindowOverlay
+            | Self::Popover
+            | Self::Menu
+            | Self::Tooltip
+            | Self::Toast => PassLayer::Overlay,
             Self::Modal => PassLayer::Modal,
         }
     }
@@ -1188,13 +1208,13 @@ impl OverlayKind {
     /// 点击外部是否关闭。
     #[must_use]
     pub const fn light_dismiss(self) -> bool {
-        !matches!(self, Self::Modal | Self::WindowOverlay)
+        !matches!(self, Self::Modal | Self::WindowOverlay | Self::Toast)
     }
 
     /// 按下 `Escape` 是否关闭。
     #[must_use]
     pub const fn escape_closes(self) -> bool {
-        !matches!(self, Self::Tooltip | Self::WindowOverlay)
+        !matches!(self, Self::Tooltip | Self::WindowOverlay | Self::Toast)
     }
 }
 
@@ -1287,6 +1307,24 @@ impl OverlayEntry {
             lifecycle_anchor: Some(anchor),
             exclusive_group: None,
             kind: OverlayKind::Tooltip,
+            bounds,
+            focus_scope: None,
+            pass_through_outside_pointer: true,
+            anchor_clipped: false,
+            prefer_native_popup: false,
+            parent_overlay: None,
+        }
+    }
+
+    /// 创建顶层通知浮卡条目（落入 `ZBand::TopMost`，不抢焦点且不触发外部点击或 Escape 关闭）。
+    #[must_use]
+    pub fn toast(node: u64, bounds: Rect) -> Self {
+        Self {
+            node,
+            geometry_anchor: None,
+            lifecycle_anchor: None,
+            exclusive_group: None,
+            kind: OverlayKind::Toast,
             bounds,
             focus_scope: None,
             pass_through_outside_pointer: true,
@@ -1953,7 +1991,9 @@ impl From<OverlayKind> for OverlayLayerKind {
             OverlayKind::Modal => Self::Modal,
             OverlayKind::Popover => Self::Popup,
             OverlayKind::Menu => Self::ContextMenu,
-            OverlayKind::Tooltip | OverlayKind::WindowOverlay => Self::Persistent,
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay | OverlayKind::Toast => {
+                Self::Persistent
+            }
         }
     }
 }

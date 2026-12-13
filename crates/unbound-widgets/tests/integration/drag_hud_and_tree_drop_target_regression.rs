@@ -497,14 +497,18 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         &[],
         tokens,
     );
+    assert_eq!(row40_highlighted.primitives[0].border_width, 0);
+    let drop_outline = row40_highlighted
+        .primitives
+        .iter()
+        .find(|p| p.prim_type() == PrimType::Stroke)
+        .expect("drop target outset outline");
     assert_eq!(
-        row40_highlighted.primitives[0].border_token_or_tex,
+        drop_outline.border_token_or_tex,
         u32::from(tokens.drop_target_border.raw())
     );
-    assert_eq!(
-        row40_highlighted.primitives[0].border_width,
-        f16::f32_to_f16(2.0)
-    );
+    assert_eq!(drop_outline.border_width, f16::f32_to_f16(2.0));
+    assert!((drop_outline.opacity() - 1.0).abs() < 0.01);
     assert!(row40_highlighted.primitives.iter().any(|p| {
         p.prim_type() == PrimType::RoundedRect
             && p.fill_token_or_uv == u32::from(tokens.drop_target_fill.raw())
@@ -569,10 +573,12 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         row10_selected_and_drop.primitives[0].fill_token_or_uv,
         u32::from(tokens.row_selected.raw())
     );
-    assert_eq!(
-        row10_selected_and_drop.primitives[0].border_token_or_tex,
-        u32::from(tokens.drop_target_border.raw())
-    );
+    assert_eq!(row10_selected_and_drop.primitives[0].border_width, 0);
+    assert!(row10_selected_and_drop.primitives.iter().any(|p| {
+        p.prim_type() == PrimType::Stroke
+            && p.border_token_or_tex == u32::from(tokens.drop_target_border.raw())
+            && (p.opacity() - 1.0).abs() < 0.01
+    }));
     assert!(row10_selected_and_drop.primitives.iter().any(|p| {
         (p.size[0] - 3.0).abs() < 0.01 && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
     }));

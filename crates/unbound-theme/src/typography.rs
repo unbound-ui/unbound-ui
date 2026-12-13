@@ -78,6 +78,8 @@ pub mod geometry {
     pub const NAV_ICON_GAP: f32 = 12.0;
     /// 导航窗格左内边距。
     pub const NAV_PADDING_X: f32 = 8.0;
+    /// 设置页侧边栏左右对称水平内边距单一真相源（`12px`，使顶部标题、搜索框与导航选中胶囊左缘齐平）。
+    pub const SETTINGS_SIDEBAR_PADDING_X: f32 = 12.0;
     /// 导航选中指示条宽度。
     pub const NAV_INDICATOR_WIDTH: f32 = 3.0;
 
@@ -262,6 +264,7 @@ mod tests {
         // 导航与设置侧栏图标隔离不变量（NavigationView 16px vs 设置侧栏 20px）
         assert!((geometry::NAV_ICON_SIZE - 16.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_NAV_ICON_SIZE - 20.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_SIDEBAR_PADDING_X - 12.0).abs() < f32::EPSILON);
         // Phase 1 实测 Win11 设置几何常量契约
         assert!((geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_CARD_VISUAL_GAP - 5.0).abs() < f32::EPSILON);

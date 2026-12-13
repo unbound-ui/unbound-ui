@@ -10,7 +10,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -160,23 +160,30 @@ pub fn emit_grid_view(
         } else {
             Token::SURFACE_SUNKEN
         };
-        let cell_border = if disabled {
+        let static_border = if disabled {
             Token::CONTROL_DISABLED_BORDER
-        } else if selected {
-            Token::PRIMARY
-        } else if cell_hovered || hovered {
+        } else if !selected && (cell_hovered || hovered) {
             Token::OUTLINE
         } else {
             Token::NONE
         };
-        primitives.push(surface(cell, GRID_VIEW_CELL_RADIUS, fill, z + 1));
         primitives.push(outlined(
             cell,
             GRID_VIEW_CELL_RADIUS,
-            Token::NONE,
-            cell_border,
-            if selected { 2.0 } else { 1.0 },
+            fill,
+            static_border,
+            1.0,
             0.0,
+            z + 1,
+        ));
+        // 动态选中框采用纯外扩 Stroke（ADR-0084），不向内增厚侵占单元内容区；未选中时透明度为 0 保持图元数恒定。
+        primitives.push(outset_outline(
+            cell,
+            GRID_VIEW_CELL_RADIUS,
+            Token::PRIMARY,
+            2.0,
+            0.0,
+            if !disabled && selected { 1.0 } else { 0.0 },
             z + 2,
         ));
     }
@@ -288,5 +295,33 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn selected_cell_outline_is_pure_outset_without_inward_thickening() {
+        let d = desc().selected(2);
+        let cell = d.cell_rect(2).expect("cell 2");
+        let output = emit_grid_view(1, &d, ControlState::default(), &mut []);
+        // 选中单元底板不再向内增厚描边。
+        let cell_fill = output.primitives[1 + 2 * 2];
+        assert_eq!(cell_fill.border_width, 0);
+        // 选中选框必须为纯外扩 PrimType::Stroke，内沿紧贴 cell 外边界。
+        let outline = output.primitives[1 + 2 * 2 + 1];
+        assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (cell.origin.x - 2.0)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (cell.origin.y - 2.0)).abs() < 1e-3);
+        assert!((outline.size[0] - (cell.size.x + 4.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (cell.size.y + 4.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([GRID_VIEW_CELL_RADIUS + 2.0; 4])
+        );
+        // 未选中单元的选框槽位保持透明，维持恒定图元数。
+        let idle_outline = output.primitives[1 + 1];
+        assert_eq!(idle_outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(idle_outline.opacity(), 0.0);
     }
 }

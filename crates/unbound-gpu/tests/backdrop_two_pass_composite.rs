@@ -137,6 +137,7 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
         noise_opacity: 0.0,
         saturation: 1.0,
         corner_n: unbound_math::corner::CORNER_N_ROUND,
+        fade_opacity: 1.0,
     }];
     let overlay_scene = build_scene(width, height, &prims, &transforms, &backdrops, 2);
     renderer.render(&overlay_scene).expect("overlay render");
@@ -251,6 +252,7 @@ fn opaque_background_acrylic_preserves_full_alpha_and_blurs_checkerboard() {
         noise_opacity: 0.0,
         saturation: 1.0,
         corner_n: unbound_math::corner::CORNER_N_ROUND,
+        fade_opacity: 1.0,
     }];
     let overlay_scene = build_scene(width, height, &prims, &transforms, &backdrops, 2);
     renderer.render(&overlay_scene).expect("overlay render");
@@ -312,6 +314,7 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
         noise_opacity: 0.0,
         saturation: 0.0,
         corner_n: unbound_math::corner::CORNER_N_ROUND,
+        fade_opacity: 1.0,
     }];
     let scene = build_scene(width, height, &prims, &transforms, &backdrops, 1);
     renderer.render(&scene).expect("pure blur render");
@@ -329,6 +332,181 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
         center.0.abs_diff(adjacent.0) <= 32,
         "pure blur fallback must not leak sharp bar edge: center={center:?}, adjacent={adjacent:?}"
     );
+
+    renderer.destroy();
+}
+
+/// 验证 `fade_opacity` 在应用内亚克力与纯模糊回退分支中均严格调制两 Pass 预乘合成：
+/// 1. `fade_opacity = 0.0` 完全不改写底层像素（与无浮层基线逐像素一致）；
+/// 2. `fade_opacity = 0.5` 在实底上保持 `alpha == 255` 且平滑过渡，在透明底上按比例衰减预乘 Alpha；
+/// 3. `fade_opacity = 1.0` 恢复全强度亚克力效果。
+#[test]
+fn fade_opacity_modulates_acrylic_and_pure_blur_smoothly() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let width = 160u32;
+    let height = 160u32;
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+
+    let mut theme = vec![[0u16; 4]; 512];
+    theme[5] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
+    theme[6] = Color::from_srgb8(0, 0, 0, 255).to_rgba16f();
+    renderer.write_theme(&theme).expect("write theme");
+
+    // 1. 透明底（clear_alpha = 0.0）下验证 fade_opacity = 0.0 / 0.5 / 1.0 的预乘 Alpha 比例关系。
+    renderer.set_clear_alpha(0.0);
+    let bar = [make_rect(78.0, 16.0, 4.0, 128.0, 5, 10)];
+    let transforms = [GpuTransform::IDENTITY];
+
+    let base_scene = build_scene(width, height, &bar, &transforms, &[], 1);
+    renderer.render(&base_scene).expect("transparent baseline");
+    let baseline = renderer.read_pixels().expect("baseline readback");
+
+    let make_acrylic = |fade_opacity: f32| {
+        [BackdropRequest {
+            rect: [24.0, 24.0, 112.0, 112.0],
+            radius: 20.0,
+            corner_radii: [12.0; 4],
+            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+            split_z: 100,
+            tint_color: [0.16, 0.16, 0.18, 0.28],
+            luminosity_opacity: 0.72,
+            noise_opacity: 0.0,
+            saturation: 1.0,
+            corner_n: unbound_math::corner::CORNER_N_ROUND,
+            fade_opacity,
+        }]
+    };
+
+    let zero_bd = make_acrylic(0.0);
+    renderer
+        .render(&build_scene(width, height, &bar, &transforms, &zero_bd, 2))
+        .expect("fade 0.0 render");
+    let fade_zero = renderer.read_pixels().expect("fade 0.0 readback");
+    assert_eq!(
+        fade_zero, baseline,
+        "fade_opacity=0.0 must leave underlying framebuffer completely untouched"
+    );
+
+    let half_bd = make_acrylic(0.5);
+    renderer
+        .render(&build_scene(width, height, &bar, &transforms, &half_bd, 3))
+        .expect("fade 0.5 render");
+    let fade_half = renderer.read_pixels().expect("fade 0.5 readback");
+
+    let full_bd = make_acrylic(1.0);
+    renderer
+        .render(&build_scene(width, height, &bar, &transforms, &full_bd, 4))
+        .expect("fade 1.0 render");
+    let fade_full = renderer.read_pixels().expect("fade 1.0 readback");
+
+    let p_half = pixel_rgba(&fade_half, width, 48, 80);
+    let p_full = pixel_rgba(&fade_full, width, 48, 80);
+    assert!(
+        p_half.3 > 0 && p_half.3 < p_full.3,
+        "fade_opacity=0.5 alpha must lie strictly between 0 and full acrylic alpha: half={p_half:?}, full={p_full:?}"
+    );
+    let expected_half_alpha = (f32::from(p_full.3) * 0.5).round() as u8;
+    assert!(
+        p_half.3.abs_diff(expected_half_alpha) <= 4,
+        "fade_opacity=0.5 alpha must be ~50% of full alpha: half={}, expected={expected_half_alpha}",
+        p_half.3
+    );
+
+    // 2. 纯模糊回退分支：fade_opacity = 0.0 不改写底图，fade_opacity = 0.5 介于锐利底图与全模糊之间。
+    let pure_zero = [BackdropRequest {
+        rect: [24.0, 24.0, 112.0, 112.0],
+        radius: 16.0,
+        corner_radii: [8.0; 4],
+        layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+        split_z: 100,
+        tint_color: [0.0; 4],
+        luminosity_opacity: 0.0,
+        noise_opacity: 0.0,
+        saturation: 0.0,
+        corner_n: unbound_math::corner::CORNER_N_ROUND,
+        fade_opacity: 0.0,
+    }];
+    renderer
+        .render(&build_scene(
+            width,
+            height,
+            &bar,
+            &transforms,
+            &pure_zero,
+            5,
+        ))
+        .expect("pure blur fade 0.0 render");
+    let pure_zero_px = renderer.read_pixels().expect("pure blur fade 0.0 readback");
+    assert_eq!(
+        pure_zero_px, baseline,
+        "pure blur fallback with fade_opacity=0.0 must preserve baseline pixels"
+    );
+
+    // 3. 实底（clear_alpha = 1.0）下 fade_opacity = 0.5 必须严格维持圆角内 Alpha == 255，
+    //    且平滑度介于锐利棋盘格与全强度亚克力之间。
+    renderer.set_clear_alpha(1.0);
+    let mut checker = Vec::new();
+    for y in 0..20 {
+        for x in 0..20 {
+            let token = if (x + y) % 2 == 0 { 5 } else { 6 };
+            checker.push(make_rect(
+                x as f32 * 8.0,
+                y as f32 * 8.0,
+                8.0,
+                8.0,
+                token,
+                10,
+            ));
+        }
+    }
+    renderer
+        .render(&build_scene(width, height, &checker, &transforms, &[], 6))
+        .expect("opaque baseline");
+    let opaque_base = renderer.read_pixels().expect("opaque baseline readback");
+    let std_base = region_luma_stddev(&opaque_base, width, (40, 40, 120, 120));
+
+    renderer
+        .render(&build_scene(
+            width,
+            height,
+            &checker,
+            &transforms,
+            &half_bd,
+            7,
+        ))
+        .expect("opaque fade 0.5");
+    let opaque_half = renderer.read_pixels().expect("opaque fade 0.5 readback");
+    let std_half = region_luma_stddev(&opaque_half, width, (40, 40, 120, 120));
+
+    renderer
+        .render(&build_scene(
+            width,
+            height,
+            &checker,
+            &transforms,
+            &full_bd,
+            8,
+        ))
+        .expect("opaque fade 1.0");
+    let opaque_full = renderer.read_pixels().expect("opaque fade 1.0 readback");
+    let std_full = region_luma_stddev(&opaque_full, width, (40, 40, 120, 120));
+
+    assert!(
+        std_full < std_half && std_half < std_base,
+        "opaque fade_opacity=0.5 stddev must sit strictly between full acrylic and sharp base: full={std_full}, half={std_half}, base={std_base}"
+    );
+    for y in 40..120 {
+        for x in 40..120 {
+            let p = pixel_rgba(&opaque_half, width, x, y);
+            assert_eq!(
+                p.3, 255,
+                "opaque fade_opacity=0.5 must preserve alpha=255 at ({x}, {y}), got {p:?}"
+            );
+        }
+    }
 
     renderer.destroy();
 }

@@ -25,10 +25,11 @@ pub use proxy::{
     redact_proxy_url,
 };
 pub use transport::{
-    BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS,
-    DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_DELAY_MS, DownloadChunkCallback,
-    FileDownloadResponse, HttpDownloadResponse, MirrorHttpClient, MirrorRequestOptions,
-    ParsedContentRange, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
+    BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_DOWNLOAD_CONNECTIONS,
+    DEFAULT_MAX_REDIRECTS, DEFAULT_MIN_CHUNKED_BYTES, DEFAULT_RETRY_BASE_DELAY_MS,
+    DEFAULT_RETRY_MAX_DELAY_MS, DownloadChunkCallback, FileDownloadResponse, HttpDownloadResponse,
+    MAX_DOWNLOAD_CONNECTIONS, MirrorHttpClient, MirrorRequestOptions, ParsedContentRange,
+    ResumableChunkMeta, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
     build_reqwest_client, parse_content_range, parse_retry_after_header, part_file_path,
     part_meta_path, strip_sensitive_auth_headers,
 };
