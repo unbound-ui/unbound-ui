@@ -1206,13 +1206,13 @@ pub use dock::{
     emit_dock_pane, emit_dock_preview, emit_dock_tab,
 };
 pub use docking_overlay::{
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DockCandidatePane, DockCandidateWindow, DockDragProxy,
-    DockDragSource, DockDropKind, DockDropSemantic, DockDropTarget, DockEdge, DockOverlayState,
-    DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA,
-    PREVIEW_BORDER_WIDTH, REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, SHELL_DWELL_SECS,
-    SHELL_DWELL_TOLERANCE_PX, clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay,
-    emit_docking_overlay_with_text, emit_drag_proxy, emit_drag_proxy_with_text, layout_hint_pill,
-    resolve_candidates,
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockCandidatePane,
+    DockCandidateWindow, DockDragProxy, DockDragSource, DockDropKind, DockDropSemantic,
+    DockDropTarget, DockEdge, DockOverlayState, DockOverlayTokens, HINT_PILL_HEIGHT,
+    HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH,
+    REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, clamp_rect_to_bounds, elide_hint_label,
+    emit_docking_overlay, emit_docking_overlay_with_text, emit_drag_proxy,
+    emit_drag_proxy_with_text, layout_hint_pill, resolve_candidates,
 };
 pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
@@ -1434,10 +1434,11 @@ pub use tabs::{
     TAB_ADD_DROPDOWN_WIDTH, TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH,
     TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS,
     TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET, TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT,
-    TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey,
-    TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add, emit_tabs_add_dropdown,
-    emit_tabs_strip, emit_tabs_with_control_states, emit_tabs_with_split_add_control_states,
-    reduce_tabs_key, tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node,
+    TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode,
+    TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add,
+    emit_tabs_add_dropdown, emit_tabs_strip, emit_tabs_with_control_states,
+    emit_tabs_with_split_add_control_states, reduce_tabs_key, tab_add_dropdown_node, tab_add_node,
+    tab_close_node, tab_item_node,
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,

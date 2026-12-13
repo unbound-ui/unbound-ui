@@ -4,7 +4,7 @@
 //! - 根据跨窗统一坐标系下的候选窗口与面板矩形，直接计算 `Edge` / `RootEdge` 半区、
 //!   避开顶部标签栏的 `Center` 内容区、`Reorder` `2px` 标签插入指示线与 `Nest` 嵌套目标；
 //! - `TearOut`（窗外自由空间）不在宿主内发射任何预览矩形，改由外部 [`DockDragProxy`] 表达；
-//! - 内置整窗外壳（`Shell`）跨视口 `500ms / 12px` 防闪烁驻留防抖、多层级滚轮 `nudge_level`
+//! - 内置整窗外壳（`Shell`）跨视口即时停靠仲裁、多层级滚轮 `nudge_level`
 //!   下钻切换、三态语义配色（[`DockOverlayTokens`]）、消费 [`MotionToken::OverlayPreview`] 的
 //!   过渡动画以及自动贴边翻转并强钳制在叠加层边界内的光标提示胶囊（`HintPill`）。
 
@@ -18,11 +18,32 @@ use crate::dock::DOCK_TAB_BAR;
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
 
-/// 整窗外壳跨视口拖入目标窗口时的防闪烁驻留时长（500 ms）。
-pub const SHELL_DWELL_SECS: f32 = 0.5;
+/// 拖拽代理卡片默认逻辑高度（含标题、次要提示、CJK 行高余量与上下内边距）。
+pub const DRAG_PROXY_DEFAULT_HEIGHT: f32 = 56.0;
 
-/// 整窗驻留防抖允许的指针抖动半径（12 px）。
-pub const SHELL_DWELL_TOLERANCE_PX: f32 = 12.0;
+/// 拖拽代理标题字号（逻辑像素）。
+const DRAG_PROXY_TITLE_FONT_SIZE: f32 = 12.5;
+
+/// 拖拽代理角标字号（逻辑像素）。
+const DRAG_PROXY_BADGE_FONT_SIZE: f32 = 10.5;
+
+/// 拖拽代理次要提示字号（逻辑像素）。
+const DRAG_PROXY_HINT_FONT_SIZE: f32 = 11.0;
+
+/// 拖拽代理卡片标准上下内边距（逻辑像素）。
+const DRAG_PROXY_PAD_Y: f32 = 6.0;
+
+/// 拖拽代理卡片紧凑模式最小上下内边距（逻辑像素）。
+const DRAG_PROXY_MIN_PAD_Y: f32 = 3.0;
+
+/// 拖拽代理主行与次要提示行之间的最小垂直间距（逻辑像素）。
+const DRAG_PROXY_ROW_GAP: f32 = 3.0;
+
+/// CJK 文本安全行高倍率（覆盖 CJK 字体 ascent + descent 余量）。
+const DRAG_PROXY_CJK_LINE_RATIO: f32 = 1.5;
+
+/// CJK 文本额外垂直安全余量（吸收 `AlignY::Middle` 视觉偏置）。
+const DRAG_PROXY_CJK_LINE_EXTRA: f32 = 2.0;
 
 /// 标签栏重排插入指示线宽度（2 px）。
 pub const REORDER_INDICATOR_WIDTH: f32 = 2.0;
@@ -116,7 +137,7 @@ pub enum DockDragSource {
         /// 被拖拽标签页标识。
         tab_id: u64,
     },
-    /// 整窗外壳跨视口拖拽：跨入目标窗口时须在 12px 容差内驻留满 500ms 才武装预览。
+    /// 整窗外壳跨视口拖拽：跨入目标窗口时即时仲裁停靠目标。
     Shell {
         /// 被拖拽的源窗口标识。
         window_id: u64,
@@ -349,7 +370,7 @@ impl DockDropTarget {
             kind: DockDropKind::TearOut,
             semantic: DockDropSemantic::Allowed,
             preview_rect: Rect::ZERO,
-            hint: "Detach Window".to_owned(),
+            hint: String::new(),
             level_index: 0,
             level_count: 1,
         }
@@ -476,17 +497,17 @@ pub struct DockDragProxy {
 }
 
 impl DockDragProxy {
-    /// 构造拖拽代理描述（默认附带非空状态提示文案）。
+    /// 构造拖拽代理描述（默认附带非空数据拖拽状态提示文案与 CJK 安全默认高度）。
     #[must_use]
     pub fn new(title: impl Into<String>, pointer: Vec2) -> Self {
         Self {
             title: title.into(),
             badge: None,
             pointer,
-            size: Vec2::new(196.0, 44.0),
+            size: Vec2::new(196.0, DRAG_PROXY_DEFAULT_HEIGHT),
             detached: false,
             semantic: DockDropSemantic::Allowed,
-            hint: "Dock Here".to_owned(),
+            hint: "Drop Here".to_owned(),
         }
     }
 
@@ -498,12 +519,12 @@ impl DockDragProxy {
             return trimmed;
         }
         if self.detached {
-            "Detach Window"
+            "Drop Outside"
         } else {
             match self.semantic {
-                DockDropSemantic::Allowed => "Dock Here",
-                DockDropSemantic::Blocked => "Cannot Dock Here",
-                DockDropSemantic::NestArmed => "Nest Pane",
+                DockDropSemantic::Allowed => "Drop Here",
+                DockDropSemantic::Blocked => "Cannot Drop Here",
+                DockDropSemantic::NestArmed => "Drop Into Target",
             }
         }
     }
@@ -548,9 +569,8 @@ impl DockDragProxy {
 ///
 /// 负责：
 /// 1. 仲裁多窗口、多层嵌套面板、标签栏重排与整窗外缘候选；
-/// 2. 管理整窗外壳（`Shell`）跨视口 `500ms / 12px` 防闪烁驻留防抖；
-/// 3. 支持通过 [`Self::nudge_level`] 在同指针位置的嵌套候选层级间切换（默认最内层）；
-/// 4. 通过 [`MotionToken::OverlayPreview`]（120 ms）与 [`MotionPolicy`] 驱动预览显隐进度。
+/// 2. 支持通过 [`Self::nudge_level`] 在同指针位置的嵌套候选层级间切换（默认最内层）；
+/// 3. 通过 [`MotionToken::OverlayPreview`]（120 ms）与 [`MotionPolicy`] 驱动预览显隐进度。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockOverlayState {
     active: bool,
@@ -558,10 +578,7 @@ pub struct DockOverlayState {
     pointer: Vec2,
     candidates: Vec<DockDropTarget>,
     selected_level: usize,
-    dwell_target_window: Option<u64>,
-    dwell_anchor: Vec2,
-    dwell_elapsed: f32,
-    dwell_armed: bool,
+    last_target_window: Option<u64>,
     visibility: Tween,
 }
 
@@ -581,10 +598,7 @@ impl DockOverlayState {
             pointer: Vec2::ZERO,
             candidates: Vec::new(),
             selected_level: 0,
-            dwell_target_window: None,
-            dwell_anchor: Vec2::ZERO,
-            dwell_elapsed: 0.0,
-            dwell_armed: false,
+            last_target_window: None,
             visibility: Tween::settled(0.0, MotionToken::OverlayPreview),
         }
     }
@@ -596,10 +610,7 @@ impl DockOverlayState {
         self.pointer = pointer;
         self.candidates.clear();
         self.selected_level = 0;
-        self.dwell_target_window = None;
-        self.dwell_anchor = pointer;
-        self.dwell_elapsed = 0.0;
-        self.dwell_armed = true;
+        self.last_target_window = None;
         self.visibility = Tween::settled(0.0, MotionToken::OverlayPreview);
     }
 
@@ -609,9 +620,7 @@ impl DockOverlayState {
         self.source = None;
         self.candidates.clear();
         self.selected_level = 0;
-        self.dwell_target_window = None;
-        self.dwell_elapsed = 0.0;
-        self.dwell_armed = false;
+        self.last_target_window = None;
         self.visibility.snap_to(0.0);
     }
 
@@ -633,10 +642,10 @@ impl DockOverlayState {
         self.pointer
     }
 
-    /// 整窗跨视口驻留防抖是否已武装（普通单标签始终为 `true`）。
+    /// 拖拽预览是否已武装（已移除 500ms 驻留延迟，激活拖拽后即刻为 `true`）。
     #[must_use]
     pub const fn is_dwell_armed(&self) -> bool {
-        self.dwell_armed
+        self.active
     }
 
     /// 当前指针位置下的全部候选层级列表（索引 `0` 为最内层）。
@@ -669,15 +678,11 @@ impl DockOverlayState {
     /// 当前可显示的宿主停靠预览目标。
     ///
     /// - 未激活拖拽时返回 `None`；
-    /// - 整窗跨视口拖入未满 500ms 驻留防抖时返回 `None`（静默隐藏零闪烁）；
     /// - 处于 `TearOut` 时返回 `None`（宿主内绝不绘制预览框）。
     #[must_use]
     pub fn visible_target(&self) -> Option<&DockDropTarget> {
         let target = self.raw_target()?;
         if target.kind == DockDropKind::TearOut {
-            return None;
-        }
-        if self.requires_dwell_for(target.window_id) && !self.dwell_armed {
             return None;
         }
         Some(target)
@@ -725,7 +730,7 @@ impl DockOverlayState {
         let new_candidates = resolve_candidates(source, pointer, windows);
         let prev_level = self.selected_level;
         let target_window = new_candidates.first().and_then(|c| c.window_id);
-        let same_window = target_window == self.dwell_target_window;
+        let same_window = target_window == self.last_target_window;
         self.candidates = new_candidates;
         // 同一窗口内若候选层数足够则保留用户滚轮选中的层级，否则回退到最内层（0）。
         self.selected_level = if same_window && prev_level < self.candidates.len() {
@@ -733,12 +738,7 @@ impl DockOverlayState {
         } else {
             0
         };
-
-        // 废除旧版 500ms 跨窗悬停延迟：单标签与整窗拖拽均即时武装停靠预览。
-        self.dwell_target_window = target_window;
-        self.dwell_anchor = pointer;
-        self.dwell_elapsed = 0.0;
-        self.dwell_armed = true;
+        self.last_target_window = target_window;
 
         // 驱动 `MotionToken::OverlayPreview`（120ms）显隐过渡；减弱动画时单步瞬切。
         let target_alpha = if self.visible_target().is_some() {
@@ -766,7 +766,7 @@ impl DockOverlayState {
             title: title.into(),
             badge,
             pointer: self.pointer,
-            size: Vec2::new(196.0, 44.0),
+            size: Vec2::new(196.0, DRAG_PROXY_DEFAULT_HEIGHT),
             detached,
             semantic: target.semantic,
             hint: target.hint.clone(),
@@ -775,10 +775,6 @@ impl DockOverlayState {
             proxy.hint = proxy.effective_hint().to_owned();
         }
         Some(proxy)
-    }
-
-    fn requires_dwell_for(&self, _target_window: Option<u64>) -> bool {
-        false
     }
 }
 
@@ -850,9 +846,9 @@ pub fn resolve_candidates(
                 DockDropSemantic::Allowed
             };
             let hint = if blocked {
-                "Cannot Dock Here".to_owned()
+                "Cannot Drop Here".to_owned()
             } else {
-                format!("Dock Window {}", edge.label())
+                format!("Split {}", edge.label())
             };
             targets.push(DockDropTarget {
                 window_id: Some(window.window_id),
@@ -880,9 +876,9 @@ pub fn resolve_candidates(
             semantic,
             preview_rect: window.bounds,
             hint: if semantic == DockDropSemantic::Blocked {
-                "Cannot Dock Here".to_owned()
+                "Cannot Drop Here".to_owned()
             } else {
-                "Dock Center".to_owned()
+                "Drop Here".to_owned()
             },
             level_index: 0,
             level_count: 1,
@@ -948,7 +944,7 @@ fn resolve_pane_target(
             hint: if blocked {
                 "Cannot Reorder Here".to_owned()
             } else if source.is_shell() {
-                "Dock Into Tab Bar".to_owned()
+                "Insert Into Tab Bar".to_owned()
             } else {
                 "Reorder Tab".to_owned()
             },
@@ -998,9 +994,9 @@ fn resolve_pane_target(
             },
             preview_rect: edge.half_rect(pane.rect),
             hint: if blocked {
-                "Cannot Dock Here".to_owned()
+                "Cannot Drop Here".to_owned()
             } else {
-                format!("Dock {}", edge.label())
+                format!("Split {}", edge.label())
             },
             level_index: 0,
             level_count: 1,
@@ -1025,7 +1021,7 @@ fn resolve_pane_target(
             kind: DockDropKind::Nest,
             semantic: DockDropSemantic::NestArmed,
             preview_rect: nest_rect,
-            hint: "Nest Pane".to_owned(),
+            hint: "Drop Into Target".to_owned(),
             level_index: 0,
             level_count: 1,
         };
@@ -1044,9 +1040,9 @@ fn resolve_pane_target(
         },
         preview_rect: content,
         hint: if blocked {
-            "Cannot Dock Here".to_owned()
+            "Cannot Drop Here".to_owned()
         } else {
-            "Dock Center".to_owned()
+            "Drop Here".to_owned()
         },
         level_index: 0,
         level_count: 1,
@@ -1250,12 +1246,27 @@ pub fn emit_drag_proxy(
 ///
 /// 严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
 #[must_use]
+/// 结合字体真实测量高度与 CJK 安全倍率计算单行最小排版高度。
+fn proxy_measured_line_height(
+    ctx: &mut TextCtx<'_>,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+) -> f32 {
+    let measured = ctx.measure_line(text, font_size, weight).y;
+    measured.max(font_size * DRAG_PROXY_CJK_LINE_RATIO).ceil() + DRAG_PROXY_CJK_LINE_EXTRA
+}
+
+/// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与提示文本。
+///
+/// 基于真实字体行高（含 CJK 行高余量）与上下内边距动态撑高首选高度；当视口高度受限无法容纳两行时，
+/// 自动折叠次要提示行并居中保留主标题完整可读，杜绝纵向半截裁切。
 pub fn emit_drag_proxy_with_text(
     proxy: &DockDragProxy,
     viewport: Rect,
     tokens: DockOverlayTokens,
     label_glyphs: &[GlyphQuad],
-    text_ctx: Option<&mut TextCtx<'_>>,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
     z: u16,
 ) -> WidgetOutput {
     if proxy.size.x <= 0.0
@@ -1265,8 +1276,59 @@ pub fn emit_drag_proxy_with_text(
     {
         return WidgetOutput::default();
     }
+
+    let title_text = {
+        let trimmed = proxy.title.trim();
+        if trimmed.is_empty() {
+            "Drag Item"
+        } else {
+            trimmed
+        }
+    };
+    let badge_text = proxy
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    let hint_text = proxy.effective_hint();
+
+    // 当使用 TextCtx 塑形时，先基于真实行高与上下内边距计算最小/首选卡片高度，并在视口允许范围内撑高卡片。
+    let measured_rows = if label_glyphs.is_empty() {
+        text_ctx.as_deref_mut().map(|ctx| {
+            let mut title_h =
+                proxy_measured_line_height(ctx, title_text, DRAG_PROXY_TITLE_FONT_SIZE, 600);
+            if let Some(badge) = badge_text {
+                title_h = title_h.max(proxy_measured_line_height(
+                    ctx,
+                    badge,
+                    DRAG_PROXY_BADGE_FONT_SIZE,
+                    600,
+                ));
+            }
+            let hint_h = if !hint_text.is_empty() {
+                Some(proxy_measured_line_height(
+                    ctx,
+                    hint_text,
+                    DRAG_PROXY_HINT_FONT_SIZE,
+                    400,
+                ))
+            } else {
+                None
+            };
+            let preferred_h = if let Some(hh) = hint_h {
+                DRAG_PROXY_PAD_Y * 2.0 + title_h + DRAG_PROXY_ROW_GAP + hh
+            } else {
+                DRAG_PROXY_PAD_Y * 2.0 + title_h
+            };
+            (title_h, hint_h, preferred_h)
+        })
+    } else {
+        None
+    };
+
     let w = proxy.size.x.min(viewport.size.x);
-    let h = proxy.size.y.min(viewport.size.y);
+    let desired_h = measured_rows.map_or(proxy.size.y, |(_, _, pref)| proxy.size.y.max(pref));
+    let h = desired_h.min(viewport.size.y);
     let max_x = (viewport.max().x - w).max(viewport.origin.x);
     let max_y = (viewport.max().y - h).max(viewport.origin.y);
     let rect = Rect::new(
@@ -1297,11 +1359,12 @@ pub fn emit_drag_proxy_with_text(
     ));
 
     // 左侧 3px 状态强调条，区分允许/禁止/分离语义。
+    let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
     let bar_rect = Rect::new(
         rect.origin.x + 2.0,
-        rect.origin.y + 6.0,
+        rect.origin.y + bar_inset,
         3.0,
-        (rect.size.y - 12.0).max(2.0),
+        (rect.size.y - bar_inset * 2.0).max(2.0),
     );
     primitives.push(surface(bar_rect, 1.5, border, z));
 
@@ -1313,90 +1376,89 @@ pub fn emit_drag_proxy_with_text(
             &mut primitives,
             &mut payloads,
         );
-    } else if let Some(ctx) = text_ctx {
-        // 外部未传预塑形字形时，使用框架共享 TextCtx 兜底塑形标题、可选角标与非空方向提示。
+    } else if let (Some(ctx), Some((title_h, hint_h, _))) = (text_ctx, measured_rows) {
+        // 外部未传预塑形字形时，基于真实行高布局；容器高度受限时折叠次要提示行，保留主行完整可读。
         let text_x = rect.origin.x + 12.0;
         let text_w = (rect.size.x - 22.0).max(0.0);
         if text_w > 4.0 {
-            let title_text = {
-                let trimmed = proxy.title.trim();
-                if trimmed.is_empty() {
-                    "Floating Panel"
-                } else {
-                    trimmed
-                }
-            };
-            let hint_text = proxy.effective_hint();
-            let top_h = (rect.size.y * 0.46).max(14.0).min(rect.size.y);
-            let top_y = rect.origin.y + 4.0;
-            let bottom_y = rect.origin.y + (rect.size.y * 0.50).max(17.0);
-            let bottom_h = (rect.max().y - bottom_y - 3.0).max(11.0);
+            let show_hint = hint_h.is_some_and(|hh| {
+                rect.size.y >= DRAG_PROXY_MIN_PAD_Y * 2.0 + title_h + DRAG_PROXY_ROW_GAP + hh
+            });
+            let show_title = rect.size.y >= title_h;
 
-            let mut title_w = text_w;
-            if let Some(badge) = proxy
-                .badge
-                .as_deref()
-                .map(str::trim)
-                .filter(|b| !b.is_empty())
-            {
-                let badge_m = ctx.measure_line(badge, 10.5, 600);
-                let badge_w = badge_m.x.min(text_w * 0.45);
-                if badge_w > 4.0 {
-                    let badge_rect = Rect::new(text_x + text_w - badge_w, top_y, badge_w, top_h);
-                    let badge_quads = ctx.shape_line_ellipsized(
-                        badge,
-                        badge_rect,
-                        10.5,
+            if show_title {
+                let (top_y, bottom_slot) = if let (true, Some(hh)) = (show_hint, hint_h) {
+                    let block_h = title_h + DRAG_PROXY_ROW_GAP + hh;
+                    let start_y = rect.origin.y + ((rect.size.y - block_h) * 0.5).max(0.0);
+                    let hint_y = start_y + title_h + DRAG_PROXY_ROW_GAP;
+                    (start_y, Some((hint_y, hh)))
+                } else {
+                    let start_y = rect.origin.y + ((rect.size.y - title_h) * 0.5).max(0.0);
+                    (start_y, None)
+                };
+
+                let mut title_w = text_w;
+                if let Some(badge) = badge_text {
+                    let badge_m = ctx.measure_line(badge, DRAG_PROXY_BADGE_FONT_SIZE, 600);
+                    let badge_w = badge_m.x.min(text_w * 0.45);
+                    if badge_w > 4.0 {
+                        let badge_rect =
+                            Rect::new(text_x + text_w - badge_w, top_y, badge_w, title_h);
+                        let badge_quads = ctx.shape_line_ellipsized(
+                            badge,
+                            badge_rect,
+                            DRAG_PROXY_BADGE_FONT_SIZE,
+                            600,
+                            AlignX::Right,
+                            AlignY::Middle,
+                        );
+                        if !badge_quads.is_empty() {
+                            glyphs(&badge_quads, border, z, &mut primitives, &mut payloads);
+                        }
+                        title_w = (text_w - badge_w - 6.0).max(0.0);
+                    }
+                }
+
+                if title_w > 4.0 {
+                    let title_rect = Rect::new(text_x, top_y, title_w, title_h);
+                    let title_quads = ctx.shape_line_ellipsized(
+                        title_text,
+                        title_rect,
+                        DRAG_PROXY_TITLE_FONT_SIZE,
                         600,
-                        AlignX::Right,
+                        AlignX::Left,
                         AlignY::Middle,
                     );
-                    if !badge_quads.is_empty() {
-                        glyphs(&badge_quads, border, z, &mut primitives, &mut payloads);
+                    if !title_quads.is_empty() {
+                        glyphs(
+                            &title_quads,
+                            tokens.pill_text,
+                            z,
+                            &mut primitives,
+                            &mut payloads,
+                        );
                     }
-                    title_w = (text_w - badge_w - 6.0).max(0.0);
                 }
-            }
 
-            if title_w > 4.0 {
-                let title_rect = Rect::new(text_x, top_y, title_w, top_h);
-                let title_quads = ctx.shape_line_ellipsized(
-                    title_text,
-                    title_rect,
-                    12.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                );
-                if !title_quads.is_empty() {
-                    glyphs(
-                        &title_quads,
-                        tokens.pill_text,
-                        z,
-                        &mut primitives,
-                        &mut payloads,
+                if let Some((hint_y, hh)) = bottom_slot {
+                    let hint_rect = Rect::new(text_x, hint_y, text_w, hh);
+                    let hint_quads = ctx.shape_line_ellipsized(
+                        hint_text,
+                        hint_rect,
+                        DRAG_PROXY_HINT_FONT_SIZE,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
                     );
-                }
-            }
-
-            if bottom_h >= 11.0 && !hint_text.is_empty() {
-                let hint_rect = Rect::new(text_x, bottom_y, text_w, bottom_h);
-                let hint_quads = ctx.shape_line_ellipsized(
-                    hint_text,
-                    hint_rect,
-                    11.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                );
-                if !hint_quads.is_empty() {
-                    glyphs(
-                        &hint_quads,
-                        Token::TEXT_SECONDARY,
-                        z,
-                        &mut primitives,
-                        &mut payloads,
-                    );
+                    if !hint_quads.is_empty() {
+                        glyphs(
+                            &hint_quads,
+                            Token::TEXT_SECONDARY,
+                            z,
+                            &mut primitives,
+                            &mut payloads,
+                        );
+                    }
                 }
             }
         }
@@ -1744,17 +1806,18 @@ mod tests {
             !proxy.hint.trim().is_empty(),
             "default hint must be non-empty"
         );
-        assert_eq!(proxy.effective_hint(), "Dock Here");
+        assert_eq!(proxy.effective_hint(), "Drop Here");
+        assert!(proxy.size.y >= DRAG_PROXY_DEFAULT_HEIGHT);
 
         let detached = DockDragProxy::new("   ", Vec2::new(120.0, 80.0))
             .with_hint("")
             .with_detached(true);
-        assert!(!detached.effective_hint().trim().is_empty());
+        assert_eq!(detached.effective_hint(), "Drop Outside");
 
         let blocked = DockDragProxy::new("Pane B", Vec2::new(120.0, 80.0))
             .with_hint(" ")
             .with_semantic(DockDropSemantic::Blocked);
-        assert!(blocked.effective_hint().contains("Cannot Dock"));
+        assert_eq!(blocked.effective_hint(), "Cannot Drop Here");
 
         // 验证未传预塑形字形时，只要传入 TextCtx 且系统有字体即可兜底发射字形图元。
         let mut engine = unbound_text::TextEngine::new();
@@ -1899,5 +1962,157 @@ mod tests {
             .expect("other window must be immediately dockable");
         assert_eq!(target.window_id, Some(2));
         assert_eq!(target.semantic, DockDropSemantic::Allowed);
+    }
+
+    #[test]
+    fn drag_proxy_cjk_expands_preferred_height_and_folds_hint_when_viewport_constrained() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        // 1. 充裕视口下即使外部传入较矮 44dp 期望尺寸，也应按 CJK 真实行高动态撑高且零裁切。
+        let cjk_proxy = DockDragProxy::new("资源管理器标签页", Vec2::new(40.0, 40.0)) // lang-ok
+            .with_badge("3 项") // lang-ok
+            .with_hint("拖放到目标目录") // lang-ok
+            .with_size(Vec2::new(220.0, 44.0));
+        let spacious = emit_drag_proxy_with_text(
+            &cjk_proxy,
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut ctx),
+            100,
+        );
+        let card = &spacious.primitives[0];
+        assert!(
+            card.size[1] > 44.0,
+            "spacious viewport should expand 44dp proxy height for CJK two-line layout, got {}",
+            card.size[1]
+        );
+        let card_top = card.local_pos[1];
+        let card_bottom = card.local_pos[1] + card.size[1];
+        let spacious_glyphs: Vec<&GpuPrimitiveInstance> = spacious
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(
+            !spacious_glyphs.is_empty(),
+            "spacious CJK proxy must emit glyph primitives"
+        );
+        for g in &spacious_glyphs {
+            assert!(
+                g.local_pos[1] >= card_top - 0.5 && g.local_pos[1] + g.size[1] <= card_bottom + 0.5,
+                "spacious glyph [{}, {}] clipped outside card [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                card_top,
+                card_bottom
+            );
+        }
+
+        // 2. 外层视口受限为 56dp：完整容纳 CJK 双行且无纵向裁切。
+        let out_56 = emit_drag_proxy_with_text(
+            &cjk_proxy,
+            Rect::new(0.0, 0.0, 260.0, 56.0),
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut ctx),
+            100,
+        );
+        let card_56 = &out_56.primitives[0];
+        let top_56 = card_56.local_pos[1];
+        let bot_56 = top_56 + card_56.size[1];
+        let glyphs_56: Vec<&GpuPrimitiveInstance> = out_56
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(!glyphs_56.is_empty());
+        for g in &glyphs_56 {
+            assert!(
+                g.local_pos[1] >= top_56 - 0.5 && g.local_pos[1] + g.size[1] <= bot_56 + 0.5,
+                "56dp glyph [{}, {}] clipped outside card [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                top_56,
+                bot_56
+            );
+        }
+
+        // 3. 外层视口受限为 44dp（无法安全容纳两行）：自动折叠次要提示行，保留主标题且零裁切。
+        let out_44 = emit_drag_proxy_with_text(
+            &cjk_proxy,
+            Rect::new(0.0, 0.0, 260.0, 44.0),
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut ctx),
+            100,
+        );
+        let card_44 = &out_44.primitives[0];
+        assert!(card_44.size[1] <= 44.0 + 1e-4);
+        let top_44 = card_44.local_pos[1];
+        let bot_44 = top_44 + card_44.size[1];
+        let glyphs_44: Vec<&GpuPrimitiveInstance> = out_44
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(!glyphs_44.is_empty(), "44dp proxy must keep primary title");
+        assert!(
+            glyphs_44.len() < spacious_glyphs.len(),
+            "44dp constrained viewport must fold secondary hint row ({} vs {})",
+            glyphs_44.len(),
+            spacious_glyphs.len()
+        );
+        for g in &glyphs_44 {
+            assert!(
+                g.local_pos[1] >= top_44 - 0.5 && g.local_pos[1] + g.size[1] <= bot_44 + 0.5,
+                "44dp glyph [{}, {}] clipped outside card [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                top_44,
+                bot_44
+            );
+        }
+
+        // 4. 极端紧凑视口（28dp）：仍保留主行完整无裁切，不输出次要行。
+        let out_compact = emit_drag_proxy_with_text(
+            &cjk_proxy,
+            Rect::new(0.0, 0.0, 260.0, 28.0),
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut ctx),
+            100,
+        );
+        let card_c = &out_compact.primitives[0];
+        let top_c = card_c.local_pos[1];
+        let bot_c = top_c + card_c.size[1];
+        let glyphs_c: Vec<&GpuPrimitiveInstance> = out_compact
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(
+            !glyphs_c.is_empty(),
+            "28dp compact proxy must keep primary title"
+        );
+        assert!(glyphs_c.len() < spacious_glyphs.len());
+        for g in &glyphs_c {
+            assert!(
+                g.local_pos[1] >= top_c - 0.5 && g.local_pos[1] + g.size[1] <= bot_c + 0.5,
+                "28dp glyph [{}, {}] clipped outside card [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                top_c,
+                bot_c
+            );
+        }
     }
 }
