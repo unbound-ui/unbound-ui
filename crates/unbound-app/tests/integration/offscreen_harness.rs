@@ -1019,7 +1019,7 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
     use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
     use unbound_math::Rect;
     use unbound_text::TextStyle;
-    use unbound_widgets::{DockTab, DockTree, DockZone};
+    use unbound_widgets::{DockTab, DockTree, DockZone, TabsDesc};
 
     struct L3SplitState {
         stage: u8,
@@ -1070,7 +1070,15 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            ui.dock(30, &state.dock);
+            for (idx, pane) in state
+                .dock
+                .layout(Rect::new(0.0, 0.0, 800.0, 480.0))
+                .into_iter()
+                .enumerate()
+            {
+                let labels: Vec<&str> = pane.tabs.iter().map(|t| t.title.as_str()).collect();
+                ui.tabs(100 + idx as u64, TabsDesc::new(pane.tab_bar(), &labels));
+            }
             ui.text(
                 40,
                 format!("Header Stage {}", state.stage),
