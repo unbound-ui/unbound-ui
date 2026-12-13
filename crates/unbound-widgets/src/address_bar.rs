@@ -5557,7 +5557,7 @@ where
                                     )
                                 },
                             );
-                            let clipped_ranges: Vec<core::ops::Range<usize>> = if elided.elided {
+                            let clipped_ranges: Vec<(usize, usize)> = if elided.was_elided {
                                 let kept_chars = elided
                                     .display
                                     .chars()
@@ -5566,10 +5566,10 @@ where
                                 resolved
                                     .label_char_ranges
                                     .iter()
-                                    .filter_map(|r| {
-                                        let s = r.start.min(kept_chars);
-                                        let e = r.end.min(kept_chars);
-                                        (s < e).then_some(s..e)
+                                    .filter_map(|&(start, end)| {
+                                        let s = start.min(kept_chars);
+                                        let e = end.min(kept_chars);
+                                        (s < e).then_some((s, e))
                                     })
                                     .collect()
                             } else {
@@ -7815,7 +7815,7 @@ mod tests {
         let overlay = out
             .overlays
             .iter()
-            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB01))
+            .find(|ov| ov.key == address_bar_breadcrumb_dropdown_overlay_key(0xAB01))
             .expect("breadcrumb dropdown overlay");
 
         // 1. 过滤匹配段必须发射 Token::PRIMARY_SOFT 背景胶囊图元。
@@ -7859,7 +7859,7 @@ mod tests {
         let long_overlay = long_out
             .overlays
             .iter()
-            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB02))
+            .find(|ov| ov.key == address_bar_breadcrumb_dropdown_overlay_key(0xAB02))
             .expect("long label overlay");
         let long_bdd = layout
             .compute_breadcrumb_dropdown_layout_for_state(&desc, &long_state)
@@ -7911,7 +7911,7 @@ mod tests {
         let sel_overlay = sel_out
             .overlays
             .iter()
-            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB03))
+            .find(|ov| ov.key == address_bar_breadcrumb_dropdown_overlay_key(0xAB03))
             .expect("selection overlay");
         let has_visible_selection = sel_overlay.primitives.iter().any(|p| {
             p.fill_token_or_uv == u32::from(Token::SELECTION.raw())
@@ -7943,7 +7943,7 @@ mod tests {
         let ime_overlay = ime_out
             .overlays
             .iter()
-            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB04))
+            .find(|ov| ov.key == address_bar_breadcrumb_dropdown_overlay_key(0xAB04))
             .expect("ime overlay");
         let has_visible_preedit = ime_overlay.primitives.iter().any(|p| {
             p.fill_token_or_uv == u32::from(Token::PREEDIT_UNDERLINE.raw())
