@@ -1238,7 +1238,7 @@ impl Semantics {
         let modal_path = self
             .active_modal_root
             .and_then(|modal_root| self.resolve_modal_ancestor_path(modal_root));
-        let effective_modal_root = modal_path.as_ref().and_then(|_| self.active_modal_root);
+        let effective_modal_root = modal_path.as_ref().and(self.active_modal_root);
 
         let mut queue = std::collections::VecDeque::new();
         reachable.insert(self.root);
