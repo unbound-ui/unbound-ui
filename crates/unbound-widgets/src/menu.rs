@@ -47,12 +47,20 @@ pub const MENU_ITEM_RADIUS: f32 = 4.0;
 pub const MENU_ICON_SIZE: f32 = 16.0;
 /// 菜单项前置图标列右侧与标签文本之间的水平间距（`12px`）。
 pub const MENU_ICON_GAP: f32 = 12.0;
-/// 菜单项独立领先状态指示列槽宽（`14px`，用于单选圆点或勾选标记）。
-pub const MENU_INDICATOR_SLOT_WIDTH: f32 = 14.0;
-/// 菜单项独立领先状态指示列右侧间距（`8px`）。
-pub const MENU_INDICATOR_GAP: f32 = 8.0;
-/// 菜单项独立领先状态指示列水平步进（`14 + 8 = 22px`）。
+/// 菜单项独立领先状态指示列槽宽（`12px`，用于单选圆点或勾选标记）。
+pub const MENU_INDICATOR_SLOT_WIDTH: f32 = 12.0;
+/// 菜单项独立领先状态指示列右侧间距（`6px`）。
+pub const MENU_INDICATOR_GAP: f32 = 6.0;
+/// 菜单项独立领先状态指示列水平步进（`12 + 6 = 18px`）。
 pub const MENU_INDICATOR_ADVANCE: f32 = MENU_INDICATOR_SLOT_WIDTH + MENU_INDICATOR_GAP;
+/// 菜单开关行右侧紧凑开关胶囊底轨宽度（`28px`）。
+pub const MENU_SWITCH_PILL_WIDTH: f32 = 28.0;
+/// 菜单开关行右侧紧凑开关胶囊底轨高度（`16px`）。
+pub const MENU_SWITCH_PILL_HEIGHT: f32 = 16.0;
+/// 菜单开关行右侧紧凑开关胶囊滑钮直径（`10px`，距底轨四边内缩 `3px`）。
+pub const MENU_SWITCH_KNOB_SIZE: f32 = 10.0;
+/// 菜单开关行主标签与右侧紧凑开关胶囊之间的最小水平间距（`12px`）。
+pub const MENU_SWITCH_PILL_GAP: f32 = 12.0;
 /// 菜单项单选实心圆点直径（`5×5px`，四角半径 `2.5px`）。
 pub const MENU_RADIO_DOT_SIZE: f32 = 5.0;
 /// 菜单项勾选图标尺寸（`12×12px`）。
@@ -229,11 +237,37 @@ pub fn place_submenu_rect(
 }
 
 /// 判断菜单项列表中是否存在需要独立领先状态指示列（单选圆点或勾选标记）的条目。
+///
+/// 仅当存在至少 1 项非分隔符且非开关（`!is_switch`）的活跃单选或勾选项（`Some(true)`）时返回 `true`；
+/// 全未激活时自动折叠以回归 `16px` 紧凑左缘，开关行统一渲染于右侧尾槽。
 #[must_use]
 fn items_have_indicator_column(items: &[MenuItem]) -> bool {
-    items
-        .iter()
-        .any(|it| !it.separator && (it.radio.is_some() || it.checked.is_some()))
+    items.iter().any(|it| {
+        !it.separator && !it.is_switch && (it.radio == Some(true) || it.checked == Some(true))
+    })
+}
+
+/// 计算菜单项主标签可用的右边界（按 `is_switch > has_submenu() > shortcut` 预留右侧尾槽）。
+#[must_use]
+fn row_content_right(pill_right: f32, label_left: f32, item: &MenuItem) -> f32 {
+    if item.is_switch {
+        (pill_right - 10.0 - MENU_SWITCH_PILL_WIDTH - MENU_SWITCH_PILL_GAP).max(label_left)
+    } else if item.has_submenu() {
+        (pill_right - 30.0).max(label_left)
+    } else {
+        (pill_right - 10.0).max(label_left)
+    }
+}
+
+/// 计算开关菜单项右侧紧凑开关胶囊（Toggle Pill）的底轨矩形。
+#[must_use]
+fn switch_track_rect(pill: Rect, row: Rect) -> Rect {
+    Rect::new(
+        pill.max().x - 10.0 - MENU_SWITCH_PILL_WIDTH,
+        row.origin.y + (row.size.y - MENU_SWITCH_PILL_HEIGHT) * 0.5,
+        MENU_SWITCH_PILL_WIDTH,
+        MENU_SWITCH_PILL_HEIGHT,
+    )
 }
 
 /// 判断菜单项列表中是否存在需要前置图标列的条目。
@@ -278,6 +312,8 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
                 .map(|ch| if ch.is_ascii() { 6.8 } else { 12.0 })
                 .sum();
             24.0 + tw
+        } else if item.is_switch {
+            MENU_SWITCH_PILL_WIDTH + MENU_SWITCH_PILL_GAP
         } else if item.has_submenu() {
             28.0
         } else if let Some(spec) = item.effective_shortcut_spec() {
@@ -1577,7 +1613,7 @@ impl MenuDesc {
         let pill_left = row.origin.x + MENU_PANEL_PADDING;
         let pill_right = row.max().x - MENU_PANEL_PADDING;
         let half_thumb = MENU_SLIDER_THUMB_SIZE * 0.5;
-        let track_left = pill_left + self.label_inset_x() + half_thumb;
+        let track_left = pill_left + 10.0 + half_thumb;
         let track_right = (pill_right - 10.0 - half_thumb).max(track_left);
         let lower_band_h =
             (row.size.y - MENU_SLIDER_HEADER_HEIGHT - 2.0).max(MENU_SLIDER_TRACK_HEIGHT);
@@ -2215,9 +2251,9 @@ pub fn emit_menu_with_rows_and_quick_actions(
             );
         }
 
-        // 独立领先状态指示列（胶囊左侧内缩 10px，槽宽 14px + 右侧间距 8px = 22px 步进）：
-        // 优先绘制单选实心圆点（5×5px），其次绘制勾选标记（12×12px `FluentIcon::Check`）。
-        if has_indicator_col {
+        // 独立领先状态指示列（胶囊左侧内缩 10px，槽宽 12px + 右侧间距 6px = 18px 步进）：
+        // 仅对非开关行生效；优先绘制单选实心圆点（5×5px），其次绘制勾选标记（12×12px `FluentIcon::Check`）。
+        if has_indicator_col && !item.is_switch {
             if item.radio == Some(true) {
                 let dot_rect = Rect::new(
                     pill.origin.x + 10.0 + (MENU_INDICATOR_SLOT_WIDTH - MENU_RADIO_DOT_SIZE) * 0.5,
@@ -2278,8 +2314,80 @@ pub fn emit_menu_with_rows_and_quick_actions(
             );
         }
 
-        // 右侧列：有子菜单时绘制 `›` 箭头，否则发射右对齐次级色快捷键字形。
-        if item.has_submenu() {
+        // 右侧尾槽（优先级 `is_switch > has_submenu() > shortcut`）：
+        // 开关行按 Fluent 2 规范恒定发射 2 个 `RoundedRect` 图元（底轨 + 滑钮），严格满足 `Stable Shape`。
+        if item.is_switch {
+            let on = item.checked == Some(true);
+            let track_rect = switch_track_rect(pill, row);
+            let track_radius = MENU_SWITCH_PILL_HEIGHT * 0.5;
+            let (track_fill, track_border, track_stroke) = if item_disabled {
+                (Token::NONE, Token::CONTROL_STRONG_STROKE_DISABLED, 1.0)
+            } else if on {
+                let on_fill = if row_phase == PointerPhase::Pressed {
+                    Token::PRIMARY_PRESSED
+                } else if row_phase == PointerPhase::Hovered || active_row {
+                    Token::PRIMARY_HOVER
+                } else {
+                    Token::PRIMARY
+                };
+                (on_fill, Token::NONE, 0.0)
+            } else if row_phase == PointerPhase::Hovered
+                || row_phase == PointerPhase::Pressed
+                || active_row
+            {
+                (Token::HOVER, Token::CONTROL_TRACK_STROKE, 1.0)
+            } else {
+                (
+                    Token::CONTROL_ALT_FILL_SECONDARY,
+                    Token::CONTROL_TRACK_STROKE,
+                    1.0,
+                )
+            };
+            primitives.push(
+                outlined(
+                    track_rect,
+                    track_radius,
+                    track_fill,
+                    track_border,
+                    track_stroke,
+                    0.0,
+                    row_z,
+                )
+                .with_corner_exempt(),
+            );
+
+            let knob_inset = (MENU_SWITCH_PILL_HEIGHT - MENU_SWITCH_KNOB_SIZE) * 0.5;
+            let knob_x = if on {
+                track_rect.max().x - knob_inset - MENU_SWITCH_KNOB_SIZE
+            } else {
+                track_rect.origin.x + knob_inset
+            };
+            let knob_rect = Rect::new(
+                knob_x,
+                track_rect.origin.y + knob_inset,
+                MENU_SWITCH_KNOB_SIZE,
+                MENU_SWITCH_KNOB_SIZE,
+            );
+            let knob_fill = if item_disabled {
+                Token::CONTROL_DISABLED_THUMB
+            } else if on {
+                Token::CONTROL_THUMB_ON
+            } else {
+                Token::SWITCH_THUMB_OFF
+            };
+            primitives.push(
+                outlined(
+                    knob_rect,
+                    MENU_SWITCH_KNOB_SIZE * 0.5,
+                    knob_fill,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    row_z,
+                )
+                .with_corner_exempt(),
+            );
+        } else if item.has_submenu() {
             let chevron_rect = Rect::new(
                 pill.max().x - 10.0 - MENU_SUBMENU_ARROW_SIZE,
                 row.origin.y + (row.size.y - MENU_SUBMENU_ARROW_SIZE) * 0.5,
@@ -2521,11 +2629,7 @@ pub fn emit_menu_with_quick_actions_text_ctx(
         let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
         let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
         let label_left = pill_left + label_inset_x;
-        let content_right = if item.has_submenu() {
-            (pill_right - 30.0).max(label_left)
-        } else {
-            (pill_right - 10.0).max(label_left)
-        };
+        let content_right = row_content_right(pill_right, label_left, item);
 
         if let Some(slider_spec) = item.slider.as_ref() {
             let item_disabled = control.disabled || item.disabled;
@@ -2583,7 +2687,7 @@ pub fn emit_menu_with_quick_actions_text_ctx(
             continue;
         }
 
-        let spec = if item.has_submenu() {
+        let spec = if item.is_switch || item.has_submenu() {
             None
         } else {
             item.effective_shortcut_spec()
@@ -3241,6 +3345,9 @@ mod tests {
         ];
         let plain_w = measure_menu_width(&plain_items, 1.0, 600.0);
         let radio_w = measure_menu_width(&radio_items, 1.0, 600.0);
+        assert_eq!(MENU_INDICATOR_SLOT_WIDTH, 12.0);
+        assert_eq!(MENU_INDICATOR_GAP, 6.0);
+        assert_eq!(MENU_INDICATOR_ADVANCE, 18.0);
         assert!(
             ((radio_w - plain_w) - MENU_INDICATOR_ADVANCE).abs() < 0.01,
             "radio indicator column must add MENU_INDICATOR_ADVANCE to measured width"
@@ -3772,4 +3879,358 @@ mod tests {
             312.0
         );
     }
+    #[test]
+    fn menu_indicator_column_collapses_when_all_inactive_and_expands_to_18px_when_active() {
+        let icon = WidgetIcon::fluent(FluentIcon::Settings);
+        let plain_items = vec![
+            MenuItem::action("History").with_widget_icon(icon.clone()),
+            MenuItem::action("Tasks").with_widget_icon(icon.clone()),
+        ];
+        let inactive_items = vec![
+            MenuItem::action("History")
+                .checked(false)
+                .with_widget_icon(icon.clone()),
+            MenuItem::action("Tasks")
+                .with_radio(false)
+                .with_widget_icon(icon.clone()),
+        ];
+        let active_items = vec![
+            MenuItem::action("History")
+                .checked(true)
+                .with_widget_icon(icon.clone()),
+            MenuItem::action("Tasks")
+                .with_radio(false)
+                .with_widget_icon(icon),
+        ];
+
+        let plain_w = measure_menu_width(&plain_items, 1.0, 600.0);
+        let inactive_w = measure_menu_width(&inactive_items, 1.0, 600.0);
+        let active_w = measure_menu_width(&active_items, 1.0, 600.0);
+        assert!(
+            (inactive_w - plain_w).abs() < 0.01,
+            "all-false checked/radio items must collapse indicator column in measured width"
+        );
+        assert!(
+            ((active_w - inactive_w) - MENU_INDICATOR_ADVANCE).abs() < 0.01,
+            "an active non-switch checked item must expand width by MENU_INDICATOR_ADVANCE (18px)"
+        );
+
+        let mut inactive_desc =
+            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), inactive_items);
+        inactive_desc.rect = Rect::new(20.0, 30.0, 260.0, inactive_desc.content_height());
+        assert!(!inactive_desc.has_indicator_column());
+        assert_eq!(
+            inactive_desc.label_inset_x(),
+            10.0 + MENU_ICON_SIZE + MENU_ICON_GAP
+        );
+        let inactive_out = emit_menu(
+            810,
+            1,
+            &inactive_desc,
+            &MenuState::new(),
+            ControlState::default(),
+        )
+        .0;
+        let pill_left = inactive_desc.rect.origin.x + MENU_PANEL_PADDING;
+        assert!(
+            (inactive_out.icons[0].rect.origin.x - (pill_left + 10.0)).abs() < 0.01,
+            "collapsed menu icon must sit at compact 16px left inset (6px panel + 10px pill)"
+        );
+
+        let mut active_desc =
+            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), active_items);
+        active_desc.rect = Rect::new(20.0, 30.0, 260.0, active_desc.content_height());
+        assert!(active_desc.has_indicator_column());
+        assert_eq!(
+            active_desc.label_inset_x(),
+            10.0 + 18.0 + MENU_ICON_SIZE + MENU_ICON_GAP
+        );
+    }
+
+    #[test]
+    fn menu_item_switch_renders_trailing_toggle_pill_with_zero_shift_and_stable_shape() {
+        let icon = WidgetIcon::fluent(FluentIcon::Settings);
+        let plain_items = vec![MenuItem::action("Show Grid").with_widget_icon(icon.clone())];
+        let switch_off_items = vec![
+            MenuItem::switch("opt.grid", "Show Grid", false).with_widget_icon(icon.clone()),
+            MenuItem::switch("opt.snap", "Snap to Grid", false)
+                .with_widget_icon(icon.clone())
+                .with_shortcut("Ctrl+G")
+                .with_submenu(vec![MenuItem::action("Nested")]),
+        ];
+        let switch_on_items = vec![
+            MenuItem::switch("opt.grid", "Show Grid", true).with_widget_icon(icon.clone()),
+            MenuItem::switch("opt.snap", "Snap to Grid", false)
+                .with_widget_icon(icon.clone())
+                .with_shortcut("Ctrl+G")
+                .with_submenu(vec![MenuItem::action("Nested")]),
+        ];
+
+        // 宽度测算需为右侧开关胶囊预留空间，且开关状态切换时总宽零跳动。
+        let plain_w = measure_menu_width(&plain_items, 1.0, 600.0);
+        let switch_single_w = measure_menu_width(&switch_off_items[..1], 1.0, 600.0);
+        let expected_delta = (MENU_SWITCH_PILL_WIDTH + MENU_SWITCH_PILL_GAP) - 8.0;
+        assert!(
+            ((switch_single_w - plain_w) - expected_delta).abs() < 0.01,
+            "switch row must reserve Toggle Pill width and gap in measure_menu_width"
+        );
+        let off_w = measure_menu_width(&switch_off_items, 1.0, 600.0);
+        let on_w = measure_menu_width(&switch_on_items, 1.0, 600.0);
+        assert!(
+            (off_w - on_w).abs() < 0.01,
+            "toggling switch state must not change measured menu width"
+        );
+
+        let mut off_desc =
+            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), switch_off_items);
+        off_desc.rect = Rect::new(20.0, 30.0, 260.0, off_desc.content_height());
+        let mut on_desc =
+            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), switch_on_items);
+        on_desc.rect = Rect::new(20.0, 30.0, 260.0, on_desc.content_height());
+
+        // 无论开或关，开关行绝不触发左侧指示列且水平位置零跳动。
+        assert!(!off_desc.has_indicator_column());
+        assert!(!on_desc.has_indicator_column());
+        assert_eq!(off_desc.label_inset_x(), on_desc.label_inset_x());
+
+        let state = MenuState::new();
+        let off_out = emit_menu(820, 1, &off_desc, &state, ControlState::default()).0;
+        let on_out = emit_menu(820, 1, &on_desc, &state, ControlState::default()).0;
+
+        // 零跳动：图标横坐标严格一致；零左勾选图标；尾槽优先级 `is_switch > has_submenu`。
+        assert!((off_out.icons[0].rect.origin.x - on_out.icons[0].rect.origin.x).abs() < 0.01);
+        assert!(
+            !on_out
+                .icons
+                .iter()
+                .any(|c| c.source == IconSource::fluent(FluentIcon::Check)),
+            "switch item must never emit a left-column check icon"
+        );
+        assert!(
+            !on_out
+                .icons
+                .iter()
+                .any(|c| c.source == IconSource::fluent(FluentIcon::ChevronRight)),
+            "trailing slot priority must prefer switch Toggle Pill over submenu chevron"
+        );
+
+        // 每条开关行恒定发射 2 个 `RoundedRect` 图元（底轨 + 滑钮），且开启时滑钮右移。
+        let count_tracks = |out: &WidgetOutput| {
+            out.primitives
+                .iter()
+                .filter(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && (p.size[0] - MENU_SWITCH_PILL_WIDTH).abs() < 0.01
+                        && (p.size[1] - MENU_SWITCH_PILL_HEIGHT).abs() < 0.01
+                })
+                .count()
+        };
+        let collect_knobs = |out: &WidgetOutput| -> Vec<&GpuPrimitiveInstance> {
+            out.primitives
+                .iter()
+                .filter(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && (p.size[0] - MENU_SWITCH_KNOB_SIZE).abs() < 0.01
+                        && (p.size[1] - MENU_SWITCH_KNOB_SIZE).abs() < 0.01
+                })
+                .collect()
+        };
+        assert_eq!(count_tracks(&off_out), 2);
+        assert_eq!(count_tracks(&on_out), 2);
+        let off_knobs = collect_knobs(&off_out);
+        let on_knobs = collect_knobs(&on_out);
+        assert_eq!(off_knobs.len(), 2);
+        assert_eq!(on_knobs.len(), 2);
+        assert!(
+            on_knobs[0].local_pos[0] > off_knobs[0].local_pos[0],
+            "switch knob must slide right when toggled on"
+        );
+
+        // `Stable Shape` 强守：开/关 × 静止/悬停/按下 × 启用/禁用全状态总图元数严格恒定。
+        let baseline_count = off_out.primitives.len();
+        assert_eq!(on_out.primitives.len(), baseline_count);
+        for target_desc in [&off_desc, &on_desc] {
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for disabled in [false, true] {
+                    let row_renders = vec![
+                        MenuItemRenderRow {
+                            label_glyphs: &[],
+                            shortcut_glyphs: &[],
+                            phase,
+                        },
+                        MenuItemRenderRow {
+                            label_glyphs: &[],
+                            shortcut_glyphs: &[],
+                            phase: PointerPhase::Idle,
+                        },
+                    ];
+                    let ctrl = ControlState {
+                        phase,
+                        disabled,
+                        ..ControlState::default()
+                    };
+                    let (out, _) =
+                        emit_menu_with_rows(820, 1, target_desc, &state, ctrl, &row_renders);
+                    assert_eq!(
+                        out.primitives.len(),
+                        baseline_count,
+                        "switch menu must preserve constant primitive count for phase={phase:?}, disabled={disabled}"
+                    );
+                }
+            }
+        }
+
+        // `content_right` 必须为右侧开关胶囊留足间距，防止长文案与开关重叠。
+        let row0 = on_desc.item_rect(0);
+        let pill = Rect::new(
+            row0.origin.x + MENU_PANEL_PADDING,
+            row0.origin.y + 2.0,
+            (row0.size.x - MENU_PANEL_PADDING * 2.0).max(0.0),
+            (row0.size.y - 4.0).max(0.0),
+        );
+        let label_left = pill.origin.x + on_desc.label_inset_x();
+        let content_right = row_content_right(pill.max().x, label_left, &on_desc.items[0]);
+        let track = switch_track_rect(pill, row0);
+        assert!(
+            content_right + MENU_SWITCH_PILL_GAP <= track.origin.x + 0.01,
+            "truncated label right boundary must stay clear of the switch Toggle Pill"
+        );
+
+        // 即使同菜单存在非开关活跃项展开了左侧指示列，开关行仍不得在左侧绘制勾选图标。
+        let mixed_items = vec![
+            MenuItem::action("Active Check").checked(true),
+            MenuItem::switch("opt.mixed", "Mixed Switch", true).with_widget_icon(icon),
+        ];
+        let mut mixed_desc =
+            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), mixed_items);
+        mixed_desc.rect = Rect::new(20.0, 30.0, 260.0, mixed_desc.content_height());
+        assert!(mixed_desc.has_indicator_column());
+        let mixed_out = emit_menu(821, 1, &mixed_desc, &state, ControlState::default()).0;
+        let check_icons = mixed_out
+            .icons
+            .iter()
+            .filter(|c| c.source == IconSource::fluent(FluentIcon::Check))
+            .count();
+        assert_eq!(
+            check_icons, 1,
+            "only the non-switch active checked row may draw FluentIcon::Check in the left column"
+        );
+    }
+
+    #[test]
+    fn menu_item_radio_icon_and_shortcut_coexist_without_regression() {
+        let items = vec![
+            MenuItem::radio("Details", true)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings))
+                .with_shortcut("Ctrl+Shift+1"),
+            MenuItem::radio("Tiles", false)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Refresh))
+                .with_shortcut("Ctrl+Shift+2"),
+        ];
+        let width = measure_menu_width(&items, 180.0, 420.0);
+        let mut desc = MenuDesc::context_menu(Rect::new(20.0, 30.0, width, 0.0), items);
+        desc.rect = Rect::new(20.0, 30.0, width, desc.content_height());
+
+        assert!(desc.has_indicator_column());
+        assert!(desc.has_icon_column());
+        assert_eq!(
+            desc.label_inset_x(),
+            10.0 + MENU_INDICATOR_ADVANCE + MENU_ICON_SIZE + MENU_ICON_GAP
+        );
+
+        let row0 = desc.item_rect(0);
+        let pill_left = row0.origin.x + MENU_PANEL_PADDING;
+        let pill_right = row0.max().x - MENU_PANEL_PADDING;
+        let label_left = pill_left + desc.label_inset_x();
+        let content_right = row_content_right(pill_right, label_left, &desc.items[0]);
+        let spec = desc.items[0]
+            .effective_shortcut_spec()
+            .expect("radio item shortcut spec");
+        let arb = arbitrate_row_shortcut(
+            label_left,
+            content_right,
+            row0.origin.y,
+            row0.size.y,
+            48.0,
+            Some(&spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Subtle,
+            10,
+            None,
+        );
+        let hint = arb
+            .shortcut_hint
+            .expect("shortcut hint must remain visible alongside radio and icon");
+        assert!(
+            label_left + arb.label_max_width + MENU_LABEL_SHORTCUT_GAP <= hint.rect.origin.x + 0.01
+        );
+        assert!(hint.rect.max().x <= content_right + 0.01);
+    }
+
+    #[test]
+    fn menu_slider_track_is_symmetrically_inset_10px_and_matches_pointer_hit() {
+        let items = vec![
+            MenuItem::action("Active Mode")
+                .checked(true)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
+            MenuItem::slider("opt.speed", "Preview Speed", 0.0, 100.0, 5.0, 50.0)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Refresh)),
+        ];
+        let mut desc = MenuDesc::context_menu(Rect::new(20.0, 40.0, 260.0, 0.0), items);
+        desc.rect = Rect::new(20.0, 40.0, 260.0, desc.content_height());
+        assert!(desc.has_indicator_column());
+        assert!(desc.has_icon_column());
+
+        let row = desc.item_rect(1);
+        let pill_left = row.origin.x + MENU_PANEL_PADDING;
+        let pill_right = row.max().x - MENU_PANEL_PADDING;
+        let half_thumb = MENU_SLIDER_THUMB_SIZE * 0.5;
+        let track = desc
+            .slider_track_rect_at(1, 0.0)
+            .expect("slider track rect");
+
+        let left_margin = (track.origin.x - half_thumb) - pill_left;
+        let right_margin = pill_right - (track.max().x + half_thumb);
+        assert!(
+            (left_margin - 10.0).abs() < 0.01,
+            "slider track left margin must be 10px independent of indicator/icon columns"
+        );
+        assert!(
+            (right_margin - 10.0).abs() < 0.01,
+            "slider track right margin must be 10px"
+        );
+        assert!((left_margin - right_margin).abs() < 0.01);
+
+        // 指针命中换算与渲染轨道几何严格一致。
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(1, 0.0, track.origin.x)
+                .unwrap()
+                - 0.0)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(1, 0.0, track.origin.x + track.width() * 0.5)
+                .unwrap()
+                - 50.0)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(1, 0.0, track.max().x)
+                .unwrap()
+                - 100.0)
+                .abs()
+                < 1e-4
+        );
+    }
 }
+

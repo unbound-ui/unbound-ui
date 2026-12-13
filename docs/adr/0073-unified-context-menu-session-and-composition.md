@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（Accepted）
 - **日期**：2026-12-04
-- **关联 Issue**：#679, #1287, #1289
+- **关联 Issue**：#679, #1287, #1289, #1384, #1385
 
 ## 背景与问题
 
@@ -41,6 +41,12 @@
   - `has_tooltip_blocking_overlay_for_anchor` 在存在活跃上下文菜单时仅放行归属于当前活跃菜单（含级联子菜单）且未被更高非 Tooltip 浮层遮挡的子热区锚点，对菜单外部所有底层主窗控件继续严格屏蔽。
   - 命中显示时由运行时发射 `OverlayKind::Tooltip` 浮层：`z` 严格位于 `ZBand::TOP_MOST_BASE`（高于活跃 `OverlayKind::Menu` 顶层）、`click_through = true`、剥离命中区与不可聚焦、不抢焦点，且 `pointer_hits_top_light_dismiss_overlay_subtree` / `top_pass_through_outside_pointer` 跳过纯展示 Tooltip，确保点击菜单项、级联子菜单或 `keep_open` 开关行绝不触发 `ClickOutside` 误关闭。
   - 菜单关闭、滚轮滚动或切换级联子菜单时同步隐藏当前工具提示并注销对应浮层。
+
+### 第四层：领先指示列按活跃态折叠、开关胶囊右置与滑块轨道对称（#1384 / #1385）
+
+- **领先指示列按非开关活跃态按需展开**：保留独立领先指示列（兼容 `radio + icon + shortcut` 共存），仅当菜单中存在至少 1 项非分隔符且非开关（`!is_switch`）的活跃单选或勾选项（`Some(true)`）时展开，步进收紧为 `18px`（`12px` 槽宽 + `6px` 间距）；全未激活时自动折叠，回归 `16px` 紧凑左缘（`6px` 面板边距 + `10px` 胶囊内缩）。
+- **开关菜单项（`MenuItem::switch`）右侧紧凑 Toggle Pill**：`is_switch` 行永不触发或占用左侧指示列，在右侧尾槽以 Fluent 2 紧凑开关胶囊（`28×16px` 底轨 + `10×10px` 滑钮，全状态恒定发射 2 个 `RoundedRect` 图元，满足 `Stable Shape`）渲染，尾槽优先级固定为 `is_switch > has_submenu() > shortcut`，实现默认零左槽与切换零水平跳动；`measure_menu_width` 与文本绘制右边界 `content_right` 同步预留并扣除开关胶囊宽度与 `12px` 间距以防止长文案重叠。
+- **嵌入式滑块轨道左右 `10px` 绝对对称**：`MenuDesc::slider_track_rect_in_row` 轨道左缘固定为 `pill_left + 10.0 + half_thumb`，与右缘 `pill_right - 10.0 - half_thumb` 形成左右 `10px` 对称，渲染与 `slider_value_from_pointer_x` 指针命中换算共用同一几何真相源。
 
 ## 权衡与兼容性
 
