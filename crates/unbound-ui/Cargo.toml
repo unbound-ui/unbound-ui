@@ -28,6 +28,7 @@ unbound-updater = { workspace = true, optional = true }
 unbound-widgets = { workspace = true, default-features = false }
 unbound-devtools.workspace = true
 unbound-settings.workspace = true
+unbound-welcome.workspace = true
 unbound-world.workspace = true
 
 [lints]

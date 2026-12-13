@@ -1099,6 +1099,8 @@ impl AppContext {
             pending_corner_preference: None,
             reduced_motion: false,
             title_bar_height: 32.0,
+            caption_buttons_width: 0.0,
+            layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,

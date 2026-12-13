@@ -3,12 +3,14 @@
 //! 严格遵循单向隔离与零副作用红线：
 //! - 严禁硬编码任何具体下游应用名称、业务逻辑或平台注册表集成；
 //! - 全部数据模型（[`model`]）、纯内存视图状态（[`state`]）、强类型事件与动作编解码器
-//!   （[`event`]）及内置中英双语词条表（[`i18n`]）均在内存中确定性运行，零磁盘 I/O。
+//!   （[`event`]）、内置中英双语词条表（[`i18n`]）及双布局响应式声明式视图（[`view`]）
+//!   均在内存中确定性运行，零磁盘 I/O。
 
 pub mod event;
 pub mod i18n;
 pub mod model;
 pub mod state;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
@@ -24,3 +26,8 @@ pub use model::{
     WelcomeLayoutMode, WelcomePageModel, WelcomeQuickAction, WelcomeSection,
 };
 pub use state::{WELCOME_SCROLL_PERSIST_KEY, WelcomeViewState};
+pub use view::{
+    DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+    DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WelcomeRenderHooks, WelcomeViewConfig,
+    render_welcome_view, resolve_welcome_columns,
+};

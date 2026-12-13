@@ -319,3 +319,288 @@ fn bilingual_strings_are_complete_and_support_host_overrides() {
     assert_eq!(custom.show_on_startup_label, "Open on every launch");
     assert_eq!(custom.quick_actions_title, "Shortcuts");
 }
+
+// ── 无头渲染、双布局几何、宽窄窗断点、指针命中、扩展钩子、键盘焦点与无障碍语义测试 ──
+
+#[test]
+fn headless_dual_layout_and_responsive_breakpoints_render_without_overlap() {
+    use super::{
+        DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+        DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WelcomeViewConfig,
+        render_welcome_view, resolve_welcome_columns,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5745_0001;
+
+    assert_eq!(
+        resolve_welcome_columns(1200.0, DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT),
+        2
+    );
+    assert_eq!(
+        resolve_welcome_columns(600.0, DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT),
+        1
+    );
+
+    struct LayoutHarnessApp {
+        mode: WelcomeLayoutMode,
+    }
+    impl Application for LayoutHarnessApp {
+        type State = (WelcomePageModel, WelcomeViewState);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let model = sample_model();
+            let state = WelcomeViewState::from_model(&model).with_layout_mode(self.mode);
+            (model, state)
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::EnUs);
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    // 1. 宽窗 WorkspaceTab：两张卡片并排（同行不同列且互不重叠），内容列宽度不超过 Tab 上限。
+    let mut wide_tab = AppRuntime::new(
+        LayoutHarnessApp {
+            mode: WelcomeLayoutMode::WorkspaceTab,
+        },
+        Vec2::new(1280.0, 860.0),
+    );
+    let _ = wide_tab.frame(0.0);
+
+    let content_rect = wide_tab
+        .widget_rect(mix_key(ROOT_KEY, 0x5745_c001))
+        .expect("workspace tab content surface must lay out");
+    assert!(content_rect.size.x <= DEFAULT_WELCOME_MAX_WIDTH_TAB + 1.0);
+    assert!(content_rect.size.x > 700.0);
+
+    let card0_key = mix_key(ROOT_KEY, 0x5745_3000);
+    let card1_key = mix_key(ROOT_KEY, 0x5745_3001);
+    let c0_wide = wide_tab.widget_rect(card0_key).expect("wide card 0 rect");
+    let c1_wide = wide_tab.widget_rect(card1_key).expect("wide card 1 rect");
+    assert!(
+        (c0_wide.origin.y - c1_wide.origin.y).abs() < 2.0,
+        "wide viewport must arrange first two cards side-by-side"
+    );
+    assert!(
+        c1_wide.origin.x >= c0_wide.max().x - 0.5,
+        "side-by-side cards must not overlap horizontally"
+    );
+
+    // 2. 窄窗 WorkspaceTab：自动折叠为单列垂直堆叠，互不重叠且不溢出视口。
+    let mut narrow_tab = AppRuntime::new(
+        LayoutHarnessApp {
+            mode: WelcomeLayoutMode::WorkspaceTab,
+        },
+        Vec2::new(560.0, 860.0),
+    );
+    let _ = narrow_tab.frame(0.0);
+
+    let c0_narrow = narrow_tab
+        .widget_rect(card0_key)
+        .expect("narrow card 0 rect");
+    let c1_narrow = narrow_tab
+        .widget_rect(card1_key)
+        .expect("narrow card 1 rect");
+    assert!(
+        c1_narrow.origin.y >= c0_narrow.max().y - 0.5,
+        "narrow viewport must stack cards vertically without overlap"
+    );
+    assert!(
+        c0_narrow.max().x <= 560.5 && c1_narrow.max().x <= 560.5,
+        "narrow cards must stay within viewport width"
+    );
+
+    // 3. StandaloneCentered 模式：限宽收窄至独立页宽度并水平居中。
+    let mut standalone = AppRuntime::new(
+        LayoutHarnessApp {
+            mode: WelcomeLayoutMode::StandaloneCentered,
+        },
+        Vec2::new(1280.0, 960.0),
+    );
+    let _ = standalone.frame(0.0);
+    let standalone_rect = standalone
+        .widget_rect(mix_key(ROOT_KEY, 0x5745_c001))
+        .expect("standalone centered surface must lay out");
+    assert!(standalone_rect.size.x <= DEFAULT_WELCOME_MAX_WIDTH_STANDALONE + 1.0);
+    let left_margin = standalone_rect.origin.x;
+    let right_margin = 1280.0 - standalone_rect.max().x;
+    assert!(
+        (left_margin - right_margin).abs() < 4.0,
+        "standalone surface must be horizontally centered: left={left_margin}, right={right_margin}"
+    );
+}
+
+#[test]
+fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end() {
+    use super::{WelcomeRenderHooks, WelcomeViewConfig, render_welcome_view};
+    use accesskit::Role;
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        ViewBuilder, mix_key,
+    };
+    use unbound_input::{PointerButton, ScopeId};
+    use unbound_math::{Rect, Vec2};
+    use unbound_widgets::{ButtonDesc, ButtonVariant};
+
+    const ROOT_KEY: u64 = 0x5745_0002;
+    const HOOK_CARD_BTN_KEY: u64 = 0x7777_0001;
+    const HOOK_SECTION_BTN_KEY: u64 = 0x7777_0002;
+
+    struct CustomWelcomeHooks;
+    impl WelcomeRenderHooks for CustomWelcomeHooks {
+        fn render_card_trailing(
+            &mut self,
+            view: &mut ViewBuilder<'_>,
+            _card_id: &str,
+            slot_id: &str,
+        ) {
+            if slot_id == "slot.integration" {
+                view.unscoped(|ui| {
+                    ui.button(
+                        HOOK_CARD_BTN_KEY,
+                        ButtonDesc::new(Rect::ZERO, "Configure")
+                            .with_variant(ButtonVariant::Secondary),
+                    );
+                });
+            }
+        }
+
+        fn render_section_extra(
+            &mut self,
+            view: &mut ViewBuilder<'_>,
+            _section_id: &str,
+            slot_id: &str,
+        ) {
+            if slot_id == "slot.section_footer" {
+                view.unscoped(|ui| {
+                    ui.button(
+                        HOOK_SECTION_BTN_KEY,
+                        ButtonDesc::new(Rect::ZERO, "Learn more")
+                            .with_variant(ButtonVariant::Subtle),
+                    );
+                });
+            }
+        }
+    }
+
+    struct InteractiveWelcomeApp;
+    impl Application for InteractiveWelcomeApp {
+        type State = (WelcomePageModel, WelcomeViewState, Vec<WelcomeEvent>);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut model = sample_model();
+            model.sections[0].custom_slot = Some("slot.section_footer".to_owned());
+            let state = WelcomeViewState::from_model(&model);
+            (model, state, Vec::new())
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let Some(ev) =
+                WelcomeActionDecoder::decode_app_event(&event, ctx, &state.0, &state.1)
+            {
+                apply_welcome_event(&mut state.0, &mut state.1, &ev);
+                state.2.push(ev);
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::ZhCn);
+            let mut hooks = CustomWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(InteractiveWelcomeApp, Vec2::new(1120.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 验证自定义扩展钩子成功注入卡片尾部与分组扩展槽。
+    assert!(
+        rt.widget_rect(HOOK_CARD_BTN_KEY).is_some(),
+        "custom card trailing hook button must be laid out"
+    );
+    assert!(
+        rt.widget_rect(HOOK_SECTION_BTN_KEY).is_some(),
+        "custom section extra hook button must be laid out"
+    );
+
+    // 2. 指针点击卡片开关与「启动时显示」勾选框，验证动作解码与状态归约闭环。
+    let toggle_key = WelcomeActionDecoder::card_toggle_key(0, 0);
+    let toggle_rect = rt.widget_rect(toggle_key).expect("toggle switch rect");
+    let toggle_center = Vec2::new(
+        toggle_rect.origin.x + toggle_rect.size.x * 0.5,
+        toggle_rect.origin.y + toggle_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_move(toggle_center);
+    let _ = rt.pointer_down(toggle_center, PointerButton::Left);
+    let _ = rt.pointer_up(toggle_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.state()
+            .0
+            .find_card("setup.auto_sync")
+            .map(|c| &c.interaction),
+        Some(&WelcomeCardInteraction::Toggle { enabled: true })
+    );
+
+    let startup_rect = rt
+        .widget_rect(WELCOME_SHOW_ON_STARTUP_KEY)
+        .expect("show-on-startup checkbox rect");
+    let startup_center = Vec2::new(
+        startup_rect.origin.x + startup_rect.size.x * 0.5,
+        startup_rect.origin.y + startup_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_move(startup_center);
+    let _ = rt.pointer_down(startup_center, PointerButton::Left);
+    let _ = rt.pointer_up(startup_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(rt.state().0.footer.show_on_startup);
+
+    // 3. 键盘焦点流转：Tab 进入交互控件，且聚焦主操作按钮后按 Enter 发射 PrimaryActionTriggered。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.context().focused_raw().is_some(),
+        "Tab must move keyboard focus into welcome controls"
+    );
+
+    rt.focus_node(Some(WELCOME_PRIMARY_ACTION_KEY));
+    let _ = rt.frame(0.0);
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.state().2.contains(&WelcomeEvent::PrimaryActionTriggered(
+            "start_now".to_owned()
+        )),
+        "Enter on focused primary action button must emit PrimaryActionTriggered"
+    );
+
+    // 4. 验证 F6 地标作用域与 AccessKit 无障碍语义树（中文 Region 标签）。
+    let sections_landmark = ScopeId::from_raw(mix_key(mix_key(ROOT_KEY, 0x5745_2000), 0x00f6));
+    rt.focus_node(Some(toggle_key));
+    assert!(rt.context().is_focus_within(sections_landmark));
+
+    let sem = rt.semantics();
+    let root_sem = sem
+        .get(ROOT_KEY)
+        .expect("a11y semantics tree must contain welcome page root Region");
+    assert_eq!(root_sem.role, Role::Region);
+    assert_eq!(root_sem.label.as_str(), "开始页");
+}

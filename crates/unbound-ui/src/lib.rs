@@ -18,6 +18,7 @@ pub mod layout;
 pub mod navigation;
 pub mod settings;
 pub mod text;
+pub mod welcome;
 
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
@@ -79,6 +80,16 @@ pub use unbound_app::splash::{
 };
 pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::UiWidget;
+pub use welcome::{
+    DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+    DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WELCOME_CLOSE_BUTTON_KEY,
+    WELCOME_PRIMARY_ACTION_KEY, WELCOME_SCROLL_PERSIST_KEY, WELCOME_SECONDARY_ACTION_KEY,
+    WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder, WelcomeBadgeTone, WelcomeCardInteraction,
+    WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig, WelcomeHero, WelcomeLayoutMode,
+    WelcomePageModel, WelcomeQuickAction, WelcomeRenderHooks, WelcomeSection, WelcomeStrings,
+    WelcomeViewConfig, WelcomeViewState, apply_welcome_event, decode_action_key, encode_action_key,
+    render_welcome_view, resolve_welcome_columns,
+};
 
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
@@ -284,5 +295,23 @@ mod reexport_tests {
             super::LayoutDirection::default(),
             super::LayoutDirection::Ltr
         );
+    }
+
+    #[test]
+    fn facade_reexports_welcome_subsystem_types_and_view_entrypoints() {
+        let model = super::WelcomePageModel::new(super::WelcomeHero::new("App", "Welcome"))
+            .with_section(super::WelcomeSection::new("s1", "Start").with_card(
+                super::WelcomeCardItem::toggle("c1", "Option", "Desc", false),
+            ));
+        let state = super::WelcomeViewState::from_model(&model);
+        assert_eq!(state.layout_mode, super::WelcomeLayoutMode::WorkspaceTab);
+        assert_eq!(
+            super::resolve_welcome_columns(1200.0, super::DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT),
+            2
+        );
+        let strings = super::WelcomeStrings::for_locale(super::Locale::EnUs);
+        assert!(!strings.primary_action_label.is_empty());
+        let _cfg = super::WelcomeViewConfig::new(super::Locale::EnUs);
+        let _hooks = super::NoopWelcomeHooks;
     }
 }
