@@ -260,10 +260,10 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, DragProxyCompositePayload,
-    GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
-    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
-    run_multi_window, run_multi_window_with_config,
+    BeforeGpuRecoveryHook, BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState,
+    DragProxyCompositePayload, GhostPurpose, MultiWindowConfig, MultiWindowCoordinator,
+    MultiWindowFactory, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
+    WindowLaunchToken, run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -473,8 +473,8 @@ pub use unbound_input::{
     TextInputMode,
 };
 pub use unbound_platform::{
-    HostMemoryTelemetry, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
-    WindowBackdropMaterial, WindowCornerPreference,
+    HostMemoryTelemetry, MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot,
+    MainLoopPhase, WindowBackdropMaterial, WindowCornerPreference,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
