@@ -321,6 +321,137 @@ impl ExplodedCamera {
         self.z_spacing = Self::adaptive_z_spacing(layer_count);
     }
 
+    /// 闭式视口自适应：将 `target_z` 锚定到堆叠中点 `0.5 * max_z`，按当前 `yaw`/`pitch`
+    /// 投影 `[0..W] × [0..H] × [0..max_z]` 8 个包围盒顶点，反算使全量顶点落入扣除上下 HUD
+    /// 与边距后安全区内的缩放系数并应用（钳制于 `[0.25, 1.0]`）。
+    pub fn fit_to_stack(
+        &mut self,
+        host_vp_size: Vec2,
+        max_z: f32,
+        hud_top: f32,
+        hud_bottom: f32,
+        margin_ratio: f32,
+    ) -> f32 {
+        let size = sanitize_size(host_vp_size);
+        let stack_z = if max_z.is_finite() && max_z > 0.0 {
+            max_z
+        } else {
+            0.0
+        };
+        self.target_z = 0.5 * stack_z;
+
+        let margin = if margin_ratio.is_finite() {
+            margin_ratio.clamp(0.0, 0.45)
+        } else {
+            0.0
+        };
+        let top_hud = if hud_top.is_finite() && hud_top > 0.0 {
+            hud_top
+        } else {
+            0.0
+        };
+        let bot_hud = if hud_bottom.is_finite() && hud_bottom > 0.0 {
+            hud_bottom
+        } else {
+            0.0
+        };
+
+        let avail_h = (size.y - top_hud - bot_hud).max(1.0);
+        let safe_top_y = top_hud + avail_h * margin;
+        let safe_bot_y = size.y - bot_hud - avail_h * margin;
+
+        // 将扣除上下 HUD 与边距后的安全区边界映射到 Vulkan NDC（Y 向下）。
+        let safe_ndc_x = (1.0 - 2.0 * margin).max(0.05);
+        let safe_top_ndc = (1.0 - 2.0 * safe_top_y / size.y).max(0.05);
+        let safe_bot_ndc = (2.0 * safe_bot_y / size.y - 1.0).max(0.05);
+
+        let target = self.target(size);
+        let (right, down, forward) = self.basis();
+        let aspect = (size.x / size.y).max(1e-4);
+        let tan_half_fov = self.tan_half_fov();
+        let half_h_base = (size.y * 0.5).max(1.0);
+        let base_dist = half_h_base / tan_half_fov;
+
+        let xs = [0.0_f32, size.x];
+        let ys = [0.0_f32, size.y];
+        let zs = [0.0_f32, stack_z];
+
+        let fitted_zoom = match self.projection {
+            ExplodedProjection::Perspective => {
+                let f = 1.0 / tan_half_fov;
+                let sx = f / aspect;
+                let sy = f;
+                let mut required_dist = base_dist;
+                for &x in &xs {
+                    for &y in &ys {
+                        for &z in &zs {
+                            let v = Vec3::new(x, y, z) - target;
+                            let r = v.dot(right);
+                            let u = v.dot(down);
+                            let fwd = v.dot(forward);
+
+                            // 确保顶点位于近平面（near = 1.0）前方。
+                            let min_front = 1.0 - fwd;
+                            let req_x = if r.abs() > 1e-6 {
+                                (sx * r.abs()) / safe_ndc_x - fwd
+                            } else {
+                                min_front
+                            };
+                            let req_y = if u < -1e-6 {
+                                (sy * -u) / safe_top_ndc - fwd
+                            } else if u > 1e-6 {
+                                (sy * u) / safe_bot_ndc - fwd
+                            } else {
+                                min_front
+                            };
+                            required_dist = required_dist.max(min_front).max(req_x).max(req_y);
+                        }
+                    }
+                }
+                if required_dist > base_dist {
+                    // 预留极小浮点余量，避免边界顶点因舍入误差略微越出安全区。
+                    base_dist / (required_dist * (1.0 + 1e-4))
+                } else {
+                    1.0
+                }
+            }
+            ExplodedProjection::Orthographic => {
+                let half_w_base = (half_h_base * aspect).max(1e-4);
+                let mut max_zoom = 1.0_f32;
+                for &x in &xs {
+                    for &y in &ys {
+                        for &z in &zs {
+                            let v = Vec3::new(x, y, z) - target;
+                            let r = v.dot(right);
+                            let u = v.dot(down);
+                            if r.abs() > 1e-6 {
+                                max_zoom = max_zoom.min((safe_ndc_x * half_w_base) / r.abs());
+                            }
+                            if u < -1e-6 {
+                                max_zoom = max_zoom.min((safe_top_ndc * half_h_base) / -u);
+                            } else if u > 1e-6 {
+                                max_zoom = max_zoom.min((safe_bot_ndc * half_h_base) / u);
+                            }
+                        }
+                    }
+                }
+                if max_zoom < 1.0 {
+                    max_zoom / (1.0 + 1e-4)
+                } else {
+                    1.0
+                }
+            }
+        };
+
+        let clamped = if fitted_zoom.is_finite() {
+            fitted_zoom.clamp(EXPLODED_ZOOM_MIN, 1.0)
+        } else {
+            1.0
+        };
+        self.zoom = clamped;
+        clamped
+    }
+
     /// 增量轨道旋转（Yaw `360°` 自由绕转，Pitch 钳制在 `[-85°, +85°]`）。
     pub fn orbit_by(&mut self, delta_yaw_deg: f32, delta_pitch_deg: f32) {
         if delta_yaw_deg.is_finite() {
