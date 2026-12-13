@@ -188,12 +188,8 @@ impl ThemeTransitionDriver {
                 true,
             ),
             unbound_platform::TrayThemeMode::System => {
-                if self.transition.is_active() {
-                    (
-                        self.transition.lut().clone(),
-                        self.transition.target_kind() != ThemeKind::Light,
-                    )
-                } else if self.state_preset.is_some()
+                if !self.transition.is_active()
+                    && self.state_preset.is_some()
                     && (self.state_preset != self.uploaded_preset
                         || self.state_transparent_backdrop != self.uploaded_transparent_backdrop)
                 {
@@ -237,22 +233,11 @@ impl ThemeTransitionDriver {
         }
     }
 
-    /// 无渲染器依赖地刷新内部 `ThemeState`（供主窗隐藏/休眠期间自绘托盘菜单等独立表面使用）。
+    /// 确保内部 `ThemeState` 与目标预设快照及当前透明后景校准状态一致。
     ///
-    /// 仅更新内部 `ThemeState` 与 `state_preset` / `state_transparent_backdrop`，
-    /// 绝不调用 `self.transition.snap_to` 覆写进行中或待启动的主窗过渡，
-    /// 也绝不覆写主窗 GPU 上传账本 `uploaded_preset`，确保主窗恢复出帧时仍能按需补传 4 KiB LUT。
-    /// 返回 `true` 表示状态确有更新。
-    pub fn sync_preset_without_renderer(
-        &mut self,
-        key: ThemeSnapshotKey,
-        system_accent: Option<Color>,
-    ) -> bool {
-        if self.state_preset == Some(key)
-            && self.state_transparent_backdrop == Some(self.transparent_backdrop)
-        {
-            return false;
-        }
+    /// 仅当产品预设、强调色或 `transparent_backdrop` 校准状态变化时重建 `ThemeSet`，
+    /// 否则直接原地切换 `ThemeKind`。
+    fn ensure_theme_state(&mut self, key: ThemeSnapshotKey, system_accent: Option<Color>) {
         let prev_preset_accent = self
             .state_preset
             .or(self.uploaded_preset)
@@ -269,6 +254,25 @@ impl ThemeTransitionDriver {
         } else {
             let _ = self.theme.switch(key.0);
         }
+    }
+
+    /// 无渲染器依赖地刷新内部 `ThemeState`（供主窗隐藏/休眠期间自绘托盘菜单等独立表面使用）。
+    ///
+    /// 仅更新内部 `ThemeState` 与 `state_preset` / `state_transparent_backdrop`，
+    /// 绝不调用 `self.transition.snap_to` 覆写进行中或待启动的主窗过渡，
+    /// 也绝不覆写主窗 GPU 上传账本 `uploaded_preset`，确保主窗恢复出帧时仍能按需补传 4 KiB LUT。
+    /// 返回 `true` 表示状态确有更新。
+    pub fn sync_preset_without_renderer(
+        &mut self,
+        key: ThemeSnapshotKey,
+        system_accent: Option<Color>,
+    ) -> bool {
+        if self.state_preset == Some(key)
+            && self.state_transparent_backdrop == Some(self.transparent_backdrop)
+        {
+            return false;
+        }
+        self.ensure_theme_state(key, system_accent);
         self.state_preset = Some(key);
         self.state_transparent_backdrop = Some(self.transparent_backdrop);
         true
@@ -299,22 +303,7 @@ impl ThemeTransitionDriver {
 
         let mut transition_mutated = false;
         if needs_sync {
-            let prev_preset_accent = self
-                .state_preset
-                .or(self.uploaded_preset)
-                .map(|(_, p, a, sa)| (p, a, sa));
-            let prev_transparent = self
-                .state_transparent_backdrop
-                .or(self.uploaded_transparent_backdrop);
-            if prev_preset_accent != Some((key.1, key.2, key.3))
-                || prev_transparent != Some(self.transparent_backdrop)
-            {
-                let set = build_theme_set(key.1, key.2, system_accent)
-                    .with_transparent_mica_calibration(self.transparent_backdrop);
-                self.theme = ThemeState::new(set, key.0);
-            } else {
-                let _ = self.theme.switch(key.0);
-            }
+            self.ensure_theme_state(key, system_accent);
             if self.uploaded_preset.is_none() {
                 self.transition.snap_to(self.theme.active_palette());
                 transition_mutated = true;
@@ -942,5 +931,87 @@ mod tests {
                 .palette(ThemeKind::Dark),
         );
         assert_eq!(driver.lut(), &expected_calibrated_dark);
+    }
+
+    #[test]
+    fn idle_transparent_backdrop_flip_animates_dark_and_short_circuits_light_and_high_contrast() {
+        let cfg = ThemeTransitionConfig::default();
+        let key_dark = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let key_light = make_theme_snapshot_key(
+            ThemeKind::Light,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let key_hc = make_theme_snapshot_key(
+            ThemeKind::HighContrast,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+
+        let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
+        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, false);
+        assert!(first.lut_updated);
+        assert!(!first.animating);
+
+        // Dark 静止态仅翻转 transparent_backdrop：因 mica_veil 校准产生色板差异，走平滑过渡。
+        driver.set_transparent_backdrop(true);
+        let dark_flip = driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, false);
+        assert!(
+            dark_flip.lut_updated,
+            "idle Dark backdrop flip must trigger LUT update"
+        );
+        assert!(
+            dark_flip.animating,
+            "idle Dark backdrop flip must animate via transition.begin"
+        );
+        assert_eq!(dark_flip.backdrop_theme, ThemeKind::Dark);
+        assert!((dark_flip.remaining_secs - 0.24).abs() < 1e-4);
+
+        let dark_end = driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, false);
+        assert!(dark_end.lut_updated);
+        assert!(!dark_end.animating);
+        let expected_calibrated_dark = ThemeLut::from_palette(
+            build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None)
+                .with_transparent_mica_calibration(true)
+                .palette(ThemeKind::Dark),
+        );
+        let uncalibrated_dark = ThemeLut::from_palette(
+            build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None)
+                .with_transparent_mica_calibration(false)
+                .palette(ThemeKind::Dark),
+        );
+        assert_ne!(expected_calibrated_dark, uncalibrated_dark);
+        assert_eq!(driver.lut(), &expected_calibrated_dark);
+
+        // Light 静止态仅翻转 transparent_backdrop：校准色板无变化，短路且不触发上传或动画。
+        driver.set_transparent_backdrop(false);
+        driver.snap_preset(key_light, None, None);
+        driver.set_transparent_backdrop(true);
+        let light_flip = driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, false);
+        assert!(
+            !light_flip.lut_updated,
+            "idle Light backdrop flip must short-circuit without LUT upload"
+        );
+        assert!(!light_flip.animating);
+        assert_eq!(light_flip.remaining_secs, 0.0);
+
+        // HighContrast 静止态仅翻转 transparent_backdrop：校准色板无变化，短路且不触发上传或动画。
+        driver.set_transparent_backdrop(false);
+        driver.snap_preset(key_hc, None, None);
+        driver.set_transparent_backdrop(true);
+        let hc_flip = driver.sync_preset_at(key_hc, None, cfg, 3.0, 3.0, false);
+        assert!(
+            !hc_flip.lut_updated,
+            "idle HighContrast backdrop flip must short-circuit without LUT upload"
+        );
+        assert!(!hc_flip.animating);
+        assert_eq!(hc_flip.remaining_secs, 0.0);
     }
 }

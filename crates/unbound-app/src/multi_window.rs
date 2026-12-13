@@ -8066,7 +8066,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                                 if splash_ctrl.is_active() {
                                     splash_keep_animating = true;
-                                    let is_dark = active_theme == ThemeKind::Dark;
+                                    let is_dark =
+                                        crate::window_host_core::is_dark_window_icon_theme(
+                                            active_theme,
+                                        );
                                     let icon_slot = if is_dark {
                                         ctx.splash_icon_dark_slot.or(ctx.splash_icon_light_slot)
                                     } else {
