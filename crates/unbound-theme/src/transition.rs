@@ -513,4 +513,88 @@ mod tests {
         let expected = dark.color(Token::SURFACE);
         assert!((end.r - expected.r).abs() < 1e-2);
     }
+    #[test]
+    fn theme_transition_stack_footprint_stays_compact() {
+        let size = std::mem::size_of::<ThemeTransition>();
+        assert!(
+            size <= 256,
+            "ThemeTransition must keep its color tables on the heap (expected <= 256 bytes, got {size} bytes)"
+        );
+    }
+
+    #[test]
+    fn boxed_theme_transition_midpoint_endpoint_snap_and_clone_isolation() {
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let light_surface = light.color(Token::SURFACE);
+        let dark_surface = dark.color(Token::SURFACE);
+
+        let mut tr = ThemeTransition::new(light);
+        assert!(!tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Light);
+        assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
+        let init_surface = tr.lut().color(Token::SURFACE);
+        assert!((init_surface.r - light_surface.r).abs() < 1e-2);
+        assert!((init_surface.g - light_surface.g).abs() < 1e-2);
+        assert!((init_surface.b - light_surface.b).abs() < 1e-2);
+        assert!((init_surface.a - light_surface.a).abs() < 1e-2);
+
+        // 启动 Light -> Dark 过渡并推进至中点（t = 0.50）。
+        assert!(tr.begin(dark, 2.0, 0.24));
+        assert!(tr.is_active());
+        assert!(tr.advance(2.12));
+        assert!(tr.is_active());
+        assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
+
+        let expected_mid =
+            interpolate_color_oklab(light_surface, dark_surface, ease_out_cubic_bezier(0.5));
+        let mid_surface = tr.lut().color(Token::SURFACE);
+        assert!((mid_surface.r - expected_mid.r).abs() < 1e-2);
+        assert!((mid_surface.g - expected_mid.g).abs() < 1e-2);
+        assert!((mid_surface.b - expected_mid.b).abs() < 1e-2);
+        assert!((mid_surface.a - expected_mid.a).abs() < 1e-2);
+
+        // 在中点克隆：验证堆上颜色表与活动过渡态深拷贝后互不干扰。
+        let mut cloned = tr.clone();
+        cloned.snap_to(light);
+        assert!(!cloned.is_active());
+        assert_eq!(cloned.target_kind(), ThemeKind::Light);
+        let cloned_snapped = cloned.lut().color(Token::SURFACE);
+        assert!((cloned_snapped.r - light_surface.r).abs() < 1e-2);
+        assert!((cloned_snapped.g - light_surface.g).abs() < 1e-2);
+        assert!((cloned_snapped.b - light_surface.b).abs() < 1e-2);
+
+        // 原实例必须保持中点过渡态与中点色值不受克隆体影响。
+        assert!(tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Dark);
+        let orig_still_mid = tr.lut().color(Token::SURFACE);
+        assert!((orig_still_mid.r - mid_surface.r).abs() < 1e-5);
+        assert!((orig_still_mid.g - mid_surface.g).abs() < 1e-5);
+        assert!((orig_still_mid.b - mid_surface.b).abs() < 1e-5);
+
+        // 原实例推进至终点收敛到 Dark，同时克隆体仍保持 Light。
+        assert!(!tr.advance(2.24));
+        assert!(!tr.is_active());
+        assert!((tr.progress() - 1.0).abs() < 1e-6);
+        let end_surface = tr.lut().color(Token::SURFACE);
+        assert!((end_surface.r - dark_surface.r).abs() < 1e-2);
+        assert!((end_surface.g - dark_surface.g).abs() < 1e-2);
+        assert!((end_surface.b - dark_surface.b).abs() < 1e-2);
+        assert!((end_surface.a - dark_surface.a).abs() < 1e-2);
+        let cloned_after_orig_end = cloned.lut().color(Token::SURFACE);
+        assert!((cloned_after_orig_end.r - light_surface.r).abs() < 1e-2);
+
+        // 从进行中的过渡态执行 snap_to，应立即清空过渡态并精确收敛到目标色板。
+        assert!(tr.begin(light, 5.0, 0.24));
+        assert!(tr.advance(5.06));
+        assert!(tr.is_active());
+        tr.snap_to(dark);
+        assert!(!tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Dark);
+        let snapped_dark = tr.lut().color(Token::SURFACE);
+        assert!((snapped_dark.r - dark_surface.r).abs() < 1e-2);
+        assert!((snapped_dark.g - dark_surface.g).abs() < 1e-2);
+        assert!((snapped_dark.b - dark_surface.b).abs() < 1e-2);
+    }
 }
