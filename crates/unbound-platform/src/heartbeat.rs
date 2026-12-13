@@ -21,6 +21,8 @@ pub enum MainLoopPhase {
     /// 处于操作系统托管的模态循环中（如 Win32 `WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE`、
     /// `WM_ENTERMENULOOP`..`WM_EXITMENULOOP` 与 OLE `DoDragDrop`，绝不判定为卡死）。
     ModalLoop = 3,
+    /// 正在执行共享或单窗 GPU 设备丢失恢复与资源重建（受有界看门狗宽限保护）。
+    GpuRecovery = 4,
 }
 
 impl MainLoopPhase {
@@ -34,6 +36,7 @@ impl MainLoopPhase {
             1 => Self::EventDispatch,
             2 => Self::Rendering,
             3 => Self::ModalLoop,
+            4 => Self::GpuRecovery,
             _ => Self::EventDispatch,
         }
     }
@@ -41,7 +44,10 @@ impl MainLoopPhase {
     /// 返回当前阶段是否纳入卡死超时监控（`IdleSleep` 与 `ModalLoop` 恒返回 `false`）。
     #[must_use]
     pub const fn is_stall_monitored(self) -> bool {
-        matches!(self, Self::EventDispatch | Self::Rendering)
+        matches!(
+            self,
+            Self::EventDispatch | Self::Rendering | Self::GpuRecovery
+        )
     }
 }
 
@@ -79,6 +85,7 @@ fn monotonic_now_ms() -> u64 {
 pub struct MainLoopHeartbeat {
     phase: AtomicU8,
     modal_depth: AtomicU32,
+    gpu_recovery_depth: AtomicU32,
     entered_at_ms: AtomicU64,
     seq: AtomicU64,
 }
@@ -102,6 +109,7 @@ impl MainLoopHeartbeat {
         Self {
             phase: AtomicU8::new(MainLoopPhase::IdleSleep.as_u8()),
             modal_depth: AtomicU32::new(0),
+            gpu_recovery_depth: AtomicU32::new(0),
             entered_at_ms: AtomicU64::new(0),
             seq: AtomicU64::new(0),
         }
@@ -134,7 +142,57 @@ impl MainLoopHeartbeat {
             self.record_phase_at(MainLoopPhase::ModalLoop, now_ms);
             return;
         }
+        if self.gpu_recovery_depth.load(Ordering::Acquire) > 0
+            && phase != MainLoopPhase::GpuRecovery
+        {
+            self.record_phase_at(MainLoopPhase::GpuRecovery, now_ms);
+            return;
+        }
         self.record_phase_at(phase, now_ms);
+    }
+
+    /// 返回当前活跃的 GPU 恢复阶段守卫嵌套深度（`0` 表示未处于受守卫的 GPU 恢复阶段）。
+    #[must_use]
+    pub fn gpu_recovery_depth(&self) -> u32 {
+        self.gpu_recovery_depth.load(Ordering::Acquire)
+    }
+
+    fn push_gpu_recovery_at(&self, now_ms: u64) -> MainLoopPhase {
+        let prev = self.snapshot().phase;
+        let previous_phase = if prev == MainLoopPhase::GpuRecovery {
+            MainLoopPhase::EventDispatch
+        } else {
+            prev
+        };
+        self.gpu_recovery_depth.fetch_add(1, Ordering::AcqRel);
+        self.record_phase_at(MainLoopPhase::GpuRecovery, now_ms);
+        previous_phase
+    }
+
+    fn pop_gpu_recovery_at(&self, restore_phase: MainLoopPhase, now_ms: u64) {
+        let mut cur = self.gpu_recovery_depth.load(Ordering::Acquire);
+        let prev = loop {
+            let next = cur.saturating_sub(1);
+            match self.gpu_recovery_depth.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(p) => break p,
+                Err(actual) => cur = actual,
+            }
+        };
+        if prev <= 1 {
+            let target = if restore_phase == MainLoopPhase::GpuRecovery {
+                MainLoopPhase::EventDispatch
+            } else {
+                restore_phase
+            };
+            self.set_phase_at(target, now_ms);
+        } else {
+            self.record_phase_at(MainLoopPhase::GpuRecovery, now_ms);
+        }
     }
 
     /// 压入一层操作系统模态循环并切入 [`MainLoopPhase::ModalLoop`]（支持嵌套调用）。
@@ -180,6 +238,11 @@ impl MainLoopHeartbeat {
         MainLoopModalGuard::enter(self)
     }
 
+    /// 进入 GPU 恢复阶段 RAII 守卫，确保正常返回、早退熔断或 panic unwind 时自动恢复先前阶段。
+    pub fn enter_gpu_recovery_guard(&self) -> MainLoopGpuRecoveryGuard<'_> {
+        MainLoopGpuRecoveryGuard::enter(self)
+    }
+
     /// 无锁读取当前主线程心跳一致性快照。
     #[must_use]
     pub fn snapshot(&self) -> MainLoopHeartbeatSnapshot {
@@ -213,7 +276,9 @@ impl MainLoopHeartbeat {
         let snap = self.snapshot();
         match snap.phase {
             MainLoopPhase::IdleSleep | MainLoopPhase::ModalLoop => false,
-            MainLoopPhase::EventDispatch | MainLoopPhase::Rendering => {
+            MainLoopPhase::EventDispatch
+            | MainLoopPhase::Rendering
+            | MainLoopPhase::GpuRecovery => {
                 now_ms.saturating_sub(snap.entered_at_ms) >= threshold_ms
             }
         }
@@ -257,9 +322,47 @@ impl Drop for MainLoopModalGuard<'_> {
     }
 }
 
+/// GPU 设备恢复阶段的 RAII 心跳守卫。
+///
+/// 构造时记录进入前的 [`MainLoopPhase`] 并切换为 [`MainLoopPhase::GpuRecovery`]，
+/// 析构时（无论正常退出、早退熔断还是 panic unwind）自动恢复进入前的阶段
+/// （若进入前已处于 `GpuRecovery`，则回落为 [`MainLoopPhase::EventDispatch`]，绝不残留恢复态）。
+#[derive(Debug)]
+#[must_use = "guard must be bound for the duration of GPU recovery"]
+pub struct MainLoopGpuRecoveryGuard<'a> {
+    heartbeat: &'a MainLoopHeartbeat,
+    previous_phase: MainLoopPhase,
+}
+
+impl<'a> MainLoopGpuRecoveryGuard<'a> {
+    /// 使用当前单调时钟进入 GPU 恢复阶段守卫。
+    pub fn enter(heartbeat: &'a MainLoopHeartbeat) -> Self {
+        Self::enter_at(heartbeat, monotonic_now_ms())
+    }
+
+    /// 使用显式单调毫秒时间戳进入 GPU 恢复阶段守卫（便于确定性单元测试）。
+    pub fn enter_at(heartbeat: &'a MainLoopHeartbeat, now_ms: u64) -> Self {
+        let previous_phase = heartbeat.push_gpu_recovery_at(now_ms);
+        Self {
+            heartbeat,
+            previous_phase,
+        }
+    }
+}
+
+impl Drop for MainLoopGpuRecoveryGuard<'_> {
+    fn drop(&mut self) {
+        self.heartbeat
+            .pop_gpu_recovery_at(self.previous_phase, monotonic_now_ms());
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard, MainLoopPhase};
+    use super::{
+        MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard,
+        MainLoopPhase,
+    };
 
     #[test]
     fn initial_state_is_idle_sleep_and_never_stalled() {
@@ -461,5 +564,91 @@ mod tests {
         // 若渲染阶段真正卡死超过阈值，仍能准确检出。
         let freeze_at = 625 * 16 + 4;
         assert!(hb.is_stalled_at(freeze_at + 5_000, 5_000));
+    }
+
+    #[test]
+    fn gpu_recovery_phase_is_stall_monitored_with_bounded_threshold() {
+        let hb = MainLoopHeartbeat::new();
+        assert!(MainLoopPhase::GpuRecovery.is_stall_monitored());
+
+        hb.set_phase_at(MainLoopPhase::GpuRecovery, 1_000);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+        assert!(!hb.is_stalled_at(1_000 + 17_999, 18_000));
+        assert!(hb.is_stalled_at(1_000 + 18_000, 18_000));
+    }
+
+    #[test]
+    fn gpu_recovery_guard_restores_previous_phase_on_normal_and_error_exit() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::Rendering, 100);
+
+        let result: Result<(), &str> = {
+            let _guard = MainLoopGpuRecoveryGuard::enter_at(&hb, 200);
+            assert_eq!(hb.gpu_recovery_depth(), 1);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+            // 恢复守卫活跃期间外部 set_phase 不得提前覆盖 GpuRecovery。
+            hb.set_phase_at(MainLoopPhase::EventDispatch, 250);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+            Err("simulated circuit breaker abort")
+        };
+
+        assert!(result.is_err());
+        assert_eq!(hb.gpu_recovery_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::Rendering);
+    }
+
+    #[test]
+    fn gpu_recovery_guard_restores_phase_on_panic_unwind() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::EventDispatch, 100);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = hb.enter_gpu_recovery_guard();
+            assert_eq!(hb.gpu_recovery_depth(), 1);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+            panic!("simulated gpu recovery panic");
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(hb.gpu_recovery_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn nested_gpu_recovery_guards_keep_phase_until_outermost_exits() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::Rendering, 50);
+
+        let outer = MainLoopGpuRecoveryGuard::enter_at(&hb, 100);
+        assert_eq!(hb.gpu_recovery_depth(), 1);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+
+        {
+            let _inner = MainLoopGpuRecoveryGuard::enter_at(&hb, 150);
+            assert_eq!(hb.gpu_recovery_depth(), 2);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+        }
+
+        // 内层退出后外层仍活跃，必须保持 GpuRecovery 绝不提前切回原阶段。
+        assert_eq!(hb.gpu_recovery_depth(), 1);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+
+        drop(outer);
+        assert_eq!(hb.gpu_recovery_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::Rendering);
+    }
+
+    #[test]
+    fn gpu_recovery_guard_never_leaves_stale_recovery_phase() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::GpuRecovery, 100);
+
+        {
+            let _guard = MainLoopGpuRecoveryGuard::enter_at(&hb, 200);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
+        }
+
+        assert_eq!(hb.gpu_recovery_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
     }
 }

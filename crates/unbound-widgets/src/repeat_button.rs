@@ -13,7 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -320,23 +320,32 @@ impl UiWidget for RepeatButtonDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                state.begin();
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { .. } => {
+                    state.begin();
+                    true
+                }
+                WidgetInputEvent::PointerUp { .. } => {
+                    state.end();
+                    true
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    let is_space_or_enter =
+                        matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"));
+                    state.handle_key_down(is_space_or_enter)
+                }
+                _ => false,
             }
-            WidgetInputEvent::PointerUp { .. } => {
-                state.end();
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                let is_space_or_enter =
-                    matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"));
-                state.handle_key_down(is_space_or_enter)
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

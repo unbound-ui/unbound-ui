@@ -7,14 +7,14 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
-    ScopeId, Shape, TabNavigationMode,
+    ActivationPolicy, CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingActivation,
+    RovingOrientation, RovingPolicy, ScopeId, Shape, TabNavigationMode,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, outset_outline, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -298,13 +298,15 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
     // 否则填充色会在槽位间瞬移，“动画”就会变成闪烁。
     //
     if desc.thumb.is_some() {
-        primitives.push(outlined(
-            desc.thumb_rect(),
+        let thumb_rect = desc.thumb_rect();
+        primitives.push(surface(thumb_rect, 4.0, tokens.selected, desc.z));
+        primitives.push(outset_outline(
+            thumb_rect,
             4.0,
-            tokens.selected,
             tokens.selected_border,
             1.0,
             0.0,
+            1.0,
             desc.z,
         ));
     }
@@ -337,12 +339,9 @@ pub fn emit_segmented_segment(
     let active = index == desc.selected;
     let disabled = state.disabled || desc.is_disabled(index);
 
-    // 始终仅保留一个胶囊图元。激活槽位将其绘制为带边框的凸起表面；
-    // 悬停槽位绘制悬停填充且无边框；空闲槽位则完全不绘制。
-    // 由于该图元在所有状态下都存在，悬停槽位只需修补单个实例而无需重新编号图元池。
-    //
-    //
-    let (fill, border, border_width) = if desc.thumb.is_some() {
+    // 始终保留恒定槽位底板 + 纯外扩动态选框图元对：
+    // 激活槽位在外侧绘制纯外扩描边（不向内侵占内容区），非激活态透明度为 0 以保持图元数恒定。
+    let (fill, outline_token, outline_opacity) = if desc.thumb.is_some() {
         // 外框持有主胶囊；槽位仅绘制自身的悬停填充。
         if state.phase == PointerPhase::Hovered && !active && !disabled {
             (tokens.hover, Token::NONE, 0.0)
@@ -356,7 +355,16 @@ pub fn emit_segmented_segment(
     } else {
         (Token::NONE, Token::NONE, 0.0)
     };
-    primitives.push(outlined(segment, 4.0, fill, border, border_width, 0.0, z));
+    primitives.push(surface(segment, 4.0, fill, z));
+    primitives.push(outset_outline(
+        segment,
+        4.0,
+        outline_token,
+        1.0,
+        0.0,
+        outline_opacity,
+        z,
+    ));
 
     let label_color = if disabled {
         Token::TEXT_DISABLED
@@ -431,7 +439,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
     let count = desc.count();
     let active_index = desc.selected.min(count.saturating_sub(1));
-    let mut primitives = Vec::with_capacity(2 + count);
+    let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
@@ -451,7 +459,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
 
-        let (slot_fill, slot_border, border_w) = if is_active {
+        let (slot_fill, slot_border, outline_opacity) = if is_active {
             if slot_disabled {
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -473,13 +481,15 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        primitives.push(outset_outline(
             seg_rect,
             4.0,
-            slot_fill,
             slot_border,
-            border_w,
+            1.0,
             0.0,
+            outline_opacity,
             slot_z,
         ));
 
@@ -538,18 +548,21 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     out
 }
 
-/// 生成分段单选条第 `index` 段的确定性焦点子节点键。
+/// 生成分段单选条第 `index` 段的确定性焦点子节点键（与 [`segmented_slot_node`] 单一真源统一）。
 #[must_use]
 pub const fn segmented_item_node(node: u64, index: usize) -> u64 {
-    node ^ (0x5345_474D_0000 ^ (index as u64))
+    segmented_slot_node(node, index)
 }
 
-/// 构造分段单选条的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+/// 构造分段单选条的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn segmented_focus_scope(node: u64, enabled: bool) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                .with_activation(RovingActivation::ManualActivate),
+        )
         .with_enabled(enabled)
 }
 
@@ -564,8 +577,9 @@ fn emit_segmented_focus_scope(
         for index in 0..desc.count() {
             let slot_disabled = disabled || desc.is_disabled(index);
             o.push_focus_node(
-                FocusNode::new(FocusId::new(segmented_item_node(node, index)))
-                    .with_enabled(!slot_disabled),
+                FocusNode::new(FocusId::new(segmented_slot_node(node, index)))
+                    .with_enabled(!slot_disabled)
+                    .with_activation(ActivationPolicy::Button),
             );
         }
     });
@@ -602,7 +616,7 @@ pub fn shape_and_emit_segmented(
 
     let count = desc.count();
     let active_index = desc.selected.min(count.saturating_sub(1));
-    let mut primitives = Vec::with_capacity(2 + count);
+    let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
@@ -622,7 +636,7 @@ pub fn shape_and_emit_segmented(
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
 
-        let (slot_fill, slot_border, border_w) = if is_active {
+        let (slot_fill, slot_border, outline_opacity) = if is_active {
             if slot_disabled {
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -644,13 +658,15 @@ pub fn shape_and_emit_segmented(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        primitives.push(outset_outline(
             seg_rect,
             4.0,
-            slot_fill,
             slot_border,
-            border_w,
+            1.0,
             0.0,
+            outline_opacity,
             slot_z,
         ));
 
@@ -745,7 +761,7 @@ pub fn shape_and_emit_segmented_with_state(
         Token::CONTROL_STROKE
     };
 
-    let mut primitives = Vec::with_capacity(2 + count);
+    let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
@@ -767,7 +783,7 @@ pub fn shape_and_emit_segmented_with_state(
         let slot_hovered = !slot_disabled && widget_state.hovered_slot == Some(index);
         let slot_pressed = !slot_disabled && widget_state.pressed_slot == Some(index);
 
-        let (slot_fill, slot_border, border_w) = if slot_disabled {
+        let (slot_fill, slot_border, outline_opacity) = if slot_disabled {
             if is_active {
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -793,13 +809,15 @@ pub fn shape_and_emit_segmented_with_state(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        primitives.push(outset_outline(
             seg_rect,
             4.0,
-            slot_fill,
             slot_border,
-            border_w,
+            1.0,
             0.0,
+            outline_opacity,
             slot_z,
         ));
 
@@ -860,12 +878,13 @@ pub fn shape_and_emit_segmented_with_state(
                     .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                     .with_cursor(CursorKind::Pointer),
                 a11y,
-                true,
+                false,
             );
         } else {
             out.sub_a11y.push((sub_key, a11y));
         }
     }
+    emit_segmented_focus_scope(&mut out, node, desc, disabled);
 
     out
 }
@@ -901,21 +920,30 @@ mod tests {
     #[test]
     fn the_selected_slot_is_filled_and_bordered() {
         let tokens = SegmentedTokens::standard();
-        let output = emit_segmented_segment(
-            1,
-            &desc().with_selected(1),
-            1,
-            ControlState::default(),
-            &[],
-            tokens,
-        );
+        let d = desc().with_selected(1);
+        let seg_rect = d.segment_rect(1);
+        let output = emit_segmented_segment(1, &d, 1, ControlState::default(), &[], tokens);
+        // 激活槽位底板不向内描边，选框为外侧 1.0px 纯外扩 Stroke。
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
             tokens.selected.raw() as u32
         );
+        assert_eq!(output.primitives[0].border_width, 0);
+        let outline = output.primitives[1];
+        assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
         assert_eq!(
-            output.primitives[0].border_token_or_tex,
+            outline.border_token_or_tex,
             tokens.selected_border.raw() as u32
+        );
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(1.0));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (seg_rect.origin.x - 1.0)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (seg_rect.origin.y - 1.0)).abs() < 1e-3);
+        assert!((outline.size[0] - (seg_rect.size.x + 2.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (seg_rect.size.y + 2.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([5.0; 4])
         );
     }
 
@@ -930,8 +958,8 @@ mod tests {
             &[],
             tokens,
         );
-        // 空闲槽位仅保留不可见胶囊图元，焦点框交由声明式 FocusVisualSpec。
-        assert_eq!(output.primitives.len(), 1);
+        // 空闲槽位保留不可见底板与透明外扩选框槽位，焦点框交由声明式 FocusVisualSpec。
+        assert_eq!(output.primitives.len(), 2);
         assert!(
             output
                 .primitives
@@ -939,6 +967,7 @@ mod tests {
                 .all(|primitive| primitive.fill_token_or_uv == Token::NONE.raw() as u32),
             "an idle slot must not paint a fill"
         );
+        assert_eq!(output.primitives[1].opacity(), 0.0);
     }
 
     #[test]
@@ -996,16 +1025,24 @@ mod tests {
         let desc = desc().with_selected(2).with_thumb(1.5);
         // 300 px / 3 个槽位 = 每槽位 100 px；位于槽位 1 与 2 正中间。
         assert!((desc.thumb_rect().origin.x - 152.0).abs() < 0.01);
+        let thumb_rect = desc.thumb_rect();
         let output = emit_segmented_frame(&desc, tokens);
-        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.primitives.len(), 3);
         assert_eq!(
             output.primitives[1].fill_token_or_uv,
             tokens.selected.raw() as u32
         );
+        assert_eq!(output.primitives[1].border_width, 0);
+        let outline = output.primitives[2];
+        assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
         assert_eq!(
-            output.primitives[1].border_token_or_tex,
+            outline.border_token_or_tex,
             tokens.selected_border.raw() as u32
         );
+        assert!((outline.local_pos[0] - (thumb_rect.origin.x - 1.0)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (thumb_rect.origin.y - 1.0)).abs() < 1e-3);
+        assert!((outline.size[0] - (thumb_rect.size.x + 2.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (thumb_rect.size.y + 2.0)).abs() < 1e-3);
     }
 
     #[test]

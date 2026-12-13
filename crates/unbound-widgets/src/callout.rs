@@ -423,7 +423,7 @@ pub fn emit_callout_with_glyphs(
             control,
             1.0,
             &mut out.primitives,
-            &mut out.payloads,
+            &mut out.icons,
         );
     }
 
@@ -542,13 +542,24 @@ mod tests {
         let bot_pad = desc.rect.max().y - content.max().y;
         assert!((top_pad - bot_pad).abs() < 1e-3);
 
+        use unbound_icons::{FluentIcon, IconSource};
+
         let mut st = CalloutState::new();
         let out = emit_callout(3, &desc, &st, ControlState::default());
         assert!(out.sub_hits.iter().any(|h| h.node == callout_copy_node(3)));
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Copy));
 
         let queued = st.queue_copy(desc.copy_text());
         assert_eq!(queued, "Heads up\nRestart to apply settings.");
         assert!(st.is_copied());
+        let copied_out = emit_callout(3, &desc, &st, ControlState::default());
+        assert_eq!(copied_out.primitives.len(), out.primitives.len());
+        assert_eq!(copied_out.icons.len(), 1);
+        assert_eq!(
+            copied_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
         assert!(st.tick(1500));
         assert!(!st.is_copied());
 
@@ -556,6 +567,7 @@ mod tests {
         assert!(no_copy.copy_rect().is_none());
         let out_no_copy = emit_callout(3, &no_copy, &st, ControlState::default());
         assert!(!out_no_copy.sub_hits.iter().any(|h| h.node == callout_copy_node(3)));
+        assert!(out_no_copy.icons.is_empty());
     }
 
     #[test]

@@ -246,6 +246,10 @@ pub struct LiveTabDragStep {
     pub hidden_windows: Vec<WindowId>,
     /// 本步从试停隐藏态复显回自由空间的窗口标识列表。
     pub shown_windows: Vec<WindowId>,
+    /// 本步提交后应由宿主权威销毁回收的隐藏窗口标识列表（默认为空）。
+    pub destroyed_windows: Vec<WindowId>,
+    /// 本步提交时由 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射表，供壳层经 `CloneProvider` 回填真实克隆 ID。
+    pub cloned_content_origins: Vec<(ContentId, ContentId)>,
     /// 本步是否已处于或刚刚触发目标窗口真实 `Workspace` 实时试停改树。
     pub live_dock_applied: bool,
 }
@@ -262,6 +266,8 @@ impl LiveTabDragStep {
             lifecycle_events,
             hidden_windows: Vec::new(),
             shown_windows: Vec::new(),
+            destroyed_windows: Vec::new(),
+            cloned_content_origins: Vec::new(),
             live_dock_applied: false,
         }
     }
@@ -396,6 +402,8 @@ pub struct LiveTabDragSession {
     next_window_id: u64,
     /// 下一个可分配的克隆内容/槽位 ID（若需纯逻辑克隆）。
     next_cloned_id: u64,
+    /// 本次会话 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射记录。
+    cloned_content_origins: Vec<(ContentId, ContentId)>,
     /// 若本次拖拽的是整个标签色彩组标题头，记录当前窗口内对应的色彩组 ID。
     dragged_color_group: Option<ColorGroupId>,
     /// 若当前拆出的独立窗由 `TabSlotKind::Nested` 拆包而来，记录外层元信息。
@@ -420,6 +428,8 @@ pub struct LiveTabDragSession {
     slow_drag_group: Option<SlowDragGroupStateMachine>,
     /// 当前所在标签组的冻结卡片几何基准（避免 `0ms` 重排后目标卡片位移重置慢拖计时）。
     slow_drag_strip_baseline: Option<SlowDragStripBaseline>,
+    /// 最近一次更新时的指针全局逻辑坐标（用于提交时判定是否在目标窗内取消未生效的 `Alt` 嵌套）。
+    last_cursor: Point2D,
 }
 
 impl LiveTabDragSession {
@@ -572,6 +582,7 @@ impl LiveTabDragSession {
             duplicate_performed: false,
             next_window_id,
             next_cloned_id: 900_000,
+            cloned_content_origins: Vec::new(),
             dragged_color_group: None,
             unwrapped_nested_meta: None,
             os_topmost_hint: OsTopmostWindowHint::Unconstrained,
@@ -584,6 +595,7 @@ impl LiveTabDragSession {
             whole_window_drag: false,
             slow_drag_group,
             slow_drag_strip_baseline,
+            last_cursor: params.press_cursor,
         })
     }
 
@@ -755,9 +767,11 @@ impl LiveTabDragSession {
             pending_dwell: None,
             active_live_dock: None,
             last_alt_held: false,
+            cloned_content_origins: Vec::new(),
             whole_window_drag: true,
             slow_drag_group: None,
             slow_drag_strip_baseline: None,
+            last_cursor: press_cursor,
         })
     }
 
@@ -1001,6 +1015,7 @@ impl LiveTabDragSession {
             ),
         };
         self.last_alt_held = alt_held;
+        self.last_cursor = cursor;
         result
     }
 
@@ -1274,7 +1289,7 @@ impl LiveTabDragSession {
         let source_metrics = self.windows[src_idx].metrics;
         let source_policy = self.windows[src_idx].workspace.policy().clone();
 
-        let (detached_slots, detached_cg, lifecycle_events, source_became_empty) =
+        let (detached_slots, detached_cg, mut lifecycle_events, source_became_empty) =
             if let Some(cg_id) = self.dragged_color_group {
                 let src_group_id = self.windows[src_idx]
                     .workspace
@@ -1361,6 +1376,7 @@ impl LiveTabDragSession {
                 .next()
                 .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
             let orig_sid = only_slot.id;
+            let was_pinned = only_slot.pinned;
             if matches!(only_slot.kind, TabSlotKind::Nested(_)) {
                 self.unwrapped_nested_meta = Some(UnwrappedNestedMeta {
                     original_slot_id: orig_sid,
@@ -1378,6 +1394,14 @@ impl LiveTabDragSession {
                 .find_group(focused_gid)
                 .and_then(|g| g.active_slot)
                 .unwrap_or(orig_sid);
+            if was_pinned {
+                lifecycle_events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                    slot_id: orig_sid,
+                    content_ids: content_ids.clone(),
+                    window_id: new_window_id,
+                    group_id: focused_gid,
+                });
+            }
             (ws, focused_gid, active_sid)
         };
 
@@ -2629,7 +2653,8 @@ impl LiveTabDragSession {
     /// 正常松手提交当前拖拽会话。
     ///
     /// 试停期间不压入撤销栈；仅在此处对产生拓扑变化的目标窗口压入恰好 1 条原子撤销记录，
-    /// 并统一清理试停期隐藏的临时窗口。
+    /// 并在清空内部隐藏集合前将所有仍处于隐藏态且非最终激活窗的窗口权威导出至
+    /// [`LiveTabDragStep::destroyed_windows`]。
     pub fn commit(&mut self) -> Result<LiveTabDragStep, LiveTabDragError> {
         let Some(phase) = self.phase.take() else {
             return Ok(LiveTabDragStep::new(
@@ -2641,14 +2666,25 @@ impl LiveTabDragSession {
 
         self.frozen_target = None;
         self.pending_dwell = None;
-        self.hidden_windows.clear();
+        let hidden_windows = std::mem::take(&mut self.hidden_windows);
+        let cloned_content_origins = std::mem::take(&mut self.cloned_content_origins);
         self.unwrapped_nested_meta = None;
         let slow_drag_outcome = self.slow_drag_group.take().and_then(|sm| sm.resolve_drop());
         self.slow_drag_strip_baseline = None;
 
+        let collect_destroyed = |active_window_id: WindowId| -> Vec<WindowId> {
+            let mut destroyed = Vec::new();
+            for hidden in &hidden_windows {
+                if hidden.window_id != active_window_id && !destroyed.contains(&hidden.window_id) {
+                    destroyed.push(hidden.window_id);
+                }
+            }
+            destroyed
+        };
+
         if let Some(active) = self.active_live_dock.take() {
             self.record_commit_topology_undo(active.indicator.target_window_id, active.undo_kind);
-            return Ok(LiveTabDragStep::new(
+            let mut step = LiveTabDragStep::new(
                 LiveTabDragAction::CommittedEdgeOrNestDock {
                     destroyed_window_id: active.live_window_id,
                     target_window_id: active.indicator.target_window_id,
@@ -2658,16 +2694,20 @@ impl LiveTabDragSession {
                 },
                 None,
                 Vec::new(),
-            ));
+            );
+            step.destroyed_windows = collect_destroyed(active.indicator.target_window_id);
+            step.cloned_content_origins = cloned_content_origins;
+            return Ok(step);
         }
 
-        match phase {
+        match &phase {
             LiveTabDragPhase::AttachedInTabStrip {
                 window_id,
                 group_id,
                 slot_id,
                 ..
             } => {
+                let (window_id, slot_id) = (*window_id, *slot_id);
                 if let Some(
                     outcome @ (SlowDragDropOutcome::FormNewColorGroup { .. }
                     | SlowDragDropOutcome::JoinColorGroup { .. }),
@@ -2675,34 +2715,55 @@ impl LiveTabDragSession {
                     && let Some(win) = self.windows.iter_mut().find(|w| w.window_id == window_id)
                 {
                     let _ = win.workspace.apply_slow_drag_drop_outcome(
-                        group_id,
+                        *group_id,
                         outcome,
                         "Group",
                         TabGroupColor::Blue,
                     )?;
                 }
                 self.record_commit_topology_undo(window_id, TopologyChangeKind::DockWithinWindow);
-                Ok(LiveTabDragStep::new(
+                let mut step = LiveTabDragStep::new(
                     LiveTabDragAction::CommittedInPlace {
                         active_window_id: window_id,
                         slot_id,
                     },
                     None,
                     Vec::new(),
-                ))
+                );
+                step.destroyed_windows = collect_destroyed(window_id);
+                step.cloned_content_origins = cloned_content_origins;
+                Ok(step)
             }
             LiveTabDragPhase::DetachedLiveWindow {
                 live_window_id,
                 slot_id,
+                is_ephemeral_window,
                 ..
-            } => Ok(LiveTabDragStep::new(
-                LiveTabDragAction::CommittedInPlace {
-                    active_window_id: live_window_id,
-                    slot_id,
-                },
-                None,
-                Vec::new(),
-            )),
+            } => {
+                let (live_window_id, slot_id, is_ephemeral_window) =
+                    (*live_window_id, *slot_id, *is_ephemeral_window);
+                if self.last_alt_held
+                    && is_ephemeral_window
+                    && self
+                        .find_hover_target_window(live_window_id, self.last_cursor, true)
+                        .is_some()
+                {
+                    self.hidden_windows = hidden_windows;
+                    self.phase = Some(phase);
+                    return Ok(self.cancel());
+                }
+                let mut step = LiveTabDragStep::new(
+                    LiveTabDragAction::CommittedInPlace {
+                        active_window_id: live_window_id,
+                        slot_id,
+                    },
+                    None,
+                    Vec::new(),
+                );
+                step.destroyed_windows = collect_destroyed(live_window_id);
+                step.cloned_content_origins = cloned_content_origins;
+                Ok(step)
+            }
         }
     }
 
@@ -2918,12 +2979,23 @@ impl LiveTabDragSession {
         let new_slot_id = SlotId::new(self.next_cloned_id);
         self.next_cloned_id = self.next_cloned_id.saturating_add(1);
         let new_kind = match &orig.kind {
-            TabSlotKind::Page(_) => {
+            TabSlotKind::Page(orig_cid) => {
                 let new_content = ContentId::new(self.next_cloned_id);
                 self.next_cloned_id = self.next_cloned_id.saturating_add(1);
+                self.cloned_content_origins.push((new_content, *orig_cid));
                 TabSlotKind::Page(new_content)
             }
-            TabSlotKind::Nested(sub) => TabSlotKind::Nested(sub.clone()),
+            TabSlotKind::Nested(sub) => {
+                let mut cloned_sub = sub.clone();
+                for orig_cid in sub.collect_content_ids() {
+                    let new_content = ContentId::new(self.next_cloned_id);
+                    self.next_cloned_id = self.next_cloned_id.saturating_add(1);
+                    if cloned_sub.replace_content_id(orig_cid, new_content) {
+                        self.cloned_content_origins.push((new_content, orig_cid));
+                    }
+                }
+                TabSlotKind::Nested(cloned_sub)
+            }
         };
         TabSlot {
             id: new_slot_id,
@@ -5084,6 +5156,502 @@ mod tests {
             session
                 .window(WindowId::new(2))
                 .expect("dst")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            1
+        );
+    }
+
+    #[test]
+    fn single_tab_reattach_commit_exports_destroyed_window_and_cancel_restores() {
+        let (src_win, src_slots) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10]);
+        let (dst_win, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[20]);
+        let src_orig_root = src_win.workspace.root().clone();
+        let dst_orig_root = dst_win.workspace.root().clone();
+
+        // 场景 A：单标签基线源窗整窗拖入目标窗标签条触发 ReattachedToTabStrip 后 commit。
+        let mut session = LiveTabDragSession::begin(
+            vec![src_win.clone(), dst_win.clone()],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: src_slots[0],
+                press_cursor: Point2D::new(120.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin single tab baseline drag");
+
+        let started = session
+            .update_with_context(
+                Point2D::new(200.0, 120.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("start single tab move");
+        assert!(started.destroyed_windows.is_empty());
+        assert!(matches!(
+            started.action,
+            LiveTabDragAction::StartedSingleTabWindowMove { window_id, .. }
+                if window_id == WindowId::new(1)
+        ));
+
+        let reattached = session
+            .update_with_context(
+                Point2D::new(1050.0, 18.0),
+                false,
+                false,
+                40,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("reattach into target tab strip");
+        assert!(matches!(
+            reattached.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                destroyed_window_id,
+                target_window_id,
+                ..
+            } if destroyed_window_id == WindowId::new(1) && target_window_id == WindowId::new(2)
+        ));
+        assert_eq!(reattached.hidden_windows, vec![WindowId::new(1)]);
+        assert!(reattached.destroyed_windows.is_empty());
+        assert!(session.is_window_hidden(WindowId::new(1)));
+        assert!(
+            !reattached
+                .lifecycle_events
+                .iter()
+                .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. }))
+        );
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst during trial")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+
+        let committed = session.commit().expect("commit reattached single tab");
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedInPlace { active_window_id, .. }
+                if active_window_id == WindowId::new(2)
+        ));
+        assert_eq!(committed.destroyed_windows, vec![WindowId::new(1)]);
+        assert!(!committed.destroyed_windows.contains(&WindowId::new(2)));
+        assert!(session.hidden_window_ids().is_empty());
+        assert!(
+            !committed
+                .lifecycle_events
+                .iter()
+                .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. }))
+        );
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst after commit")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            1
+        );
+
+        // 场景 B：同一场景下执行 cancel，原基线源窗完整复显、拓扑无损回滚且 destroyed_windows 为空。
+        let mut session_cancel = LiveTabDragSession::begin(
+            vec![src_win, dst_win],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: src_slots[0],
+                press_cursor: Point2D::new(120.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin single tab baseline drag for cancel");
+        let _ = session_cancel
+            .update_with_context(
+                Point2D::new(200.0, 120.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("start single tab move for cancel");
+        let reattached_cancel = session_cancel
+            .update_with_context(
+                Point2D::new(1050.0, 18.0),
+                false,
+                false,
+                40,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("reattach into target tab strip for cancel");
+        assert!(reattached_cancel.destroyed_windows.is_empty());
+
+        let cancelled = session_cancel.cancel();
+        assert!(matches!(
+            cancelled.action,
+            LiveTabDragAction::RolledBack {
+                ref destroyed_temp_windows,
+                ..
+            } if destroyed_temp_windows.is_empty()
+        ));
+        assert_eq!(cancelled.shown_windows, vec![WindowId::new(1)]);
+        assert!(cancelled.destroyed_windows.is_empty());
+        assert!(
+            !cancelled
+                .lifecycle_events
+                .iter()
+                .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. }))
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(1))
+                .expect("restored src")
+                .workspace
+                .root(),
+            &src_orig_root
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("restored dst")
+                .workspace
+                .root(),
+            &dst_orig_root
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(1))
+                .expect("restored src")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("restored dst")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+    }
+
+    #[test]
+    fn ephemeral_reattach_commit_exports_destroyed_window_and_keeps_histories_clean() {
+        use crate::history::{
+            ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, RestoreAnchor,
+        };
+
+        let (src_win, src_slots) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 11]);
+        let (dst_win, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[20]);
+        let src_orig_root = src_win.workspace.root().clone();
+        let dst_orig_root = dst_win.workspace.root().clone();
+
+        let record_closed_events =
+            |events: &[WorkspaceLifecycleEvent], history: &mut ClosedTabHistory| {
+                for ev in events {
+                    if let WorkspaceLifecycleEvent::Closed {
+                        content_ids,
+                        from_group,
+                        tab_index,
+                        ..
+                    } = ev
+                    {
+                        let cid = content_ids.first().copied().unwrap_or(ContentId::new(0));
+                        history.push_single_tab(
+                            ClosedTabPayload {
+                                content_id: cid,
+                                title: "tab".to_string(),
+                                icon_key: None,
+                                pinned: false,
+                                opaque_state: None,
+                                persistable: true,
+                            },
+                            RestoreAnchor {
+                                window_id: WindowId::new(1),
+                                group_id: *from_group,
+                                tab_index: *tab_index,
+                            },
+                            ClosedTabCapturePolicy::default(),
+                            0,
+                        );
+                    }
+                }
+            };
+
+        // 场景 A：临时拆出窗经复吸到目标窗标签条再提交，destroyed_windows 权威导出该临时窗。
+        let mut closed_history = ClosedTabHistory::default();
+        let mut session = LiveTabDragSession::begin(
+            vec![src_win.clone(), dst_win.clone()],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: src_slots[1],
+                press_cursor: Point2D::new(400.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin ephemeral detach");
+
+        let detached = session
+            .update_with_context(
+                Point2D::new(400.0, 140.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("detach to ephemeral window");
+        record_closed_events(&detached.lifecycle_events, &mut closed_history);
+        let temp_wid = match detached.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        assert!(detached.destroyed_windows.is_empty());
+        assert!(closed_history.is_empty());
+        assert_eq!(
+            session
+                .window(WindowId::new(1))
+                .expect("src after detach")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+
+        let reattached = session
+            .update_with_context(
+                Point2D::new(1050.0, 18.0),
+                false,
+                false,
+                40,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("reattach ephemeral into dst tab strip");
+        record_closed_events(&reattached.lifecycle_events, &mut closed_history);
+        assert!(matches!(
+            reattached.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                destroyed_window_id,
+                target_window_id,
+                ..
+            } if destroyed_window_id == temp_wid && target_window_id == WindowId::new(2)
+        ));
+        assert_eq!(reattached.hidden_windows, vec![temp_wid]);
+        assert!(reattached.destroyed_windows.is_empty());
+        assert!(session.is_window_hidden(temp_wid));
+        assert!(closed_history.is_empty());
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst during trial")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+
+        let committed = session.commit().expect("commit ephemeral reattach");
+        record_closed_events(&committed.lifecycle_events, &mut closed_history);
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedInPlace { active_window_id, .. }
+                if active_window_id == WindowId::new(2)
+        ));
+        assert_eq!(committed.destroyed_windows, vec![temp_wid]);
+        assert!(!committed.destroyed_windows.contains(&WindowId::new(2)));
+        assert!(session.hidden_window_ids().is_empty());
+        assert!(closed_history.is_empty());
+        assert_eq!(
+            session
+                .window(WindowId::new(1))
+                .expect("src after commit")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst after commit")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            1
+        );
+
+        // 场景 B：临时拆出窗经复吸后取消，拓扑无损回滚且 TopologyUndoStack 与 ClosedTabHistory 零污染。
+        let mut cancel_history = ClosedTabHistory::default();
+        let mut session_cancel = LiveTabDragSession::begin(
+            vec![src_win, dst_win],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: src_slots[1],
+                press_cursor: Point2D::new(400.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 200,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin ephemeral cancel");
+        let detached_cancel = session_cancel
+            .update_with_context(
+                Point2D::new(400.0, 140.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("detach for cancel");
+        record_closed_events(&detached_cancel.lifecycle_events, &mut cancel_history);
+        let temp_cancel_wid = match detached_cancel.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        let reattached_cancel = session_cancel
+            .update_with_context(
+                Point2D::new(1050.0, 18.0),
+                false,
+                false,
+                40,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("reattach for cancel");
+        record_closed_events(&reattached_cancel.lifecycle_events, &mut cancel_history);
+        assert!(reattached_cancel.destroyed_windows.is_empty());
+
+        let cancelled = session_cancel.cancel();
+        record_closed_events(&cancelled.lifecycle_events, &mut cancel_history);
+        assert!(matches!(
+            cancelled.action,
+            LiveTabDragAction::RolledBack {
+                ref destroyed_temp_windows,
+                ..
+            } if destroyed_temp_windows == &vec![temp_cancel_wid]
+        ));
+        assert!(cancelled.destroyed_windows.is_empty());
+        assert!(cancel_history.is_empty());
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(1))
+                .expect("restored src")
+                .workspace
+                .root(),
+            &src_orig_root
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("restored dst")
+                .workspace
+                .root(),
+            &dst_orig_root
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(1))
+                .expect("restored src")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("restored dst")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
+    }
+
+    #[test]
+    fn single_tab_baseline_live_edge_dock_commit_exports_destroyed_window() {
+        let (src_win, src_slots) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10]);
+        let (dst_win, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[20]);
+
+        let mut session = LiveTabDragSession::begin(
+            vec![src_win, dst_win],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: src_slots[0],
+                press_cursor: Point2D::new(120.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin single tab edge dock");
+
+        let _ = session
+            .update_with_context(
+                Point2D::new(200.0, 120.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("start move");
+        let _ = session
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("enter right edge");
+        let docked = session
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("apply right edge live dock");
+        assert!(docked.live_dock_applied);
+        assert_eq!(docked.hidden_windows, vec![WindowId::new(1)]);
+        assert!(docked.destroyed_windows.is_empty());
+
+        let committed = session.commit().expect("commit edge dock");
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedEdgeOrNestDock {
+                destroyed_window_id,
+                target_window_id,
+                ..
+            } if destroyed_window_id == WindowId::new(1) && target_window_id == WindowId::new(2)
+        ));
+        assert_eq!(committed.destroyed_windows, vec![WindowId::new(1)]);
+        assert!(!committed.destroyed_windows.contains(&WindowId::new(2)));
+        assert!(session.hidden_window_ids().is_empty());
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst after edge commit")
                 .workspace
                 .undo_stack()
                 .undo_len(),

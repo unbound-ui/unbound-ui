@@ -24,9 +24,9 @@ pub use crate::launch::{
     strip_framework_args,
 };
 pub use crate::multi_window::{
-    BeforeRenderHook, MultiWindowConfig,
-    MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
-    run_multi_window, run_multi_window_with_config,
+    BeforeGpuRecoveryHook, BeforeRenderHook, MultiWindowConfig, MultiWindowCoordinator,
+    MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry, run_multi_window,
+    run_multi_window_with_config,
 };
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -82,7 +82,8 @@ pub use crate::workspace_drag::{
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::workspace_shell::{
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
-    WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WorkspaceShellConfig, WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand,
+    WorkspaceShellEventOutcome, WorkspaceWindowShell,
 };
 pub use crate::{
     ActiveWindowContentOverlay, AppContext, AppEvent, AppEventSender, AppKey, AppRuntime,
@@ -134,27 +135,30 @@ pub use unbound_input::{
 pub use unbound_math::{Affine2, Color, Rect, RectAnchor, Vec2};
 pub use unbound_platform::{
     DEFAULT_HEARTBEAT_TIMEOUT_MS, DisplayWorkArea, ExternalDragFeedback, FileDialogConfig,
-    FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose, MainLoopHeartbeat,
-    MainLoopHeartbeatSnapshot, MainLoopPhase, MockTrayBackend, MockTrayNotification,
-    MockTraySnapshot, MonitorBounds, MonitorWorkArea, NoopTrayBackend, OcclusionMonitor,
-    OutboundDragRequest, OutboundFileDragOutcome, OutboundFileDragRequest, PlatformDragPayload,
-    PlatformError, PlatformFileDropEvent, PopupWindowConfig, RenderThrottlePolicy,
-    RenderThrottleState, RescueCallback, ScreenRect, SurfaceAlpha, TaskbarProgressState,
-    TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayHeartbeatState,
-    TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode,
-    TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
-    WindowBackdropMaterial, WindowConfig, WindowId, WindowPlacement, WindowPosition, WindowRegion,
-    WindowRegionPoint, WindowRegionRect, WindowRegionShape, default_tray_backend,
-    enumerate_monitor_work_areas, enumerate_monitors, monitor_for_logical_point,
-    monitor_for_physical_point, notification_urgency, open_file, open_file_async, open_files,
-    open_files_async, pick_folder, pick_folder_async, pick_folders, pick_folders_async,
-    probe_hwnd_occluded, read_system_accent_color, rects_cover, resolve_activation_event,
-    rgba_to_argb32_be, save_file, save_file_async, select_active_menu, select_best_frame,
-    set_mock_dialog_path, set_mock_dialog_paths, set_taskbar_progress, system_accent_color,
+    FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose,
+    MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
+    MockTrayBackend, MockTrayNotification, MockTraySnapshot, MonitorBounds, MonitorWorkArea,
+    NoopTrayBackend, OcclusionMonitor, OutboundDragRequest, OutboundFileDragOutcome,
+    OutboundFileDragRequest, PlatformDragPayload, PlatformError, PlatformFileDropEvent,
+    PopupWindowConfig, RenderThrottlePolicy, RenderThrottleState, RescueCallback, ScreenRect,
+    SurfaceAlpha, TaskbarProgressState, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent,
+    TrayHandle, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId,
+    TrayMenuModel, TrayMenuNode, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame,
+    TrayStatus, TrayThemeMode, TrayWaker, WindowBackdropMaterial, WindowConfig, WindowId,
+    WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint, WindowRegionRect,
+    WindowRegionShape, default_tray_backend, enumerate_monitor_work_areas, enumerate_monitors,
+    monitor_for_logical_point, monitor_for_physical_point, notification_urgency, open_file,
+    open_file_async, open_files, open_files_async, pick_folder, pick_folder_async, pick_folders,
+    pick_folders_async, probe_hwnd_occluded, read_system_accent_color, rects_cover,
+    resolve_activation_event, rgba_to_argb32_be, save_file, save_file_async, select_active_menu,
+    select_best_frame, set_mock_dialog_path, set_mock_dialog_paths, set_taskbar_progress,
+    system_accent_color,
 };
 pub use unbound_text::{
-    PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme, TextStyle, global_pinyin_config,
-    global_shuangpin_scheme, set_global_pinyin_config, set_global_shuangpin_scheme,
+    FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
+    SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, TextStyle, build_highlight_spans,
+    char_ranges_to_byte_ranges, global_pinyin_config, global_pinyin_epoch, global_shuangpin_scheme,
+    set_global_pinyin_config, set_global_shuangpin_scheme,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_theme::{
@@ -167,7 +171,10 @@ pub use unbound_widgets::CONTROL_LAYER;
 pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
-pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use unbound_widgets::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
+};
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
     DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,

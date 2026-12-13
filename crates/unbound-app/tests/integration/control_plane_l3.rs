@@ -519,8 +519,8 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
                 };
                 let _ = harness.open_window(secondary);
                 let _ = harness.spawn_ghost_window(
-                    GhostPurpose::Custom(77),
-                    "TearOut Ghost",
+                    GhostPurpose::DragProxy,
+                    "Drag Proxy Ghost",
                     ScreenRect::new(180, 100, 160, 120),
                 );
             })),

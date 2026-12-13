@@ -20,7 +20,7 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 use unbound_theme::typography::geometry as theme_geo;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, surface, surface_colored};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -382,7 +382,7 @@ impl SettingsIconSlotWidget {
 }
 
 impl UiWidget for SettingsIconSlotWidget {
-    type State = ();
+    type State = crate::AnimatedIconState;
 
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         self.slot_size.unwrap_or_else(|| {
@@ -393,12 +393,34 @@ impl UiWidget for SettingsIconSlotWidget {
         })
     }
 
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> crate::ergonomics::WidgetTickOutcome {
+        if let SettingsIconSlot::Animated(src) = self.slot
+            && src.preset.is_continuous()
+            && !src.reduced_motion
+        {
+            return state.tick(dt, policy);
+        }
+        crate::ergonomics::WidgetTickOutcome::IDLE
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        matches!(
+            self.slot,
+            SettingsIconSlot::Animated(src) if src.preset.is_continuous() && !src.reduced_motion
+        )
+    }
+
     fn emit_laid_out(
         &self,
         _node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         _text: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut primitives = Vec::with_capacity(2);
@@ -408,7 +430,23 @@ impl UiWidget for SettingsIconSlotWidget {
         } else {
             self.ink
         };
-        emit_settings_icon_slot(&self.slot, rect, ink, control.disabled, self.z, &mut primitives, &mut icons);
+        let resolved_slot = match &self.slot {
+            SettingsIconSlot::Animated(src) if src.preset.is_continuous() && !src.reduced_motion => {
+                let mut updated = *src;
+                updated.progress = (updated.progress + state.phase()).rem_euclid(1.0);
+                SettingsIconSlot::Animated(updated)
+            }
+            other => other.clone(),
+        };
+        emit_settings_icon_slot(
+            &resolved_slot,
+            rect,
+            ink,
+            control.disabled,
+            self.z,
+            &mut primitives,
+            &mut icons,
+        );
         WidgetOutput {
             primitives,
             icons,
@@ -910,7 +948,7 @@ pub fn emit_settings_card(
         a11y.actions = A11yActions::from_iter([A11yAction::Click, A11yAction::Focus]);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -920,7 +958,14 @@ pub fn emit_settings_card(
         focus_visual,
         ..Default::default()
     }
-    .with_surface(chrome)
+    .with_surface(chrome);
+    if desc.is_click_enabled && !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
+    out
 }
 
 /// 整形文本并直接发射 `SettingsCard` 输出。
@@ -1020,20 +1065,22 @@ impl UiWidget for SettingsCardDesc {
         Vec2::new(w, self.intrinsic_height())
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled || !self.is_click_enabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                state.activate();
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                state.handle_key(chord.key, self.is_click_enabled, false)
-            }
-            _ => false,
+        // 键盘 `Enter`/`Space` 统一交由 `ActivationPolicy::Button` 驱动，避免双触发。
+        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+            state.activate();
+            return WidgetReduceOutcome::consumed();
         }
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

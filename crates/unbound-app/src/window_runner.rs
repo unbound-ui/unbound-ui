@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
+use unbound_gpu::debug::{is_device_lost, recover_with};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -436,17 +436,23 @@ impl TrayMenuWindowSurface {
                 };
                 self.renderer.clear_inspector_params();
                 self.renderer.set_clear_alpha(0.0);
-                if let Err(err) = self
-                    .renderer
-                    .render_into_swapchain(&scene, &image, actual_w, actual_h)
-                {
-                    self.swapchain_dirty = true;
-                    return Err(format!("tray menu render failed: {err:?}"));
-                }
-                match self.swapchain.present_outcome(
+                let present_damage = match self.renderer.render_into_swapchain_ring(
+                    &scene,
+                    &mut self.swapchain,
+                    &image,
+                    None,
+                ) {
+                    Ok((_, dmg)) => dmg,
+                    Err(err) => {
+                        self.swapchain_dirty = true;
+                        return Err(format!("tray menu render failed: {err:?}"));
+                    }
+                };
+                match self.swapchain.present_outcome_with_damage(
                     &self.renderer.gpu,
                     image.index,
                     image.render_finished,
+                    present_damage,
                 ) {
                     Ok(unbound_gpu::surface::PresentOutcome::Optimal) => Ok(()),
                     Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
@@ -1259,8 +1265,22 @@ impl<A: Application> WindowedRunner<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> (Flow, Option<bool>) {
+        let (flow, explicit_visible, _) = self.drain_runtime_commands_inner(state, window, true);
+        (flow, explicit_visible)
+    }
+
+    /// 排空窗口控制命令内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
+    fn drain_runtime_commands_inner(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        allow_request_close: bool,
+    ) -> (Flow, Option<bool>, bool) {
         let mut outbound_drag = None;
         let mut explicit_visible = None;
+        let mut handled_close_or_hide = false;
+        let mut handled_request_close = false;
         for cmd in self.runtime.drain_window_commands() {
             match cmd {
                 crate::WindowCommand::StartDrag => {
@@ -1272,9 +1292,59 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::ToggleMaximize => {
                     window.set_maximized(!window.is_maximized());
                 }
+                crate::WindowCommand::RequestClose => {
+                    // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
+                    if !allow_request_close || handled_request_close {
+                        continue;
+                    }
+                    handled_request_close = true;
+                    let policy = self.runtime.window_close_policy();
+                    let visible_count = usize::from(self.residency.is_visible());
+                    let has_live_tray = self.runtime.has_live_tray();
+                    match self
+                        .residency
+                        .handle_close_request(policy, visible_count, has_live_tray)
+                    {
+                        crate::CloseAction::HideToTray => {
+                            let _ = self.deferred_reveal.cancel();
+                            let _ = self.deferred_hide.cancel();
+                            window.set_visible(false);
+                            state.pacer.set_visible(false);
+                            self.was_suspended = true;
+                            explicit_visible = Some(false);
+                            handled_close_or_hide = true;
+                        }
+                        crate::CloseAction::Exit => {
+                            self.destroy_vulkan();
+                            return (Flow::Exit, explicit_visible, true);
+                        }
+                        crate::CloseAction::DispatchToApp => {
+                            let outcome = self.runtime.request_close_outcome();
+                            state.pacer.note_activity(Instant::now());
+                            let (nested_flow, nested_visible, nested_handled_close_or_hide) =
+                                self.drain_runtime_commands_inner(state, window, false);
+                            if nested_visible.is_some() {
+                                explicit_visible = nested_visible;
+                            }
+                            if nested_handled_close_or_hide {
+                                handled_close_or_hide = true;
+                            }
+                            if nested_flow == Flow::Exit {
+                                return (Flow::Exit, explicit_visible, true);
+                            }
+                            if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                                && outcome.propagation != crate::Propagation::Stop
+                                && !nested_handled_close_or_hide
+                            {
+                                self.destroy_vulkan();
+                                return (Flow::Exit, explicit_visible, true);
+                            }
+                        }
+                    }
+                }
                 crate::WindowCommand::Close => {
                     self.destroy_vulkan();
-                    return (Flow::Exit, explicit_visible);
+                    return (Flow::Exit, explicit_visible, true);
                 }
                 crate::WindowCommand::ShowSystemMenu { pos } => {
                     let os_scale = (window.scale_factor() as f32).max(0.5);
@@ -1314,9 +1384,10 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 crate::WindowCommand::CloseWindow(target)
                 | crate::WindowCommand::CloseFloatingWindow(target) => {
+                    handled_close_or_hide = true;
                     if target == WindowId(window.id().0 as u64) {
                         self.destroy_vulkan();
-                        return (Flow::Exit, explicit_visible);
+                        return (Flow::Exit, explicit_visible, true);
                     }
                 }
                 crate::WindowCommand::SetImeCursorArea {
@@ -1333,6 +1404,9 @@ impl<A: Application> WindowedRunner<A> {
                     self.explicit_ime_area_set = true;
                 }
                 crate::WindowCommand::SetVisible(visible) => {
+                    if !visible {
+                        handled_close_or_hide = true;
+                    }
                     explicit_visible = Some(visible);
                     if visible {
                         let _ = self.deferred_hide.cancel();
@@ -1356,6 +1430,7 @@ impl<A: Application> WindowedRunner<A> {
                     }
                 }
                 crate::WindowCommand::HideAfterCleanPresent => {
+                    handled_close_or_hide = true;
                     explicit_visible = Some(false);
                     if !self.arm_deferred_hide(state, window) {
                         window.set_visible(false);
@@ -1512,7 +1587,7 @@ impl<A: Application> WindowedRunner<A> {
         if window.current_cursor() != desired_cursor {
             window.set_cursor(desired_cursor);
         }
-        (Flow::Continue, explicit_visible)
+        (Flow::Continue, explicit_visible, handled_close_or_hide)
     }
 
     /// 排队将自绘托盘菜单弹窗的定位、显隐与重绘请求合并同步至预热原生窗（避免 `None` 覆写已排队的字段）。
@@ -1697,18 +1772,77 @@ impl<A: Application> WindowedRunner<A> {
         &mut self,
         state: &mut PlatformState,
     ) -> (bool, Option<bool>) {
+        let (should_exit, explicit_visible, _) =
+            self.drain_runtime_commands_headless_inner(state, true);
+        (should_exit, explicit_visible)
+    }
+
+    /// 无头命令排空内部实现：支持 `allow_request_close` 防重入护栏并返回 `handled_close_or_hide`。
+    fn drain_runtime_commands_headless_inner(
+        &mut self,
+        state: &mut PlatformState,
+        allow_request_close: bool,
+    ) -> (bool, Option<bool>, bool) {
         let mut explicit_visible = None;
+        let mut handled_close_or_hide = false;
+        let mut handled_request_close = false;
         for cmd in self.runtime.drain_window_commands() {
             match cmd {
+                crate::WindowCommand::RequestClose => {
+                    if !allow_request_close || handled_request_close {
+                        continue;
+                    }
+                    handled_request_close = true;
+                    let policy = self.runtime.window_close_policy();
+                    let visible_count = usize::from(self.residency.is_visible());
+                    let has_live_tray = self.runtime.has_live_tray();
+                    match self
+                        .residency
+                        .handle_close_request(policy, visible_count, has_live_tray)
+                    {
+                        crate::CloseAction::HideToTray => {
+                            let _ = self.deferred_reveal.cancel();
+                            let _ = self.deferred_hide.cancel();
+                            state.pacer.set_visible(false);
+                            self.was_suspended = true;
+                            explicit_visible = Some(false);
+                            handled_close_or_hide = true;
+                        }
+                        crate::CloseAction::Exit => {
+                            return (true, explicit_visible, true);
+                        }
+                        crate::CloseAction::DispatchToApp => {
+                            let outcome = self.runtime.request_close_outcome();
+                            let (nested_exit, nested_visible, nested_handled_close_or_hide) =
+                                self.drain_runtime_commands_headless_inner(state, false);
+                            if nested_visible.is_some() {
+                                explicit_visible = nested_visible;
+                            }
+                            if nested_handled_close_or_hide {
+                                handled_close_or_hide = true;
+                            }
+                            if nested_exit {
+                                return (true, explicit_visible, true);
+                            }
+                            if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                                && outcome.propagation != crate::Propagation::Stop
+                                && !nested_handled_close_or_hide
+                            {
+                                return (true, explicit_visible, true);
+                            }
+                        }
+                    }
+                }
                 crate::WindowCommand::Close
                 | crate::WindowCommand::CloseWindow(_)
                 | crate::WindowCommand::CloseFloatingWindow(_) => {
-                    return (true, explicit_visible);
+                    return (true, explicit_visible, true);
                 }
                 crate::WindowCommand::SetVisible(visible) => {
                     let _ = self.deferred_hide.cancel();
                     if !visible {
                         let _ = self.deferred_reveal.cancel();
+                        handled_close_or_hide = true;
                     }
                     state.pacer.set_visible(visible);
                     self.residency.set_visible(visible);
@@ -1722,6 +1856,7 @@ impl<A: Application> WindowedRunner<A> {
                     }
                 }
                 crate::WindowCommand::HideAfterCleanPresent => {
+                    handled_close_or_hide = true;
                     explicit_visible = Some(false);
                     let currently_visible = self.residency.is_visible();
                     if !self.throttle_lifecycle().arm_deferred_hide(
@@ -1745,7 +1880,7 @@ impl<A: Application> WindowedRunner<A> {
                 _ => {}
             }
         }
-        (false, explicit_visible)
+        (false, explicit_visible, handled_close_or_hide)
     }
 
     /// 无头模拟处理一次原生关闭请求（供 L2 集成测试验证 `WindowClosePolicy` 与 0 FPS 休眠闭环）。
@@ -1760,15 +1895,24 @@ impl<A: Application> WindowedRunner<A> {
             .handle_close_request(policy, visible_count, has_live_tray)
         {
             crate::CloseAction::HideToTray => {
+                let _ = self.deferred_reveal.cancel();
+                let _ = self.deferred_hide.cancel();
                 state.pacer.set_visible(false);
                 self.was_suspended = true;
                 false
             }
             crate::CloseAction::Exit => true,
             crate::CloseAction::DispatchToApp => {
-                let _ = self.runtime.request_close();
-                let (should_exit, _) = self.drain_runtime_commands_headless(state);
+                let outcome = self.runtime.request_close_outcome();
+                let (should_exit, _, handled_close_or_hide) =
+                    self.drain_runtime_commands_headless_inner(state, false);
                 if should_exit {
+                    return true;
+                }
+                if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                    && outcome.propagation != crate::Propagation::Stop
+                    && !handled_close_or_hide
+                {
                     return true;
                 }
                 self.residency
@@ -1967,7 +2111,17 @@ impl<A: Application> WindowedRunner<A> {
             );
             return Flow::Exit;
         }
-        self.recover_gpu(window);
+        if let Err(unrecoverable) = self.recover_gpu(window) {
+            let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
+            let _ = crate::crash::report_runtime_fault(
+                crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                    consecutive_failures: failures,
+                },
+                format!("Unrecoverable GPU device lost: {unrecoverable}"),
+                unrecoverable,
+            );
+            return Flow::Exit;
+        }
         if self.renderer.is_none() && self.gpu_recovery_breaker.record_failure(Instant::now()) {
             let failures = self.gpu_recovery_breaker.consecutive_failures();
             let _ = crate::crash::report_runtime_fault(
@@ -2001,6 +2155,7 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
         // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
@@ -2008,7 +2163,16 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime.request_full_rebuild();
     }
 
-    fn recover_gpu(&mut self, window: &NativeWindow) {
+    fn recover_gpu(&mut self, window: &NativeWindow) -> Result<(), String> {
+        let _heartbeat_guard =
+            unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
+        self.devtools_window_pending = false;
+        if let Some(mut devtools_surface) = self.devtools_window.take() {
+            devtools_surface.wait_all_in_flight_and_unbind_preview();
+            let wid = devtools_surface.window_id();
+            devtools_surface.destroy();
+            self.pending_devtools_close = Some(wid);
+        }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -2042,32 +2206,29 @@ impl<A: Application> WindowedRunner<A> {
             renderer.destroy();
         }
 
+        if crate::multi_window::detect_rtss_vulkan_layer_loaded() {
+            let msg = format!(
+                "Detected {} during VK_ERROR_DEVICE_LOST recovery; refusing vkCreateDevice.",
+                crate::multi_window::RTSS_VULKAN_LAYER_MODULE
+            );
+            eprintln!("[unbound-app] {msg}");
+            return Err(msg);
+        }
+
         let instance_extensions = match window_instance_extensions(window) {
             Ok(extensions) => extensions,
             Err(error) => {
                 eprintln!("[unbound-app] GPU recovery cannot continue: {error}");
-                return;
+                return Ok(());
             }
         };
 
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
-        let policy = RecoveryPolicy::default();
+        let policy = crate::multi_window::conservative_recovery_policy();
         let requested_alpha = self.surface_alpha;
-        let device_config = GpuConfig {
-            app_name: "Unbound App (Recovered)".to_string(),
-            instance_extensions,
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            ..Default::default()
-        };
+        let device_config =
+            crate::multi_window::conservative_recovery_gpu_config(instance_extensions, None);
 
         let recovered = recover_with(policy, || {
             let gpu = Gpu::new(device_config.clone())?;
@@ -2119,8 +2280,9 @@ impl<A: Application> WindowedRunner<A> {
         });
 
         match recovered {
-            Ok(((renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
+            Ok(((mut renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
                 eprintln!("[unbound-app] GPU recovered successfully after {attempts} attempt(s).");
+                renderer.demote_video_upload_to_async_staging();
                 let video_tier = renderer.video_upload_capabilities().active_tier;
                 self.runtime
                     .asset_hub_mut()
@@ -2129,6 +2291,9 @@ impl<A: Application> WindowedRunner<A> {
                 self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
                 self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
                 self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+                self.runtime
+                    .asset_hub_mut()
+                    .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
                 self.renderer = Some(renderer);
                 self.swapchain = Some(swapchain);
                 self.surface = Some(surface);
@@ -2148,6 +2313,7 @@ impl<A: Application> WindowedRunner<A> {
                 eprintln!("[unbound-app] GPU recovery failed: {e:?}");
             }
         }
+        Ok(())
     }
 }
 
@@ -2184,6 +2350,33 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return None;
         }
         self.runtime.take_accessibility_update()
+    }
+
+    fn accessibility_action(
+        &mut self,
+        _state: &mut PlatformState,
+        window: &NativeWindow,
+        request: unbound_platform::A11yRequest,
+    ) -> Flow {
+        if self.resolve_popup_id(window).is_some() {
+            return Flow::Continue;
+        }
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+            || self.tray_menu_host.is_prewarmed_window(win_id)
+        {
+            return Flow::Continue;
+        }
+        let dirty = self
+            .runtime
+            .a11y(request.node, request.action, request.value);
+        if dirty != crate::DirtyFlags::NONE {
+            window.request_redraw();
+        }
+        Flow::Continue
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
@@ -2503,6 +2696,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        self.runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
         self.atlases = Some(atlases);
         self.swapchain = Some(swapchain);
         let video_tier = renderer.video_upload_capabilities().active_tier;
@@ -2757,6 +2953,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Continue;
         }
         let os_scale = self.sync_os_scale(window);
+        let mut from_close_requested_dispatch = false;
+        let mut fallback_close_on_unhandled = false;
         match event {
             PlatformEvent::Resized(_) => {
                 if window.is_minimized() {
@@ -3031,9 +3229,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         return Flow::Exit;
                     }
                     crate::CloseAction::DispatchToApp => {
-                        // 先转发给应用层决定拦截或放行，紧随其后的 `drain_runtime_commands` 会执行显式关闭命令。
-                        let _ = self.runtime.request_close();
+                        // 先转发给应用层决定拦截或放行，紧随其后的命令排空阶段执行显式关闭命令；
+                        // 若策略为默认 `ExitOnLastWindow` 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
+                        from_close_requested_dispatch = true;
+                        let outcome = self.runtime.request_close_outcome();
                         state.pacer.note_activity(Instant::now());
+                        if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                            && outcome.propagation != crate::Propagation::Stop
+                        {
+                            fallback_close_on_unhandled = true;
+                        }
                     }
                 }
             }
@@ -3043,12 +3248,29 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             _ => {}
         }
 
-        if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
-            return Flow::Exit;
-        }
-
-        if self.drain_runtime_commands(state, window) == Flow::Exit {
-            return Flow::Exit;
+        if from_close_requested_dispatch {
+            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
+            // 再执行托盘事件排空，防止托盘排空提前消耗命令导致竞态。
+            let (cmd_flow, _, handled_close_or_hide) =
+                self.drain_runtime_commands_inner(state, window, false);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if fallback_close_on_unhandled && !handled_close_or_hide {
+                self.destroy_vulkan();
+                return Flow::Exit;
+            }
+            if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+                return Flow::Exit;
+            }
+        } else {
+            if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+                return Flow::Exit;
+            }
+            let (cmd_flow, _, _) = self.drain_runtime_commands_inner(state, window, true);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
         }
 
         let _ = self.poll_deferred_hide_timeout(state, window, Instant::now());
@@ -3485,50 +3707,63 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         crate::sync_scene_inspector_params(renderer, scene_data);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
-                        let render_started = Instant::now();
-                        let render_ok = if let Err(ref err) =
-                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
-                        {
-                            self.frame_dropped = true;
-                            if is_device_lost(err) {
-                                eprintln!(
-                                    "[unbound-app] GPU device lost during render. Triggering recovery..."
-                                );
-                                let _ = self.finish_deferred_reveal(state, window, true);
-                                let _ = self.finish_deferred_hide(state, window, true);
-                                return self.recover_gpu_or_trip_breaker(
-                                    window,
-                                    "render_into_swapchain: DeviceLost",
-                                );
-                            }
-                            eprintln!("[unbound-app] render failed: {err:?}");
-                            // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
-                            self.swapchain_dirty = true;
-                            false
+                        let frame_damage = if self.frame_dropped || blur_backfilled {
+                            None
                         } else {
-                            self.frame_dropped = false;
-                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                            let incremental_upload =
-                                !matches!(report.diff, crate::SceneDiff::Whole);
-                            self.runtime.finish_gpu_frame_telemetry(
-                                renderer,
-                                swapchain.estimated_vram_bytes(),
-                                render_ms,
-                                incremental_upload,
-                            );
-                            if self
-                                .runtime
-                                .sync_vram_inspector(renderer, swapchain.vram_meta())
-                            {
-                                window.request_redraw();
-                                if let Some(surf) = self.devtools_window.as_mut() {
-                                    surf.mark_dirty();
+                            report.damage_rect
+                        };
+                        let render_started = Instant::now();
+                        let mut present_damage = None;
+                        let render_ok = match renderer.render_into_swapchain_ring(
+                            &scene,
+                            swapchain,
+                            &image,
+                            frame_damage,
+                        ) {
+                            Err(ref err) => {
+                                self.frame_dropped = true;
+                                if is_device_lost(err) {
+                                    eprintln!(
+                                        "[unbound-app] GPU device lost during render. Triggering recovery..."
+                                    );
+                                    let _ = self.finish_deferred_reveal(state, window, true);
+                                    let _ = self.finish_deferred_hide(state, window, true);
+                                    return self.recover_gpu_or_trip_breaker(
+                                        window,
+                                        "render_into_swapchain: DeviceLost",
+                                    );
                                 }
+                                eprintln!("[unbound-app] render failed: {err:?}");
+                                // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
+                                self.swapchain_dirty = true;
+                                false
                             }
-                            if self.runtime.has_active_vram_export() {
-                                window.request_redraw();
+                            Ok((_, dmg)) => {
+                                present_damage = dmg;
+                                self.frame_dropped = false;
+                                let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                                let incremental_upload =
+                                    !matches!(report.diff, crate::SceneDiff::Whole);
+                                self.runtime.finish_gpu_frame_telemetry(
+                                    renderer,
+                                    swapchain.estimated_vram_bytes(),
+                                    render_ms,
+                                    incremental_upload,
+                                );
+                                if self
+                                    .runtime
+                                    .sync_vram_inspector(renderer, swapchain.vram_meta())
+                                {
+                                    window.request_redraw();
+                                    if let Some(surf) = self.devtools_window.as_mut() {
+                                        surf.mark_dirty();
+                                    }
+                                }
+                                if self.runtime.has_active_vram_export() {
+                                    window.request_redraw();
+                                }
+                                true
                             }
-                            true
                         };
 
                         if !render_ok {
@@ -3542,10 +3777,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             return Flow::Continue;
                         }
 
-                        let present_ok = match swapchain.present_outcome(
+                        let present_ok = match swapchain.present_outcome_with_damage(
                             &renderer.gpu,
                             image.index,
                             image.render_finished,
+                            present_damage,
                         ) {
                             Ok(unbound_gpu::surface::PresentOutcome::Optimal) => true,
                             Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
@@ -3662,14 +3898,17 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         self.sync_devtools_window_lifecycle();
         if let Some(surf) = self.devtools_window.as_mut() {
-            surf.mark_dirty();
+            let is_perf_panel = self.runtime.inspector().devtools().active_panel
+                == unbound_devtools::DevToolsPanel::Performance;
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         let keep_animating = !hid_deferred_window
-            && (self.runtime.context().is_scale_osd_animating() || report.dirty.needs_rebuild());
+            && (self.runtime.has_active_animations() || self.runtime.has_pending_dirty());
         state.pacer.set_animating(keep_animating);
-        if keep_animating {
-            window.request_redraw();
-        }
 
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         let ime_needed = self.runtime.context().is_ime_allowed();

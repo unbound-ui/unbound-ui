@@ -944,7 +944,7 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     assert_eq!(arb.force_cancel(), data_kind);
     assert_eq!(arb.active(), ActiveDragKind::None);
 
-    // 2. MultiWindowCoordinator 结构化 GhostPurpose 路由验证（DragProxy <-> TearOutPreview）。
+    // 2. LiveTabDragSession 真窗撕出与零 TearOutPreview 幽灵窗/零 HUD 反向回归验证（ADR-0067）。
     let mut ws = Workspace::new(
         WorkspaceWindowId::new(1),
         true,
@@ -955,7 +955,7 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     let _ = ws.add_tab(gid, ContentId::new(2), false).expect("add tab");
     let slot0 = ws.root().find_group(gid).expect("g").slots[0].id;
 
-    let main_desc = WorkspaceWindowDescriptor::new(
+    let main_entry = unbound_workspace::LiveWindowEntry::new(
         WorkspaceWindowId::new(1),
         true,
         LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
@@ -969,12 +969,15 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     );
     let main_plat = PlatformWindowId(1);
     mw.register_headless_window(main_plat, primary_cfg);
+    let mut window_map: rustc_hash::FxHashMap<WorkspaceWindowId, PlatformWindowId> =
+        rustc_hash::FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(1), main_plat);
 
     let mut coord = WorkspaceDragCoordinator::new();
     coord.set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
     let _ = coord
         .begin_live_tab_drag(
-            vec![main_desc.into_live_entry()],
+            vec![main_entry],
             LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(1),
                 slot_id: slot0,

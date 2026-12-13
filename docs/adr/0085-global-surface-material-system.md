@@ -13,7 +13,7 @@
    - `Translucent`（无模糊半透明薄纱）：保留通透透色感但不触发 GPU 模糊 Pass，无噪点、低功耗。
    - `Flat`（扁平纯色）：不透明实色 + 弱化/取消阴影，纯靠明度阶梯与细描边分层。
    - 底层在 `unbound-theme` 开放 `SurfaceRecipe` 结构供主题或局部控件定制；外观设置页首期仅暴露 4 档预设以保障文字 WCAG 对比度安全。
-3. **声明式表面原语（`SurfaceChrome`）与统一解析边界**：控件层仅声明 `SurfaceRole`、几何矩形、圆角、海拔、Z 值及可选局部 `SurfaceOverride` 逃生舱，禁止各控件各自硬编码模糊判断或釉面透明度；由底层统一解析器结合当前 `SurfaceStyle`、`ThemeKind` 与系统透明策略一次性生成填充、描边、阴影及按需 `BackdropRequest`。
+3. **声明式表面原语（`SurfaceChrome`）与统一解析边界**：控件层仅声明 `SurfaceRole`、几何矩形、圆角、海拔、Z 值、可选渐隐不透明度（`SurfaceChrome::with_opacity(f32)`，默认 `1.0`，同步衰减填充/描边/阴影图元与 `BackdropRequest::fade_opacity`）及可选局部 `SurfaceOverride` 逃生舱，禁止各控件各自硬编码模糊判断或釉面透明度；由底层统一解析器结合当前 `SurfaceStyle`、`ThemeKind` 与系统透明策略一次性生成填充、描边、阴影及按需 `BackdropRequest`。
 4. **移除外观页手动「透明效果」开关与顶层「界面风格预设」，收敛为正交双轴配置与只读系统透明策略闸门**：外观设置页仅保留正交独立的「表面材质（`surface_style`）」与「窗口后景（`backdrop`）」两项配置（彻底移除顶层联动预设 `AppearanceStylePreset`，避免与两轴独立配置产生概念重叠），同步驱动 `SettingsPreviewCard` 实时预览与双语全局搜索；彻底移除与云母/毛玻璃语义重叠的手动「透明效果」开关，底层保留只读的 OS `EnableTransparency` 与 `ThemeKind::HighContrast` 运行时降级闸门——触发时无损回退至 `Solid` 纯色且不篡改用户保存的 `backdrop` / `surface_style` 偏好（旧配置 JSON 保持向后兼容反序列化）。
 
 ## Considered Options

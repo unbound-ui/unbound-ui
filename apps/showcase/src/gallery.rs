@@ -245,6 +245,8 @@ pub struct Gallery {
     pub payloads: Vec<GpuPayload>,
     /// 待解析的延迟图标绘制指令。
     pub pending_icons: Vec<unbound_widgets::IconDrawCommand>,
+    /// 由 `WidgetOutput.surfaces` 解析产出的背板模糊请求（ADR-0085）。
+    pub backdrops: Vec<unbound_widgets::BackdropRequest>,
     /// 相机。
     pub camera: Camera,
 }
@@ -258,6 +260,7 @@ impl Gallery {
             clips: Vec::new(),
             payloads: Vec::new(),
             pending_icons: Vec::new(),
+            backdrops: Vec::new(),
             camera: Camera::ui((1280.0, 720.0), 1.0),
         }
     }

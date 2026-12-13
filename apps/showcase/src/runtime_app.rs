@@ -672,8 +672,14 @@ impl Application for GalleryApp {
         if scroll_synced {
             self.state.bump();
         }
+        let surface_ctx = view.collector().surface_context();
+        let surface_ctx_changed = self.surface_context != surface_ctx;
+        if surface_ctx_changed {
+            self.surface_context = surface_ctx;
+        }
         if mica_visible != was_mica_visible
             || uv_changed
+            || surface_ctx_changed
             || self.needs_rebuild(viewport, &inter, view.ctx.force)
         {
             self.rebuild_with_icon_atlas(viewport, inter, view.icon_atlas_mut());
@@ -687,6 +693,10 @@ impl Application for GalleryApp {
             &self.scene.clips,
             &self.scene.payloads,
         );
+        // 将外壳 `Canvas` 解析 `WidgetOutput.surfaces` 产出的背板模糊请求透传至 `SceneCollector`（已应用 `CornerContext`，直接追加避免二次缩放）。
+        collector
+            .backdrops
+            .extend(self.scene.backdrops.iter().cloned());
         // 这些区域是运行时路由器在下一帧进行拾取的依据；外壳从不自行路由。
         // 这里采用拷贝而非移动，以便检查上一帧的调用方仍能看到它们。
         //

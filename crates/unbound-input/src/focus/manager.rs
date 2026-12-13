@@ -65,6 +65,8 @@ impl LastFocusedLru {
 #[derive(Debug)]
 pub struct FocusManager {
     focused: Option<FocusId>,
+    /// 当前虚拟活动后代 `(host_container, active_descendant)` 单一真源。
+    active_descendant: Option<(FocusId, FocusId)>,
     last_focused: LastFocusedLru,
     window_active: bool,
     visual_active: bool,
@@ -102,6 +104,7 @@ impl FocusManager {
     pub fn new(config: FocusConfig) -> Self {
         Self {
             focused: None,
+            active_descendant: None,
             last_focused: LastFocusedLru::new(config.last_focused_capacity),
             window_active: true,
             visual_active: false,
@@ -136,6 +139,43 @@ impl FocusManager {
     #[must_use]
     pub fn is_focus_within(&self, tree: &FocusTree, scope: ScopeId) -> bool {
         tree.is_focus_within(self.focused, scope)
+    }
+
+    /// 返回当前虚拟活动后代 `(host_container, active_descendant)`。
+    #[must_use]
+    pub const fn active_descendant(&self) -> Option<(FocusId, FocusId)> {
+        self.active_descendant
+    }
+
+    /// 查询指定宿主容器当前的虚拟活动后代。
+    #[must_use]
+    pub fn active_descendant_for(&self, host: FocusId) -> Option<FocusId> {
+        self.active_descendant
+            .and_then(|(current_host, descendant)| (current_host == host).then_some(descendant))
+    }
+
+    /// 设置虚拟活动后代 `(host, descendant)`，返回是否发生变化。
+    pub fn set_active_descendant(&mut self, host: FocusId, descendant: FocusId) -> bool {
+        let next = Some((host, descendant));
+        if self.active_descendant == next {
+            return false;
+        }
+        self.active_descendant = next;
+        true
+    }
+
+    /// 清除当前虚拟活动后代，返回原先是否存在活动后代。
+    pub fn clear_active_descendant(&mut self) -> bool {
+        self.active_descendant.take().is_some()
+    }
+
+    /// 仅当当前虚拟活动后代属于指定宿主 `host` 时将其清除，返回是否发生清除。
+    pub fn clear_active_descendant_for(&mut self, host: FocusId) -> bool {
+        if matches!(self.active_descendant, Some((current_host, _)) if current_host == host) {
+            self.active_descendant = None;
+            return true;
+        }
+        false
     }
 
     /// 返回当前窗口激活状态。
@@ -287,9 +327,10 @@ impl FocusManager {
         None
     }
 
-    /// 显式清除当前逻辑焦点（不会触发 4 级失焦自动回退）。
+    /// 显式清除当前逻辑焦点（不会触发 4 级失焦自动回退，并自动清零虚拟活动后代）。
     pub fn blur(&mut self) -> Option<FocusChanged> {
         self.pending_focus = None;
+        self.active_descendant = None;
         let from = self.focused?;
         let mut left_scopes: SmallVec<[ScopeId; 4]> = SmallVec::new();
         for &scope in &self.focused_scopes {
@@ -334,6 +375,7 @@ impl FocusManager {
         if let Some((target, cause)) = self.pending_focus.take() {
             if tree.is_focusable(target) && self.is_allowed_by_trap(tree, target) {
                 let changed = self.apply_focus(tree, Some(target), cause);
+                self.prune_stale_active_descendant(tree);
                 self.mark_reconciled(tree_fp, trap_fp);
                 return changed;
             }
@@ -343,16 +385,19 @@ impl FocusManager {
         if let Some(current) = self.focused {
             if tree.is_focusable(current) && self.is_allowed_by_trap(tree, current) {
                 self.refresh_snapshots(tree, current);
+                self.prune_stale_active_descendant(tree);
                 self.mark_reconciled(tree_fp, trap_fp);
                 return None;
             }
             // 当前焦点失效或越出活跃模态边界，执行 4 级确定性回退链。
             let fallback_target = self.resolve_four_level_fallback(tree, current);
             let changed = self.apply_focus(tree, fallback_target, FocusCause::Fallback);
+            self.prune_stale_active_descendant(tree);
             self.mark_reconciled(tree_fp, trap_fp);
             return changed;
         }
 
+        self.prune_stale_active_descendant(tree);
         self.mark_reconciled(tree_fp, trap_fp);
         None
     }
@@ -526,7 +571,9 @@ impl FocusManager {
         let cur = items.iter().position(|&id| id == current)?;
 
         let next_idx = match policy {
-            RovingPolicy::Linear { orientation, wrap } => match (orientation, direction) {
+            RovingPolicy::Linear {
+                orientation, wrap, ..
+            } => match (orientation, direction) {
                 (_, RovingKey::Home) => Some(0),
                 (_, RovingKey::End) => Some(len - 1),
                 (RovingOrientation::Horizontal | RovingOrientation::Both, RovingKey::Left)
@@ -551,7 +598,7 @@ impl FocusManager {
                 }
                 _ => None,
             },
-            RovingPolicy::Grid { columns, wrap } => {
+            RovingPolicy::Grid { columns, wrap, .. } => {
                 let cols = columns.max(1);
                 match direction {
                     RovingKey::Home => Some(0),
@@ -578,7 +625,7 @@ impl FocusManager {
                     RovingKey::Down => (cur + cols < len).then_some(cur + cols),
                 }
             }
-            RovingPolicy::Tree { wrap } => match direction {
+            RovingPolicy::Tree { wrap, .. } => match direction {
                 RovingKey::Home => Some(0),
                 RovingKey::End => Some(len - 1),
                 RovingKey::Up => {
@@ -621,16 +668,18 @@ impl FocusManager {
         self.reconcile_dirty = true;
     }
 
-    /// 弹出指定作用域的焦点陷阱。
+    /// 弹出指定作用域的焦点陷阱，并自动清零关联虚拟活动后代。
     pub fn pop_trap(&mut self, scope: ScopeId) -> Option<FocusTrapEntry> {
         let pos = self.trap_stack.iter().rposition(|e| e.scope == scope)?;
+        self.active_descendant = None;
         self.reconcile_dirty = true;
         Some(self.trap_stack.remove(pos))
     }
 
-    /// 弹出栈顶焦点陷阱。
+    /// 弹出栈顶焦点陷阱，并自动清零关联虚拟活动后代。
     pub fn pop_top_trap(&mut self) -> Option<FocusTrapEntry> {
         let entry = self.trap_stack.pop()?;
+        self.active_descendant = None;
         self.reconcile_dirty = true;
         Some(entry)
     }
@@ -647,6 +696,7 @@ impl FocusManager {
             }
         });
         if !removed.is_empty() {
+            self.active_descendant = None;
             self.reconcile_dirty = true;
         }
         removed
@@ -726,6 +776,7 @@ impl FocusManager {
             .iter()
             .rposition(|e| e.overlay_scope == overlay_scope)?;
         let entry = self.return_focus_stack.remove(pos);
+        self.active_descendant = None;
         if skip_restore {
             return None;
         }
@@ -1043,6 +1094,19 @@ impl FocusManager {
         self.visual_active = next_visual;
         self.focused_scopes = new_scopes;
 
+        // 失焦或焦点移出虚拟活动后代所属宿主时自动清零，防止产生悬空 ID。
+        match (to, self.active_descendant) {
+            (None, Some(_)) => {
+                self.active_descendant = None;
+            }
+            (Some(target), Some((host, _))) => {
+                if target != host && !tree.is_within_scope(target, ScopeId::new(host)) {
+                    self.active_descendant = None;
+                }
+            }
+            (_, None) => {}
+        }
+
         if let Some(target) = to {
             for &scope in &self.focused_scopes {
                 self.last_focused.record(scope, target);
@@ -1064,6 +1128,17 @@ impl FocusManager {
             left_scopes,
             entered_scopes,
         })
+    }
+
+    /// 校验当前虚拟活动后代宿主在最新焦点树中是否仍存活且未被活跃模态陷阱阻挡。
+    fn prune_stale_active_descendant(&mut self, tree: &FocusTree) {
+        let Some((host, _)) = self.active_descendant else {
+            return;
+        };
+        let host_alive = tree.is_focusable(host) || tree.is_scope_enabled(ScopeId::new(host));
+        if !host_alive || !self.is_allowed_by_trap(tree, host) {
+            self.active_descendant = None;
+        }
     }
 
     /// 焦点未变化但树拓扑变化时，刷新邻接兄弟与祖先链快照。

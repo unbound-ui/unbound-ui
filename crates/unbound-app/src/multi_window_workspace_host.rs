@@ -429,10 +429,10 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             let step = coord.commit_live_tab_drag();
             if step.is_none() {
                 let rb = coord.take_last_live_rollback();
-                let entries = coord.take_last_live_windows().unwrap_or_default();
+                let entries = coord.take_last_live_windows();
                 (None, rb, entries)
             } else {
-                let entries = coord.take_last_live_windows().unwrap_or_default();
+                let entries = coord.take_last_live_windows();
                 (step, None, entries)
             }
         };
@@ -509,7 +509,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         let (rollback, entries) = {
             let mut coord = self.drag_coordinator.lock().ok()?;
             let rb = coord.cancel_live_tab_drag(reason)?;
-            let entries = coord.take_last_live_windows().unwrap_or_default();
+            let entries = coord.take_last_live_windows();
             (rb, entries)
         };
         self.apply_rollback(&rollback, &entries);
@@ -525,7 +525,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             let verdict = coord.tick_watchdog(input);
             if matches!(verdict, WatchdogVerdict::CancelAndRollback(_)) {
                 let rb = coord.take_last_live_rollback();
-                let entries = coord.take_last_live_windows().unwrap_or_default();
+                let entries = coord.take_last_live_windows();
                 (verdict, rb, entries)
             } else {
                 (verdict, None, Vec::new())
@@ -1110,7 +1110,11 @@ mod tests {
             WorkspaceShellConfig::default(),
             TestDelegate::new(),
         )
-        .with_drag_policy(policy);
+        .with_drag_policy(policy)
+        .with_drag_probe(Arc::new(OccludingProbe {
+            external_hwnd: 0,
+            occlude_rect: LayoutRect::new(-1000.0, -1000.0, 0.0, 0.0),
+        }));
         host.bind_platform_window(win1, PlatformWindowId(1), Some(0x1001));
         host.register_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
         host.bind_platform_window(win2, PlatformWindowId(2), Some(0x2002));

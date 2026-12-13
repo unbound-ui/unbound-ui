@@ -23,8 +23,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{UpdaterError, UpdaterResult};
-use crate::network::mirror::UrlMirrorRule;
+use crate::network::mirror::{MirrorRoutingMode, UrlMirrorRule};
 use crate::network::proxy::NetworkProxyConfig;
+use crate::network::remote_mirrors::SignedMirrorCatalog;
 
 /// 默认共享网络档案命名空间。
 pub const DEFAULT_NETWORK_NAMESPACE: &str = "unbound-ui";
@@ -36,14 +37,24 @@ pub const ENV_NETWORK_PROFILE_PATH: &str = "UNBOUND_UI_NETWORK_PROFILE";
 pub const ENV_NETWORK_NAMESPACE: &str = "UNBOUND_UI_NETWORK_NAMESPACE";
 /// 历史 v1 共享网络档案 Schema 版本号（向后兼容读取并自动迁移）。
 pub const NETWORK_PROFILE_SCHEMA_VERSION_V1: u32 = 1;
-/// 历史 v2 共享网络档案 Schema 版本号（向后兼容读取并自动迁移至 v3）。
+/// 历史 v2 共享网络档案 Schema 版本号（向后兼容读取并自动迁移）。
 pub const NETWORK_PROFILE_SCHEMA_VERSION_V2: u32 = 2;
-/// 当前共享网络档案 Schema 版本号（v3：内置 GitHub 镜像一次性播种 + 清理失效的 `ghproxy.net` 预设）。
-pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 3;
+/// 历史 v3 共享网络档案 Schema 版本号（向后兼容读取并自动迁移至 v4）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION_V3: u32 = 3;
+/// 当前共享网络档案 Schema 版本号（v4：区域感知路由策略 + 多 CDN 分级内置 GitHub 镜像池）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 4;
 /// 已退役的旧内置 `ghproxy.net` 镜像规则 ID（v2 → v3 迁移时定向清理未修改条目）。
 const RETIRED_GHPROXY_NET_RULE_ID: &str = "builtin-github-ghproxy-net";
 /// 已退役的旧内置 `ghproxy.net` 镜像规范化目标地址（不含尾斜杠）。
 const RETIRED_GHPROXY_NET_TARGET_NORM: &str = "https://ghproxy.net";
+/// 旧内置 Cloudflare 默认镜像规则 ID（v3 → v4 迁移时定向升级未修改的 `gh-proxy.com`）。
+const LEGACY_GH_PROXY_RULE_ID: &str = "builtin-github-gh-proxy";
+/// 旧内置 Cloudflare 默认镜像规范化目标地址（不含尾斜杠）。
+const LEGACY_GH_PROXY_TARGET_NORM: &str = "https://gh-proxy.com";
+/// 旧内置 ghfast 镜像规则 ID（v3 → v4 迁移时调整未修改默认优先级至 40）。
+const LEGACY_GHFAST_RULE_ID: &str = "builtin-github-ghfast";
+/// 旧内置 ghfast 镜像规范化目标地址（不含尾斜杠）。
+const LEGACY_GHFAST_TARGET_NORM: &str = "https://ghfast.top";
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -61,13 +72,16 @@ pub enum NetworkProfileMode {
 /// 共享或应用独立覆盖的网络配置档案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedNetworkProfile {
-    /// 档案格式版本号（当前为 `2`，向后兼容读取 `1` 并自动迁移）。
+    /// 档案格式版本号（当前为 `4`，向后兼容读取 `1`/`2`/`3` 并自动迁移）。
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// 网络代理与超时配置。
     #[serde(default)]
     pub proxy: NetworkProxyConfig,
-    /// URL 镜像重写规则列表（首次创建或 v1→v2 迁移时自动播种内置公开 HTTPS GitHub 镜像）。
+    /// 镜像路由策略模式（`auto` / `direct_only` / `mirror_first`，默认 `auto` 区域与代理感知）。
+    #[serde(default)]
+    pub mirror_routing_mode: MirrorRoutingMode,
+    /// URL 镜像重写规则列表（首次创建或 v1 迁移时自动播种内置公开 HTTPS GitHub 镜像）。
     #[serde(default)]
     pub mirror_rules: Vec<UrlMirrorRule>,
     /// 是否已完成内置 GitHub 镜像预设的一次性播种。
@@ -75,6 +89,9 @@ pub struct SharedNetworkProfile {
     /// 置为 `true` 后，用户对内置镜像的任何编辑、排序、禁用或删除均会被永久尊重，不再强行复活。
     #[serde(default)]
     pub builtin_mirrors_seeded: bool,
+    /// 最近一次应用的签名远程镜像目录单调修订号（防回滚；`0` 表示尚未应用过远程目录）。
+    #[serde(default)]
+    pub remote_mirrors_revision: u64,
 }
 
 const fn default_schema_version() -> u32 {
@@ -86,8 +103,10 @@ impl Default for SharedNetworkProfile {
         Self {
             schema_version: NETWORK_PROFILE_SCHEMA_VERSION,
             proxy: NetworkProxyConfig::default(),
+            mirror_routing_mode: MirrorRoutingMode::default(),
             mirror_rules: UrlMirrorRule::builtin_github_mirrors(),
             builtin_mirrors_seeded: true,
+            remote_mirrors_revision: 0,
         }
     }
 }
@@ -99,22 +118,31 @@ impl SharedNetworkProfile {
         Self {
             schema_version: self.schema_version,
             proxy: self.proxy.redacted_clone(),
+            mirror_routing_mode: self.mirror_routing_mode,
             mirror_rules: self.mirror_rules.clone(),
             builtin_mirrors_seeded: self.builtin_mirrors_seeded,
+            remote_mirrors_revision: self.remote_mirrors_revision,
         }
     }
 
-    /// 若档案低于当前 Schema 版本或尚未执行一次性内置镜像播种，则迁移至 v3。
+    /// 若档案低于当前 Schema 版本或尚未执行一次性内置镜像播种，则迁移至 v4。
     ///
-    /// - v1 / v2 升级至 v3 时，定向移除未修改的旧内置 `ghproxy.net` 规则
-    ///   （仅当 `id == "builtin-github-ghproxy-net"` 且 `target` 忽略尾斜杠与大小写后仍为
-    ///   `https://ghproxy.net` 时移除），完整保留用户自定义规则及对内置规则的手动修改；
+    /// - v1 / v2 升级时，定向移除未修改的旧内置 `ghproxy.net` 规则；
+    /// - v3 升级至 v4 时：
+    ///   - 若 `builtin-github-gh-proxy` 仍为未修改的 `https://gh-proxy.com`，平滑升级为
+    ///     `https://gh-proxy.org/`（priority 50）；
+    ///   - 若 `builtin-github-ghfast` 仍为未修改的 `https://ghfast.top` 且 priority 为 `20`，调整为 `40`；
+    ///   - 若用户仍保留至少一条已启用的内置 GitHub 镜像（未主动清空或全部禁用内置镜像），
+    ///     按 ID 补充 v4 新增的高速分层节点（`hk` / `edgeone` / `cdn`）；
+    ///   - 完整保留用户自定义规则及对内置规则的任何手动修改、禁用或清空操作；
     /// - 未播种的档案仅注入一次当前内置公开 HTTPS GitHub 镜像预设并将
-    ///   `builtin_mirrors_seeded` 置为 `true`，此后永久尊重用户的编辑、禁用或删除；
+    ///   `builtin_mirrors_seeded` 置为 `true`；
     /// - 返回本次是否发生了迁移或播种变更。
     pub fn migrate_if_needed(&mut self) -> bool {
         let mut changed = false;
-        if self.schema_version < NETWORK_PROFILE_SCHEMA_VERSION {
+        let orig_version = self.schema_version;
+
+        if orig_version < NETWORK_PROFILE_SCHEMA_VERSION_V3 {
             self.mirror_rules.retain(|rule| {
                 !(rule.id == RETIRED_GHPROXY_NET_RULE_ID
                     && rule
@@ -123,9 +151,67 @@ impl SharedNetworkProfile {
                         .trim_end_matches('/')
                         .eq_ignore_ascii_case(RETIRED_GHPROXY_NET_TARGET_NORM))
             });
+            changed = true;
+        }
+
+        if orig_version < NETWORK_PROFILE_SCHEMA_VERSION {
+            for rule in &mut self.mirror_rules {
+                if rule.id == LEGACY_GH_PROXY_RULE_ID
+                    && rule
+                        .target
+                        .trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(LEGACY_GH_PROXY_TARGET_NORM)
+                {
+                    rule.target = String::from("https://gh-proxy.org/");
+                    rule.name = String::from("GitHub Mirror (Cloudflare · gh-proxy.org)");
+                    if rule.priority == 10 {
+                        rule.priority = 50;
+                    }
+                    rule.last_latency_ms = None;
+                } else if rule.id == LEGACY_GHFAST_RULE_ID
+                    && rule
+                        .target
+                        .trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(LEGACY_GHFAST_TARGET_NORM)
+                    && rule.priority == 20
+                {
+                    rule.priority = 40;
+                }
+            }
+
+            // 仅当已完成历史播种且用户仍保留至少一条已启用内置镜像时，补充 v4 新增高速节点
+            // （若用户已手动清空或全部禁用内置镜像，绝不强行复活）
+            if self.builtin_mirrors_seeded
+                && self
+                    .mirror_rules
+                    .iter()
+                    .any(|rule| rule.is_builtin_github_mirror() && rule.enabled)
+            {
+                let existing_ids: HashSet<String> = self
+                    .mirror_rules
+                    .iter()
+                    .map(|rule| rule.id.clone())
+                    .collect();
+                let new_fast_tier_ids = [
+                    "builtin-github-gh-proxy-hk",
+                    "builtin-github-gh-proxy-edgeone",
+                    "builtin-github-gh-proxy-cdn",
+                ];
+                for builtin in UrlMirrorRule::builtin_github_mirrors() {
+                    if new_fast_tier_ids.contains(&builtin.id.as_str())
+                        && !existing_ids.contains(&builtin.id)
+                    {
+                        self.mirror_rules.push(builtin);
+                    }
+                }
+            }
+
             self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
             changed = true;
         }
+
         if !self.builtin_mirrors_seeded {
             let existing_ids: HashSet<String> = self
                 .mirror_rules
@@ -161,6 +247,59 @@ impl SharedNetworkProfile {
         self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
         self.builtin_mirrors_seeded = true;
         restored_count
+    }
+
+    /// 将已通过 Ed25519 验签的远程镜像目录应用到当前档案（严格防回滚，完整保留用户自定义规则）。
+    ///
+    /// - 若 `catalog.revision <= self.remote_mirrors_revision`，拒绝应用以防回滚攻击；
+    /// - 保留所有非内置用户自定义规则；
+    /// - 若用户此前显式禁用了某条同 ID 内置镜像，则保留其禁用状态；
+    /// - 返回更新后的内置镜像规则数量。
+    pub fn apply_signed_mirror_catalog(
+        &mut self,
+        catalog: &SignedMirrorCatalog,
+    ) -> UpdaterResult<usize> {
+        if catalog.revision <= self.remote_mirrors_revision {
+            return Err(UpdaterError::InvalidConfig(format!(
+                "remote mirror catalog revision {} is not newer than current revision {} (rollback rejected)",
+                catalog.revision, self.remote_mirrors_revision
+            )));
+        }
+
+        let disabled_builtin_ids: HashSet<String> = self
+            .mirror_rules
+            .iter()
+            .filter(|rule| rule.is_builtin_github_mirror() && !rule.enabled)
+            .map(|rule| rule.id.clone())
+            .collect();
+        let custom_rules: Vec<UrlMirrorRule> = self
+            .mirror_rules
+            .iter()
+            .filter(|rule| !rule.is_builtin_github_mirror())
+            .cloned()
+            .collect();
+
+        let mut next_builtins = Vec::with_capacity(catalog.mirrors.len());
+        for rule in &catalog.mirrors {
+            let mut updated = rule.clone();
+            updated.last_latency_ms = None;
+            if disabled_builtin_ids.contains(&updated.id) {
+                updated.enabled = false;
+            }
+            next_builtins.push(updated);
+        }
+
+        let applied_count = next_builtins.len();
+        let mut candidate = self.clone();
+        candidate.mirror_rules = next_builtins;
+        candidate.mirror_rules.extend(custom_rules);
+        candidate.remote_mirrors_revision = catalog.revision;
+        candidate.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
+        candidate.builtin_mirrors_seeded = true;
+        candidate.validate()?;
+
+        *self = candidate;
+        Ok(applied_count)
     }
 
     /// 导出为脱敏 TOML 文本（已剥离代理密码）。
@@ -522,12 +661,12 @@ mod tests {
     }
 
     #[test]
-    fn default_profile_is_v3_and_seeds_builtin_github_mirrors_once() {
+    fn default_profile_is_v4_and_seeds_builtin_github_mirrors_once() {
         let profile = SharedNetworkProfile::default();
         assert_eq!(profile.schema_version, NETWORK_PROFILE_SCHEMA_VERSION);
-        assert_eq!(profile.schema_version, 3);
+        assert_eq!(profile.schema_version, 4);
         assert!(profile.builtin_mirrors_seeded);
-        assert_eq!(profile.mirror_rules.len(), 2);
+        assert_eq!(profile.mirror_rules.len(), 5);
         assert!(
             profile
                 .mirror_rules
@@ -558,11 +697,11 @@ fallback_to_origin = true
 "#;
 
         let migrated = SharedNetworkProfile::from_toml_str(v1_toml).unwrap();
-        assert_eq!(migrated.schema_version, 3);
+        assert_eq!(migrated.schema_version, 4);
         assert!(migrated.builtin_mirrors_seeded);
         assert_eq!(migrated.proxy.mode, ProxyMode::Direct);
         assert_eq!(migrated.proxy.timeout_secs, 45);
-        assert_eq!(migrated.mirror_rules.len(), 3);
+        assert_eq!(migrated.mirror_rules.len(), 6);
         assert_eq!(migrated.mirror_rules[0].id, "custom-corp-mirror");
         assert!(!migrated.mirror_rules[0].builtin);
         assert_eq!(
@@ -571,15 +710,15 @@ fallback_to_origin = true
                 .iter()
                 .filter(|r| r.is_builtin_github_mirror())
                 .count(),
-            2
+            5
         );
 
         // JSON 格式的 v1 档案同样应迁移并播种一次
         let v1_json = r#"{"schema_version": 1, "proxy": {"mode": "auto"}, "mirror_rules": []}"#;
         let migrated_json = SharedNetworkProfile::from_json_str(v1_json).unwrap();
-        assert_eq!(migrated_json.schema_version, 3);
+        assert_eq!(migrated_json.schema_version, 4);
         assert!(migrated_json.builtin_mirrors_seeded);
-        assert_eq!(migrated_json.mirror_rules.len(), 2);
+        assert_eq!(migrated_json.mirror_rules.len(), 5);
     }
 
     #[test]
@@ -630,15 +769,25 @@ builtin = false
 "#;
 
         let migrated = SharedNetworkProfile::from_toml_str(v2_toml).unwrap();
-        assert_eq!(migrated.schema_version, 3);
+        assert_eq!(migrated.schema_version, 4);
         assert!(migrated.builtin_mirrors_seeded);
-        // 未修改的内置 ghproxy.net 已被移除，且不会强行复活已删的 ghfast.top，用户自定义规则完整保留
+        // 未修改的内置 ghproxy.net 已被移除，已删的 ghfast.top 不被复活，v4 新增高速节点按需补齐，用户自定义规则完整保留
         let ids: Vec<&str> = migrated
             .mirror_rules
             .iter()
             .map(|r| r.id.as_str())
             .collect();
-        assert_eq!(ids, vec!["builtin-github-gh-proxy", "custom-ghproxy-net"]);
+        assert_eq!(
+            ids,
+            vec![
+                "builtin-github-gh-proxy",
+                "custom-ghproxy-net",
+                "builtin-github-gh-proxy-hk",
+                "builtin-github-gh-proxy-edgeone",
+                "builtin-github-gh-proxy-cdn",
+            ]
+        );
+        assert_eq!(migrated.mirror_rules[0].target, "https://gh-proxy.org/");
 
         // 若用户修改过 builtin-github-ghproxy-net 的 target，则迁移时必须完整保留
         let v2_edited_toml = r#"
@@ -658,8 +807,7 @@ fallback_to_origin = true
 builtin = true
 "#;
         let migrated_edited = SharedNetworkProfile::from_toml_str(v2_edited_toml).unwrap();
-        assert_eq!(migrated_edited.schema_version, 3);
-        assert_eq!(migrated_edited.mirror_rules.len(), 1);
+        assert_eq!(migrated_edited.schema_version, 4);
         assert_eq!(
             migrated_edited.mirror_rules[0].id,
             "builtin-github-ghproxy-net"
@@ -690,9 +838,9 @@ builtin = true
             NetworkProfileStore::new(shared, None, NetworkProfileMode::InheritShared);
         let (loaded, reloaded) = fresh_store.reload_if_changed().unwrap();
         assert!(reloaded);
-        assert_eq!(loaded.schema_version, 3);
+        assert_eq!(loaded.schema_version, 4);
         assert!(loaded.builtin_mirrors_seeded);
-        assert_eq!(loaded.mirror_rules.len(), 1);
+        assert_eq!(loaded.mirror_rules.len(), 4);
         assert!(!loaded.mirror_rules[0].enabled);
         assert_eq!(loaded.mirror_rules[0].name, "Renamed Builtin");
         assert_eq!(loaded.mirror_rules[0].priority, 99);
@@ -743,19 +891,19 @@ builtin = true
         });
 
         let restored = profile.restore_builtin_github_mirrors();
-        assert_eq!(restored, 2);
-        assert_eq!(profile.schema_version, 3);
+        assert_eq!(restored, 5);
+        assert_eq!(profile.schema_version, 4);
         assert!(profile.builtin_mirrors_seeded);
-        assert_eq!(profile.mirror_rules.len(), 4);
+        assert_eq!(profile.mirror_rules.len(), 7);
 
-        // 前 2 条为干净的默认内置镜像
+        // 前 5 条为干净的默认内置镜像
         let expected_builtins = UrlMirrorRule::builtin_github_mirrors();
-        assert_eq!(&profile.mirror_rules[0..2], expected_builtins.as_slice());
+        assert_eq!(&profile.mirror_rules[0..5], expected_builtins.as_slice());
         // 后 2 条为用户自定义规则，完整保留
-        assert_eq!(profile.mirror_rules[2].id, "user-rule-1");
-        assert_eq!(profile.mirror_rules[2].last_latency_ms, Some(42));
-        assert_eq!(profile.mirror_rules[3].id, "user-rule-2");
-        assert!(!profile.mirror_rules[3].enabled);
+        assert_eq!(profile.mirror_rules[5].id, "user-rule-1");
+        assert_eq!(profile.mirror_rules[5].last_latency_ms, Some(42));
+        assert_eq!(profile.mirror_rules[6].id, "user-rule-2");
+        assert!(!profile.mirror_rules[6].enabled);
     }
 
     #[test]
@@ -853,5 +1001,134 @@ builtin = true
             parsed_json.proxy.manual.auth.as_ref().unwrap().password,
             None
         );
+    }
+
+    #[test]
+    fn v3_to_v4_migration_upgrades_untouched_builtins_and_respects_user_clearing() {
+        let v3_default_toml = r#"
+schema_version = 3
+builtin_mirrors_seeded = true
+
+[[mirror_rules]]
+id = "builtin-github-gh-proxy"
+name = "GitHub Mirror (gh-proxy.com)"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com"]
+target = "https://gh-proxy.com/"
+priority = 10
+bypass_proxy = true
+fallback_to_origin = true
+builtin = true
+
+[[mirror_rules]]
+id = "builtin-github-ghfast"
+name = "GitHub Mirror (ghfast.top)"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com"]
+target = "https://ghfast.top/"
+priority = 20
+bypass_proxy = true
+fallback_to_origin = true
+builtin = true
+"#;
+        let migrated = SharedNetworkProfile::from_toml_str(v3_default_toml).unwrap();
+        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.mirror_routing_mode, MirrorRoutingMode::Auto);
+        assert_eq!(migrated.mirror_rules.len(), 5);
+        let cf = migrated
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == "builtin-github-gh-proxy")
+            .unwrap();
+        assert_eq!(cf.target, "https://gh-proxy.org/");
+        assert_eq!(cf.priority, 50);
+        let ghfast = migrated
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == "builtin-github-ghfast")
+            .unwrap();
+        assert_eq!(ghfast.priority, 40);
+        assert!(
+            migrated
+                .mirror_rules
+                .iter()
+                .any(|r| r.id == "builtin-github-gh-proxy-hk")
+        );
+        assert!(
+            migrated
+                .mirror_rules
+                .iter()
+                .any(|r| r.id == "builtin-github-gh-proxy-edgeone")
+        );
+        assert!(
+            migrated
+                .mirror_rules
+                .iter()
+                .any(|r| r.id == "builtin-github-gh-proxy-cdn")
+        );
+
+        // 若用户在 v3 中已清空内置镜像，升级至 v4 时绝不强行复活
+        let v3_cleared_toml = r#"
+schema_version = 3
+builtin_mirrors_seeded = true
+mirror_rules = []
+"#;
+        let cleared = SharedNetworkProfile::from_toml_str(v3_cleared_toml).unwrap();
+        assert_eq!(cleared.schema_version, 4);
+        assert!(cleared.mirror_rules.is_empty());
+    }
+
+    #[test]
+    fn apply_signed_mirror_catalog_preserves_custom_rules_and_rejects_rollback() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.mirror_rules[0].enabled = false;
+        let disabled_id = profile.mirror_rules[0].id.clone();
+
+        let custom = UrlMirrorRule {
+            id: "custom-corp".to_string(),
+            name: "Corp Mirror".to_string(),
+            enabled: true,
+            mode: crate::network::mirror::MirrorRuleMode::PrefixWrap,
+            match_patterns: vec!["github.com".to_string()],
+            target: "https://corp.example.com/".to_string(),
+            priority: 5,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        profile.mirror_rules.push(custom.clone());
+
+        let mut catalog_mirrors = UrlMirrorRule::builtin_github_mirrors();
+        catalog_mirrors[0].target = "https://edge-fast.gh-proxy.org/".to_string();
+        let catalog = SignedMirrorCatalog {
+            schema_version: crate::network::remote_mirrors::SIGNED_MIRRORS_SCHEMA_VERSION,
+            revision: 3,
+            published_at: "2026-12-13T12:00:00Z".to_string(),
+            mirrors: catalog_mirrors,
+            signature_ed25519: "00".repeat(64),
+        };
+
+        let applied = profile.apply_signed_mirror_catalog(&catalog).unwrap();
+        assert_eq!(applied, catalog.mirrors.len());
+        assert_eq!(profile.remote_mirrors_revision, 3);
+        // 保留自定义规则
+        assert!(profile.mirror_rules.iter().any(|r| r.id == custom.id));
+        // 保留用户对同 ID 内置规则的显式禁用偏好
+        let disabled_rule = profile
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == disabled_id)
+            .unwrap();
+        assert!(!disabled_rule.enabled);
+        assert_eq!(disabled_rule.target, "https://edge-fast.gh-proxy.org/");
+
+        // 同修订号或更低修订号必须触发防回滚拒绝
+        assert!(profile.apply_signed_mirror_catalog(&catalog).is_err());
+        let mut older = catalog.clone();
+        older.revision = 2;
+        assert!(profile.apply_signed_mirror_catalog(&older).is_err());
     }
 }

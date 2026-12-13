@@ -97,13 +97,13 @@ impl<A: Application> AppRuntime<A> {
             key: menu_key,
             node: crate::NodeId::default(),
             z_base: (super::PORTAL_Z_BASE as u16).saturating_add(40),
-            spec: WidgetSpec::ContextMenu {
+            spec: WidgetSpec::ContextMenu(Box::new(crate::ContextMenuSpec {
                 owner_key: BUILTIN_TEXT_CONTEXT_MENU_KEY,
                 anchor_key: menu.target_key,
                 session_token: ctx_state.session_token,
                 desc: placed_desc,
                 menu_state: ctx_state.menu,
-            },
+            })),
         };
         self.emit_context_menu(
             &pending,
@@ -118,16 +118,16 @@ impl<A: Application> AppRuntime<A> {
     /// 发射多级右键上下文菜单并登记本帧菜单几何信息。
     #[inline(never)]
     pub(super) fn emit_context_menu(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::ContextMenu {
+        let WidgetSpec::ContextMenu(spec) = &entry.spec else {
+            return;
+        };
+        let crate::ContextMenuSpec {
             owner_key,
             anchor_key,
             session_token,
             desc,
             menu_state,
-        } = &entry.spec
-        else {
-            return;
-        };
+        } = spec.as_ref();
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
         let mut text_ctx = unbound_widgets::TextCtx {
@@ -165,6 +165,7 @@ impl<A: Application> AppRuntime<A> {
         desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
         resolve_quick_action_icons(&self.asset_hub, &mut desc.quick_actions);
         resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
+        let root_desc = desc.clone();
         let raw_open_path = self
             .context_menu_submenu_paths
             .get(owner_key)
@@ -199,6 +200,12 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let mut root_state = menu_state.clone();
+        if let Some(rt_state) = self.context_menu_runtime_states.get(owner_key)
+            && rt_state.session_token == *session_token
+            && rt_state.menu.highlighted.is_some()
+        {
+            root_state.highlighted = rt_state.menu.highlighted;
+        }
         root_state.open_path = open_submenu_path.clone();
         let scroll_offset = root_state.scroll_offset();
         let row_phases = context_menu_row_phases(
@@ -445,6 +452,7 @@ impl<A: Application> AppRuntime<A> {
             owner_key: *owner_key,
             session_token: *session_token,
             root_panel_key: entry.key,
+            desc: root_desc,
             quick_actions,
             open_submenu_path,
             levels,
@@ -536,13 +544,13 @@ impl<A: Application> AppRuntime<A> {
     /// 发射全局命令面板及其结果项命中区。
     #[inline(never)]
     pub(super) fn emit_command_palette(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::CommandPalette {
-            desc,
-            state: cp_state,
-        } = &entry.spec
-        else {
+        let WidgetSpec::CommandPalette(spec) = &entry.spec else {
             return;
         };
+        let crate::CommandPaletteSpec {
+            desc,
+            state: cp_state,
+        } = spec.as_ref();
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
         let mut text_ctx = unbound_widgets::TextCtx {

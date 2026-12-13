@@ -14,6 +14,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use unbound_abi::Edges;
 use unbound_anim::{Spring2, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, GpuTransform, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
@@ -340,6 +341,8 @@ pub struct ScrollableArea {
     pub synthesize_scrollbar: bool,
     /// 可选滚动条锚定宿主外框矩形（如浮层外框；设置后垂直条右缘锚定至 `host.max().x`，水平条底缘锚定至 `host.max().y`）。
     pub scrollbar_host_rect: Option<Rect>,
+    /// 固定吸顶、吸底或侧栏遮挡内边距（逻辑像素，默认 [`Edges::ZERO`]，供自动 `BringIntoView` 计算安全可见区）。
+    pub sticky_insets: Edges,
 }
 
 impl ScrollableArea {
@@ -366,6 +369,7 @@ impl ScrollableArea {
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
+            sticky_insets: Edges::ZERO,
         }
     }
 
@@ -392,6 +396,7 @@ impl ScrollableArea {
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
+            sticky_insets: Edges::ZERO,
         }
     }
 
@@ -418,6 +423,7 @@ impl ScrollableArea {
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
+            sticky_insets: Edges::ZERO,
         }
     }
 
@@ -498,6 +504,13 @@ impl ScrollableArea {
         self
     }
 
+    /// 设置固定吸顶、吸底或侧栏遮挡内边距（供自动 `BringIntoView` 扣除安全可见区余量）。
+    #[must_use]
+    pub const fn with_sticky_insets(mut self, insets: Edges) -> Self {
+        self.sticky_insets = insets;
+        self
+    }
+
     /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
     #[must_use]
     pub fn from_scrollbar_desc(
@@ -535,6 +548,7 @@ impl ScrollableArea {
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: false,
             scrollbar_host_rect: None,
+            sticky_insets: Edges::ZERO,
         }
     }
 
@@ -2380,6 +2394,7 @@ pub fn emit_scroll_view(
         clip_idx: unbound_gpu::CLIP_NONE,
         synthesize_scrollbar: false,
         scrollbar_host_rect: desc.scrollbar_host_rect,
+        sticky_insets: Edges::ZERO,
     });
     ScrollViewOutput {
         output: WidgetOutput {

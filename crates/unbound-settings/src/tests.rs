@@ -1618,9 +1618,18 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         .expect("selector node must exist");
     assert_eq!(
         selector_node.desc.border_color,
+        u32::from(Token::CARD_BORDER.raw())
+    );
+    assert!((selector_node.desc.border_width - 1.0).abs() < 1e-4);
+    assert_eq!(
+        selector_node.desc.outline_color,
         u32::from(Token::PRIMARY.raw())
     );
-    assert!((selector_node.desc.border_width - 2.0).abs() < 1e-4);
+    assert!((selector_node.desc.outline_width - 2.0).abs() < 1e-4);
+    assert_eq!(
+        selector_node.desc.resolved_outline_z_offset(),
+        unbound_abi::OUTLINE_Z_ELEVATED
+    );
 
     // 3. 窄视口下 4 卡选择器自动折行。
     let mut rt_narrow = AppRuntime::new(
@@ -1676,7 +1685,7 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
 }
 
 #[test]
-fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
+fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
     use super::NoopSettingsHooks;
     use super::view::{
         SETTINGS_SEARCH_INPUT_KEY, SettingsViewConfig, encode_action_key, render_settings_view,
@@ -1734,24 +1743,41 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
         .widget_rect(encode_action_key(0x0001, 1))
         .expect("second nav item must render");
 
-    // 标题与搜索框相对导航项左缘额外内缩 12px（与导航项内图标左缘严格对齐，含侧栏 1px 边框 + 4px 内边距）。
+    // 侧栏容器不绘制四边外边框，统一使用 SETTINGS_SIDEBAR_PADDING_X = 12px 左右对称内边距，
+    // 标题、搜索框与导航选中胶囊左右边缘严格齐平。
+    let sidebar_node = rt
+        .world()
+        .find_key(sidebar_key)
+        .map(|id| rt.world().node(id))
+        .expect("settings sidebar node must exist");
     assert!(
-        (nav0.origin.x - (sidebar_rect.origin.x + 5.0)).abs() < 1.0,
-        "nav item x ({}) should be sidebar.x ({}) + 5.0 (1px border + 4px padding)",
+        sidebar_node.desc.border_width.abs() < 1e-4,
+        "settings sidebar must have no outer border, got {}",
+        sidebar_node.desc.border_width
+    );
+    let expected_inset = unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
+    assert!(
+        (nav0.origin.x - (sidebar_rect.origin.x + expected_inset)).abs() < 1.0,
+        "nav item x ({}) should be sidebar.x ({}) + {expected_inset} (12px padding, no outer border)",
         nav0.origin.x,
         sidebar_rect.origin.x
     );
+    let right_inset = sidebar_rect.max().x - nav0.max().x;
     assert!(
-        (title_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
-        "sidebar title x ({}) should align with nav icon left edge ({})",
-        title_rect.origin.x,
-        nav0.origin.x + 12.0
+        (right_inset - expected_inset).abs() < 1.0,
+        "nav item right inset ({right_inset}) should be symmetric with left inset ({expected_inset})"
     );
     assert!(
-        (search_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
-        "sidebar search x ({}) should align with nav icon left edge ({})",
+        (title_rect.origin.x - nav0.origin.x).abs() < 1.0,
+        "sidebar title x ({}) should align with nav capsule left edge ({})",
+        title_rect.origin.x,
+        nav0.origin.x
+    );
+    assert!(
+        (search_rect.origin.x - nav0.origin.x).abs() < 1.0,
+        "sidebar search x ({}) should align with nav capsule left edge ({})",
         search_rect.origin.x,
-        nav0.origin.x + 12.0
+        nav0.origin.x
     );
     assert!(
         ((nav1.origin.y - nav0.origin.y) - 40.0).abs() < 1.0,
@@ -3018,4 +3044,202 @@ fn background_path_pickers_decode_browse_and_input_changes_without_disk_io() {
         panic!("expected BackgroundChanged for empty video path, got {ev_video_clear:?}");
     };
     assert_eq!(bg_video.video_path, None);
+}
+
+#[test]
+fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_weight_shift() {
+    use super::view::{
+        SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+        SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY, SettingsViewConfig,
+        render_theme_preview_card_selector,
+    };
+    use unbound_abi::{Edges, OUTLINE_Z_ELEVATED};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_math::Vec2;
+    use unbound_theme::Token;
+
+    const MOD_KEY: u64 = 0x7700_1465;
+
+    struct SelectorZeroLayoutApp;
+
+    impl Application for SelectorZeroLayoutApp {
+        type State = (SettingsState, bool);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut state = SettingsState::default();
+            state.appearance.theme = ThemePreference::Dark;
+            (state, false)
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let config = SettingsViewConfig::default();
+            ui.col_stretch(0x7700_0001, 0.0, |col| {
+                render_theme_preview_card_selector(col, MOD_KEY, &config, &state.0, state.1);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SelectorZeroLayoutApp, Vec2::new(1024.0, 640.0));
+    let _ = rt.frame(0.0);
+
+    let selector_key = mix_key(MOD_KEY, 0x100);
+    let card_keys = [
+        SETTINGS_THEME_CARD_DARK_KEY,
+        SETTINGS_THEME_CARD_LIGHT_KEY,
+        SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+        SETTINGS_THEME_CARD_SYSTEM_KEY,
+    ];
+
+    let mut rects_before = Vec::new();
+    let mut inner_ids_before = Vec::new();
+    let mut label_fps_before = Vec::new();
+    let mut label_rects_before = Vec::new();
+
+    for &card_key in &card_keys {
+        let Some(card_id) = rt.world().find_key(card_key) else {
+            panic!("theme card node must exist before toggle");
+        };
+        let card = rt.world().node(card_id);
+        rects_before.push(card.world_rect);
+        assert!((card.desc.border_width - 1.0).abs() < 1e-4);
+        assert_eq!(card.desc.padding, Edges::all(8.0));
+
+        let Some(outer_id) = rt.world().find_key(mix_key(card_key, 0x30)) else {
+            panic!("radio outer node must exist before toggle");
+        };
+        assert!((rt.world().node(outer_id).desc.border_width - 1.0).abs() < 1e-4);
+
+        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x40)) else {
+            panic!("radio inner dot node must always be mounted for constant topology");
+        };
+        inner_ids_before.push(inner_id);
+        let expected_opacity = if card_key == SETTINGS_THEME_CARD_DARK_KEY {
+            1.0
+        } else {
+            0.0
+        };
+        assert!((rt.world().node(inner_id).desc.opacity - expected_opacity).abs() < 1e-4);
+
+        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x50)) else {
+            panic!("theme card label node must exist before toggle");
+        };
+        label_fps_before.push(rt.world().measure_fingerprint(label_id));
+        label_rects_before.push(rt.world().node(label_id).world_rect);
+    }
+
+    // 切换选中主题（Dark -> Light）并同步开启区块高亮，验证零布局、零拓扑变化、零字重跳变。
+    rt.state_mut().0.appearance.theme = ThemePreference::Light;
+    rt.state_mut().1 = true;
+    rt.invalidate_paint();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let layout_stats = rt.last_layout_stats();
+    assert_eq!(
+        layout_stats.boundaries_solved, 0,
+        "theme selection and highlight toggle must cause zero relayout boundaries"
+    );
+    assert_eq!(
+        layout_stats.nodes_visited, 0,
+        "theme selection and highlight toggle must visit zero layout nodes"
+    );
+
+    let Some(selector_id) = rt.world().find_key(selector_key) else {
+        panic!("selector container must exist after toggle");
+    };
+    let selector = rt.world().node(selector_id);
+    assert!((selector.desc.border_width - 1.0).abs() < 1e-4);
+    assert_eq!(selector.desc.outline_color, u32::from(Token::PRIMARY.raw()));
+    assert!((selector.desc.outline_width - 2.0).abs() < 1e-4);
+    assert_eq!(
+        selector.desc.resolved_outline_z_offset(),
+        OUTLINE_Z_ELEVATED
+    );
+
+    for (idx, &card_key) in card_keys.iter().enumerate() {
+        let Some(card_id) = rt.world().find_key(card_key) else {
+            panic!("theme card node must exist after toggle");
+        };
+        let card = rt.world().node(card_id);
+        assert_eq!(
+            card.world_rect, rects_before[idx],
+            "theme card rect must not shift on selection toggle"
+        );
+        assert!((card.desc.border_width - 1.0).abs() < 1e-4);
+        assert_eq!(card.desc.padding, Edges::all(8.0));
+
+        let is_light = card_key == SETTINGS_THEME_CARD_LIGHT_KEY;
+        let expected_outline_w = if is_light { 2.0 } else { 0.0 };
+        assert!((card.desc.outline_width - expected_outline_w).abs() < 1e-4);
+        if is_light {
+            assert_eq!(card.desc.outline_color, u32::from(Token::PRIMARY.raw()));
+            assert_eq!(card.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
+        }
+
+        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x40)) else {
+            panic!("radio inner dot node must remain mounted after toggle");
+        };
+        assert_eq!(
+            inner_id, inner_ids_before[idx],
+            "radio inner dot must keep identical NodeId (zero topology_dirty)"
+        );
+        let expected_opacity = if is_light { 1.0 } else { 0.0 };
+        assert!((rt.world().node(inner_id).desc.opacity - expected_opacity).abs() < 1e-4);
+
+        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x50)) else {
+            panic!("theme card label node must exist after toggle");
+        };
+        assert_eq!(
+            rt.world().measure_fingerprint(label_id),
+            label_fps_before[idx],
+            "theme card label measure fingerprint (font weight) must stay constant"
+        );
+        assert_eq!(
+            rt.world().node(label_id).world_rect,
+            label_rects_before[idx],
+            "theme card label rect must stay constant"
+        );
+    }
+}
+
+#[test]
+fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
+    use super::{MirrorRoutingMode, SETTINGS_SELECT_MIRROR_ROUTING_KEY, SettingsActionDecoder};
+    use unbound_app::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let registry = SettingsRegistry::with_default_modules();
+    let mut view = SettingsViewState::default();
+
+    for (idx, expected) in [
+        (0usize, MirrorRoutingMode::Auto),
+        (1usize, MirrorRoutingMode::DirectOnly),
+        (2usize, MirrorRoutingMode::MirrorFirst),
+    ] {
+        let key = select_option_key(SETTINGS_SELECT_MIRROR_ROUTING_KEY, idx);
+        let ev = SettingsActionDecoder::decode(key, &state, &mut view, &registry)
+            .expect("mirror routing option key must decode");
+        match ev {
+            SettingsEvent::NetworkSettingsDraftChanged(draft) => {
+                assert_eq!(draft.mirror_routing_mode, expected);
+                assert!(draft.is_dirty);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    for locale in [Locale::EnUs, Locale::ZhCn] {
+        let strings = SettingsStrings::for_locale(locale);
+        assert!(!strings.network_mirror_routing_label.is_empty());
+        assert!(!strings.network_mirror_routing_desc.is_empty());
+        assert!(!strings.network_mirror_routing_auto.is_empty());
+        assert!(!strings.network_mirror_routing_direct.is_empty());
+        assert!(!strings.network_mirror_routing_mirror_first.is_empty());
+    }
 }

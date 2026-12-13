@@ -4642,3 +4642,76 @@ fn showcase_devtools_top_inset_projected_tree_and_topbar_button() {
         snap.nodes.len()
     );
 }
+
+#[test]
+fn showcase_navigation_pane_forwards_overlay_surfaces_and_keeps_docked_transparent() {
+    let mut app = showcase::runtime_app::GalleryRuntime::new();
+    app.set_external_diff(true);
+
+    // 1. 桌面宽窗：常驻 Left 侧栏默认保持透明以透出窗口级 Mica，不产生 Pane 模糊请求。
+    let mut rt = unbound_app::AppRuntime::new(app, Vec2::new(1440.0, 900.0));
+    rt.context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+    rt.set_glyph_base_layer(8);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.scene()
+            .backdrops
+            .iter()
+            .any(|b| b.preset == unbound_theme::AcrylicPreset::Pane),
+        "docked Left NavigationView must stay transparent without Pane backdrop"
+    );
+
+    // 2. 窄窗展开 Overlay 浮层：showcase 须透传 WidgetOutput.surfaces，产出 Pane 档亚克力模糊。
+    rt.resize(Vec2::new(720.0, 720.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let toggle_rect = rt.application().shell().layout.nav_toggle;
+    assert!(toggle_rect.size.x > 0.0 && toggle_rect.size.y > 0.0);
+    let center = toggle_rect.center();
+    rt.pointer_move(center);
+    rt.pointer_down(center, unbound_input::PointerButton::Left);
+    rt.pointer_up(center, unbound_input::PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.application().shell().nav_layout.overlay_rect.is_some(),
+        "narrow viewport NavigationView toggle must open Overlay pane"
+    );
+    assert!(
+        rt.scene()
+            .backdrops
+            .iter()
+            .any(|b| b.preset == unbound_theme::AcrylicPreset::Pane),
+        "expanded Overlay NavigationView must forward surfaces and emit Pane backdrop"
+    );
+
+    // 3. 锁定导航项 `node_spans` 起始偏移：前置 surfaces 与尾部 icons 不得导致行跨度越界或错位。
+    let shell = rt.application().shell();
+    let row = shell
+        .nav_layout
+        .rows
+        .iter()
+        .find(|r| r.item_id().is_some())
+        .expect("expanded Overlay NavigationView must contain at least one menu item row");
+    let item_id = row.item_id().expect("row must have item_id");
+    let &(start, end) = shell
+        .node_spans()
+        .get(&item_id)
+        .expect("nav item must have an exact node_span entry");
+    assert!(
+        start < end && (end as usize) <= shell.scene.primitives.len(),
+        "nav item span [{start}, {end}) must lie within shell.scene.primitives (len={})",
+        shell.scene.primitives.len()
+    );
+    let first_prim = shell.scene.primitives[start as usize];
+    assert!(
+        (first_prim.local_pos[0] - row.rect.origin.x).abs() < 0.5
+            && (first_prim.local_pos[1] - row.rect.origin.y).abs() < 0.5
+            && (first_prim.size[0] - row.rect.size.x).abs() < 0.5
+            && (first_prim.size[1] - row.rect.size.y).abs() < 0.5,
+        "nav item span start primitive must match row rect {:?}, got pos={:?} size={:?}",
+        row.rect,
+        first_prim.local_pos,
+        first_prim.size
+    );
+}

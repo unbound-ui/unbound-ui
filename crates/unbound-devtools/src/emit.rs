@@ -17,6 +17,7 @@ use unbound_gpu::data::{
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
@@ -481,15 +482,16 @@ pub fn compute_tree_content_height(visible_row_count: usize) -> f32 {
     TREE_PADDING_Y * 2.0 + (visible_row_count as f32) * TREE_ROW_HEIGHT
 }
 
-/// 按 `style_filter` 过滤选中节点的样式分组列表（保留标题或属性名/值匹配的非空分组）。
+/// 按 `style_filter` 经由 `SearchMatcher` 过滤选中节点的样式分组列表（保留标题或属性名/值匹配的非空分组）。
 fn filter_style_groups<'a>(
     groups: &'a [StylePropertyGroup],
     style_filter: &str,
 ) -> Vec<(&'a str, Vec<&'a super::StyleProperty>)> {
-    let needle = style_filter.trim().to_ascii_lowercase();
+    let query = style_filter.trim();
+    let matcher = SearchMatcher::new();
     let mut result = Vec::with_capacity(groups.len());
     for group in groups {
-        if needle.is_empty() || group.title.to_ascii_lowercase().contains(&needle) {
+        if query.is_empty() || matcher.match_text(&group.title, query).is_some() {
             if !group.properties.is_empty() {
                 result.push((group.title.as_str(), group.properties.iter().collect()));
             }
@@ -499,8 +501,11 @@ fn filter_style_groups<'a>(
             .properties
             .iter()
             .filter(|prop| {
-                prop.name.to_ascii_lowercase().contains(&needle)
-                    || prop.value.to_ascii_lowercase().contains(&needle)
+                let fields = [
+                    SearchField::new(&prop.name, 100),
+                    SearchField::new(&prop.value, 80),
+                ];
+                matcher.match_fields(&fields, query).is_some()
             })
             .collect();
         if !matched.is_empty() {
@@ -1862,13 +1867,9 @@ pub(super) fn emit_native_toast(
     weight: u16,
     z_base: u16,
 ) {
-    // 右侧预留关闭按钮区（8px 边距 + 24px 按钮）+ 12px 文本安全间距（>= 10px），杜绝省略号紧贴关闭按钮。
-    let text_rect = Rect::new(
-        rect.origin.x + 12.0,
-        rect.origin.y,
-        (rect.size.x - 56.0).max(0.0),
-        rect.size.y,
-    );
+    // 使用 ToastEntry::content_rect 避开左侧 16px 语义图标与右侧关闭按钮区。
+    let content = entry.content_rect(rect);
+    let text_rect = Rect::new(content.origin.x, rect.origin.y, content.size.x, rect.size.y);
     let glyphs = if text.is_empty() {
         Vec::new()
     } else {

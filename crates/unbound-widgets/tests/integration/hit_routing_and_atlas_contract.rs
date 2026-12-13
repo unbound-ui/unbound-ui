@@ -92,15 +92,18 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
 
     // 点击第 2 个标签（索引 1）。
     let tab1_pos = reference.item_rect(1).center();
-    let changed_to_1 = desc.reduce(
-        &mut state,
-        laid_out,
-        &WidgetInputEvent::PointerDown {
-            pos: tab1_pos,
-            click_count: 1,
-            shift: false,
-        },
-    );
+    let changed_to_1 = desc
+        .reduce(
+            &mut state,
+            laid_out,
+            &WidgetInputEvent::PointerDown {
+                pos: tab1_pos,
+                click_count: 1,
+                shift: false,
+            },
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(
         changed_to_1,
         "clicking the second pivot tab with laid_out rect must update state"
@@ -109,15 +112,18 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
 
     // 点击第 3 个标签（索引 2）。
     let tab2_pos = reference.item_rect(2).center();
-    let changed_to_2 = desc.reduce(
-        &mut state,
-        laid_out,
-        &WidgetInputEvent::PointerDown {
-            pos: tab2_pos,
-            click_count: 1,
-            shift: false,
-        },
-    );
+    let changed_to_2 = desc
+        .reduce(
+            &mut state,
+            laid_out,
+            &WidgetInputEvent::PointerDown {
+                pos: tab2_pos,
+                click_count: 1,
+                shift: false,
+            },
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(
         changed_to_2,
         "clicking the third pivot tab with laid_out rect must update state"

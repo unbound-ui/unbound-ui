@@ -28,7 +28,7 @@
 
 ## 透明性翻转
 
-实际生效来源在“原生”与“非原生”之间切换、从而需要改变清屏透明度的现象。透明性翻转只允许改变清屏与材质请求，不得改变表面合成方式或重建交换链。
+实际生效来源在“原生”与“非原生”之间切换、从而需要改变清屏透明度的现象（例如切入或切出高对比度主题时挂起或恢复系统后景材质）。透明性翻转只允许在过渡起点 `t = 0` 立即改变清屏透明度与材质请求，不得改变表面合成方式、重建交换链或对清屏透明度做逐帧插值；伴随主题切换时，全量颜色由 240ms Oklab LUT 主题过渡平滑收敛，且后景透明态翻转不得打断进行中的过渡。
 
 ## 构图对齐
 
@@ -334,7 +334,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 主题过渡
 
 **主题过渡（Theme Transition）**：
-在运行期切换深浅色、产品预设或品牌强调色时，通过按帧在 Oklab 空间插值 4 KiB 语义颜色 LUT 并协同双路径后景完成的框架级平滑配色切换，全程不触发布局重算、不重传图元实例，且在首帧、减弱动画与差分采集下强制瞬切。它不是控件局部几何微动画，也不是依赖离屏快照的整帧转场。
+在运行期切换全部主题种类（`Light` / `Dark` / `HighContrast`）、产品预设或品牌强调色时，通过按帧在 Oklab 空间插值 4 KiB 语义颜色 LUT 并协同双路径后景完成的框架级平滑配色切换（默认 240ms）；伴随透明性翻转的高对比度互切在 `t = 0` 立即翻转系统后景偏好与清屏透明度，随后由全量 512 语义令牌 LUT 渐变平滑收敛，且后景透明态校准仅原地更新目标色板而不重置过渡时钟或打断过渡。全程不触发布局重算、不重传图元实例、不新增离屏合成 Pass，且在首帧初始化、设备丢失重建、开启减弱动画与差分采集下强制瞬切。它不是控件局部几何微动画，也不是依赖离屏快照的整帧转场。
 *避免使用*：换肤动画、全屏淡入淡出、主题转场特效
 
 ## 自定义 GPU 离屏渲染与通用视口容器
@@ -603,12 +603,12 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：扁平单标签栈、常驻活体页面缓存
 
 **结构化幽灵窗用途（GhostPurpose）**：
-多窗配置中用于显式区分框架跨窗元素拖拽代理（`DragProxy`，ADR-0105）与宿主自定义幽灵窗（`Custom`）的强类型枚举，取代易冲突的标题字符串前缀路由（旧 `TearOutPreview` 已随实时拆窗停靠收口清退）。
-*避免使用*：标题前缀分流、无类型 Ghost 窗、空壳轮廓框代替真实预览
+多窗配置中用于显式区分框架跨窗元素拖拽代理（`DragProxy`，按 ADR-0105 服务于跨窗口数据/元素拖拽）与宿主自定义幽灵窗（`Custom`）的强类型枚举，取代易冲突的标题字符串前缀路由；历史枚举值 `TearOutPreview` 已由 ADR-0054、ADR-0067 与 Spec #1448 废除清退，工作区标签拖出统一直接生成或移动 100% 不透明真窗（`DetachedLiveWindow`）。
+*避免使用*：标题前缀分流、无类型 Ghost 窗、空壳轮廓框代替真窗、`TearOutPreview` 幽灵预览窗
 
 **单标签拖出升级整窗移动（UpgradeToWindowMove）**：
-当窗口仅剩唯一的顶层槽位（单个普通标签页，或唯一的顶层嵌套工作台整壳）且拖拽移出窗口边界时，停靠候选引擎自动将其从新建副窗（`TearOut`）升级为直接移动源窗口（`DockCandidate::UpgradeToWindowMove`），避免重复建窗与空窗闪烁；嵌套工作台内部仍有多个叶子标签时拖出内部子标签仍正常走 `TearOut`。
-*避免使用*：单标签撕出再销毁原窗、无守卫 TearOut
+当窗口仅剩唯一的顶层槽位（单个普通标签页，或唯一的顶层嵌套工作台整壳）且拖拽移出窗口边界时，实时拖拽引擎直接进入整窗移动（ADR-0067 `StartedSingleTabWindowMove` / `DetachedLiveWindow { is_ephemeral_window: false }`），避免重复建窗与空窗闪烁；当该单标签源窗拖入另一窗口试停靠时同步隐藏复用（保留 Swapchain），取消时原子复显回滚，仅在最终提交时经 `LiveTabDragStep.destroyed_windows` 权威回收。嵌套工作台内部仍有多个叶子标签时拖出内部子标签仍正常实时拆出独立真窗。
+*避免使用*：单标签撕出再销毁原窗、无守卫 TearOut、试停期提前销毁源窗
 
 **窗口启动令牌（WindowLaunchToken）**：
 创建辅助窗口时随建窗请求显式绑定的强类型关联键，供多窗工厂按令牌精确提取建窗载荷，避免并发建窗时的顺序错配。
@@ -627,8 +627,8 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：目标控件手工判断全局拖拽标志
 
 **全维度拖拽反馈胶囊（DragFeedbackHud）**：
-由框架 `GhostPurpose::DragProxy` 统一渲染的无焦点跟随提示胶囊，覆盖进程内直通、跨窗口、跨权限双向系统拖拽与标签层级面包屑，确保任何拖拽维度与系统禁止态均有清晰实时反馈。
-*避免使用*：无提示拖拽黑盒、多套重叠提示浮层
+由框架 `GhostPurpose::DragProxy` 统一渲染的无焦点跟随提示胶囊，**仅适用于 ADR-0105 跨窗口与跨进程数据/元素拖拽**（文本、文件、图片与自定义业务载荷），严禁用于 ADR-0067 工作区标签实时停靠路径（工作区停靠仅保留标签条 `2px` 插入线与 `CursorKind::NotAllowed` 光标）。
+*避免使用*：在工作区标签拖拽中叠加 HUD 胶囊、多套重叠提示浮层
 ## 多窗无头测试与增强控制面
 
 **虚拟桌面测试宿主（Virtual Desktop Harness）**：
@@ -1342,8 +1342,8 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 *避免使用*：关闭模态框后立刻裸调隐藏窗口、用固定睡眠延时掩盖交换链残影
 
 **非阻塞 WebView 宿主内核（`WebViewLifecycleState::Creating`）**：
-`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的导航、虚拟主机映射、缩放与可见性命令入队暂存并在 `HostReady` 后按序幂等冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。
-*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `unbound-webview` 反向依赖 `unbound-app`
+`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的状态类与导航类命令经有界尾覆盖队列合并（保留前序 `SetVirtualHostMapping` 顺序）并在 `HostReady` 后按序冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。其中 `EmbeddedTexture` 模式固定由内部独立托管的专用隐藏宿主 `HWND` 承载 `ICoreWebView2CompositionController` 与视觉树，外部 `parent_hwnd` 仅用于 `ChildWindow` 挂载及模式热切（追加 `WS_CLIPCHILDREN` 后同步触发 `SWP_FRAMECHANGED`）；WGC 回读保留源纹理真实 alpha 通道并在入箱前丢弃全零透明未合成空帧（正常纯黑且 `alpha > 0` 的页面照常输出）；`WebViewViewport` 的 `width` / `height` 统一采用物理像素，由 `scale_factor` 经 `SetRasterizationScale` 控制 CSS 逻辑缩放（`logical = physical / scale_factor`）。
+*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `EmbeddedTexture` 直接挂载于外部 Vulkan/DWM 顶层 `parent_hwnd`、在 WGC 回读时强覆写 alpha 为 `0xFF`、让 `unbound-webview` 反向依赖 `unbound-app`
 
 **离屏捕获回读策略（`CaptureReadbackPolicy`）**：
 控制 WGC 离屏捕获在 L1 共享纹理激活时是否仍同步产出 CPU 可消费 RGBA8 帧的显式策略；默认 `AlwaysRgba8` 确保 `take_latest_frame()` 稳定输出有效帧而不会因 L1 激活导致静默白屏，仅在调用方完整接入 Vulkan 外部显存导入时按需切至 `L1ZeroCopyPreferred`。
@@ -1418,3 +1418,81 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 **磁盘管线缓存五元组失效键（Pipeline Cache 5-Tuple Key）**：
 磁盘持久化 `VkPipelineCache` 头部绑定的五个正交失效维度：`vendor_id`、`device_id`、`driver_version`、`pipeline_cache_uuid` 与编译期全部内嵌 SPIR-V 着色器的聚合 `spirv_sha256` 指纹；任一维度变化、文件截断或载荷校验失败均触发静默丢弃与安全重建。
 *避免使用*：仅按驱动版本或文件名缓存管线、向驱动直接喂入未经校验的磁盘字节流
+
+## 声明式动画保活与局部重绘（ADR-0107）
+
+**`AnimationDemand`（帧级动画驱动需求）**：
+`AppRuntime` 统一聚合的帧级声明式动画驱动契约，区分随刷新率持续推进的 `Continuous`、按帧率上限持续推进的 `AtFps(u32)` 与单次延迟唤醒的 `After(Duration)`。持续需求仅经 `FramePacer::set_animating(true)` 节拍保活，离散定时则走 `next_wake()` 单次唤醒，绝不与 `DirtyFlags::LAYOUT` 绑定，也不得在保活路径中调用 `window.request_redraw()` 或 `pacer.request_immediate()`。
+*避免使用*：散落的 `has_active_icon_animations` 布尔特判、用 `needs_rebuild()` 代理动画保活、靠忙等 `request_redraw()` 驱动连续动画
+
+**`WidgetTickOutcome`（控件时间步进结果）**：
+`UiWidget::tick(&self, state, dt, policy)` 返回的正交步进结果结构体，以 `repaint`、`relayout` 与 `keep_animating` 三个字段显式区分纯视觉刷新、几何重排与后续帧保活需求；运行时在挂载探测阶段传入 `dt == 0.0` 查询初始保活状态而不推进相位，并在 `reduced_motion == true` 时收敛至静止帧。
+*避免使用*：用单一 `bool` 混同重绘与重排语义、在纯视觉动画帧强制置位 `force_rebuild`
+
+**`SpinnerDesc::spinning()`（框架自驱旋转模式）**：
+加载环控件的框架自驱声明入口，挂载后由运行时自动经 `UiWidget::tick` 推进持久化 `SpinnerState` 相位并完成保活与 `PRIM_ARC` 矢量直绘，同时保留 `SpinnerDesc::new(rect, phase)` 显式相位构造以保持向后兼容。
+*避免使用*：在业务视图层用 `SystemTime::now()` 手算旋转相位、写死静态相位常量冒充加载旋转、用图集帧动画替代解析矢量圆弧
+
+**Tier 1 / Tier 2 零布局局部重绘（`CpuRedrawTier`）**：
+CPU 侧两级零布局快路径体系：Tier 1（`Tier1ZeroLayout`）在纯 `DirtyFlags::PAINT` 帧跳过 Taffy 布局并在热区未变时跳过 `HitRouter` 重建；Tier 2（`Tier2DirectPatch`）在仅由满足「恒定图元数 + 恒定载荷数」的内置自驱动画槽位（`RetainedAnimSlot`）触发时进一步跳过整棵 `app.view()`，原地直写图元/载荷切片并经 `diff_primitives_with_damage` 自动推导物理像素脏区，一旦检测到结构变化则自动无感回退至 Tier 1 或全帧。
+*避免使用*：每帧无条件重跑整棵 `app.view()` 与全量布局、绕过自动回退守卫强行复用过期图元切片
+
+**Swapchain Damage Ring（交换链每图脏区历史环）与 `render_damage`**：
+GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状态的多缓冲局部重绘机制（`SwapchainDamageRing` + `DamageRect`）。合并且通过 `PartialRedrawGuards` 全部守卫校验后的物理像素脏区 `render_damage` 经 `PushConstants::scratch_bda5`（4×`u16` 小端编码，不突破 128B 上限）传入 `cull.comp` 剔除静态图元，并配合 `LOAD_OP_LOAD` + `cmd_set_scissor` + Pass 内 `cmd_clear_attachments` 消除半透明残影，最终由 `render_into_swapchain_ring` 透传给 `present_outcome_with_damage`（可选启用 `VK_KHR_incremental_present`）；命中任一守卫（首帧、缩放、毛玻璃、3D 视口、>40% 面积等）即确定性回退全帧 `LOAD_OP_CLEAR`。
+*避免使用*：常驻额外全屏离屏颜色表面加 Blit 拷贝、扩容 `PushConstants` 超过 128B、在未渲染过的交换链图像上直接执行 `LOAD_OP_LOAD`
+
+## 通知家族与顶层 Toast 浮层（ADR-0060 / ADR-0069 / ADR-0085）
+
+**顶层 Toast 浮层通道（`OverlayKind::Toast`）**：
+`Toast` 卡片经 `OverlaySurface::toast(...)` 直接发射至 `ZBand::TopMost`、底板交由 `SurfaceChrome::overlay` 解析（含 `.with_opacity(entry.opacity())` 渐隐调制），且同一堆栈内多张不重叠卡片共享单一 `toast_split_z` 的零兼容层顶层浮层通道。
+*避免使用*：在常规流 `ZBand::Flow` 硬编码 `z = 560` 实色矩形模拟 Toast、把划词选区高亮留在底层流导致被毛玻璃遮挡
+
+**Toast 独立子控件交互态（`ToastControlStates`）**：
+将单张 Toast 卡片的交互状态解耦为 `card`、`close`、`copy`、`action` 四个正交 `ControlState` 的状态聚合结构，确保关闭按钮、复制按钮与动作按钮各自拥有独立的悬停/按下 `Subtle` 底板反馈，互不串扰。
+*避免使用*：整卡复用单一 `ControlState` 导致悬停关闭按钮时整张卡片或复制按钮同时变色
+
+## 统一键盘语义、浮层会话与无障碍同源投影（ADR-0108 / ADR-0109）
+
+**激活策略（`ActivationPolicy`）**：
+声明在焦点节点上的标准键盘激活契约，分为 `None`、`Button`（`Enter` 按下激活、`Space` 按压松手激活）、`Toggle`（仅 `Space` 按压松手切换且放行 `Enter`）、`Link`（仅 `Enter` 激活且放行 `Space`）与 `Custom`（完全交由控件自定义处理）。它统一遵循“仅在控件未消费时由框架合成”的防双触发原则，不是在各控件内部重复硬编码的按键分支。
+*避免使用*：在按钮/复选框/开关内部私自重复消费 `Enter`/`Space`、对所有可聚焦控件一刀切把 `Space` 当作按下即点击
+
+**按键按压会话（`PressedKeySession`）**：
+按窗口独立维护的键盘按压生命周期会话，用于承载 `Space` 激活的“非重复按下进入视觉按压态 → 同节点松手合成唯一点击”两阶段语义，并在按压期间抑制紧随的空格字符泄漏；窗口失活、焦点变更、按下 `Esc`、模态入栈或指针按下时均原子取消，不等同于持久焦点状态本身。
+*避免使用*：进程级全局按键按压标记、`Space` 按下瞬间直接触发激活
+
+**作用域按键捕获让渡策略（`KeyCapturePolicy`）**：
+声明在焦点作用域上的位标志让渡契约（包含 `Tab`、方向键、`Space` 与 `TypeToFilter` 捕获能力），在聚焦控件冒泡未消费后、框架焦点导航与全局快捷键之前沿祖先作用域链由内向外匹配，合法抑制框架抢占并将按键交由作用域宿主；其中 `TypeToFilter` 严格门控于非文本输入态、非输入法组合态且无功能修饰键。
+*避免使用*：在应用壳层通过手工焦点白名单硬截获按键、命令式闭包拦截栈
+
+**漫游激活模式（`RovingActivation`）**：
+焦点漫游作用域下区分“移焦即生效”与“移焦待确认”的二元策略：`FollowFocus` 在方向键或首尾键移动焦点同帧即产出选中意图（如单选按钮组），`ManualActivate` 仅移动焦点并等待用户显式按 `Enter`/`Space` 激活（如标签页、侧边导航与工具栏）。
+*避免使用*：把所有漫游容器默认等同于移焦即切换业务状态
+
+**控件语义意图（`WidgetIntent`）**：
+控件处理键盘或指针交互后向运行时产出的同源单向语义变更描述（如激活、选中索引、切换开关、数值变化、展开折叠），由运行时统一优先桥接现有业务绑定或标准事件，并在业务模型更新后随下一帧自然同步回界面；它不是绕过业务模型直接篡改受控状态的旁路。
+*避免使用*：键盘与指针各走不同状态写回通道、为防回弹而在下一帧跳过状态同步
+
+**浮层键盘会话（`OverlayKeyboardSession`）**：
+在浮层栈逐层登记的顶层键盘分发契约（涵盖菜单、下拉选择框、组合框、模态弹窗与弹出层），于输入法组合保护之后、普通聚焦节点冒泡之前运行；它让菜单与输入附着型浮层在不强行夺走原焦点的前提下统一处理方向键、多级子菜单展开收起与首字母定位，同时为组合框透传文本编辑键。
+*避免使用*：在事件主循环中按浮层类型堆砌分散特判、强制所有菜单与组合框打开时抢占真实焦点
+
+**弹窗默认动作策略（`DefaultActionPolicy`）**：
+声明在模态或提示弹窗上的冒泡末位 `Enter` 兜底策略，分为 `Confirm`、`CancelSafe` 与 `None`；仅在聚焦控件未消费 `Enter` 且当前焦点不在按钮、链接、多行文本区或输入法组合态时生效，并配合入栈首帧惯性抑制防止快捷键连发误触；高危破坏性确认弹窗强制锁定为 `CancelSafe` 并将初始焦点置于取消按钮。
+*避免使用*：无条件把弹窗中的任何 `Enter` 映射为确认提交、仅靠初始焦点位置代替高危弹窗安全契约
+
+**浮层退栈策略（`EscapePolicy`）**：
+声明在浮层条目上的 `Esc` 键处理语义枚举，分为 `Dismiss`（允许 `Esc` 关闭当前浮层）与 `StrongModal`（强模态吞没 `Esc`，既不关闭自身也立即阻断向下穿透关闭任何下层浮层）。它取代语义模糊的布尔开关，消除应用层防穿透双写胶水。
+*避免使用*：用布尔值表示可关闭并在不可关闭时继续向下层浮层透传 `Esc`
+
+**自动滚入视口（`BringIntoView`）**：
+仅由键盘导航、程序化移焦、容器虚拟活动后代变更或外部无障碍滚动动作触发的布局后视口对齐管线，自内向外沿全部祖先滚动容器以最小位移将目标矩形连同焦点视觉外扩边距（并避让吸顶安全内缩区）滚入可见区；指针点击移焦默认不触发，防止点击边界元素导致页面突跳。
+*避免使用*：在按键瞬间用上一帧缓存矩形直接改写滚动偏移、只滚动最近一层容器而不计入焦点框边距与吸顶栏
+
+**容器虚拟活动后代（`ActiveDescendant`）**：
+面向虚拟化大集合与不夺焦浮层（如虚拟列表、树视图、数据网格、菜单与组合框）的容器级单一焦点配对语义，由焦点管理器作为单一真源维护宿主容器与当前虚拟高亮子项的映射，并在同帧单向投影至无障碍树，使屏幕阅读器播报当前高亮项而不必为海量行实体化独立焦点节点。
+*避免使用*：为虚拟列表全部数据行实体化独立焦点节点、由控件各自私下维护与无障碍树脱节的高亮索引
+
+**无头键盘与无障碍回归验收门禁（`KeyboardA11yHarness`）**：
+复用真实无头运行时帧循环薄封装的自动化验收测试套件，用于在无显示环境下持续校验 Tab 遍历与焦点环显隐、按压会话与取消语义、强模态与高危弹窗安全、嵌套自动滚入视口、无障碍树同帧投影与模态背景隔离、以及输入法与文本编辑保护六大架构不变量。
+*避免使用*：脱离真实运行时自行拼装的 mock 焦点模拟器、仅靠人工目测替代键盘与无障碍回归门禁

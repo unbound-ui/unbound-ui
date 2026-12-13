@@ -17,6 +17,7 @@ members = [
     "crates/unbound-widgets",
     "crates/unbound-devtools",
     "crates/unbound-settings",
+    "crates/unbound-welcome",
     "crates/unbound-ui",
     "crates/unbound-platform",
     "crates/unbound-app",
@@ -71,6 +72,7 @@ unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
 unbound-devtools = { path = "crates/unbound-devtools" }
 unbound-settings = { path = "crates/unbound-settings" }
+unbound-welcome = { path = "crates/unbound-welcome" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 unbound-updater = { path = "crates/unbound-updater" }
@@ -94,7 +96,7 @@ slotmap = "1.1"
 rkyv = { version = "0.8", features = ["alloc", "bytecheck"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-pengj-updater = { git = "https://github.com/pengjiaxusz/pengj-updater.git", rev = "ee708d31d9dd352f6d2d1d62d1e784250f408cb3" }
+pengj-updater = { git = "https://github.com/pengjiaxusz/pengj-updater.git", rev = "f0fe6a3cb056d036fbfe7c1e8af323197141793a" }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "default-tls", "socks", "system-proxy"] }
 toml = "0.8"

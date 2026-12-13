@@ -1,12 +1,16 @@
-//! 延迟重启交接协议（[`PendingUpdateHandoff`]）、安装目录权限边界判定与外部更新器拉起器。
+//! 延迟重启交接协议（[`PendingUpdateHandoff`]）、安装目录权限边界判定与外部更新器原地拉起器。
 //!
 //! 核心不变量：
 //! - 下载与隔离暂存完成后**绝不提前 `spawn` 外部更新器进程**，仅原子落盘 `updates/pending-update.json`
 //!   并交由上层进入 `ReadyToRestart` 状态；
 //! - 仅在用户显式触发 `commit_and_restart()` 或宿主退出钩子 `run_exit_handoff()` 检测到有效未过期的
-//!   `pending-update.json` 时，才将外部更新器复制至临时目录并构造标准命令行参数拉起；
-//! - Windows 受保护目录走 `ShellExecuteW("runas")` 请求 UAC 提权交接，Linux/macOS 只读受管目录映射为
-//!   [`InstallCapability::ManagedReadOnly`] 并阻断原地更新。
+//!   `pending-update.json` 时，才直接从安装目录原地拉起原外部更新器可执行文件，绝不复制到
+//!   `updates/tmp/runner-*`；
+//! - 拉起前复用已探测的 [`InstallCapability`]（不在安装目录重复写删 `.tmp` 探针），静默清理历史
+//!   `updates/tmp/runner-*` 与旧版延迟回滚备份目录，并为外部更新器 CLI 传入
+//!   `--backup-dir <updates_dir>/rollback/<ver>-<ts>`；
+//! - Windows 受保护目录走 `ShellExecuteW("runas")`（`SW_SHOWNORMAL`）请求 UAC 提权交接，
+//!   Linux/macOS 只读受管目录映射为 [`InstallCapability::ManagedReadOnly`] 并阻断原地更新。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +18,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pengj_updater::{cleanup_rollback_backups, cleanup_stale_backup_dirs};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{UpdaterError, UpdaterResult};
@@ -31,6 +36,14 @@ pub const DEFAULT_HANDOFF_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 pub const DEFAULT_UPDATER_LOG_FILE_NAME: &str = "updater.log";
 /// 便携版标记文件名（全量兜底解压时必须排除，严禁覆盖）。
 pub const PORTABLE_MARKER_FILE_NAME: &str = ".portable";
+/// 延迟回滚备份根目录名（位于 `updates/rollback/`）。
+pub const ROLLBACK_BACKUP_DIR_NAME: &str = "rollback";
+/// 历史临时更新器目录名（位于 `updates/tmp/`，仅用于静默清理旧 `runner-*` 残留）。
+pub const LEGACY_TMP_DIR_NAME: &str = "tmp";
+/// 历史临时更新器副本文件名前缀（仅用于静默清理旧版本残留）。
+pub const LEGACY_RUNNER_PREFIX: &str = "runner-";
+/// Windows UAC `ShellExecuteW("runas")` 窗口显示标志值（对应 Win32 `SW_SHOWNORMAL = 1`）。
+pub const WINDOWS_ELEVATED_SHOW_CMD: i32 = 1;
 /// 待应用事务 Schema 版本号。
 pub const HANDOFF_SCHEMA_VERSION: u32 = 1;
 
@@ -128,6 +141,102 @@ fn probe_directory_writable(dir: &Path) -> bool {
     }
 }
 
+fn resolve_handoff_capability(
+    handoff: &PendingUpdateHandoff,
+    known_capability: Option<InstallCapability>,
+) -> InstallCapability {
+    if let Some(cap) = known_capability {
+        return cap;
+    }
+    if !cfg!(windows) && is_unix_managed_readonly_path(&handoff.target_dir) {
+        return InstallCapability::ManagedReadOnly;
+    }
+    if handoff.requires_elevation {
+        InstallCapability::RequiresElevationUac
+    } else {
+        InstallCapability::WritableUserOrPortable
+    }
+}
+
+/// 构造本次更新事务专用的独立回滚备份目录路径（`<updates_dir>/rollback/<ver>-<ts>`）。
+#[must_use]
+pub fn build_rollback_backup_dir(
+    updates_dir: &Path,
+    target_version: &str,
+    timestamp_unix_secs: u64,
+) -> PathBuf {
+    let sanitized: String = target_version
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let version_segment = sanitized.trim_matches(|c| matches!(c, '.' | '_'));
+    let version_label = if version_segment.is_empty() {
+        "unknown"
+    } else {
+        version_segment
+    };
+    updates_dir
+        .join(ROLLBACK_BACKUP_DIR_NAME)
+        .join(format!("{version_label}-{timestamp_unix_secs}"))
+}
+
+/// 静默清理历史遗留的临时更新器副本（`updates/tmp/runner-*`，若 `updates/tmp` 为空一并清理）
+/// 与旧版本延迟留存的回滚备份目录（`updates/rollback/*` 以及 `<target_dir>/.update-rollback`）。
+///
+/// 可通过 `keep_backup_dir` 跳过本次即将使用的备份目录；全部清理操作均为尽力而为（best-effort），
+/// 不会阻断正常启动或更新交接，返回成功清理的条目数。
+#[must_use]
+pub fn cleanup_legacy_updater_artifacts(
+    updates_dir: &Path,
+    target_dir: Option<&Path>,
+    keep_backup_dir: Option<&Path>,
+) -> usize {
+    let mut cleaned = 0usize;
+
+    let legacy_tmp_dir = updates_dir.join(LEGACY_TMP_DIR_NAME);
+    if let Ok(entries) = fs::read_dir(&legacy_tmp_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_legacy_runner = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with(LEGACY_RUNNER_PREFIX));
+            if !is_legacy_runner {
+                continue;
+            }
+            let ok = if path.is_dir() {
+                fs::remove_dir_all(&path).is_ok()
+            } else {
+                fs::remove_file(&path).is_ok()
+            };
+            if ok {
+                cleaned += 1;
+            }
+        }
+        // 若 `updates/tmp` 已为空目录则一并移除（非空时由文件系统拒绝并静默保留）
+        let _ = fs::remove_dir(&legacy_tmp_dir);
+    }
+
+    let rollback_root = updates_dir.join(ROLLBACK_BACKUP_DIR_NAME);
+    cleaned += cleanup_stale_backup_dirs(&rollback_root, keep_backup_dir);
+    if keep_backup_dir.is_none() {
+        let _ = fs::remove_dir(&rollback_root);
+    }
+
+    if let Some(target) = target_dir {
+        cleaned += cleanup_rollback_backups(target);
+    }
+
+    cleaned
+}
+
 /// 隔离暂存目录中单个待替换文件条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedReplacementEntry {
@@ -180,7 +289,7 @@ pub struct PendingUpdateHandoff {
     pub target_dir: PathBuf,
     /// 更新完成后重新拉起的宿主主程序路径。
     pub relaunch_exe: PathBuf,
-    /// 原始外部更新器可执行文件路径（拉起前复制到临时目录执行）。
+    /// 安装目录中的原始外部更新器可执行文件路径（交接期原地直接拉起）。
     pub updater_binary: PathBuf,
     /// 外部更新器运行日志落盘路径（`updates/updater.log`）。
     pub log_file: PathBuf,
@@ -270,9 +379,14 @@ impl PendingUpdateHandoff {
     /// 构造外部更新器标准命令行参数列表。
     ///
     /// 固定格式：
-    /// `--wait-pid <pid> --wait-timeout-ms <ms> --manifest <path> --target-dir <dir> --relaunch <exe> --log-file <log>`
+    /// `--wait-pid <pid> --wait-timeout-ms <ms> --manifest <path> --target-dir <dir> --backup-dir <dir> --relaunch <exe> --log-file <log>`
     #[must_use]
-    pub fn build_launch_args(&self, wait_pid: u32, wait_timeout_ms: u64) -> Vec<String> {
+    pub fn build_launch_args(
+        &self,
+        wait_pid: u32,
+        wait_timeout_ms: u64,
+        backup_dir: &Path,
+    ) -> Vec<String> {
         vec![
             String::from("--wait-pid"),
             wait_pid.to_string(),
@@ -282,6 +396,8 @@ impl PendingUpdateHandoff {
             self.staged_manifest_path.to_string_lossy().into_owned(),
             String::from("--target-dir"),
             self.target_dir.to_string_lossy().into_owned(),
+            String::from("--backup-dir"),
+            backup_dir.to_string_lossy().into_owned(),
             String::from("--relaunch"),
             self.relaunch_exe.to_string_lossy().into_owned(),
             String::from("--log-file"),
@@ -290,11 +406,11 @@ impl PendingUpdateHandoff {
     }
 }
 
-/// 外部更新器最终启动计划（包含复制到临时目录后的可执行路径与标准参数）。
+/// 外部更新器最终启动计划（直接指向安装目录中的原外部更新器可执行文件与标准参数）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalUpdaterLaunchPlan {
-    /// 复制到临时目录后的外部更新器可执行文件路径。
-    pub temp_updater_binary: PathBuf,
+    /// 安装目录中的原始外部更新器可执行文件路径。
+    pub updater_binary: PathBuf,
     /// 完整命令行参数列表。
     pub args: Vec<String>,
     /// 是否需要 Windows UAC 提权拉起。
@@ -317,13 +433,13 @@ impl ProcessLauncher for SystemProcessLauncher {
             return launch_elevated(plan);
         }
 
-        let child = Command::new(&plan.temp_updater_binary)
+        let child = Command::new(&plan.updater_binary)
             .args(&plan.args)
             .spawn()
             .map_err(|err| {
                 UpdaterError::Handoff(format!(
                     "failed to spawn external updater `{}`: {err}",
-                    plan.temp_updater_binary.display()
+                    plan.updater_binary.display()
                 ))
             })?;
         Ok(Some(child.id()))
@@ -334,11 +450,13 @@ impl ProcessLauncher for SystemProcessLauncher {
 fn launch_elevated(plan: &ExternalUpdaterLaunchPlan) -> UpdaterResult<Option<u32>> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{PCWSTR, w};
 
+    debug_assert_eq!(SW_SHOWNORMAL.0, WINDOWS_ELEVATED_SHOW_CMD);
+
     let file_wide: Vec<u16> = plan
-        .temp_updater_binary
+        .updater_binary
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
@@ -357,7 +475,7 @@ fn launch_elevated(plan: &ExternalUpdaterLaunchPlan) -> UpdaterResult<Option<u32
             PCWSTR(file_wide.as_ptr()),
             PCWSTR(params_wide.as_ptr()),
             PCWSTR::null(),
-            SW_HIDE,
+            SW_SHOWNORMAL,
         )
     };
     let code = hinst.0 as isize;
@@ -392,45 +510,35 @@ pub fn format_windows_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
-/// 将外部更新器复制到 `updates_dir/tmp/` 并构造完整的 [`ExternalUpdaterLaunchPlan`]。
+/// 构造外部更新器原地启动计划（[`ExternalUpdaterLaunchPlan`]）。
+///
+/// 本函数直接复用安装目录中的原外部更新器路径与已探测的 [`InstallCapability`]（避免在交接期
+/// 向安装目录写删 `.tmp` 探针），静默清理历史 `updates/tmp/runner-*` 与旧延迟回滚备份目录，
+/// 并在启动参数中传入 `--backup-dir <updates_dir>/rollback/<ver>-<ts>`。
 pub fn prepare_external_updater_launch(
     handoff: &PendingUpdateHandoff,
     updates_dir: &Path,
     wait_pid: u32,
     wait_timeout_ms: u64,
+    known_capability: Option<InstallCapability>,
 ) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
     let now = current_unix_secs();
     handoff.validate(now)?;
 
-    let capability = detect_install_capability(&handoff.target_dir);
+    let capability = resolve_handoff_capability(handoff, known_capability);
     if !capability.allows_in_place_update() {
         return Err(UpdaterError::ManagedReadOnlyInstall {
             target_dir: handoff.target_dir.to_string_lossy().into_owned(),
         });
     }
 
-    let tmp_dir = updates_dir.join("tmp");
-    fs::create_dir_all(&tmp_dir)?;
-    let updater_name = handoff
-        .updater_binary
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("pengj-updater");
-    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_updater_binary = tmp_dir.join(format!("runner-{wait_pid}-{seq}-{updater_name}"));
-    fs::copy(&handoff.updater_binary, &temp_updater_binary)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = fs::metadata(&handoff.updater_binary)?.permissions();
-        let mode = perms.mode() | 0o700;
-        fs::set_permissions(&temp_updater_binary, fs::Permissions::from_mode(mode))?;
-    }
+    let backup_dir = build_rollback_backup_dir(updates_dir, &handoff.target_version, now);
+    let _ =
+        cleanup_legacy_updater_artifacts(updates_dir, Some(&handoff.target_dir), Some(&backup_dir));
 
     Ok(ExternalUpdaterLaunchPlan {
-        temp_updater_binary,
-        args: handoff.build_launch_args(wait_pid, wait_timeout_ms),
+        updater_binary: handoff.updater_binary.clone(),
+        args: handoff.build_launch_args(wait_pid, wait_timeout_ms, &backup_dir),
         requires_elevation: handoff.requires_elevation || capability.requires_elevation(),
     })
 }
@@ -440,12 +548,14 @@ pub fn commit_and_launch_updater(
     handoff: &PendingUpdateHandoff,
     updates_dir: &Path,
     launcher: &dyn ProcessLauncher,
+    known_capability: Option<InstallCapability>,
 ) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
     let plan = prepare_external_updater_launch(
         handoff,
         updates_dir,
         std::process::id(),
         DEFAULT_WAIT_TIMEOUT_MS,
+        known_capability,
     )?;
     let _ = launcher.launch(&plan)?;
     let _ = PendingUpdateHandoff::remove_if_present(updates_dir);
@@ -458,11 +568,12 @@ pub fn commit_and_launch_updater(
 pub fn run_exit_handoff(
     updates_dir: &Path,
     launcher: &dyn ProcessLauncher,
+    known_capability: Option<InstallCapability>,
 ) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
     let Some(handoff) = PendingUpdateHandoff::load_if_present(updates_dir)? else {
         return Ok(None);
     };
-    let plan = commit_and_launch_updater(&handoff, updates_dir, launcher)?;
+    let plan = commit_and_launch_updater(&handoff, updates_dir, launcher, known_capability)?;
     Ok(Some(plan))
 }
 
@@ -501,6 +612,35 @@ mod tests {
         dir
     }
 
+    fn make_valid_handoff(root: &Path) -> (PathBuf, PathBuf, PathBuf, PendingUpdateHandoff) {
+        let updates_dir = root.join("updates");
+        let staging_dir = updates_dir.join("staging").join("2.0.0");
+        let target_dir = root.join("app");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let staged_manifest = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
+        fs::write(&staged_manifest, "{}").unwrap();
+        let updater_bin = target_dir.join("pengj-updater-bin");
+        fs::write(&updater_bin, b"fake-updater").unwrap();
+
+        let now = current_unix_secs();
+        let handoff = PendingUpdateHandoff {
+            schema_version: HANDOFF_SCHEMA_VERSION,
+            target_version: String::from("2.0.0"),
+            staging_dir,
+            staged_manifest_path: staged_manifest,
+            target_dir: target_dir.clone(),
+            relaunch_exe: target_dir.join("my-app"),
+            updater_binary: updater_bin.clone(),
+            log_file: updates_dir.join(DEFAULT_UPDATER_LOG_FILE_NAME),
+            created_at_unix_secs: now,
+            expires_at_unix_secs: now + DEFAULT_HANDOFF_TTL_SECS,
+            requires_elevation: false,
+        };
+        (updates_dir, target_dir, updater_bin, handoff)
+    }
+
     #[test]
     fn classify_install_capability_covers_all_three_boundaries() {
         assert_eq!(
@@ -522,33 +662,9 @@ mod tests {
     }
 
     #[test]
-    fn pending_handoff_persists_validates_and_launches_only_on_exit_hook() {
+    fn pending_handoff_persists_validates_and_launches_in_place_without_runner_copy() {
         let root = unique_dir("exit-hook");
-        let updates_dir = root.join("updates");
-        let staging_dir = updates_dir.join("staging").join("2.0.0");
-        let target_dir = root.join("app");
-        fs::create_dir_all(&staging_dir).unwrap();
-        fs::create_dir_all(&target_dir).unwrap();
-
-        let staged_manifest = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
-        fs::write(&staged_manifest, "{}").unwrap();
-        let updater_bin = root.join("pengj-updater-bin");
-        fs::write(&updater_bin, b"fake-updater").unwrap();
-
-        let now = current_unix_secs();
-        let handoff = PendingUpdateHandoff {
-            schema_version: HANDOFF_SCHEMA_VERSION,
-            target_version: String::from("2.0.0"),
-            staging_dir: staging_dir.clone(),
-            staged_manifest_path: staged_manifest.clone(),
-            target_dir: target_dir.clone(),
-            relaunch_exe: target_dir.join("my-app"),
-            updater_binary: updater_bin,
-            log_file: updates_dir.join(DEFAULT_UPDATER_LOG_FILE_NAME),
-            created_at_unix_secs: now,
-            expires_at_unix_secs: now + DEFAULT_HANDOFF_TTL_SECS,
-            requires_elevation: false,
-        };
+        let (updates_dir, _target_dir, updater_bin, handoff) = make_valid_handoff(&root);
 
         // 仅落盘，绝不拉起进程
         let saved = handoff.persist_atomic(&updates_dir).unwrap();
@@ -560,9 +676,17 @@ mod tests {
         };
         assert!(launched.lock().unwrap().is_empty());
 
-        // 退出钩子触发后才拉起，且包含完整标准 CLI 参数并清理 pending-update.json
-        let plan = run_exit_handoff(&updates_dir, &launcher).unwrap().unwrap();
-        assert!(plan.temp_updater_binary.is_file());
+        // 退出钩子触发后才拉起，直接使用安装目录原更新器且零 runner-* 副本创建
+        let plan = run_exit_handoff(
+            &updates_dir,
+            &launcher,
+            Some(InstallCapability::WritableUserOrPortable),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.updater_binary, updater_bin);
+        assert!(!updates_dir.join(LEGACY_TMP_DIR_NAME).exists());
+
         assert!(plan.args.contains(&String::from("--wait-pid")));
         assert!(plan.args.contains(&String::from("--wait-timeout-ms")));
         assert!(plan.args.contains(&String::from("60000")));
@@ -570,8 +694,147 @@ mod tests {
         assert!(plan.args.contains(&String::from("--target-dir")));
         assert!(plan.args.contains(&String::from("--relaunch")));
         assert!(plan.args.contains(&String::from("--log-file")));
+
+        let backup_idx = plan
+            .args
+            .iter()
+            .position(|arg| arg == "--backup-dir")
+            .expect("launch args must include --backup-dir");
+        let backup_val = &plan.args[backup_idx + 1];
+        let expected_prefix = updates_dir
+            .join(ROLLBACK_BACKUP_DIR_NAME)
+            .join("2.0.0-")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            backup_val.starts_with(&expected_prefix),
+            "unexpected --backup-dir value: {backup_val}"
+        );
+
         assert_eq!(launched.lock().unwrap().len(), 1);
         assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_elevated_show_cmd_uses_shownormal_and_formats_backup_dir_arg() {
+        assert_eq!(WINDOWS_ELEVATED_SHOW_CMD, 1);
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            assert_eq!(SW_SHOWNORMAL.0, WINDOWS_ELEVATED_SHOW_CMD);
+        }
+
+        let backup_dir =
+            PathBuf::from("C:\\Users\\Alice Smith\\updates\\rollback\\2.0.0-1700000000");
+        let args = vec![
+            String::from("--backup-dir"),
+            backup_dir.to_string_lossy().into_owned(),
+        ];
+        let formatted = format_windows_command_line(&args);
+        assert_eq!(
+            formatted,
+            "--backup-dir \"C:\\Users\\Alice Smith\\updates\\rollback\\2.0.0-1700000000\""
+        );
+    }
+
+    #[test]
+    fn prepare_launch_reuses_capability_without_probing_target_dir() {
+        let root = unique_dir("reuse-cap");
+        let (updates_dir, target_dir, updater_bin, handoff) = make_valid_handoff(&root);
+
+        // 传入已知的 RequiresElevationUac，交接期不会再向 target_dir 写入探测文件
+        let plan = prepare_external_updater_launch(
+            &handoff,
+            &updates_dir,
+            1234,
+            DEFAULT_WAIT_TIMEOUT_MS,
+            Some(InstallCapability::RequiresElevationUac),
+        )
+        .unwrap();
+        assert_eq!(plan.updater_binary, updater_bin);
+        assert!(plan.requires_elevation);
+
+        // 目标目录内绝不能出现任何 .unbound-updater-write-probe-*.tmp 残留
+        let probe_files: Vec<_> = fs::read_dir(&target_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".unbound-updater-write-probe-")
+            })
+            .collect();
+        assert!(probe_files.is_empty());
+
+        // 传入 ManagedReadOnly 时应直接阻断原地交接
+        let blocked = prepare_external_updater_launch(
+            &handoff,
+            &updates_dir,
+            1234,
+            DEFAULT_WAIT_TIMEOUT_MS,
+            Some(InstallCapability::ManagedReadOnly),
+        );
+        assert!(matches!(
+            blocked,
+            Err(UpdaterError::ManagedReadOnlyInstall { .. })
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_launch_and_cleanup_remove_legacy_runners_and_deferred_backups() {
+        let root = unique_dir("legacy-cleanup");
+        let (updates_dir, target_dir, _updater_bin, handoff) = make_valid_handoff(&root);
+
+        let legacy_tmp = updates_dir.join(LEGACY_TMP_DIR_NAME);
+        fs::create_dir_all(&legacy_tmp).unwrap();
+        fs::write(legacy_tmp.join("runner-99-0-updater.exe"), b"old-copy").unwrap();
+        fs::write(legacy_tmp.join("runner-100-1-updater"), b"old-copy-2").unwrap();
+
+        let old_rollback = updates_dir
+            .join(ROLLBACK_BACKUP_DIR_NAME)
+            .join("1.9.0-1699999999");
+        fs::create_dir_all(&old_rollback).unwrap();
+        fs::write(old_rollback.join("app.exe"), b"old-app").unwrap();
+
+        let fallback_rollback = target_dir
+            .join(pengj_updater::FALLBACK_ROLLBACK_DIR_NAME)
+            .join("run-1-0");
+        fs::create_dir_all(&fallback_rollback).unwrap();
+        fs::write(fallback_rollback.join("app.exe"), b"fallback-old").unwrap();
+
+        let _plan = prepare_external_updater_launch(
+            &handoff,
+            &updates_dir,
+            5678,
+            DEFAULT_WAIT_TIMEOUT_MS,
+            Some(InstallCapability::WritableUserOrPortable),
+        )
+        .unwrap();
+
+        // 历史 runner-* 与空 updates/tmp 均已清理
+        assert!(!legacy_tmp.exists());
+        // 旧版延迟备份与跨卷回落备份均已清理
+        assert!(!old_rollback.exists());
+        assert!(
+            !target_dir
+                .join(pengj_updater::FALLBACK_ROLLBACK_DIR_NAME)
+                .exists()
+        );
+
+        // 若 updates/tmp 内存在非 runner-* 文件，则仅清理 runner-* 且保留非空目录
+        fs::create_dir_all(&legacy_tmp).unwrap();
+        fs::write(legacy_tmp.join("runner-200-0-updater.exe"), b"stale").unwrap();
+        let unrelated = legacy_tmp.join("keep.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+
+        let cleaned = cleanup_legacy_updater_artifacts(&updates_dir, Some(&target_dir), None);
+        assert_eq!(cleaned, 1);
+        assert!(!legacy_tmp.join("runner-200-0-updater.exe").exists());
+        assert!(unrelated.is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

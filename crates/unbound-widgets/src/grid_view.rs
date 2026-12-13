@@ -5,14 +5,17 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    ActivationPolicy, CursorKind, FocusId, FocusNode, HitRegion, KeyChord, KeyName, Shape,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{WidgetIntent, WidgetReduceOutcome};
+use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 网格单元间距。
 pub const GRID_VIEW_GAP: f32 = 8.0;
@@ -104,6 +107,75 @@ impl GridViewDesc {
     }
 }
 
+/// 网格集合视图第 `index` 单元对应的稳定子节点键。
+#[must_use]
+pub const fn grid_view_cell_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64)
+}
+
+/// 归约网格集合视图键盘导航与激活意图（方向键、`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Space`）。
+pub fn reduce_grid_view_key(
+    desc: &GridViewDesc,
+    selected: &mut Option<usize>,
+    chord: &KeyChord,
+) -> WidgetReduceOutcome {
+    let total = desc.cell_count();
+    if desc.disabled || total == 0 || chord.ctrl || chord.alt || chord.meta {
+        return WidgetReduceOutcome::ignored();
+    }
+    let cols = desc.columns.max(1);
+    let page = cols.saturating_mul(desc.rows.clamp(1, 4));
+    match chord.key {
+        KeyName::Named("ArrowLeft") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowRight") => {
+            let next = selected.map_or(0, |cur| (cur + 1).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowUp") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(cols));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowDown") => {
+            let next = selected.map_or(0, |cur| (cur + cols).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Home") => {
+            *selected = Some(0);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+        }
+        KeyName::Named("End") => {
+            let last = total - 1;
+            *selected = Some(last);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+        }
+        KeyName::Named("PageUp") => {
+            let next = selected.map_or(0, |cur| cur.saturating_sub(page));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("PageDown") => {
+            let next = selected.map_or(0, |cur| (cur + page).min(total - 1));
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+            let active = selected.unwrap_or(0).min(total - 1);
+            *selected = Some(active);
+            WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                sub_key: Some(active as u64),
+            })
+        }
+        _ => WidgetReduceOutcome::ignored(),
+    }
+}
+
 /// 输出网格集合视图的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_grid_view(
@@ -160,23 +232,30 @@ pub fn emit_grid_view(
         } else {
             Token::SURFACE_SUNKEN
         };
-        let cell_border = if disabled {
+        let static_border = if disabled {
             Token::CONTROL_DISABLED_BORDER
-        } else if selected {
-            Token::PRIMARY
-        } else if cell_hovered || hovered {
+        } else if !selected && (cell_hovered || hovered) {
             Token::OUTLINE
         } else {
             Token::NONE
         };
-        primitives.push(surface(cell, GRID_VIEW_CELL_RADIUS, fill, z + 1));
         primitives.push(outlined(
             cell,
             GRID_VIEW_CELL_RADIUS,
-            Token::NONE,
-            cell_border,
-            if selected { 2.0 } else { 1.0 },
+            fill,
+            static_border,
+            1.0,
             0.0,
+            z + 1,
+        ));
+        // 动态选中框采用纯外扩 Stroke（ADR-0084），不向内增厚侵占单元内容区；未选中时透明度为 0 保持图元数恒定。
+        primitives.push(outset_outline(
+            cell,
+            GRID_VIEW_CELL_RADIUS,
+            Token::PRIMARY,
+            2.0,
+            0.0,
+            if !disabled && selected { 1.0 } else { 0.0 },
             z + 2,
         ));
     }
@@ -203,12 +282,27 @@ pub fn emit_grid_view(
                 .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::Grid, "Grid view", rect)
+        a11y: Some({
+            let mut root = A11yNode::new(Role::Grid, "Grid view", rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled);
+            root.active_descendant = desc
+                .selected
+                .filter(|&index| index < desc.cell_count())
+                .map(|index| grid_view_cell_node(node, index));
+            root
+        }),
         focusable: !disabled,
+        focus_emits: (!disabled)
+            .then(|| {
+                FocusEmit::Node(
+                    FocusNode::new(FocusId::new(node))
+                        .with_enabled(true)
+                        .with_activation(ActivationPolicy::Custom),
+                )
+            })
+            .into_iter()
+            .collect(),
         focus_visual,
         ..Default::default()
     };
@@ -216,7 +310,7 @@ pub fn emit_grid_view(
     if !disabled {
         for index in 0..desc.cell_count() {
             if let Some(cell) = desc.cell_rect(index) {
-                let key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x600 + index as u64);
+                let key = grid_view_cell_node(node, index);
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, cell)
@@ -288,5 +382,33 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn selected_cell_outline_is_pure_outset_without_inward_thickening() {
+        let d = desc().selected(2);
+        let cell = d.cell_rect(2).expect("cell 2");
+        let output = emit_grid_view(1, &d, ControlState::default(), &mut []);
+        // 选中单元底板不再向内增厚描边。
+        let cell_fill = output.primitives[1 + 2 * 2];
+        assert_eq!(cell_fill.border_width, 0);
+        // 选中选框必须为纯外扩 PrimType::Stroke，内沿紧贴 cell 外边界。
+        let outline = output.primitives[1 + 2 * 2 + 1];
+        assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (cell.origin.x - 2.0)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (cell.origin.y - 2.0)).abs() < 1e-3);
+        assert!((outline.size[0] - (cell.size.x + 4.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (cell.size.y + 4.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([GRID_VIEW_CELL_RADIUS + 2.0; 4])
+        );
+        // 未选中单元的选框槽位保持透明，维持恒定图元数。
+        let idle_outline = output.primitives[1 + 1];
+        assert_eq!(idle_outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(idle_outline.opacity(), 0.0);
     }
 }

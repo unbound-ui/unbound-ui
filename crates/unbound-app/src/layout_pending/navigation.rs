@@ -20,16 +20,16 @@ impl<A: Application> AppRuntime<A> {
     /// 发射虚拟树形视图及其可见行与内置滚动条。
     #[inline(never)]
     pub(super) fn emit_tree_view(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::TreeView {
+        let WidgetSpec::TreeView(spec) = &entry.spec else {
+            return;
+        };
+        let crate::TreeViewSpec {
             desc,
             scroll_y,
             content_height,
             hovered_row,
             rows,
-        } = &entry.spec
-        else {
-            return;
-        };
+        } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
@@ -282,13 +282,13 @@ impl<A: Application> AppRuntime<A> {
     /// 发射可拖拽调宽与列尾过滤表头控件。
     #[inline(never)]
     pub(super) fn emit_column_header_bar(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::ColumnHeaderBar {
-            desc,
-            state: header_state,
-        } = &entry.spec
-        else {
+        let WidgetSpec::ColumnHeaderBar(spec) = &entry.spec else {
             return;
         };
+        let crate::ColumnHeaderBarSpec {
+            desc,
+            state: header_state,
+        } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;

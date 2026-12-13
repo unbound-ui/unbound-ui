@@ -474,6 +474,9 @@ pub struct FlyoutDesc {
     pub is_dragging_or_resizing: bool,
     /// 是否允许按 `Escape` 键关闭（默认 `true`）。
     pub escape_dismissible: bool,
+    /// 浮层打开首帧是否自动将焦点移入浮层 `FocusScope`（`Popover` / `Modal` 默认 `true`，
+    /// `Tooltip` / `WindowOverlay` 默认 `false`；输入附着型下拉应显式关闭以避免抢占输入焦点）。
+    pub auto_focus_on_open: bool,
 }
 
 impl FlyoutDesc {
@@ -498,6 +501,7 @@ impl FlyoutDesc {
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             is_dragging_or_resizing: false,
             escape_dismissible: true,
+            auto_focus_on_open: true,
         }
     }
 
@@ -527,7 +531,14 @@ impl FlyoutDesc {
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             is_dragging_or_resizing: false,
             escape_dismissible: true,
+            auto_focus_on_open: true,
         }
+    }
+
+    /// 根据浮层语义类别返回默认的打开自动入焦策略（`Popover | Modal` 为 `true`，其余为 `false`）。
+    #[must_use]
+    pub const fn default_auto_focus_for_kind(kind: OverlayKind) -> bool {
+        matches!(kind, OverlayKind::Popover | OverlayKind::Modal)
     }
 
     /// 设置锚定触发器间距（仅对 `Anchored` 生效）。
@@ -591,9 +602,22 @@ impl FlyoutDesc {
     }
 
     /// 设置浮层语义类别（`Popover` / `Menu` / `WindowOverlay` 等）。
+    ///
+    /// 若 `auto_focus_on_open` 仍保持旧类别默认值，则自动切换为新类别的默认入焦策略；
+    /// 显式通过 [`Self::with_auto_focus_on_open`] 覆写的值将被保留。
     #[must_use]
     pub const fn with_kind(mut self, kind: OverlayKind) -> Self {
+        if self.auto_focus_on_open == Self::default_auto_focus_for_kind(self.kind) {
+            self.auto_focus_on_open = Self::default_auto_focus_for_kind(kind);
+        }
         self.kind = kind;
+        self
+    }
+
+    /// 显式控制浮层打开首帧是否自动将焦点移入浮层 `FocusScope`。
+    #[must_use]
+    pub const fn with_auto_focus_on_open(mut self, auto_focus: bool) -> Self {
+        self.auto_focus_on_open = auto_focus;
         self
     }
 
@@ -752,6 +776,7 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) explicit_surface_override: Option<SurfaceOverride>,
     pub(crate) is_dragging_or_resizing: bool,
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
+    pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
 }
 
 /// 非重叠同级 `Flyout` `split_z` 合批计算输入项。
@@ -806,7 +831,7 @@ pub fn assign_non_overlapping_flyout_tiers(
                 .map_or((ZBand::POPUP_BASE, 0usize), |p| (p.batched_z, p.tier_rank));
             let next_rank = parent_rank.saturating_add(1);
             let max_z = match item.kind {
-                OverlayKind::Tooltip => TOPMOST_SUBBAND_MAX,
+                OverlayKind::Tooltip | OverlayKind::Toast => TOPMOST_SUBBAND_MAX,
                 OverlayKind::Modal => MODAL_SUBBAND_MAX,
                 OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
                 OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
@@ -914,6 +939,59 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         self.emit_slot_divider(0x464C_5944);
     }
 
+    /// 声明带标准 `×` 关闭图标按钮的顶部主标题栏（复用 [`Self::header`] 布局与底部细分隔线）。
+    ///
+    /// 左侧渲染标题文本，右侧统一渲染与 [`crate::StandardModal`] 同源的
+    /// `IconButtonDesc::new(FluentIcon::Close, "Close").size(28.0).radius(4.0)`
+    /// （仅展示 `×` 图标，无可见关闭文字，保留无障碍标签与 tooltip 语义）；
+    /// 点击关闭按钮时以 `close_action` 作为节点键派发 `AppEvent::Click`。
+    #[track_caller]
+    pub fn header_with_close(&mut self, title: impl Into<String>, close_action: u64) {
+        let title = title.into();
+        let title_col_key = mix_flyout_key(self.flyout_key, 0x464C_5954);
+        let title_text_key = mix_flyout_key(self.flyout_key, 0x464C_5955);
+        self.header_bar_with_close(
+            |left| {
+                left.col_grow(title_col_key, 0.0, |title_col| {
+                    title_col.text_wrapped(title_text_key, title, 14.0, 600);
+                });
+            },
+            close_action,
+        );
+    }
+
+    /// 声明自定义左侧内容与标准 `×` 关闭图标按钮的顶部主标题栏（复用 [`Self::header`] 布局与底部细分隔线）。
+    ///
+    /// 左侧弹性容器容纳 `build_left` 构建的任意标题或操作内容，右侧统一渲染与
+    /// [`crate::StandardModal`] 同源的 `IconButtonDesc::new(FluentIcon::Close, "Close").size(28.0).radius(4.0)`
+    /// （仅展示 `×` 图标，无可见关闭文字，保留无障碍标签与 tooltip 语义）；
+    /// 点击关闭按钮时以 `close_action` 作为节点键派发 `AppEvent::Click`。
+    #[track_caller]
+    pub fn header_bar_with_close(
+        &mut self,
+        build_left: impl FnOnce(&mut ViewBuilder<'b>),
+        close_action: u64,
+    ) {
+        let left_key = mix_flyout_key(self.flyout_key, 0x464C_594C);
+        self.header(|hdr| {
+            let mut left_desc = RawNodeDesc::container()
+                .row()
+                .align(unbound_abi::Align::Center)
+                .gap(8.0);
+            left_desc.flex_grow = 1.0;
+            left_desc.flex_shrink = 1.0;
+            left_desc.min_width = Dim::px(0.0);
+            hdr.container(left_key, left_desc, build_left);
+
+            let mut close_btn =
+                unbound_widgets::IconButtonDesc::new(unbound_icons::FluentIcon::Close, "Close")
+                    .size(28.0)
+                    .radius(4.0);
+            close_btn.background = Token::OVERLAY_BG;
+            hdr.icon_button(close_action, close_btn);
+        });
+    }
+
     /// 声明位于主标题栏之下、不随主体滚走的吸顶副区（例如搜索框，自动在底部插入 1px 细分隔线）。
     #[track_caller]
     pub fn sticky_subheader(&mut self, build: impl FnOnce(&mut ViewBuilder<'b>)) {
@@ -1009,7 +1087,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 self.ui.pending.push(PendingWidget {
                     key: effective_scroll_key,
                     node: scroll_node,
-                    spec: WidgetSpec::ScrollScopeBegin {
+                    spec: WidgetSpec::ScrollScopeBegin(Box::new(crate::ScrollScopeBeginSpec {
                         scroll_key: effective_scroll_key,
                         content_node,
                         axis: *axis,
@@ -1019,7 +1097,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                         viewport_depth_z,
                         scrollbar_host_rect: None,
                         scrollbar_host_node: Some(self.flyout_node),
-                    },
+                    })),
                     z_base: self.flyout_z,
                 });
 
@@ -1236,6 +1314,15 @@ impl<'a> ViewBuilder<'a> {
             FlyoutPlacement::Anchored { .. } => Rect::new(0.0, 0.0, 1.0, 1.0),
         };
 
+        let was_open = self.overlays.stack().contains(effective_key);
+        let overlay_scope_id = match desc.kind {
+            OverlayKind::Modal
+            | OverlayKind::Menu
+            | OverlayKind::Popover
+            | OverlayKind::WindowOverlay => Some(unbound_input::ScopeId::from_raw(effective_key)),
+            OverlayKind::Tooltip | OverlayKind::Toast => None,
+        };
+
         let mut entry = match desc.kind {
             OverlayKind::Menu => {
                 OverlayEntry::menu(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
@@ -1243,6 +1330,7 @@ impl<'a> ViewBuilder<'a> {
             OverlayKind::Tooltip => {
                 OverlayEntry::tooltip(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }
+            OverlayKind::Toast => OverlayEntry::toast(effective_key, initial_bounds),
             OverlayKind::WindowOverlay => {
                 OverlayEntry::window_overlay(effective_key, initial_bounds)
             }
@@ -1258,6 +1346,7 @@ impl<'a> ViewBuilder<'a> {
         .with_geometry_anchor(geometry_anchor)
         .with_lifecycle_anchor(lifecycle_anchor)
         .with_prefer_native_popup(desc.prefer_native_popup);
+        entry.focus_scope = overlay_scope_id;
 
         if let Some(group) = desc.exclusive_group {
             entry = entry.with_exclusive_group(group);
@@ -1348,6 +1437,23 @@ impl<'a> ViewBuilder<'a> {
         });
 
         self.parent = overlay_node;
+        if let Some(scope_id) = overlay_scope_id {
+            let mut scope = unbound_input::FocusScope::new(scope_id);
+            if desc.kind == OverlayKind::Modal {
+                scope = scope.with_navigation(unbound_input::TabNavigationMode::Cycle);
+            } else if desc.kind == OverlayKind::WindowOverlay {
+                scope = scope.with_landmark(true);
+            }
+            if desc.auto_focus_on_open {
+                scope = scope.with_self_focusable(true);
+            }
+            self.pending.push(PendingWidget {
+                key: mix_flyout_key(effective_key, 0x464C_594B),
+                node: overlay_node,
+                spec: WidgetSpec::FocusScopeBegin(scope),
+                z_base: initial_z,
+            });
+        }
         {
             let mut slots = FlyoutSlots {
                 ui: self,
@@ -1361,6 +1467,14 @@ impl<'a> ViewBuilder<'a> {
                 footer_built: false,
             };
             build(&mut slots);
+        }
+        if overlay_scope_id.is_some() {
+            self.pending.push(PendingWidget {
+                key: mix_flyout_key(effective_key, 0x464C_594D),
+                node: overlay_node,
+                spec: WidgetSpec::FocusScopeEnd,
+                z_base: initial_z,
+            });
         }
         let pending_end = self.pending.len();
 
@@ -1393,6 +1507,9 @@ impl<'a> ViewBuilder<'a> {
             explicit_surface_override: desc.surface_override,
             is_dragging_or_resizing: desc.is_dragging_or_resizing,
             avoidance: desc.avoidance,
+            auto_focus_scope: (!was_open && desc.auto_focus_on_open)
+                .then_some(overlay_scope_id)
+                .flatten(),
         });
 
         overlay_node

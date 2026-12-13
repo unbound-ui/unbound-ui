@@ -366,6 +366,16 @@ pub fn emit_split_button_with_glyphs(
             .disabled(disabled),
     ));
     out.focusable = !disabled;
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(action_node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(arrow_node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
 
     out
 }

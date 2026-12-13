@@ -4,6 +4,7 @@
 //! 可通过 `cargo test -p unbound-app --test integration <模块名>` 按模块过滤。
 
 mod adr0061_framework_contract;
+mod animation_keepalive_regression;
 mod appearance_ledger;
 mod asset_pipeline;
 mod atomic_window_bounds;
@@ -20,6 +21,7 @@ mod control_plane;
 mod control_plane_l3;
 #[cfg(feature = "control-plane")]
 mod ctl_cli;
+mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod declarative_ergonomics;
 mod devtools_inspector_l2;
@@ -41,6 +43,8 @@ mod guest_adapter;
 #[cfg(feature = "control-plane")]
 mod headless_launch;
 mod key_scope_action;
+mod keyboard_a11y_gates;
+mod keyboard_p1_28_controls;
 mod layout_runtime;
 mod marquee;
 mod media_transport_controls;
@@ -53,6 +57,7 @@ mod overlay_focus_trap;
 mod overlay_portal_channel_l3;
 mod overlay_scroll_and_search_box;
 mod paint_only_intrinsic_relayout;
+mod partial_redraw_regression;
 mod path_picker_contract;
 mod post_layout_and_bc7_readiness;
 mod read_only_input;
@@ -61,7 +66,9 @@ mod runtime_headless;
 mod runtime_subsystems;
 mod scale_osd_runtime;
 mod scroll_persistence;
+mod search_pinyin_prelude;
 mod selectable_notice_text;
+mod semantics_incremental;
 mod settings_and_select;
 mod shortcut_command_system;
 mod shortcut_manager_l3;
@@ -69,6 +76,7 @@ mod split_pane_clip;
 mod split_pane_drag;
 mod standard_dialogs_contract;
 mod startup_contracts;
+mod subtree_memo;
 mod surface_card_panel_contract;
 mod surface_material_l3;
 mod surface_material_system;
@@ -83,6 +91,7 @@ mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;
 mod virtual_viewport;
 mod win11_settings_conformance;
+mod window_close_stack_and_policy;
 mod window_region_contract;
 mod workspace_acceptance_gates;
 mod workspace_live_drag;

@@ -1547,6 +1547,8 @@ pub struct PushConstants {
     pub scratch_bda5: u64,
 }
 
+const _: () = assert!(core::mem::size_of::<PushConstants>() == 128);
+
 impl PushConstants {
     /// Push Constant 范围字节大小。
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
@@ -1593,7 +1595,7 @@ impl BlurPush {
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
 }
 
-/// 应用内亚克力与背景虚化合成 Pass 的 Push Constant（64 字节，ADR-0067）。
+/// 应用内亚克力与背景虚化合成 Pass 的 Push Constant（80 字节，ADR-0067 / ADR-0069）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct BackdropCompositePush {
@@ -1605,6 +1607,8 @@ pub struct BackdropCompositePush {
     pub tint_color: [f32; 4],
     /// 物理材质参数：`(luminosity_opacity, noise_opacity, saturation, corner_n)`。
     pub params: [f32; 4],
+    /// 扩展调制参数：`(fade_opacity, 0.0, 0.0, 0.0)`；`fade_opacity` 控制整体淡入淡出透明度 `[0.0, 1.0]`。
+    pub extra: [f32; 4],
 }
 
 impl BackdropCompositePush {
@@ -2104,9 +2108,10 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_composite_push_constants_are_64_bytes() {
-        assert_eq!(size_of::<BackdropCompositePush>(), 64);
-        assert_eq!(BackdropCompositePush::SIZE, 64);
+    fn backdrop_composite_push_constants_are_80_bytes() {
+        assert_eq!(size_of::<BackdropCompositePush>(), 80);
+        assert_eq!(align_of::<BackdropCompositePush>(), 4);
+        assert_eq!(BackdropCompositePush::SIZE, 80);
     }
 
     #[test]

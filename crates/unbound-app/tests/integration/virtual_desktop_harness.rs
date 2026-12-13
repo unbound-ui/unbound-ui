@@ -1,6 +1,6 @@
 //! L2/L3 端到端集成测试：多窗虚拟桌面测试宿主（[`VirtualDesktopHarness`]）、
 //! 多屏 DPI 协调、分屏中线拖拽与磁吸、Tab 拖拽 `Alt` 嵌套与滚轮/方向键层级切换、
-//! `TearOutPreview` 幽灵窗与建窗、副窗 `500ms` 悬停回靠与空副窗回收、
+//! 浏览器式实时拆窗与建窗、副窗即时回靠与空副窗回收、
 //! `VirtualPlatformDnD` 跨权限/遮挡/中断回滚，以及 L3 虚拟桌面 Z 序合成图与手势取证包。
 
 use std::path::PathBuf;
@@ -510,6 +510,11 @@ fn tear_out_outside_window_spawns_live_window_without_preview_ghost() {
     let _ = harness.step_frame(0.0);
     let primary_id = harness.primary_window_id();
 
+    use rustc_hash::FxHashMap;
+    use unbound_workspace::{
+        DragPolicy, LiveTabDragAction, LiveTabDragStartParams, LiveWindowEntry,
+    };
+
     let (ws_main, main_slots) = make_workspace(primary_id.0, true, &[10, 20, 30]);
     let main_entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(primary_id.0),
@@ -521,10 +526,12 @@ fn tear_out_outside_window_spawns_live_window_without_preview_ghost() {
 
     let mut coord = WorkspaceDragCoordinator::new();
     coord.set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
+    let mut window_map: FxHashMap<WorkspaceWindowId, PlatformWindowId> = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(primary_id.0), primary_id);
 
     let _ = harness
         .gesture_begin(SemanticAnchorTarget::node(PRIMARY_BTN_KEY))
-        .expect("begin tear-out drag");
+        .expect("begin live tear-out drag");
     let _ = coord
         .begin_live_tab_drag(
             vec![main_entry],

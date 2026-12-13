@@ -141,7 +141,8 @@ pub use global_input::{
     set_cursor_pos_physical,
 };
 pub use heartbeat::{
-    MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard, MainLoopPhase,
+    MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard,
+    MainLoopPhase,
 };
 pub use latency::{BUDGET as LATENCY_BUDGET, LatencyTracker};
 pub use linux_backend::{

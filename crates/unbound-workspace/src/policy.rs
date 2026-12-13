@@ -57,8 +57,6 @@ pub struct DragPolicy {
     /// 实时试停期间内容区四边分屏、中心合入与 `Alt` 嵌套的防掠过迟滞时长（单位：毫秒，默认 `80`；设为 `0` 启用全区域零延迟）。
     #[serde(default = "default_live_dock_dwell_ms")]
     pub live_dock_dwell_ms: u64,
-    /// 副窗停靠悬停驻留确认时长（单位：毫秒，默认 `500`）。
-    /// 副窗停靠驻留期间允许的指针抖动半径（单位：dp，默认 `12.0`）。
     /// 外部文件拖拽悬停在标签上自动激活该标签的等待时长（单位：毫秒，默认 `500`）。
     pub file_hover_activate_tab_ms: u64,
     /// 是否启用冻结基准树驱动的实时停靠布局预览（默认 `true`）。

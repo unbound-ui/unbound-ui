@@ -30,20 +30,19 @@ use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
     ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ControlState,
-    CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
-    ExternalSpaceTabEntry, FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions,
-    IconSource, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics,
-    OpenTabFlyoutEntry, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
-    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
-    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon,
+    FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState,
+    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis,
+    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
+    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
     VerticalTabStripWidget, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
     WORKSPACE_TAB_MIN_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
     WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
     WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
     WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
-    emit_drag_feedback_hud_with_text, format_unnamed_nested_title, position_drag_hud_rect,
+    collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
     vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node,
@@ -186,6 +185,72 @@ pub struct NewWindowMenuRequest {
     pub content_ids: Vec<ContentId>,
 }
 
+/// 壳层实时标签拖拽调度模式：决定单窗直通还是上抛至多窗宿主统一调度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum WorkspaceShellDragBridgeMode {
+    /// 单窗独立运行模式（默认）：壳层内部直通单窗 [`unbound_workspace::LiveTabDragSession`]，
+    /// 支持水平/垂直标签实时重排、慢拖成组与单窗内实时分屏。
+    #[default]
+    StandaloneSingleWindow,
+    /// 多窗宿主托管模式：壳层通过 [`WorkspaceShellDragCommand`] 将起拖、推进、提交与取消事件
+    /// 上抛至多窗运行期，由宿主汇聚全量 [`LiveWindowEntry`]、注入屏幕坐标与 OS Z 序、
+    /// 调用 `sync_live_tab_drag_step_to_multi_window` 并回写各窗 `Workspace`。
+    MultiWindowHostBridge,
+}
+
+/// 壳层向多窗运行期上抛的实时标签拖拽桥接指令。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkspaceShellDragCommand {
+    /// 发起实时标签或色彩组拖拽。
+    Begin {
+        /// 发起拖拽的源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 发起拖拽的源标签组标识。
+        source_group: WorkspaceNodeId,
+        /// 被拖拽的标签槽位标识（整组色彩组拖拽时为组内首个槽位）。
+        slot_id: SlotId,
+        /// 若为整组色彩组拖拽，携带色彩组标识；普通单标签拖拽为 `None`。
+        color_group_id: Option<ColorGroupId>,
+        /// 是否为不可复制的全局单例标签。
+        is_singleton: bool,
+        /// 指针按下时的窗口局部逻辑坐标（dp）。
+        press_cursor_local: Point2D,
+        /// 越过起拖阈值时的窗口局部逻辑坐标（dp）。
+        current_cursor_local: Point2D,
+        /// 当前修饰键状态（`Ctrl` 复制 / `Alt` 嵌套）。
+        modifiers: WorkspaceDragModifiers,
+        /// 单调时间戳（毫秒）。
+        now_ms: u64,
+        /// 源窗口真实有效缩放因子（`scale_factor`）。
+        scale_factor: f32,
+    },
+    /// 推进活跃实时标签拖拽（指针移动、修饰键切换或帧时钟驻留推进）。
+    Update {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 当前指针窗口局部逻辑坐标（dp）。
+        cursor_local: Point2D,
+        /// 当前修饰键状态。
+        modifiers: WorkspaceDragModifiers,
+        /// 单调时间戳（毫秒）。
+        now_ms: u64,
+        /// 源窗口真实有效缩放因子（`scale_factor`）。
+        scale_factor: f32,
+    },
+    /// 正常松手提交实时标签拖拽。
+    Commit {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+    },
+    /// 主动取消或系统中断回滚实时标签拖拽。
+    Cancel {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 取消或中断原因。
+        reason: DragCancelReason,
+    },
+}
+
 /// 工作区窗口外壳配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceShellConfig {
@@ -316,40 +381,6 @@ struct ColorGroupEditorState {
     anchor_pos: Vec2,
     title_edit: InlineEditableTextState,
     selected_color: TabGroupColor,
-}
-
-/// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
-#[derive(Clone, Debug)]
-struct DragFeedbackHudOverlayWidget {
-    spec: DragFeedbackHudSpec,
-    z: u16,
-}
-
-impl UiWidget for DragFeedbackHudOverlayWidget {
-    type State = ();
-
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        build_drag_hud_layout(&self.spec).preferred_size
-    }
-
-    fn emit_laid_out(
-        &self,
-        _node: u64,
-        rect: Rect,
-        _control: ControlState,
-        _state: &Self::State,
-        text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        emit_drag_feedback_hud_with_text(
-            &self.spec,
-            rect,
-            DragHudTokens::standard(),
-            &[],
-            &[],
-            Some(text_ctx),
-            self.z,
-        )
-    }
 }
 
 /// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
@@ -595,6 +626,16 @@ pub struct WorkspaceWindowShell {
     live_window_count: usize,
     /// 已触发视图错误边界隔离的业务页故障表：`ContentId -> 简洁错误摘要`。
     faulted_contents: FxHashMap<ContentId, String>,
+    /// 壳层实时标签拖拽调度模式（单窗直通 vs 多窗宿主事件桥）。
+    drag_bridge_mode: WorkspaceShellDragBridgeMode,
+    /// 多窗宿主模式下待运行期消费的壳层实时拖拽指令队列。
+    pending_drag_commands: Vec<WorkspaceShellDragCommand>,
+    /// 单窗独立运行模式下由 `LiveTabDragSession` 实时拆出并在松手时落定的新窗口快照队列。
+    detached_live_windows: Vec<LiveWindowEntry>,
+    /// 当前窗口真实有效缩放因子（由 `AppContext::effective_scale()` 注入，杜绝 `1.0` 硬编码）。
+    window_scale_factor: f32,
+    /// 当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（仅作视觉位置提示，零区域预览框与零 HUD）。
+    live_insert_indicator: Option<LayoutRect>,
 }
 
 impl WorkspaceWindowShell {
@@ -662,6 +703,11 @@ impl WorkspaceWindowShell {
             content_snapshots: BTreeMap::new(),
             live_window_count: 1,
             faulted_contents: FxHashMap::default(),
+            drag_bridge_mode: WorkspaceShellDragBridgeMode::StandaloneSingleWindow,
+            pending_drag_commands: Vec::new(),
+            detached_live_windows: Vec::new(),
+            window_scale_factor: 1.0,
+            live_insert_indicator: None,
         }
     }
 
@@ -798,16 +844,100 @@ impl WorkspaceWindowShell {
         &mut self.closed_history
     }
 
-    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（若有）。
+    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（工作区实时拖拽已按 ADR-0067 废除 HUD，恒为 `None`）。
     #[must_use]
     pub fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
         self.active_hud_spec.as_ref()
     }
 
-    /// 显式同步外部拖拽反馈胶囊规格与目标矩形（传 `None` 清除）。
-    pub fn set_active_drag_hud(&mut self, spec: Option<DragFeedbackHudSpec>, rect: Option<Rect>) {
-        self.active_hud_spec = spec;
-        self.active_hud_rect = rect;
+    /// 兼容保留的外部拖拽反馈胶囊同步接口（工作区壳层不再渲染 `DragFeedbackHud`）。
+    pub fn set_active_drag_hud(&mut self, _spec: Option<DragFeedbackHudSpec>, _rect: Option<Rect>) {
+        self.active_hud_spec = None;
+    }
+
+    /// 设置壳层实时标签拖拽模式（单窗直通或上抛至多窗宿主事件桥）。
+    pub fn set_drag_bridge_mode(&mut self, mode: WorkspaceShellDragBridgeMode) {
+        self.drag_bridge_mode = mode;
+    }
+
+    /// 查询当前壳层实时标签拖拽调度模式。
+    #[must_use]
+    pub const fn drag_bridge_mode(&self) -> WorkspaceShellDragBridgeMode {
+        self.drag_bridge_mode
+    }
+
+    /// 取出并清空多窗宿主模式下壳层上抛的实时标签拖拽指令队列。
+    pub fn drain_drag_commands(&mut self) -> Vec<WorkspaceShellDragCommand> {
+        core::mem::take(&mut self.pending_drag_commands)
+    }
+
+    /// 只读查看当前待多窗宿主消费的实时标签拖拽指令队列。
+    #[must_use]
+    pub fn pending_drag_commands(&self) -> &[WorkspaceShellDragCommand] {
+        &self.pending_drag_commands
+    }
+
+    /// 取出并清空单窗模式下由 `LiveTabDragSession` 拆出并在松手时落定的新窗口快照队列。
+    pub fn drain_detached_live_windows(&mut self) -> Vec<LiveWindowEntry> {
+        core::mem::take(&mut self.detached_live_windows)
+    }
+
+    /// 显式设置当前窗口真实有效缩放因子（非有限或非正数时回落为 `1.0`）。
+    pub fn set_window_scale_factor(&mut self, scale_factor: f32) {
+        self.window_scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor.clamp(0.5, 6.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// 查询当前窗口记录的真实有效缩放因子。
+    #[must_use]
+    pub const fn window_scale_factor(&self) -> f32 {
+        self.window_scale_factor
+    }
+
+    /// 查询当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（若有）。
+    #[must_use]
+    pub const fn live_insert_indicator(&self) -> Option<LayoutRect> {
+        self.live_insert_indicator
+    }
+
+    /// 构造供 [`unbound_workspace::LiveTabDragSession`] 使用的完整 [`LiveWindowEntry`]。
+    #[must_use]
+    pub fn build_live_window_entry(
+        &self,
+        bounds: LayoutRect,
+        normal_bounds: LayoutRect,
+        native_handle: Option<isize>,
+    ) -> LiveWindowEntry {
+        LiveWindowEntry::new(
+            self.workspace.window_id(),
+            self.workspace.is_main_window(),
+            bounds,
+            self.workspace.clone(),
+            self.snapshot_layout_metrics(),
+        )
+        .with_normal_bounds(normal_bounds)
+        .with_native_handle(native_handle)
+    }
+
+    /// 由多窗宿主在每步实时拖拽、提交或回滚后将最新 `Workspace` 与 `2px` 插入线回写至本窗口壳。
+    pub fn sync_workspace_from_live_drag(
+        &mut self,
+        workspace: Workspace,
+        insert_indicator: Option<LayoutRect>,
+        forbid_cursor: bool,
+    ) {
+        self.workspace = workspace;
+        self.live_insert_indicator = insert_indicator;
+        self.vertical_insert_indicator_y = if self.workspace.policy().vertical_tabs {
+            insert_indicator.map(|rect| rect.y as f32)
+        } else {
+            None
+        };
+        self.dock_forbid_cursor_active = forbid_cursor;
+        self.active_hud_spec = None;
     }
 
     /// 只读查询最近一次实时停靠状态机产出的单步结果。
@@ -1459,9 +1589,9 @@ impl WorkspaceWindowShell {
         resolve_title_bar_drag_mode(self.live_window_count).uses_software_drag()
     }
 
-    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
+    /// 导出当前窗口的冻结快照布局指标，供多窗协调器统一仲裁。
     #[must_use]
-    pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
+    pub fn snapshot_layout_metrics(&self) -> SnapshotLayoutMetrics {
         let fused = self.is_shell_fused();
         let tab_bar_height_dp = if fused {
             f64::from(self.config.fused_title_bar_height)
@@ -1478,24 +1608,27 @@ impl WorkspaceWindowShell {
         } else {
             0.0
         };
+        SnapshotLayoutMetrics {
+            tab_bar_height_dp,
+            nested_inset_dp: 0.0,
+            top_chrome_offset_dp,
+            nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
+            right_controls_reserve_dp,
+            tab_min_width_dp: self.config.min_tab_width,
+            tab_max_width_dp: self.config.max_tab_width,
+            vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
+        }
+    }
+
+    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
+    #[must_use]
+    pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
         WorkspaceWindowDescriptor::new(
             self.workspace.window_id(),
             self.workspace.is_main_window(),
             bounds,
             self.workspace.clone(),
-            SnapshotLayoutMetrics {
-                tab_bar_height_dp,
-                nested_inset_dp: 0.0,
-                top_chrome_offset_dp,
-                nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
-                right_controls_reserve_dp,
-                tab_min_width_dp: self.config.min_tab_width,
-                tab_max_width_dp: self.config.max_tab_width,
-                vertical_strip_width_dp: self
-                    .workspace
-                    .policy()
-                    .effective_vertical_strip_width_dp(),
-            },
+            self.snapshot_layout_metrics(),
         )
     }
 
@@ -1707,6 +1840,7 @@ impl WorkspaceWindowShell {
         }
 
         self.clock_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
+        self.window_scale_factor = ctx.effective_scale();
 
         match event {
             AppEvent::Tick { dt } => {
@@ -3586,6 +3720,24 @@ impl WorkspaceWindowShell {
             // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块与预览边框，
             //     仅在标签栏内保留 2px 主题色插入线，禁止态由 `CursorKind::NotAllowed` 表达。
             // ----------------------------------------------------------------
+            if !vertical_tabs
+                && let Some(ind) = self.live_insert_indicator
+                && ind.width > 0.0
+                && ind.height > 0.0
+            {
+                let ind_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(
+                        ind.x as f32,
+                        ind.y as f32,
+                        ind.width as f32,
+                        ind.height as f32,
+                    )
+                    .fill(u32::from(Token::PRIMARY.raw()))
+                    .radius(1.0)
+                    .z_index(i32::from(WorkspaceZLayer::DockingOverlay.z_base()));
+                root_ui.container(mix_key(shell_root_key, 0x4C49_4E44), ind_desc, |_| {});
+            }
 
             // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
@@ -3791,41 +3943,7 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // ----------------------------------------------------------------
-            // L5：顶层拖拽反馈胶囊（DragFeedbackHud，严格非交互穿透）
-            // ----------------------------------------------------------------
-            if let Some(hud_spec) = self.active_hud_spec.clone() {
-                let hud_layout = build_drag_hud_layout(&hud_spec);
-                let hud_rect = self.active_hud_rect.unwrap_or_else(|| {
-                    let cursor = self
-                        .last_pointer_pos
-                        .unwrap_or(Vec2::new(viewport.width() * 0.5, viewport.height() * 0.5));
-                    position_drag_hud_rect(
-                        cursor,
-                        hud_layout.preferred_size,
-                        &[viewport],
-                        DRAG_HUD_CURSOR_OFFSET,
-                    )
-                });
-                let hud_z = WorkspaceZLayer::ModalPopup.z_base();
-                let hud_desc = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(
-                        hud_rect.origin.x,
-                        hud_rect.origin.y,
-                        hud_rect.width().max(1.0),
-                        hud_rect.height().max(1.0),
-                    )
-                    .z_index(i32::from(hud_z));
-                root_ui.add_with_layout(
-                    mix_key(shell_root_key, 0x4448_5544),
-                    hud_desc,
-                    DragFeedbackHudOverlayWidget {
-                        spec: hud_spec,
-                        z: hud_z,
-                    },
-                );
-            }
+            // 工作区实时拖拽已按 ADR-0067 全面废除壳内 DragFeedbackHud 与 TearOutPreview 渲染。
         });
     }
 
@@ -5242,7 +5360,7 @@ impl WorkspaceWindowShell {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let step = coord.commit_live_tab_drag();
-            let final_windows = coord.last_live_windows().map(|w| w.to_vec());
+            let final_windows = Some(coord.take_last_live_windows());
             (step, final_windows)
         };
         if let Some(windows) = final_windows {
@@ -5286,48 +5404,55 @@ impl WorkspaceWindowShell {
         if session.color_group_id.is_none()
             && let Some(drop_outcome) = slow_drag_outcome
         {
-            match drop_outcome {
-                SlowDragDropOutcome::FormNewColorGroup { .. } => {
-                    let (next_idx, title) = self
-                        .workspace
-                        .root()
-                        .find_group(session.group_id)
-                        .map_or((0, "Group 1".to_owned()), |g| {
-                            let count = g.color_groups.len();
-                            (count, format!("Group {}", count + 1))
-                        });
-                    let presets = TabGroupColor::presets();
-                    let color = presets[next_idx % presets.len()];
-                    if let Ok(Some(new_cg_id)) = self.workspace.apply_slow_drag_drop_outcome(
-                        session.group_id,
-                        drop_outcome,
-                        title,
-                        color,
-                    ) {
-                        let _ = self.open_color_group_editor_for(
-                            session.group_id,
-                            new_cg_id,
-                            session.current_pos,
-                        );
-                    }
-                }
-                SlowDragDropOutcome::JoinColorGroup { .. }
-                | SlowDragDropOutcome::LeaveColorGroup { .. } => {
-                    let _ = self.workspace.apply_slow_drag_drop_outcome(
-                        session.group_id,
-                        drop_outcome,
-                        "",
-                        TabGroupColor::Blue,
-                    );
-                }
-                SlowDragDropOutcome::Reorder { .. } => {}
-            }
+            self.apply_slow_drag_group_commit(session, drop_outcome);
         }
         true
     }
 
+    fn apply_slow_drag_group_commit(
+        &mut self,
+        session: ShellTabDragSession,
+        drop_outcome: SlowDragDropOutcome,
+    ) {
+        match drop_outcome {
+            SlowDragDropOutcome::FormNewColorGroup { .. } => {
+                let (next_idx, title) = self.workspace.root().find_group(session.group_id).map_or(
+                    (0, "Group 1".to_owned()),
+                    |g| {
+                        let count = g.color_groups.len();
+                        (count, format!("Group {}", count + 1))
+                    },
+                );
+                let presets = TabGroupColor::presets();
+                let color = presets[next_idx % presets.len()];
+                if let Ok(Some(new_cg_id)) = self.workspace.apply_slow_drag_drop_outcome(
+                    session.group_id,
+                    drop_outcome,
+                    title,
+                    color,
+                ) {
+                    let _ = self.open_color_group_editor_for(
+                        session.group_id,
+                        new_cg_id,
+                        session.current_pos,
+                    );
+                }
+            }
+            SlowDragDropOutcome::JoinColorGroup { .. }
+            | SlowDragDropOutcome::LeaveColorGroup { .. } => {
+                let _ = self.workspace.apply_slow_drag_drop_outcome(
+                    session.group_id,
+                    drop_outcome,
+                    "",
+                    TabGroupColor::Blue,
+                );
+            }
+            SlowDragDropOutcome::Reorder { .. } => {}
+        }
+    }
+
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
-        self.tab_drag = None;
+        let _had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
@@ -5364,7 +5489,7 @@ impl WorkspaceWindowShell {
                     let _ = coord.cancel_active_drag(reason);
                     (
                         coord.take_last_live_rollback(),
-                        coord.last_live_windows().map(|w| w.to_vec()),
+                        Some(coord.take_last_live_windows()),
                     )
                 } else {
                     (None, None)

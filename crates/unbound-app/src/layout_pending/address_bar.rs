@@ -4,7 +4,6 @@ use super::EmitCtx;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
-use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use unbound_gpu::data::GpuClipNode;
@@ -13,14 +12,13 @@ use unbound_math::Rect;
 impl<A: Application> AppRuntime<A> {
     /// 发射双模路径地址栏并同步本帧交互几何缓存。
     #[inline(never)]
-    pub(super) fn emit_address_bar(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::AddressBar {
-            desc,
-            state: bar_state,
-        } = &entry.spec
-        else {
-            return;
-        };
+    pub(super) fn emit_address_bar(
+        &mut self,
+        entry: &PendingWidget,
+        ctx: EmitCtx,
+        desc: &unbound_widgets::AddressBarDesc,
+        bar_state: &unbound_widgets::AddressBarState,
+    ) {
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
@@ -133,12 +131,16 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
-                &desc,
-                bar_state.breadcrumb_dropdown_anchor,
-                bar_state.breadcrumb_dropdown_scroll,
-                bar_state.editing,
-            ) {
+            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout_for_state(&desc, bar_state)
+            {
+                if bdd.search_box_rect.is_some()
+                    && address_bar_sub_node(
+                        entry.key,
+                        AddressBarHitKind::BreadcrumbDropdownSearchBox,
+                    ) == key
+                {
+                    return Some(AddressBarHitKind::BreadcrumbDropdownSearchBox);
+                }
                 for &(item_idx, _) in &bdd.visible_items {
                     let item_kind = AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
                     if address_bar_sub_node(entry.key, item_kind) == key {
@@ -158,7 +160,7 @@ impl<A: Application> AppRuntime<A> {
             }
             None
         };
-        let mut effective_state = (**bar_state).clone();
+        let mut effective_state = bar_state.clone();
         if effective_state.hovered_hit.is_none() {
             effective_state.hovered_hit = resolve_sub_hit(self.ctx.hovered);
         }
@@ -333,102 +335,80 @@ impl<A: Application> AppRuntime<A> {
         );
         self.collector.pop_clip();
 
-        // 面包屑内置子目录/命名空间下拉浮层文本：按独立裁剪作用域绘制，支持当前段加粗与空态提示
-        if !state.disabled {
-            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
-                &desc,
-                effective_state.breadcrumb_dropdown_anchor,
-                effective_state.breadcrumb_dropdown_scroll,
-                effective_state.editing,
-            ) {
-                let mut bdd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> = Vec::new();
-                if let Some(empty_r) = bdd.empty_rect {
-                    let text_r = Rect::new(
-                        empty_r.origin.x + 8.0,
-                        empty_r.origin.y,
-                        (empty_r.width() - 16.0).max(0.0),
-                        empty_r.height().max(0.0),
+        // 面包屑内置子目录/命名空间下拉浮层文本：
+        // 空态文案与过滤高亮文本已由 `emit_address_bar_chrome_with_shaper` 直接在同层浮层塑形绘制，
+        // 仅非过滤且非空态时由宿主按最新状态布局绘制全量条目文本，杜绝重影错位与空态双绘。
+        if !state.disabled
+            && let Some(bdd) =
+                layout.compute_breadcrumb_dropdown_layout_for_state(&desc, &effective_state)
+            && bdd.empty_rect.is_none()
+            && !effective_state.is_breadcrumb_dropdown_filtering()
+        {
+            let mut bdd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> = Vec::new();
+            let bdd_has_any_icon = desc
+                .breadcrumb_dropdown_items
+                .iter()
+                .any(|item| item.widget_icon != unbound_widgets::WidgetIcon::None);
+            for &(item_idx, row_r) in &bdd.visible_items {
+                if let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx) {
+                    let row_layout = unbound_widgets::compute_dropdown_row_content_layout(
+                        row_r,
+                        bdd_has_any_icon,
+                        item.trailing_icon.is_some(),
+                        false,
                     );
-                    if text_r.width() > 0.0 && !desc.breadcrumb_dropdown_empty_label.is_empty() {
-                        let shaped = text_ctx.shape_line(
-                            &desc.breadcrumb_dropdown_empty_label,
-                            text_r,
-                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                            400,
-                            unbound_widgets::AlignX::Left,
-                            unbound_widgets::AlignY::Middle,
-                        );
-                        if !shaped.is_empty() {
-                            bdd_runs.push((shaped, 1.0));
-                        }
-                    }
-                } else {
-                    let bdd_has_any_icon = desc
-                        .breadcrumb_dropdown_items
-                        .iter()
-                        .any(|item| item.widget_icon != unbound_widgets::WidgetIcon::None);
-                    for &(item_idx, row_r) in &bdd.visible_items {
-                        if let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx) {
-                            let row_layout = unbound_widgets::compute_dropdown_row_content_layout(
-                                row_r,
-                                bdd_has_any_icon,
-                                item.trailing_icon.is_some(),
-                                false,
-                            );
-                            let text_r = row_layout.text_rect;
-                            if text_r.width() > 0.0 && !item.label.is_empty() {
-                                let weight = if item.is_current { 600 } else { 400 };
-                                let elided = unbound_widgets::elide_text_with_measure(
-                                    &item.label,
-                                    text_r.width(),
-                                    unbound_widgets::ElideMode::End,
-                                    |candidate| {
-                                        text_ctx
-                                            .measure_line(
-                                                candidate,
-                                                unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                weight,
-                                            )
-                                            .x
-                                    },
-                                );
-                                if !elided.display.is_empty() {
-                                    let shaped = text_ctx.shape_line(
-                                        &elided.display,
-                                        text_r,
+                    let text_r = row_layout.text_rect;
+                    if text_r.width() > 0.0 && !item.label.is_empty() {
+                        let weight = if item.is_current { 600 } else { 400 };
+                        let elided = unbound_widgets::elide_text_with_measure(
+                            &item.label,
+                            text_r.width(),
+                            unbound_widgets::ElideMode::End,
+                            |candidate| {
+                                text_ctx
+                                    .measure_line(
+                                        candidate,
                                         unbound_widgets::ADDRESS_BAR_FONT_SIZE,
                                         weight,
-                                        unbound_widgets::AlignX::Left,
-                                        unbound_widgets::AlignY::Middle,
-                                    );
-                                    if !shaped.is_empty() {
-                                        bdd_runs.push((shaped, item.opacity));
-                                    }
-                                }
+                                    )
+                                    .x
+                            },
+                        );
+                        if !elided.display.is_empty() {
+                            let shaped = text_ctx.shape_line(
+                                &elided.display,
+                                text_r,
+                                unbound_widgets::ADDRESS_BAR_FONT_SIZE,
+                                weight,
+                                unbound_widgets::AlignX::Left,
+                                unbound_widgets::AlignY::Middle,
+                            );
+                            if !shaped.is_empty() {
+                                bdd_runs.push((shaped, item.opacity));
                             }
                         }
                     }
                 }
-                let bdd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = bdd_runs
-                    .iter()
-                    .map(|(quads, opacity)| (quads.as_slice(), *opacity))
-                    .collect();
-                let bdd_text_out = unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
-                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key),
-                    bdd.popup_rect,
-                    &bdd_run_slices,
-                    state.disabled || bdd.empty_rect.is_some(),
-                );
-                push_resolved_widget_output(
-                    &mut self.collector,
-                    entry.key ^ 0x4142_5458_0004,
-                    bdd_text_out,
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    raster_scale,
-                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-                );
             }
+            let bdd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = bdd_runs
+                .iter()
+                .map(|(quads, opacity)| (quads.as_slice(), *opacity))
+                .collect();
+            let bdd_text_out = unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
+                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key),
+                bdd.popup_rect,
+                &bdd_run_slices,
+                state.disabled,
+            );
+            push_resolved_widget_output(
+                &mut self.collector,
+                entry.key ^ 0x4142_5458_0004,
+                bdd_text_out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
         }
 
         // 下拉浮层条目文本：仅在历史或补全浮层展开时按独立裁剪作用域绘制

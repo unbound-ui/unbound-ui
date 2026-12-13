@@ -134,6 +134,8 @@ pub struct Canvas<'a> {
     snap: bool,
     /// 当前是否启用高对比度主题（透传至 `IconEmitContext::with_high_contrast`）。
     high_contrast: bool,
+    /// 当前帧表面材质解析上下文（透传至 `SurfaceChrome::resolve`，ADR-0085）。
+    surface_context: unbound_widgets::SurfaceContext,
     static_ids: u64,
     /// 每个控件拥有的图元范围。
     node_spans: FxHashMap<u64, (u32, u32)>,
@@ -192,6 +194,7 @@ impl<'a> Canvas<'a> {
             scale: scale.max(0.25),
             snap,
             high_contrast: false,
+            surface_context: unbound_widgets::SurfaceContext::default(),
             static_ids: 0,
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
@@ -202,6 +205,13 @@ impl<'a> Canvas<'a> {
     #[must_use]
     pub fn with_shared_icon_atlas(mut self, icon_atlas: &'a mut unbound_icons::IconAtlas) -> Self {
         self.shared_icon_atlas = Some(icon_atlas);
+        self
+    }
+
+    /// 设置当前帧表面材质解析上下文（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_context(mut self, ctx: unbound_widgets::SurfaceContext) -> Self {
+        self.surface_context = ctx;
         self
     }
 
@@ -843,6 +853,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn control_output(&mut self, node: u64, output: &WidgetOutput) {
+        let _ = self.control_output_with_prim_start(node, output);
+    }
+
+    /// 发射控件输出并返回 `output.primitives` 在场景图元表中的真实起始索引（跳过前置 `surfaces`，不含尾部 `icons`）。
+    pub fn control_output_with_prim_start(&mut self, node: u64, output: &WidgetOutput) -> usize {
         let start = self.scene.primitives.len();
         let payload_base = self.scene.payloads.len() as u32;
         let outer_clip_idx = self.clip_index();
@@ -862,6 +877,34 @@ impl<'a> Canvas<'a> {
             }
             Some(base)
         };
+        // 按与 `SceneCollector::push_with_owner` 一致的顺序前置解析 `output.surfaces`，
+        // 将解析出的底板图元写入 `scene.primitives` 并将背板模糊请求记录到 `scene.backdrops`。
+        if !output.surfaces.is_empty() {
+            for mut chrome in output.surfaces.iter().copied() {
+                if chrome.node == 0 {
+                    chrome.node = node;
+                }
+                let resolved = chrome.resolve(self.surface_context);
+                let mut first_surface_z = None;
+                for mut primitive in resolved.primitives {
+                    let prim_z = self.next_z();
+                    if first_surface_z.is_none() {
+                        first_surface_z = Some(prim_z);
+                    }
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(prim_z, primitive.opacity());
+                    if primitive.clip_idx == CLIP_NONE {
+                        primitive.clip_idx = outer_clip_idx;
+                    }
+                    self.scene.primitives.push(primitive);
+                }
+                if let Some(mut backdrop) = resolved.backdrop {
+                    backdrop.z = first_surface_z.unwrap_or(self.z);
+                    self.scene.backdrops.push(backdrop);
+                }
+            }
+        }
+        let primitives_start = self.scene.primitives.len();
         for mut primitive in output.primitives.iter().copied() {
             primitive.z_and_opacity =
                 GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
@@ -924,6 +967,111 @@ impl<'a> Canvas<'a> {
             }
             self.glyphs_emitted += icon_payloads.len();
             self.scene.payloads.extend(icon_payloads);
+        }
+        if !output.overlays.is_empty() {
+            let mut toast_split_z: Option<u16> = None;
+            for ov in &output.overlays {
+                let ov_clip = outer_clip_idx;
+                if let Some(mut chrome) = ov.surface_chrome {
+                    if chrome.node == 0 {
+                        chrome.node = node;
+                    }
+                    let resolved = chrome.resolve(self.surface_context);
+                    let mut first_surface_z = None;
+                    for mut primitive in resolved.primitives {
+                        let prim_z = self.next_z();
+                        if first_surface_z.is_none() {
+                            first_surface_z = Some(prim_z);
+                        }
+                        primitive.z_and_opacity =
+                            GpuPrimitiveInstance::pack_z_opacity(prim_z, primitive.opacity());
+                        if primitive.clip_idx == CLIP_NONE {
+                            primitive.clip_idx = ov_clip;
+                        }
+                        self.scene.primitives.push(primitive);
+                    }
+                    if let Some(mut backdrop) = resolved.backdrop {
+                        let z = if ov.kind == unbound_widgets::overlay::OverlayKind::Toast {
+                            *toast_split_z.get_or_insert_with(|| first_surface_z.unwrap_or(self.z))
+                        } else {
+                            first_surface_z.unwrap_or(self.z)
+                        };
+                        backdrop.z = z;
+                        self.scene.backdrops.push(backdrop);
+                    }
+                }
+                let ov_payload_base = self.scene.payloads.len() as u32;
+                for mut primitive in ov.primitives.iter().copied() {
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
+                    if ov_payload_base != 0 && WidgetOutput::primitive_uses_payload(&primitive) {
+                        primitive.extra_payload_idx =
+                            primitive.extra_payload_idx.saturating_add(ov_payload_base);
+                    }
+                    if primitive.clip_idx == CLIP_NONE {
+                        primitive.clip_idx = ov_clip;
+                    }
+                    self.scene.primitives.push(primitive);
+                }
+                self.scene.payloads.extend(ov.payloads.iter().copied());
+                self.glyphs_emitted += ov.payloads.len();
+                if !ov.icons.is_empty() {
+                    let mut icon_cmds = ov.icons.clone();
+                    let mut icon_prims = Vec::new();
+                    let mut icon_payloads = Vec::new();
+                    let scale = self.labels.raster_scale();
+                    let labels = &mut *self.labels;
+                    let mut text_ctx = unbound_widgets::TextCtx {
+                        engine: &mut labels.engine,
+                        cache: &mut labels.cache,
+                        atlas_clock: 0,
+                        raster_scale: scale,
+                        caret_blink_visible: true,
+                    };
+                    let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+                        unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+                    };
+                    let mut shaper = |glyph: &str, target: Rect, size: f32| {
+                        text_ctx.shape_symbol_glyph(glyph, target, size)
+                    };
+                    let icon_atlas = self
+                        .shared_icon_atlas
+                        .as_deref_mut()
+                        .unwrap_or(&mut labels.icon_atlas);
+                    let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
+                        .with_high_contrast(self.high_contrast)
+                        .with_system_extractor(&extractor)
+                        .with_symbol_shaper(&mut shaper);
+                    icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
+                    let icon_payload_base = self.scene.payloads.len() as u32;
+                    for mut primitive in icon_prims {
+                        primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                            self.next_z(),
+                            primitive.opacity(),
+                        );
+                        if icon_payload_base != 0
+                            && WidgetOutput::primitive_uses_payload(&primitive)
+                        {
+                            primitive.extra_payload_idx = primitive
+                                .extra_payload_idx
+                                .saturating_add(icon_payload_base);
+                        }
+                        if primitive.clip_idx == CLIP_NONE {
+                            primitive.clip_idx = ov_clip;
+                        }
+                        self.scene.primitives.push(primitive);
+                    }
+                    self.glyphs_emitted += icon_payloads.len();
+                    self.scene.payloads.extend(icon_payloads);
+                }
+                for (sub_key, sub_a11y) in ov.a11y.iter().cloned() {
+                    self.semantics.upsert(sub_key, sub_a11y);
+                    if node != 0 {
+                        self.semantics.reparent(sub_key, node);
+                    }
+                    self.a11y_nodes.push(sub_key);
+                }
+            }
         }
         if node != 0 {
             self.record_span(node, start);
@@ -1050,6 +1198,7 @@ impl<'a> Canvas<'a> {
         if let Some(spec) = output.focus_visual {
             self.focus_visuals.push(spec);
         }
+        primitives_start
     }
 
     /// 绘制真实组件的输出并记录其发射器已运行。
@@ -1059,8 +1208,18 @@ impl<'a> Canvas<'a> {
     /// 确实运行了真实的 `unbound-widgets` 发射器而非手绘替身。
     ///
     pub fn widget_output(&mut self, id: WidgetCatalogId, node: u64, output: &WidgetOutput) {
+        let _ = self.widget_output_with_prim_start(id, node, output);
+    }
+
+    /// 绘制真实组件输出并返回 `output.primitives` 写入前的真实起始索引（跳过前置 `surfaces`，不含尾部 `icons`）。
+    pub fn widget_output_with_prim_start(
+        &mut self,
+        id: WidgetCatalogId,
+        node: u64,
+        output: &WidgetOutput,
+    ) -> usize {
         self.emitted_widgets.insert(id);
-        self.control_output(node, output);
+        self.control_output_with_prim_start(node, output)
     }
 
     /// 本帧实际运行的真实组件发射器。

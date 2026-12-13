@@ -469,6 +469,19 @@ impl ProxySettingsView {
     }
 }
 
+/// 镜像路由策略模式（控制区域感知、直连原站与镜像优先策略）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRoutingMode {
+    /// 自动模式（默认）：按区域与代理状态智能决定直连原站或测速优选镜像。
+    #[default]
+    Auto,
+    /// 仅直连原站（忽略所有镜像规则，直接请求原始地址）。
+    DirectOnly,
+    /// 镜像优先（始终优先通过已启用镜像节点，失败时按规则回退原站）。
+    MirrorFirst,
+}
+
 /// 网络设置模块纯内存状态（Layer 1 零 I/O）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -477,6 +490,8 @@ pub struct NetworkSettingsState {
     pub profile_mode: NetworkProfileMode,
     /// 代理配置视图态。
     pub proxy: ProxySettingsView,
+    /// 镜像路由策略模式（默认 `Auto` 区域与测速自动优选）。
+    pub mirror_routing_mode: MirrorRoutingMode,
     /// URL 镜像重写规则列表（默认空列表，严守零硬编码域名）。
     pub mirror_rules: Vec<MirrorRuleView>,
     /// 当前表单草稿是否包含未保存修改（不序列化）。

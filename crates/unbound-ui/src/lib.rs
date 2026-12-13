@@ -18,6 +18,7 @@ pub mod layout;
 pub mod navigation;
 pub mod settings;
 pub mod text;
+pub mod welcome;
 
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
@@ -78,16 +79,29 @@ pub use unbound_app::splash::{
     StartupHandle,
 };
 pub use unbound_widgets as widgets;
-pub use unbound_widgets::ergonomics::UiWidget;
+pub use unbound_widgets::ergonomics::{
+    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+pub use welcome::{
+    DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+    DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WELCOME_CLOSE_BUTTON_KEY,
+    WELCOME_PRIMARY_ACTION_KEY, WELCOME_SCROLL_PERSIST_KEY, WELCOME_SECONDARY_ACTION_KEY,
+    WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder, WelcomeBadgeTone, WelcomeCardInteraction,
+    WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig, WelcomeHero, WelcomeLayoutMode,
+    WelcomePageModel, WelcomeQuickAction, WelcomeRenderHooks, WelcomeSection, WelcomeStrings,
+    WelcomeViewConfig, WelcomeViewState, apply_welcome_event, decode_action_key, encode_action_key,
+    render_welcome_view, resolve_welcome_columns,
+};
 
 pub use unbound_app::{
-    ActiveLeaseInfo, ByteBudgetLru, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
+    ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
     FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, PathPickerDialogOptions,
-    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion, SemanticRegionSpace,
-    TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
-    launch_options, path_picker_labels, strip_framework_args,
+    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, OperationSilenceGuard,
+    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
+    ResourceRegistry, ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion,
+    SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode,
+    TextOverflow, WrappedTextDesc, app_args, is_headless_requested, launch_options,
+    path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -106,7 +120,13 @@ pub use unbound_platform::{
     WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
     is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
 };
-pub use unbound_text::{SpanColor, ansi, syntax};
+pub use unbound_text::{
+    FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
+    SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, SpanColor, TextSpan, TextStyle,
+    ansi, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
+    global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
+    set_global_shuangpin_scheme, syntax,
+};
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
@@ -257,5 +277,43 @@ mod reexport_tests {
             store.window_close_action(),
             Some(super::PROMPT_ACTION_WINDOW_CLOSE_EXIT)
         );
+    }
+
+    #[test]
+    fn facade_reexports_standard_dialogs_wrapped_text_and_safe_insets_types() {
+        let dialog = super::StandardAlertDialog::new(0xD101, "Confirm", "Proceed?");
+        assert_eq!(dialog.title, "Confirm");
+        let modal = super::StandardModal::new(0xD102, unbound_app::ModalSizePreset::Md);
+        assert_eq!(modal.key, 0xD102);
+        let wrapped = super::WrappedTextDesc::new(
+            "Long text",
+            unbound_text::TextStyle::sized(14.0),
+            super::Token::TEXT_PRIMARY,
+            240.0,
+        );
+        assert_eq!(wrapped.text, "Long text");
+        assert_eq!(super::Edges::ZERO.top, 0.0);
+        assert_eq!(
+            super::LayoutDirection::default(),
+            super::LayoutDirection::Ltr
+        );
+    }
+
+    #[test]
+    fn facade_reexports_welcome_subsystem_types_and_view_entrypoints() {
+        let model = super::WelcomePageModel::new(super::WelcomeHero::new("App", "Welcome"))
+            .with_section(super::WelcomeSection::new("s1", "Start").with_card(
+                super::WelcomeCardItem::toggle("c1", "Option", "Desc", false),
+            ));
+        let state = super::WelcomeViewState::from_model(&model);
+        assert_eq!(state.layout_mode, super::WelcomeLayoutMode::WorkspaceTab);
+        assert_eq!(
+            super::resolve_welcome_columns(1200.0, super::DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT),
+            2
+        );
+        let strings = super::WelcomeStrings::for_locale(super::Locale::EnUs);
+        assert!(!strings.primary_action_label.is_empty());
+        let _cfg = super::WelcomeViewConfig::new(super::Locale::EnUs);
+        let _hooks = super::NoopWelcomeHooks;
     }
 }

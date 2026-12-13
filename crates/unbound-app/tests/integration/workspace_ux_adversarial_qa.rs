@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason, EventOutcome,
-    GhostPurpose, Modifiers, MultiWindowCoordinator, TearOutFrameSnapshot, ViewBuilder,
+    GhostPurpose, Modifiers, MultiWindowCoordinator, ViewBuilder,
     WORKSPACE_SHELL_BASE_KEY, WatchdogTickInput, WatchdogVerdict, WindowCommand,
     WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceShellConfig, WorkspaceTabMeta,
     WorkspaceWindowShell, mix_key,
@@ -22,9 +22,8 @@ use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_widgets::{
-    DragFeedbackHudSpec, DragHudTone, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH,
-    WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer, build_drag_hud_layout, format_unnamed_nested_title,
-    workspace_tab_card_node, workspace_tab_close_node,
+    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer,
+    format_unnamed_nested_title, workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, EscCancelStep, LastTabPolicy,
@@ -322,22 +321,6 @@ fn prim_overlaps_rect(prim: &unbound_gpu::data::GpuPrimitiveInstance, rect: Rect
     px1 >= rect.origin.x && px0 <= rect.max().x && py1 >= rect.origin.y && py0 <= rect.max().y
 }
 
-/// 构造非纯色棋盘格 RGBA8 帧快照。
-fn make_checkerboard_snapshot(width: u32, height: u32) -> TearOutFrameSnapshot {
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let dark = ((x / 4) + (y / 4)) % 2 == 0;
-            if dark {
-                rgba.extend_from_slice(&[28, 42, 68, 255]);
-            } else {
-                rgba.extend_from_slice(&[220, 148, 64, 255]);
-            }
-        }
-    }
-    TearOutFrameSnapshot::new(width, height, rgba).expect("valid checkerboard snapshot")
-}
-
 /// 构造用于验证幽灵窗与看门狗的无头 `MultiWindowCoordinator`。
 fn make_headless_multi_window() -> (MultiWindowCoordinator<EmptyHostApp>, PlatformWindowId) {
     let primary_cfg = WindowConfig {
@@ -353,19 +336,6 @@ fn make_headless_multi_window() -> (MultiWindowCoordinator<EmptyHostApp>, Platfo
     let main_id = PlatformWindowId(1);
     mw.register_headless_window(main_id, primary_cfg);
     (mw, main_id)
-}
-
-/// 从 `DragFeedbackHudSpec::TabDrag` 的面包屑字符串中解析当前高亮层索引（`[Segment]`）。
-fn active_breadcrumb_index(spec: &DragFeedbackHudSpec) -> Option<usize> {
-    match spec {
-        DragFeedbackHudSpec::TabDrag {
-            hierarchy_breadcrumb,
-            ..
-        } => hierarchy_breadcrumb
-            .iter()
-            .position(|seg| seg.starts_with('[') && seg.ends_with(']')),
-        _ => None,
-    }
 }
 
 // ============================================================================
@@ -521,12 +491,11 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
 }
 
 // ============================================================================
-// 用例 2：起拖即常驻按键引导 HUD（无需先按 Alt）+ 多层切层提示 + 全单例嵌套按 Ctrl 退化提示
+// 用例 2：实时拖拽全链路零 HUD / 零 TearOutPreview 幽灵窗与全单例按 Ctrl 退化校验
 // ============================================================================
 #[test]
-fn qa_02_persistent_drag_hud_key_hints_nested_step_hint_and_singleton_degrade() {
+fn qa_02_live_drag_zero_hud_zero_ghost_and_singleton_ctrl_degrade() {
     let (mut ws, root_gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
-    // 增加一个带分屏的嵌套工作台（提供多层嵌套区）以及一个全单例嵌套工作台。
     let (nested_multi_slot, inner_gid) = ws
         .create_nested_workbench(
             root_gid,
@@ -557,7 +526,7 @@ fn qa_02_persistent_drag_hud_key_hints_nested_step_hint_and_singleton_degrade() 
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 不按任何修饰键，真实指针起拖普通 Tab 0（停留在标签带附近）。
+    // 1. 真实指针起拖普通 Tab 0：必须直通 LiveTabDragSession，绝不渲染 DragFeedbackHud 与幽灵窗。
     let tab0_start = tab_body_point(&rt, root_gid, slots[0]);
     real_drag_to(
         &mut rt,
@@ -566,56 +535,29 @@ fn qa_02_persistent_drag_hud_key_hints_nested_step_hint_and_singleton_degrade() 
     );
     {
         let shell = rt.app().shell.borrow();
-        let hud = shell
-            .active_drag_hud()
-            .expect("DragFeedbackHud must be rendered immediately on drag start without Alt");
-        match hud {
-            DragFeedbackHudSpec::TabDrag { key_hints, .. } => {
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Alt Nest")),
-                    "expected 'Alt Nest' in key_hints, got {key_hints:?}"
-                );
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Ctrl Copy")),
-                    "expected 'Ctrl Copy' in key_hints, got {key_hints:?}"
-                );
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Esc Cancel")),
-                    "expected 'Esc Cancel' in key_hints, got {key_hints:?}"
-                );
-            }
-            other => panic!("expected TabDrag HUD spec, got {other:?}"),
-        }
+        assert!(
+            shell.active_drag_hud().is_none(),
+            "ADR-0067 workspace live drag must NEVER render DragFeedbackHud"
+        );
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        assert!(coord.live_tab_drag_session().is_some());
+        assert!(coord.ghost_directive().is_none());
     }
-    // 验证 HUD 控件真实落入场景树并拥有正尺寸矩形。
     let hud_node_key = mix_key(WORKSPACE_SHELL_BASE_KEY, 0x4448_5544);
-    let hud_rect = rt
-        .widget_rect(hud_node_key)
-        .expect("DragFeedbackHud widget must be mounted in rendered scene");
-    assert!(hud_rect.width() > 40.0 && hud_rect.height() >= 32.0);
+    assert!(
+        rt.widget_rect(hud_node_key).is_none(),
+        "DragFeedbackHud widget must NOT be mounted in workspace shell scene"
+    );
 
-    // 2. 拖入多层嵌套区：动态追加 `Wheel/Arrows Level` 提示。
+    // 2. 拖入多层嵌套区：全程维持无 HUD / 无预览框状态，按 Esc 干净回滚。
     rt.pointer_move(Vec2::new(320.0, 320.0));
     rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD inside nested zone");
-        match hud {
-            DragFeedbackHudSpec::TabDrag { key_hints, .. } => {
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Wheel/Arrows Level")),
-                    "dragging over multi-level nested zone must append 'Wheel/Arrows Level', got {key_hints:?}"
-                );
-            }
-            other => panic!("expected TabDrag HUD spec, got {other:?}"),
-        }
-    }
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 3. 拖动全单例嵌套工作台并按住 `Ctrl`：HUD 显示「Singleton cannot copy」退化提示且不开启复制角标。
+    // 3. 拖动全单例嵌套工作台并按住 `Ctrl`：保持无 HUD 且协调器中 duplicate 标志自动退化为 false。
     let singleton_start = tab_body_point(&rt, root_gid, nested_singleton_slot);
-    real_drag_to(&mut rt, singleton_start, Vec2::new(880.0, 320.0));
     rt.key(
         AppKey::Character('\0'),
         true,
@@ -624,42 +566,33 @@ fn qa_02_persistent_drag_hud_key_hints_nested_step_hint_and_singleton_degrade() 
             ..Default::default()
         },
     );
-    rt.frame(1.0 / 60.0);
+    real_drag_to(&mut rt, singleton_start, Vec2::new(880.0, 320.0));
     {
         let shell = rt.app().shell.borrow();
-        let hud = shell
-            .active_drag_hud()
-            .expect("HUD during all-singleton nested Ctrl drag");
-        match hud {
-            DragFeedbackHudSpec::TabDrag {
-                duplicate_copy,
-                key_hints,
-                ..
-            } => {
-                assert!(
-                    !duplicate_copy,
-                    "all-singleton nested workbench must degrade Ctrl copy to move"
-                );
-                assert!(
-                    key_hints
-                        .iter()
-                        .any(|h| h.contains("Singleton cannot copy")),
-                    "HUD must explain singleton copy degradation, got {key_hints:?}"
-                );
-            }
-            other => panic!("expected TabDrag HUD spec, got {other:?}"),
-        }
+        assert!(shell.active_drag_hud().is_none());
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        assert!(
+            matches!(
+                coord.active_drag_kind(),
+                ActiveDragKind::TabDrag {
+                    duplicate: false,
+                    ..
+                }
+            ),
+            "all-singleton nested workbench must degrade Ctrl copy to move, got {:?}",
+            coord.active_drag_kind()
+        );
     }
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 }
 
 // ============================================================================
-// 用例 3：单 Tab 窗口 & 唯 1 嵌套工作台外层整壳拖出守卫（UpgradeToWindowMove）
+// 用例 3：单 Tab 窗口 & 唯 1 嵌套工作台外层整壳拖出守卫（实时整窗移动）
 // ============================================================================
 #[test]
 fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
-    // Part A：窗口仅含 1 个普通 Tab -> 拖出窗外必须升级为 UpgradeToWindowMove。
+    // Part A：窗口仅含 1 个普通 Tab -> 拖出窗外进入非临时真窗整窗移动，绝不生成 TearOutPreview。
     let (ws_single, gid, slots) = make_workspace(1, true, &[10], WorkspacePolicy::default());
     let (app, _) = QaShellApp::new(ws_single, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
@@ -715,7 +648,7 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         );
     }
 
-    // Part B：窗口顶层仅 1 个嵌套工作台（内含 2 Tab），拖动其外层整壳越界 -> 同样升级为 UpgradeToWindowMove。
+    // Part B：窗口顶层仅 1 个嵌套工作台（内含 2 Tab），拖动其外层整壳越界 -> 同样直通整窗移动。
     let root_gid = WorkspaceNodeId::new(1);
     let inner_gid = WorkspaceNodeId::new(2);
     let outer_nested_slot = SlotId::new(10);
@@ -769,11 +702,11 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
 }
 
 // ============================================================================
-// 用例 4：嵌套内层 Tab 拖出 & 整棵嵌套工作台拖出自动拆壳 + 1:1 比例尺寸钳制
+// 用例 4：嵌套内层 Tab 实时拆窗 & 整棵嵌套工作台实时拆窗自动拆壳
 // ============================================================================
 #[test]
 fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportional_bounds() {
-    // Part A：顶层仅 1 个嵌套工作台（内含 3 Tab）-> 拖出其中 1 个内部 Tab 到窗外 -> 允许撕出为单 Tab 副窗。
+    // Part A：顶层仅 1 个嵌套工作台（内含 3 Tab）-> 拖出其中 1 个内部 Tab 到窗外 -> 实时拆出为单 Tab 真窗。
     let root_gid = WorkspaceNodeId::new(1);
     let inner_gid = WorkspaceNodeId::new(2);
     let inner_s1 = SlotId::new(11);
@@ -803,12 +736,6 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
     )
     .expect("workspace");
     let (app, _) = QaShellApp::new(ws, WorkspaceShellConfig::default());
-    app.shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
@@ -862,12 +789,6 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         .expect("activate nested");
 
     let (app2, _) = QaShellApp::new(ws2, WorkspaceShellConfig::default());
-    app2.shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
     let mut rt2 = AppRuntime::new(app2, Vec2::new(1000.0, 640.0));
     rt2.frame(0.0);
 
@@ -903,10 +824,10 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
 }
 
 // ============================================================================
-// 用例 5：TearOutPreview 真实帧快照非空断言与半透明窗口壳渲染
+// 用例 5：实时拆窗零 TearOutPreview 幽灵窗与 Esc 取消原子回滚
 // ============================================================================
 #[test]
-fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
+fn qa_05_live_tear_out_never_spawns_ghost_preview_and_rolls_back_on_esc() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
     let (app, _) = QaShellApp::new(ws, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
@@ -941,7 +862,7 @@ fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
 }
 
 // ============================================================================
-// 用例 6：实时布局预览渲染与 Esc / 右键 / 失焦三路取消零残留
+// 用例 6：无预览实时分屏改树与 Esc / 右键 / 失焦三路取消零残留
 // ============================================================================
 #[test]
 fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_loss() {
@@ -1223,7 +1144,7 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         "pinned tab must emit pin needle Curve glyph inside its card"
     );
 
-    // 2. 把 Pinned 标签 0 拖到分屏右边缘：HUD 显示 `Unpinned`，松手后 `pinned = false` 并发出 `UnpinnedByDrag`。
+    // 2. 把 Pinned 标签 0 拖到分屏右边缘驻留 >80ms 实时分屏：零 HUD，松手后 `pinned = false` 并发出 `UnpinnedByDrag`。
     let pin0_start = tab_body_point(&rt, gid, slots[0]);
     let right_edge = Vec2::new(920.0, 320.0);
     real_drag_to(&mut rt, pin0_start, right_edge);
@@ -1231,19 +1152,10 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     rt.tick(0.120);
     rt.pointer_move(right_edge);
     rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD during pinned drag");
-        match hud {
-            DragFeedbackHudSpec::TabDrag { key_hints, .. } => {
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Unpinned")),
-                    "dragging pinned tab to split edge must show 'Unpinned' HUD hint, got {key_hints:?}"
-                );
-            }
-            other => panic!("expected TabDrag HUD, got {other:?}"),
-        }
-    }
+    assert!(
+        rt.app().shell.borrow().active_drag_hud().is_none(),
+        "workspace live drag must not render DragFeedbackHud"
+    );
     rt.pointer_up(right_edge, PointerButton::Left);
     rt.frame(1.0 / 60.0);
 
@@ -1486,7 +1398,7 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 640.0));
     rt.frame(0.0);
 
-    // 1. 真实起拖 Tab 0 进入嵌套窗格区 -> 按住 Alt 进入嵌套模式。
+    // 1. 真实起拖 Tab 0 进入嵌套窗格区 -> 按住 Alt 尝试嵌套并按 Esc 取消，全程零 HUD。
     let start = tab_body_point(&rt, root_gid, slots[0]);
     let inside_nested = Vec2::new(260.0, 320.0);
     real_drag_to(&mut rt, start, inside_nested);
@@ -1499,73 +1411,13 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
         },
     );
     rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("Alt HUD");
-        let layout = build_drag_hud_layout(hud);
-        assert_eq!(layout.tone, DragHudTone::Nest);
-        assert_eq!(active_breadcrumb_index(hud), Some(0));
-    }
-
-    // 2. 滚轮向上 & 方向键 ↑/↓ 切换嵌套层级。
-    rt.wheel(inside_nested, Vec2::new(0.0, 120.0));
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
+    rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD after wheel up");
-        assert_eq!(
-            active_breadcrumb_index(hud),
-            Some(1),
-            "wheel up must step breadcrumb level from 0 to 1"
-        );
-    }
 
-    rt.key(
-        AppKey::Down,
-        true,
-        Modifiers {
-            alt: true,
-            ..Default::default()
-        },
-    );
-    rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD after ArrowDown");
-        assert_eq!(active_breadcrumb_index(hud), Some(0));
-    }
-
-    rt.key(
-        AppKey::Up,
-        true,
-        Modifiers {
-            alt: true,
-            ..Default::default()
-        },
-    );
-    rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD after ArrowUp");
-        assert_eq!(active_breadcrumb_index(hud), Some(1));
-    }
-
-    // 3. 光标移动 > 72dp：层级自动复位回最深活跃层（index 0）。
-    let moved_far = Vec2::new(inside_nested.x + 90.0, inside_nested.y);
-    rt.pointer_move(moved_far);
-    rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD after >72dp move");
-        assert_eq!(
-            active_breadcrumb_index(hud),
-            Some(0),
-            "moving cursor >72dp must auto-reset nesting level to deepest active level (0)"
-        );
-    }
-
-    // 4. 切换为 Ctrl Copy并拖至右边缘松手 -> 真正调用 `delegate.clone_content` 完成复制！
+    // 2. 按住 Ctrl 拖起普通 Tab 0 至右边缘驻留 >80ms 后松手 -> 实时复制，总叶数 +1 且调用 delegate.clone_content。
     let leaf_before = rt.app().shell.borrow().workspace().total_leaf_tab_count();
+    let cloned_before_copy = handles.cloned.lock().expect("cloned lock").len();
     rt.key(
         AppKey::Character('\0'),
         true,
@@ -1575,31 +1427,29 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
             ..Default::default()
         },
     );
+    let start_copy = tab_body_point(&rt, root_gid, slots[0]);
     let right_edge = Vec2::new(920.0, 320.0);
+    real_drag_to(&mut rt, start_copy, right_edge);
     rt.pointer_move(right_edge);
     rt.tick(0.120);
     rt.pointer_move(right_edge);
     rt.frame(1.0 / 60.0);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("Ctrl copy HUD");
-        assert_eq!(build_drag_hud_layout(hud).tone, DragHudTone::Copy);
-    }
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
     rt.pointer_up(right_edge, PointerButton::Left);
     rt.frame(1.0 / 60.0);
 
-    let cloned_log = handles.cloned.lock().expect("cloned lock").clone();
-    assert!(
-        cloned_log.iter().any(|(src, _)| *src == ContentId::new(10)),
-        "Ctrl+Drop must actually call delegate.clone_content for ContentId(10), log={cloned_log:?}"
-    );
     assert_eq!(
         rt.app().shell.borrow().workspace().total_leaf_tab_count(),
         leaf_before + 1,
-        "Ctrl+Drop must increase total leaf tab count by 1"
+        "Ctrl+Drop live split must increase total leaf tab count by 1"
+    );
+    assert_eq!(
+        handles.cloned.lock().expect("cloned lock").len(),
+        cloned_before_copy + 1,
+        "Ctrl+Drop live split must invoke WorkspaceDelegate::clone_content"
     );
 
-    // 5. 全单例嵌套按住 Ctrl 拖至左边缘松手 -> 退化为移动，绝不调用 clone_content，总叶数不变。
+    // 3. 全单例嵌套按住 Ctrl 拖至左边缘松手 -> 退化为移动，绝不调用 clone_content，总叶数不变。
     let leaf_before_singleton = rt.app().shell.borrow().workspace().total_leaf_tab_count();
     let cloned_count_before = handles.cloned.lock().expect("cloned lock").len();
     let singleton_group = rt
@@ -1612,7 +1462,6 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
         .expect("singleton group");
     let s_start = tab_body_point(&rt, singleton_group, singleton_nested);
     let left_edge = Vec2::new(40.0, 320.0);
-    real_drag_to(&mut rt, s_start, left_edge);
     rt.key(
         AppKey::Character('\0'),
         true,
@@ -1621,6 +1470,7 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
             ..Default::default()
         },
     );
+    real_drag_to(&mut rt, s_start, left_edge);
     rt.pointer_move(left_edge);
     rt.tick(0.120);
     rt.pointer_move(left_edge);
@@ -1888,16 +1738,9 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     let sec_id = PlatformWindowId(2);
     mw.register_headless_window(sec_id, WindowConfig::default());
 
-    // 1. 锁屏中断自愈：真实起拖至窗外 TearOutPreview + 注入帧快照 + 副窗半透明 -> 锁屏看门狗一键清空残留。
+    // 1. 锁屏中断自愈：真实起拖至窗外进入 DetachedLiveWindow + 副窗半透明 -> 锁屏看门狗一键清空残留。
     let start = tab_body_point(&rt, gid, slots[0]);
     let outside = Vec2::new(1240.0, 320.0);
-    rt.app()
-        .shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_tear_out_frame_snapshot(Some(make_checkerboard_snapshot(16, 16)));
     real_drag_to(&mut rt, start, outside);
     mw.sync_window_drag_opacity(sec_id, 0.55);
 
@@ -1914,6 +1757,7 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
             WatchdogVerdict::CancelAndRollback(DragCancelReason::ScreenLocked)
         );
         assert_eq!(coord.active_drag_kind(), ActiveDragKind::None);
+        assert!(coord.live_tab_drag_session().is_none());
     }
     assert!(mw.active_drag_hud().is_none());
     assert!((mw.window_drag_opacity(sec_id) - 1.0).abs() < 1e-4);

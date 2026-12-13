@@ -10,7 +10,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -165,7 +165,8 @@ pub fn emit_items_view(
             continue;
         };
         let selected = desc.selected == Some(index);
-        primitives.push(surface(
+        // 卡片本体保留静态恒宽 1.0px 结构边，选中态绝不向内增厚。
+        primitives.push(outlined(
             item,
             ITEMS_VIEW_RADIUS,
             if disabled {
@@ -177,21 +178,23 @@ pub fn emit_items_view(
             } else {
                 Token::CARD_BG
             },
-            z + 1,
-        ));
-        primitives.push(outlined(
-            item,
-            ITEMS_VIEW_RADIUS,
-            Token::NONE,
             if disabled {
                 Token::NONE
-            } else if selected {
-                Token::PRIMARY
             } else {
                 Token::CARD_BORDER
             },
-            if selected { 2.0 } else { 1.0 },
+            1.0,
             0.0,
+            z + 1,
+        ));
+        // 动态选中选框在静态结构边外侧纯外扩绘制，未选中时透明度为 0 保持图元数恒定。
+        primitives.push(outset_outline(
+            item,
+            ITEMS_VIEW_RADIUS,
+            Token::PRIMARY,
+            2.0,
+            0.0,
+            if !disabled && selected { 1.0 } else { 0.0 },
             z + 2,
         ));
     }
@@ -303,5 +306,40 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn selected_item_keeps_static_border_and_emits_outset_outline() {
+        let d = desc().grid(3).selected(2);
+        let item = d.item_rect(2).expect("item 2");
+        let output = emit_items_view(1, &d, ControlState::default(), &mut []);
+        // 卡片本体保持静态 1.0px 结构边，选中时不向内增厚。
+        let selected_card = output.primitives[1 + 2 * 2];
+        assert_eq!(
+            selected_card.border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(
+            selected_card.border_width,
+            unbound_math::f16::f32_to_f16(1.0)
+        );
+        // 动态选中选框位于卡片与静态结构边外侧。
+        let outline = output.primitives[1 + 2 * 2 + 1];
+        assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (item.origin.x - 2.0)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (item.origin.y - 2.0)).abs() < 1e-3);
+        assert!((outline.size[0] - (item.size.x + 4.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (item.size.y + 4.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([ITEMS_VIEW_RADIUS + 2.0; 4])
+        );
+        // 未选中项的动态选框槽位保持不可见。
+        let idle_outline = output.primitives[1 + 1];
+        assert_eq!(idle_outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(idle_outline.opacity(), 0.0);
     }
 }

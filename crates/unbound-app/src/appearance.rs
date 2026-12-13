@@ -343,7 +343,7 @@ impl WindowAppearance {
             }
         };
 
-        let dark = matches!(theme, ThemeKind::Dark);
+        let dark = matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast);
         let plan = BackdropPlan::derive(BackdropInputs {
             selection,
             windows_build: caps.windows_build,
@@ -401,7 +401,7 @@ impl WindowAppearance {
     ) -> AppearanceDiff {
         // Windows 窗口沉浸式深色模式（DWMWA_USE_IMMERSIVE_DARK_MODE）是所有窗口通用的系统外观，
         // 无论是否开启原生后景材质，深色标记都必须在首帧或主题切换时正常同步并逐帧去重。
-        let target_dark_mode = matches!(theme, ThemeKind::Dark);
+        let target_dark_mode = matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast);
 
         let diff_channel = if target_channel != self.applied_channel {
             Some(target_channel)
@@ -637,5 +637,58 @@ mod tests {
         assert_eq!(fallback.channel, None);
         assert_eq!(fallback.clear_alpha, None);
         assert_eq!(opaque_ledger.applied_clear_alpha(), 1.0);
+    }
+
+    #[test]
+    fn high_contrast_uses_dark_mode_without_light_border_flash() {
+        let caps = AppearanceCaps::new(Some(22631), true, true);
+        let mut ledger = WindowAppearance::new();
+
+        // 初始 Dark + Mica：下发 dark_mode = true。
+        let init = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(init.dark_mode, Some(true));
+        assert_eq!(init.clear_alpha, Some(0.0));
+
+        // 切入 HighContrast + None：保持 dark_mode = true（不反向翻白闪烁）。
+        let to_hc = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::None)),
+            caps,
+            ThemeKind::HighContrast,
+        );
+        assert_eq!(to_hc.dark_mode, None);
+        assert_eq!(to_hc.channel, Some(BackdropChannel::Off));
+        assert_eq!(to_hc.clear_alpha, Some(1.0));
+
+        // 切回 Dark + Mica：依然保持 dark_mode = true。
+        let back_dark = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(back_dark.dark_mode, None);
+        assert_eq!(
+            back_dark.channel,
+            Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica))
+        );
+        assert_eq!(back_dark.clear_alpha, Some(0.0));
+
+        // Light -> HighContrast：正确下发 dark_mode = true。
+        let mut light_ledger = WindowAppearance::new();
+        let light_init = light_ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
+            caps,
+            ThemeKind::Light,
+        );
+        assert_eq!(light_init.dark_mode, Some(false));
+        let light_to_hc = light_ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::None)),
+            caps,
+            ThemeKind::HighContrast,
+        );
+        assert_eq!(light_to_hc.dark_mode, Some(true));
     }
 }

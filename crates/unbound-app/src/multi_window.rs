@@ -191,6 +191,12 @@ impl<A: Application> WindowContext<A> {
     /// 基于给定应用实例与窗口配置创建独立窗口上下文。
     #[must_use]
     pub fn new(app: A, config: &WindowConfig) -> Self {
+        *Self::new_boxed(app, config)
+    }
+
+    /// 直接在堆上构造独立窗口上下文，避免调用方在栈上传递或移动完整 `WindowContext<A>`。
+    #[must_use]
+    pub fn new_boxed(app: A, config: &WindowConfig) -> Box<Self> {
         let (w, h) = (config.width.max(1), config.height.max(1));
         let viewport = Vec2::new(w as f32, h as f32);
         let initial_outer_bounds = match config.position {
@@ -221,7 +227,7 @@ impl<A: Application> WindowContext<A> {
             }
             _ => config.surface_alpha,
         };
-        Self {
+        Box::new(Self {
             runtime,
             pacer: FramePacer::new(config.refresh),
             renderer: None,
@@ -273,7 +279,7 @@ impl<A: Application> WindowContext<A> {
             explicit_ime_area_set: false,
             native_hwnd: None,
             drag_proxy_bound_snapshot: None,
-        }
+        })
     }
 
     /// 返回窗口客户区左上角在屏幕物理坐标系中的原点。
@@ -876,6 +882,8 @@ impl<A: Application> WindowContext<A> {
 
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
         self.drag_proxy_bound_snapshot = None;
+        self.splash_icon_light_slot = None;
+        self.splash_icon_dark_slot = None;
         self.external_gpu_slots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
@@ -893,6 +901,7 @@ impl<A: Application> WindowContext<A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
         // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
@@ -1008,6 +1017,12 @@ pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 /// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
+/// 共享 GPU 发生设备丢失并即将销毁旧 `VkDevice` 前执行的可选宿主预清理钩子。
+///
+/// 应用层可在此回调中主动释放所有外部持有的共享 [`Arc<Gpu>`] 派生资源（如 3D 视口、
+/// 视频管线或后台渲染任务引用），确保框架随后调用 `Arc::try_unwrap` 时强引用计数归 `1`。
+pub type BeforeGpuRecoveryHook = Box<dyn FnMut() + 'static>;
+
 /// 多窗口运行器配置。
 pub struct MultiWindowConfig<A: Application> {
     /// 主窗口初始配置。
@@ -1016,6 +1031,8 @@ pub struct MultiWindowConfig<A: Application> {
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
+    /// 共享 GPU 发生设备丢失、销毁旧设备前的可选预清理钩子。
+    pub on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     /// 可选的浅/深双态应用图标（未提供时自动使用框架默认双态图标）。
     pub app_icon: Option<crate::icon::AppIcon>,
     /// 主窗口单窗口同宿启动画面配置（默认关闭以保持既有调用方零变化；开启后自动零白屏冷启动）。
@@ -1052,6 +1069,7 @@ impl<A: Application> MultiWindowConfig<A> {
             primary_config,
             on_window_created: None,
             on_before_render: None,
+            on_before_gpu_recovery: None,
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
             startup_handle: None,
@@ -1084,6 +1102,13 @@ impl<A: Application> MultiWindowConfig<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) -> Self {
         self.on_before_render = Some(Box::new(hook));
+        self
+    }
+
+    /// 绑定共享 GPU 设备丢失前的预清理回调钩子（用于在销毁旧设备前释放应用层持有的共享 GPU 引用）。
+    #[must_use]
+    pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
         self
     }
 
@@ -1288,7 +1313,7 @@ pub struct DragProxyCompositePayload {
 }
 
 pub struct MultiWindowCoordinator<A: Application> {
-    registry: WindowRegistry<WindowContext<A>>,
+    registry: WindowRegistry<Box<WindowContext<A>>>,
     shared_gpu: Option<Arc<Gpu>>,
     pending_windows: VecDeque<PendingWindowRequest>,
     pending_created_configs: VecDeque<PendingWindowRequest>,
@@ -1313,6 +1338,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
     pub(crate) on_before_render: Option<BeforeRenderHook<A>>,
+    pub(crate) on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
@@ -1397,7 +1423,9 @@ pub struct MultiWindowCoordinator<A: Application> {
     pending_devtools_creations: VecDeque<WindowId>,
     /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
-    /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
+    /// 共享 GPU 恢复是否已触发不可恢复熔断（置位后严禁再调用 `vkCreateDevice`）。
+    gpu_recovery_aborted: bool,
+    /// 一旦发生共享 GPU 设备丢失，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
     video_zero_copy_demoted: bool,
     /// 上次触发全局资源协调器空闲回收的单调时钟时刻（每秒低频轮询一次）。
     last_resource_reclaim_tick: Instant,
@@ -1468,6 +1496,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             factory: Box::new(factory),
             on_window_created: None,
             on_before_render: None,
+            on_before_gpu_recovery: None,
             app_icon: crate::icon::AppIcon::framework_default(),
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
@@ -1516,6 +1545,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             devtools_window_to_target: FxHashMap::default(),
             pending_devtools_creations: VecDeque::new(),
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
+            gpu_recovery_aborted: false,
             video_zero_copy_demoted: false,
             last_resource_reclaim_tick: Instant::now(),
         }
@@ -1547,6 +1577,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) {
         self.on_before_render = Some(Box::new(hook));
+    }
+
+    /// 绑定共享 GPU 设备丢失前的预清理回调钩子。
+    #[must_use]
+    pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
+        self
+    }
+
+    /// 运行期替换共享 GPU 设备丢失前的预清理回调钩子。
+    pub fn set_on_before_gpu_recovery(&mut self, hook: impl FnMut() + 'static) {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
     }
 
     /// 覆盖多窗口控制面网关启动配置。
@@ -1715,12 +1757,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     /// 借用多窗口注册表。
     #[must_use]
-    pub fn registry(&self) -> &WindowRegistry<WindowContext<A>> {
+    pub fn registry(&self) -> &WindowRegistry<Box<WindowContext<A>>> {
         &self.registry
     }
 
     /// 可变借用多窗口注册表。
-    pub fn registry_mut(&mut self) -> &mut WindowRegistry<WindowContext<A>> {
+    pub fn registry_mut(&mut self) -> &mut WindowRegistry<Box<WindowContext<A>>> {
         &mut self.registry
     }
 
@@ -1969,7 +2011,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         }
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         if let Some(waker) = &self.waker {
             ctx.runtime
                 .set_waker(Arc::new(SignalWaker(Arc::clone(waker))));
@@ -2012,7 +2054,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let visible = config.visible;
 
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         ctx.set_screen_origin((outer_rect.x, outer_rect.y));
         ctx.set_outer_bounds(outer_rect);
         ctx.runtime.sync_supports_global_window_positioning(
@@ -2159,7 +2201,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.floating_host
             .get(id)
             .map(|s| s.outer_rect)
-            .or_else(|| self.registry.get(id).map(WindowContext::outer_bounds))
+            .or_else(|| self.registry.get(id).map(|ctx| ctx.outer_bounds()))
     }
 
     /// Returns the outer top-left position of the given window in physical screen coordinates.
@@ -2185,19 +2227,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
     #[must_use]
     pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
-        self.registry.get(id).and_then(WindowContext::normal_bounds)
+        self.registry.get(id).and_then(|ctx| ctx.normal_bounds())
     }
 
     /// 查询指定窗口当前生效的最小逻辑尺寸约束。
     #[must_use]
     pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
-        self.registry.get(id).map(WindowContext::min_size)
+        self.registry.get(id).map(|ctx| ctx.min_size())
     }
 
     /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
     #[must_use]
     pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
-        self.registry.get(id).map(WindowContext::max_size)
+        self.registry.get(id).map(|ctx| ctx.max_size())
     }
 
     /// Returns physical screen geometry snapshots for all registered windows in this process.
@@ -2364,6 +2406,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.headless_work_areas = areas;
     }
 
+    /// 返回当前已注入的多显示器物理边界与 DPI 工作区列表。
+    #[must_use]
+    pub fn headless_work_areas(&self) -> &[MonitorWorkArea] {
+        &self.headless_work_areas
+    }
+
     /// 配置指定窗口的屏幕物理坐标原点（供无头多窗测试与原生窗口移动事件同步）。
     pub fn set_window_screen_origin(&mut self, id: WindowId, origin: (i32, i32)) -> bool {
         let Some(ctx) = self.registry.get_mut(id) else {
@@ -2385,6 +2433,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
         true
+    }
+
+    /// 查询指定窗口当前的操作系统 DPI 缩放比例。
+    #[must_use]
+    pub fn window_os_scale(&self, id: WindowId) -> Option<f32> {
+        self.registry.get(id).map(|ctx| ctx.os_scale)
     }
 
     /// 将统一的 [`unbound_anim::MotionPolicy`] 透传至全部已注册窗口运行时。
@@ -2464,7 +2518,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 判断窗口槽位是否满足跨窗停靠命中条件（可见、非点击穿透、非幽灵窗、非原生弹窗）。
-    fn is_window_dock_hittable(&self, slot: &WindowSlot<WindowContext<A>>) -> bool {
+    fn is_window_dock_hittable(&self, slot: &WindowSlot<Box<WindowContext<A>>>) -> bool {
         if self.native_popup_owners.contains_key(&slot.id) {
             return false;
         }
@@ -3013,11 +3067,35 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 )
             })
             .collect();
+        let cursor_probe = ScreenRect::new(
+            cursor_screen_physical.x.round() as i32,
+            cursor_screen_physical.y.round() as i32,
+            1,
+            1,
+        );
+        let monitor_scale = if !self.headless_work_areas.is_empty() {
+            let area = self.select_work_area_for_rect(cursor_probe);
+            if area.scale_factor.is_finite() && area.scale_factor > 0.0 {
+                area.scale_factor as f32
+            } else {
+                1.0
+            }
+        } else {
+            self.window_os_scale(source_window).unwrap_or(1.0)
+        };
+        let physical_preferred_size = Vec2::new(
+            layout.preferred_size.x * monitor_scale,
+            layout.preferred_size.y * monitor_scale,
+        );
+        let physical_cursor_offset = Vec2::new(
+            unbound_widgets::DRAG_HUD_CURSOR_OFFSET.x * monitor_scale,
+            unbound_widgets::DRAG_HUD_CURSOR_OFFSET.y * monitor_scale,
+        );
         let placed = unbound_widgets::position_drag_hud_rect(
             cursor_screen_physical,
-            layout.preferred_size,
+            physical_preferred_size,
             &monitor_rects,
-            unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
+            physical_cursor_offset,
         );
         let screen_rect = ScreenRect::new(
             placed.origin.x.round() as i32,
@@ -3486,7 +3564,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     pub fn dispatch_close_requested(&mut self, id: WindowId) -> bool {
         let visible_count = self.visible_window_count();
         let has_live_tray = self.has_live_tray();
-        let action = {
+        let (policy, action) = {
             let Some(ctx) = self.registry.get_mut(id) else {
                 return false;
             };
@@ -3495,10 +3573,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .residency
                 .handle_close_request(policy, visible_count, has_live_tray);
             if action == crate::CloseAction::HideToTray {
+                let _ = ctx.deferred_reveal.cancel();
+                let _ = ctx.deferred_hide.cancel();
                 ctx.pacer.set_visible(false);
                 ctx.was_suspended = true;
             }
-            action
+            (policy, action)
         };
         match action {
             crate::CloseAction::HideToTray => {
@@ -3512,10 +3592,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 true
             }
             crate::CloseAction::DispatchToApp => {
-                if let Some(ctx) = self.registry.get_mut(id) {
-                    let _ = ctx.runtime.request_close();
+                let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
+                    ctx.runtime.request_close_outcome().propagation == crate::Propagation::Stop
+                });
+                let (_, handled_close_or_hide) = self.route_window_commands_inner(id, false);
+                if policy != crate::WindowClosePolicy::Custom
+                    && !stopped
+                    && !handled_close_or_hide
+                    && self.registry.get(id).is_some()
+                    && self.close_window(id)
+                {
+                    self.pending_window_close_requests.push(id);
                 }
-                let _ = self.route_window_commands(id);
                 self.registry.get(id).is_none()
             }
         }
@@ -4118,13 +4206,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
     ///
     /// 返回需要关闭的目标窗口 ID 列表。
     pub fn route_window_commands(&mut self, source_id: WindowId) -> Vec<WindowId> {
+        self.route_window_commands_inner(source_id, true).0
+    }
+
+    /// 无头命令路由内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// `(to_close, handled_close_or_hide)` 供 `ExitOnLastWindow` 策略判定是否需要默认关窗兜底。
+    fn route_window_commands_inner(
+        &mut self,
+        source_id: WindowId,
+        allow_request_close: bool,
+    ) -> (Vec<WindowId>, bool) {
         let mut to_close = Vec::new();
+        let mut handled_close_or_hide = false;
+        let mut handled_request_close = false;
         let Some(cmds) = self
             .registry
             .get_mut(source_id)
             .map(|ctx| ctx.runtime.drain_window_commands())
         else {
-            return to_close;
+            return (to_close, false);
         };
         for cmd in cmds {
             match cmd {
@@ -4151,9 +4251,70 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         .push_back(PendingWindowRequest::floating(resolved, source_id, tag));
                 }
                 WindowCommand::CloseWindow(target) | WindowCommand::CloseFloatingWindow(target) => {
+                    handled_close_or_hide = true;
                     to_close.push(target);
                 }
+                WindowCommand::RequestClose => {
+                    // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
+                    if !allow_request_close
+                        || handled_request_close
+                        || to_close.contains(&source_id)
+                    {
+                        continue;
+                    }
+                    handled_request_close = true;
+                    let visible_count = self.visible_window_count();
+                    let has_live_tray = self.has_live_tray();
+                    let policy_and_action = self.registry.get_mut(source_id).map(|ctx| {
+                        let policy = ctx.runtime.window_close_policy();
+                        let action = ctx.residency.handle_close_request(
+                            policy,
+                            visible_count,
+                            has_live_tray,
+                        );
+                        if action == crate::CloseAction::HideToTray {
+                            let _ = ctx.deferred_reveal.cancel();
+                            let _ = ctx.deferred_hide.cancel();
+                            ctx.pacer.set_visible(false);
+                            ctx.was_suspended = true;
+                        }
+                        (policy, action)
+                    });
+                    if let Some((policy, action)) = policy_and_action {
+                        match action {
+                            crate::CloseAction::HideToTray => {
+                                self.registry.set_visible(source_id, false);
+                                handled_close_or_hide = true;
+                            }
+                            crate::CloseAction::Exit => {
+                                to_close.push(source_id);
+                                handled_close_or_hide = true;
+                            }
+                            crate::CloseAction::DispatchToApp => {
+                                let stopped = self.registry.get_mut(source_id).is_some_and(|ctx| {
+                                    ctx.runtime.request_close_outcome().propagation
+                                        == crate::Propagation::Stop
+                                });
+                                let (nested_to_close, nested_handled_close_or_hide) =
+                                    self.route_window_commands_inner(source_id, false);
+                                to_close.extend(nested_to_close);
+                                if nested_handled_close_or_hide {
+                                    handled_close_or_hide = true;
+                                }
+                                if policy != crate::WindowClosePolicy::Custom
+                                    && !stopped
+                                    && !nested_handled_close_or_hide
+                                    && self.registry.get(source_id).is_some()
+                                {
+                                    to_close.push(source_id);
+                                    handled_close_or_hide = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 WindowCommand::Close => {
+                    handled_close_or_hide = true;
                     to_close.push(source_id);
                 }
                 WindowCommand::SetThrottlePolicy(policy) => {
@@ -4195,6 +4356,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     self.apply_floating_command_state(&cmd);
                 }
                 WindowCommand::SetVisible(visible) => {
+                    if !visible {
+                        handled_close_or_hide = true;
+                    }
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let _ = ctx.deferred_hide.cancel();
                         if !visible {
@@ -4213,6 +4377,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     self.registry.set_visible(source_id, visible);
                 }
                 WindowCommand::HideAfterCleanPresent => {
+                    handled_close_or_hide = true;
                     let mut stay_visible = false;
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let currently_visible = ctx.residency.is_visible();
@@ -4252,10 +4417,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         .capabilities()
                         .supports_global_positioning
                     {
-                        if let Some(cur) = self
-                            .registry
-                            .get(source_id)
-                            .map(WindowContext::outer_bounds)
+                        if let Some(cur) =
+                            self.registry.get(source_id).map(|ctx| ctx.outer_bounds())
                         {
                             let rect = ScreenRect::new(x, y, cur.width, cur.height);
                             let _ = self
@@ -4264,11 +4427,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                 }
                 WindowCommand::SetInnerSize { width, height } => {
-                    if let Some(cur) = self
-                        .registry
-                        .get(source_id)
-                        .map(WindowContext::outer_bounds)
-                    {
+                    if let Some(cur) = self.registry.get(source_id).map(|ctx| ctx.outer_bounds()) {
                         let rect = ScreenRect::new(cur.x, cur.y, width, height);
                         let _ =
                             self.apply_headless_standard_outer_rect(source_id, rect, true, true);
@@ -4397,7 +4556,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.geometries_dirty {
             self.sync_all_window_geometries_to_runtimes();
         }
-        to_close
+        (to_close, handled_close_or_hide)
     }
 
     /// 在共享设备丢失或释放时，同步失效所有已注册窗口的 BC7 图集与降级缓存并标记重绘。
@@ -4433,6 +4592,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> Result<(), String> {
+        if self.gpu_recovery_aborted {
+            return Err(
+                "shared GPU recovery was aborted by circuit breaker; refusing vkCreateDevice"
+                    .to_string(),
+            );
+        }
         let id = platform_window_id(window);
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
@@ -4441,24 +4606,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             Arc::clone(existing)
         } else {
             let instance_extensions = window_instance_extensions(window)?;
-            let gpu_config = GpuConfig {
-                app_name: "Unbound App (Recovered)".to_string(),
+            let gpu_config = conservative_recovery_gpu_config(
                 instance_extensions,
-                device_extensions: vec![
-                    "VK_KHR_swapchain".to_string(),
-                    "VK_EXT_swapchain_maintenance1".to_string(),
-                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                    "VK_KHR_present_wait".to_string(),
-                    "VK_KHR_dynamic_rendering".to_string(),
-                    "VK_KHR_synchronization2".to_string(),
-                ],
-                pipeline_cache_path: self.pipeline_cache_path.clone(),
-                ..Default::default()
-            };
-            let (gpu, _attempts) =
-                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone()))
-                    .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+                self.pipeline_cache_path.clone(),
+            );
+            let (gpu, _attempts) = recover_with(conservative_recovery_policy(), || {
+                Gpu::new(gpu_config.clone())
+            })
+            .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
@@ -4549,6 +4704,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         ctx.runtime
             .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
+        ctx.runtime
+            .asset_hub_mut()
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
         ctx.swapchain = Some(swapchain);
         ctx.surface = Some(surface);
@@ -4560,13 +4718,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Ok(())
     }
 
-    /// 共享设备丢失时清理全部窗口的失效 Vulkan 资源并重建当前窗口设备，其余窗口在下次重绘时惰性重绑（ADR-0069）。
-    fn recover_shared_gpu(
-        &mut self,
-        state: &mut PlatformState,
-        window: &NativeWindow,
-    ) -> Result<(), String> {
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+    /// 在共享 GPU 设备丢失恢复前全量清理所有框架侧 `Arc<Gpu>` 持有者并调用应用预清理钩子。
+    ///
+    /// 返回清理前后的 `Arc::strong_count(&shared_gpu)` 快照，供诊断日志与零叠建准入判定使用。
+    pub(crate) fn cleanup_all_shared_gpu_holders(&mut self) -> (usize, usize) {
+        let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        eprintln!(
+            "[unbound-app] Shared GPU recovery cleanup starting (strong_count_before={strong_before})."
+        );
+
+        self.devtools_window_to_target.clear();
+        self.pending_devtools_creations.clear();
+        for (_, mut surf) in self.devtools_windows.drain() {
+            surf.wait_all_in_flight_and_unbind_preview();
+            let dt_wid = surf.window_id();
+            surf.destroy();
+            self.pending_window_close_requests.push(dt_wid);
+        }
+
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -4579,9 +4748,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
+        self.tray_menu_last_surface_ctx = None;
+
         self.active_drag_proxy_shared_snapshot = None;
         self.active_drag_proxy_source_snapshot = None;
         self.active_drag_composite = None;
+        self.active_drag_proxy_content = None;
 
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
@@ -4598,19 +4770,72 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     surface.destroy(&renderer.gpu);
                 }
                 renderer.destroy();
+            } else if let Some(shared_gpu) = &self.shared_gpu {
+                if let Some(swapchain) = swapchain {
+                    swapchain.destroy(shared_gpu);
+                }
+                if let Some(surface) = surface {
+                    surface.destroy(shared_gpu);
+                }
             }
         }
 
-        if let Some(gpu) = self.shared_gpu.take() {
-            gpu.wait_idle();
-            if let Ok(owned) = Arc::try_unwrap(gpu) {
+        if let Some(hook) = self.on_before_gpu_recovery.as_mut() {
+            hook();
+        }
+
+        let strong_after = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        eprintln!(
+            "[unbound-app] Shared GPU recovery cleanup finished (strong_count_before={strong_before}, strong_count_after={strong_after})."
+        );
+        (strong_before, strong_after)
+    }
+
+    /// 共享设备丢失时清理全部窗口与附加表面的失效 Vulkan 资源，通过准入熔断后以保守配置重建当前窗口设备，
+    /// 其余窗口在下次重绘时惰性重绑（ADR-0069）。
+    fn recover_shared_gpu(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Result<(), SharedGpuRecoveryError> {
+        let _heartbeat_guard =
+            unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
+        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+
+        // 无论是否存在活跃视频表面，共享设备恢复后一律强制降级视频零拷贝上传为异步 staging。
+        self.video_zero_copy_demoted = true;
+
+        let (strong_before, strong_after) = self.cleanup_all_shared_gpu_holders();
+        let rtss_loaded = detect_rtss_vulkan_layer_loaded();
+        if rtss_loaded {
+            eprintln!(
+                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery (strong_count_before={strong_before}, strong_count_after={strong_after}); aborting vkCreateDevice."
+            );
+            crate::crash::record_breadcrumb(0, "gpu_recovery", "abort_rtss_layer_conflict");
+        }
+
+        let old_gpu = self.shared_gpu.take();
+        let result = run_gpu_recovery_gate(
+            old_gpu,
+            rtss_loaded,
+            |owned| {
+                owned.wait_idle();
                 owned.destroy();
-            }
-        }
+            },
+            || self.reattach_window_gpu_resources(state, window),
+        );
 
-        self.reattach_window_gpu_resources(state, window)?;
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
-        Ok(())
+        match &result {
+            Ok(()) => {
+                crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
+            }
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. }) => {
+                self.gpu_recovery_aborted = true;
+                crate::crash::record_breadcrumb(0, "gpu_recovery", "circuit_breaker_aborted");
+            }
+            Err(SharedGpuRecoveryError::RecoverableFailed(_)) => {}
+        }
+        result
     }
 
     fn attach_window_gpu(
@@ -4621,7 +4846,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     ) {
         let id = platform_window_id(window);
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         ctx.app_icon = self.app_icon.clone();
         if self.configure_primary_splash_for_ctx(&mut ctx, config.role)
             && ctx.deferred_show_on_first_frame
@@ -4802,6 +5027,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        ctx.runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
         ctx.swapchain = Some(swapchain);
         if self.video_zero_copy_demoted {
             renderer.demote_video_upload_to_async_staging();
@@ -4963,9 +5191,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> (Flow, Option<bool>) {
+        let (flow, explicit_visible, _) =
+            self.drain_window_commands_live_inner(id, state, window, true);
+        (flow, explicit_visible)
+    }
+
+    /// 原生窗口命令排空内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
+    fn drain_window_commands_live_inner(
+        &mut self,
+        id: WindowId,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        allow_request_close: bool,
+    ) -> (Flow, Option<bool>, bool) {
         let mut outbound_drag = None;
         let mut close_targets = Vec::new();
         let mut close_self = false;
+        let mut requested_close = false;
+        let mut handled_close_or_hide = false;
         let mut explicit_visible = None;
         let mut deferred_visible = false;
         let mut deferred_floating = Vec::new();
@@ -4992,8 +5236,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::ToggleMaximize => {
                         window.set_maximized(!window.is_maximized());
                     }
+                    WindowCommand::RequestClose => {
+                        // 防循环重入护栏：同帧内仅记录一次 `RequestClose`，忽略嵌套重入。
+                        if allow_request_close {
+                            requested_close = true;
+                        }
+                    }
                     WindowCommand::Close => {
                         close_self = true;
+                        handled_close_or_hide = true;
                     }
                     WindowCommand::ShowSystemMenu { pos } => {
                         let os_scale = (window.scale_factor() as f32).max(0.5);
@@ -5053,6 +5304,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::CloseWindow(target)
                     | WindowCommand::CloseFloatingWindow(target) => {
+                        handled_close_or_hide = true;
                         if target == id {
                             close_self = true;
                         } else {
@@ -5073,6 +5325,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         ctx.explicit_ime_area_set = true;
                     }
                     WindowCommand::SetVisible(visible) => {
+                        if !visible {
+                            handled_close_or_hide = true;
+                        }
                         explicit_visible = Some(visible);
                         if visible {
                             let _ = ctx.deferred_hide.cancel();
@@ -5104,6 +5359,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     WindowCommand::HideAfterCleanPresent => {
+                        handled_close_or_hide = true;
                         explicit_visible = Some(false);
                         if ctx.arm_deferred_hide(state, window) {
                             deferred_visible = true;
@@ -5356,6 +5612,65 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.flush_floating_live_sync(id, window);
 
+        if requested_close && !close_self {
+            let visible_count = self.visible_window_count();
+            let has_live_tray = self.has_live_tray();
+            let policy_and_action = self.registry.get_mut(id).map(|ctx| {
+                let policy = ctx.runtime.window_close_policy();
+                let action =
+                    ctx.residency
+                        .handle_close_request(policy, visible_count, has_live_tray);
+                if action == crate::CloseAction::HideToTray {
+                    let _ = ctx.deferred_reveal.cancel();
+                    let _ = ctx.deferred_hide.cancel();
+                    window.set_visible(false);
+                    ctx.pacer.set_visible(false);
+                    state.pacer.set_visible(false);
+                    ctx.was_suspended = true;
+                }
+                (policy, action)
+            });
+            if let Some((policy, action)) = policy_and_action {
+                match action {
+                    crate::CloseAction::HideToTray => {
+                        self.registry.set_visible(id, false);
+                        explicit_visible = Some(false);
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::Exit => {
+                        close_self = true;
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
+                            let outcome = ctx.runtime.request_close_outcome();
+                            ctx.pacer.note_activity(Instant::now());
+                            outcome.propagation == crate::Propagation::Stop
+                        });
+                        let (nested_flow, nested_visible, nested_handled_close_or_hide) =
+                            self.drain_window_commands_live_inner(id, state, window, false);
+                        if nested_visible.is_some() {
+                            explicit_visible = nested_visible;
+                        }
+                        if nested_handled_close_or_hide {
+                            handled_close_or_hide = true;
+                        }
+                        if nested_flow == Flow::Exit {
+                            return (Flow::Exit, explicit_visible, true);
+                        }
+                        if policy != crate::WindowClosePolicy::Custom
+                            && !stopped
+                            && !nested_handled_close_or_hide
+                            && self.registry.get(id).is_some()
+                        {
+                            close_self = true;
+                            handled_close_or_hide = true;
+                        }
+                    }
+                }
+            }
+        }
+
         for target in close_targets {
             if self.close_window(target) {
                 self.pending_window_close_requests.push(target);
@@ -5368,10 +5683,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.pending_window_close_requests.push(id);
             }
             if self.registry.is_empty() {
-                return (Flow::Exit, explicit_visible);
+                return (Flow::Exit, explicit_visible, true);
             }
         }
-        (Flow::Continue, explicit_visible)
+        (Flow::Continue, explicit_visible, handled_close_or_hide)
     }
 
     /// 返回多窗口协调器中是否存在支持自定义菜单的存活托盘实例。
@@ -5690,6 +6005,195 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
     }
 }
 
+/// Windows 上已知会与 NVIDIA 驱动在二次 `vkCreateDevice` 时产生死锁的隐式层模块名。
+pub(crate) const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
+
+/// 共享 GPU 设备丢失后的恢复准入决策。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GpuRecoveryAdmission {
+    /// 未检测到冲突隐式层且旧设备无外部强引用残留，允许执行单次保守重建。
+    AllowConservativeRebuild,
+    /// 检测到 `RTSSVkLayer64.dll` 注入，严禁调用 `vkCreateDevice`，立即安全熔断。
+    AbortRtssLayerConflict,
+    /// 清理全部已知持有者后共享 `Arc<Gpu>` 仍残留外部强引用，严禁叠建新设备，立即安全熔断。
+    AbortResidualStrongRefs {
+        /// 清理后仍残留的 `Arc::strong_count`（必然 `> 1`）。
+        remaining_strong_count: usize,
+    },
+}
+
+/// 共享 GPU 恢复失败的分类错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SharedGpuRecoveryError {
+    /// 命中零叠建或 RTSS 冲突硬熔断，必须立即终止恢复流程并上报不可恢复故障。
+    UnrecoverableCircuitBreaker { summary: String, detail: String },
+    /// 合法重建阶段发生错误，交由外层熔断器按连续失败计数处理。
+    RecoverableFailed(String),
+}
+
+/// 基于 RTSS 隐式层探测状态与清理后的 `Arc::strong_count`，判定是否允许调用 `vkCreateDevice`。
+#[must_use]
+pub(crate) const fn evaluate_gpu_recovery_admission(
+    rtss_layer_loaded: bool,
+    remaining_strong_count: usize,
+) -> GpuRecoveryAdmission {
+    if rtss_layer_loaded {
+        return GpuRecoveryAdmission::AbortRtssLayerConflict;
+    }
+    if remaining_strong_count > 1 {
+        return GpuRecoveryAdmission::AbortResidualStrongRefs {
+            remaining_strong_count,
+        };
+    }
+    GpuRecoveryAdmission::AllowConservativeRebuild
+}
+
+/// 返回非 RTSS 场景保守单次重建使用的重试策略（`max_attempts = 1`）。
+#[must_use]
+pub(crate) const fn conservative_recovery_policy() -> RecoveryPolicy {
+    RecoveryPolicy {
+        max_attempts: 1,
+        backoff_ms: 0,
+    }
+}
+
+/// 构造设备丢失保守恢复用的 [`GpuConfig`]，显式剥离全部 4 项非必需呈现扩展。
+#[must_use]
+pub(crate) fn conservative_recovery_gpu_config(
+    instance_extensions: Vec<String>,
+    pipeline_cache_path: Option<std::path::PathBuf>,
+) -> GpuConfig {
+    GpuConfig {
+        app_name: "Unbound App (Recovered)".to_string(),
+        instance_extensions,
+        device_extensions: vec![
+            "VK_KHR_swapchain".to_string(),
+            "VK_EXT_swapchain_maintenance1".to_string(),
+            "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+            "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+            "VK_KHR_present_wait".to_string(),
+            "VK_KHR_dynamic_rendering".to_string(),
+            "VK_KHR_synchronization2".to_string(),
+        ],
+        pipeline_cache_path,
+        ..Default::default()
+    }
+    .without_optional_present_extensions()
+}
+
+/// Windows 下通过 `GetModuleHandleW("RTSSVkLayer64.dll")` 探测进程是否被注入 RTSS Vulkan 隐式层。
+#[cfg(windows)]
+#[must_use]
+pub(crate) fn detect_rtss_vulkan_layer_loaded() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+    }
+
+    const RTSS_MODULE_UTF16: &[u16] = &[
+        b'R' as u16,
+        b'T' as u16,
+        b'S' as u16,
+        b'S' as u16,
+        b'V' as u16,
+        b'k' as u16,
+        b'L' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b'6' as u16,
+        b'4' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+
+    // SAFETY: `RTSS_MODULE_UTF16` 为以 NUL 结尾的静态 UTF-16 字符串；
+    // `GetModuleHandleW` 只读查询当前进程已加载模块表，不改变模块引用计数。
+    let handle = unsafe { GetModuleHandleW(RTSS_MODULE_UTF16.as_ptr()) };
+    !handle.is_null()
+}
+
+/// 非 Windows 平台不存在 `RTSSVkLayer64.dll`，恒返回 `false`。
+#[cfg(not(windows))]
+#[must_use]
+pub(crate) const fn detect_rtss_vulkan_layer_loaded() -> bool {
+    false
+}
+
+/// 执行共享 GPU 恢复准入与旧设备唯一释放门控。
+///
+/// 硬不变量：
+/// - 若 `rtss_layer_loaded` 为 `true`，`rebuild` 调用次数严格为 `0`；
+/// - 若清理后 `Arc::try_unwrap(shared_gpu)` 失败（`strong_count > 1`），`rebuild` 调用次数严格为 `0`；
+/// - 仅在非 RTSS 且旧设备彻底释放后，才调用 `destroy_old` 与 `rebuild`。
+pub(crate) fn run_gpu_recovery_gate<G, T, D, R>(
+    shared_gpu: Option<Arc<G>>,
+    rtss_layer_loaded: bool,
+    mut destroy_old: D,
+    mut rebuild: R,
+) -> Result<T, SharedGpuRecoveryError>
+where
+    D: FnMut(G),
+    R: FnMut() -> Result<T, String>,
+{
+    let remaining_strong_count = shared_gpu.as_ref().map_or(0, Arc::strong_count);
+    match evaluate_gpu_recovery_admission(rtss_layer_loaded, remaining_strong_count) {
+        GpuRecoveryAdmission::AbortRtssLayerConflict => {
+            if let Some(gpu) = shared_gpu
+                && let Ok(owned) = Arc::try_unwrap(gpu)
+            {
+                destroy_old(owned);
+            }
+            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary: format!(
+                    "Unrecoverable GPU device lost with {RTSS_VULKAN_LAYER_MODULE} loaded; refusing vkCreateDevice."
+                ),
+                detail: format!(
+                    "Detected {RTSS_VULKAN_LAYER_MODULE} during VK_ERROR_DEVICE_LOST recovery (strong_count={remaining_strong_count}); aborting rebuild to prevent driver deadlock."
+                ),
+            });
+        }
+        GpuRecoveryAdmission::AbortResidualStrongRefs {
+            remaining_strong_count,
+        } => {
+            drop(shared_gpu);
+            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary: format!(
+                    "Unrecoverable GPU device lost: shared GPU still has {remaining_strong_count} strong references after cleanup."
+                ),
+                detail: format!(
+                    "Arc::try_unwrap(shared_gpu) failed with strong_count={remaining_strong_count}; refusing vkCreateDevice to prevent concurrent VkDevice deadlock."
+                ),
+            });
+        }
+        GpuRecoveryAdmission::AllowConservativeRebuild => {}
+    }
+
+    if let Some(gpu) = shared_gpu {
+        match Arc::try_unwrap(gpu) {
+            Ok(owned) => destroy_old(owned),
+            Err(still_shared) => {
+                let remaining = Arc::strong_count(&still_shared);
+                drop(still_shared);
+                return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                    summary: format!(
+                        "Unrecoverable GPU device lost: shared GPU still has {remaining} strong references after cleanup."
+                    ),
+                    detail: format!(
+                        "Arc::try_unwrap(shared_gpu) failed with strong_count={remaining}; refusing vkCreateDevice to prevent concurrent VkDevice deadlock."
+                    ),
+                });
+            }
+        }
+    }
+
+    rebuild().map_err(SharedGpuRecoveryError::RecoverableFailed)
+}
+
 /// 将多窗上下文节拍器状态同步到平台主循环持有的 `state.pacer`。
 ///
 /// 平台层每个窗口自带一份 `state.pacer`（默认 `animating = true, last_present = None`）；
@@ -5720,6 +6224,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let ctx = self.registry.get_mut(id)?;
         ctx.runtime.take_accessibility_update()
+    }
+
+    fn accessibility_action(
+        &mut self,
+        _state: &mut PlatformState,
+        window: &NativeWindow,
+        request: unbound_platform::A11yRequest,
+    ) -> Flow {
+        if window.is_popup() || self.resolve_popup_window(window).is_some() {
+            return Flow::Continue;
+        }
+        let id = platform_window_id(window);
+        if self.devtools_window_to_target.contains_key(&id)
+            || self.tray_menu_host.is_prewarmed_window(id)
+        {
+            return Flow::Continue;
+        }
+        if let Some(ctx) = self.registry.get_mut(id) {
+            let dirty = ctx
+                .runtime
+                .a11y(request.node, request.action, request.value);
+            if dirty != DirtyFlags::NONE {
+                ctx.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+            }
+        }
+        Flow::Continue
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
@@ -6256,6 +6787,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut geometry_changed = false;
         let mut visibility_changed: Option<bool> = None;
         let mut force_close_self = false;
+        let mut from_close_requested_dispatch = false;
+        let mut fallback_close_on_unhandled = false;
         let mut tray_appearance_sync: Option<bool> = None;
         match event {
             PlatformEvent::Resized(_) => {
@@ -6580,9 +7113,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         force_close_self = true;
                     }
                     crate::CloseAction::DispatchToApp => {
-                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令。
-                        let _ = ctx.runtime.request_close();
+                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令，
+                        // 若策略不为 `Custom`（含 `ExitOnLastWindow` 与 `HideToTray` 多可见窗分支）
+                        // 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
+                        from_close_requested_dispatch = true;
+                        let outcome = ctx.runtime.request_close_outcome();
                         ctx.pacer.note_activity(Instant::now());
+                        if policy != crate::WindowClosePolicy::Custom
+                            && outcome.propagation != crate::Propagation::Stop
+                        {
+                            fallback_close_on_unhandled = true;
+                        }
                     }
                 }
             }
@@ -6636,16 +7177,48 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
-        if tray_dirty {
-            dirty = true;
-        }
-        if tray_flow == Flow::Exit {
-            return Flow::Exit;
-        }
-        self.flush_floating_live_sync(id, window);
-        if self.drain_window_commands_live(id, state, window) == Flow::Exit {
-            return Flow::Exit;
+        if from_close_requested_dispatch {
+            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
+            // 再执行托盘事件排空，避免托盘排空提前消耗命令并击穿防重入或误触发默认强关。
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, handled_close_or_hide) =
+                self.drain_window_commands_live_inner(id, state, window, false);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if fallback_close_on_unhandled
+                && !handled_close_or_hide
+                && self.registry.get(id).is_some()
+            {
+                window.request_close();
+                if self.close_window(id) {
+                    self.pending_window_close_requests.push(id);
+                }
+                if self.registry.is_empty() {
+                    return Flow::Exit;
+                }
+                return Flow::Continue;
+            }
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+        } else {
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, _) = self.drain_window_commands_live_inner(id, state, window, true);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
         }
         let _ = self.poll_deferred_hide_timeout(id, Instant::now(), state, window);
         if self.should_exit_windowless_now() {
@@ -7014,18 +7587,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 );
                 return Flow::Exit;
             }
-            if let Err(err) = self.recover_shared_gpu(state, window) {
-                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
-                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
-                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+            match self.recover_shared_gpu(state, window) {
+                Ok(()) => {}
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                    eprintln!("[unbound-app] {summary} ({detail})");
+                    let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
                             consecutive_failures: failures,
                         },
-                        format!("Shared GPU recovery failed after {failures} attempts."),
-                        err,
+                        summary,
+                        detail,
                     );
                     return Flow::Exit;
+                }
+                Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                        let failures = self.gpu_recovery_breaker.consecutive_failures();
+                        let _ = crate::crash::report_runtime_fault(
+                            crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                                consecutive_failures: failures,
+                            },
+                            format!("Shared GPU recovery failed after {failures} attempts."),
+                            err,
+                        );
+                        return Flow::Exit;
+                    }
                 }
             }
             self.flush_deferred_reveal_fallback(id, state, window);
@@ -7215,7 +7803,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                                 if splash_ctrl.is_active() {
                                     splash_keep_animating = true;
-                                    let is_dark = active_theme == ThemeKind::Dark;
+                                    let is_dark =
+                                        crate::window_host_core::is_dark_window_icon_theme(
+                                            active_theme,
+                                        );
                                     let icon_slot = if is_dark {
                                         ctx.splash_icon_dark_slot.or(ctx.splash_icon_light_slot)
                                     } else {
@@ -7312,11 +7903,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                            renderer.render_into_swapchain(
+                            renderer.render_into_swapchain_ring(
                                 &splash_scene,
+                                swapchain,
                                 &image,
-                                actual_w,
-                                actual_h,
+                                None,
                             )
                         } else {
                             let scene = crate::scene_upload_with_canvas_camera(
@@ -7332,52 +7923,68 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
-                        };
-                        let render_ok = if let Err(ref err) = render_result {
-                            ctx.frame_dropped = true;
-                            if is_device_lost(err) {
-                                eprintln!(
-                                    "[unbound-app] Shared GPU device lost during render on {id:?}"
-                                );
-                                device_lost = true;
+                            let frame_damage = if ctx.frame_dropped || blur_backfilled {
+                                None
                             } else {
-                                eprintln!("[unbound-app] multi-window render failed: {err:?}");
-                                // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
-                                // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
-                                ctx.swapchain_dirty = true;
-                            }
-                            false
-                        } else {
-                            ctx.frame_dropped = false;
-                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                            let incremental_upload =
-                                !matches!(report.diff, crate::SceneDiff::Whole);
-                            ctx.runtime.finish_gpu_frame_telemetry(
-                                renderer,
-                                swapchain.estimated_vram_bytes(),
-                                render_ms,
-                                incremental_upload,
-                            );
-                            if ctx
-                                .runtime
-                                .sync_vram_inspector(renderer, swapchain.vram_meta())
-                            {
-                                window.request_redraw();
-                                if let Some(surf) = self.devtools_windows.get_mut(&id) {
-                                    surf.mark_dirty();
+                                report.damage_rect
+                            };
+                            renderer.render_into_swapchain_ring(
+                                &scene,
+                                swapchain,
+                                &image,
+                                frame_damage,
+                            )
+                        };
+                        let mut present_damage = None;
+                        let render_ok = match render_result {
+                            Err(ref err) => {
+                                ctx.frame_dropped = true;
+                                if is_device_lost(err) {
+                                    eprintln!(
+                                        "[unbound-app] Shared GPU device lost during render on {id:?}"
+                                    );
+                                    device_lost = true;
+                                } else {
+                                    eprintln!("[unbound-app] multi-window render failed: {err:?}");
+                                    // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
+                                    // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
+                                    ctx.swapchain_dirty = true;
                                 }
+                                false
                             }
-                            if ctx.runtime.has_active_vram_export() {
-                                window.request_redraw();
+                            Ok((_, dmg)) => {
+                                present_damage = dmg;
+                                ctx.frame_dropped = false;
+                                let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                                let incremental_upload =
+                                    !matches!(report.diff, crate::SceneDiff::Whole);
+                                ctx.runtime.finish_gpu_frame_telemetry(
+                                    renderer,
+                                    swapchain.estimated_vram_bytes(),
+                                    render_ms,
+                                    incremental_upload,
+                                );
+                                if ctx
+                                    .runtime
+                                    .sync_vram_inspector(renderer, swapchain.vram_meta())
+                                {
+                                    window.request_redraw();
+                                    if let Some(surf) = self.devtools_windows.get_mut(&id) {
+                                        surf.mark_dirty();
+                                    }
+                                }
+                                if ctx.runtime.has_active_vram_export() {
+                                    window.request_redraw();
+                                }
+                                true
                             }
-                            true
                         };
                         if render_ok && !device_lost {
-                            let present_ok = match swapchain.present_outcome(
+                            let present_ok = match swapchain.present_outcome_with_damage(
                                 &renderer.gpu,
                                 image.index,
                                 image.render_finished,
+                                present_damage,
                             ) {
                                 Ok(PresentOutcome::Optimal) => true,
                                 Ok(PresentOutcome::Recreate) => {
@@ -7498,11 +8105,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 let presented_at = Instant::now();
                                 ctx.pacer.on_present(presented_at);
                                 state.pacer.on_present(presented_at);
-                                if splash_keep_animating {
-                                    ctx.pacer.request_immediate(presented_at);
-                                    state.pacer.request_immediate(presented_at);
-                                    window.request_redraw();
-                                }
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
@@ -7578,18 +8180,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 );
                 return Flow::Exit;
             }
-            if let Err(err) = self.recover_shared_gpu(state, window) {
-                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
-                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
-                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+            match self.recover_shared_gpu(state, window) {
+                Ok(()) => {}
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                    eprintln!("[unbound-app] {summary} ({detail})");
+                    let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
                             consecutive_failures: failures,
                         },
-                        format!("Shared GPU recovery failed after {failures} attempts."),
-                        err,
+                        summary,
+                        detail,
                     );
                     return Flow::Exit;
+                }
+                Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                        let failures = self.gpu_recovery_breaker.consecutive_failures();
+                        let _ = crate::crash::report_runtime_fault(
+                            crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                                consecutive_failures: failures,
+                            },
+                            format!("Shared GPU recovery failed after {failures} attempts."),
+                            err,
+                        );
+                        return Flow::Exit;
+                    }
                 }
             }
             return Flow::Continue;
@@ -7600,15 +8217,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         let keep_animating = !hid_deferred_window
-            && (ctx.runtime.context().is_scale_osd_animating()
-                || report.dirty.needs_rebuild()
+            && (ctx.runtime.has_active_animations()
+                || ctx.runtime.has_pending_dirty()
                 || before_render_dirty != DirtyFlags::NONE
                 || splash_keep_animating);
         ctx.pacer.set_animating(keep_animating);
         sync_platform_pacer(&ctx.pacer, &mut state.pacer);
-        if keep_animating {
-            window.request_redraw();
-        }
 
         if revealed_deferred_window {
             self.registry.set_visible(id, true);
@@ -7655,7 +8269,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         self.sync_devtools_coordination();
         if let Some(surf) = self.devtools_windows.get_mut(&id) {
-            surf.mark_dirty();
+            let is_perf_panel = self.registry.get(id).is_some_and(|ctx| {
+                ctx.runtime.inspector().devtools().active_panel
+                    == unbound_devtools::DevToolsPanel::Performance
+            });
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
@@ -7745,6 +8367,7 @@ where
     let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
     coordinator.on_window_created = config.on_window_created;
     coordinator.on_before_render = config.on_before_render;
+    coordinator.on_before_gpu_recovery = config.on_before_gpu_recovery;
     coordinator.app_icon = resolved_icon;
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
@@ -8434,6 +9057,119 @@ mod tests {
     }
 
     #[test]
+    fn multi_window_high_contrast_transition_with_backdrop_flip_stays_synchronized_and_snaps_suspended()
+     {
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let cfg = WindowConfig::default();
+        let mut win_a = WindowContext::new(DummyApp, &cfg);
+        let mut win_b = WindowContext::new(DummyApp, &cfg);
+        let mut win_suspended = WindowContext::new(DummyApp, &cfg);
+
+        win_a.theme_driver.set_transparent_backdrop(true);
+        win_b.theme_driver.set_transparent_backdrop(true);
+        win_suspended.theme_driver.set_transparent_backdrop(true);
+
+        // 首帧全部瞬切至 Dark (transparent=true)。
+        assert!(win_a.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_b.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, false));
+
+        // 第三个窗口进入 Suspended 停绘态。
+        win_suspended.pacer.set_minimized(true);
+        assert!(win_suspended.should_skip_frame_for_throttle());
+
+        // 全局切入 HighContrast，共享触发时钟 1.0。
+        win_a.runtime.set_theme(ThemeKind::HighContrast);
+        win_b.runtime.set_theme(ThemeKind::HighContrast);
+        win_suspended.runtime.set_theme(ThemeKind::HighContrast);
+
+        let _ = win_a.runtime.frame(0.0);
+        assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
+
+        // 第 N 帧起跑并模拟同帧 sync_appearance 关闭透明后景。
+        assert!(win_a.sync_theme_state_at(1.0, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.0, 1.0, false));
+        win_a.theme_driver.set_transparent_backdrop(false);
+        win_b.theme_driver.set_transparent_backdrop(false);
+
+        // 次帧与中段：所有可见窗口保持平滑过渡且进度与表面色完全一致，零布局重排。
+        assert!(win_a.sync_theme_state_at(1.12, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.12, 1.0, false));
+        assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
+        assert!(win_a.theme_driver.is_active());
+        assert!(win_b.theme_driver.is_active());
+        assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
+        assert_eq!(
+            win_a
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            win_b
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE)
+        );
+
+        // Suspended 窗口不唤醒。
+        assert!(!win_suspended.sync_theme_state_at(1.12, 1.0, false));
+        assert!(!win_suspended.theme_driver.is_active());
+
+        // 恢复可见时直接吸附终态 HighContrast。
+        win_suspended.theme_driver.set_transparent_backdrop(false);
+        win_suspended.pacer.set_minimized(false);
+        assert!(!win_suspended.should_skip_frame_for_throttle());
+        assert!(!win_suspended.theme_driver.is_active());
+        assert_eq!(
+            win_suspended.theme_driver.target_kind(),
+            ThemeKind::HighContrast
+        );
+        assert_eq!(win_suspended.theme_driver.progress(), 1.0);
+
+        // 终态收敛后再切回 Dark 并翻转 transparent_backdrop=true，两可见窗依然同步过渡。
+        assert!(win_a.sync_theme_state_at(1.24, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.24, 1.0, false));
+        assert!(!win_a.theme_driver.is_active());
+        assert!(!win_b.theme_driver.is_active());
+
+        win_a.runtime.set_theme(ThemeKind::Dark);
+        win_b.runtime.set_theme(ThemeKind::Dark);
+        assert!(win_a.sync_theme_state_at(2.0, 2.0, false));
+        assert!(win_b.sync_theme_state_at(2.0, 2.0, false));
+        win_a.theme_driver.set_transparent_backdrop(true);
+        win_b.theme_driver.set_transparent_backdrop(true);
+
+        assert!(win_a.sync_theme_state_at(2.12, 2.0, false));
+        assert!(win_b.sync_theme_state_at(2.12, 2.0, false));
+        assert!(win_a.theme_driver.is_active());
+        assert!(win_b.theme_driver.is_active());
+        assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
+        assert_eq!(
+            win_a
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            win_b
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE)
+        );
+    }
+
+    #[test]
     fn reduced_motion_forces_instant_theme_snap_in_runner() {
         struct DummyApp;
         impl Application for DummyApp {
@@ -9117,8 +9853,10 @@ mod tests {
                     crate::AppEvent::CloseRequested => {
                         if self.allow_close {
                             ctx.close_window(ctx.window_id());
+                            crate::EventOutcome::new(crate::DirtyFlags::PAINT)
+                        } else {
+                            crate::EventOutcome::stopping(crate::DirtyFlags::PAINT)
                         }
-                        crate::EventOutcome::new(crate::DirtyFlags::PAINT)
                     }
                     crate::AppEvent::Moved { x, y } => {
                         self.moved.push((x, y));
@@ -10070,7 +10808,7 @@ mod tests {
             window_id: win32_primary_id,
             events: Vec::new(),
         };
-        let mut primary_ctx = WindowContext::new(primary_app, &primary_cfg);
+        let mut primary_ctx = WindowContext::new_boxed(primary_app, &primary_cfg);
         assert!(
             coord.configure_primary_splash_for_ctx(&mut primary_ctx, primary_cfg.role),
             "non-WindowId(1) primary window must arm splash and deferred show"
@@ -11533,7 +12271,7 @@ mod tests {
         let prewarmed_id = WindowId(502);
         let backend = MockTrayBackend::new();
 
-        let mut owner_ctx = WindowContext::new(TrayTestApp, &WindowConfig::default());
+        let mut owner_ctx = WindowContext::new_boxed(TrayTestApp, &WindowConfig::default());
         owner_ctx
             .runtime
             .set_tray_backend(Arc::new(backend.clone()));
@@ -11640,5 +12378,161 @@ mod tests {
         let cfg =
             MultiWindowConfig::<TaggedApp>::default().with_pipeline_cache_path(custom.clone());
         assert_eq!(cfg.pipeline_cache_path, Some(custom));
+    }
+
+    #[test]
+    fn gpu_recovery_admission_aborts_on_rtss_or_residual_strong_refs() {
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 1),
+            GpuRecoveryAdmission::AllowConservativeRebuild
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 0),
+            GpuRecoveryAdmission::AllowConservativeRebuild
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(true, 1),
+            GpuRecoveryAdmission::AbortRtssLayerConflict
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(true, 3),
+            GpuRecoveryAdmission::AbortRtssLayerConflict
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 2),
+            GpuRecoveryAdmission::AbortResidualStrongRefs {
+                remaining_strong_count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn gpu_recovery_gate_never_invokes_rebuild_when_rtss_loaded_or_refs_remain() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 rebuild（vkCreateDevice 次数严格为 0）。
+        let destroyed = AtomicUsize::new(0);
+        let rebuilds = AtomicUsize::new(0);
+        let rtss_res = run_gpu_recovery_gate(
+            Some(Arc::new(42_u32)),
+            true,
+            |_| {
+                destroyed.fetch_add(1, Ordering::SeqCst);
+            },
+            || -> Result<(), String> {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        assert_eq!(destroyed.load(Ordering::SeqCst), 1);
+        match rtss_res {
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                assert!(summary.contains(RTSS_VULKAN_LAYER_MODULE));
+                assert!(detail.contains(RTSS_VULKAN_LAYER_MODULE));
+            }
+            other => panic!("expected RTSS circuit breaker error, got {other:?}"),
+        }
+
+        // 2. 清理后仍残留外部强引用（strong_count == 2）：严禁销毁旧设备，也严禁调用 rebuild。
+        let leaked = Arc::new(99_u32);
+        let held_by_caller = Arc::clone(&leaked);
+        let destroyed_refs = AtomicUsize::new(0);
+        let rebuilds_refs = AtomicUsize::new(0);
+        let refs_res = run_gpu_recovery_gate(
+            Some(leaked),
+            false,
+            |_| {
+                destroyed_refs.fetch_add(1, Ordering::SeqCst);
+            },
+            || -> Result<(), String> {
+                rebuilds_refs.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(rebuilds_refs.load(Ordering::SeqCst), 0);
+        assert_eq!(destroyed_refs.load(Ordering::SeqCst), 0);
+        assert_eq!(Arc::strong_count(&held_by_caller), 1);
+        assert!(matches!(
+            refs_res,
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. })
+        ));
+        drop(held_by_caller);
+
+        // 3. 非 RTSS 且旧设备唯一引用：先彻底销毁旧设备，再精确执行 1 次保守重建。
+        let events = std::cell::RefCell::new(Vec::new());
+        let ok_res = run_gpu_recovery_gate(
+            Some(Arc::new(7_u32)),
+            false,
+            |old| {
+                events.borrow_mut().push(format!("destroy:{old}"));
+            },
+            || {
+                events.borrow_mut().push("rebuild".to_string());
+                Ok("rebuilt")
+            },
+        );
+        assert_eq!(ok_res, Ok("rebuilt"));
+        assert_eq!(*events.borrow(), vec!["destroy:7", "rebuild"]);
+    }
+
+    #[test]
+    fn conservative_recovery_policy_and_gpu_config_enforce_single_attempt_and_strip_present_exts() {
+        let policy = conservative_recovery_policy();
+        assert_eq!(policy.max_attempts, 1);
+
+        let cfg = conservative_recovery_gpu_config(
+            vec!["VK_KHR_surface".to_string()],
+            Some(std::path::PathBuf::from("cache.bin")),
+        );
+        assert_eq!(
+            cfg.pipeline_cache_path,
+            Some(std::path::PathBuf::from("cache.bin"))
+        );
+        for stripped in unbound_gpu::device::CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS {
+            assert!(
+                !cfg.device_extensions.iter().any(|e| e == stripped),
+                "recovery config must omit {stripped}"
+            );
+        }
+        assert!(
+            cfg.device_extensions
+                .iter()
+                .any(|e| e == "VK_KHR_swapchain")
+        );
+    }
+
+    #[test]
+    fn pre_gpu_recovery_hook_runs_during_cleanup_and_clears_framework_holders() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_clone = Arc::clone(&hook_calls);
+
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
+                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+            });
+        assert!(cfg.on_before_gpu_recovery.is_some());
+
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            },
+        );
+        coord.on_before_gpu_recovery = cfg.on_before_gpu_recovery;
+        coord.tray_menu_shown = true;
+        coord.tray_menu_dirty = true;
+        coord.pending_devtools_creations.push_back(WindowId(1));
+
+        let (before, after) = coord.cleanup_all_shared_gpu_holders();
+        assert_eq!(before, 0);
+        assert_eq!(after, 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert!(!coord.tray_menu_shown);
+        assert!(!coord.tray_menu_dirty);
+        assert!(coord.pending_devtools_creations.is_empty());
     }
 }

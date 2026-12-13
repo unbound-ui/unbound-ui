@@ -20,7 +20,7 @@ use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
     SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
-    WidgetOutput,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};
@@ -401,11 +401,17 @@ impl UiWidget for HeroPrimaryButtonWidget {
         Vec2::new(width, geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(
@@ -448,25 +454,24 @@ impl<'a> ViewBuilder<'a> {
             .column()
             .width(Dim::percent(100.0))
             .padding(Edges::ltrb(0.0, 0.0, 0.0, desc.bottom_gap))
-            .gap(10.0);
+            .gap(10.0)
+            .radius(unbound_theme::CornerRole::Card.base_radius());
         if desc.highlighted {
             outer_desc = outer_desc
-                .radius(unbound_theme::CornerRole::Card.base_radius())
-                .border(u32::from(Token::PRIMARY.raw()), 1.5);
+                .outline(Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
         }
         outer_desc.flex_shrink = 0.0;
 
         let effective_icon = if desc.checking {
-            let progress = if self.ctx.motion_policy.reduced_motion {
-                0.0
-            } else {
-                self.has_active_icon_animations.set(true);
-                ((self.ctx.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32
-            };
-            SettingsIconSlot::animated(unbound_icons::AnimatedIconSource::new(
+            let mut src = unbound_icons::AnimatedIconSource::new(
                 unbound_icons::AnimatedIconPreset::SyncSpin,
-                progress,
-            ))
+                0.0,
+            );
+            if self.ctx.motion_policy.reduced_motion {
+                src.reduced_motion = true;
+            }
+            SettingsIconSlot::animated(src)
         } else {
             desc.icon
         };
@@ -773,14 +778,12 @@ impl<'a> ViewBuilder<'a> {
             })
             .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
-            .border(
-                u32::from(if desc.highlighted {
-                    Token::PRIMARY.raw()
-                } else {
-                    Token::CARD_BORDER.raw()
-                }),
-                if desc.highlighted { 1.5 } else { 1.0 },
-            );
+            .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+        if desc.highlighted {
+            card_desc = card_desc
+                .outline(Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
+        }
         card_desc.min_width = Dim::px(0.0);
         card_desc.min_height = Dim::px(geo::SETTINGS_CARD_MIN_HEIGHT);
         card_desc.flex_shrink = 0.0;
@@ -1072,7 +1075,7 @@ mod tests {
         let idle_btn_rect = rt.widget_rect(BTN_KEY).unwrap();
 
         // 2. 切换至检查中态：隐藏副文案、显示 293×3px 进度条、按钮与 Hero 外框零布局跳动
-        rt.state = true;
+        *rt.state_mut() = true;
         rt.request_full_rebuild();
         let _ = rt.frame(0.016);
 

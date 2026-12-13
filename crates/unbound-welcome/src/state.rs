@@ -1,0 +1,134 @@
+//! 开始页纯内存瞬态视图状态（严格遵循 ADR-0062 显式滚动持久化红线）。
+
+use std::collections::BTreeSet;
+
+use unbound_app::const_fnv1a_hash;
+use unbound_math::Rect;
+use unbound_widgets::{ScrollPersistence, ScrollableArea};
+
+use super::model::{WelcomeLayoutMode, WelcomePageModel};
+
+/// 开始页主滚动区确定性语义标识键（供显式 `ScrollPersistence` 构造与哈希使用，ADR-0062）。
+pub const WELCOME_SCROLL_PERSIST_KEY: &str = "welcome_system.content_scroll";
+
+/// 开始页纯内存瞬态视图状态。
+///
+/// 遵循 ADR-0062：主滚动容器 [`Self::content_scroll`] 显式声明 [`ScrollPersistence`]，
+/// 默认使用 [`ScrollPersistence::Ephemeral`]（开始页属于瞬态引导视图，不落盘滚动位置）；
+/// 宿主亦可通过 [`Self::with_scroll_persistence`] 按需覆写。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WelcomeViewState {
+    /// 当前页面布局模式（工作区标签页 / 居中独立页）。
+    pub layout_mode: WelcomeLayoutMode,
+    /// 当前处于展开状态的可折叠分组标识集合。
+    pub expanded_sections: BTreeSet<String>,
+    /// 当前逻辑聚焦或最近激活的语义项标识（卡片/快捷操作/分组）。
+    pub focused_item_id: Option<String>,
+    /// 当前指针悬停的语义项标识。
+    pub hovered_item_id: Option<String>,
+    /// 主内容滚动容器（显式声明 ADR-0062 `ScrollPersistence`）。
+    pub content_scroll: ScrollableArea,
+}
+
+impl Default for WelcomeViewState {
+    fn default() -> Self {
+        Self::with_scroll_persistence(ScrollPersistence::Ephemeral)
+    }
+}
+
+impl WelcomeViewState {
+    /// 创建默认视图状态（`WorkspaceTab` + `ScrollPersistence::Ephemeral`）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 使用指定滚动持久化策略创建视图状态（显式遵守 ADR-0062）。
+    #[must_use]
+    pub fn with_scroll_persistence(persistence: ScrollPersistence) -> Self {
+        let content_scroll = ScrollableArea::vertical(
+            const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, 0, 0),
+            Rect::ZERO,
+            0.0,
+            persistence,
+        );
+        Self {
+            layout_mode: WelcomeLayoutMode::WorkspaceTab,
+            expanded_sections: BTreeSet::new(),
+            focused_item_id: None,
+            hovered_item_id: None,
+            content_scroll,
+        }
+    }
+
+    /// 从 [`WelcomePageModel`] 初始化视图状态，并同步各分组默认展开态。
+    #[must_use]
+    pub fn from_model(model: &WelcomePageModel) -> Self {
+        let mut state = Self::new();
+        state.sync_from_model(model);
+        state
+    }
+
+    /// 指定页面布局模式。
+    #[must_use]
+    pub const fn with_layout_mode(mut self, layout_mode: WelcomeLayoutMode) -> Self {
+        self.layout_mode = layout_mode;
+        self
+    }
+
+    /// 将模型中声明为默认展开的分组同步到展开集合，并裁剪已移除的分组标识。
+    pub fn sync_from_model(&mut self, model: &WelcomePageModel) {
+        let valid_ids: BTreeSet<&str> = model.sections.iter().map(|s| s.id.as_str()).collect();
+        self.expanded_sections
+            .retain(|id| valid_ids.contains(id.as_str()));
+        for section in &model.sections {
+            if !section.collapsible || section.default_expanded {
+                self.expanded_sections.insert(section.id.clone());
+            }
+        }
+    }
+
+    /// 查询指定分组当前是否处于展开状态。
+    #[must_use]
+    pub fn is_section_expanded(&self, section_id: &str) -> bool {
+        self.expanded_sections.contains(section_id)
+    }
+
+    /// 显式设置指定分组的展开状态；若状态发生变化返回 `true`。
+    pub fn set_section_expanded(&mut self, section_id: impl Into<String>, expanded: bool) -> bool {
+        let id = section_id.into();
+        if expanded {
+            self.expanded_sections.insert(id)
+        } else {
+            self.expanded_sections.remove(&id)
+        }
+    }
+
+    /// 切换指定分组展开状态，返回切换后是否处于展开态。
+    pub fn toggle_section(&mut self, section_id: impl Into<String>) -> bool {
+        let id = section_id.into();
+        if self.expanded_sections.contains(&id) {
+            self.expanded_sections.remove(&id);
+            false
+        } else {
+            self.expanded_sections.insert(id);
+            true
+        }
+    }
+
+    /// 更新当前逻辑聚焦项标识。
+    pub fn set_focused_item(&mut self, item_id: Option<String>) {
+        self.focused_item_id = item_id;
+    }
+
+    /// 更新当前悬停项标识。
+    pub fn set_hovered_item(&mut self, item_id: Option<String>) {
+        self.hovered_item_id = item_id;
+    }
+
+    /// 返回主滚动容器当前声明的滚动持久化策略（ADR-0062）。
+    #[must_use]
+    pub const fn scroll_persistence(&self) -> &ScrollPersistence {
+        &self.content_scroll.persistence
+    }
+}

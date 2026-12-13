@@ -21,7 +21,8 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::BackdropRequest;
 use crate::primitive::{
-    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
+    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
+    surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -30,7 +31,8 @@ use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 // ============================================================================
@@ -1511,10 +1513,19 @@ impl UiWidget for WorkspaceTabStripWidget {
         Vec2::new(320.0, h)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
-        // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
+            // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2142,22 +2153,27 @@ impl UiWidget for WorkspacePaneFrameWidget {
             return out;
         }
         let metrics = NestedFrameMetrics::resolve(self.nesting_depth, 0.0, 0.0);
-        let border_token = if self.focused {
-            metrics.focus_border_token
-        } else {
-            metrics.border_token
-        };
-        let border_width = if self.focused { 1.5 } else { 1.0 };
+        // 分屏框架保留静态恒宽 1.0px 结构边，聚焦态不再向内增厚。
         let mut chrome = SurfaceChrome::panel(rect, self.z)
             .with_node(node)
             .with_radius(0.0)
-            .with_border_token(border_token)
-            .with_border_width(border_width)
+            .with_border_token(metrics.border_token)
+            .with_border_width(1.0)
             .with_override_opt(self.surface_override);
         if self.nesting_depth > 0 {
             chrome = chrome.with_fill_token(metrics.surface_token);
         }
         out.surfaces.push(chrome);
+        // 动态聚焦选框在静态结构边外侧纯外扩绘制（直角 0.0 保持直角），非聚焦态透明以维持图元数恒定。
+        out.primitives.push(outset_outline(
+            rect,
+            0.0,
+            metrics.focus_border_token,
+            1.5,
+            0.0,
+            if self.focused { 1.0 } else { 0.0 },
+            self.z.saturating_add(1),
+        ));
         out
     }
 }
@@ -2188,9 +2204,18 @@ impl UiWidget for WorkspaceContentOverlayScrim {
         Vec2::new(1.0, 1.0)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 消费指针按压，阻断事件穿透至底层分屏分隔条与标签条。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 消费指针按压，阻断事件穿透至底层分屏分隔条与标签条。
+            matches!(event, WidgetInputEvent::PointerDown { .. })
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2393,8 +2418,14 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         )
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(
@@ -2577,7 +2608,14 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         for key in focus_order {
             let mut focus_node = FocusNode::new(FocusId::new(key));
             if key == input_key {
-                focus_node = focus_node.with_text_input(TextInputMode::active(true));
+                let cursor_area = [
+                    geom.input_rect.origin.x + 8.0,
+                    geom.input_rect.origin.y + 4.0,
+                    2.0,
+                    (geom.input_rect.size.y - 8.0).max(12.0),
+                ];
+                focus_node = focus_node
+                    .with_text_input(TextInputMode::active_with_cursor_area(true, cursor_area));
             }
             overlay.push_focus_node(focus_node);
         }
@@ -3208,5 +3246,60 @@ mod tests {
                 .iter()
                 .any(|h| h.node == workspace_color_group_editor_close_group_node(55))
         );
+    }
+
+    #[test]
+    fn focused_workspace_pane_frame_keeps_static_border_and_emits_outset_outline() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let rect = Rect::new(10.0, 20.0, 320.0, 180.0);
+        let idle = WorkspacePaneFrameWidget::new(0, false).emit_laid_out(
+            61,
+            rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        let focused = WorkspacePaneFrameWidget::new(0, true).emit_laid_out(
+            62,
+            rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        let metrics = NestedFrameMetrics::resolve(0, 0.0, 0.0);
+
+        // 面板主体保持恒定 1.0px 静态结构边。
+        assert_eq!(idle.surfaces[0].border_width_override, Some(1.0));
+        assert_eq!(focused.surfaces[0].border_width_override, Some(1.0));
+        assert_eq!(idle.surfaces[0].border_override, Some(metrics.border_token));
+        assert_eq!(
+            focused.surfaces[0].border_override,
+            Some(metrics.border_token)
+        );
+        assert_eq!(idle.primitives.len(), focused.primitives.len());
+
+        // 聚焦选框位于面板外侧，直角保持 0.0。
+        let outline = focused.primitives[0];
+        assert_eq!(outline.prim_type(), PrimType::Stroke);
+        assert_eq!(
+            outline.border_token_or_tex,
+            u32::from(metrics.focus_border_token.raw())
+        );
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((outline.size[0] - (rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(outline.corner_radii, [0; 4]);
+        assert_eq!(idle.primitives[0].opacity(), 0.0);
     }
 }

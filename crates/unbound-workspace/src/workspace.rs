@@ -131,6 +131,11 @@ impl WindowLayout {
         self.root.total_leaf_tab_count()
     }
 
+    /// 递归将工作区中匹配 `from` 的叶子 `ContentId` 重映射为 `to`（用于实时 `Ctrl` 克隆提交后对齐业务内容 ID）。
+    pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
+        self.root.replace_content_id(from, to)
+    }
+
     /// 开启一次五步原子布局事务（`Clone → Mutate → Normalize → Validate → Commit`）。
     pub fn begin_transaction(&mut self) -> WorkspaceTransaction<'_> {
         WorkspaceTransaction::begin(self)

@@ -266,6 +266,8 @@ pub fn build_external_image_desc(
         handle_kind: map_external_handle_kind(handle.kind),
         raw_handle: handle.raw_handle,
         allocation_size,
+        memory_offset: 0,
+        heap_cache_key: None,
     }
 }
 

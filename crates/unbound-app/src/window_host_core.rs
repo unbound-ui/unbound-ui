@@ -1237,6 +1237,24 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         needs_redraw = true;
                     }
                 }
+                TileAtlasOp::BlitCellFromExternal {
+                    page_id,
+                    cell_index,
+                    source,
+                } => {
+                    if let Err(error) = renderer
+                        .stage_tile_atlas_cell_blit_from_external(page_id, cell_index, source)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not stage external tile atlas blit for cell {cell_index} on page {page_id}: {error:?}"
+                        );
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
+                TileAtlasOp::EvictExternalHeaps { keys } => {
+                    let _ = renderer.evict_external_heaps(&keys);
+                }
                 TileAtlasOp::DestroyPage { page_id } => {
                     if let Err(error) = renderer.destroy_tile_atlas_page(page_id) {
                         eprintln!(
@@ -1275,6 +1293,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         let renderer = self.renderer.take();
         let swapchain = swapchain.take();
         let surface = surface.take();
@@ -1437,6 +1456,14 @@ pub(crate) fn register_all_viewport_passes<A: Application>(
     }
 }
 
+/// 判定窗口标题栏与任务栏图标是否应采用深色主题变体。
+///
+/// `ThemeKind::HighContrast` 内置为纯黑高对比度调色板，与 DWM 深色模式及托盘深色判定保持一致。
+#[must_use]
+pub(crate) const fn is_dark_window_icon_theme(theme: ThemeKind) -> bool {
+    matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast)
+}
+
 /// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式、边框指标与任务栏图标状态）。
 pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) appearance: &'a mut WindowAppearance,
@@ -1492,7 +1519,7 @@ impl WindowAppearanceHost<'_> {
         self.appearance.set_host_clear_alpha(runtime.clear_alpha());
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
-        let is_dark = theme == ThemeKind::Dark;
+        let is_dark = is_dark_window_icon_theme(theme);
         if *self.applied_icon_dark != Some(is_dark) {
             let icon = self.app_icon.to_window_icon_for_theme(is_dark);
             if !icon.is_empty() {
@@ -2482,5 +2509,13 @@ mod tests {
             ),
             Some(WindowBackdropMaterial::Tabbed)
         );
+    }
+
+    #[test]
+    fn high_contrast_selects_dark_window_icon() {
+        use super::{ThemeKind, is_dark_window_icon_theme};
+        assert!(!is_dark_window_icon_theme(ThemeKind::Light));
+        assert!(is_dark_window_icon_theme(ThemeKind::Dark));
+        assert!(is_dark_window_icon_theme(ThemeKind::HighContrast));
     }
 }

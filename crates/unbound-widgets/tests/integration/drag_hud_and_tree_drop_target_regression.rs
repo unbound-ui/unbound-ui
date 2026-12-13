@@ -8,11 +8,12 @@ use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::{
     ControlState, DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT,
-    DRAG_HUD_THREE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT, DragFeedbackHudSpec, DragHudLabels,
-    DragHudTokens, DragHudTone, ExternalDropHint, PointerPhase, TREE_DIVIDER_HEIGHT,
-    TREE_ROW_COMPACT, TreeRowIcon, TreeViewDensity, TreeViewDesc, TreeViewState, TreeViewTokens,
-    build_drag_hud_layout, build_drag_hud_layout_with_labels, emit_drag_feedback_hud_with_text,
-    emit_tree_row_with_options,
+    DRAG_HUD_THREE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy,
+    DockOverlayTokens, DragFeedbackHudSpec, DragHudLabels, DragHudTokens, DragHudTone,
+    ExternalDropHint, PointerPhase, TAB_TEAR_OFF_THRESHOLD, TREE_DIVIDER_HEIGHT, TREE_ROW_COMPACT,
+    TabViewEvent, TabsDesc, TabsState, TextCtx, TreeRowIcon, TreeViewDensity, TreeViewDesc,
+    TreeViewState, TreeViewTokens, build_drag_hud_layout, build_drag_hud_layout_with_labels,
+    emit_drag_feedback_hud_with_text, emit_drag_proxy_with_text, emit_tree_row_with_options,
 };
 use unbound_workspace::DropEffect;
 use unbound_world::virtualize::TreeRow;
@@ -497,14 +498,18 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         &[],
         tokens,
     );
+    assert_eq!(row40_highlighted.primitives[0].border_width, 0);
+    let drop_outline = row40_highlighted
+        .primitives
+        .iter()
+        .find(|p| p.prim_type() == PrimType::Stroke)
+        .expect("drop target outset outline");
     assert_eq!(
-        row40_highlighted.primitives[0].border_token_or_tex,
+        drop_outline.border_token_or_tex,
         u32::from(tokens.drop_target_border.raw())
     );
-    assert_eq!(
-        row40_highlighted.primitives[0].border_width,
-        f16::f32_to_f16(2.0)
-    );
+    assert_eq!(drop_outline.border_width, f16::f32_to_f16(2.0));
+    assert!((drop_outline.opacity() - 1.0).abs() < 0.01);
     assert!(row40_highlighted.primitives.iter().any(|p| {
         p.prim_type() == PrimType::RoundedRect
             && p.fill_token_or_uv == u32::from(tokens.drop_target_fill.raw())
@@ -569,10 +574,12 @@ fn tree_view_drop_target_isolation_switching_and_clearing_leave_zero_ghosting() 
         row10_selected_and_drop.primitives[0].fill_token_or_uv,
         u32::from(tokens.row_selected.raw())
     );
-    assert_eq!(
-        row10_selected_and_drop.primitives[0].border_token_or_tex,
-        u32::from(tokens.drop_target_border.raw())
-    );
+    assert_eq!(row10_selected_and_drop.primitives[0].border_width, 0);
+    assert!(row10_selected_and_drop.primitives.iter().any(|p| {
+        p.prim_type() == PrimType::Stroke
+            && p.border_token_or_tex == u32::from(tokens.drop_target_border.raw())
+            && (p.opacity() - 1.0).abs() < 0.01
+    }));
     assert!(row10_selected_and_drop.primitives.iter().any(|p| {
         (p.size[0] - 3.0).abs() < 0.01 && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
     }));
@@ -629,4 +636,201 @@ fn tree_view_drop_target_at_returns_none_on_divider_blank_area_and_outside_viewp
         assert_eq!(st.drop_target_at(&desc, outside), None);
         assert_eq!(st.drop_target(), None);
     }
+}
+
+#[test]
+fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_viewports() {
+    let mut engine = unbound_text::TextEngine::new();
+    let mut cache = unbound_text::GlyphCache::new();
+    let mut text_ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+
+    // 1. CJK 多行反馈胶囊：首选高度、56dp（折叠按键提示）、44dp（仅主行）与 28dp 紧凑视口均零裁切。
+    let labels = zh_cn_labels();
+    let hud_spec = DragFeedbackHudSpec::TabDrag {
+        intent_label: "拖放到目标素材库".to_owned(), // lang-ok: CJK layout test fixture
+        hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理目录".to_owned()], // lang-ok: CJK layout test fixture
+        duplicate_copy: true,
+        nest_mode: false,
+        blocked: false,
+        reject_reason: None,
+        key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints_with_labels(
+            true, true, false, false, false, &labels,
+        ),
+    }
+    .with_labels(labels);
+    let hud_layout = build_drag_hud_layout(&hud_spec);
+    assert_eq!(hud_layout.preferred_size.y, DRAG_HUD_THREE_LINE_HEIGHT);
+
+    let mut counts = Vec::new();
+    for height in [hud_layout.preferred_size.y, 56.0, 44.0, 28.0] {
+        let rect = Rect::new(0.0, 0.0, hud_layout.preferred_size.x, height);
+        let out = emit_drag_feedback_hud_with_text(
+            &hud_spec,
+            rect,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(&mut text_ctx),
+            900,
+        );
+        let glyphs: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(
+            !glyphs.is_empty(),
+            "HUD at {height}dp must keep primary text"
+        );
+        for g in &glyphs {
+            assert!(
+                g.local_pos[1] >= rect.origin.y - 0.5
+                    && g.local_pos[1] + g.size[1] <= rect.max().y + 0.5,
+                "HUD CJK glyph at {height}dp [{}, {}] clipped outside [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                rect.origin.y,
+                rect.max().y
+            );
+        }
+        counts.push(glyphs.len());
+    }
+    // 逐级折叠验证：首选高度 > 56dp（折叠按键行）> 44dp（再折叠次级行）。
+    assert!(
+        counts[0] > counts[1],
+        "56dp should fold key hints row: {counts:?}"
+    );
+    assert!(
+        counts[1] > counts[2],
+        "44dp should fold secondary row: {counts:?}"
+    );
+
+    // 2. CJK 拖拽代理：充裕视口自动撑高，56dp 完整两行，44dp 与 28dp 折叠次要提示行且零裁切。
+    let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0)) // lang-ok: CJK layout test fixture
+        .with_badge("2 项") // lang-ok: CJK layout test fixture
+        .with_hint("拖放到目标容器") // lang-ok: CJK layout test fixture
+        .with_size(Vec2::new(220.0, 44.0));
+    assert_eq!(
+        DockDragProxy::new("A", Vec2::ZERO).size.y,
+        DRAG_PROXY_DEFAULT_HEIGHT
+    );
+
+    let spacious_out = emit_drag_proxy_with_text(
+        &proxy,
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        DockOverlayTokens::standard(),
+        &[],
+        Some(&mut text_ctx),
+        800,
+    );
+    let spacious_card = &spacious_out.primitives[0];
+    assert!(spacious_card.size[1] > 44.0);
+    let spacious_glyph_count = spacious_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph)
+        .count();
+    assert!(spacious_glyph_count > 0);
+
+    for vp_h in [56.0, 44.0, 28.0] {
+        let out = emit_drag_proxy_with_text(
+            &proxy,
+            Rect::new(0.0, 0.0, 260.0, vp_h),
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut text_ctx),
+            800,
+        );
+        let card = &out.primitives[0];
+        let top = card.local_pos[1];
+        let bot = top + card.size[1];
+        let glyphs: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(
+            !glyphs.is_empty(),
+            "proxy at {vp_h}dp must keep primary text"
+        );
+        for g in &glyphs {
+            assert!(
+                g.local_pos[1] >= top - 0.5 && g.local_pos[1] + g.size[1] <= bot + 0.5,
+                "proxy CJK glyph at {vp_h}dp [{}, {}] clipped outside [{}, {}]",
+                g.local_pos[1],
+                g.local_pos[1] + g.size[1],
+                top,
+                bot
+            );
+        }
+        if vp_h <= 44.0 {
+            assert!(
+                glyphs.len() < spacious_glyph_count,
+                "proxy at {vp_h}dp must fold secondary hint row ({} vs {})",
+                glyphs.len(),
+                spacious_glyph_count
+            );
+        }
+    }
+}
+
+#[test]
+fn tab_view_realtime_tear_off_threshold_crossed_event_and_release_compatibility() {
+    let desc = TabsDesc::new(
+        Rect::new(0.0, 0.0, 420.0, 40.0),
+        &["Alpha", "Beta", "Gamma"],
+    );
+    let mut state = TabsState::new(0);
+    let bounds = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+    let press_pos = desc.tab_rect(0, 0.0).center();
+    assert!(matches!(
+        desc.handle_pointer_press(&mut state, press_pos),
+        Some(TabViewEvent::Selected { id: 1, index: 0 })
+    ));
+
+    // 36dp 阈值内移动不发射脱离事件。
+    let within = Vec2::new(
+        press_pos.x,
+        desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD - 1.0,
+    );
+    assert_eq!(desc.handle_pointer_move(&mut state, within, bounds), None);
+
+    // 越过 36dp 阈值瞬间立即发射 TearOffThresholdCrossed。
+    let beyond = Vec2::new(
+        press_pos.x,
+        desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 1.0,
+    );
+    assert_eq!(
+        desc.handle_pointer_move(&mut state, beyond, bounds),
+        Some(TabViewEvent::TearOffThresholdCrossed {
+            id: 1,
+            index: 0,
+            pos_logical: beyond,
+        })
+    );
+
+    // 仍在阈值外继续拖动时不重复发射，松手时兼容发射 TearOffRequested。
+    let beyond_more = Vec2::new(press_pos.x + 20.0, beyond.y + 30.0);
+    assert_eq!(
+        desc.handle_pointer_move(&mut state, beyond_more, bounds),
+        None
+    );
+    assert_eq!(
+        desc.handle_pointer_release(&mut state, beyond_more, (10, 20), Some((800, 600)), 1.0),
+        Some(TabViewEvent::TearOffRequested {
+            id: 1,
+            index: 0,
+            screen_pos: [
+                10 + beyond_more.x.round() as i32,
+                20 + beyond_more.y.round() as i32,
+            ],
+        })
+    );
 }

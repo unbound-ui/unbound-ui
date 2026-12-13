@@ -780,7 +780,7 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
             16,
         );
         let _ = coord.commit_live_tab_drag().expect("commit whole window");
-        let final_windows = coord.take_last_live_windows().expect("final windows");
+        let final_windows = coord.take_last_live_windows();
         let main_after = final_windows
             .into_iter()
             .find(|w| w.window_id == WorkspaceWindowId::new(1))
@@ -1389,7 +1389,7 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
             1016,
         );
         let _ = coord.commit_live_tab_drag().expect("commit redock");
-        let final_windows = coord.take_last_live_windows().expect("final windows");
+        let final_windows = coord.take_last_live_windows();
         let main_after = final_windows
             .into_iter()
             .find(|w| w.window_id == WorkspaceWindowId::new(1))
@@ -1514,5 +1514,151 @@ fn gate_06_offscreen_detached_split_window_pixel_variance_anti_false_green() {
     assert!(
         non_bg_pixels > total_pixels / 10,
         "detached split window must have >10% non-background pixels (got {non_bg_pixels}/{total_pixels})"
+    );
+}
+
+#[test]
+fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero_ghosts() {
+    // 1. 构造双窗场景：窗口 A（单标签源窗）与窗口 B（多标签目标窗）。
+    let (ws_a, _, slots_a) = make_workspace(1, false, &[101], WorkspacePolicy::default());
+    let (ws_b, _, _slots_b) = make_workspace(2, true, &[201, 202], WorkspacePolicy::default());
+
+    let entry_a = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        false,
+        LayoutRect::new(900.0, 0.0, 600.0, 480.0),
+        ws_a,
+        SnapshotLayoutMetrics::default(),
+    );
+    let entry_b = LiveWindowEntry::new(
+        WorkspaceWindowId::new(2),
+        true,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        ws_b,
+        SnapshotLayoutMetrics::default(),
+    );
+
+    let cfg_b = make_window_config("MainB", 800, 600);
+    let cfg_a = make_window_config("SecA", 600, 480);
+    let mut mw =
+        MultiWindowCoordinator::new(cfg_b.clone(), |_: PlatformWindowId, _: &WindowConfig| {
+            EmptyHostApp
+        });
+    let plat_b = PlatformWindowId(2);
+    let plat_a = PlatformWindowId(1);
+    mw.register_headless_window(plat_b, cfg_b);
+    mw.register_headless_window(plat_a, cfg_a);
+
+    let mut window_map = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(1), plat_a);
+    window_map.insert(WorkspaceWindowId::new(2), plat_b);
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![entry_a, entry_b],
+            LiveTabDragStartParams {
+                source_window: WorkspaceWindowId::new(1),
+                slot_id: slots_a[0],
+                press_cursor: Point2D::new(980.0, 16.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 3,
+            },
+            DragPolicy::default(),
+            0,
+            1.0,
+        )
+        .expect("begin single-tab secondary drag");
+
+    // 2. 越过脱离阈值进入整窗跟随，随后拖入窗口 B 标签条触发即时吸回（进入试停隐藏保活态）。
+    let move_step = coord
+        .update_live_tab_drag_at(
+            Point2D::new(980.0, 120.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("start single-tab move");
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &move_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+
+    let reattach_step = coord
+        .update_live_tab_drag_at(
+            Point2D::new(220.0, 16.0),
+            WorkspaceDragModifiers::default(),
+            32,
+        )
+        .expect("reattach single-tab source into target tab strip");
+    assert!(
+        matches!(
+            reattach_step.action,
+            LiveTabDragAction::ReattachedToTabStrip { .. }
+        ),
+        "expected ReattachedToTabStrip, got {:?}",
+        reattach_step.action
+    );
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &reattach_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+
+    // 试停期：单标签源窗 A 仅隐藏保活（仍在 window_map 且未排入延迟关窗队列），零幽灵窗。
+    assert_eq!(mw.window_visible(plat_a), Some(false));
+    assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
+    assert!(mw.drain_deferred_window_closes().is_empty());
+    assert!(
+        mw.drag_proxy_ghost().is_none()
+    );
+
+    // 3. 松手提交：必须消费 step.destroyed_windows，从 window_map 移除 A 并排入 schedule_deferred_window_close。
+    let commit_step = coord.commit_live_tab_drag().expect("commit reattached tab");
+    assert!(
+        commit_step
+            .destroyed_windows
+            .contains(&WorkspaceWindowId::new(1)),
+        "commit must export hidden single-tab source window in destroyed_windows"
+    );
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &commit_step,
+        &mut mw,
+        &mut window_map,
+        |wid, bounds| {
+            make_window_config(
+                &format!("Temp-{}", wid.raw()),
+                bounds.width.round().max(320.0) as u32,
+                bounds.height.round().max(240.0) as u32,
+            )
+        },
+    );
+    assert!(
+        !window_map.contains_key(&WorkspaceWindowId::new(1)),
+        "destroyed single-tab source window must be removed from window_map on commit"
+    );
+    let scheduled_closes = mw.drain_deferred_window_closes();
+    assert_eq!(
+        scheduled_closes,
+        vec![plat_a],
+        "commit must schedule deferred close for destroyed hidden single-tab source window"
+    );
+    assert!(
+        mw.drag_proxy_ghost().is_none()
     );
 }

@@ -688,10 +688,11 @@ void main() {
     // 二值硬边 SDF 裁剪 `step(sd, 0.0)`，避免旋转/仿射图元在屏幕 AABB 外角溢出条纹。
     bool is_glyph = prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR;
     bool is_no_aa_image = prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u;
+    bool is_no_aa_line = prim_type == PRIM_LINE && (flags & FLAG_NO_AA) != 0u;
     float sd = sd_superellipse_box(p - center, half_size, v_radii, corner_n);
     float self_alpha = is_glyph
         ? 1.0
-        : (is_no_aa_image ? step(sd, 0.0) : coverage_from_sd(sd, aa));
+        : ((is_no_aa_image || is_no_aa_line) ? step(sd, 0.0) : coverage_from_sd(sd, aa));
 
     // `InnerShadow` 子元素绘制在矩形内部，绝不可同时投射外部投影。
     uint sub_element = flags & SUB_ELEMENT_MASK;

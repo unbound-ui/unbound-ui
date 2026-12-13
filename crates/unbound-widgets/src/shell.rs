@@ -20,9 +20,11 @@ use unbound_theme::Token;
 
 use crate::badge::BadgeVariant;
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, outset_outline, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -408,7 +410,7 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
     a11y.selected = active_selected;
     a11y.disabled = control.disabled;
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         icons,
         hit: (!control.disabled).then(|| {
@@ -419,7 +421,14 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !control.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 impl UiWidget for IconButtonDesc {
@@ -430,9 +439,18 @@ impl UiWidget for IconButtonDesc {
         Vec2::new(s, s)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 吞掉按压事件以防止在标题栏内使用时误触发窗口拖拽。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 吞掉按压事件以防止在标题栏内使用时误触发窗口拖拽。
+            matches!(event, WidgetInputEvent::PointerDown { .. })
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -716,29 +734,30 @@ pub fn emit_feature_card(
     } else {
         Token::CARD_BG
     };
-    let border = if selected {
-        Token::PRIMARY
-    } else {
-        Token::CARD_BORDER
-    };
-
-    let mut primitives = Vec::with_capacity(4 + title_glyphs.len() + subtitle_glyphs.len());
+    let mut primitives = Vec::with_capacity(5 + title_glyphs.len() + subtitle_glyphs.len());
     let mut payloads = Vec::with_capacity(title_glyphs.len() + subtitle_glyphs.len());
     let mut icons = Vec::with_capacity(2);
 
-    // 卡片主体表面（统一经 SurfaceChrome::card 解析，ADR-0085）
+    // 卡片主体表面（统一经 SurfaceChrome::card 解析，ADR-0085）：保留静态恒宽 1.0px 结构边。
     let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
         .with_shadow(4.0)
-        .with_border_width(if selected { 1.5 } else { 1.0 })
+        .with_border_width(1.0)
         .with_override_opt(desc.surface_override);
     if fill != Token::CARD_BG {
         chrome = chrome.with_fill_token(fill);
     }
-    if border != Token::CARD_BORDER {
-        chrome = chrome.with_border_token(border);
-    }
+    // 动态选中选框在卡片结构边外侧纯外扩绘制，未选中时保持透明槽位。
+    primitives.push(outset_outline(
+        desc.rect,
+        desc.radius,
+        Token::PRIMARY,
+        1.5,
+        0.0,
+        if selected { 1.0 } else { 0.0 },
+        desc.z.saturating_add(3),
+    ));
 
     // 左上角 36x36 圆角语义色图标底座 + 居中统一图标指令
     let icon_box = desc.icon_box_rect();
@@ -810,8 +829,14 @@ impl UiWidget for FeatureCardDesc {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(84.0))
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 
     fn emit_laid_out(
@@ -1399,6 +1424,51 @@ mod tests {
             floating_col.backdrops[0].preset,
             unbound_theme::AcrylicPreset::Pane
         );
+    }
+
+    #[test]
+    fn selected_feature_card_keeps_static_border_and_emits_outset_outline() {
+        let rect = Rect::new(20.0, 30.0, 280.0, 84.0);
+        let idle_desc = FeatureCardDesc::new("Icons", "Unified icon system", FluentIcon::Sparkles)
+            .with_rect(rect);
+        let selected_desc = idle_desc.clone().selected(true);
+
+        let idle_out = emit_feature_card(52, &idle_desc, ControlState::default(), &[], &[]);
+        let sel_out = emit_feature_card(53, &selected_desc, ControlState::default(), &[], &[]);
+
+        // 选中态与空闲态保持相同的静态 1.0px 结构边，绝不向内增厚。
+        assert_eq!(idle_out.surfaces[0].border_width_override, Some(1.0));
+        assert_eq!(sel_out.surfaces[0].border_width_override, Some(1.0));
+        assert_eq!(
+            idle_out.surfaces[0].border_override,
+            sel_out.surfaces[0].border_override
+        );
+        assert_eq!(idle_out.primitives.len(), sel_out.primitives.len());
+
+        // 选中态选框为纯外扩 PrimType::Stroke，内沿紧贴卡片外边界。
+        let outline = sel_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::data::PrimType::Stroke)
+            .expect("selected feature card must emit outset outline");
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((outline.size[0] - (rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([selected_desc.radius + 1.5; 4])
+        );
+
+        let idle_outline = idle_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::data::PrimType::Stroke)
+            .expect("idle feature card keeps constant stroke slot");
+        assert_eq!(idle_outline.opacity(), 0.0);
     }
 
     #[test]

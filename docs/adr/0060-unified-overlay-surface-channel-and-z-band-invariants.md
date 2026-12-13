@@ -19,7 +19,7 @@
    - `Popup`（`10_000..=49_999`，步进 `200`）：锚定下拉菜单、溢出菜单、右键菜单、日期弹板、`Popover`、`Combobox` 等，按栈序递增支持多层嵌套；
    - **Band 上界防穿透硬不变量（双态守卫）**：`SceneCollector` 与 `unbound-app` 运行时在收集节点输出时依据节点根 `z_base` 所属 `ZBand` 强制执行上界守卫——所有派生图元 `z16`、背板 `BackdropRequest.z` 与命中热区 `z` 均严格钳制于 `band.max()` 以内，从物理上杜绝静默跨段击穿 `Popup` 应用内亚克力 `split_z`；同时记录 `ZBandOverflowRecord` 诊断并在 Debug 模式下输出告警，使越界尝试在开发与 CI 阶段即时暴露。
    - `Modal`（`50000..=59999`，步进 `500`）：模态遮罩、`AlertDialog`、`Drawer` 等，始终压在普通 `Popup` 之上（模态层内弹出的子浮层自动继承当前层基准再递增）；
-   - `TopMost`（`60000..=64999`，步进 `100`）：`Tooltip`、`Toast`、拖拽幽灵代理等顶层非阻塞反馈层。
+   - `TopMost`（`60000..=64999`，步进 `100`）：`Tooltip`、`Toast`（`OverlayKind::Toast`，通过 `OverlaySurface::toast(...)` 以 `with_clip_to_bounds(false)` 直发并由多张不重叠卡片共享同一 `toast_split_z`）、拖拽幽灵代理等顶层非阻塞反馈层。
 2. **在 `WidgetOutput` 上引入独立的 `OverlaySurface` 浮层通道，并由 `SceneCollector` 统一提升**：
    - `WidgetOutput` 新增 `overlays: SmallVec<[OverlaySurface; 1]>`；控件内置弹层中的所有图元、子热区与局部裁剪均只写从 `0` 起算的局部相对 Z，彻底消除控件侧手写绝对 `popup_z` 的可能；
    - `SceneCollector::push` 收集 `output.overlays` 时强制执行五项不变量：

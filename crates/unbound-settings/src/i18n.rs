@@ -273,6 +273,16 @@ pub struct SettingsStrings {
     pub network_btn_test_connectivity: &'static str,
     /// URL 镜像重写规则区块标题。
     pub network_mirrors_section: &'static str,
+    /// 镜像路由策略行标题。
+    pub network_mirror_routing_label: &'static str,
+    /// 镜像路由策略行说明。
+    pub network_mirror_routing_desc: &'static str,
+    /// 镜像路由策略：自动（区域与测速）。
+    pub network_mirror_routing_auto: &'static str,
+    /// 镜像路由策略：仅直连原站。
+    pub network_mirror_routing_direct: &'static str,
+    /// 镜像路由策略：镜像优先。
+    pub network_mirror_routing_mirror_first: &'static str,
     /// 空镜像规则提示。
     pub network_mirrors_empty: &'static str,
     /// 添加常见源骨架按钮。
@@ -628,6 +638,11 @@ impl SettingsStrings {
         network_proxy_timeout_label: "Request timeout",
         network_btn_test_connectivity: "Test connectivity",
         network_mirrors_section: "URL mirror rewrite rules",
+        network_mirror_routing_label: "Mirror routing policy",
+        network_mirror_routing_desc: "Auto-select by region and latency, stay direct, or prefer mirrors",
+        network_mirror_routing_auto: "Auto (Region & Speed)",
+        network_mirror_routing_direct: "Direct only (Origin)",
+        network_mirror_routing_mirror_first: "Mirror first",
         network_mirrors_empty: "No mirror rules configured. Add a common source skeleton or import rules.",
         network_mirrors_add_skeleton: "Add common source skeleton",
         network_mirrors_probe_all: "Probe latency",
@@ -873,6 +888,11 @@ impl SettingsStrings {
         network_proxy_timeout_label: "请求超时",
         network_btn_test_connectivity: "连通性自检",
         network_mirrors_section: "URL 镜像重写规则",
+        network_mirror_routing_label: "镜像路由策略",
+        network_mirror_routing_desc: "控制下载时按区域与测速自动优选、仅直连原站或始终优先镜像",
+        network_mirror_routing_auto: "自动（区域与测速）",
+        network_mirror_routing_direct: "仅直连原站",
+        network_mirror_routing_mirror_first: "镜像优先",
         network_mirrors_empty: "尚未配置镜像规则，可添加常见源骨架或导入规则。",
         network_mirrors_add_skeleton: "添加常见源骨架",
         network_mirrors_probe_all: "手动测速",

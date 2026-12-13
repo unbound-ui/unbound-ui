@@ -590,3 +590,108 @@ fn all_catalog_widgets_emit_zero_local_focus_ring_primitives_across_24_states() 
         }
     }
 }
+
+#[test]
+fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
+    use unbound_icons::{FluentIcon, IconAtlas, IconSource};
+    use unbound_math::Rect;
+    use unbound_widgets::alert::{AlertDesc, Severity, emit_alert};
+    use unbound_widgets::banner::{BannerDesc, emit_banner};
+    use unbound_widgets::callout::{CalloutDesc, CalloutState, emit_callout};
+    use unbound_widgets::growl::{GrowlDesc, GrowlSeverity, emit_growl};
+    use unbound_widgets::toast::{ToastEntry, emit_toast};
+    use unbound_widgets::{IconEmitContext, WidgetOutput};
+
+    let rect = Rect::new(0.0, 0.0, 420.0, 64.0);
+    let all_states = states();
+    let mut atlas = IconAtlas::new();
+
+    type NoticeEmitter = Box<dyn Fn(bool, ControlState) -> WidgetOutput>;
+    let builders: [(&str, NoticeEmitter); 5] = [
+        (
+            "Alert",
+            Box::new(move |copied, state| {
+                let mut desc = AlertDesc::new(rect, Severity::Warning, "Notice").dismissible();
+                desc.copied = copied;
+                emit_alert(1, &desc, &[], state)
+            }),
+        ),
+        (
+            "Banner",
+            Box::new(move |copied, state| {
+                let mut desc = BannerDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_banner(2, &desc, state, &[])
+            }),
+        ),
+        (
+            "Callout",
+            Box::new(move |copied, state| {
+                let mut desc = CalloutDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_callout(3, &desc, &CalloutState::new(), state)
+            }),
+        ),
+        (
+            "Growl",
+            Box::new(move |copied, state| {
+                let mut desc = GrowlDesc::new(rect, GrowlSeverity::Success, "Notice", "Detail");
+                desc.copied = copied;
+                emit_growl(4, &desc, state)
+            }),
+        ),
+        (
+            "Toast",
+            Box::new(move |copied, state| {
+                let mut entry = ToastEntry::new(5, "Notice", Severity::Success).copyable(true);
+                entry.copied = copied;
+                entry.y_spring.value = 0.0;
+                entry.opacity_spring.value = 1.0;
+                emit_toast(5, &entry, rect, &[], state).output
+            }),
+        ),
+    ];
+
+    for (name, build) in builders {
+        let mut raw_counts = Vec::with_capacity(48);
+        let mut resolved_counts = Vec::with_capacity(48);
+        for copied in [false, true] {
+            let expected = IconSource::fluent(if copied {
+                FluentIcon::Check
+            } else {
+                FluentIcon::Copy
+            });
+            for &state in &all_states {
+                let mut out = build(copied, state);
+                let is_overlay = !out.overlays.is_empty();
+                if is_overlay {
+                    let ov = &out.overlays[0];
+                    assert!(
+                        ov.icons.iter().any(|ic| ic.source == expected),
+                        "{name} overlay must emit {expected:?}"
+                    );
+                    raw_counts.push(ov.primitives.len());
+                } else {
+                    assert_eq!(out.icons.len(), 1, "{name} must emit 1 copy icon command");
+                    assert_eq!(out.icons[0].source, expected, "{name} icon mismatch");
+                    raw_counts.push(out.primitives.len());
+                }
+                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                let resolved_len = if is_overlay {
+                    out.overlays[0].primitives.len()
+                } else {
+                    out.primitives.len()
+                };
+                resolved_counts.push(resolved_len);
+            }
+        }
+        assert!(
+            raw_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} raw primitive count diverged across 24 states × copied: {raw_counts:?}"
+        );
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} resolved primitive count diverged across 24 states × copied: {resolved_counts:?}"
+        );
+    }
+}

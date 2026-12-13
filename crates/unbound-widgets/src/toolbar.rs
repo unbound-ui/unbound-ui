@@ -743,10 +743,13 @@ impl ToolbarTokens {
 pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
-        .with_roving(unbound_input::RovingPolicy::linear(
-            unbound_input::RovingOrientation::Horizontal,
-            true,
-        ))
+        .with_roving(
+            unbound_input::RovingPolicy::linear(
+                unbound_input::RovingOrientation::Horizontal,
+                true,
+            )
+            .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
 }
 
 /// 输出工具栏背景及其底部细分隔线。
@@ -906,7 +909,7 @@ pub fn emit_toolbar_item(
                 .disabled(disabled);
             a11y.selected = on;
 
-            WidgetOutput {
+            let mut out = WidgetOutput {
                 primitives,
                 payloads,
                 icons,
@@ -915,7 +918,14 @@ pub fn emit_toolbar_item(
                 focusable: !disabled,
                 focus_visual,
                 ..Default::default()
+            };
+            if !disabled {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item.id))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
             }
+            out
         }
     }
 }
@@ -953,7 +963,7 @@ pub fn emit_toolbar_overflow(
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         icons,
         hit,
@@ -964,7 +974,14 @@ pub fn emit_toolbar_overflow(
         ),
         focusable: !disabled,
         ..Default::default()
+    };
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 /// 输出展开后的 `...` 溢出弹出菜单（含浮层底板、行高光与可点击子命中区）。

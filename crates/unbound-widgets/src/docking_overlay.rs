@@ -4,7 +4,7 @@
 //! - 根据跨窗统一坐标系下的候选窗口与面板矩形，直接计算 `Edge` / `RootEdge` 半区、
 //!   避开顶部标签栏的 `Center` 内容区、`Reorder` `2px` 标签插入指示线与 `Nest` 嵌套目标；
 //! - `TearOut`（窗外自由空间）不在宿主内发射任何预览矩形，改由外部 [`DockDragProxy`] 表达；
-//! - 内置整窗外壳（`Shell`）跨视口 `500ms / 12px` 防闪烁驻留防抖、多层级滚轮 `nudge_level`
+//! - 内置整窗外壳（`Shell`）跨视口即时停靠仲裁、多层级滚轮 `nudge_level`
 //!   下钻切换、三态语义配色（[`DockOverlayTokens`]）、消费 [`MotionToken::OverlayPreview`] 的
 //!   过渡动画以及自动贴边翻转并强钳制在叠加层边界内的光标提示胶囊（`HintPill`）。
 
@@ -16,11 +16,32 @@ use unbound_workspace::DockEdge;
 use crate::primitive::{glyphs, outlined, surface};
 use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
 
-/// 整窗外壳跨视口拖入目标窗口时的防闪烁驻留时长（500 ms）。
-pub const SHELL_DWELL_SECS: f32 = 0.5;
+/// 拖拽代理卡片默认逻辑高度（含标题、次要提示、CJK 行高余量与上下内边距）。
+pub const DRAG_PROXY_DEFAULT_HEIGHT: f32 = 56.0;
 
-/// 整窗驻留防抖允许的指针抖动半径（12 px）。
-pub const SHELL_DWELL_TOLERANCE_PX: f32 = 12.0;
+/// 拖拽代理标题字号（逻辑像素）。
+const DRAG_PROXY_TITLE_FONT_SIZE: f32 = 12.5;
+
+/// 拖拽代理角标字号（逻辑像素）。
+const DRAG_PROXY_BADGE_FONT_SIZE: f32 = 10.5;
+
+/// 拖拽代理次要提示字号（逻辑像素）。
+const DRAG_PROXY_HINT_FONT_SIZE: f32 = 11.0;
+
+/// 拖拽代理卡片标准上下内边距（逻辑像素）。
+const DRAG_PROXY_PAD_Y: f32 = 6.0;
+
+/// 拖拽代理卡片紧凑模式最小上下内边距（逻辑像素）。
+const DRAG_PROXY_MIN_PAD_Y: f32 = 3.0;
+
+/// 拖拽代理主行与次要提示行之间的最小垂直间距（逻辑像素）。
+const DRAG_PROXY_ROW_GAP: f32 = 3.0;
+
+/// CJK 文本安全行高倍率（覆盖 CJK 字体 ascent + descent 余量）。
+const DRAG_PROXY_CJK_LINE_RATIO: f32 = 1.5;
+
+/// CJK 文本额外垂直安全余量（吸收 `AlignY::Middle` 视觉偏置）。
+const DRAG_PROXY_CJK_LINE_EXTRA: f32 = 2.0;
 
 /// 标签栏重排插入指示线宽度（2 px）。
 pub const REORDER_INDICATOR_WIDTH: f32 = 2.0;
@@ -208,17 +229,17 @@ pub struct DockDragProxy {
 }
 
 impl DockDragProxy {
-    /// 构造拖拽代理描述（默认附带非空状态提示文案）。
+    /// 构造拖拽代理描述（默认附带非空数据拖拽状态提示文案与 CJK 安全默认高度）。
     #[must_use]
     pub fn new(title: impl Into<String>, pointer: Vec2) -> Self {
         Self {
             title: title.into(),
             badge: None,
             pointer,
-            size: Vec2::new(196.0, 44.0),
+            size: Vec2::new(196.0, DRAG_PROXY_DEFAULT_HEIGHT),
             detached: false,
             semantic: DockDropSemantic::Allowed,
-            hint: "Dock Here".to_owned(),
+            hint: "Drop Here".to_owned(),
         }
     }
 
@@ -230,12 +251,12 @@ impl DockDragProxy {
             return trimmed;
         }
         if self.detached {
-            "Detach Window"
+            "Drop Outside"
         } else {
             match self.semantic {
-                DockDropSemantic::Allowed => "Dock Here",
-                DockDropSemantic::Blocked => "Cannot Dock Here",
-                DockDropSemantic::NestArmed => "Nest Pane",
+                DockDropSemantic::Allowed => "Drop Here",
+                DockDropSemantic::Blocked => "Cannot Drop Here",
+                DockDropSemantic::NestArmed => "Drop Into Target",
             }
         }
     }
@@ -359,16 +380,28 @@ pub fn emit_drag_proxy(
     emit_drag_proxy_with_text(proxy, viewport, tokens, label_glyphs, None, z)
 }
 
-/// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与方向提示文本。
+/// 结合字体真实测量高度与 CJK 安全倍率计算单行最小排版高度。
+fn proxy_measured_line_height(
+    ctx: &mut TextCtx<'_>,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+) -> f32 {
+    let measured = ctx.measure_line(text, font_size, weight).y;
+    measured.max(font_size * DRAG_PROXY_CJK_LINE_RATIO).ceil() + DRAG_PROXY_CJK_LINE_EXTRA
+}
+
+/// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与提示文本。
 ///
-/// 严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
+/// 基于真实字体行高（含 CJK 行高余量）与上下内边距动态撑高首选高度；当视口高度受限无法容纳两行时，
+/// 自动折叠次要提示行并居中保留主标题完整可读，杜绝纵向半截裁切；严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
 #[must_use]
 pub fn emit_drag_proxy_with_text(
     proxy: &DockDragProxy,
     viewport: Rect,
     tokens: DockOverlayTokens,
     label_glyphs: &[GlyphQuad],
-    text_ctx: Option<&mut TextCtx<'_>>,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
     z: u16,
 ) -> WidgetOutput {
     if proxy.size.x <= 0.0
@@ -378,8 +411,59 @@ pub fn emit_drag_proxy_with_text(
     {
         return WidgetOutput::default();
     }
+
+    let title_text = {
+        let trimmed = proxy.title.trim();
+        if trimmed.is_empty() {
+            "Drag Item"
+        } else {
+            trimmed
+        }
+    };
+    let badge_text = proxy
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    let hint_text = proxy.effective_hint();
+
+    // 当使用 TextCtx 塑形时，先基于真实行高与上下内边距计算最小/首选卡片高度，并在视口允许范围内撑高卡片。
+    let measured_rows = if label_glyphs.is_empty() {
+        text_ctx.as_deref_mut().map(|ctx| {
+            let mut title_h =
+                proxy_measured_line_height(ctx, title_text, DRAG_PROXY_TITLE_FONT_SIZE, 600);
+            if let Some(badge) = badge_text {
+                title_h = title_h.max(proxy_measured_line_height(
+                    ctx,
+                    badge,
+                    DRAG_PROXY_BADGE_FONT_SIZE,
+                    600,
+                ));
+            }
+            let hint_h = if !hint_text.is_empty() {
+                Some(proxy_measured_line_height(
+                    ctx,
+                    hint_text,
+                    DRAG_PROXY_HINT_FONT_SIZE,
+                    400,
+                ))
+            } else {
+                None
+            };
+            let preferred_h = if let Some(hh) = hint_h {
+                DRAG_PROXY_PAD_Y * 2.0 + title_h + DRAG_PROXY_ROW_GAP + hh
+            } else {
+                DRAG_PROXY_PAD_Y * 2.0 + title_h
+            };
+            (title_h, hint_h, preferred_h)
+        })
+    } else {
+        None
+    };
+
     let w = proxy.size.x.min(viewport.size.x);
-    let h = proxy.size.y.min(viewport.size.y);
+    let desired_h = measured_rows.map_or(proxy.size.y, |(_, _, pref)| proxy.size.y.max(pref));
+    let h = desired_h.min(viewport.size.y);
     let max_x = (viewport.max().x - w).max(viewport.origin.x);
     let max_y = (viewport.max().y - h).max(viewport.origin.y);
     let rect = Rect::new(
@@ -410,11 +494,12 @@ pub fn emit_drag_proxy_with_text(
     ));
 
     // 左侧 3px 状态强调条，区分允许/禁止/分离语义。
+    let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
     let bar_rect = Rect::new(
         rect.origin.x + 2.0,
-        rect.origin.y + 6.0,
+        rect.origin.y + bar_inset,
         3.0,
-        (rect.size.y - 12.0).max(2.0),
+        (rect.size.y - bar_inset * 2.0).max(2.0),
     );
     primitives.push(surface(bar_rect, 1.5, border, z));
 
@@ -426,90 +511,89 @@ pub fn emit_drag_proxy_with_text(
             &mut primitives,
             &mut payloads,
         );
-    } else if let Some(ctx) = text_ctx {
-        // 外部未传预塑形字形时，使用框架共享 TextCtx 兜底塑形标题、可选角标与非空方向提示。
+    } else if let (Some(ctx), Some((title_h, hint_h, _))) = (text_ctx, measured_rows) {
+        // 外部未传预塑形字形时，基于真实行高布局；容器高度受限时折叠次要提示行，保留主行完整可读。
         let text_x = rect.origin.x + 12.0;
         let text_w = (rect.size.x - 22.0).max(0.0);
         if text_w > 4.0 {
-            let title_text = {
-                let trimmed = proxy.title.trim();
-                if trimmed.is_empty() {
-                    "Floating Panel"
-                } else {
-                    trimmed
-                }
-            };
-            let hint_text = proxy.effective_hint();
-            let top_h = (rect.size.y * 0.46).max(14.0).min(rect.size.y);
-            let top_y = rect.origin.y + 4.0;
-            let bottom_y = rect.origin.y + (rect.size.y * 0.50).max(17.0);
-            let bottom_h = (rect.max().y - bottom_y - 3.0).max(11.0);
+            let show_hint = hint_h.is_some_and(|hh| {
+                rect.size.y >= DRAG_PROXY_MIN_PAD_Y * 2.0 + title_h + DRAG_PROXY_ROW_GAP + hh
+            });
+            let show_title = rect.size.y >= title_h;
 
-            let mut title_w = text_w;
-            if let Some(badge) = proxy
-                .badge
-                .as_deref()
-                .map(str::trim)
-                .filter(|b| !b.is_empty())
-            {
-                let badge_m = ctx.measure_line(badge, 10.5, 600);
-                let badge_w = badge_m.x.min(text_w * 0.45);
-                if badge_w > 4.0 {
-                    let badge_rect = Rect::new(text_x + text_w - badge_w, top_y, badge_w, top_h);
-                    let badge_quads = ctx.shape_line_ellipsized(
-                        badge,
-                        badge_rect,
-                        10.5,
+            if show_title {
+                let (top_y, bottom_slot) = if let (true, Some(hh)) = (show_hint, hint_h) {
+                    let block_h = title_h + DRAG_PROXY_ROW_GAP + hh;
+                    let start_y = rect.origin.y + ((rect.size.y - block_h) * 0.5).max(0.0);
+                    let hint_y = start_y + title_h + DRAG_PROXY_ROW_GAP;
+                    (start_y, Some((hint_y, hh)))
+                } else {
+                    let start_y = rect.origin.y + ((rect.size.y - title_h) * 0.5).max(0.0);
+                    (start_y, None)
+                };
+
+                let mut title_w = text_w;
+                if let Some(badge) = badge_text {
+                    let badge_m = ctx.measure_line(badge, DRAG_PROXY_BADGE_FONT_SIZE, 600);
+                    let badge_w = badge_m.x.min(text_w * 0.45);
+                    if badge_w > 4.0 {
+                        let badge_rect =
+                            Rect::new(text_x + text_w - badge_w, top_y, badge_w, title_h);
+                        let badge_quads = ctx.shape_line_ellipsized(
+                            badge,
+                            badge_rect,
+                            DRAG_PROXY_BADGE_FONT_SIZE,
+                            600,
+                            AlignX::Right,
+                            AlignY::Middle,
+                        );
+                        if !badge_quads.is_empty() {
+                            glyphs(&badge_quads, border, z, &mut primitives, &mut payloads);
+                        }
+                        title_w = (text_w - badge_w - 6.0).max(0.0);
+                    }
+                }
+
+                if title_w > 4.0 {
+                    let title_rect = Rect::new(text_x, top_y, title_w, title_h);
+                    let title_quads = ctx.shape_line_ellipsized(
+                        title_text,
+                        title_rect,
+                        DRAG_PROXY_TITLE_FONT_SIZE,
                         600,
-                        AlignX::Right,
+                        AlignX::Left,
                         AlignY::Middle,
                     );
-                    if !badge_quads.is_empty() {
-                        glyphs(&badge_quads, border, z, &mut primitives, &mut payloads);
+                    if !title_quads.is_empty() {
+                        glyphs(
+                            &title_quads,
+                            tokens.pill_text,
+                            z,
+                            &mut primitives,
+                            &mut payloads,
+                        );
                     }
-                    title_w = (text_w - badge_w - 6.0).max(0.0);
                 }
-            }
 
-            if title_w > 4.0 {
-                let title_rect = Rect::new(text_x, top_y, title_w, top_h);
-                let title_quads = ctx.shape_line_ellipsized(
-                    title_text,
-                    title_rect,
-                    12.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                );
-                if !title_quads.is_empty() {
-                    glyphs(
-                        &title_quads,
-                        tokens.pill_text,
-                        z,
-                        &mut primitives,
-                        &mut payloads,
+                if let Some((hint_y, hh)) = bottom_slot {
+                    let hint_rect = Rect::new(text_x, hint_y, text_w, hh);
+                    let hint_quads = ctx.shape_line_ellipsized(
+                        hint_text,
+                        hint_rect,
+                        DRAG_PROXY_HINT_FONT_SIZE,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
                     );
-                }
-            }
-
-            if bottom_h >= 11.0 && !hint_text.is_empty() {
-                let hint_rect = Rect::new(text_x, bottom_y, text_w, bottom_h);
-                let hint_quads = ctx.shape_line_ellipsized(
-                    hint_text,
-                    hint_rect,
-                    11.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                );
-                if !hint_quads.is_empty() {
-                    glyphs(
-                        &hint_quads,
-                        Token::TEXT_SECONDARY,
-                        z,
-                        &mut primitives,
-                        &mut payloads,
-                    );
+                    if !hint_quads.is_empty() {
+                        glyphs(
+                            &hint_quads,
+                            Token::TEXT_SECONDARY,
+                            z,
+                            &mut primitives,
+                            &mut payloads,
+                        );
+                    }
                 }
             }
         }
@@ -559,17 +643,18 @@ mod tests {
             !proxy.hint.trim().is_empty(),
             "default hint must be non-empty"
         );
-        assert_eq!(proxy.effective_hint(), "Dock Here");
+        assert_eq!(proxy.effective_hint(), "Drop Here");
+        assert!(proxy.size.y >= DRAG_PROXY_DEFAULT_HEIGHT);
 
         let detached = DockDragProxy::new("   ", Vec2::new(120.0, 80.0))
             .with_hint("")
             .with_detached(true);
-        assert!(!detached.effective_hint().trim().is_empty());
+        assert_eq!(detached.effective_hint(), "Drop Outside");
 
         let blocked = DockDragProxy::new("Pane B", Vec2::new(120.0, 80.0))
             .with_hint(" ")
             .with_semantic(DockDropSemantic::Blocked);
-        assert!(blocked.effective_hint().contains("Cannot Dock"));
+        assert_eq!(blocked.effective_hint(), "Cannot Drop Here");
 
         // 验证未传预塑形字形时，只要传入 TextCtx 且系统有字体即可兜底发射字形图元。
         let mut engine = unbound_text::TextEngine::new();

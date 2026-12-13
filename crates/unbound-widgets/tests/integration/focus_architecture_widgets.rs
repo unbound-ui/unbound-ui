@@ -194,13 +194,25 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
     assert!(pb_mode.is_active());
     assert!(!pb_mode.is_ime_allowed());
 
-    // 4. NumberInput / HotkeyInput / InlineEditableText。
+    // 4. NumberInput（滑动步进态 None / 显式编辑态 Active）/ HotkeyInput / InlineEditableText。
     let mut misc = SceneCollector::new(1);
     let num_desc = NumberInputDesc::new(rect, 0.0, 100.0);
     let num_state = NumberInputState::new(10.0);
+    let mut num_edit_state = NumberInputState::new(10.0);
+    num_edit_state.begin_edit(&num_desc);
     misc.push(
         40,
         emit_number_input(40, &num_desc, &num_state, ControlState::default(), &mut []),
+    );
+    misc.push(
+        45,
+        emit_number_input(
+            45,
+            &num_desc,
+            &num_edit_state,
+            ControlState::default(),
+            &mut [],
+        ),
     );
     let mut hk_desc = HotkeyInputDesc::new(rect, "Ctrl+K");
     hk_desc.recording = true;
@@ -226,7 +238,8 @@ fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_pa
     );
 
     let mt = misc.focus_tree();
-    assert!(mt.text_input_mode(FocusId::new(40)).is_ime_allowed());
+    assert_eq!(mt.text_input_mode(FocusId::new(40)), TextInputMode::None);
+    assert!(mt.text_input_mode(FocusId::new(45)).is_ime_allowed());
     assert!(mt.text_input_mode(FocusId::new(41)).is_active());
     assert!(!mt.text_input_mode(FocusId::new(41)).is_ime_allowed());
     assert_eq!(mt.text_input_mode(FocusId::new(42)), TextInputMode::None);
@@ -262,7 +275,10 @@ fn segmented_and_radio_buttons_emit_once_roving_scopes_and_support_arrow_navigat
     assert_eq!(rb_scope.navigation, TabNavigationMode::Once);
     assert_eq!(
         rb_scope.roving,
-        Some(RovingPolicy::linear(RovingOrientation::Both, true))
+        Some(
+            RovingPolicy::linear(RovingOrientation::Both, true)
+                .with_activation(unbound_input::RovingActivation::FollowFocus)
+        )
     );
 
     // Tab 整域折叠为单个停点，方向键漫游自动跳过禁用项 1。

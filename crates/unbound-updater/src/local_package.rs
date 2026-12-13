@@ -119,8 +119,10 @@ pub struct LocalPackageStageReport {
     pub verification_level: LocalPackageVerificationLevel,
     /// 若归档包含单层顶层包装目录并已自动剥离，记录被剥离的目录名。
     pub stripped_top_level_dir: Option<String>,
-    /// 已写入隔离暂存目录的相对路径列表（已排除 `.portable`）。
+    /// 已写入隔离暂存目录的相对路径列表（已排除 `.portable` 与字节未变更文件）。
     pub staged_paths: Vec<String>,
+    /// 与当前安装目录字节完全一致而跳过暂存的文件数。
+    pub skipped_count: usize,
     /// 隔离暂存目录路径。
     pub staging_dir: PathBuf,
     /// 已原子落盘的延迟重启交接事务。

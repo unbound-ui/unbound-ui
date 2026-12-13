@@ -2328,7 +2328,7 @@ fn perform_semantic_action<A: Application>(
             if n.disabled {
                 return Err(format!("node {node} is disabled"));
             }
-            runtime.focus_node(Some(*node));
+            let _ = runtime.a11y(*node, unbound_a11y::A11yAction::ScrollIntoView, None);
             Ok(())
         }
         SemanticActionSpec::Scroll { node, dx, dy } => {

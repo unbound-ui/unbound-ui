@@ -79,6 +79,19 @@ void main() {
         return;
     }
 
+    // 可选物理像素脏区剔除：`pc.scratch_bda5` 非零时按小端 4×u16 打包 `[x0, y0, x1, y1]`。
+    // 预留 2px 保守余量覆盖顶点着色器像素网格对齐偏移与边界抗锯齿出血，精确裁剪由硬件 scissor 保证。
+    if (pc.scratch_bda5 != 0ul) {
+        float dmg_x0 = float(uint(pc.scratch_bda5 & 0xFFFFul));
+        float dmg_y0 = float(uint((pc.scratch_bda5 >> 16) & 0xFFFFul));
+        float dmg_x1 = float(uint((pc.scratch_bda5 >> 32) & 0xFFFFul));
+        float dmg_y1 = float(uint((pc.scratch_bda5 >> 48) & 0xFFFFul));
+        if (s_hi.x < dmg_x0 - 2.0 || s_lo.x > dmg_x1 + 2.0 ||
+            s_hi.y < dmg_y0 - 2.0 || s_lo.y > dmg_y1 + 2.0) {
+            return;
+        }
+    }
+
     // 亚像素图元消耗的开销远大于其视觉贡献，直接剔除。
     vec2 extent = max(s_hi - s_lo, vec2(0.0));
     if (extent.x * extent.y < 0.5) {

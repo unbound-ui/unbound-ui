@@ -616,7 +616,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"tlt\"), TimelineTrackDesc::new(rect));"
         }
         WidgetCatalogId::Toast => {
-            "view.add(ui_key!(\"tst\"), ToastDesc::new(rect, \"Notification\"));"
+            "view.toast(ui_key!(\"tst\"), ToastEntry::new(1, \"Workspace saved\", Severity::Success));"
         }
         WidgetCatalogId::ToggleButton => {
             "view.toggle_button(ui_key!(\"tbtn\"), ToggleButtonDesc::new(rect, \"Pin\", true));"

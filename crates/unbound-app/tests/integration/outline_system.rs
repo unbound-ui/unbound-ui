@@ -513,6 +513,453 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. 声明式叶子控件（add_with_layout / widget）与 Pill 包装器的 BoxOutline 发射与零布局契约。
+// ---------------------------------------------------------------------------
+
+struct LeafOutlineApp;
+
+const LEAF_ADD_RGBA: [u8; 4] = [255, 110, 30, 255];
+const LEAF_WIDGET_RGBA: [u8; 4] = [20, 150, 240, 255];
+const LEAF_PORTAL_RGBA: [u8; 4] = [190, 50, 220, 255];
+const LEAF_SCROLL_RGBA: [u8; 4] = [30, 200, 120, 255];
+const LEAF_SCROLL_KEY: u64 = 460;
+
+impl Application for LeafOutlineApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.container(450, RawNodeDesc::container().size(640.0, 480.0), |ui| {
+            // 1. add_with_layout：纯外扩 + 同心圆角 + 普通层级（OUTLINE_Z_NORMAL = 692）。
+            ui.add_with_layout(
+                451,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(24.0, 32.0, 120.0, 36.0)
+                    .radii([8.0, 4.0, 0.0, 12.0])
+                    .outline_rgba(LEAF_ADD_RGBA, 2.0)
+                    .outline_offset(1.5),
+                ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0), "Apply"),
+            );
+
+            // 2. widget：纯外扩 + 锐利直角 + 抬升层级（OUTLINE_Z_ELEVATED = 696）。
+            ui.widget(
+                452,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(180.0, 32.0, 96.0, 28.0)
+                    .radius(0.0)
+                    .outline_rgba(LEAF_WIDGET_RGBA, 2.0)
+                    .outline_elevated(true),
+                WidgetSpec::Badge(BadgeDesc::new(Rect::new(0.0, 0.0, 96.0, 28.0), "Tag")),
+            );
+
+            // 3. Portal 容器内的叶子控件继承 PORTAL_Z_BASE。
+            ui.container(
+                453,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(320.0, 32.0, 160.0, 80.0)
+                    .z_index(PORTAL_Z_BASE)
+                    .portal_root(),
+                |ui| {
+                    ui.add_with_layout(
+                        454,
+                        RawNodeDesc::container()
+                            .size(100.0, 32.0)
+                            .radius(6.0)
+                            .outline_rgba(LEAF_PORTAL_RGBA, 2.0)
+                            .outline_elevated(true),
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 100.0, 32.0), "Portal"),
+                    );
+                },
+            );
+
+            // 4. 祖先 ScrollView 内的叶子控件外框受祖先视口裁剪。
+            ui.scroll_view_with(
+                LEAF_SCROLL_KEY,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(24.0, 140.0, 220.0, 120.0),
+                true,
+                |sc| {
+                    sc.add_with_layout(
+                        455,
+                        RawNodeDesc::container()
+                            .size(110.0, 32.0)
+                            .radius(4.0)
+                            .outline_rgba(LEAF_SCROLL_RGBA, 2.0),
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 110.0, 32.0), "Scroll"),
+                    );
+                },
+            );
+        });
+    }
+}
+
+#[test]
+fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
+    let mut harness = HeadlessTestHarness::new(LeafOutlineApp, 640, 480);
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let world = harness.runtime().world();
+    let Some(scroll_node) = world.find_key(LEAF_SCROLL_KEY) else {
+        panic!("leaf scroll view node must exist");
+    };
+    let scroll_aabb = world.node(scroll_node).world_rect.to_min_max_array();
+
+    let scene = harness.runtime().scene();
+
+    // 校验 add_with_layout 发射的纯外扩同心圆角与 OUTLINE_Z_NORMAL（692）。
+    let Some(add_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_ADD_RGBA) else {
+        panic!("add_with_layout must emit BoxOutline stroke");
+    };
+    // expand = offset (1.5) + width (2.0) = 3.5。
+    assert!(approx_eq(add_outline.local_pos[0], 20.5, 0.01));
+    assert!(approx_eq(add_outline.local_pos[1], 28.5, 0.01));
+    assert!(approx_eq(add_outline.size[0], 127.0, 0.01));
+    assert!(approx_eq(add_outline.size[1], 43.0, 0.01));
+    assert!(approx_eq(add_outline.border_width(), 2.0, 0.05));
+    assert_eq!(add_outline.depth_u16(), OUTLINE_Z_NORMAL);
+    let add_radii = add_outline.radii();
+    assert!(approx_eq(add_radii[0], 11.5, 0.05));
+    assert!(approx_eq(add_radii[1], 7.5, 0.05));
+    assert!(approx_eq(add_radii[2], 0.0, 0.01));
+    assert!(approx_eq(add_radii[3], 15.5, 0.05));
+
+    // 校验 widget 发射的纯外扩锐利直角与 OUTLINE_Z_ELEVATED（696）。
+    let Some(widget_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_WIDGET_RGBA) else {
+        panic!("widget must emit BoxOutline stroke");
+    };
+    assert!(approx_eq(widget_outline.local_pos[0], 178.0, 0.01));
+    assert!(approx_eq(widget_outline.local_pos[1], 30.0, 0.01));
+    assert!(approx_eq(widget_outline.size[0], 100.0, 0.01));
+    assert!(approx_eq(widget_outline.size[1], 32.0, 0.01));
+    assert!(approx_eq(widget_outline.border_width(), 2.0, 0.05));
+    assert_eq!(widget_outline.radii(), [0.0; 4]);
+    assert_eq!(widget_outline.depth_u16(), OUTLINE_Z_ELEVATED);
+
+    // 校验 Portal 内叶子控件继承 PORTAL_Z_BASE。
+    let Some(portal_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_PORTAL_RGBA) else {
+        panic!("leaf inside Portal must emit BoxOutline stroke");
+    };
+    let Ok(portal_base) = u16::try_from(PORTAL_Z_BASE) else {
+        panic!("PORTAL_Z_BASE must fit u16");
+    };
+    assert_eq!(portal_outline.depth_u16(), portal_base + OUTLINE_Z_ELEVATED);
+
+    // 校验祖先 ScrollView 裁剪叶子控件的 BoxOutline。
+    let Some(scroll_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_SCROLL_RGBA) else {
+        panic!("leaf inside ScrollView must emit BoxOutline stroke");
+    };
+    assert_ne!(
+        scroll_outline.clip_idx, CLIP_NONE,
+        "leaf outline inside ScrollView must be clipped by ancestor ScrollView"
+    );
+    let outline_clip = scene.clips[scroll_outline.clip_idx as usize];
+    for (idx, (&actual, &expected)) in outline_clip
+        .aabb_clip
+        .iter()
+        .zip(scroll_aabb.iter())
+        .enumerate()
+    {
+        assert!(
+            approx_eq(actual, expected, 0.5),
+            "leaf outline clip AABB[{idx}] ({actual}) should match ancestor ScrollView ({expected})"
+        );
+    }
+}
+
+#[derive(Default)]
+struct PerfPillOutlineState {
+    bordered: bool,
+}
+
+struct PerfPillOutlineApp;
+
+const PERF_PILL_KEY: u64 = 471;
+
+impl Application for PerfPillOutlineApp {
+    type State = PerfPillOutlineState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        PerfPillOutlineState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.container(470, RawNodeDesc::container().size(400.0, 80.0), |ui| {
+            let style = PerfStatusBarStyle {
+                normal_border: if state.bordered {
+                    Token::ACCENT
+                } else {
+                    Token::NONE
+                },
+                ..Default::default()
+            };
+            let desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::default()).with_style(style);
+            ui.perf_status_bar_item(PERF_PILL_KEY, desc);
+        });
+    }
+}
+
+#[test]
+fn perf_status_bar_item_uses_outline_without_touching_layout_border() {
+    let mut harness = HeadlessTestHarness::new(PerfPillOutlineApp, 400, 80);
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let (rect_before, border_before, outline_before) = {
+        let world = harness.runtime().world();
+        let Some(id) = world.find_key(PERF_PILL_KEY) else {
+            panic!("perf status bar item node must exist");
+        };
+        let node = world.node(id);
+        (
+            node.world_rect,
+            node.desc.border_width,
+            node.desc.outline_width,
+        )
+    };
+    assert!(approx_eq(border_before, 0.0, 1e-6));
+    assert!(approx_eq(outline_before, 0.0, 1e-6));
+
+    harness.runtime_mut().state_mut().bordered = true;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let (rect_after, border_after, outline_after) = {
+        let world = harness.runtime().world();
+        let Some(id) = world.find_key(PERF_PILL_KEY) else {
+            panic!("perf status bar item node must exist after toggle");
+        };
+        let node = world.node(id);
+        (
+            node.world_rect,
+            node.desc.border_width,
+            node.desc.outline_width,
+        )
+    };
+    assert_eq!(
+        rect_before, rect_after,
+        "toggling perf pill border token must not shift layout rect"
+    );
+    assert!(
+        approx_eq(border_after, 0.0, 1e-6),
+        "perf pill wrapper must never set layout border_width"
+    );
+    assert!(
+        approx_eq(outline_after, 1.0, 1e-6),
+        "perf pill wrapper must express border token via layout-independent outline_width"
+    );
+    assert!(
+        find_stroke_by_token(&harness.runtime().scene().primitives, Token::ACCENT).is_some(),
+        "perf pill wrapper must emit BoxOutline stroke for non-NONE border token"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 4c. 设置行（含带图标变体）、SettingsUpdateHero 与设置列表项卡片高亮切换零布局回归。
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct SettingsHighlightState {
+    highlighted: bool,
+}
+
+struct SettingsHighlightApp;
+
+const SETTINGS_PLAIN_ROW_KEY: u64 = 481;
+const SETTINGS_ICON_ROW_KEY: u64 = 482;
+const SETTINGS_HERO_KEY: u64 = 483;
+const SETTINGS_LIST_ITEM_KEY: u64 = 484;
+
+impl Application for SettingsHighlightApp {
+    type State = SettingsHighlightState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        SettingsHighlightState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let hl = state.highlighted;
+        ui.container(
+            480,
+            RawNodeDesc::container()
+                .column()
+                .size(720.0, 640.0)
+                .gap(8.0),
+            |col| {
+                col.settings_card(485_u64, |card| {
+                    card.row_highlighted(
+                        SETTINGS_PLAIN_ROW_KEY,
+                        "Startup",
+                        "Launch automatically",
+                        hl,
+                        |right, key| {
+                            right.switch(
+                                mix_key(key, 0x1),
+                                SwitchDesc::new(Rect::new(0.0, 0.0, 40.0, 20.0), "Startup"),
+                            );
+                        },
+                    );
+                    card.row_with_icon_highlighted(
+                        SETTINGS_ICON_ROW_KEY,
+                        FluentIcon::Settings,
+                        "Notifications",
+                        "Show toast alerts",
+                        hl,
+                        |right, key| {
+                            right.switch(
+                                mix_key(key, 0x1),
+                                SwitchDesc::new(Rect::new(0.0, 0.0, 40.0, 20.0), "Alerts"),
+                            );
+                        },
+                    );
+                });
+
+                col.settings_update_hero(
+                    SETTINGS_HERO_KEY,
+                    SettingsUpdateHero::new(
+                        SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
+                        "Up to date",
+                        "Last checked: Today",
+                        486,
+                        "Check now",
+                    )
+                    .with_highlighted(hl),
+                );
+
+                col.settings_list_item_card(
+                    SETTINGS_LIST_ITEM_KEY,
+                    SettingsListItemCard::new(
+                        SettingsIconSlot::fluent(FluentIcon::Info),
+                        "Runtime Package",
+                        ["v1.0.0", "12 MB"],
+                    )
+                    .with_highlighted(hl),
+                    |_| {},
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
+    let mut harness = HeadlessTestHarness::new(SettingsHighlightApp, 720, 640);
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let targets = [
+        (SETTINGS_PLAIN_ROW_KEY, 0.0_f32),
+        (SETTINGS_ICON_ROW_KEY, 0.0_f32),
+        (SETTINGS_HERO_KEY, 0.0_f32),
+        (SETTINGS_LIST_ITEM_KEY, 1.0_f32),
+    ];
+
+    let rects_before: Vec<Rect> = targets
+        .iter()
+        .map(|&(key, expected_border)| {
+            let world = harness.runtime().world();
+            let Some(id) = world.find_key(key) else {
+                panic!("settings container key {key} must exist before highlight");
+            };
+            let node = world.node(id);
+            assert!(
+                approx_eq(node.desc.border_width, expected_border, 1e-4),
+                "container {key} initial border_width mismatch"
+            );
+            assert!(
+                approx_eq(node.desc.outline_width, 0.0, 1e-4),
+                "container {key} must have no outline before highlight"
+            );
+            node.world_rect
+        })
+        .collect();
+
+    harness.runtime_mut().state_mut().highlighted = true;
+    harness.runtime_mut().invalidate_paint();
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let layout_stats = harness.runtime().last_layout_stats();
+    assert_eq!(
+        layout_stats.boundaries_solved, 0,
+        "toggling settings highlight must solve zero layout boundaries"
+    );
+    assert_eq!(
+        layout_stats.nodes_visited, 0,
+        "toggling settings highlight must visit zero layout nodes"
+    );
+
+    for (idx, &(key, expected_border)) in targets.iter().enumerate() {
+        let world = harness.runtime().world();
+        let Some(id) = world.find_key(key) else {
+            panic!("settings container key {key} must exist after highlight");
+        };
+        let node = world.node(id);
+        assert_eq!(
+            node.world_rect, rects_before[idx],
+            "container {key} rect must not shift when highlighted"
+        );
+        assert!(
+            approx_eq(node.desc.border_width, expected_border, 1e-4),
+            "container {key} border_width must remain constant when highlighted"
+        );
+        assert!(
+            approx_eq(node.desc.outline_width, 1.5, 1e-4),
+            "container {key} must express highlight via 1.5px outline"
+        );
+        assert_eq!(node.desc.outline_color, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(node.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
+    }
+
+    let primary_raw = u32::from(Token::PRIMARY.raw());
+    let elevated_primary_strokes = harness
+        .runtime()
+        .scene()
+        .primitives
+        .iter()
+        .filter(|p| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
+            ty == PrimType::Stroke
+                && (flags & PrimFlags::DIRECT_RGBA_BORDER.bits()) == 0
+                && p.border_token_or_tex == primary_raw
+                && p.depth_u16() == OUTLINE_Z_ELEVATED
+        })
+        .count();
+    assert_eq!(
+        elevated_primary_strokes, 4,
+        "all 4 highlighted settings containers must emit elevated PRIMARY BoxOutline strokes"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 5. L3 Offscreen GPU pixel-level verification gates (#1038).
 // ---------------------------------------------------------------------------
 

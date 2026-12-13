@@ -34,7 +34,7 @@ use unbound_widgets::{
     ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
-    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
+    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use unbound_app::i18n::Locale;
@@ -51,9 +51,9 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
-    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateDownloadLinks,
-    UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
+    NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
+    UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -234,6 +234,9 @@ pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
 /// 圆角系统尺度下拉选择框确定性键。
 pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
+/// 镜像路由策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 28 << 16);
 /// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
 pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
 /// UI 调试工具「打开 (F12)」按钮确定性键。
@@ -905,6 +908,18 @@ impl SettingsActionDecoder {
             };
             let mut draft = state.network.clone();
             draft.proxy.mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_ROUTING_KEY, 3) {
+            let mode = match idx {
+                0 => MirrorRoutingMode::Auto,
+                1 => MirrorRoutingMode::DirectOnly,
+                2 => MirrorRoutingMode::MirrorFirst,
+                _ => return None,
+            };
+            let mut draft = state.network.clone();
+            draft.mirror_routing_mode = mode;
             draft.is_dirty = true;
             return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
@@ -1792,23 +1807,23 @@ fn render_sidebar(
     strings: &SettingsStrings,
 ) {
     let sidebar_key = mix_key(root_key, 0x51de_ba20);
+    let sidebar_pad_x = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
     let mut sidebar_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(4.0, 16.0, 4.0, 16.0))
+        .padding(Edges::ltrb(sidebar_pad_x, 16.0, sidebar_pad_x, 16.0))
         .gap(10.0)
-        .fill_token(u32::from(Token::NAV_BG.raw()))
-        .border(u32::from(Token::DIVIDER.raw()), 1.0);
+        .fill_token(u32::from(Token::NAV_BG.raw()));
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
 
     root.container(sidebar_key, sidebar_desc, |sb| {
-        // 标题与搜索框相对 4px 侧栏外边距额外左右内缩 12px（距窗左 16px，与导航项图标左缘严格对齐）。
+        // 侧栏统一消费 `SETTINGS_SIDEBAR_PADDING_X`（12px 左右对称内边距），标题与搜索框额外水平内缩归零。
         let mut header_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(Edges::ltrb(12.0, 0.0, 12.0, 0.0))
+            .padding(Edges::all(0.0))
             .gap(10.0);
         header_desc.flex_shrink = 0.0;
         sb.landmark_scope(ScopeId::from_raw(mix_key(sidebar_key, 0x10f6)), |sb| {
@@ -2338,11 +2353,6 @@ pub fn render_theme_preview_card_selector(
 ) {
     let strings = SettingsStrings::for_locale(config.locale);
     let selector_key = mix_key(mod_key, 0x100);
-    let (border_token, border_width) = if highlighted {
-        (Token::PRIMARY, 2.0)
-    } else {
-        (Token::CARD_BORDER, 1.0)
-    };
     let mut container_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
@@ -2350,7 +2360,12 @@ pub fn render_theme_preview_card_selector(
         .gap(12.0)
         .radius(CornerRole::Card.base_radius())
         .fill_token(u32::from(Token::CARD_BG.raw()))
-        .border(u32::from(border_token.raw()), border_width);
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    if highlighted {
+        container_desc = container_desc
+            .outline(Token::PRIMARY.raw(), 2.0)
+            .outline_elevated(true);
+    }
     container_desc.flex_shrink = 0.0;
 
     col.container(selector_key, container_desc, |section| {
@@ -2421,20 +2436,21 @@ pub fn render_theme_preview_card_selector(
                     } else {
                         Token::CARD_BG
                     };
-                    let (card_border, card_border_w, card_pad) = if selected {
-                        (Token::PRIMARY, 2.0, 7.0)
-                    } else {
-                        (Token::CARD_BORDER, 1.0, 8.0)
-                    };
+                    // 保持静态 1px 结构边与恒定 8px 内边距，选中态以纯外扩 outline 表达（ADR-0084）。
                     let mut card_desc = RawNodeDesc::container()
                         .column()
                         .width(Dim::px(184.0))
-                        .padding(Edges::all(card_pad))
+                        .padding(Edges::all(8.0))
                         .gap(8.0)
                         .radius(8.0)
                         .fill_token(u32::from(fill_token.raw()))
-                        .border(u32::from(card_border.raw()), card_border_w)
+                        .border(u32::from(Token::CARD_BORDER.raw()), 1.0)
                         .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+                    if selected {
+                        card_desc = card_desc
+                            .outline(Token::PRIMARY.raw(), 2.0)
+                            .outline_elevated(true);
+                    }
                     card_desc.max_width = Dim::percent(100.0);
                     card_desc.flex_shrink = 0.0;
 
@@ -2449,7 +2465,7 @@ pub fn render_theme_preview_card_selector(
                                 .with_size(168.0, 96.0)
                                 .with_backdrop_label(label);
                         card.settings_preview_card_with_layout(
-                            mix_key(card_key, 0x1),
+                            mix_key(card_key, 0x10),
                             preview_layout,
                             preview_desc,
                         );
@@ -2461,8 +2477,13 @@ pub fn render_theme_preview_card_selector(
                             .gap(8.0)
                             .pointer_through();
                         footer_desc.flex_shrink = 0.0;
-                        card.container(mix_key(card_key, 0x2), footer_desc, |footer| {
-                            // 标准 Win11 单选圆点（16px 外环 + 选中态 6px 内圆点）。
+                        card.container(mix_key(card_key, 0x20), footer_desc, |footer| {
+                            // 标准 Win11 单选圆点（恒定节点树与恒宽 1px 外环，以颜色与透明度切换选中态，零 topology_dirty/layout_dirty）。
+                            let (outer_fill, outer_border) = if selected {
+                                (Token::PRIMARY, Token::PRIMARY)
+                            } else {
+                                (Token::NONE, Token::OUTLINE_STRONG)
+                            };
                             let mut radio_outer = RawNodeDesc::container()
                                 .row()
                                 .width(Dim::px(16.0))
@@ -2470,36 +2491,26 @@ pub fn render_theme_preview_card_selector(
                                 .align(Align::Center)
                                 .justify(unbound_abi::Justify::Center)
                                 .radius(8.0)
+                                .fill_token(u32::from(outer_fill.raw()))
+                                .border(u32::from(outer_border.raw()), 1.0)
                                 .pointer_through();
                             radio_outer.flex_shrink = 0.0;
-                            if selected {
-                                radio_outer =
-                                    radio_outer.fill_token(u32::from(Token::PRIMARY.raw()));
-                            } else {
-                                radio_outer =
-                                    radio_outer.border(u32::from(Token::OUTLINE_STRONG.raw()), 1.0);
-                            }
-                            footer.container(mix_key(card_key, 0x3), radio_outer, |dot| {
-                                if selected {
-                                    let mut inner = RawNodeDesc::container()
-                                        .width(Dim::px(6.0))
-                                        .height(Dim::px(6.0))
-                                        .radius(3.0)
-                                        .fill_token(u32::from(Token::ON_PRIMARY.raw()))
-                                        .pointer_through();
-                                    inner.flex_shrink = 0.0;
-                                    dot.container(mix_key(card_key, 0x4), inner, |_| {});
-                                }
+                            footer.container(mix_key(card_key, 0x30), radio_outer, |dot| {
+                                let mut inner = RawNodeDesc::container()
+                                    .width(Dim::px(6.0))
+                                    .height(Dim::px(6.0))
+                                    .radius(3.0)
+                                    .fill_token(u32::from(Token::ON_PRIMARY.raw()))
+                                    .opacity(if selected { 1.0 } else { 0.0 })
+                                    .pointer_through();
+                                inner.flex_shrink = 0.0;
+                                dot.container(mix_key(card_key, 0x40), inner, |_| {});
                             });
                             footer.text_primary(
-                                mix_key(card_key, 0x5),
+                                mix_key(card_key, 0x50),
                                 label,
                                 typography::font_size::BODY,
-                                if selected {
-                                    typography::weight::SEMIBOLD
-                                } else {
-                                    typography::weight::REGULAR
-                                },
+                                typography::weight::REGULAR,
                             );
                         });
                     });
@@ -4171,6 +4182,39 @@ fn render_network_module(
                 },
             );
 
+            card.row(
+                mix_key(mod_key, 0x310),
+                strings.network_mirror_routing_label,
+                strings.network_mirror_routing_desc,
+                |right, _| {
+                    let options = vec![
+                        strings.network_mirror_routing_auto.to_owned(),
+                        strings.network_mirror_routing_direct.to_owned(),
+                        strings.network_mirror_routing_mirror_first.to_owned(),
+                    ];
+                    let selected = match net.mirror_routing_mode {
+                        MirrorRoutingMode::Auto => 0,
+                        MirrorRoutingMode::DirectOnly => 1,
+                        MirrorRoutingMode::MirrorFirst => 2,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_net = net.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_MIRROR_ROUTING_KEY, desc, move |idx| {
+                            let mut draft = base_net.clone();
+                            draft.mirror_routing_mode = match idx {
+                                1 => MirrorRoutingMode::DirectOnly,
+                                2 => MirrorRoutingMode::MirrorFirst,
+                                _ => MirrorRoutingMode::Auto,
+                            };
+                            draft.is_dirty = true;
+                            SettingsEvent::NetworkSettingsDraftChanged(draft)
+                        });
+                    });
+                },
+            );
+
             if net.mirror_rules.is_empty() {
                 card.custom_row(mix_key(mod_key, 0x33), |row| {
                     row.text_muted(
@@ -4594,11 +4638,17 @@ impl UiWidget for DisabledButtonWidget {
         self.inner.intrinsic_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(
@@ -5522,11 +5572,17 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
         self.inner.intrinsic_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(

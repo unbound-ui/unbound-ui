@@ -29,6 +29,7 @@ const SHADERS: &[&str] = &[
     "backdrop.vert",
     "backdrop.frag",
     "video_convert.comp",
+    "tile_atlas_blit.comp",
 ];
 
 fn exe(name: &str) -> String {

@@ -17,7 +17,10 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined, surface};
+use crate::primitive::{
+    concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
+    outset_outline_radii, surface,
+};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -184,7 +187,16 @@ pub enum TabViewEvent {
         /// 拖拽后索引。
         to_index: usize,
     },
-    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗。
+    /// 标签页拖拽指针首次越过 `36dp` 脱离阈值（或窗口边界）瞬间即时触发，供调用方启动实时撕出。
+    TearOffThresholdCrossed {
+        /// 标签页稳定标识。
+        id: u64,
+        /// 标签页当前索引。
+        index: usize,
+        /// 越过脱离阈值瞬间的窗口局部逻辑坐标。
+        pos_logical: Vec2,
+    },
+    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗（向后兼容旧交互）。
     TearOffRequested {
         /// 标签页稳定标识。
         id: u64,
@@ -803,7 +815,8 @@ impl TabsDesc {
         None
     }
 
-    /// 处理拖拽移动：更新离窗判定标志，并在标签栏内按水平中心线触发重排事件。
+    /// 处理拖拽移动：越过 `36dp` 脱离阈值瞬间即时发射 [`TabViewEvent::TearOffThresholdCrossed`]，
+    /// 未脱离时在标签栏内按水平中心线触发重排事件。
     pub fn handle_pointer_move(
         &self,
         state: &mut TabsState,
@@ -811,10 +824,20 @@ impl TabsDesc {
         window_bounds_logical: Option<Rect>,
     ) -> Option<TabViewEvent> {
         let mut session = state.dragging?;
+        let was_detached = session.detached;
         session.current_pos = pos;
-        session.detached =
+        let now_detached =
             self.should_tear_off(pos, window_bounds_logical, state.tear_off_threshold);
-        if !session.detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
+        session.detached = now_detached;
+        if now_detached && !was_detached {
+            state.dragging = Some(session);
+            return Some(TabViewEvent::TearOffThresholdCrossed {
+                id: session.id,
+                index: session.current_index,
+                pos_logical: pos,
+            });
+        }
+        if !now_detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
             let tab_w = self.effective_tab_width().max(1.0);
             let rel_x =
                 (pos.x - (self.rect.origin.x + self.shell_left_inset()) + state.scroll_x).max(0.0);
@@ -1254,19 +1277,7 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
-            let (border, border_width) = match item.border_highlight {
-                Some(highlight) => (highlight, 1.5),
-                None => (Token::NONE, 0.0),
-            };
-            primitives.push(outlined(
-                rect,
-                TAB_RADIUS,
-                fill,
-                border,
-                border_width,
-                0.0,
-                desc.z,
-            ));
+            primitives.push(surface(rect, TAB_RADIUS, fill, desc.z));
             [TAB_RADIUS; 4]
         }
         TabViewStyle::ShellChrome => {
@@ -1284,17 +1295,13 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
-            // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED）。
-            let (card_border, card_border_width) = match item.border_highlight {
-                Some(highlight) => (highlight, 1.5),
-                None => (Token::NONE, 0.0),
-            };
+            // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED，不向内描边）。
             primitives.push(instance(
                 rect,
                 radii,
                 fill,
-                card_border,
-                card_border_width,
+                Token::NONE,
+                0.0,
                 0.0,
                 PrimType::RoundedRect,
                 SubElement::Background,
@@ -1417,6 +1424,22 @@ pub fn emit_tab(
             radii
         }
     };
+
+    // 标签动态高亮选框采用纯外扩 PrimType::Stroke（ADR-0084），不内侵标签内容区；
+    // 无高亮时保持透明槽位以维持图元数恒定。
+    let (highlight_token, highlight_opacity) = match item.border_highlight {
+        Some(highlight) => (highlight, 1.0),
+        None => (Token::NONE, 0.0),
+    };
+    primitives.push(outset_outline_radii(
+        rect,
+        hit_radii,
+        highlight_token,
+        1.5,
+        0.0,
+        highlight_opacity,
+        desc.z.saturating_add(1),
+    ));
 
     let mut icons = Vec::new();
     let item_opacity = item.opacity.clamp(0.0, 1.0);
@@ -1829,12 +1852,15 @@ pub fn emit_tabs_add_dropdown(
     }
 }
 
-/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn tabs_focus_scope(node: u64) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
 }
 
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
@@ -1893,7 +1919,13 @@ pub fn emit_tabs_with_split_add_control_states(
         if let (Some(mut hit), Some(a11y)) = (tab_out.hit.clone(), tab_out.a11y.clone()) {
             hit.node = item_key;
             hit.z = base_z;
-            out.with_sub_control(item_key, hit, a11y, tab_out.focusable);
+            out.with_sub_control(item_key, hit, a11y, false);
+            if tab_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(tab_out);
 
@@ -1905,7 +1937,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (close_out.hit.clone(), close_out.a11y.clone())
             {
                 close_hit.z = close_hit_z;
-                out.with_sub_control(close_key, close_hit, close_a11y, close_out.focusable);
+                out.with_sub_control(close_key, close_hit, close_a11y, false);
+                if close_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(close_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(close_out);
         }
@@ -1919,7 +1957,13 @@ pub fn emit_tabs_with_split_add_control_states(
         let add_out = emit_tabs_add_scrolled(add_key, desc, st.scroll_x, add_control, tokens);
         if let (Some(mut add_hit), Some(add_a11y)) = (add_out.hit.clone(), add_out.a11y.clone()) {
             add_hit.z = base_z;
-            out.with_sub_control(add_key, add_hit, add_a11y, add_out.focusable);
+            out.with_sub_control(add_key, add_hit, add_a11y, false);
+            if add_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(add_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(add_out);
 
@@ -1939,12 +1983,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (dropdown_out.hit.clone(), dropdown_out.a11y.clone())
             {
                 dropdown_hit.z = base_z;
-                out.with_sub_control(
-                    dropdown_key,
-                    dropdown_hit,
-                    dropdown_a11y,
-                    dropdown_out.focusable,
-                );
+                out.with_sub_control(dropdown_key, dropdown_hit, dropdown_a11y, false);
+                if dropdown_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(dropdown_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(dropdown_out);
         }
@@ -2684,7 +2729,7 @@ mod tests {
             desc.handle_pointer_release(&mut state, tab1_center, (100, 50), Some((1200, 900)), 1.5);
         assert!(drop_inside.is_none());
 
-        // 2) 拖出窗口边界并在 1.5x DPI 下释放，稳定触发 TearOffRequested 并换算屏幕物理坐标。
+        // 2) 拖出 36dp 脱离阈值瞬间即时触发 TearOffThresholdCrossed；释放时仍保留 TearOffRequested 兼容。
         let press_ev2 = desc.handle_pointer_press(&mut state, tab0_center);
         assert!(press_ev2.is_some());
         let outside_pos = Vec2::new(220.0, 120.0);
@@ -2693,7 +2738,14 @@ mod tests {
             outside_pos,
             Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
         );
-        assert!(move_out.is_none());
+        assert_eq!(
+            move_out,
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[0].id,
+                index: 0,
+                pos_logical: outside_pos,
+            })
+        );
         assert!(state.dragging.is_some_and(|d| d.detached));
 
         let tear_ev =
@@ -2798,11 +2850,13 @@ mod tests {
     #[test]
     fn tab_item_border_highlight_propagates_in_standard_and_shell_styles() {
         let tab = TabItem::new(7, "Pinned").with_border_highlight(Some(Token::PRIMARY));
+        let plain_tab = TabItem::new(8, "Plain");
         assert_eq!(tab.border_highlight, Some(Token::PRIMARY));
 
         let std_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
-            .with_items(vec![tab.clone()]);
+            .with_items(vec![tab.clone(), plain_tab.clone()]);
         let state = TabsState::default();
+        let std_rect = std_desc.tab_rect(0, state.scroll_x);
         let std_out = emit_tab(
             &std_desc,
             &state,
@@ -2811,14 +2865,47 @@ mod tests {
             &[],
             TabsTokens::standard(),
         );
-        assert!(std_out.primitives.iter().any(|p| {
-            p.prim_type() == PrimType::RoundedRect
-                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
-        }));
+        let std_plain = emit_tab(
+            &std_desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
+        // 底板不向内描边，高亮以纯外扩 PrimType::Stroke 绘制于标签外侧且图元数恒定。
+        assert_eq!(std_out.primitives[0].border_width, 0);
+        assert_eq!(std_out.primitives.len(), std_plain.primitives.len());
+        let std_outline = std_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("standard tab highlight outset outline");
+        assert_eq!(
+            std_outline.border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert_eq!(std_outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((std_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((std_outline.local_pos[0] - (std_rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((std_outline.local_pos[1] - (std_rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((std_outline.size[0] - (std_rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((std_outline.size[1] - (std_rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            std_outline.corner_radii,
+            unbound_math::f16::pack_radii([TAB_RADIUS + 1.5; 4])
+        );
+        let std_plain_outline = std_plain
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("plain standard tab keeps constant stroke slot");
+        assert_eq!(std_plain_outline.opacity(), 0.0);
 
         let shell_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
             .with_style(TabViewStyle::ShellChrome)
-            .with_items(vec![tab]);
+            .with_items(vec![tab, plain_tab]);
+        let shell_rect = shell_desc.tab_rect(0, state.scroll_x);
         let shell_out = emit_tab(
             &shell_desc,
             &state,
@@ -2827,10 +2914,34 @@ mod tests {
             &[],
             TabsTokens::standard(),
         );
-        assert!(shell_out.primitives.iter().any(|p| {
-            p.prim_type() == PrimType::RoundedRect
-                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
-        }));
+        assert_eq!(shell_out.primitives[0].border_width, 0);
+        let shell_outline = shell_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("shell chrome tab highlight outset outline");
+        assert_eq!(
+            shell_outline.border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert_eq!(
+            shell_outline.border_width,
+            unbound_math::f16::f32_to_f16(1.5)
+        );
+        assert!((shell_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((shell_outline.local_pos[0] - (shell_rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((shell_outline.local_pos[1] - (shell_rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((shell_outline.size[0] - (shell_rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((shell_outline.size[1] - (shell_rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            shell_outline.corner_radii,
+            unbound_math::f16::pack_radii([
+                TAB_SHELL_CORNER_RADIUS + 1.5,
+                TAB_SHELL_CORNER_RADIUS + 1.5,
+                0.0,
+                0.0,
+            ])
+        );
     }
 
     #[test]
@@ -3024,6 +3135,71 @@ mod tests {
         assert_eq!(
             unbound_input::pick(&regions, right_empty).map(|h| h.node),
             Some(tabs_key)
+        );
+    }
+
+    #[test]
+    fn tab_drag_emits_tear_off_threshold_crossed_immediately_at_36dp_and_keeps_release_compat() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, 40.0),
+            &["Tab A", "Tab B", "Tab C"],
+        );
+        let mut state = TabsState::new(0);
+        let win_bounds = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let tab1_center = desc.tab_rect(1, 0.0).center();
+        assert!(matches!(
+            desc.handle_pointer_press(&mut state, tab1_center),
+            Some(TabViewEvent::Selected { index: 1, .. })
+        ));
+
+        // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
+        let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
+        assert_eq!(desc.handle_pointer_move(&mut state, at_edge, win_bounds), None);
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+
+        // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
+        let crossed = Vec2::new(
+            tab1_center.x,
+            desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 0.5,
+        );
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+        assert!(state.dragging.is_some_and(|d| d.detached));
+
+        // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
+        let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
+        assert_eq!(desc.handle_pointer_move(&mut state, further, win_bounds), None);
+
+        // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, tab1_center, win_bounds),
+            None
+        );
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+
+        // 松手时仍保持 TearOffRequested 兼容事件。
+        assert_eq!(
+            desc.handle_pointer_release(&mut state, crossed, (0, 0), Some((800, 600)), 1.0),
+            Some(TabViewEvent::TearOffRequested {
+                id: desc.items[1].id,
+                index: 1,
+                screen_pos: [crossed.x.round() as i32, crossed.y.round() as i32],
+            })
         );
     }
 }

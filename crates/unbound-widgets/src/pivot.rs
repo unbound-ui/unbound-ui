@@ -21,7 +21,7 @@ use unbound_theme::typography::{font_size, geometry, weight};
 
 use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
 /// Pivot 高度。对齐 WinUI `PivotHeaderItem` 的 `Height = 48`。
 pub const PIVOT_HEIGHT: f32 = 48.0;
@@ -321,7 +321,13 @@ impl UiWidget for PivotDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         match event {
             WidgetInputEvent::PointerDown { pos, .. } => {
                 let mut laid = self.clone();
@@ -330,30 +336,39 @@ impl UiWidget for PivotDesc {
                     if laid.item_rect(index).contains_point(*pos) {
                         if state.selected != index {
                             state.selected = index;
-                            return true;
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                index,
+                            ));
                         }
-                        return false;
+                        return WidgetReduceOutcome::ignored();
                     }
                 }
-                false
+                WidgetReduceOutcome::ignored()
             }
             WidgetInputEvent::KeyDown(chord) => {
+                if self.items.is_empty()
+                    || chord.ctrl
+                    || chord.alt
+                    || chord.meta
+                {
+                    return WidgetReduceOutcome::ignored();
+                }
                 let last = self.items.len().saturating_sub(1);
                 let next = match chord.key {
                     KeyName::Named("ArrowLeft" | "ArrowUp") => state.selected.saturating_sub(1),
                     KeyName::Named("ArrowRight" | "ArrowDown") => (state.selected + 1).min(last),
                     KeyName::Named("Home") => 0,
                     KeyName::Named("End") => last,
-                    _ => return false,
+                    _ => return WidgetReduceOutcome::ignored(),
                 };
                 if next != state.selected {
                     state.selected = next;
-                    true
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
                 } else {
-                    false
+                    WidgetReduceOutcome::ignored()
                 }
             }
-            _ => false,
+            _ => WidgetReduceOutcome::ignored(),
         }
     }
 
@@ -484,20 +499,20 @@ mod tests {
                 pos: position,
                 click_count: 1,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.selected, 2);
         assert!(desc.reduce(
             &mut state,
             desc.rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home"))
-        ));
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home")), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.selected, 0);
         assert!(!desc.reduce(
             &mut state,
             desc.rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home"))
-        ));
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home")), &crate::WidgetReduceCtx::default()
+        ).consumed);
 
         // 描述符矩形为空时，reduce 必须使用布局后的 rect 判定命中。
         let zero_desc = PivotDesc::new(Rect::ZERO, &["Overview", "Activity", "Settings"]);
@@ -512,8 +527,8 @@ mod tests {
                 pos: second_pos,
                 click_count: 1,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.selected, 1);
     }
 }
