@@ -76,6 +76,11 @@ pub fn collect_backdrops_for_theme(
                 noise_opacity,
                 saturation,
                 corner_n: b.corner_n,
+                fade_opacity: if b.opacity.is_finite() {
+                    b.opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
             })
         })
         .collect()
@@ -209,5 +214,17 @@ mod tests {
             collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Light, &light, true);
         assert_eq!(resolved.len(), 1);
         assert!(resolved[0].tint_color[0] > 0.9);
+    }
+    #[test]
+    fn collect_backdrops_forwards_fade_opacity() {
+        let default_req = WidgetBackdrop::new(11, Rect::new(0.0, 0.0, 120.0, 48.0), 16.0)
+            .expect("default backdrop request");
+        let fading_req = WidgetBackdrop::new(12, Rect::new(0.0, 60.0, 120.0, 48.0), 16.0)
+            .expect("fading backdrop request")
+            .with_opacity(0.35);
+        let gpu_reqs = collect_backdrops(&[default_req, fading_req], 1.0);
+        assert_eq!(gpu_reqs.len(), 2);
+        assert!((gpu_reqs[0].fade_opacity - 1.0).abs() < 1e-6);
+        assert!((gpu_reqs[1].fade_opacity - 0.35).abs() < 1e-6);
     }
 }

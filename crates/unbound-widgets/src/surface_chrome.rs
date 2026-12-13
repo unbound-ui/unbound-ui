@@ -71,6 +71,8 @@ pub struct SurfaceChrome {
     pub border_width_override: Option<f32>,
     /// 可选局部材质覆写逃生舱（忽略全局 [`SurfaceStyle`]）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 整体淡入淡出透明度 `[0.0, 1.0]`（默认 `1.0`，同步作用于底板图元与背板模糊请求）。
+    pub opacity: f32,
 }
 
 /// [`SurfaceChrome`] 经 [`SurfaceContext`] 解析后产出的最终图元与背板模糊请求。
@@ -99,6 +101,7 @@ impl SurfaceChrome {
             border_override: None,
             border_width_override: None,
             surface_override: None,
+            opacity: 1.0,
         }
     }
 
@@ -183,6 +186,17 @@ impl SurfaceChrome {
         self
     }
 
+    /// 设置整体淡入淡出透明度（钳制至 `[0.0, 1.0]`，非有限值回退 `1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
     /// 结合当前运行时 [`SurfaceContext`] 解析最终图元与背板模糊请求。
     #[must_use]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
@@ -212,6 +226,11 @@ impl SurfaceChrome {
             .max(0.0);
         let shadow = (self.elevation_shadow * recipe.shadow_scale).max(0.0);
 
+        let opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let resolved_corner = ctx.corner.resolve_radii(self.corner_radii, false);
         let mut base = instance(
             self.rect,
@@ -225,8 +244,10 @@ impl SurfaceChrome {
             self.z,
         );
         base.set_corner_n(resolved_corner.corner_n);
-        base.z_and_opacity =
-            GpuPrimitiveInstance::pack_z_opacity(self.z, recipe.fill_opacity.clamp(0.0, 1.0));
+        base.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            self.z,
+            (recipe.fill_opacity.clamp(0.0, 1.0) * opacity).clamp(0.0, 1.0),
+        );
         primitives.push(base);
 
         // `Acrylic` 风格下的 `Card` 附加 1px 顶部微高光描边，提升透底薄纱的边缘层次感。
@@ -253,6 +274,7 @@ impl SurfaceChrome {
                     self.z,
                 );
                 highlight.set_corner_n(resolved_corner.corner_n);
+                highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(self.z, opacity);
                 primitives.push(highlight);
             }
         }
@@ -265,7 +287,8 @@ impl SurfaceChrome {
                 backdrop = Some(
                     req.with_corner_radii(resolved_corner.radii)
                         .with_corner_n(resolved_corner.corner_n)
-                        .with_z(self.z),
+                        .with_z(self.z)
+                        .with_opacity(opacity),
                 );
             }
         }
@@ -338,5 +361,43 @@ mod tests {
         assert!(degraded.backdrop.is_none());
         assert_eq!(degraded.primitives[0].opacity(), 1.0);
         assert_ne!(degraded.primitives[0].shadow_blur, 0);
+    }
+    #[test]
+    fn with_opacity_modulates_primitives_and_backdrop_request() {
+        let rect = Rect::new(0.0, 0.0, 240.0, 64.0);
+        let full = SurfaceChrome::overlay(rect, 1000)
+            .with_node(11)
+            .resolve(SurfaceContext::default());
+        let full_bd = full.backdrop.expect("full acrylic backdrop");
+        assert!((full_bd.opacity - 1.0).abs() < 1e-6);
+
+        let half = SurfaceChrome::overlay(rect, 1000)
+            .with_node(11)
+            .with_opacity(0.5)
+            .resolve(SurfaceContext::default());
+        let half_bd = half.backdrop.expect("half acrylic backdrop");
+        assert!((half_bd.opacity - 0.5).abs() < 1e-6);
+        assert!(
+            (half.primitives[0].opacity() - full.primitives[0].opacity() * 0.5).abs() < 0.02,
+            "base primitive opacity must scale with SurfaceChrome::with_opacity: half={}, full={}",
+            half.primitives[0].opacity(),
+            full.primitives[0].opacity()
+        );
+
+        let zero = SurfaceChrome::overlay(rect, 1000)
+            .with_node(11)
+            .with_opacity(0.0)
+            .resolve(SurfaceContext::default());
+        assert_eq!(zero.primitives[0].opacity(), 0.0);
+        assert_eq!(zero.backdrop.expect("zero backdrop").opacity, 0.0);
+
+        let clamped_nan = SurfaceChrome::overlay(rect, 1000)
+            .with_node(11)
+            .with_opacity(f32::NAN)
+            .resolve(SurfaceContext::default());
+        assert_eq!(
+            clamped_nan.backdrop.expect("nan fallback backdrop").opacity,
+            1.0
+        );
     }
 }

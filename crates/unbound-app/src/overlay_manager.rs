@@ -103,7 +103,7 @@ impl OverlayManager {
                     .unwrap_or_else(|| ScopeId::from_raw(entry.node)),
                 FocusTrapLevel::LightDismiss,
             )),
-            OverlayKind::Tooltip | OverlayKind::WindowOverlay => None,
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay | OverlayKind::Toast => None,
         }
     }
 

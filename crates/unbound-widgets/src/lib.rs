@@ -2143,6 +2143,12 @@ impl OverlaySurface {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
     }
 
+    /// 创建通知浮卡表面（落入 [`ZBand::TopMost`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
+    #[must_use]
+    pub fn toast(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Toast, bounds)
+    }
+
     /// 配置是否自动以 `bounds` 自裁剪。
     #[must_use]
     pub const fn with_clip_to_bounds(mut self, clip_to_bounds: bool) -> Self {
@@ -2927,6 +2933,8 @@ pub struct SceneCollector {
     next_modal_slot: u16,
     /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
     next_topmost_slot: u16,
+    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `ZBand::TopMost` 基准深度（ADR-0106）。
+    toast_tier_rects: Vec<(u16, Vec<Rect>)>,
     /// 当前发射节点根 `(z_base, ZBand)` 激活的 `ZBand` 上界守卫（`None` 表示不启用外部基准限制）。
     active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
@@ -3393,6 +3401,7 @@ impl SceneCollector {
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
+        self.toast_tier_rects.clear();
         self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
@@ -4238,12 +4247,13 @@ impl SceneCollector {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别、嵌套层级与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
     fn allocate_overlay_z(
         &mut self,
         overlay_key: u64,
         kind: crate::overlay::OverlayKind,
         nested_level: u8,
+        screen_bounds: Rect,
     ) -> u16 {
         if overlay_key != 0 {
             if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
@@ -4295,6 +4305,32 @@ impl SceneCollector {
                     .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
                     .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
             }
+            crate::overlay::OverlayKind::Toast => {
+                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 基准 `split_z`，
+                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔。
+                let mut reused_z = None;
+                for (tier_z, rects) in &mut self.toast_tier_rects {
+                    if !rects
+                        .iter()
+                        .any(|existing| existing.intersects(&screen_bounds))
+                    {
+                        rects.push(screen_bounds);
+                        reused_z = Some(*tier_z);
+                        break;
+                    }
+                }
+                if let Some(tier_z) = reused_z {
+                    tier_z
+                } else {
+                    let slot = self.next_topmost_slot;
+                    self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                    let tier_z = unbound_abi::ZBand::TOP_MOST_BASE
+                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
+                        .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100));
+                    self.toast_tier_rects.push((tier_z, vec![screen_bounds]));
+                    tier_z
+                }
+            }
         };
         if overlay_key != 0 {
             self.overlay_z_alloc.insert(overlay_key, z);
@@ -4310,7 +4346,28 @@ impl SceneCollector {
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
     ) -> u16 {
-        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
+        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
+        let delta = if let Some((_, affine)) = active_transform {
+            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
+            let projected = affine.transform_rect_bounds(&origin_box).origin;
+            Vec2::new(
+                projected.x - overlay.bounds.origin.x,
+                projected.y - overlay.bounds.origin.y,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
+        if has_delta {
+            overlay.bounds = overlay.bounds.translate(delta);
+        }
+
+        let overlay_z = self.allocate_overlay_z(
+            overlay.key,
+            overlay.kind,
+            overlay.nested_level,
+            overlay.bounds,
+        );
         let had_explicit_backdrop = overlay.backdrop.is_some();
         for primitive in &mut overlay.primitives {
             apply_corner_to_primitive(primitive, self.corner_context);
@@ -4331,22 +4388,6 @@ impl SceneCollector {
             if overlay.backdrop.is_none() {
                 overlay.backdrop = resolved.backdrop;
             }
-        }
-
-        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
-        let delta = if let Some((_, affine)) = active_transform {
-            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
-            let projected = affine.transform_rect_bounds(&origin_box).origin;
-            Vec2::new(
-                projected.x - overlay.bounds.origin.x,
-                projected.y - overlay.bounds.origin.y,
-            )
-        } else {
-            Vec2::ZERO
-        };
-        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
-        if has_delta {
-            overlay.bounds = overlay.bounds.translate(delta);
         }
 
         // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
@@ -4494,6 +4535,9 @@ impl SceneCollector {
             }
             if has_delta {
                 backdrop.rect = backdrop.rect.translate(delta);
+            }
+            if active_opacity < 0.9999 {
+                backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
             }
             backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
             self.backdrops.push(backdrop);

@@ -9771,6 +9771,7 @@ impl<'a> ViewBuilder<'a> {
             unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
                 .min(TOPMOST_SUBBAND_MAX),
+            unbound_widgets::overlay::OverlayKind::Toast => ZBand::TOP_MOST_BASE,
             unbound_widgets::overlay::OverlayKind::Modal => ZBand::MODAL_BASE
                 .saturating_add(idx.min(8).saturating_mul(LAYER_STRIDE))
                 .min(MODAL_SUBBAND_MAX),
@@ -9853,7 +9854,8 @@ impl<'a> ViewBuilder<'a> {
                 entry.focus_scope = Some(sid);
                 Some(sid)
             }
-            unbound_widgets::overlay::OverlayKind::Tooltip => {
+            unbound_widgets::overlay::OverlayKind::Tooltip
+            | unbound_widgets::overlay::OverlayKind::Toast => {
                 entry.focus_scope = None;
                 None
             }

@@ -361,3 +361,80 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
         "AlertDialog primitives must land in ZBand::Modal (>= 50000)"
     );
 }
+
+#[test]
+fn stacked_disjoint_toasts_share_single_topmost_split_z_and_stay_within_backdrop_tier_limit() {
+    use std::collections::BTreeSet;
+    use unbound_widgets::SurfaceChrome;
+
+    let mut collector = SceneCollector::new(1);
+    let toast_count = 6usize;
+    for i in 0..toast_count {
+        let key = 7_000 + i as u64;
+        let rect = Rect::new(800.0, 40.0 + i as f32 * 64.0, 320.0, 52.0);
+        let opacity = (i as f32 + 1.0) / toast_count as f32;
+        let ov = OverlaySurface::toast(key, rect)
+            .with_clip_to_bounds(false)
+            .with_surface_chrome(
+                SurfaceChrome::overlay(rect, 0)
+                    .with_node(key)
+                    .with_radius(8.0)
+                    .with_opacity(opacity),
+            );
+        let mut out = WidgetOutput::default();
+        out.overlays.push(ov);
+        collector.push(key, out);
+    }
+
+    assert_eq!(
+        collector.backdrops.len(),
+        toast_count,
+        "every stacked acrylic toast must emit a BackdropRequest"
+    );
+
+    let unique_split_z: BTreeSet<u16> = collector.backdrops.iter().map(|b| b.z).collect();
+    assert_eq!(
+        unique_split_z.len(),
+        1,
+        "all 6 disjoint stacked toasts must share a single TopMost split_z (<= MAX_BACKDROP_TIERS=4), got {unique_split_z:?}"
+    );
+    let shared_z = *unique_split_z.iter().next().expect("shared split_z");
+    assert_eq!(
+        ZBand::classify(shared_z),
+        ZBand::TopMost,
+        "Toast overlay must land in ZBand::TopMost, got {shared_z}"
+    );
+    for (i, bd) in collector.backdrops.iter().enumerate() {
+        let expected = (i as f32 + 1.0) / toast_count as f32;
+        assert!(
+            (bd.opacity - expected).abs() < 1e-5,
+            "toast {i} backdrop opacity mismatch: got {}, expected {expected}",
+            bd.opacity
+        );
+    }
+}
+
+#[test]
+fn overlapping_toasts_allocate_distinct_topmost_split_z() {
+    use unbound_widgets::SurfaceChrome;
+
+    let mut collector = SceneCollector::new(1);
+    let rect_a = Rect::new(800.0, 100.0, 320.0, 56.0);
+    let rect_b = Rect::new(820.0, 120.0, 320.0, 56.0);
+    for (key, rect) in [(8_001u64, rect_a), (8_002u64, rect_b)] {
+        let ov = OverlaySurface::toast(key, rect)
+            .with_clip_to_bounds(false)
+            .with_surface_chrome(SurfaceChrome::overlay(rect, 0).with_node(key));
+        let mut out = WidgetOutput::default();
+        out.overlays.push(ov);
+        collector.push(key, out);
+    }
+
+    assert_eq!(collector.backdrops.len(), 2);
+    assert_ne!(
+        collector.backdrops[0].z, collector.backdrops[1].z,
+        "intersecting Toast overlays must use distinct TopMost split_z tiers"
+    );
+    assert_eq!(ZBand::classify(collector.backdrops[0].z), ZBand::TopMost);
+    assert_eq!(ZBand::classify(collector.backdrops[1].z), ZBand::TopMost);
+}
