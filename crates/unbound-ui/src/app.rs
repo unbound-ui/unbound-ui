@@ -36,6 +36,10 @@ use unbound_app::{
     AppContext as RuntimeAppContext, AppEvent, Application, DirtyFlags, Edges, EventOutcome,
     LayoutDirection, LayoutQuery, ViewBuilder,
 };
+use unbound_app::{
+    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
+    MaterialKind, sanitize_backdrop_strength,
+};
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
     ViewportPassFactory,
@@ -142,6 +146,19 @@ impl BackdropPreference {
             Self::System => Some(WindowBackdropMaterial::System),
             Self::Transparent => Some(WindowBackdropMaterial::Transparent),
             Self::None => None,
+        }
+    }
+
+    /// 从平台层 DWM 材质枚举反向解析门面后景偏好。
+    #[must_use]
+    pub const fn from_window_backdrop(material: Option<WindowBackdropMaterial>) -> Self {
+        match material {
+            Some(WindowBackdropMaterial::Mica) => Self::Mica,
+            Some(WindowBackdropMaterial::Tabbed) => Self::Tabbed,
+            Some(WindowBackdropMaterial::Acrylic) => Self::Acrylic,
+            Some(WindowBackdropMaterial::System) => Self::System,
+            Some(WindowBackdropMaterial::Transparent) => Self::Transparent,
+            Some(WindowBackdropMaterial::None) | None => Self::None,
         }
     }
 }
@@ -317,6 +334,8 @@ pub struct AppConfig {
     pub theme_preference: ThemePreference,
     /// 窗口后景材质偏好（默认启用 [`BackdropPreference::Mica`]）。
     pub backdrop: BackdropPreference,
+    /// 窗口后景材质效果强度（连续范围 `0.0..=1.0`，默认 `1.0` 表示 `100%` 标准强度；`0.0` 等效主题不透明底色）。
+    pub backdrop_strength: f32,
     /// 是否启用框架默认无边框自绘标题栏（默认开启 `true`）。
     pub custom_title_bar: bool,
     /// 应用图标（为 `None` 时自动兜底使用 [`AppIcon::framework_default`]）。
@@ -358,6 +377,7 @@ impl Default for AppConfig {
             initial_theme: ThemeKind::Dark,
             theme_preference: ThemePreference::System,
             backdrop: BackdropPreference::Mica,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             custom_title_bar: true,
             icon: None,
             show_title_bar_icon: true,
@@ -377,6 +397,26 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// 设置窗口后景材质偏好（默认 [`BackdropPreference::Mica`]）。
+    #[must_use]
+    pub const fn with_backdrop(mut self, backdrop: BackdropPreference) -> Self {
+        self.backdrop = backdrop;
+        self
+    }
+
+    /// 设置窗口后景效果强度（非有限值回退 `1.0`，其余钳制至 `0.0..=1.0`）。
+    #[must_use]
+    pub fn with_backdrop_strength(mut self, strength: f32) -> Self {
+        self.backdrop_strength = sanitize_backdrop_strength(strength);
+        self
+    }
+
+    /// 返回规范化后的窗口后景效果强度（非有限值回退 `1.0`，其余钳制至 `0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_backdrop_strength(&self) -> f32 {
+        sanitize_backdrop_strength(self.backdrop_strength)
+    }
+
     /// 配置自绘标题栏高度、副标题、按钮显隐与材质策略。
     #[must_use]
     pub fn with_title_bar(mut self, title_bar: TitleBarConfig) -> Self {
@@ -491,6 +531,8 @@ enum PendingContextOp {
     },
     SetCornerSettings(unbound_theme::CornerSettings),
     SetCornerPreference(unbound_platform::WindowCornerPreference),
+    SetBackdrop(BackdropPreference),
+    SetBackdropStrength(f32),
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -512,6 +554,8 @@ pub struct AppContext {
     caption_buttons_width: f32,
     layout_direction: LayoutDirection,
     console_drawer_height: f32,
+    backdrop: BackdropPreference,
+    backdrop_strength: f32,
     backdrop_active: bool,
     window_focused: bool,
     window_maximized: bool,
@@ -610,10 +654,44 @@ impl AppContext {
         self.theme
     }
 
+    /// 当前窗口后景材质偏好（默认 [`BackdropPreference::Mica`]）。
+    #[must_use]
+    pub const fn backdrop(&self) -> BackdropPreference {
+        self.backdrop
+    }
+
+    /// 当前窗口后景效果强度（连续范围 `0.0..=1.0`，默认 `1.0`）。
+    #[must_use]
+    pub const fn backdrop_strength(&self) -> f32 {
+        self.backdrop_strength
+    }
+
     /// 当前窗口是否成功启用了原生半透明后景材质（如 Mica）。
     #[must_use]
     pub const fn is_backdrop_active(&self) -> bool {
         self.backdrop_active
+    }
+
+    /// 运行期切换窗口后景材质偏好，经 `PendingContextOp` 驱动底层窗口材质与清屏透明度同步。
+    pub fn set_backdrop(&mut self, backdrop: BackdropPreference) {
+        if self.backdrop != backdrop {
+            self.backdrop = backdrop;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetBackdrop(backdrop));
+    }
+
+    /// 运行期调整窗口后景效果强度（非有限值回退 `1.0`，其余钳制至 `0.0..=1.0`），
+    /// 经 `PendingContextOp` 驱动运行期清屏透明度同步。
+    pub fn set_backdrop_strength(&mut self, strength: f32) {
+        let sanitized = sanitize_backdrop_strength(strength);
+        if (self.backdrop_strength - sanitized).abs() > 1e-6 {
+            self.backdrop_strength = sanitized;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetBackdropStrength(sanitized));
     }
 
     /// 最近一次从操作系统收到的系统强调色（若尚未收到变更事件则为 `None`）。
@@ -1102,6 +1180,8 @@ impl AppContext {
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
             layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
+            backdrop: BackdropPreference::default(),
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
             window_maximized: false,
@@ -1603,11 +1683,61 @@ struct BuiltFrameScene {
     custom_viewports: Vec<CanvasCustomViewport>,
 }
 
+/// 根据原生后景材质通道状态、系统透明策略、生效主题与后景强度计算清屏透明度与有效后景标记。
+///
+/// 直接复用 `unbound-backdrop` 的 [`BackdropPlan::derive`] 单一真相源，确保清屏透明度、
+/// 非有限值规范化与 `< 0.999` 透明门控与底层引擎严格同构（`strength == 0.0` 时保留 DWM 通道防闪烁）。
+#[must_use]
+fn resolve_facade_backdrop_clear_alpha(
+    channel_applied: bool,
+    transparency_enabled: bool,
+    theme: ThemeKind,
+    strength: f32,
+) -> (f32, bool) {
+    let active_native_channel =
+        channel_applied && transparency_enabled && theme != ThemeKind::HighContrast;
+    let selection = if active_native_channel {
+        BackdropSelection::new(MaterialKind::Mica, BackdropSource::Native)
+    } else {
+        BackdropSelection::new(MaterialKind::None, BackdropSource::Auto)
+    };
+    let plan = BackdropPlan::derive(BackdropInputs {
+        selection,
+        windows_build: Some(22621),
+        premultiplied_alpha_supported: active_native_channel,
+        strength,
+        ..BackdropInputs::default()
+    });
+    (plan.clear_alpha, plan.root_background_transparent)
+}
+
+/// 当硬件表面支持预乘 Alpha 且窗口需要原生后景时，将交换链合成模式升格为 `PreMultiplied`。
+///
+/// 仅在由 `Opaque` 首次升格为 `PreMultiplied` 时返回 `true`，提示宿主重建一次交换链；
+/// 升格后保持预乘合成，后续材质切换与后景强度拖拽均零交换链重建（守住 ADR-0001）。
+fn upgrade_present_for_backdrop(
+    present: &mut PresentConfig,
+    supports_premul: bool,
+    wants_backdrop: bool,
+) -> bool {
+    if supports_premul
+        && wants_backdrop
+        && present.composite_alpha != CompositeAlphaMode::PreMultiplied
+    {
+        *present = present.with_composite_alpha(CompositeAlphaMode::PreMultiplied);
+        true
+    } else {
+        false
+    }
+}
+
 struct RunnerHost<A: UnboundApp> {
     app: A,
     ctx: AppContext,
     title_bar: TitleBarConfig,
     backdrop_preference: BackdropPreference,
+    supports_premul_backdrop: bool,
+    backdrop_channel_applied: bool,
     theme_preference: ThemePreference,
     app_icon: AppIcon,
     title_icon_slot: Option<u32>,
@@ -1942,7 +2072,56 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
-    /// 将高层 [`AppContext`] 排队的原生窗口几何与约束意图直接派发至底层 [`PlatformWindow`]。
+    /// 按当前后景偏好、强度与系统透明/主题状态同步原生窗口材质通道与渲染器清屏透明度。
+    ///
+    /// 仅当 `reapply_material == true` 时重新调用 `window.set_backdrop`；
+    /// 仅调整强度（含触底 `0.0`）时不关闭既有系统材质通道，避免反复触发 `SWP_FRAMECHANGED` 引起闪烁。
+    fn sync_backdrop_state(
+        &mut self,
+        window: &unbound_platform::NativeWindow,
+        reapply_material: bool,
+    ) {
+        if reapply_material {
+            let wants_backdrop = self.backdrop_preference.to_window_backdrop();
+            if wants_backdrop.is_some()
+                && let Some(gpu_res) = self.gpu.as_mut()
+                && upgrade_present_for_backdrop(
+                    &mut gpu_res.present,
+                    self.supports_premul_backdrop,
+                    true,
+                )
+            {
+                self.swapchain_dirty = true;
+                window.request_redraw();
+            }
+            self.backdrop_channel_applied = if self.supports_premul_backdrop {
+                match wants_backdrop {
+                    Some(mat) => window.set_backdrop(mat),
+                    None => {
+                        let _ = window.set_backdrop(WindowBackdropMaterial::None);
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+        }
+        let (clear_alpha, active) = resolve_facade_backdrop_clear_alpha(
+            self.backdrop_channel_applied,
+            self.ctx.transparency_enabled,
+            self.ctx.theme,
+            self.ctx.backdrop_strength,
+        );
+        if let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) {
+            renderer.set_clear_alpha(clear_alpha);
+        }
+        if self.ctx.backdrop_active != active {
+            self.ctx.backdrop_active = active;
+            self.ctx.dirty = true;
+        }
+    }
+
+    /// 将高层 [`AppContext`] 排队的原生窗口几何、约束与后景材质意图直接派发至底层 [`PlatformWindow`]。
     fn flush_window_ops(&mut self, window: &unbound_platform::NativeWindow) {
         if let Some(pref) = self.ctx.take_pending_corner_preference() {
             let _ = window.set_corner_preference(pref);
@@ -1951,6 +2130,8 @@ impl<A: UnboundApp> RunnerHost<A> {
             return;
         }
         let ops = core::mem::take(&mut self.ctx.pending_ops);
+        let mut reapply_backdrop = false;
+        let mut sync_backdrop = false;
         for op in ops {
             match op {
                 PendingContextOp::SetWindowOuterRect(rect) => {
@@ -1972,8 +2153,20 @@ impl<A: UnboundApp> RunnerHost<A> {
                 PendingContextOp::SetCornerPreference(pref) => {
                     let _ = window.set_corner_preference(pref);
                 }
+                PendingContextOp::SetBackdrop(pref) => {
+                    self.backdrop_preference = pref;
+                    reapply_backdrop = true;
+                }
+                PendingContextOp::SetBackdropStrength(_)
+                | PendingContextOp::SetTransparencyEnabled(_)
+                | PendingContextOp::SetTheme(_) => {
+                    sync_backdrop = true;
+                }
                 _ => {}
             }
+        }
+        if reapply_backdrop || sync_backdrop {
+            self.sync_backdrop_state(window, reapply_backdrop);
         }
     }
 
@@ -3074,13 +3267,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             window.set_dwm_frame_extension_disabled(true);
         }
         let wants_backdrop = self.backdrop_preference.to_window_backdrop();
-        let supports_premul = !is_software_rasterizer
-            && wants_backdrop.is_some()
-            && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
+        // 将“硬件/驱动是否支持预乘 Alpha 能力”与“启动初始后景偏好”解耦：
+        // 启动为 BackdropPreference::None 时保持 Opaque 交换链（ADR-0014），
+        // 同时保留 supports_premul_backdrop 能力位以便运行期 set_backdrop 按需一次升格。
+        let supports_premul =
+            !is_software_rasterizer && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
+        self.supports_premul_backdrop = supports_premul;
         let mut present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false);
-        if supports_premul {
-            present = present.with_composite_alpha(CompositeAlphaMode::PreMultiplied);
-        }
+        let _ =
+            upgrade_present_for_backdrop(&mut present, supports_premul, wants_backdrop.is_some());
 
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
@@ -3124,18 +3319,20 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         };
 
-        // 启用云母/透明后景材质；若驱动或操作系统不支持则自动无感回退不透明底色。
+        // 启用云母/透明后景材质并同步初始后景强度；若驱动或操作系统不支持则自动无感回退不透明底色。
         let backdrop_applied = match wants_backdrop {
             Some(mat) if supports_premul => window.set_backdrop(mat),
             _ => false,
         };
-        if backdrop_applied {
-            renderer.set_clear_alpha(0.0);
-            self.ctx.backdrop_active = true;
-        } else {
-            renderer.set_clear_alpha(1.0);
-            self.ctx.backdrop_active = false;
-        }
+        self.backdrop_channel_applied = backdrop_applied;
+        let (clear_alpha, backdrop_active) = resolve_facade_backdrop_clear_alpha(
+            backdrop_applied,
+            self.ctx.transparency_enabled,
+            self.ctx.theme,
+            self.ctx.backdrop_strength,
+        );
+        renderer.set_clear_alpha(clear_alpha);
+        self.ctx.backdrop_active = backdrop_active;
 
         let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
@@ -3346,6 +3543,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             PlatformEvent::TransparencyChanged { enabled } => {
                 if self.ctx.transparency_enabled != enabled {
                     self.ctx.transparency_enabled = enabled;
+                    self.sync_backdrop_state(window, false);
                     self.ctx.dirty = true;
                     state.pacer.request_immediate(Instant::now());
                     window.request_redraw();
@@ -4048,6 +4246,8 @@ fn run_app_headless<A: UnboundApp>(
         caption_buttons_width,
         layout_direction: LayoutDirection::Ltr,
         console_drawer_height: 0.0,
+        backdrop: config.backdrop,
+        backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
         backdrop_active: false,
         window_focused: true,
         window_maximized: false,
@@ -4364,6 +4564,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         caption_buttons_width,
         layout_direction: LayoutDirection::Ltr,
         console_drawer_height: 0.0,
+        backdrop: config.backdrop,
+        backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
         backdrop_active: false,
         window_focused: true,
         window_maximized: false,
@@ -4385,6 +4587,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         ctx,
         title_bar,
         backdrop_preference: config.backdrop,
+        supports_premul_backdrop: false,
+        backdrop_channel_applied: false,
         theme_preference: config.theme_preference,
         app_icon: resolved_icon,
         title_icon_slot: None,
@@ -4509,6 +4713,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             caption_buttons_width,
             layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
+            backdrop: config.backdrop,
+            backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
             backdrop_active: false,
             window_focused: true,
             window_maximized: false,
@@ -4565,6 +4771,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
         self.ui_ctx.surface_style = rt_ctx.surface_style();
         self.ui_ctx.corner_settings = rt_ctx.corner_settings();
+        self.ui_ctx.backdrop = BackdropPreference::from_window_backdrop(rt_ctx.backdrop());
+        self.ui_ctx.backdrop_strength = rt_ctx.backdrop_strength();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.window_maximized = rt_ctx.window_maximized;
         self.ui_ctx.layout_direction = rt_ctx.i18n.borrow().direction();
@@ -4634,6 +4842,12 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 PendingContextOp::SetCornerPreference(pref) => {
                     rt_ctx.set_corner_preference(pref);
                 }
+                PendingContextOp::SetBackdrop(pref) => {
+                    rt_ctx.set_backdrop(pref.to_window_backdrop());
+                }
+                PendingContextOp::SetBackdropStrength(strength) => {
+                    rt_ctx.set_backdrop_strength(strength);
+                }
             }
         }
         self.sync_from_runtime_ctx(rt_ctx);
@@ -4646,6 +4860,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
 
     fn init(&mut self, ctx: &mut RuntimeAppContext) -> Self::State {
         ctx.set_scale_osd_config(self.config.scale_osd);
+        ctx.set_backdrop(self.config.backdrop.to_window_backdrop());
+        ctx.set_backdrop_strength(self.config.effective_backdrop_strength());
         self.sync_from_runtime_ctx(ctx);
     }
 
@@ -4824,6 +5040,8 @@ mod tests {
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
             layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
+            backdrop: BackdropPreference::Mica,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
             window_maximized: false,
@@ -5171,6 +5389,8 @@ mod tests {
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
             layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
+            backdrop: BackdropPreference::Mica,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
             window_maximized: false,
@@ -5390,5 +5610,155 @@ mod tests {
             adapter_disabled.ui_context().title_bar_safe_insets(),
             Edges::ZERO
         );
+    }
+
+    #[test]
+    fn app_config_backdrop_strength_defaults_and_sanitizes() {
+        let default_cfg = AppConfig::default();
+        assert_eq!(default_cfg.backdrop, BackdropPreference::Mica);
+        assert!((default_cfg.backdrop_strength - DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+        assert!((default_cfg.effective_backdrop_strength() - 1.0).abs() < 1e-6);
+
+        let clamped_low = AppConfig::default()
+            .with_backdrop(BackdropPreference::Acrylic)
+            .with_backdrop_strength(-0.5);
+        assert_eq!(clamped_low.backdrop, BackdropPreference::Acrylic);
+        assert!((clamped_low.backdrop_strength - 0.0).abs() < 1e-6);
+
+        let clamped_high = AppConfig::default().with_backdrop_strength(1.8);
+        assert!((clamped_high.backdrop_strength - 1.0).abs() < 1e-6);
+
+        let nan_cfg = AppConfig {
+            backdrop_strength: f32::NAN,
+            ..AppConfig::default()
+        };
+        assert!((nan_cfg.effective_backdrop_strength() - DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+
+        let inf_cfg = AppConfig::default().with_backdrop_strength(f32::INFINITY);
+        assert!((inf_cfg.backdrop_strength - DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_facade_backdrop_clear_alpha_matches_dual_path_contract() {
+        // 标准后景通道激活：clear_alpha = 1.0 - strength，触底 0.0 退出透明态。
+        let (alpha_full, active_full) =
+            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 1.0);
+        assert!((alpha_full - 0.0).abs() < 1e-6);
+        assert!(active_full);
+
+        let (alpha_half, active_half) =
+            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.4);
+        assert!((alpha_half - 0.6).abs() < 1e-6);
+        assert!(active_half);
+
+        let (alpha_zero, active_zero) =
+            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.0);
+        assert!((alpha_zero - 1.0).abs() < 1e-6);
+        assert!(!active_zero);
+
+        // 非有限值回退默认 1.0；高对比度、透明关闭或无通道时强制退回不透明 1.0。
+        let (alpha_nan, active_nan) =
+            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Light, f32::NAN);
+        assert!((alpha_nan - 0.0).abs() < 1e-6);
+        assert!(active_nan);
+
+        assert_eq!(
+            resolve_facade_backdrop_clear_alpha(true, false, ThemeKind::Dark, 0.8),
+            (1.0, false)
+        );
+        assert_eq!(
+            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::HighContrast, 0.8),
+            (1.0, false)
+        );
+        assert_eq!(
+            resolve_facade_backdrop_clear_alpha(false, true, ThemeKind::Dark, 0.8),
+            (1.0, false)
+        );
+    }
+
+    #[test]
+    fn facade_app_adapter_syncs_startup_and_runtime_backdrop_and_strength() {
+        struct BackdropFacadeApp {
+            stage: u8,
+        }
+        impl UnboundApp for BackdropFacadeApp {
+            fn title(&self) -> &str {
+                "BackdropFacade"
+            }
+            fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+                if self.stage == 0 {
+                    self.stage = 1;
+                    assert_eq!(ctx.backdrop(), BackdropPreference::Tabbed);
+                    assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
+                    ctx.set_backdrop(BackdropPreference::Acrylic);
+                    ctx.set_backdrop_strength(0.65);
+                } else if self.stage == 1 {
+                    self.stage = 2;
+                    assert_eq!(ctx.backdrop(), BackdropPreference::Acrylic);
+                    assert!((ctx.backdrop_strength() - 0.65).abs() < 1e-6);
+                    // 越界与非有限输入均应规范化并同步至底层运行时。
+                    ctx.set_backdrop_strength(f32::NAN);
+                    ctx.set_backdrop(BackdropPreference::None);
+                }
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let cfg = AppConfig::default()
+            .with_backdrop(BackdropPreference::Tabbed)
+            .with_backdrop_strength(0.35);
+        let adapter = FacadeAppAdapter::new(cfg, BackdropFacadeApp { stage: 0 });
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+
+        // 1. 启动期 init 将 AppConfig.backdrop 与 backdrop_strength 同步下发至 AppRuntime。
+        assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Tabbed));
+        assert!((rt.backdrop_strength() - 0.35).abs() < 1e-6);
+
+        // 2. 首次交互分发通过 PendingContextOp 运行期切换 Acrylic + 0.65。
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+        assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Acrylic));
+        assert!((rt.backdrop_strength() - 0.65).abs() < 1e-6);
+        assert_eq!(
+            rt.app().ui_context().backdrop(),
+            BackdropPreference::Acrylic
+        );
+        assert!((rt.app().ui_context().backdrop_strength() - 0.65).abs() < 1e-6);
+
+        // 3. 再次交互分发验证 NaN 规范化回退 1.0 与关闭后景材质同步。
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(20.0, 20.0),
+            hovered: None,
+        });
+        assert_eq!(rt.backdrop(), None);
+        assert!((rt.backdrop_strength() - DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+        assert_eq!(rt.app().ui_context().backdrop(), BackdropPreference::None);
+        assert!((rt.app().ui_context().backdrop_strength() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn upgrade_present_for_backdrop_upgrades_once_from_none_without_thrashing() {
+        let mut present = PresentConfig::from_capabilities(&[], false);
+        assert_eq!(present.composite_alpha, CompositeAlphaMode::Opaque);
+
+        // 1. 以 BackdropPreference::None 启动时保持 Opaque（ADR-0014），不误触发升格。
+        assert!(!upgrade_present_for_backdrop(&mut present, true, false));
+        assert_eq!(present.composite_alpha, CompositeAlphaMode::Opaque);
+
+        // 2. 运行期首次切入非 None 材质且驱动支持预乘时，升格一次并要求重建交换链。
+        assert!(upgrade_present_for_backdrop(&mut present, true, true));
+        assert_eq!(present.composite_alpha, CompositeAlphaMode::PreMultiplied);
+
+        // 3. 后续切换其他材质或调整强度（含触底 0.0）不再触发重建（ADR-0001）。
+        assert!(!upgrade_present_for_backdrop(&mut present, true, true));
+        assert!(!upgrade_present_for_backdrop(&mut present, true, false));
+        assert_eq!(present.composite_alpha, CompositeAlphaMode::PreMultiplied);
+
+        // 4. 软件光栅或不支持预乘的驱动永不升格。
+        let mut sw_present = PresentConfig::from_capabilities(&[], false);
+        assert!(!upgrade_present_for_backdrop(&mut sw_present, false, true));
+        assert_eq!(sw_present.composite_alpha, CompositeAlphaMode::Opaque);
     }
 }

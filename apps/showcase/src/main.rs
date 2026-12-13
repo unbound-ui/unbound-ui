@@ -541,6 +541,8 @@ impl Showcase {
             selection: self.shell().state.backdrop_selection,
             accent_tint: Some(self.shell().state.backdrop_accent_tint),
         };
+        self.appearance
+            .set_backdrop_strength(self.shell().state.backdrop_strength);
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         if plan_changed {
@@ -1157,8 +1159,15 @@ impl PlatformApp for Showcase {
                         theme,
                         enabled,
                     );
+                let strength = self
+                    .shell()
+                    .state
+                    .settings_state
+                    .effective_backdrop_strength();
                 self.shell_mut().state.backdrop_selection.material = material;
+                self.shell_mut().state.set_backdrop_strength(strength);
                 self.app.context_mut().set_backdrop(Some(window_backdrop));
+                self.app.context_mut().set_backdrop_strength(strength);
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(ev) => {

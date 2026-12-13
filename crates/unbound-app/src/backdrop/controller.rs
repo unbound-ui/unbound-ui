@@ -7,7 +7,7 @@
 
 use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB,
-    FallbackReason, MaterialKind, PixelRect,
+    DEFAULT_BACKDROP_STRENGTH, FallbackReason, MaterialKind, PixelRect, sanitize_backdrop_strength,
 };
 use unbound_theme::ThemeKind;
 
@@ -78,6 +78,7 @@ pub struct WindowBackdropController {
     plan: BackdropPlan,
     dark: bool,
     accent_tint_argb: u32,
+    strength: f32,
 }
 
 impl Default for WindowBackdropController {
@@ -103,6 +104,7 @@ impl WindowBackdropController {
             plan: BackdropPlan::default(),
             dark: false,
             accent_tint_argb: DEFAULT_ACRYLIC_TINT_ARGB,
+            strength: DEFAULT_BACKDROP_STRENGTH,
         }
     }
 
@@ -128,6 +130,19 @@ impl WindowBackdropController {
         self.accent_tint_argb
     }
 
+    /// 设置后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    pub fn set_strength(&mut self, strength: f32) {
+        let sanitized = sanitize_backdrop_strength(strength);
+        self.strength = sanitized;
+        self.appearance.set_backdrop_strength(sanitized);
+    }
+
+    /// 当前配置的后景效果强度（`0.0..=1.0`）。
+    #[must_use]
+    pub const fn strength(&self) -> f32 {
+        self.strength
+    }
+
     /// 推导后景计划的唯一接缝（纯函数逻辑）。
     #[must_use]
     pub fn derive_plan(
@@ -148,6 +163,7 @@ impl WindowBackdropController {
             primary_screen_scale: unbound_backdrop::primary_screen_scale(),
             dark,
             self_drawn_ready,
+            strength: self.strength,
         })
     }
 
@@ -287,6 +303,7 @@ impl WindowBackdropController {
         }
         let self_drawn = self.needs_self_drawn();
         self.mica.set_enabled(self_drawn);
+        self.mica.set_strength(self.plan.self_drawn_opacity);
         if self_drawn {
             let _ = self
                 .mica
@@ -327,6 +344,7 @@ impl WindowBackdropController {
             primary_screen_scale: unbound_backdrop::primary_screen_scale(),
             dark,
             self_drawn_ready: false,
+            strength: DEFAULT_BACKDROP_STRENGTH,
         });
         plan_summary_zh(&plan)
     }
@@ -400,5 +418,36 @@ mod tests {
         );
         assert!(summary.contains("亚克力"));
         assert!(summary.contains("系统原生"));
+    }
+
+    #[test]
+    fn controller_strength_updates_native_clear_alpha_and_self_drawn_opacity() {
+        let native_caps = AppearanceCaps::new(Some(22631), true, true);
+        let mut native_ctrl = WindowBackdropController::with_caps(native_caps);
+        let selection = BackdropSelection::new(MaterialKind::Mica, BackdropSource::Auto);
+
+        native_ctrl.set_strength(0.5);
+        assert!((native_ctrl.strength() - 0.5).abs() < 1e-6);
+        assert!(native_ctrl.update_plan(selection, true, None));
+        assert!((native_ctrl.plan().clear_alpha - 0.5).abs() < 1e-6);
+        assert_eq!(native_ctrl.plan().self_drawn_opacity, 0.0);
+
+        // 触底 0.0：保留系统材质，clear_alpha 回到 1.0。
+        native_ctrl.set_strength(0.0);
+        assert!(native_ctrl.update_plan(selection, true, None));
+        assert_eq!(native_ctrl.plan().clear_alpha, 1.0);
+        assert_eq!(
+            native_ctrl.plan().material,
+            unbound_backdrop::DwmMaterial::Mica
+        );
+        assert!(!native_ctrl.plan().root_background_transparent);
+
+        // 自绘路径：clear_alpha 保持 1.0，self_drawn_opacity 等于 strength。
+        let self_caps = AppearanceCaps::new(None, false, false);
+        let mut self_ctrl = WindowBackdropController::with_caps(self_caps);
+        self_ctrl.set_strength(0.3);
+        assert!(self_ctrl.update_plan(selection, false, None));
+        assert_eq!(self_ctrl.plan().clear_alpha, 1.0);
+        assert!((self_ctrl.plan().self_drawn_opacity - 0.3).abs() < 1e-6);
     }
 }

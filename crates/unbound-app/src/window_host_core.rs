@@ -1517,6 +1517,8 @@ impl WindowAppearanceHost<'_> {
         // 修订后 ADR 0034：原生后景在 t = 0 即刻同步目标深浅模式，与系统 Mica 渐变同步起跑。
         let theme = theme_driver.effective_backdrop_theme();
         self.appearance.set_host_clear_alpha(runtime.clear_alpha());
+        self.appearance
+            .set_backdrop_strength(runtime.backdrop_strength());
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         let is_dark = is_dark_window_icon_theme(theme);

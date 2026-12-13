@@ -8,7 +8,8 @@
 //! 组件本身纯值进、Diff 出，不执行任何系统调用或 GPU 操作，在无窗口、无 GPU 环境下可完全自动化断言。
 
 use unbound_backdrop::{
-    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DwmMaterial, MaterialKind,
+    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
+    DwmMaterial, MaterialKind, sanitize_backdrop_strength,
 };
 use unbound_platform::{
     FrameHitMetrics, NativeWindow, WindowBackdropMaterial, accent_policy_export_available,
@@ -171,6 +172,7 @@ pub struct WindowAppearance {
     applied_lock_mica: bool,
     applied_clear_alpha: f32,
     host_clear_alpha: Option<f32>,
+    backdrop_strength: f32,
     plan: Option<BackdropPlan>,
 }
 
@@ -182,6 +184,7 @@ impl Default for WindowAppearance {
             applied_lock_mica: false,
             applied_clear_alpha: 1.0,
             host_clear_alpha: None,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             plan: None,
         }
     }
@@ -197,6 +200,25 @@ impl WindowAppearance {
     /// 设置宿主显式指定的清屏 Alpha（供兼容与自绘路径使用；当意图开启且生效时被计划派生值覆盖）。
     pub fn set_host_clear_alpha(&mut self, alpha: f32) {
         self.host_clear_alpha = Some(alpha.clamp(0.0, 1.0));
+    }
+
+    /// 设置后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    pub fn set_backdrop_strength(&mut self, strength: f32) {
+        self.backdrop_strength = sanitize_backdrop_strength(strength);
+    }
+
+    /// 当前后景效果强度。
+    #[must_use]
+    pub const fn backdrop_strength(&self) -> f32 {
+        self.backdrop_strength
+    }
+
+    /// 最近一次推导计划的自绘后景绘制不透明度（非自绘路径或尚无计划时为 `0.0`）。
+    #[must_use]
+    pub fn self_drawn_opacity(&self) -> f32 {
+        self.plan
+            .as_ref()
+            .map_or(0.0, |plan| plan.self_drawn_opacity)
     }
 
     /// 最近一次推导的后景计划引用（供自绘路径判断是否需要纹理）。
@@ -355,6 +377,7 @@ impl WindowAppearance {
             primary_screen_scale: 1.0,
             dark,
             self_drawn_ready: false,
+            strength: self.backdrop_strength,
         });
 
         self.sync_with_plan(&plan, is_open, caps, theme)
@@ -690,5 +713,81 @@ mod tests {
             ThemeKind::HighContrast,
         );
         assert_eq!(light_to_hc.dark_mode, Some(true));
+    }
+
+    #[test]
+    fn continuous_backdrop_strength_updates_clear_alpha_and_retains_system_channel_at_zero() {
+        let caps = AppearanceCaps::new(Some(22631), true, true);
+        let mut ledger = WindowAppearance::new();
+
+        // 默认强度 1.0：下发 DWM 材质、深色标记、失焦锁定与 clear_alpha = 0.0。
+        let init = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(
+            init.channel,
+            Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica))
+        );
+        assert_eq!(init.dark_mode, Some(true));
+        assert_eq!(init.lock_mica, Some(true));
+        assert_eq!(init.clear_alpha, Some(0.0));
+        assert_eq!(ledger.applied_clear_alpha(), 0.0);
+
+        // 强度降至 0.5：仅下发 clear_alpha = 0.5，通道与锁定均去重。
+        ledger.set_backdrop_strength(0.5);
+        let half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(half.channel, None);
+        assert_eq!(half.dark_mode, None);
+        assert_eq!(half.lock_mica, None);
+        assert_eq!(half.clear_alpha, Some(0.5));
+        assert!((ledger.applied_clear_alpha() - 0.5).abs() < 1e-6);
+
+        // 相同强度重复同步：完全幂等零写入。
+        let repeat_half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert!(!repeat_half.has_changes());
+
+        // 拖拽触底至 0.0：保留 DWM 材质通道与 lock_mica（不关闭 DWM 通道），仅清屏回到 1.0。
+        ledger.set_backdrop_strength(0.0);
+        let zero = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(zero.channel, None);
+        assert_eq!(zero.lock_mica, None);
+        assert_eq!(zero.clear_alpha, Some(1.0));
+        assert_eq!(ledger.applied_clear_alpha(), 1.0);
+        let zero_plan = ledger.plan().expect("plan must be recorded");
+        assert_eq!(zero_plan.material, DwmMaterial::Mica);
+        assert!(!zero_plan.root_background_transparent);
+
+        // 从 0.0 回拉至 0.25：无通道重建、无 lock_mica 抖动，仅下发 clear_alpha = 0.75。
+        ledger.set_backdrop_strength(0.25);
+        let pull_back = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(pull_back.channel, None);
+        assert_eq!(pull_back.lock_mica, None);
+        assert_eq!(pull_back.clear_alpha, Some(0.75));
+        assert!((ledger.applied_clear_alpha() - 0.75).abs() < 1e-6);
+
+        // 非有限值回退 1.0，越界值钳制到 [0.0, 1.0]。
+        ledger.set_backdrop_strength(f32::NAN);
+        assert_eq!(ledger.backdrop_strength(), 1.0);
+        ledger.set_backdrop_strength(-0.5);
+        assert_eq!(ledger.backdrop_strength(), 0.0);
+        ledger.set_backdrop_strength(1.5);
+        assert_eq!(ledger.backdrop_strength(), 1.0);
+        let restored = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(restored.clear_alpha, Some(0.0));
+    }
+
+    #[test]
+    fn self_drawn_selection_propagates_self_drawn_opacity_and_keeps_opaque_clear() {
+        let caps = AppearanceCaps::new(None, false, false);
+        let mut ledger = WindowAppearance::new();
+        ledger.set_backdrop_strength(0.4);
+        let diff = ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(diff.channel, None);
+        assert_eq!(diff.clear_alpha, None);
+        assert_eq!(ledger.applied_clear_alpha(), 1.0);
+        assert!((ledger.self_drawn_opacity() - 0.4).abs() < 1e-6);
     }
 }

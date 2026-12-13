@@ -322,6 +322,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             accent_mode: AccentMode::Brand(AccentBrand::Violet),
             recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
             backdrop: BackdropPreferenceKind::Tabbed,
+            backdrop_strength: 0.65,
             show_accent_on_title_bar: true,
             corner: unbound_theme::CornerSettings::default(),
         },
@@ -3242,4 +3243,322 @@ fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
         assert!(!strings.network_mirror_routing_direct.is_empty());
         assert!(!strings.network_mirror_routing_mirror_first.is_empty());
     }
+}
+
+#[test]
+fn backdrop_strength_legacy_json_deserializes_with_default_and_event_sanitizes() {
+    // 旧版 AppearanceSettings JSON 不含 backdrop_strength 字段时必须平滑回退至默认 1.0。
+    let legacy_json = r#"{
+        "theme": "Dark",
+        "surface_style": "Acrylic",
+        "accent_mode": "System",
+        "recent_accent_colors": [],
+        "show_accent_on_title_bar": false,
+        "backdrop": "Mica"
+    }"#;
+    let parsed: AppearanceSettings = serde_json::from_str(legacy_json)
+        .expect("legacy AppearanceSettings JSON without backdrop_strength must deserialize");
+    assert!((parsed.backdrop_strength - super::DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+
+    let mut state = SettingsState::default();
+    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+
+    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(0.42));
+    assert!((state.appearance.backdrop_strength - 0.42).abs() < 1e-6);
+
+    // 越界与非有限值必须规范化（钳制至 0.0..=1.0，NaN / ±inf 回退 1.0）。
+    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(-0.3));
+    assert!((state.appearance.backdrop_strength - 0.0).abs() < 1e-6);
+
+    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(1.7));
+    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::BackdropStrengthChanged(f32::NAN),
+    );
+    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::BackdropStrengthChanged(f32::INFINITY),
+    );
+    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+
+    // apply_settings_to_context 必须将后景效果强度透传至 AppContext::set_backdrop_strength。
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(0.35));
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
+}
+
+#[test]
+fn bilingual_search_hits_backdrop_strength_item() {
+    let registry = SettingsRegistry::with_default_modules();
+    let background = registry
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Background,
+        ))
+        .expect("background module must exist");
+    assert!(
+        background
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.backdrop_strength"),
+        "Background module must register appearance.backdrop_strength"
+    );
+
+    for (query, locale) in [
+        ("backdrop strength", Locale::EnUs),
+        ("strength", Locale::EnUs),
+        ("mica strength", Locale::EnUs),
+        ("intensity", Locale::EnUs),
+        ("后景效果强度", Locale::ZhCn),
+        ("强弱", Locale::ZhCn),
+        ("云母 强度", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(!hits.is_empty(), "query {query} must return hits");
+        assert_eq!(
+            hits[0].item_id, "appearance.backdrop_strength",
+            "query {query} should rank appearance.backdrop_strength first"
+        );
+        assert_eq!(
+            hits[0].module_id,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        );
+    }
+
+    // 泛化词「强度」同时匹配「模糊强度」与「后景效果强度」，验证必中且归属背景模块。
+    let generic_hits = SettingsSearchIndex::search(&registry, "强度", Locale::ZhCn, 10);
+    assert!(
+        generic_hits.iter().any(|hit| {
+            hit.item_id == "appearance.backdrop_strength"
+                && hit.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        }),
+        "query 强度 must hit appearance.backdrop_strength under Background module"
+    );
+}
+
+#[test]
+fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SettingsActionDecoder, SettingsViewConfig,
+        render_builtin_module_cards,
+    };
+
+    struct BackdropStrengthSliderState {
+        settings: SettingsState,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+        emitted: Vec<SettingsEvent>,
+    }
+
+    struct BackdropStrengthSliderApp {
+        initial: SettingsState,
+    }
+
+    impl Application for BackdropStrengthSliderApp {
+        type State = BackdropStrengthSliderState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let mut view_state = SettingsViewState::new();
+            view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
+            BackdropStrengthSliderState {
+                settings: self.initial.clone(),
+                view_state,
+                registry: SettingsRegistry::with_default_modules(),
+                emitted: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state);
+            let node = match event {
+                AppEvent::DragStart { node, .. }
+                | AppEvent::Drag { node, .. }
+                | AppEvent::Click { node, .. } => Some(node),
+                _ => None,
+            };
+            if let Some(action_key) = node
+                && let Some(ev) = SettingsActionDecoder::decode(
+                    action_key,
+                    &state.settings,
+                    &mut state.view_state,
+                    &state.registry,
+                )
+            {
+                apply_event(&mut state.settings, &ev);
+                state.emitted.push(ev);
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::default();
+            render_builtin_module_cards(
+                ui,
+                0x5E77_0000,
+                BuiltinSettingsModule::Background,
+                &cfg,
+                &state.settings,
+                &state.view_state,
+                &state.registry,
+            );
+        }
+    }
+
+    // 1. FollowDesktop + Mica + 非高对比度：滑块可见（高 32px、宽 141..=222px），拖拽应发射 BackdropStrengthChanged。
+    let mut visible_settings = SettingsState::default();
+    visible_settings.background.mode = BackgroundMode::FollowDesktop;
+    visible_settings.appearance.backdrop = BackdropPreferenceKind::Mica;
+    visible_settings.appearance.theme = ThemePreference::Dark;
+    visible_settings.appearance.backdrop_strength = 1.0;
+
+    let mut rt = AppRuntime::new(
+        BackdropStrengthSliderApp {
+            initial: visible_settings,
+        },
+        Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let slider_rect = rt
+        .widget_rect(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY)
+        .expect("backdrop strength slider must render in FollowDesktop + Mica + Dark");
+    assert!(
+        (slider_rect.size.y - 32.0).abs() < 1.0,
+        "backdrop strength slider height must be ~32px, got {}",
+        slider_rect.size.y
+    );
+    assert!(
+        (141.0..=222.0).contains(&slider_rect.size.x),
+        "backdrop strength slider width must be within 141..=222px, got {}",
+        slider_rect.size.x
+    );
+
+    let y = slider_rect.origin.y + slider_rect.size.y * 0.5;
+    let x_start = slider_rect.origin.x + slider_rect.size.x * 0.75;
+    let x_end = slider_rect.origin.x + slider_rect.size.x * 0.25;
+    let _ = rt.pointer_move(Vec2::new(x_start, y));
+    let _ = rt.pointer_down(Vec2::new(x_start, y), PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(x_end, y));
+    let _ = rt.pointer_up(Vec2::new(x_end, y), PointerButton::Left);
+
+    let strength_events: Vec<f32> = rt
+        .state()
+        .emitted
+        .iter()
+        .filter_map(|ev| match ev {
+            SettingsEvent::BackdropStrengthChanged(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !strength_events.is_empty(),
+        "dragging backdrop strength slider must emit SettingsEvent::BackdropStrengthChanged"
+    );
+    let final_strength = *strength_events.last().expect("at least one strength event");
+    assert!(
+        (0.0..0.95).contains(&final_strength),
+        "dragging slider leftward should reduce backdrop strength below 0.95, got {final_strength}"
+    );
+    assert!((rt.state().settings.appearance.backdrop_strength - final_strength).abs() < 1e-6);
+
+    // 2. BackdropPreferenceKind::None 时隐藏，且不篡改已持久化的 backdrop_strength。
+    let mut none_backdrop = SettingsState::default();
+    none_backdrop.background.mode = BackgroundMode::FollowDesktop;
+    none_backdrop.appearance.backdrop = BackdropPreferenceKind::None;
+    none_backdrop.appearance.backdrop_strength = 0.45;
+    let mut rt_none = AppRuntime::new(
+        BackdropStrengthSliderApp {
+            initial: none_backdrop,
+        },
+        Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_none.frame(0.0);
+    assert!(
+        rt_none
+            .widget_rect(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY)
+            .is_none(),
+        "backdrop strength slider must be hidden when backdrop is None"
+    );
+    assert!((rt_none.state().settings.appearance.backdrop_strength - 0.45).abs() < 1e-6);
+
+    // 3. 高对比度主题下隐藏，且不篡改已持久化的 backdrop_strength。
+    let mut hc_settings = SettingsState::default();
+    hc_settings.background.mode = BackgroundMode::FollowDesktop;
+    hc_settings.appearance.backdrop = BackdropPreferenceKind::Mica;
+    hc_settings.appearance.theme = ThemePreference::HighContrast;
+    hc_settings.appearance.backdrop_strength = 0.6;
+    let mut rt_hc = AppRuntime::new(
+        BackdropStrengthSliderApp {
+            initial: hc_settings,
+        },
+        Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_hc.frame(0.0);
+    assert!(
+        rt_hc
+            .widget_rect(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY)
+            .is_none(),
+        "backdrop strength slider must be hidden in HighContrast theme"
+    );
+    assert!((rt_hc.state().settings.appearance.backdrop_strength - 0.6).abs() < 1e-6);
+
+    // 4. 非 FollowDesktop 模式（如 Picture）下隐藏，且不篡改已持久化的 backdrop_strength。
+    let mut pic_settings = SettingsState::default();
+    pic_settings.background.mode = BackgroundMode::Picture;
+    pic_settings.appearance.backdrop = BackdropPreferenceKind::Tabbed;
+    pic_settings.appearance.backdrop_strength = 0.55;
+    let mut rt_pic = AppRuntime::new(
+        BackdropStrengthSliderApp {
+            initial: pic_settings,
+        },
+        Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_pic.frame(0.0);
+    assert!(
+        rt_pic
+            .widget_rect(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY)
+            .is_none(),
+        "backdrop strength slider must be hidden outside FollowDesktop mode"
+    );
+    assert!((rt_pic.state().settings.appearance.backdrop_strength - 0.55).abs() < 1e-6);
+}
+
+#[test]
+fn settings_action_decoder_identifies_draggable_controls_and_excludes_buttons() {
+    use super::view::{
+        SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_SELECT_BACKDROP_KEY,
+        SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsActionDecoder,
+    };
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
+    ));
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_CORNER_N_KEY
+    ));
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_ACCENT_COLOR_PICKER_KEY
+    ));
+    assert!(!SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SELECT_BACKDROP_KEY
+    ));
+    assert!(!SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_THEME_CARD_DARK_KEY
+    ));
 }

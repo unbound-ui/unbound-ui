@@ -99,6 +99,13 @@ pub enum AccentMode {
 
 pub use unbound_theme::BackdropPreferenceKind;
 
+pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
+
+/// Serde 默认值辅助函数：旧版 JSON 缺失 `backdrop_strength` 字段时回退 `1.0`。
+const fn default_backdrop_strength() -> f32 {
+    DEFAULT_BACKDROP_STRENGTH
+}
+
 /// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
 #[must_use]
 pub const fn backdrop_preference_to_window_backdrop(
@@ -134,6 +141,9 @@ pub struct AppearanceSettings {
     pub recent_accent_colors: Vec<u32>,
     /// 窗口后景材质偏好（默认 `Mica`）。
     pub backdrop: BackdropPreferenceKind,
+    /// 窗口后景材质效果强度（连续范围 `0.0..=1.0`，默认 `1.0` 表示 `100%` 标准强度）。
+    #[serde(default = "default_backdrop_strength")]
+    pub backdrop_strength: f32,
     /// 是否在标题栏与窗口边框上着色强调色（默认 `false`）。
     pub show_accent_on_title_bar: bool,
 }
@@ -147,12 +157,19 @@ impl Default for AppearanceSettings {
             accent_mode: AccentMode::System,
             recent_accent_colors: Vec::new(),
             backdrop: BackdropPreferenceKind::Mica,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             show_accent_on_title_bar: false,
         }
     }
 }
 
 impl AppearanceSettings {
+    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_backdrop_strength(&self) -> f32 {
+        sanitize_backdrop_strength(self.backdrop_strength)
+    }
+
     /// 将自定义 RGB 色值前置加入最近使用列表，自动规范化为 24 位 RGB、去重并裁剪至最多 6 个。
     pub fn push_recent_accent(&mut self, rgb: u32) {
         let normalized = rgb & RGB24_MASK;
@@ -957,6 +974,12 @@ impl SettingsState {
             system_transparency_enabled,
         );
         backdrop_preference_to_window_backdrop(effective_pref, system_transparency_enabled)
+    }
+
+    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_backdrop_strength(&self) -> f32 {
+        self.appearance.effective_backdrop_strength()
     }
 
     /// 结合可选的操作系统强调色，解析当前实际生效的线性强调色 [`Color`]。

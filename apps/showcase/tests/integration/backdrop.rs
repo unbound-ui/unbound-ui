@@ -651,3 +651,47 @@ fn material_and_source_rows_do_not_overlap_and_expose_exclusive_selection() {
         }
     }
 }
+
+/// 后景对照页的强度滑块驱动原生与自绘双路径实时预览：
+/// 原生路径同步输出 `clear_alpha = 1.0 - s` 并在 `s == 0.0` 时保留 DWM 通道防闪烁；
+/// 自绘路径同步输出 `self_drawn_opacity = s` 且 `MicaBackdrop::strength` 一致。
+#[test]
+fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
+    let mut app = backdrop_app(Some(26100), true);
+    let slider_node = target::id(Target::Knob(PageId::Backdrop.index() as u8, 0, 0));
+    let slider_rect = rect_of(&app, slider_node);
+    assert!(slider_rect.size.x > 0.0 && slider_rect.size.y > 0.0);
+
+    // 1. 原生路径：拖动滑块到中间位置，验证 `clear_alpha = 1.0 - s` 与 `root_background_transparent`。
+    let mid = Vec2::new(
+        slider_rect.origin.x + slider_rect.size.x * 0.5,
+        slider_rect.center().y,
+    );
+    app.pointer_down(mid);
+    app.pointer_up(mid);
+    app.rebuild(VIEWPORT);
+
+    let s = app.state.backdrop_strength;
+    assert!((0.35..=0.65).contains(&s), "expected mid strength, got {s}");
+    assert!((app.state.backdrop_plan.clear_alpha - (1.0 - s)).abs() < 1e-4);
+    assert!(app.state.backdrop_plan.root_background_transparent);
+    assert!((app.state.settings_state.appearance.backdrop_strength - s).abs() < 1e-6);
+
+    // 2. 触底 0.0：原生路径 `clear_alpha == 1.0`、`root_background_transparent == false`，但保留 DWM 通道防闪烁。
+    app.state.set_backdrop_strength(0.0);
+    app.rebuild(VIEWPORT);
+    assert!((app.state.backdrop_plan.clear_alpha - 1.0).abs() < 1e-6);
+    assert!(!app.state.backdrop_plan.root_background_transparent);
+    assert_eq!(app.state.backdrop_plan.material, DwmMaterial::Mica);
+    let (channel, lock_mica) = backdrop_channel_request(&app.state.backdrop_plan);
+    assert_eq!(channel, BackdropChannel::Dwm(WindowBackdropMaterial::Mica));
+    assert!(lock_mica);
+
+    // 3. 自绘路径：切换至 SelfDrawn 并设为 0.4，验证 `clear_alpha == 1.0`、`self_drawn_opacity == 0.4` 及 `mica.strength()` 同步。
+    click_node(&mut app, source_node(BackdropSource::SelfDrawn));
+    app.state.set_backdrop_strength(0.4);
+    app.rebuild(VIEWPORT);
+    assert!((app.state.backdrop_plan.clear_alpha - 1.0).abs() < 1e-6);
+    assert!((app.state.backdrop_plan.self_drawn_opacity - 0.4).abs() < 1e-6);
+    assert!((app.mica.strength() - 0.4).abs() < 1e-6);
+}
