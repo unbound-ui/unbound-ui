@@ -938,24 +938,31 @@ fn exploded_3d_pick_mode_hud_auto_open_and_no_uiworld_hitregion_fallback() {
 
 #[test]
 fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
-    use unbound_app::exploded_view::{
-        ExplodedGroupingMode, RawLayerTag, compact_exploded_layers_unified,
-        unpack_exploded_layer_index,
-    };
-    use unbound_devtools::ExplodedZBand;
-    use unbound_gpu::{GpuPrimitiveInstance, RectPrimitive};
+    use unbound_app::exploded_view::{RawLayerTag, compact_exploded_layers_unified};
+    use unbound_devtools::{ExplodedGroupingMode, ExplodedZBand};
+    use unbound_gpu::{CLIP_NONE, GpuPrimitiveInstance};
     use unbound_input::HitRegion;
     use unbound_math::Rect;
     use unbound_world::NodeId;
 
-    let tagged_prim =
-        GpuPrimitiveInstance::from_rect(RectPrimitive::solid(Rect::new(0.0, 0.0, 100.0, 100.0), 0))
-            .with_depth(10);
-    let untagged_tail_prim = GpuPrimitiveInstance::from_rect(RectPrimitive::solid(
-        Rect::new(20.0, 20.0, 80.0, 80.0),
-        0,
-    ))
-    .with_depth(55000);
+    let make_prim = |z: u16| GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [0.0, 0.0],
+        size: [100.0, 100.0],
+        corner_radii: [0; 2],
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: CLIP_NONE,
+        fill_token_or_uv: 0,
+        border_token_or_tex: 0,
+        prim_type_and_flags: 0,
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+        extra_payload_idx: 0,
+    };
+
+    let tagged_prim = make_prim(10);
+    let untagged_tail_prim = make_prim(55_000);
     let raw_prim_tags = vec![RawLayerTag {
         z_band: ExplodedZBand::Flow,
         z_base: 10,
@@ -964,7 +971,7 @@ fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
     }];
     let regions = vec![
         HitRegion::ui(1, 10, Rect::new(0.0, 0.0, 100.0, 100.0)),
-        HitRegion::ui(2, 55000, Rect::new(20.0, 20.0, 80.0, 80.0)),
+        HitRegion::ui(2, 55_000, Rect::new(20.0, 20.0, 80.0, 80.0)),
     ];
 
     let res = compact_exploded_layers_unified(
@@ -979,8 +986,8 @@ fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
     assert_eq!(res.layer_count, 2);
     assert_eq!(res.prim_layers.len(), 2);
     assert_eq!(res.region_layers.len(), 2);
-    let l0 = unpack_exploded_layer_index(res.prim_layers[0]);
-    let l1 = unpack_exploded_layer_index(res.prim_layers[1]);
+    let l0 = (res.prim_layers[0] & 0xFFFF) as u16;
+    let l1 = (res.prim_layers[1] & 0xFFFF) as u16;
     assert!(
         l1 > l0,
         "tail untagged popup primitive must sit above flow layer"
