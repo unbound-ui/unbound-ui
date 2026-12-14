@@ -161,7 +161,9 @@ impl Default for AtlasConfig {
         Self {
             page_size: 2048,
             max_layers: 8,
-            padding: 2,
+            // ADR-0120：字形级四周已带 2 px 透明边距，槽位级右/下收紧至 1 px，
+            // 维持 5 px 墨迹总间距与 1 px UV 间隙，零渗色前提下提升小字号装箱密度。
+            padding: 1,
         }
     }
 }
@@ -1263,5 +1265,31 @@ mod tests {
         assert!(atlas.packing_snapshot_r8(7).is_empty());
         assert!(atlas.packing_snapshot_rgba(0).is_empty());
         assert!(atlas.packing_snapshot_rgba(7).is_empty());
+    }
+
+    /// 默认 `AtlasConfig` 采用 1 px 槽位边距（ADR-0120）：配合 `GlyphCache` 的
+    /// 2 px 字形四周透明边距，相邻墨迹总间距仍达 5 px、UV 间隙 1 px，零渗色且提升小字号密度。
+    #[test]
+    fn default_atlas_config_uses_1px_slot_padding() {
+        let cfg = AtlasConfig::default();
+        assert_eq!(
+            cfg.padding, 1,
+            "default slot padding must be tightened to 1 px per ADR-0120"
+        );
+        let mut evicted = Vec::new();
+        let mut atlas = Atlas::new(cfg, 1);
+        let s0 = atlas
+            .allocate(GlyphKey::new(1, 14.0, 0, false, 1), 18, 18, &mut evicted)
+            .expect("first slot");
+        let s1 = atlas
+            .allocate(GlyphKey::new(2, 14.0, 0, false, 1), 18, 18, &mut evicted)
+            .expect("second slot");
+        assert_eq!(s0.layer, s1.layer);
+        assert_eq!(s0.y, s1.y);
+        assert_eq!(
+            s1.x,
+            s0.x + s0.w + 1,
+            "adjacent slots must have exactly 1 px UV gap"
+        );
     }
 }
