@@ -23,11 +23,11 @@ use unbound_theme::Token;
 use crate::ergonomics::{
     TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
-use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive;
 use crate::settings_card::{SettingsIconSlot, emit_settings_icon_slot};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
+use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 抓手复用的左侧图标槽位起始水平缩进（`dx = 17px`，对齐 Win11 设置卡片规范）。
 pub const REORDER_HANDLE_INSET_X: f32 = 17.0;
@@ -140,10 +140,7 @@ pub fn reorder_item_wrapper_key(list_key: u64, item_id: u64) -> u64 {
 /// 派生由 `ReorderHandleSlotWidget` 消费 `WidgetInputEvent::Command` 后桥接至应用的确定性命令意图子键。
 #[must_use]
 pub fn reorder_command_intent_key(list_key: u64, item_id: u64, dir: ReorderDirection) -> u64 {
-    mix_reorder_key(
-        mix_reorder_key(list_key, item_id),
-        0x2e02_0100 | dir.tag(),
-    )
+    mix_reorder_key(mix_reorder_key(list_key, item_id), 0x2e02_0100 | dir.tag())
 }
 
 /// 派生抓手 `Space` 拾起/放下切换意图子键。
@@ -284,10 +281,7 @@ impl ReorderableListController {
     /// 返回当前正在拖拽的稳定业务 ID（仅在越过起拖阈值后返回 `Some`）。
     #[must_use]
     pub fn active_drag_item_id(&self) -> Option<u64> {
-        self.drag
-            .as_ref()
-            .filter(|s| s.active)
-            .map(|s| s.item_id)
+        self.drag.as_ref().filter(|s| s.active).map(|s| s.item_id)
     }
 
     /// 返回当前被抓手 `Space` 拾起的稳定业务 ID。
@@ -486,10 +480,7 @@ impl ReorderableListController {
                 ..Default::default()
             };
         }
-        let msg = format!(
-            "Moved {item_label} to position {} of {total}",
-            to_index + 1
-        );
+        let msg = format!("Moved {item_label} to position {} of {total}", to_index + 1);
         let announcement = self.record_announcement(msg);
         ReorderOutcome {
             consumed: true,
@@ -803,6 +794,7 @@ impl UiWidget for ReorderHandleSlotWidget {
                 }
                 WidgetReduceOutcome::ignored()
             }
+            // shortcut-gate: allow: Space 拾放模态重排（聚焦项内方向键/Escape 取消，主路径已接入 ReorderableItem CommandId）
             WidgetInputEvent::KeyDown(chord) => {
                 let no_mods = !chord.ctrl && !chord.shift && !chord.alt && !chord.meta;
                 if no_mods && matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' ')) {
@@ -1084,7 +1076,10 @@ mod tests {
         let active = ctrl.update_pointer_move(Vec2::new(25.0, 200.0), &rects);
         assert!(ctrl.is_dragging());
         assert_eq!(active.begin_drag_item, Some(101));
-        assert!(ctrl.insertion_line_rect(Rect::new(0.0, 0.0, 400.0, 213.0), &rects).is_some());
+        assert!(
+            ctrl.insertion_line_rect(Rect::new(0.0, 0.0, 400.0, 213.0), &rects)
+                .is_some()
+        );
         assert!(ctrl.ghost_bar_rect(400.0).is_some());
 
         let drop = ctrl.finish_pointer_release(&ids);
@@ -1220,6 +1215,8 @@ mod tests {
         );
         assert!(iconless.should_show_grip(rest));
         assert!((iconless.grip_opacity(rest) - REORDER_HANDLE_REST_OPACITY).abs() < f32::EPSILON);
-        assert!((iconless.grip_opacity(hovered) - REORDER_HANDLE_ACTIVE_OPACITY).abs() < f32::EPSILON);
+        assert!(
+            (iconless.grip_opacity(hovered) - REORDER_HANDLE_ACTIVE_OPACITY).abs() < f32::EPSILON
+        );
     }
 }

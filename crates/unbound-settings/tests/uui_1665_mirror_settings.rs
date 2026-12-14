@@ -13,7 +13,7 @@ use unbound_settings::{
     SettingsRegistry, SettingsState, SettingsViewConfig, SettingsViewState, apply_event,
     encode_action_key, mirror_rule_key_hash, mirror_rule_section_key, render_settings_view,
     settings_mirror_rule_expander_key_for_id, settings_mirror_rule_hosts_input_key,
-    settings_mirror_rule_mode_select_key, settings_mirror_rule_name_input_key,
+    settings_mirror_rule_mode_select_key_for_id, settings_mirror_rule_name_input_key,
     settings_mirror_rule_target_input_key,
 };
 use unbound_widgets::reorder_handle_key;
@@ -295,7 +295,7 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
     assert!(rt.widget_rect(hosts_key).is_some());
     assert!(rt.widget_rect(target_key).is_some());
     assert!(
-        rt.widget_rect(settings_mirror_rule_mode_select_key(0))
+        rt.widget_rect(settings_mirror_rule_mode_select_key_for_id("rule-1"))
             .is_some()
     );
 
@@ -327,7 +327,7 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
     rt.context_mut()
         .set_text_input_value(target_key, "https://cdn.example.invalid/{host}/{path_trim}");
     rt.dispatch(AppEvent::Click {
-        node: select_option_key(settings_mirror_rule_mode_select_key(0), 2),
+        node: select_option_key(settings_mirror_rule_mode_select_key_for_id("rule-1"), 2),
         pos: Vec2::ZERO,
         count: 1,
     });

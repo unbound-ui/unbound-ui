@@ -14,7 +14,6 @@
      `input_arbiter.rs`、`gesture.rs`、`gesture_session.rs`、`window_host_core.rs`、
      `lib.rs`、`keyboard_dispatch/`、`devtools_input_host.rs`、`workspace_shell.rs`、
      `exploded_host.rs`、`multi_window.rs`、`control_plane/bridge.rs`）
-   - 本工单边界外暂未收编文件（`reorderable_list.rs`、`settings.rs`）
 4. 显式注释豁免：在命中行或其紧邻前一行标注 `// shortcut-gate: allow: <理由>`
    （理由必须非空；若标注在 `{` 代码块或 `=>` 分支起始行上方，则豁免该完整块）。
 
@@ -61,9 +60,6 @@ WHITELIST_PATHS = (
     "crates/unbound-app/src/exploded_host.rs",
     "crates/unbound-app/src/multi_window.rs",
     "crates/unbound-app/src/control_plane/bridge.rs",
-    # 工单边界外待后续收编文件
-    "crates/unbound-widgets/src/reorderable_list.rs",
-    "crates/unbound-app/src/settings.rs",
 )
 
 ALLOW_RE = re.compile(r"//\s*shortcut-gate:\s*allow:\s*(.+)")
