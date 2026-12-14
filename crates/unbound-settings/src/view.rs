@@ -878,25 +878,14 @@ impl SettingsActionDecoder {
         let has_updates = registry
             .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Updates);
 
-        let mut accent_hex_changed = false;
-        let mut bg_hex_changed = false;
         if has_appearance {
+            let mut accent_hex_changed = false;
             if let Some(hex) = ctx.text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY) {
                 if view_state.hex_input != hex {
                     view_state.hex_input = hex;
                     accent_hex_changed = true;
                 }
             }
-        }
-        if has_background && !accent_hex_changed {
-            if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
-                if view_state.hex_input != hex {
-                    view_state.hex_input = hex;
-                    bg_hex_changed = true;
-                }
-            }
-        }
-        if has_appearance {
             if accent_hex_changed {
                 if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
                     let mut store = ctx.state_store_mut();
@@ -905,7 +894,7 @@ impl SettingsActionDecoder {
                         picker.set_color(Color::from_hex(rgb));
                     }
                 }
-            } else if !bg_hex_changed {
+            } else {
                 let picker_rgb = ctx
                     .state_store()
                     .get::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY)
@@ -923,6 +912,11 @@ impl SettingsActionDecoder {
             }
         }
         if has_background {
+            if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
+                if view_state.bg_hex_input != hex {
+                    view_state.bg_hex_input = hex;
+                }
+            }
             if let Some(path) = ctx.path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY) {
                 if view_state.background_picture_path_input != path {
                     view_state.background_picture_path_input = path;
@@ -1510,14 +1504,8 @@ impl SettingsActionDecoder {
             return Some(ev);
         }
         if !view_state.search_query.trim().is_empty() {
-            let max_probe = registry
-                .modules()
-                .iter()
-                .map(|m| m.items.len())
-                .sum::<usize>()
-                .max(DEFAULT_SETTINGS_MAX_SEARCH_RESULTS);
             let hits =
-                SettingsSearchIndex::search(registry, &view_state.search_query, locale, max_probe);
+                SettingsSearchIndex::search(registry, &view_state.search_query, locale, usize::MAX);
             if let Some(hit_idx) = (0..hits.len()).find(|&idx| {
                 input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, idx) == action_key
             }) {
@@ -1691,15 +1679,15 @@ impl SettingsActionDecoder {
                 let mut bg = state.background.clone();
                 bg.mode = BackgroundMode::SolidColor;
                 bg.solid_color = rgb;
-                view_state.hex_input = format_hex_rgb(rgb);
+                view_state.bg_hex_input = format_hex_rgb(rgb);
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_SOLID_HEX_APPLY => {
-                let rgb = parse_hex_rgb(&view_state.hex_input)?;
+                let rgb = parse_hex_rgb(&view_state.bg_hex_input)?;
                 let mut bg = state.background.clone();
                 bg.mode = BackgroundMode::SolidColor;
                 bg.solid_color = rgb;
-                view_state.hex_input = format_hex_rgb(rgb);
+                view_state.bg_hex_input = format_hex_rgb(rgb);
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_BROWSE_FOLDER => Some(SettingsEvent::BrowseSlideshowFolderRequested),
@@ -2403,19 +2391,12 @@ fn render_sidebar(
                 let full_page_hit_count = if has_query
                     && config.search_result_mode == SettingsSearchResultMode::DropdownAndFullPage
                 {
-                    let max_all = registry
-                        .modules()
-                        .iter()
-                        .map(|m| m.items.len())
-                        .sum::<usize>()
-                        .max(config.max_search_results)
-                        .max(1);
                     Some(
                         SettingsSearchIndex::search(
                             registry,
                             &view_state.search_query,
                             config.locale,
-                            max_all,
+                            usize::MAX,
                         )
                         .len(),
                     )
@@ -2937,15 +2918,12 @@ fn render_full_page_search_results(
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
 ) {
-    let max_all = registry
-        .modules()
-        .iter()
-        .map(|m| m.items.len())
-        .sum::<usize>()
-        .max(config.max_search_results)
-        .max(1);
-    let hits =
-        SettingsSearchIndex::search(registry, &view_state.search_query, config.locale, max_all);
+    let hits = SettingsSearchIndex::search(
+        registry,
+        &view_state.search_query,
+        config.locale,
+        usize::MAX,
+    );
     let (search_scroll_id, search_scroll_persistence) = config.resolve_scroll_target(
         view_state.search_results_scroll.id,
         &view_state.search_results_scroll.persistence,
@@ -3044,6 +3022,16 @@ fn render_full_page_search_results(
     );
 }
 
+/// 返回进程内单调递增毫秒时间戳，用于驱动搜索下拉二级快捷键悬停浮层宽限计时。
+fn monotonic_now_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = START.get_or_init(Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// 包装共享 [`InputDropdownDesc`] 为零占位的锚定浮层 [`UiWidget`]，承载设置全局搜索联想。
 #[derive(Clone, Debug)]
 struct SettingsSearchDropdownWidget {
@@ -3085,6 +3073,8 @@ impl UiWidget for SettingsSearchDropdownWidget {
         let layout = compute_input_dropdown_layout(&self.desc);
         state.popup_rect = layout.popup_rect;
         state.footer_keyboard_rect = layout.footer_keyboard_rect.unwrap_or(Rect::ZERO);
+        state.shortcut_popover.trigger_rect = state.footer_keyboard_rect;
+        state.shortcut_popover.popover_rect = layout.shortcut_popover_rect.unwrap_or(Rect::ZERO);
         match event {
             WidgetInputEvent::PointerMove { pos } => {
                 let prev_hovered = state.hovered_index;
@@ -3098,7 +3088,8 @@ impl UiWidget for SettingsSearchDropdownWidget {
                 } else {
                     state.hovered_index = None;
                 }
-                if state.hovered_index != prev_hovered {
+                let popover_changed = state.update_pointer(*pos, monotonic_now_ms());
+                if state.hovered_index != prev_hovered || popover_changed {
                     return WidgetReduceOutcome::consumed();
                 }
                 WidgetReduceOutcome::ignored()
@@ -3334,7 +3325,7 @@ pub(crate) fn render_builtin_module_cards(
 }
 
 /// crate 内部声明式渲染单内置模块设置卡片，并允许挂载 [`SettingsRenderHooks`] 语义扩展插槽。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn render_builtin_module_cards_with_hooks(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -4308,7 +4299,7 @@ fn render_background_module(
                             let apply_btn = ButtonDesc::label(strings.action_apply)
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm);
-                            if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                            if let Some(rgb) = parse_hex_rgb(&view_state.bg_hex_input) {
                                 let mut next_bg = state.background.clone();
                                 next_bg.mode = BackgroundMode::SolidColor;
                                 next_bg.solid_color = rgb;
@@ -8537,5 +8528,245 @@ mod tests {
             rt.semantics().contains_text("Custom theme label"),
             "expected overridden theme_label in rendered semantics tree"
         );
+    }
+
+    #[test]
+    fn composite_full_page_search_badge_and_dropdown_decode_not_truncated() {
+        use super::{
+            DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, SETTINGS_SEARCH_DROPDOWN_KEY,
+            SettingsActionDecoder, SettingsSearchResultMode, SettingsViewConfig,
+            render_settings_view,
+        };
+        use crate::{
+            BuiltinSettingsModule, LocalizedText, NoopSettingsHooks, SettingsModuleDescriptor,
+            SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsViewState,
+        };
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_icons::FluentIcon;
+        use unbound_math::Vec2;
+        use unbound_widgets::input_dropdown_row_node;
+
+        // 构造纯复合模块注册表（各复合模块自身 items 为空，依赖动态聚合内置模块设置项）
+        let mut registry = SettingsRegistry::empty();
+        registry.register_module(SettingsModuleDescriptor::composite(
+            "visuals",
+            vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+            ],
+            LocalizedText::new("Visuals"),
+            LocalizedText::new("Appearance, background and display"),
+            FluentIcon::Settings,
+        ));
+        registry.register_module(SettingsModuleDescriptor::composite(
+            "system",
+            vec![
+                BuiltinSettingsModule::Language,
+                BuiltinSettingsModule::Network,
+                BuiltinSettingsModule::Updates,
+            ],
+            LocalizedText::new("System"),
+            LocalizedText::new("Language, network and updates"),
+            FluentIcon::Settings,
+        ));
+        assert_eq!(
+            registry
+                .modules()
+                .iter()
+                .map(|m| m.items.len())
+                .sum::<usize>(),
+            0,
+            "composite modules should have empty direct items list"
+        );
+
+        let query = "a";
+        let all_hits = SettingsSearchIndex::search(&registry, query, Locale::EnUs, usize::MAX);
+        assert!(
+            all_hits.len() > DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+            "expected composite search hits ({}) to exceed default dropdown cap ({})",
+            all_hits.len(),
+            DEFAULT_SETTINGS_MAX_SEARCH_RESULTS
+        );
+
+        struct CompositeSearchState {
+            state: SettingsState,
+            view_state: SettingsViewState,
+            registry: SettingsRegistry,
+        }
+
+        struct CompositeSearchApp {
+            registry: SettingsRegistry,
+            query: String,
+        }
+
+        impl Application for CompositeSearchApp {
+            type State = CompositeSearchState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let view_state = SettingsViewState {
+                    search_query: self.query.clone(),
+                    ..SettingsViewState::default()
+                };
+                CompositeSearchState {
+                    state: SettingsState::default(),
+                    view_state,
+                    registry: self.registry.clone(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::new(Locale::EnUs)
+                    .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+                    .with_max_search_results(4);
+                let mut view_state = state.view_state.clone();
+                let mut hooks = NoopSettingsHooks;
+                let _ = render_settings_view(
+                    view,
+                    0x5E77_1572,
+                    &cfg,
+                    &state.state,
+                    &mut view_state,
+                    &state.registry,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            CompositeSearchApp {
+                registry: registry.clone(),
+                query: query.to_owned(),
+            },
+            Vec2::new(1200.0, 900.0),
+        );
+        let _ = rt.frame(0.0);
+
+        let expected_summary = format!("\"{query}\" · {}", all_hits.len());
+        assert!(
+            rt.semantics().contains_text(&expected_summary),
+            "expected full-page search summary `{expected_summary}` without truncation"
+        );
+        let expected_badge = all_hits.len().to_string();
+        assert!(
+            rt.semantics().contains_text(&expected_badge),
+            "expected sidebar hit badge `{expected_badge}` without truncation"
+        );
+
+        // 验证下拉点击解码对超过 DEFAULT_SETTINGS_MAX_SEARCH_RESULTS 索引的条目仍能正确命中
+        let deep_idx = all_hits.len() - 1;
+        assert!(deep_idx >= DEFAULT_SETTINGS_MAX_SEARCH_RESULTS);
+        let mut decode_view_state = SettingsViewState {
+            search_query: query.to_owned(),
+            ..SettingsViewState::default()
+        };
+        let ev = SettingsActionDecoder::decode_with_locale(
+            input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, deep_idx),
+            &SettingsState::default(),
+            &mut decode_view_state,
+            &registry,
+            Locale::EnUs,
+        );
+        assert_eq!(
+            ev,
+            Some(SettingsEvent::ModuleNavigated {
+                module_id: all_hits[deep_idx].module_id.clone(),
+                subpage_id: all_hits[deep_idx].subpage_id.clone(),
+            })
+        );
+    }
+
+    #[test]
+    fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other() {
+        use super::{
+            KIND_ACCENT_HEX_APPLY, KIND_BG_SOLID_HEX_APPLY, SETTINGS_ACCENT_HEX_INPUT_KEY,
+            SETTINGS_BG_HEX_INPUT_KEY, SettingsActionDecoder, encode_action_key,
+        };
+        use crate::{
+            AccentMode, BuiltinSettingsModule, LocalizedText, SettingsModuleDescriptor,
+            SettingsModuleId, SettingsRegistry, SettingsState, SettingsViewState,
+        };
+        use unbound_app::AppContext;
+        use unbound_icons::FluentIcon;
+        use unbound_math::Vec2;
+        use unbound_theme::BackgroundMode;
+
+        let mut registry = SettingsRegistry::empty();
+        let composite_id = SettingsModuleId::Custom("personalization".to_owned());
+        registry.register_module(SettingsModuleDescriptor::composite(
+            "personalization",
+            vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+            ],
+            LocalizedText::new("Personalization"),
+            LocalizedText::new("Appearance and background"),
+            FluentIcon::Settings,
+        ));
+
+        let mut state = SettingsState::default();
+        state.background.mode = BackgroundMode::SolidColor;
+        let mut view_state = SettingsViewState {
+            active_module: composite_id,
+            ..SettingsViewState::default()
+        };
+
+        let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        // 第 1 帧：强调色为 #0078D4，用户输入背景纯色 #112233
+        ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, "#0078D4");
+        ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#112233");
+        SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+        assert_eq!(view_state.hex_input, "#0078D4");
+        assert_eq!(view_state.bg_hex_input, "#112233");
+
+        // 第 2 帧：用户再次修改背景纯色为 #445566，强调色输入框保持不变
+        ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#445566");
+        SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+        assert_eq!(view_state.hex_input, "#0078D4");
+        assert_eq!(view_state.bg_hex_input, "#445566");
+
+        // 第 3 帧：用户点击背景“应用”按钮，sync_text_inputs 后 decode 必须应用 #445566 而非强调色
+        SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+        let bg_ev = SettingsActionDecoder::decode(
+            encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        );
+        match bg_ev {
+            Some(SettingsEvent::BackgroundChanged(bg)) => {
+                assert_eq!(bg.mode, BackgroundMode::SolidColor);
+                assert_eq!(bg.solid_color, 0x44_5566);
+            }
+            other => panic!("expected BackgroundChanged(#445566), got {other:?}"),
+        }
+        assert_eq!(view_state.hex_input, "#0078D4");
+        assert_eq!(view_state.bg_hex_input, "#445566");
+
+        // 同步验证点击强调色“应用”按钮只读取 hex_input，且不覆写 bg_hex_input
+        let accent_ev = SettingsActionDecoder::decode(
+            encode_action_key(KIND_ACCENT_HEX_APPLY, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        );
+        assert_eq!(
+            accent_ev,
+            Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                0x00_78D4
+            )))
+        );
+        assert_eq!(view_state.bg_hex_input, "#445566");
     }
 }

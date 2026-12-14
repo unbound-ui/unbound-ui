@@ -248,6 +248,8 @@ pub struct SettingsViewState {
     pub expanded_sections: BTreeSet<String>,
     /// 自定义强调色十六进制输入框缓冲文本。
     pub hex_input: String,
+    /// 自定义背景纯色十六进制输入框缓冲文本。
+    pub bg_hex_input: String,
     /// 手动代理主机输入框缓冲文本。
     pub proxy_host_input: String,
     /// 手动代理端口输入框缓冲文本。
@@ -319,6 +321,7 @@ impl Default for SettingsViewState {
             highlighted_item_id: None,
             expanded_sections,
             hex_input: String::new(),
+            bg_hex_input: String::new(),
             proxy_host_input: String::new(),
             proxy_port_input: String::new(),
             proxy_bypass_input: String::new(),
