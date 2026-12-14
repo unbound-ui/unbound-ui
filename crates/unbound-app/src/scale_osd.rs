@@ -1,5 +1,6 @@
 //! 运行时托管的界面缩放浮层（`ScaleOsd`）配置、生命周期动画状态机与自定义外观快照（ADR-0081）。
 
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_widgets::{
     ControlState, PointerPhase, SCALE_OSD_DEFAULT_TIMEOUT_MS, SCALE_OSD_HEIGHT,
@@ -393,14 +394,14 @@ impl ManagedScaleOsd {
     }
 
     /// 同步缩放比例并在启用时唤醒浮层（刷新倒计时与淡入动画）。
-    pub fn trigger_show(&mut self, scale: f32, reduced_motion: bool) {
+    pub fn trigger_show(&mut self, scale: f32, policy: MotionPolicy) {
         if !self.config.enabled {
             let _ = self.state.set_scale_silent(scale);
             return;
         }
         let _ = self.state.set_scale(scale);
         self.elapsed_ms_accum = 0.0;
-        if reduced_motion || self.opacity >= 0.999 {
+        if policy.should_snap_for(MotionCategory::SurfaceFade, false) || self.opacity >= 0.999 {
             self.opacity = 1.0;
             self.phase = ScaleOsdPhase::Showing;
         } else {
@@ -432,7 +433,7 @@ impl ManagedScaleOsd {
     }
 
     /// 外部点击触发立即开始收起（减弱动画时瞬时隐藏，常规模式下平滑淡出）。
-    pub fn begin_fade_out(&mut self, reduced_motion: bool) {
+    pub fn begin_fade_out(&mut self, policy: MotionPolicy) {
         if self.phase == ScaleOsdPhase::Hidden {
             return;
         }
@@ -440,7 +441,7 @@ impl ManagedScaleOsd {
         self.hovered_button = None;
         self.pressed_button = None;
         self.elapsed_ms_accum = 0.0;
-        if reduced_motion || self.opacity <= 0.0 {
+        if policy.should_snap_for(MotionCategory::SurfaceFade, false) || self.opacity <= 0.0 {
             self.phase = ScaleOsdPhase::Hidden;
             self.opacity = 0.0;
         } else {
@@ -491,38 +492,40 @@ impl ManagedScaleOsd {
     }
 
     /// 推进淡入/倒计时/淡出动效 `dt_secs` 秒；若视觉外观或可见性变更则返回 `true`。
-    pub fn tick(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
+    pub fn tick(&mut self, dt_secs: f32, policy: MotionPolicy) -> bool {
         if !self.config.enabled || self.phase == ScaleOsdPhase::Hidden || dt_secs <= 0.0 {
             return false;
         }
         let dt_ms_f = dt_secs * 1000.0;
+        let fade_dt_ms = policy.effective_dt_for(MotionCategory::SurfaceFade, dt_secs) * 1000.0;
+        let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
         match self.phase {
             ScaleOsdPhase::Hidden => false,
             ScaleOsdPhase::FadingIn => {
                 let prev_opacity = self.opacity;
-                if reduced_motion || SCALE_OSD_FADE_IN_MS <= 0.0 {
+                if snap_fade || SCALE_OSD_FADE_IN_MS <= 0.0 {
                     self.opacity = 1.0;
                     self.phase = ScaleOsdPhase::Showing;
                 } else {
-                    self.opacity = (self.opacity + dt_ms_f / SCALE_OSD_FADE_IN_MS).min(1.0);
+                    self.opacity = (self.opacity + fade_dt_ms / SCALE_OSD_FADE_IN_MS).min(1.0);
                     if self.opacity >= 1.0 {
                         self.opacity = 1.0;
                         self.phase = ScaleOsdPhase::Showing;
                     }
                 }
                 // 淡入期间同步推进主倒计时，确保总可见周期准确对齐 `timeout_ms`。
-                let _ = self.advance_countdown(dt_ms_f, reduced_motion);
+                let _ = self.advance_countdown(dt_ms_f, policy);
                 (self.opacity - prev_opacity).abs() > 1e-4 || self.phase != ScaleOsdPhase::FadingIn
             }
-            ScaleOsdPhase::Showing => self.advance_countdown(dt_ms_f, reduced_motion),
+            ScaleOsdPhase::Showing => self.advance_countdown(dt_ms_f, policy),
             ScaleOsdPhase::FadingOut => {
-                if reduced_motion || SCALE_OSD_FADE_OUT_MS <= 0.0 {
+                if snap_fade || SCALE_OSD_FADE_OUT_MS <= 0.0 {
                     self.opacity = 0.0;
                     self.phase = ScaleOsdPhase::Hidden;
                     return true;
                 }
                 let prev_opacity = self.opacity;
-                self.opacity = (self.opacity - dt_ms_f / SCALE_OSD_FADE_OUT_MS).max(0.0);
+                self.opacity = (self.opacity - fade_dt_ms / SCALE_OSD_FADE_OUT_MS).max(0.0);
                 if self.opacity <= 0.0 {
                     self.opacity = 0.0;
                     self.phase = ScaleOsdPhase::Hidden;
@@ -532,7 +535,7 @@ impl ManagedScaleOsd {
         }
     }
 
-    fn advance_countdown(&mut self, dt_ms_f: f32, reduced_motion: bool) -> bool {
+    fn advance_countdown(&mut self, dt_ms_f: f32, policy: MotionPolicy) -> bool {
         if self.state.is_hovered() && self.state.is_window_focused() {
             self.elapsed_ms_accum = 0.0;
             return false;
@@ -546,7 +549,9 @@ impl ManagedScaleOsd {
         if self.state.tick(whole_ms) {
             self.hovered_button = None;
             self.pressed_button = None;
-            if reduced_motion || SCALE_OSD_FADE_OUT_MS <= 0.0 {
+            if policy.should_snap_for(MotionCategory::SurfaceFade, false)
+                || SCALE_OSD_FADE_OUT_MS <= 0.0
+            {
                 self.opacity = 0.0;
                 self.phase = ScaleOsdPhase::Hidden;
             } else {
@@ -713,12 +718,12 @@ mod tests {
         assert!((osd.state.scale() - 1.5).abs() < 1e-4);
 
         // 常规模式唤醒 -> 淡入 -> 满透明度 -> 悬停暂停 -> 移出 800ms -> 淡出 -> 隐藏。
-        osd.trigger_show(1.75, false);
+        osd.trigger_show(1.75, MotionPolicy::normal());
         assert!(osd.is_visible_on_screen());
         assert!(osd.needs_animation());
         assert_eq!(osd.phase, ScaleOsdPhase::FadingIn);
 
-        assert!(osd.tick(0.2, false));
+        assert!(osd.tick(0.2, MotionPolicy::normal()));
         assert_eq!(osd.phase, ScaleOsdPhase::Showing);
         assert!((osd.opacity - 1.0).abs() < 1e-4);
 
@@ -726,7 +731,7 @@ mod tests {
         assert!(osd.update_pointer_hover(true, Some(ScaleOsdButton::ZoomIn)));
         assert!(!osd.needs_animation());
         let before = osd.state.remaining_ms();
-        assert!(!osd.tick(1.0, false));
+        assert!(!osd.tick(1.0, MotionPolicy::normal()));
         assert_eq!(osd.state.remaining_ms(), before);
 
         // 移出后切换 800ms 短倒计时并恢复动画保活。
@@ -735,21 +740,21 @@ mod tests {
         assert!(osd.needs_animation());
 
         // 推进 800ms 后进入平滑淡出阶段。
-        assert!(osd.tick(0.8, false));
+        assert!(osd.tick(0.8, MotionPolicy::normal()));
         assert_eq!(osd.phase, ScaleOsdPhase::FadingOut);
         assert!(osd.is_visible_on_screen());
 
         // 再推进淡出时长后彻底隐藏。
-        assert!(osd.tick(0.3, false));
+        assert!(osd.tick(0.3, MotionPolicy::normal()));
         assert_eq!(osd.phase, ScaleOsdPhase::Hidden);
         assert!(!osd.is_visible_on_screen());
         assert!(!osd.needs_animation());
 
         // 减弱动画模式：瞬间满透明度，超时后瞬间隐藏。
-        osd.trigger_show(2.0, true);
+        osd.trigger_show(2.0, MotionPolicy::reduced());
         assert_eq!(osd.phase, ScaleOsdPhase::Showing);
         assert!((osd.opacity - 1.0).abs() < 1e-4);
-        assert!(osd.tick(1.6, true));
+        assert!(osd.tick(1.6, MotionPolicy::reduced()));
         assert_eq!(osd.phase, ScaleOsdPhase::Hidden);
         assert_eq!(osd.opacity, 0.0);
     }

@@ -642,7 +642,7 @@ impl GalleryApp {
 
     /// 更新外壳顶层导航与内容切换宿主消费的全局 [`MotionPolicy`]（减弱动效立即瞬切）。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
-        self.content_motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        self.content_motion_policy = policy;
         let nav_desc = build_navigation_view_desc(
             &self.state,
             self.layout.viewport,
@@ -677,7 +677,9 @@ impl GalleryApp {
         if prime_step
             && prev_scope.is_some()
             && prev_scope != Some(active_scope)
-            && !self.content_motion_policy.reduced_motion
+            && !self
+                .content_motion_policy
+                .should_snap_for(unbound_app::MotionCategory::Movement, false)
             && sync_res.needs_animation
         {
             // 切页当帧推进一小步，确保首帧即呈现平滑位移与淡入而非全透明。

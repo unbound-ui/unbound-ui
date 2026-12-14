@@ -975,7 +975,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             transition_cfg,
             now_secs,
             now_secs,
-            true,
+            unbound_anim::MotionPolicy::reduced(),
         );
         if outcome.lut_updated {
             let _ = renderer.write_theme_lut(self.theme_driver.lut());
@@ -2017,7 +2017,7 @@ impl OffscreenSurface {
                 transition_cfg,
                 now_secs,
                 now_secs,
-                true,
+                unbound_anim::MotionPolicy::reduced(),
             );
             if outcome.lut_updated {
                 let _ = renderer.write_theme_lut(self.theme_driver.lut());

@@ -74,7 +74,7 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     assert_eq!(default_cfg, SplashConfig::disabled());
 
     let t0 = Instant::now();
-    let default_ctrl = SplashController::new(default_cfg, t0, false);
+    let default_ctrl = SplashController::new(default_cfg, t0, unbound_anim::MotionPolicy::normal());
     assert_eq!(default_ctrl.phase(), SplashPhase::Done);
     assert!(!default_ctrl.is_active());
     assert!(!default_ctrl.is_showing());
@@ -95,7 +95,7 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     let mut opt_in_cfg = SplashConfig::enabled();
     opt_in_cfg.min_duration = Duration::from_millis(120);
     opt_in_cfg.fade_duration = Duration::from_millis(100);
-    let mut ctrl = SplashController::new(opt_in_cfg, t0, false);
+    let mut ctrl = SplashController::new(opt_in_cfg, t0, unbound_anim::MotionPolicy::normal());
     let handle = StartupHandle::new(WakeHandle::new());
 
     assert_eq!(ctrl.phase(), SplashPhase::Showing);
@@ -150,7 +150,11 @@ fn splash_default_is_disabled_and_opt_in_skips_underlying_runtime_frame_while_sh
     );
 
     // 减弱动态效果模式下直接从 Showing 跳至 Done，不施加淡出延迟。
-    let mut rm_ctrl = SplashController::new(SplashConfig::enabled(), t0, true);
+    let mut rm_ctrl = SplashController::new(
+        SplashConfig::enabled(),
+        t0,
+        unbound_anim::MotionPolicy::reduced(),
+    );
     assert!(rm_ctrl.should_skip_underlying_frame());
     let _ = rm_ctrl.tick(t0 + Duration::from_millis(200), true, false);
     assert_eq!(rm_ctrl.phase(), SplashPhase::Done);

@@ -21,7 +21,7 @@ fn app_config_default_uses_zero_white_flash_direct_shell_without_forced_splash()
     assert_eq!(cfg.theme_preference, ThemePreference::System);
 
     let now = Instant::now();
-    let ctrl = SplashController::new(cfg.splash, now, false);
+    let ctrl = SplashController::new(cfg.splash, now, unbound_ui::MotionPolicy::normal());
     assert_eq!(ctrl.phase(), SplashPhase::Done);
     assert!(!ctrl.is_active());
     assert!(!ctrl.should_skip_underlying_frame());
@@ -36,7 +36,7 @@ fn app_config_opt_in_splash_skips_underlying_frame_only_during_opaque_showing() 
     assert!(cfg.splash.enabled);
 
     let t0 = Instant::now();
-    let mut ctrl = SplashController::new(cfg.splash, t0, false);
+    let mut ctrl = SplashController::new(cfg.splash, t0, unbound_ui::MotionPolicy::normal());
     assert_eq!(ctrl.phase(), SplashPhase::Showing);
     assert!(ctrl.should_skip_underlying_frame());
 

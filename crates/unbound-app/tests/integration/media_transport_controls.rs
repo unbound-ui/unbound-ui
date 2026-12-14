@@ -63,8 +63,10 @@ impl Application for MediaControlsApp {
         }
         if let AppEvent::Tick { dt } = event {
             let suppressors = ctx.media_transport_auto_hide_suppressors(CONTROLS_KEY, &self.desc);
-            state.auto_hide.set_suppressors(suppressors, false);
-            if state.auto_hide.tick(dt, false) {
+            state
+                .auto_hide
+                .set_suppressors(suppressors, ctx.motion_policy());
+            if state.auto_hide.tick(dt, ctx.motion_policy()) {
                 dirty = dirty.merge(DirtyFlags::PAINT);
             }
         }
@@ -73,7 +75,9 @@ impl Application for MediaControlsApp {
             state.last_seek_ratio = seek;
         }
         let suppressors = ctx.media_transport_auto_hide_suppressors(CONTROLS_KEY, &self.desc);
-        state.auto_hide.set_suppressors(suppressors, false);
+        state
+            .auto_hide
+            .set_suppressors(suppressors, ctx.motion_policy());
         EventOutcome::new(dirty)
     }
 

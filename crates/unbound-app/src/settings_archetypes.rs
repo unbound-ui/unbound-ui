@@ -468,7 +468,11 @@ impl<'a> ViewBuilder<'a> {
                 unbound_icons::AnimatedIconPreset::SyncSpin,
                 0.0,
             );
-            if self.ctx.motion_policy.reduced_motion {
+            if self
+                .ctx
+                .motion_policy
+                .should_snap_for(unbound_anim::MotionCategory::Decorative, false)
+            {
                 src.reduced_motion = true;
             }
             SettingsIconSlot::animated(src)

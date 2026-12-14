@@ -7,6 +7,7 @@
 //!   消除双层半透明交叉造成的透底暗闪，并严格遵循 `reduced_motion`。
 
 use rustc_hash::FxHashMap;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_asset::AssetId;
 use unbound_math::Vec2;
 
@@ -251,9 +252,9 @@ impl PixelZoomToggleState {
         cursor_in_viewport: (f32, f32),
         viewport_size: (f32, f32),
         item_scale: Option<f32>,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) -> ViewportSnapshot {
-        self.last_transition_instant = reduced_motion;
+        self.last_transition_instant = policy.should_snap_for(MotionCategory::Movement, false);
 
         if let Some(restored) = self.saved_snapshot.take()
             && !restored.is_different_source(&current)
@@ -440,10 +441,17 @@ impl ProgressiveTextureTransition {
         new_tier: TextureQualityTier,
         enabled: bool,
         duration_ms: u16,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) -> ProgressiveTextureResolve {
-        let clamped_duration = duration_ms.min(600);
-        let can_transition = enabled && !reduced_motion && clamped_duration > 0;
+        let speed = policy.effective_speed_for(MotionCategory::SurfaceFade);
+        let clamped_duration = if speed > 0.0 {
+            ((f32::from(duration_ms.min(600)) / speed).round() as u16).max(1)
+        } else {
+            0
+        };
+        let can_transition = enabled
+            && !policy.should_snap_for(MotionCategory::SurfaceFade, false)
+            && clamped_duration > 0;
 
         if let Some(entry) = self.entries.get_mut(slot_key) {
             if entry.current_source == new_source {
@@ -536,6 +544,7 @@ impl ProgressiveTextureTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_anim::MotionPolicy;
 
     #[test]
     fn pixel_zoom_toggle_preserves_cursor_anchor_across_rotations_and_flips() {
@@ -559,7 +568,13 @@ mod tests {
                         initial.flip_x,
                         initial.flip_y,
                     );
-                    let zoomed = toggle.trigger(initial.clone(), cursor, viewport, None, false);
+                    let zoomed = toggle.trigger(
+                        initial.clone(),
+                        cursor,
+                        viewport,
+                        None,
+                        MotionPolicy::normal(),
+                    );
                     assert!(toggle.is_active());
                     assert!((zoomed.scale - 1.0).abs() < 1e-5);
                     let after_pt = apply_ortho_view_inverse(
@@ -574,7 +589,8 @@ mod tests {
                     assert!((before_pt.x - after_pt.x).abs() < 1e-2);
                     assert!((before_pt.y - after_pt.y).abs() < 1e-2);
 
-                    let restored = toggle.trigger(zoomed, cursor, viewport, None, false);
+                    let restored =
+                        toggle.trigger(zoomed, cursor, viewport, None, MotionPolicy::normal());
                     assert!(!toggle.is_active());
                     assert_eq!(restored, initial);
                 }
@@ -587,12 +603,24 @@ mod tests {
         let mut toggle = PixelZoomToggleState::new();
         let a = ViewportSnapshot::basic(0.5, 10.0, -5.0, 0.0, true)
             .with_source_key(Some("source_a".to_owned()));
-        let _ = toggle.trigger(a, (400.0, 300.0), (800.0, 600.0), None, false);
+        let _ = toggle.trigger(
+            a,
+            (400.0, 300.0),
+            (800.0, 600.0),
+            None,
+            MotionPolicy::normal(),
+        );
         assert!(toggle.is_active());
 
         let b = ViewportSnapshot::basic(0.6, 0.0, 0.0, 0.0, true)
             .with_source_key(Some("source_b".to_owned()));
-        let reentered = toggle.trigger(b.clone(), (400.0, 300.0), (800.0, 600.0), None, false);
+        let reentered = toggle.trigger(
+            b.clone(),
+            (400.0, 300.0),
+            (800.0, 600.0),
+            None,
+            MotionPolicy::normal(),
+        );
         assert!(toggle.is_active());
         assert_eq!(reentered.source_key.as_deref(), Some("source_b"));
         assert_eq!(toggle.saved_snapshot(), Some(&b));
@@ -618,7 +646,7 @@ mod tests {
             TextureQualityTier::LowThumbnail,
             true,
             150,
-            false,
+            MotionPolicy::normal(),
         );
         assert!(r0.base_low_source.is_none());
         assert!((r0.primary_opacity - 1.0).abs() < 1e-6);
@@ -629,7 +657,7 @@ mod tests {
             TextureQualityTier::Original,
             true,
             150,
-            false,
+            MotionPolicy::normal(),
         );
         assert_eq!(r1.base_low_source, Some(low));
         assert_eq!(r1.primary_source, high);
@@ -643,7 +671,7 @@ mod tests {
             TextureQualityTier::Original,
             true,
             150,
-            false,
+            MotionPolicy::normal(),
         );
         assert_eq!(r2.base_low_source, Some(low));
         assert!((r2.primary_opacity - 0.5).abs() < 1e-4);
@@ -656,7 +684,7 @@ mod tests {
             TextureQualityTier::Original,
             true,
             150,
-            false,
+            MotionPolicy::normal(),
         );
         assert!(r3.base_low_source.is_none());
         assert!((r3.primary_opacity - 1.0).abs() < 1e-6);
@@ -670,7 +698,7 @@ mod tests {
             TextureQualityTier::HighThumbnail,
             true,
             150,
-            true,
+            MotionPolicy::reduced(),
         );
         let r_inst = state.observe_and_resolve(
             "stage:/b",
@@ -678,7 +706,7 @@ mod tests {
             TextureQualityTier::Original,
             true,
             150,
-            true,
+            MotionPolicy::reduced(),
         );
         assert!(r_inst.base_low_source.is_none());
         assert!((r_inst.primary_opacity - 1.0).abs() < 1e-6);

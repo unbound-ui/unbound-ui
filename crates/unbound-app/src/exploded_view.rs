@@ -4,6 +4,7 @@
 //! ADR-0103（动画收敛与冻结静止态零空闲自激重绘）与 ADR-0062（HUD 滚动容器显式 `Ephemeral`）。
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_devtools::{
     DevToolsSnapshot, ExplodedCameraPreset as HudCameraPreset, ExplodedGroupingMode,
     ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudState,
@@ -940,6 +941,29 @@ impl ExplodedViewState {
         self.layer_infos.clear();
         self.hidden_layers.clear();
         self.last_gpu_config = None;
+    }
+
+    /// 按四分类 [`MotionPolicy`] 推进过渡动画（消费 `MotionCategory::Movement`）；收敛后立即清空 `transition`。
+    pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> ExplodedTickOutcome {
+        if policy.should_snap_for(MotionCategory::Movement, false) {
+            if let Some(tr) = self.transition.take() {
+                tr.to.apply_to(&mut self.camera);
+                if tr.exiting {
+                    self.finish_exit_cleanup();
+                    return ExplodedTickOutcome {
+                        changed: true,
+                        exited: true,
+                    };
+                }
+                return ExplodedTickOutcome {
+                    changed: true,
+                    exited: false,
+                };
+            }
+            return ExplodedTickOutcome::default();
+        }
+        let eff_dt = policy.effective_dt_for(MotionCategory::Movement, dt);
+        self.tick(eff_dt)
     }
 
     /// 推进过渡动画；收敛后立即清空 `transition`（ADR-0103 零空闲自激重绘）。

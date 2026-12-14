@@ -78,11 +78,11 @@ pub use unbound_settings::{
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerContext, CornerOverride,
     CornerPreset, CornerRadiusScale, CornerRole, CornerSettings, DEFAULT_BACKGROUND_BLUR_STRENGTH,
-    FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, ReducedMotionMode, ResolvedCorner,
-    SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WindowCornerTier, background_blur_radius,
-    compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_effective_backdrop_preference,
+    FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings, MotionCategorySettingsMap,
+    MotionSettings, ReducedMotionMode, ResolvedCorner, SurfaceOverride, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    WindowCornerTier, background_blur_radius, compute_readability_scrim,
+    compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, SettingsPreviewCardDesc,

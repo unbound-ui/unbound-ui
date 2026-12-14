@@ -6,6 +6,8 @@
 
 use std::time::Instant;
 
+use unbound_anim::MotionPolicy;
+
 use unbound_gpu::frame::Renderer;
 use unbound_math::color::Color;
 use unbound_theme::{
@@ -286,7 +288,7 @@ impl ThemeTransitionDriver {
         config: ThemeTransitionConfig,
         now_secs: f64,
         trigger_secs: f64,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) -> ThemeSyncOutcome {
         let key_changed = self.uploaded_preset != Some(key);
         let backdrop_changed =
@@ -314,7 +316,7 @@ impl ThemeTransitionDriver {
                     .transition
                     .retarget_without_reset(self.theme.active_palette());
             } else {
-                let duration = config.effective_duration_secs(reduced_motion);
+                let duration = config.effective_duration_for_policy(policy);
                 transition_mutated =
                     self.transition
                         .begin(self.theme.active_palette(), trigger_secs, duration);
@@ -341,18 +343,11 @@ impl ThemeTransitionDriver {
         key: ThemeSnapshotKey,
         system_accent: Option<Color>,
         config: ThemeTransitionConfig,
+        policy: MotionPolicy,
         renderer: Option<&mut Renderer>,
     ) -> ThemeSyncOutcome {
         let now_secs = self.elapsed_secs();
-        let reduced_motion = unbound_platform::prefers_reduced_motion();
-        let outcome = self.sync_preset_at(
-            key,
-            system_accent,
-            config,
-            now_secs,
-            now_secs,
-            reduced_motion,
-        );
+        let outcome = self.sync_preset_at(key, system_accent, config, now_secs, now_secs, policy);
         if outcome.lut_updated {
             if let Some(renderer) = renderer {
                 if let Err(error) = renderer.write_theme_lut(self.transition.lut()) {
@@ -372,7 +367,7 @@ impl ThemeTransitionDriver {
         palette: &Palette,
         config: ThemeTransitionConfig,
         now_secs: f64,
-        reduced_motion: bool,
+        policy: MotionPolicy,
         force_instant: bool,
     ) -> ThemeSyncOutcome {
         let id_changed = self.uploaded_custom_id != Some(id);
@@ -389,7 +384,7 @@ impl ThemeTransitionDriver {
             if self.uploaded_custom_id.is_none() || force_instant {
                 self.transition.snap_to(palette);
             } else {
-                let duration = config.effective_duration_secs(reduced_motion);
+                let duration = config.effective_duration_for_policy(policy);
                 let _ = self.transition.begin(palette, now_secs, duration);
             }
         }
@@ -410,13 +405,12 @@ impl ThemeTransitionDriver {
         id: u64,
         palette: &Palette,
         config: ThemeTransitionConfig,
+        policy: MotionPolicy,
         force_instant: bool,
         renderer: Option<&mut Renderer>,
     ) -> ThemeSyncOutcome {
         let now_secs = self.elapsed_secs();
-        let reduced_motion = unbound_platform::prefers_reduced_motion();
-        let outcome =
-            self.sync_palette_at(id, palette, config, now_secs, reduced_motion, force_instant);
+        let outcome = self.sync_palette_at(id, palette, config, now_secs, policy, force_instant);
         if outcome.lut_updated {
             if let Some(renderer) = renderer {
                 if let Err(error) = renderer.write_theme_lut(self.transition.lut()) {
@@ -431,6 +425,7 @@ impl ThemeTransitionDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_anim::MotionPolicy;
 
     #[test]
     fn custom_palette_driver_snaps_first_frame_and_animates_runtime_switch() {
@@ -441,30 +436,30 @@ mod tests {
 
         let mut driver = ThemeTransitionDriver::new(set.clone(), ThemeKind::Dark);
         // 首帧强制瞬切。
-        let first = driver.sync_palette_at(1, dark, cfg, 0.0, false, false);
+        let first = driver.sync_palette_at(1, dark, cfg, 0.0, MotionPolicy::normal(), false);
         assert!(first.lut_updated);
         assert!(!first.animating);
         assert_eq!(first.backdrop_theme, ThemeKind::Dark);
 
         // 运行期切至浅色：启动 240ms 过渡，且原生后景在 t = 0 立即返回 Light。
-        let start = driver.sync_palette_at(2, light, cfg, 1.0, false, false);
+        let start = driver.sync_palette_at(2, light, cfg, 1.0, MotionPolicy::normal(), false);
         assert!(start.lut_updated);
         assert!(start.animating);
         assert_eq!(start.backdrop_theme, ThemeKind::Light);
 
         // 中段仍在动画中。
-        let mid = driver.sync_palette_at(2, light, cfg, 1.12, false, false);
+        let mid = driver.sync_palette_at(2, light, cfg, 1.12, MotionPolicy::normal(), false);
         assert!(mid.lut_updated);
         assert!(mid.animating);
         assert!(mid.remaining_secs > 0.0);
 
         // 收敛后停止唤醒。
-        let end = driver.sync_palette_at(2, light, cfg, 1.25, false, false);
+        let end = driver.sync_palette_at(2, light, cfg, 1.25, MotionPolicy::normal(), false);
         assert!(!end.animating);
         assert_eq!(end.remaining_secs, 0.0);
 
         // 稳态帧不再上传 LUT。
-        let idle = driver.sync_palette_at(2, light, cfg, 1.30, false, false);
+        let idle = driver.sync_palette_at(2, light, cfg, 1.30, MotionPolicy::normal(), false);
         assert!(!idle.lut_updated);
         assert!(!idle.animating);
     }
@@ -477,8 +472,8 @@ mod tests {
         let cfg = ThemeTransitionConfig::default();
 
         let mut driver = ThemeTransitionDriver::new(set.clone(), ThemeKind::Dark);
-        let _ = driver.sync_palette_at(1, dark, cfg, 0.0, false, false);
-        let snapped = driver.sync_palette_at(2, light, cfg, 1.0, false, true);
+        let _ = driver.sync_palette_at(1, dark, cfg, 0.0, MotionPolicy::normal(), false);
+        let snapped = driver.sync_palette_at(2, light, cfg, 1.0, MotionPolicy::normal(), true);
         assert!(snapped.lut_updated);
         assert!(!snapped.animating);
         assert_eq!(snapped.backdrop_theme, ThemeKind::Light);
@@ -498,18 +493,18 @@ mod tests {
         let mut driver = ThemeTransitionDriver::new(set, ThemeKind::Dark);
 
         // 首次同步：强制瞬切并需要上传 4 KiB LUT。
-        let first = driver.sync_preset_at(key, None, cfg, 0.0, 0.0, false);
+        let first = driver.sync_preset_at(key, None, cfg, 0.0, 0.0, MotionPolicy::normal());
         assert!(first.lut_updated);
         assert!(!first.animating);
 
         // 稳态同步：主题未变化，不再上传 LUT。
-        let steady = driver.sync_preset_at(key, None, cfg, 0.5, 0.5, false);
+        let steady = driver.sync_preset_at(key, None, cfg, 0.5, 0.5, MotionPolicy::normal());
         assert!(!steady.lut_updated);
         assert!(!steady.animating);
 
         // 模拟 DeviceLost 重建 Renderer：失效已上传快照后，同主题下一帧必须强制瞬切重传。
         driver.invalidate_uploaded();
-        let recovered = driver.sync_preset_at(key, None, cfg, 1.0, 1.0, false);
+        let recovered = driver.sync_preset_at(key, None, cfg, 1.0, 1.0, MotionPolicy::normal());
         assert!(
             recovered.lut_updated,
             "invalidate_uploaded must force preset LUT re-upload on next sync"
@@ -521,16 +516,16 @@ mod tests {
         assert_eq!(recovered.backdrop_theme, ThemeKind::Dark);
 
         // 重传后再次回到稳态，不再重复上传。
-        let steady_after = driver.sync_preset_at(key, None, cfg, 1.1, 1.1, false);
+        let steady_after = driver.sync_preset_at(key, None, cfg, 1.1, 1.1, MotionPolicy::normal());
         assert!(!steady_after.lut_updated);
         assert!(!steady_after.animating);
 
         // 经 snap_preset 写入后同样可被 invalidate_uploaded 触发重传。
         driver.snap_preset(key, None, None);
-        let after_snap = driver.sync_preset_at(key, None, cfg, 1.2, 1.2, false);
+        let after_snap = driver.sync_preset_at(key, None, cfg, 1.2, 1.2, MotionPolicy::normal());
         assert!(!after_snap.lut_updated);
         driver.invalidate_uploaded();
-        let reuploaded = driver.sync_preset_at(key, None, cfg, 1.3, 1.3, false);
+        let reuploaded = driver.sync_preset_at(key, None, cfg, 1.3, 1.3, MotionPolicy::normal());
         assert!(reuploaded.lut_updated);
         assert!(!reuploaded.animating);
     }
@@ -542,16 +537,16 @@ mod tests {
         let cfg = ThemeTransitionConfig::default();
 
         let mut driver = ThemeTransitionDriver::new(set.clone(), ThemeKind::Dark);
-        let first = driver.sync_palette_at(42, dark, cfg, 0.0, false, false);
+        let first = driver.sync_palette_at(42, dark, cfg, 0.0, MotionPolicy::normal(), false);
         assert!(first.lut_updated);
         assert!(!first.animating);
 
-        let steady = driver.sync_palette_at(42, dark, cfg, 0.5, false, false);
+        let steady = driver.sync_palette_at(42, dark, cfg, 0.5, MotionPolicy::normal(), false);
         assert!(!steady.lut_updated);
         assert!(!steady.animating);
 
         driver.invalidate_uploaded();
-        let recovered = driver.sync_palette_at(42, dark, cfg, 1.0, false, false);
+        let recovered = driver.sync_palette_at(42, dark, cfg, 1.0, MotionPolicy::normal(), false);
         assert!(
             recovered.lut_updated,
             "invalidate_uploaded must force custom palette LUT re-upload on next sync"
@@ -559,7 +554,8 @@ mod tests {
         assert!(!recovered.animating);
         assert_eq!(recovered.backdrop_theme, ThemeKind::Dark);
 
-        let steady_after = driver.sync_palette_at(42, dark, cfg, 1.1, false, false);
+        let steady_after =
+            driver.sync_palette_at(42, dark, cfg, 1.1, MotionPolicy::normal(), false);
         assert!(!steady_after.lut_updated);
     }
 
@@ -606,7 +602,14 @@ mod tests {
         );
 
         let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Light);
-        let first = driver.sync_preset_at(key_light, initial_accent, cfg, 0.0, 0.0, false);
+        let first = driver.sync_preset_at(
+            key_light,
+            initial_accent,
+            cfg,
+            0.0,
+            0.0,
+            MotionPolicy::normal(),
+        );
         assert!(first.lut_updated);
 
         let (before_lut, before_dark) =
@@ -633,7 +636,14 @@ mod tests {
         assert_eq!(after_lut, expected_dark_red);
 
         // 主窗恢复后仍须感知到 LUT 相对主窗渲染器已变化，不得漏传 GPU。
-        let resumed = driver.sync_preset_at(key_dark_red, updated_accent, cfg, 1.0, 1.0, false);
+        let resumed = driver.sync_preset_at(
+            key_dark_red,
+            updated_accent,
+            cfg,
+            1.0,
+            1.0,
+            MotionPolicy::normal(),
+        );
         assert!(
             resumed.lut_updated,
             "headless refresh must not mask pending main-renderer LUT upload"
@@ -660,13 +670,13 @@ mod tests {
         driver.set_transparent_backdrop(true);
 
         // 首帧瞬切至启用透明云母校准的 Dark。
-        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, false);
+        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::normal());
         assert!(first.lut_updated);
         assert!(!first.animating);
         let dark_surface = driver.lut().color(unbound_theme::Token::SURFACE);
 
         // 第 N 帧：切入 HighContrast，先执行 sync_preset_at 启动 240ms 过渡。
-        let start = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, false);
+        let start = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, MotionPolicy::normal());
         assert!(start.lut_updated);
         assert!(start.animating);
         assert_eq!(start.backdrop_theme, ThemeKind::HighContrast);
@@ -676,7 +686,7 @@ mod tests {
         driver.set_transparent_backdrop(false);
 
         // 第 N+1 帧：过渡保持进行中且进度连续，绝不次帧瞬切。
-        let next = driver.sync_preset_at(key_hc, None, cfg, 1.016, 1.0, false);
+        let next = driver.sync_preset_at(key_hc, None, cfg, 1.016, 1.0, MotionPolicy::normal());
         assert!(next.lut_updated);
         assert!(
             next.animating,
@@ -685,7 +695,7 @@ mod tests {
         assert!((next.remaining_secs - 0.224).abs() < 1e-3);
 
         // 中段处于 Dark 与 HighContrast 的中间渐变色。
-        let mid = driver.sync_preset_at(key_hc, None, cfg, 1.12, 1.0, false);
+        let mid = driver.sync_preset_at(key_hc, None, cfg, 1.12, 1.0, MotionPolicy::normal());
         assert!(mid.lut_updated);
         assert!(mid.animating);
         let mid_surface = driver.lut().color(unbound_theme::Token::SURFACE);
@@ -698,14 +708,14 @@ mod tests {
         assert_ne!(mid_surface, hc_surface);
 
         // 240ms 终态收敛至精确 HighContrast LUT，并上传最终帧。
-        let end = driver.sync_preset_at(key_hc, None, cfg, 1.24, 1.0, false);
+        let end = driver.sync_preset_at(key_hc, None, cfg, 1.24, 1.0, MotionPolicy::normal());
         assert!(end.lut_updated);
         assert!(!end.animating);
         assert_eq!(end.remaining_secs, 0.0);
         assert_eq!(driver.lut(), &expected_hc_lut);
 
         // 稳态帧不再上传。
-        let idle = driver.sync_preset_at(key_hc, None, cfg, 1.30, 1.0, false);
+        let idle = driver.sync_preset_at(key_hc, None, cfg, 1.30, 1.0, MotionPolicy::normal());
         assert!(!idle.lut_updated);
         assert!(!idle.animating);
     }
@@ -734,10 +744,10 @@ mod tests {
 
         let mut driver =
             ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::HighContrast);
-        let _ = driver.sync_preset_at(key_hc, None, cfg, 0.0, 0.0, false);
+        let _ = driver.sync_preset_at(key_hc, None, cfg, 0.0, 0.0, MotionPolicy::normal());
 
         // HighContrast (transparent=false) -> Dark (transparent=true)。
-        let start = driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, false);
+        let start = driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, MotionPolicy::normal());
         assert!(start.animating);
         assert_eq!(start.backdrop_theme, ThemeKind::Dark);
 
@@ -745,7 +755,7 @@ mod tests {
         driver.set_transparent_backdrop(true);
 
         // 次帧走 retarget_without_reset 原地校准目标色板，不重置起始时间。
-        let next = driver.sync_preset_at(key_dark, None, cfg, 1.016, 1.0, false);
+        let next = driver.sync_preset_at(key_dark, None, cfg, 1.016, 1.0, MotionPolicy::normal());
         assert!(next.lut_updated);
         assert!(next.animating);
         assert!(
@@ -755,7 +765,7 @@ mod tests {
         );
 
         // 终态必须精确收敛至含 mica_veil 校准的 Dark LUT（区别于不透明 Dark LUT）。
-        let end = driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, false);
+        let end = driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, MotionPolicy::normal());
         assert!(end.lut_updated);
         assert!(!end.animating);
         let expected_calibrated_dark = ThemeLut::from_palette(
@@ -775,17 +785,20 @@ mod tests {
         driver.set_transparent_backdrop(false);
         driver.snap_preset(key_hc, None, None);
 
-        let to_light = driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, false);
+        let to_light =
+            driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, MotionPolicy::normal());
         assert!(to_light.animating);
         assert_eq!(to_light.backdrop_theme, ThemeKind::Light);
         driver.set_transparent_backdrop(true);
 
-        let light_mid = driver.sync_preset_at(key_light, None, cfg, 2.12, 2.0, false);
+        let light_mid =
+            driver.sync_preset_at(key_light, None, cfg, 2.12, 2.0, MotionPolicy::normal());
         assert!(light_mid.lut_updated);
         assert!(light_mid.animating);
         assert!((light_mid.remaining_secs - 0.12).abs() < 1e-3);
 
-        let light_end = driver.sync_preset_at(key_light, None, cfg, 2.24, 2.0, false);
+        let light_end =
+            driver.sync_preset_at(key_light, None, cfg, 2.24, 2.0, MotionPolicy::normal());
         assert!(light_end.lut_updated);
         assert!(!light_end.animating);
         let expected_light = ThemeLut::from_palette(
@@ -814,10 +827,10 @@ mod tests {
 
         let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
         driver.set_transparent_backdrop(true);
-        let _ = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, false);
+        let _ = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::normal());
 
         // 主窗启动 Dark -> HighContrast 过渡。
-        let start = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, false);
+        let start = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, MotionPolicy::normal());
         assert!(start.animating);
 
         // 同帧 sync_appearance 翻转透明态并触发打开态托盘菜单同步。
@@ -831,7 +844,7 @@ mod tests {
         );
 
         // 推进至中段：托盘 System 模式必须跟随主窗进行中的过渡 LUT。
-        let mid = driver.sync_preset_at(key_hc, None, cfg, 1.12, 1.0, false);
+        let mid = driver.sync_preset_at(key_hc, None, cfg, 1.12, 1.0, MotionPolicy::normal());
         assert!(mid.animating);
         let (tray_lut, tray_dark) =
             driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::System);
@@ -845,7 +858,7 @@ mod tests {
         assert_ne!(tray_lut, expected_hc);
 
         // 终态收敛后托盘与主窗共同到达 HighContrast。
-        let end = driver.sync_preset_at(key_hc, None, cfg, 1.24, 1.0, false);
+        let end = driver.sync_preset_at(key_hc, None, cfg, 1.24, 1.0, MotionPolicy::normal());
         assert!(!end.animating);
         let (tray_end_lut, tray_end_dark) =
             driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::System);
@@ -862,17 +875,17 @@ mod tests {
 
         let mut driver = ThemeTransitionDriver::new(set.clone(), ThemeKind::Dark);
         driver.set_transparent_backdrop(true);
-        let first = driver.sync_palette_at(1, dark, cfg, 0.0, false, false);
+        let first = driver.sync_palette_at(1, dark, cfg, 0.0, MotionPolicy::normal(), false);
         assert!(first.lut_updated);
         assert!(!first.animating);
 
         // 启动自定义调色板 Dark -> HighContrast 过渡后翻转透明后景。
-        let start = driver.sync_palette_at(2, hc, cfg, 1.0, false, false);
+        let start = driver.sync_palette_at(2, hc, cfg, 1.0, MotionPolicy::normal(), false);
         assert!(start.animating);
         driver.set_transparent_backdrop(false);
 
         // 次帧不得因 transparent_backdrop 翻转而瞬切或重置。
-        let mid = driver.sync_palette_at(2, hc, cfg, 1.12, false, false);
+        let mid = driver.sync_palette_at(2, hc, cfg, 1.12, MotionPolicy::normal(), false);
         assert!(mid.lut_updated);
         assert!(mid.animating);
         assert!((mid.remaining_secs - 0.12).abs() < 1e-3);
@@ -883,7 +896,7 @@ mod tests {
         assert!(tray_dark);
         assert_eq!(tray_lut, *driver.lut());
 
-        let end = driver.sync_palette_at(2, hc, cfg, 1.24, false, false);
+        let end = driver.sync_palette_at(2, hc, cfg, 1.24, MotionPolicy::normal(), false);
         assert!(!end.animating);
         assert_eq!(driver.lut(), &ThemeLut::from_palette(hc));
     }
@@ -906,23 +919,25 @@ mod tests {
 
         let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
         driver.set_transparent_backdrop(true);
-        let _ = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, true);
+        let _ = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::reduced());
 
         // reduced_motion == true 下 Dark -> HighContrast 严格瞬切。
-        let to_hc = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, true);
+        let to_hc = driver.sync_preset_at(key_hc, None, cfg, 1.0, 1.0, MotionPolicy::reduced());
         assert!(to_hc.lut_updated);
         assert!(!to_hc.animating);
         assert_eq!(to_hc.backdrop_theme, ThemeKind::HighContrast);
         driver.set_transparent_backdrop(false);
-        let after_flip = driver.sync_preset_at(key_hc, None, cfg, 1.016, 1.0, true);
+        let after_flip =
+            driver.sync_preset_at(key_hc, None, cfg, 1.016, 1.0, MotionPolicy::reduced());
         assert!(!after_flip.animating);
 
         // reduced_motion == true 下 HighContrast -> Dark 同样严格瞬切并收敛至校准色板。
-        let to_dark = driver.sync_preset_at(key_dark, None, cfg, 2.0, 2.0, true);
+        let to_dark = driver.sync_preset_at(key_dark, None, cfg, 2.0, 2.0, MotionPolicy::reduced());
         assert!(to_dark.lut_updated);
         assert!(!to_dark.animating);
         driver.set_transparent_backdrop(true);
-        let calibrated = driver.sync_preset_at(key_dark, None, cfg, 2.016, 2.0, true);
+        let calibrated =
+            driver.sync_preset_at(key_dark, None, cfg, 2.016, 2.0, MotionPolicy::reduced());
         assert!(calibrated.lut_updated);
         assert!(!calibrated.animating);
         let expected_calibrated_dark = ThemeLut::from_palette(
@@ -956,13 +971,14 @@ mod tests {
         );
 
         let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
-        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, false);
+        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::normal());
         assert!(first.lut_updated);
         assert!(!first.animating);
 
         // Dark 静止态仅翻转 transparent_backdrop：因 mica_veil 校准产生色板差异，走平滑过渡。
         driver.set_transparent_backdrop(true);
-        let dark_flip = driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, false);
+        let dark_flip =
+            driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, MotionPolicy::normal());
         assert!(
             dark_flip.lut_updated,
             "idle Dark backdrop flip must trigger LUT update"
@@ -974,7 +990,8 @@ mod tests {
         assert_eq!(dark_flip.backdrop_theme, ThemeKind::Dark);
         assert!((dark_flip.remaining_secs - 0.24).abs() < 1e-4);
 
-        let dark_end = driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, false);
+        let dark_end =
+            driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, MotionPolicy::normal());
         assert!(dark_end.lut_updated);
         assert!(!dark_end.animating);
         let expected_calibrated_dark = ThemeLut::from_palette(
@@ -994,7 +1011,8 @@ mod tests {
         driver.set_transparent_backdrop(false);
         driver.snap_preset(key_light, None, None);
         driver.set_transparent_backdrop(true);
-        let light_flip = driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, false);
+        let light_flip =
+            driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, MotionPolicy::normal());
         assert!(
             !light_flip.lut_updated,
             "idle Light backdrop flip must short-circuit without LUT upload"
@@ -1006,7 +1024,7 @@ mod tests {
         driver.set_transparent_backdrop(false);
         driver.snap_preset(key_hc, None, None);
         driver.set_transparent_backdrop(true);
-        let hc_flip = driver.sync_preset_at(key_hc, None, cfg, 3.0, 3.0, false);
+        let hc_flip = driver.sync_preset_at(key_hc, None, cfg, 3.0, 3.0, MotionPolicy::normal());
         assert!(
             !hc_flip.lut_updated,
             "idle HighContrast backdrop flip must short-circuit without LUT upload"

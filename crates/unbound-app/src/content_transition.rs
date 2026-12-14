@@ -1003,7 +1003,11 @@ impl UiWidget for SpinnerWidget {
     ) -> WidgetOutput {
         let mut resolved = self.desc.clone();
         resolved.rect = rect;
-        if self.active && !self.policy.reduced_motion {
+        if self.active
+            && !self
+                .policy
+                .should_snap_for(unbound_anim::MotionCategory::Decorative, false)
+        {
             resolved.phase = widget_state.phase();
         }
         resolved.render_with_opacity(state, 1.0)
@@ -1090,7 +1094,11 @@ impl UiWidget for LoadingOverlayWidget {
     ) -> WidgetOutput {
         let mut resolved = self.desc.clone();
         resolved.rect = rect;
-        if resolved.active && !self.policy.reduced_motion {
+        if resolved.active
+            && !self
+                .policy
+                .should_snap_for(unbound_anim::MotionCategory::Decorative, false)
+        {
             resolved.phase = widget_state.phase();
         }
         emit_loading_overlay(&resolved, state)

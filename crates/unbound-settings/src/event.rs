@@ -705,8 +705,6 @@ pub fn apply_settings_to_context(
     ctx.set_ui_font_family(state.display.font.ui_font_family.clone());
     ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
-    let os_reduced = unbound_platform::prefers_reduced_motion();
-    ctx.set_motion_policy(state.motion.resolve_policy(os_reduced));
-    ctx.set_smooth_scrolling(state.motion.smooth_scrolling());
+    ctx.apply_motion_settings(&state.motion);
     ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
 }

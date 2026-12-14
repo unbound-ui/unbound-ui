@@ -455,9 +455,15 @@ impl Showcase {
             return;
         }
         let palette = self.theme_set.palette(kind);
-        let outcome =
-            self.theme_driver
-                .sync_palette(id, palette, cfg, force_instant, self.renderer.as_mut());
+        let policy = self.app.context().motion_policy();
+        let outcome = self.theme_driver.sync_palette(
+            id,
+            palette,
+            cfg,
+            policy,
+            force_instant,
+            self.renderer.as_mut(),
+        );
         self.app.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
     }
 

@@ -775,7 +775,7 @@ impl<A: Application> WindowContext<A> {
         &mut self,
         now_secs: f64,
         shared_trigger_secs: f64,
-        reduced_motion: bool,
+        policy: unbound_anim::MotionPolicy,
     ) -> bool {
         if self.pacer.is_suspended() {
             return false;
@@ -795,7 +795,7 @@ impl<A: Application> WindowContext<A> {
             transition_cfg,
             now_secs,
             shared_trigger_secs,
-            reduced_motion,
+            policy,
         );
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         outcome.lut_updated
@@ -807,8 +807,8 @@ impl<A: Application> WindowContext<A> {
         now_secs: f64,
         shared_trigger_secs: f64,
     ) -> bool {
-        let reduced_motion = self.runtime.motion_policy().reduced_motion;
-        let needs_upload = self.sync_theme_state_at(now_secs, shared_trigger_secs, reduced_motion);
+        let policy = self.runtime.motion_policy();
+        let needs_upload = self.sync_theme_state_at(now_secs, shared_trigger_secs, policy);
         if !needs_upload {
             return false;
         }
@@ -2511,6 +2511,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         for slot in self.registry.iter_mut() {
             slot.context.runtime.set_motion_policy(policy);
         }
+    }
+
+    /// 结合系统减弱动画偏好解析 [`unbound_theme::MotionSettings`] 并同步至全部已注册窗口运行时。
+    pub fn apply_motion_settings_all(&mut self, settings: &unbound_theme::MotionSettings) {
+        let policy = settings.resolve_policy(unbound_platform::prefers_reduced_motion());
+        self.set_motion_policy_all(policy);
     }
 
     /// 将源窗口局部逻辑坐标映射为屏幕物理坐标。
@@ -9492,9 +9498,9 @@ mod tests {
         let mut win_suspended = WindowContext::new(DummyApp, &cfg);
 
         // 首帧全部强制瞬切至 Dark。
-        assert!(win_a.sync_theme_state_at(0.0, 0.0, false));
-        assert!(win_b.sync_theme_state_at(0.0, 0.0, false));
-        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_a.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
         assert!(!win_a.theme_driver.is_active());
 
         // 第三个窗口进入 Suspended 停绘态。
@@ -9510,8 +9516,8 @@ mod tests {
         let _ = win_a.runtime.frame(0.0);
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
 
-        assert!(win_a.sync_theme_state_at(1.10, 1.0, false));
-        assert!(win_b.sync_theme_state_at(1.10, 1.0, false));
+        assert!(win_a.sync_theme_state_at(1.10, 1.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(1.10, 1.0, unbound_anim::MotionPolicy::normal()));
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
         // 两可见窗口进度与当前 LUT 表面色严格一致。
         assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
@@ -9527,7 +9533,11 @@ mod tests {
         );
 
         // Suspended 窗口不唤醒重绘。
-        assert!(!win_suspended.sync_theme_state_at(1.10, 1.0, false));
+        assert!(!win_suspended.sync_theme_state_at(
+            1.10,
+            1.0,
+            unbound_anim::MotionPolicy::normal()
+        ));
         assert!(!win_suspended.theme_driver.is_active());
 
         // 恢复可见后直接吸附终态 Light（t = 1.0），不补播过期动画。
@@ -9566,9 +9576,9 @@ mod tests {
         win_suspended.theme_driver.set_transparent_backdrop(true);
 
         // 首帧全部瞬切至 Dark (transparent=true)。
-        assert!(win_a.sync_theme_state_at(0.0, 0.0, false));
-        assert!(win_b.sync_theme_state_at(0.0, 0.0, false));
-        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_a.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
 
         // 第三个窗口进入 Suspended 停绘态。
         win_suspended.pacer.set_minimized(true);
@@ -9583,14 +9593,14 @@ mod tests {
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
 
         // 第 N 帧起跑并模拟同帧 sync_appearance 关闭透明后景。
-        assert!(win_a.sync_theme_state_at(1.0, 1.0, false));
-        assert!(win_b.sync_theme_state_at(1.0, 1.0, false));
+        assert!(win_a.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::normal()));
         win_a.theme_driver.set_transparent_backdrop(false);
         win_b.theme_driver.set_transparent_backdrop(false);
 
         // 次帧与中段：所有可见窗口保持平滑过渡且进度与表面色完全一致，零布局重排。
-        assert!(win_a.sync_theme_state_at(1.12, 1.0, false));
-        assert!(win_b.sync_theme_state_at(1.12, 1.0, false));
+        assert!(win_a.sync_theme_state_at(1.12, 1.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(1.12, 1.0, unbound_anim::MotionPolicy::normal()));
         assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
         assert!(win_a.theme_driver.is_active());
         assert!(win_b.theme_driver.is_active());
@@ -9607,7 +9617,11 @@ mod tests {
         );
 
         // Suspended 窗口不唤醒。
-        assert!(!win_suspended.sync_theme_state_at(1.12, 1.0, false));
+        assert!(!win_suspended.sync_theme_state_at(
+            1.12,
+            1.0,
+            unbound_anim::MotionPolicy::normal()
+        ));
         assert!(!win_suspended.theme_driver.is_active());
 
         // 恢复可见时直接吸附终态 HighContrast。
@@ -9622,20 +9636,20 @@ mod tests {
         assert_eq!(win_suspended.theme_driver.progress(), 1.0);
 
         // 终态收敛后再切回 Dark 并翻转 transparent_backdrop=true，两可见窗依然同步过渡。
-        assert!(win_a.sync_theme_state_at(1.24, 1.0, false));
-        assert!(win_b.sync_theme_state_at(1.24, 1.0, false));
+        assert!(win_a.sync_theme_state_at(1.24, 1.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(1.24, 1.0, unbound_anim::MotionPolicy::normal()));
         assert!(!win_a.theme_driver.is_active());
         assert!(!win_b.theme_driver.is_active());
 
         win_a.runtime.set_theme(ThemeKind::Dark);
         win_b.runtime.set_theme(ThemeKind::Dark);
-        assert!(win_a.sync_theme_state_at(2.0, 2.0, false));
-        assert!(win_b.sync_theme_state_at(2.0, 2.0, false));
+        assert!(win_a.sync_theme_state_at(2.0, 2.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(2.0, 2.0, unbound_anim::MotionPolicy::normal()));
         win_a.theme_driver.set_transparent_backdrop(true);
         win_b.theme_driver.set_transparent_backdrop(true);
 
-        assert!(win_a.sync_theme_state_at(2.12, 2.0, false));
-        assert!(win_b.sync_theme_state_at(2.12, 2.0, false));
+        assert!(win_a.sync_theme_state_at(2.12, 2.0, unbound_anim::MotionPolicy::normal()));
+        assert!(win_b.sync_theme_state_at(2.12, 2.0, unbound_anim::MotionPolicy::normal()));
         assert!(win_a.theme_driver.is_active());
         assert!(win_b.theme_driver.is_active());
         assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
@@ -9670,11 +9684,11 @@ mod tests {
 
         let cfg = WindowConfig::default();
         let mut win = WindowContext::new(DummyApp, &cfg);
-        assert!(win.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
 
         win.runtime.set_theme(ThemeKind::Light);
         // 系统开启减弱动画（reduced_motion = true）：立即到达终态，不进入过渡态。
-        assert!(win.sync_theme_state_at(1.0, 1.0, true));
+        assert!(win.sync_theme_state_at(1.0, 1.0, unbound_anim::MotionPolicy::reduced()));
         assert!(!win.theme_driver.is_active());
         assert_eq!(win.theme_driver.target_kind(), ThemeKind::Light);
         assert_eq!(win.theme_driver.progress(), 1.0);
@@ -11899,8 +11913,8 @@ mod tests {
         assert!(!first.atlas_uploads.is_empty());
 
         // 首帧同步主题后，稳态帧不再上传 LUT。
-        assert!(ctx.sync_theme_state_at(0.0, 0.0, false));
-        assert!(!ctx.sync_theme_state_at(0.1, 0.1, false));
+        assert!(ctx.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
+        assert!(!ctx.sync_theme_state_at(0.1, 0.1, unbound_anim::MotionPolicy::normal()));
 
         let _ext = ctx
             .runtime
@@ -11917,7 +11931,7 @@ mod tests {
         assert_eq!(ctx.runtime.icon_atlas_stats().rgba8_entries, 0);
 
         // 相同主题下必须再次触发 4 KiB LUT 上传。
-        assert!(ctx.sync_theme_state_at(0.2, 0.2, false));
+        assert!(ctx.sync_theme_state_at(0.2, 0.2, unbound_anim::MotionPolicy::normal()));
         assert!(!ctx.theme_driver.is_active());
 
         // 下一帧重新产出字形与图标图集上传，且旧外部纹理操作已清空。

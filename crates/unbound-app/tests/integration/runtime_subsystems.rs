@@ -337,3 +337,197 @@ fn runtime_text_render_backend_switching_and_invalidation() {
         assert!(runtime.dirty().contains(unbound_app::DirtyFlags::ALL));
     }
 }
+
+#[test]
+fn app_context_and_runtime_apply_motion_settings_single_loop() {
+    let mut settings = unbound_theme::MotionSettings {
+        reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    settings.categories.scrolling.enabled = false;
+    settings.categories.surface_fade.speed_scale = Some(2.0);
+
+    let mut ctx = AppContext::new(Vec2::new(400.0, 300.0));
+    ctx.apply_motion_settings(&settings);
+    assert!(
+        ctx.motion_policy
+            .should_snap_for(unbound_anim::MotionCategory::Scrolling, false)
+    );
+    assert!(
+        !ctx.motion_policy
+            .should_snap_for(unbound_anim::MotionCategory::Movement, false)
+    );
+    assert!(
+        (ctx.motion_policy
+            .effective_speed_for(unbound_anim::MotionCategory::SurfaceFade)
+            - 2.0)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (ctx.motion_policy
+            .effective_speed_for(unbound_anim::MotionCategory::Decorative)
+            - 1.0)
+            .abs()
+            < 1e-6
+    );
+
+    let mut rt = runtime();
+    rt.frame(0.0);
+    rt.apply_motion_settings(&settings);
+    assert!(
+        rt.context()
+            .motion_policy
+            .should_snap_for(unbound_anim::MotionCategory::Scrolling, false)
+    );
+    assert!(rt.dirty().contains(DirtyFlags::PAINT));
+}
+
+#[test]
+fn scrolling_category_replaces_smooth_scrolling_in_app_context_and_scroll_state() {
+    let mut settings = unbound_theme::MotionSettings {
+        reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    settings.categories.scrolling.enabled = false;
+
+    let mut ctx = AppContext::new(Vec2::new(400.0, 300.0));
+    ctx.apply_motion_settings(&settings);
+
+    // 关闭 Scrolling 时，ScrollState 立即瞬切至目标位置。
+    let desc = unbound_widgets::ScrollViewDesc::new(
+        unbound_math::Rect::new(0.0, 0.0, 200.0, 200.0),
+        Vec2::new(200.0, 1000.0),
+    );
+    let mut scroll = unbound_widgets::ScrollState::new();
+    scroll.scroll_to(&desc, Vec2::new(0.0, 320.0));
+    let _ = scroll.step_with_policy(&desc, 0.016, ctx.motion_policy);
+    assert!(
+        (scroll.offset().y - 320.0).abs() < 1e-4,
+        "scrolling disabled should snap immediately"
+    );
+
+    // 同策略下 Movement 与 SurfaceFade 仍保持平滑动画。
+    let mut pane = unbound_anim::CollapsiblePaneAnimator::settled(0.0);
+    pane.expand();
+    let _ = pane.step(0.016, ctx.motion_policy);
+    assert!(pane.is_animating(), "movement should still animate");
+
+    let mut osd = unbound_app::scale_osd::ManagedScaleOsd::new();
+    osd.trigger_show(1.5, ctx.motion_policy);
+    let _ = osd.tick(0.02, ctx.motion_policy);
+    assert!(osd.needs_animation(), "surface fade should still animate");
+}
+
+#[test]
+fn runtime_subsystems_four_category_isolation() {
+    use unbound_anim::{CollapsiblePaneAnimator, MotionCategory};
+    use unbound_app::prelude::{IdleAutoHideConfig, IdleAutoHideController};
+    use unbound_app::scale_osd::ManagedScaleOsd;
+    use unbound_app::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
+    use unbound_theme::{
+        AccentBrand, ProductPreset, ReducedMotionMode, ThemeKind, ThemeSet, ThemeTransitionConfig,
+    };
+
+    // 1. 仅关闭 Movement：折叠面板瞬切，而 ThemeTransitionDriver / ManagedScaleOsd / IdleAutoHideController 保持过渡。
+    let mut no_movement = unbound_theme::MotionSettings {
+        reduced_motion: ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    no_movement.categories.movement.enabled = false;
+    let mut ctx_no_mov = AppContext::new(Vec2::new(400.0, 300.0));
+    ctx_no_mov.apply_motion_settings(&no_movement);
+
+    let mut pane = CollapsiblePaneAnimator::settled(0.0);
+    pane.expand();
+    let _ = pane.step(0.016, ctx_no_mov.motion_policy);
+    assert!(!pane.is_animating());
+    assert!((pane.progress() - 1.0).abs() < 1e-4);
+
+    let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
+    let dark_key = make_theme_snapshot_key(
+        ThemeKind::Dark,
+        ProductPreset::Win11,
+        AccentBrand::Blue,
+        None,
+    );
+    let light_key = make_theme_snapshot_key(
+        ThemeKind::Light,
+        ProductPreset::Win11,
+        AccentBrand::Blue,
+        None,
+    );
+    let cfg = ThemeTransitionConfig::default();
+    let _ = driver.sync_preset_at(dark_key, None, cfg, 0.0, 0.0, ctx_no_mov.motion_policy);
+    let theme_outcome =
+        driver.sync_preset_at(light_key, None, cfg, 0.016, 0.016, ctx_no_mov.motion_policy);
+    assert!(
+        theme_outcome.animating,
+        "SurfaceFade theme transition should animate when only Movement is off"
+    );
+
+    let mut osd = ManagedScaleOsd::new();
+    osd.trigger_show(1.25, ctx_no_mov.motion_policy);
+    let _ = osd.tick(0.016, ctx_no_mov.motion_policy);
+    assert!(osd.needs_animation());
+
+    let mut idle = IdleAutoHideController::new(IdleAutoHideConfig {
+        enabled: true,
+        idle_delay_ms: 100,
+        fade_out_ms: 200,
+        fade_in_ms: 100,
+        ..Default::default()
+    });
+    let _ = idle.tick(0.15, ctx_no_mov.motion_policy);
+    assert!(idle.opacity() > 0.0 && idle.opacity() < 1.0);
+    let _ = MotionCategory::Movement;
+
+    // 2. 仅关闭 SurfaceFade：ThemeTransitionDriver / ManagedScaleOsd / IdleAutoHideController 全部瞬切，而 Movement 保持平滑。
+    let mut no_fade = unbound_theme::MotionSettings {
+        reduced_motion: ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    no_fade.categories.surface_fade.enabled = false;
+    let mut ctx_no_fade = AppContext::new(Vec2::new(400.0, 300.0));
+    ctx_no_fade.apply_motion_settings(&no_fade);
+
+    let mut pane2 = CollapsiblePaneAnimator::settled(0.0);
+    pane2.expand();
+    let _ = pane2.step(0.016, ctx_no_fade.motion_policy);
+    assert!(
+        pane2.is_animating(),
+        "Movement should still animate when only SurfaceFade is off"
+    );
+
+    let mut driver2 = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
+    let _ = driver2.sync_preset_at(dark_key, None, cfg, 0.0, 0.0, ctx_no_fade.motion_policy);
+    let theme_outcome2 = driver2.sync_preset_at(
+        light_key,
+        None,
+        cfg,
+        0.016,
+        0.016,
+        ctx_no_fade.motion_policy,
+    );
+    assert!(!theme_outcome2.animating);
+
+    let mut osd2 = ManagedScaleOsd::new();
+    osd2.trigger_show(1.25, ctx_no_fade.motion_policy);
+    assert!((osd2.opacity() - 1.0).abs() < 1e-6);
+    osd2.begin_fade_out(ctx_no_fade.motion_policy);
+    assert!((osd2.opacity() - 0.0).abs() < 1e-6);
+    assert!(!osd2.needs_animation());
+
+    let mut idle2 = IdleAutoHideController::new(IdleAutoHideConfig {
+        enabled: true,
+        idle_delay_ms: 100,
+        fade_out_ms: 200,
+        fade_in_ms: 100,
+        ..Default::default()
+    });
+    let _ = idle2.tick(0.15, ctx_no_fade.motion_policy);
+    assert!(
+        (idle2.opacity() - 0.0).abs() < 1e-6,
+        "IdleAutoHideController should snap to 0 when SurfaceFade is off"
+    );
+}

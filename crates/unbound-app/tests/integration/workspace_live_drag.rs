@@ -679,6 +679,14 @@ fn watchdog_16ms_verifies_all_eight_abort_classes_and_alt_tab_split() {
                 1.0,
             )
             .expect("start live tab drag");
+        // 首帧越过撕出阈值进入拆离态，次帧落入目标副窗并满足 80ms 驻留以纳入看门狗监视。
+        let _ = c
+            .update_live_tab_drag_at(
+                Point2D::new(1400.0, 300.0),
+                WorkspaceDragModifiers::default(),
+                now_ms + 20,
+            )
+            .expect("detach live tab");
         let _ = c
             .update_live_tab_drag_at(
                 Point2D::new(1400.0, 300.0),
