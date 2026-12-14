@@ -3,6 +3,7 @@
 use core::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use unbound_anim::MotionPolicy;
 use unbound_app::{AvoidanceSession, FlyoutBatchInput, assign_non_overlapping_flyout_tiers};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::Placement;
@@ -52,7 +53,13 @@ fn bench_avoidance_session_10_nodes(c: &mut Criterion) {
     c.bench_function("avoidance_session_10_nodes_solve", |b| {
         b.iter(|| {
             now_ms = now_ms.wrapping_add(16);
-            session.solve(black_box(&items), black_box(&config), now_ms, 0.016, false)
+            session.solve(
+                black_box(&items),
+                black_box(&config),
+                now_ms,
+                0.016,
+                MotionPolicy::normal(),
+            )
         });
     });
 }

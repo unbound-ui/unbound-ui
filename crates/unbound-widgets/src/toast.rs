@@ -2104,11 +2104,11 @@ mod tests {
         stack.push(entry(1).with_duration(1000.0));
         assert!(stack.set_window_focused(false));
         assert!(stack.paused());
-        assert!(stack.tick(5000.0, true).expired.is_empty());
+        assert!(stack.tick(5000.0, MotionPolicy::reduced()).expired.is_empty());
         assert_eq!(stack.entry(1).unwrap().remaining_ms, 1000.0);
         assert!(stack.set_window_focused(true));
         assert!(!stack.paused());
-        assert_eq!(stack.tick(1000.0, true).expired, vec![1]);
+        assert_eq!(stack.tick(1000.0, MotionPolicy::reduced()).expired, vec![1]);
     }
 
     #[test]
