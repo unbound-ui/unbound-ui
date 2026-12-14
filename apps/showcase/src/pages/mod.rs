@@ -1704,6 +1704,8 @@ pub enum DemoKind {
     Overlays {
         tooltips: bool,
     },
+    /// 可拖拽调尺寸的锚定 `Flyout` 与居中对称 `StandardModal` 演示。
+    ResizablePopups,
     DragDrop,
     WorkspaceSpaces,
     VirtualList {
@@ -1963,6 +1965,10 @@ impl ExampleDef {
                 "窗口内自适应工具提示 (In-Window Auto-Positioning Tooltips)",
                 "悬停四角或中心按钮：TooltipDesc 自动检测窗口边界并翻转方向、钳制安全边距。",
             ),
+            DemoKind::ResizablePopups => (
+                "可缩放锚定浮层与居中模态框 (Resizable Flyout & StandardModal)",
+                "右侧锚定 Flyout 按 AutoFromPlacement 仅开放左/上/左上 3 向并锁定锚点；左侧居中 StandardModal 支持 8 向对称缩放与双击复位，实时展示四级 UiStateScope 与 desired/effective 尺寸分离。",
+            ),
             DemoKind::WorkspaceSpaces => (
                 "垂直标签栏、色彩组与命名工作空间 (Workspace Spaces)",
                 "支持水平/垂直标签栏一键切换、Fluent 2 标签色彩组、右键菜单、左上角搜索浮层与命名工作空间单活切换。",
@@ -2211,6 +2217,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::ShortcutManager => input::shortcut_manager(ctx),
         DemoKind::Flex { box_model } => layout::flex(ctx, box_model),
         DemoKind::Overlays { tooltips } => layout::overlays(ctx, tooltips),
+        DemoKind::ResizablePopups => layout::resizable_popups(ctx),
         DemoKind::DragDrop => layout::drag_drop(ctx),
         DemoKind::WorkspaceSpaces => layout::workspace_spaces(ctx),
         DemoKind::VirtualList { metrics } => collections::virtual_list(ctx, metrics),

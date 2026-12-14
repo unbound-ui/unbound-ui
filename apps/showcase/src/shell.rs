@@ -1106,6 +1106,57 @@ impl GalleryApp {
         );
     }
 
+    /// 读取 Overlays 卡 2 可缩放弹窗当前选中的 `UiStateScope` 旋钮下标。
+    fn resizable_popups_scope_idx(&self) -> usize {
+        let card = pages::layout::RESIZABLE_POPUPS_CARD as usize;
+        let spec = &pages::layout::OVERLAY_EXAMPLES[card].knobs[0];
+        self.state.knob(PageId::Overlays, card, 0, spec) as usize
+    }
+
+    /// 在演示舞台上双击：当前用于可缩放弹窗边缘/角点热区的双击复位默认尺寸。
+    pub fn double_click_demo(&mut self, target: Target) {
+        let Target::Demo(page_idx, card, part) = target else {
+            return;
+        };
+        let page = PageId::from_index(page_idx as usize);
+        if page != PageId::Overlays || card != pages::layout::RESIZABLE_POPUPS_CARD {
+            return;
+        }
+        let Some((is_modal, handle)) = pages::layout::decode_resizable_handle_part(part) else {
+            return;
+        };
+        let scope_idx = self.resizable_popups_scope_idx();
+        let (popup_key, spec, kind_label) = if is_modal {
+            (
+                pages::layout::RESIZABLE_MODAL_KEY,
+                pages::layout::resizable_modal_spec(scope_idx),
+                "StandardModal",
+            )
+        } else {
+            (
+                pages::layout::RESIZABLE_FLYOUT_KEY,
+                pages::layout::resizable_flyout_spec(scope_idx),
+                "Flyout",
+            )
+        };
+        let rp = &mut self.state.demo.resizable_popups;
+        if let Some(reset) = rp
+            .session
+            .double_click_reset(popup_key, &spec, &mut rp.store)
+        {
+            rp.reset_count = rp.reset_count.saturating_add(1);
+            rp.last_feedback = format!(
+                "Double-click {handle:?} reset {kind_label} to default{}",
+                if reset.marked_persistent_dirty {
+                    " (dirty)"
+                } else {
+                    ""
+                }
+            );
+            self.state.bump();
+        }
+    }
+
     /// 在编辑器上三击：全选。
     pub fn triple_click_editor(&mut self, target: Target) {
         let Some(id) = Self::editor_for_target(target) else {
@@ -2537,6 +2588,18 @@ impl GalleryApp {
                 }
             }
         }
+        if self.state.demo.resizable_popups.session.is_dragging() {
+            let rp = &mut self.state.demo.resizable_popups;
+            if let Some(preview) = rp.session.drag_to_preview(position) {
+                if let Some(drag) = rp.session.active() {
+                    rp.last_feedback = format!(
+                        "Preview {:?} -> {:.0}x{:.0} dp",
+                        drag.handle, preview.x, preview.y
+                    );
+                }
+                self.state.bump();
+            }
+        }
     }
 
     /// 按下指针。
@@ -2708,6 +2771,27 @@ impl GalleryApp {
             self.state.demo.curve_editor.end();
             self.state.bump();
         }
+        if self.state.demo.resizable_popups.session.is_dragging() {
+            let rp = &mut self.state.demo.resizable_popups;
+            if let Some(commit) = rp.session.commit_drag(&mut rp.store) {
+                let kind_label = if commit.popup_key == pages::layout::RESIZABLE_MODAL_KEY {
+                    "StandardModal"
+                } else {
+                    "Flyout"
+                };
+                rp.last_feedback = format!(
+                    "Committed {kind_label} {:.0}x{:.0} dp{}",
+                    commit.committed_size.x,
+                    commit.committed_size.y,
+                    if commit.marked_persistent_dirty {
+                        " (persistent dirty)"
+                    } else {
+                        ""
+                    }
+                );
+                self.state.bump();
+            }
+        }
     }
 
     /// 中止所有进行中的交互。
@@ -2741,6 +2825,18 @@ impl GalleryApp {
         }
         if self.state.demo.curve_editor.active().is_some() {
             self.state.demo.curve_editor.end();
+            self.state.bump();
+        }
+        if self
+            .state
+            .demo
+            .resizable_popups
+            .session
+            .cancel_drag()
+            .is_some()
+        {
+            self.state.demo.resizable_popups.last_feedback =
+                "Resize cancelled (preview discarded)".to_owned();
             self.state.bump();
         }
     }
@@ -4368,6 +4464,39 @@ impl GalleryApp {
             self.state.demo.drag_position = Some(position);
             self.state.bump();
         }
+        if page == PageId::Overlays && card == pages::layout::RESIZABLE_POPUPS_CARD {
+            if let Some((is_modal, handle)) = pages::layout::decode_resizable_handle_part(part) {
+                let scope_idx = self.resizable_popups_scope_idx();
+                let (popup_key, spec, mode, default_size) = if is_modal {
+                    (
+                        pages::layout::RESIZABLE_MODAL_KEY,
+                        pages::layout::resizable_modal_spec(scope_idx),
+                        unbound_app::ResizeBehaviorMode::SymmetricCenter,
+                        pages::layout::RESIZABLE_MODAL_DEFAULT_SIZE,
+                    )
+                } else {
+                    (
+                        pages::layout::RESIZABLE_FLYOUT_KEY,
+                        pages::layout::resizable_flyout_spec(scope_idx),
+                        unbound_app::ResizeBehaviorMode::SingleEdge,
+                        pages::layout::RESIZABLE_FLYOUT_DEFAULT_SIZE,
+                    )
+                };
+                let rp = &mut self.state.demo.resizable_popups;
+                let start_size = rp
+                    .session
+                    .resolve_desired_size(popup_key, &spec, &rp.store)
+                    .unwrap_or(default_size);
+                let _ = rp
+                    .session
+                    .begin_drag(popup_key, &spec, handle, mode, position, start_size);
+                rp.last_feedback = format!(
+                    "Dragging {handle:?} from {:.0}x{:.0} dp",
+                    start_size.x, start_size.y
+                );
+                self.state.bump();
+            }
+        }
         if page == PageId::ListView && part == 200 {
             self.begin_list_scrollbar_drag(card as usize, position);
         }
@@ -4633,6 +4762,46 @@ impl GalleryApp {
                     let node = target::id(Target::Demo(page.index() as u8, card, part));
                     self.focus_editor(EditorId::Demo, node);
                     self.state.bump();
+                }
+            }
+            PageId::Overlays if card == pages::layout::RESIZABLE_POPUPS_CARD => {
+                let scope_idx = self.resizable_popups_scope_idx();
+                match part {
+                    pages::layout::RESIZABLE_RESET_FLYOUT_PART => {
+                        let spec = pages::layout::resizable_flyout_spec(scope_idx);
+                        let rp = &mut self.state.demo.resizable_popups;
+                        let _ = rp.session.double_click_reset(
+                            pages::layout::RESIZABLE_FLYOUT_KEY,
+                            &spec,
+                            &mut rp.store,
+                        );
+                        rp.reset_count = rp.reset_count.saturating_add(1);
+                        rp.last_feedback = "Reset Flyout to default size".to_owned();
+                        self.state.bump();
+                    }
+                    pages::layout::RESIZABLE_RESET_MODAL_PART => {
+                        let spec = pages::layout::resizable_modal_spec(scope_idx);
+                        let rp = &mut self.state.demo.resizable_popups;
+                        let _ = rp.session.double_click_reset(
+                            pages::layout::RESIZABLE_MODAL_KEY,
+                            &spec,
+                            &mut rp.store,
+                        );
+                        rp.reset_count = rp.reset_count.saturating_add(1);
+                        rp.last_feedback = "Reset StandardModal to default size".to_owned();
+                        self.state.bump();
+                    }
+                    pages::layout::RESIZABLE_RELEASE_SCOPED_PART => {
+                        let rp = &mut self.state.demo.resizable_popups;
+                        let cleared = rp
+                            .store
+                            .release_scope(pages::layout::RESIZABLE_DEMO_SCOPE_ID);
+                        rp.scope_release_count = rp.scope_release_count.saturating_add(1);
+                        rp.last_feedback =
+                            format!("Released Scoped(#1) · cleared {cleared} entries");
+                        self.state.bump();
+                    }
+                    _ => {}
                 }
             }
             PageId::Overlays => match part {
