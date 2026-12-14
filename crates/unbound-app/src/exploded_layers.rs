@@ -260,8 +260,7 @@ pub fn merge_redundant_backgrounds(
     compaction.zband_boundary_layers =
         layer_list_after_remap(&compaction.zband_boundary_layers, resolve);
     compaction.popup_layer = resolve(compaction.popup_layer);
-    compaction.layer_count =
-        u16::try_from(compaction.active_layers.len()).unwrap_or(u16::MAX);
+    compaction.layer_count = u16::try_from(compaction.active_layers.len()).unwrap_or(u16::MAX);
 
     let merged: FxHashSet<u16> = infos
         .iter()
@@ -405,8 +404,8 @@ pub fn build_layer_manifest(
             tree_path: info.tree_path.clone(),
         })
         .collect();
-    let visible_layer_count = u16::try_from(rows.iter().filter(|r| !r.hidden).count())
-        .unwrap_or(u16::MAX);
+    let visible_layer_count =
+        u16::try_from(rows.iter().filter(|r| !r.hidden).count()).unwrap_or(u16::MAX);
     ExplodedLayerManifest {
         schema: "dunting.exploded-layers.v1",
         layer_count: u16::try_from(rows.len()).unwrap_or(u16::MAX),
@@ -478,14 +477,20 @@ mod tests {
         let host_layers = vec![0u32, 0, 2, 3, 4];
         let infos = analyze_exploded_layers(&prims, &host_layers, &[], &[], viewport, &palette);
         assert_eq!(infos.len(), 4);
-        assert!(!infos[0].background_only, "a layer containing glyphs is not background-only");
+        assert!(
+            !infos[0].background_only,
+            "a layer containing glyphs is not background-only"
+        );
         assert!(infos[1].background_only && !infos[1].redundant_background);
         assert!(
             infos[2].redundant_background,
             "same-color background layer must be flagged redundant"
         );
         assert_eq!(infos[2].merged_into, Some(2));
-        assert!(!infos[3].redundant_background, "different-color background layer must not be merged");
+        assert!(
+            !infos[3].redundant_background,
+            "different-color background layer must not be merged"
+        );
 
         let mut compaction = LayerCompactionResult {
             prim_layers: vec![0, 0, 2, 3, 4],
@@ -533,7 +538,8 @@ mod tests {
         assert!(manifest.layers[0].hidden);
         assert!(manifest.layers[0].background_only);
         let json = layer_manifest_json(&manifest);
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("manifest must be valid JSON");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json).expect("manifest must be valid JSON");
         assert_eq!(parsed["schema"], "dunting.exploded-layers.v1");
         assert_eq!(parsed["layers"][0]["layer"], 2);
         assert_eq!(parsed["layers"][0]["displayName"], "Panel");

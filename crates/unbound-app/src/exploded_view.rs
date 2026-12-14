@@ -1292,8 +1292,9 @@ impl ExplodedViewState {
                 .count(),
         )
         .unwrap_or(u16::MAX);
-        self.hud.layer_count =
-            u16::try_from(self.layer_infos.len()).unwrap_or(u16::MAX).max(1);
+        self.hud.layer_count = u16::try_from(self.layer_infos.len())
+            .unwrap_or(u16::MAX)
+            .max(1);
         self.hud.layers = self
             .layer_infos
             .iter()
