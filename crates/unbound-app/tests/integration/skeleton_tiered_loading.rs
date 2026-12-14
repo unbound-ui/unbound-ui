@@ -4,13 +4,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use unbound_app::{
-    CpuRedrawTier,
-    AppContext, AppEvent, AppRuntime, Application, ContentPageSpec, ContentTransitionHostDesc,
-    DirtyFlags, EventOutcome, LoadingGateConfig, LoadingOverlayDesc, LoadingTierPolicy,
-    MotionPolicy, SkeletonDesc, SkeletonPreset, SpinnerDesc, ViewBuilder,
-};
 use unbound_app::prelude::TextStyle;
+use unbound_app::{
+    AppContext, AppEvent, AppRuntime, Application, ContentPageSpec, ContentTransitionHostDesc,
+    CpuRedrawTier, DirtyFlags, EventOutcome, LoadingGateConfig, LoadingOverlayDesc,
+    LoadingTierPolicy, MotionPolicy, SkeletonDesc, SkeletonPreset, SpinnerDesc, ViewBuilder,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ButtonDesc;
 use unbound_widgets::diff::SceneDiff;
@@ -398,7 +397,8 @@ impl Application for LoadingButtonApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         self.view_calls.set(self.view_calls.get() + 1);
-        let btn = ButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), "Submitting").with_loading(true);
+        let btn =
+            ButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), "Submitting").with_loading(true);
         ui.add(4001u64, btn);
     }
 }

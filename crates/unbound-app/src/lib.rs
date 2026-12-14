@@ -12668,7 +12668,10 @@ impl<'a> ViewBuilder<'a> {
             }
 
             let active_visual = policy.active_visual(gate.tier());
-            let is_custom = matches!(active_visual, unbound_widgets::LoadingVisualStrategy::Custom);
+            let is_custom = matches!(
+                active_visual,
+                unbound_widgets::LoadingVisualStrategy::Custom
+            );
 
             let build_placeholder_widget = |opacity: f32| {
                 let resolved_preset = match active_visual {
@@ -12729,12 +12732,16 @@ impl<'a> ViewBuilder<'a> {
             content_layer.min_height = Dim::px(0.0);
             content_layer.flex_grow = 1.0;
             if reveal_offset_y.abs() > 1e-4 {
-                content_layer =
-                    content_layer.transform([1.0, 0.0, 0.0, 1.0, 0.0, reveal_offset_y]);
+                content_layer = content_layer.transform([1.0, 0.0, 0.0, 1.0, 0.0, reveal_offset_y]);
             }
             let content_key = mix_key(raw_key, 0x10AD_5002);
             if reveal_opacity < 1.0 {
-                scope_ui.container_with_opacity(content_key, content_layer, reveal_opacity, content);
+                scope_ui.container_with_opacity(
+                    content_key,
+                    content_layer,
+                    reveal_opacity,
+                    content,
+                );
             } else {
                 scope_ui.container(content_key, content_layer, content);
             }
@@ -18205,7 +18212,10 @@ impl<A: Application> AppRuntime<A> {
             .resize_settle_deadline_ms
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
         let discrete_anim_wake = self.animation_demand.borrow().discrete_wake_in();
-        let loading_discrete_wake = self.active_content_animations.borrow().loading_discrete_wake;
+        let loading_discrete_wake = self
+            .active_content_animations
+            .borrow()
+            .loading_discrete_wake;
         [
             timer_wake,
             auto_scroll_wake,

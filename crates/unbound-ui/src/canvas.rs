@@ -179,9 +179,8 @@ impl<'a> UiCanvas<'a> {
             self.spinner_phase = 0.0;
         } else {
             let scaled = self.elapsed_secs * f64::from(self.motion_policy.speed_scale.max(0.0));
-            self.shimmer_phase =
-                ((scaled.rem_euclid(f64::from(SKELETON_PERIOD))) / f64::from(SKELETON_PERIOD))
-                    as f32;
+            self.shimmer_phase = ((scaled.rem_euclid(f64::from(SKELETON_PERIOD)))
+                / f64::from(SKELETON_PERIOD)) as f32;
             self.spinner_phase = ((scaled.rem_euclid(1.2)) / 1.2) as f32;
         }
     }
