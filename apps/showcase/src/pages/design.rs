@@ -46,7 +46,7 @@ pub const COLOR_EXAMPLES: &[ExampleDef] = &[
         "Semantic swatches",
         "The twelve tokens the shell consumes. Labels show both the semantic role and the numeric slot stored in every primitive.",
         &["unbound-theme"],
-        r#"let lut = theme::lut(ThemeMode::Dark);
+        r#"let lut = theme::lut(ThemeKind::Dark);
 let chip = Rect::new(x, y, 148.0, 72.0);
 scene.rect(chip, 10.0, Token::CARD_BG, Token::CARD_BORDER, 1.0, 0.0);"#,
         "A definition list of twelve colour tokens; the swatch exposes the token name as its description.",
@@ -216,7 +216,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
     let rows = swatches.len().div_ceil(columns);
     let cell_w = (rect.size.x - gap * (columns - 1) as f32) / columns as f32;
     let cell_h = ((rect.size.y - gap * (rows - 1) as f32) / rows as f32).clamp(56.0, 82.0);
-    let table = theme::lut(ctx.state.theme.is_dark());
+    let table = theme::lut(ctx.state.theme);
     for (index, (name, token)) in swatches.iter().enumerate() {
         let col = index % columns;
         let row = index / columns;
@@ -279,8 +279,8 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
 fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let light = theme::lut(false);
-    let dark = theme::lut(true);
+    let light = theme::lut(unbound_theme::ThemeKind::Light);
+    let dark = theme::lut(unbound_theme::ThemeKind::Dark);
     let locale = ctx.state.locale;
     let roles: [(&str, u16); 4] = match ctx.knob(0) as usize {
         1 => [
@@ -306,8 +306,8 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
 
     let panel_w = (rect.size.x - 12.0) * 0.5;
     for (side, (label, mode_name, table)) in [
-        (locale.pick("Light", "浅色主题"), "ThemeMode::Light", &light),
-        (locale.pick("Dark", "深色主题"), "ThemeMode::Dark", &dark),
+        (locale.pick("Light", "浅色主题"), "ThemeKind::Light", &light),
+        (locale.pick("Dark", "深色主题"), "ThemeKind::Dark", &dark),
     ]
     .iter()
     .enumerate()

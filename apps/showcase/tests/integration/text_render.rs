@@ -22,7 +22,7 @@ use showcase::pages::text_render::{
 };
 use showcase::pages::{CategoryId, PageId};
 use showcase::shell::GalleryApp;
-use showcase::state::ThemeMode;
+use showcase::state::ThemeKind;
 use showcase::target::{self, Target};
 use unbound_app::{AppRuntime, Locale};
 use unbound_input::PointerButton;
@@ -100,7 +100,7 @@ impl App {
 
 fn app() -> App {
     let mut app = App::new();
-    app.state.theme = ThemeMode::Dark;
+    app.state.theme = ThemeKind::Dark;
     app.rebuild(VIEWPORT);
     app
 }
@@ -1417,8 +1417,8 @@ fn text_render_selected_option_contrast_in_dark_and_light_themes() {
     let tall_viewport = (1440.0, 1800.0);
 
     for (theme_mode, theme_kind) in [
-        (ThemeMode::Dark, ThemeKind::Dark),
-        (ThemeMode::Light, ThemeKind::Light),
+        (ThemeKind::Dark, ThemeKind::Dark),
+        (ThemeKind::Light, ThemeKind::Light),
     ] {
         let mut app = App::new();
         app.state.theme = theme_mode;

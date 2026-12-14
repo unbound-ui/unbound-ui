@@ -156,7 +156,7 @@ fn render_badge_frame(size: u32, status: TrayStatus) -> TrayRgbaFrame {
 /// 基于当前 [`GalleryState`] 构建声明式常规托盘右键菜单树。
 #[must_use]
 pub fn build_showcase_tray_menu(state: &GalleryState) -> TrayMenuModel {
-    let dark = state.theme.is_dark();
+    let dark = crate::theme::is_dark(state.theme);
     let window_label = if state.tray.window_hidden_to_tray {
         "Show Showcase Window"
     } else {

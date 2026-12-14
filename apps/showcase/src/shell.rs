@@ -301,6 +301,8 @@ pub struct GalleryApp {
     pub nav_view: NavigationViewState,
     /// 最近一帧 `NavigationView` 求解出的几何布局。
     pub nav_layout: NavigationViewLayout,
+    /// 进入 `PageId::Settings` 前外层 `NavigationView` 的展开状态快照（离页时恢复，ADR-0114 §6）。
+    nav_pane_open_before_settings: Option<bool>,
     /// 当前场景的上传代次。
     ///
     /// 每次重建且*仅*在重建时递增代次：当世代未推进时 GPU 跳过上传，
@@ -556,6 +558,7 @@ impl GalleryApp {
             page_layout: None,
             nav_view,
             nav_layout,
+            nav_pane_open_before_settings: None,
             generation: 0,
             atlas_clock: 0,
             last_revision: 0,
@@ -706,7 +709,7 @@ impl GalleryApp {
             let req = crate::standalone_demo::StandaloneDemoRequest::new(
                 kind,
                 self.state.locale,
-                self.state.theme.is_dark(),
+                crate::theme::is_dark(self.state.theme),
             );
             hub.enqueue_launch(req);
         }
@@ -1343,7 +1346,41 @@ impl GalleryApp {
             unbound_settings::BuiltinSettingsModule::Updates,
         );
         self.state.content_scroll = 0.0;
+        self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.state.bump();
+    }
+
+    /// 切入 `PageId::Settings` 时自动将外层 `NavigationView` 折叠为紧凑图标轨，
+    /// 离开设置页时恢复进入前的展开状态，确保全周期遵守 ADR-0114 §6 单宽侧栏契约。
+    fn sync_settings_nav_pane_collapse(&mut self, viewport: Rect) {
+        let viewport_rect = Rect::new(
+            0.0,
+            0.0,
+            viewport.size.x.max(320.0),
+            viewport.size.y.max(240.0),
+        );
+        let nav_desc = build_navigation_view_desc(
+            &self.state,
+            viewport_rect,
+            None,
+            self.nav_view.is_pane_open,
+        );
+        if self.state.active_page == PageId::Settings {
+            if self.nav_pane_open_before_settings.is_none() {
+                self.nav_pane_open_before_settings = Some(self.nav_view.is_pane_open);
+                self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
+                if self.nav_view.is_pane_open {
+                    self.nav_view.set_pane_open(false, &nav_desc);
+                }
+                self.nav_view.snap_animations(&nav_desc);
+                self.drain_navigation_view_events();
+            }
+        } else if let Some(was_open) = self.nav_pane_open_before_settings.take() {
+            self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
+            self.nav_view.set_pane_open(was_open, &nav_desc);
+            self.nav_view.snap_animations(&nav_desc);
+            self.drain_navigation_view_events();
+        }
     }
 
     /// 应用正常退出临界区钩子：交接已暂存待应用的更新事务。
@@ -1531,6 +1568,7 @@ impl GalleryApp {
     fn navigate_internal(&mut self, page: PageId, nav_item_id: u64) {
         self.state.navigate(page);
         self.nav_view.selected_item_id = Some(nav_item_id);
+        self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
@@ -1557,6 +1595,7 @@ impl GalleryApp {
             None => target::id(Target::NavPage(PageId::Components.index() as u8)),
         };
         self.nav_view.selected_item_id = Some(item_id);
+        self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
@@ -1578,6 +1617,7 @@ impl GalleryApp {
         }
         let item_id = target::id(Target::NavComponent(id as u8));
         self.nav_view.selected_item_id = Some(item_id);
+        self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.sync_shell_content_host(NavigationViewPaneDisplayMode::Auto, true);
         self.state.blur_editors();
         self.state.search.clear_query();
@@ -1680,7 +1720,7 @@ impl GalleryApp {
             window_screen_rect: window,
             primary_screen_rect: unbound_backdrop::primary_screen_rect(),
             primary_screen_scale: unbound_backdrop::primary_screen_scale(),
-            dark: self.state.theme.is_dark(),
+            dark: crate::theme::is_dark(self.state.theme),
             self_drawn_ready: self.mica.visible(),
             strength: self.state.backdrop_strength,
         });
@@ -1886,7 +1926,8 @@ impl GalleryApp {
         );
         self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
         self.drain_navigation_view_events();
-        // 视口档位切换若引起 `is_pane_open` 改变，立即同步顶部切换条槽位让位高度。
+        self.sync_settings_nav_pane_collapse(viewport_rect);
+        // 视口档位切换或进入/离开设置页若引起 `is_pane_open` 改变，立即同步顶部切换条槽位让位高度。
         nav_desc.rect = nav_body_rect(viewport_rect, self.nav_view.is_pane_open);
         self.nav_view.hovered_item_id = nav_hovered;
         let pre_nav_layout = nav_desc.compute_layout(&self.nav_view);
@@ -2094,6 +2135,10 @@ impl GalleryApp {
         };
         let resolved_nav_layout = nav_output.layout.clone();
         draw_background(&mut canvas, &layout, mica_visible);
+        // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，紧随根背景之后、早于顶栏与页面内容发射，
+        // 确保 `Token::NAV_CONTENT_BG` 严格处于最底层内容底板，避免遮挡低深度 `BoxSurface`；
+        // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
+        draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
         let mut search_output = WidgetOutput::default();
         canvas.landmark_scope(
             unbound_input::ScopeId::from_raw(SHOWCASE_TOP_BAR_LANDMARK_SCOPE),
@@ -2110,9 +2155,6 @@ impl GalleryApp {
             },
         );
         *search_scroll_area = search_output.scroll_areas.first().cloned();
-        // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，需位于页面内容下方；
-        // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
-        draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
         let page_focus_start = canvas.focus_cursor();
         canvas.landmark_scope(
             unbound_input::ScopeId::from_raw(SHOWCASE_CONTENT_LANDMARK_SCOPE),
@@ -3660,7 +3702,13 @@ impl GalleryApp {
                 self.scroll_page(name);
             }
             PlatformKey::Character(text) if text.eq_ignore_ascii_case("t") => {
-                self.state.theme = self.state.theme.toggled();
+                self.state.settings_state.appearance.theme = self
+                    .state
+                    .settings_state
+                    .appearance
+                    .theme
+                    .cycle_four_state();
+                pages::settings::sync_theme_from_preference(&mut self.state);
                 self.state.bump();
             }
             _ => {}
@@ -4222,26 +4270,13 @@ impl GalleryApp {
                 self.drain_navigation_view_events();
                 self.state.bump();
             }
-            Target::Theme(bit) => {
-                self.state.settings_state.appearance.theme = if self.layout.compact {
-                    self.state
-                        .settings_state
-                        .appearance
-                        .theme
-                        .cycle_three_state()
-                } else {
-                    match bit {
-                        0 => ThemePreference::Light,
-                        1 => ThemePreference::Dark,
-                        2 => ThemePreference::System,
-                        _ => self
-                            .state
-                            .settings_state
-                            .appearance
-                            .theme
-                            .cycle_three_state(),
-                    }
-                };
+            Target::Theme(_) => {
+                self.state.settings_state.appearance.theme = self
+                    .state
+                    .settings_state
+                    .appearance
+                    .theme
+                    .cycle_four_state();
                 pages::settings::sync_theme_from_preference(&mut self.state);
                 self.state.bump();
             }
@@ -5856,7 +5891,7 @@ impl GalleryApp {
             if let Some(rect) = hud_rect(&self.layout) {
                 builder.open(NodeKind::Portal, rect, "Stats HUD");
                 builder.set_overlays_siblings(true);
-                let (foreground, background) = hud_colors(self.state.theme.is_dark());
+                let (foreground, background) = hud_colors(crate::theme::is_dark(self.state.theme));
                 let hud_text = |builder: &mut FrameBuilder, rect: Rect, text: &str| {
                     text_node(builder, rect, text);
                     builder.set_text_colors(foreground, background);
@@ -6058,47 +6093,18 @@ fn draw_top_bar(
         );
     }
 
-    // 三态明暗主题切换：窄屏使用 ThemeModeToggle 图标按钮循环，宽屏使用三段式 Segmented 保证切肤零图元重传。
-    if layout.compact {
-        if layout.theme.size.x >= 24.0 {
-            let theme_node = target::id(Target::Theme(0));
-            let control = canvas.control_state(theme_node, false, false);
-            let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
-            let desc =
-                ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
-                    .with_state(control)
-                    .with_size(layout.theme.size.y)
-                    .with_show_label(false);
-            let output = emit_theme_mode_toggle(theme_node, &desc, layout.theme, None);
-            canvas.control_output(theme_node, &output);
-        }
-    } else if layout.theme.size.x >= 24.0 {
-        let ids = [
-            target::id(Target::Theme(0)),
-            target::id(Target::Theme(1)),
-            target::id(Target::Theme(2)),
-        ];
-        let light_label = state.t("top.theme.light");
-        let dark_label = state.t("top.theme.dark");
-        let auto_label = if state.locale.is_zh() {
-            "自动"
-        } else {
-            "Auto"
-        }; // lang-ok: 宽屏三态主题分段短标签
-        let active_idx = match state.settings_state.appearance.theme {
-            ThemePreference::Light => 0,
-            ThemePreference::Dark => 1,
-            ThemePreference::System | ThemePreference::HighContrast => 2,
-        };
-        widgets::segmented(
-            canvas,
-            &ids,
-            layout.theme,
-            &[light_label, dark_label, auto_label],
-            active_idx,
-            false,
-            None,
-        );
+    // 四态明暗主题切换：宽屏与窄屏统一复用 32px ThemeModeToggle 图标按钮，与顶栏 32px 宽度预算严格对齐。
+    if layout.theme.size.x >= 24.0 {
+        let theme_node = target::id(Target::Theme(0));
+        let control = canvas.control_state(theme_node, false, false);
+        let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
+        let desc = ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
+            .with_include_high_contrast(true)
+            .with_state(control)
+            .with_size(layout.theme.size.y)
+            .with_show_label(false);
+        let output = emit_theme_mode_toggle(theme_node, &desc, layout.theme, None);
+        canvas.control_output(theme_node, &output);
     }
 
     // 窗口/界面大小缩放下拉选择控件（替代原先占地方的 4 段式胶囊）。
@@ -6457,41 +6463,21 @@ fn tooltip_target_of(
             shortcut: &[],
             placement: Placement::Bottom,
         },
-        Target::Theme(bit) => {
-            use unbound_widgets::segmented::SegmentedDesc;
-            let anchor = if layout.compact {
-                layout.theme
-            } else {
-                SegmentedDesc::new(layout.theme, &["", "", ""])
-                    .segment_rect(usize::from(bit).min(2))
-            };
-            let key = if layout.compact {
-                match state.settings_state.appearance.theme {
-                    ThemePreference::Light => "tooltip.theme.cycle_light",
-                    ThemePreference::Dark => "tooltip.theme.cycle_dark",
-                    ThemePreference::System | ThemePreference::HighContrast => {
-                        if state.system_dark {
-                            "tooltip.theme.cycle_system_dark"
-                        } else {
-                            "tooltip.theme.cycle_system_light"
-                        }
+        Target::Theme(_) => {
+            let key = match state.settings_state.appearance.theme {
+                ThemePreference::Light => "tooltip.theme.cycle_light",
+                ThemePreference::Dark => "tooltip.theme.cycle_dark",
+                ThemePreference::System => {
+                    if state.system_dark {
+                        "tooltip.theme.cycle_system_dark"
+                    } else {
+                        "tooltip.theme.cycle_system_light"
                     }
                 }
-            } else {
-                match bit {
-                    0 => "tooltip.theme.to_light",
-                    1 => "tooltip.theme.to_dark",
-                    _ => {
-                        if state.system_dark {
-                            "tooltip.theme.cycle_system_dark"
-                        } else {
-                            "tooltip.theme.cycle_system_light"
-                        }
-                    }
-                }
+                ThemePreference::HighContrast => "tooltip.theme.cycle_high_contrast",
             };
             ShellTooltipTarget {
-                anchor,
+                anchor: layout.theme,
                 text: state.t(key).to_owned(),
                 shortcut: &[],
                 placement: Placement::Bottom,
@@ -7013,8 +6999,13 @@ fn build_navigation_view_desc(
         Some(target::id(Target::NavPage(state.active_page.index() as u8)))
     };
 
+    let pane_display_mode = if state.active_page == PageId::Settings {
+        NavigationViewPaneDisplayMode::LeftCompact
+    } else {
+        NavigationViewPaneDisplayMode::Auto
+    };
     let mut desc = NavigationViewDesc::new(body_rect, menu_items)
-        .pane_display_mode(NavigationViewPaneDisplayMode::Auto)
+        .pane_display_mode(pane_display_mode)
         .open_pane_length(NAV_OPEN_PANE_LENGTH)
         .compact_pane_length(NAVIGATION_VIEW_COMPACT_PANE_LENGTH)
         .is_pane_toggle_button_visible(false)
@@ -8324,7 +8315,7 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
         unbound_widgets::PerformanceMonitorDesc::floating(layout.content, corner, mode, snapshot)
             .with_metric(state.perf.monitor_state.metric)
             .with_paused(state.perf.monitor_state.paused)
-            .with_acrylic(if state.theme.is_dark() {
+            .with_acrylic(if crate::theme::is_dark(state.theme) {
                 unbound_widgets::AcrylicPreset::Transient
             } else {
                 unbound_widgets::AcrylicPreset::Pane

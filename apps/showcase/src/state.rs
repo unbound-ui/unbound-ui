@@ -51,35 +51,7 @@ use crate::pages::parity_report::ParityInspectorState;
 use crate::pages::{ExampleDef, KnobSpec, PageId, PageTemplate};
 use crate::standalone_demo::StandaloneDemoKind;
 
-/// 随附的两个应用主题。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ThemeMode {
-    Light,
-    Dark,
-}
-
-impl ThemeMode {
-    #[must_use]
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
-    }
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Light => "Light",
-            Self::Dark => "Dark",
-        }
-    }
-
-    #[must_use]
-    pub const fn toggled(self) -> Self {
-        match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Light,
-        }
-    }
-}
+pub use unbound_theme::ThemeKind;
 
 /// 托盘图标来源展示模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -1130,7 +1102,8 @@ pub struct GalleryState {
     pub lang_dropdown_open: bool,
     /// 标题栏窗口缩放下拉菜单是否处于展开状态。
     pub zoom_dropdown_open: bool,
-    pub theme: ThemeMode,
+    /// 当前实际生效的主题类型（原生三态：`Light` / `Dark` / `HighContrast`）。
+    pub theme: ThemeKind,
     /// 最近一次操作系统深浅色状态（供 `ThemePreference::System` 实时跟随解析）。
     pub system_dark: bool,
     /// 最近一次操作系统强调色（供设置页 `AccentMode::System` 实时解析与预览）。
@@ -1219,7 +1192,7 @@ impl Default for GalleryState {
             i18n: build_showcase_i18n(Locale::EnUs),
             lang_dropdown_open: false,
             zoom_dropdown_open: false,
-            theme: ThemeMode::Dark,
+            theme: ThemeKind::Dark,
             system_dark: true,
             system_accent: None,
             system_transparency_enabled: true,
@@ -1344,13 +1317,18 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         ),
         (
             "tooltip.theme.cycle_system_dark",
-            "Theme: Follow system (Dark · click for Light)",
-            "主题：跟随系统（深色 · 点击切换为浅色）",
+            "Theme: Follow system (Dark · click for High contrast)",
+            "主题：跟随系统（深色 · 点击切换为高对比度）",
         ),
         (
             "tooltip.theme.cycle_system_light",
-            "Theme: Follow system (Light · click for Light)",
-            "主题：跟随系统（浅色 · 点击切换为浅色）",
+            "Theme: Follow system (Light · click for High contrast)",
+            "主题：跟随系统（浅色 · 点击切换为高对比度）",
+        ),
+        (
+            "tooltip.theme.cycle_high_contrast",
+            "Theme: High contrast (click for Light)",
+            "主题：高对比度（点击切换为浅色）",
         ),
         (
             "tooltip.search",

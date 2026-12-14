@@ -884,7 +884,7 @@ fn checked_label_rgba(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let palette = theme::palette(dark);
+    let palette = theme::palette(theme::from_dark(dark));
     let background = srgb8(palette.color(Token::PRIMARY));
     let ink = if dark { [0, 0, 0] } else { [255, 255, 255] };
     let gamma: f32 = if dark { 1.0 } else { 0.6 };
@@ -904,7 +904,7 @@ fn hyperlink_label_rgba(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let palette = theme::palette(dark);
+    let palette = theme::palette(theme::from_dark(dark));
     let background = srgb8(palette.color(Token::SURFACE));
     let ink = if dark { [153, 235, 255] } else { [0, 62, 146] };
     // 深色底板上的浅青色强调字形在 WinUI 侧有文本伽马抬升（实测中位 gamma≈0.68）。
@@ -924,7 +924,7 @@ fn font_icon_disabled_light_rgba(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let palette = theme::palette(false);
+    let palette = theme::palette(unbound_theme::ThemeKind::Light);
     let background = srgb8(palette.color(Token::SURFACE));
     let ink = [156, 156, 156];
     glyph_rgba(background, ink, quads, tiles, origin, width, height, 1.0)
@@ -983,7 +983,7 @@ fn badge_rgba(
     glyph: &BadgeGlyph,
     origin: Vec2,
 ) -> Vec<u8> {
-    let palette = theme::palette(dark);
+    let palette = theme::palette(theme::from_dark(dark));
     let foreground = srgb8(palette.color(Token::PRIMARY));
     let background = srgb8(palette.color(Token::SURFACE));
     // WinUI `TextOnAccentFillColorPrimary`：深色主题纯黑、浅色主题纯白。
@@ -1110,7 +1110,7 @@ pub fn backdrop_lut(dark: bool, backdrop: &str) -> ThemeLut {
 /// 构建主题 LUT，并按顺序覆盖或追加额外颜色条目。
 fn build_lut(dark: bool, backdrop: &str, overrides: &[(Token, Color)]) -> ThemeLut {
     let [r, g, b] = backdrop_surface_srgb(dark, backdrop);
-    let base_palette = theme::palette(dark);
+    let base_palette = theme::palette(theme::from_dark(dark));
     let mut entries: Vec<(Token, Color)> = unbound_theme::TOKENS
         .iter()
         .map(|&token| (token, base_palette.color(token)))

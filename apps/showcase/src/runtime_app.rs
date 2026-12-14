@@ -34,7 +34,6 @@ use crate::shell::{
     NAV_SCROLL_AREA_ID, PARITY_LIST_SCROLL_AREA_ID, WindowCommand as ShellWindowCommand,
 };
 use crate::standalone_demo::{StandaloneDemoApp, StandaloneDemoKind};
-use crate::state::ThemeMode;
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
 
@@ -176,7 +175,7 @@ impl GalleryApp {
         }
 
         let knobs = self.state.custom_viewport_knobs();
-        let is_dark = self.state.theme.is_dark();
+        let is_dark = crate::theme::is_dark(self.state.theme);
         if let Ok(mut guard) = self.state.custom_viewport.pass_state.lock() {
             guard.palette = knobs.palette;
             guard.msaa = knobs.msaa;
@@ -247,7 +246,8 @@ impl Application for GalleryApp {
         // 初始化即解析默认后景计划，后续每帧再跟随选择变化。
         self.sync_backdrop_plan();
         ctx.set_backdrop_strength(self.state.backdrop_strength);
-        ctx.theme = crate::theme::kind(self.state.theme == ThemeMode::Dark);
+        ctx.theme = crate::theme::kind(self.state.theme);
+        crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
         let _ = self.updater.on_startup(&mut self.state.settings_state);
@@ -433,11 +433,10 @@ impl Application for GalleryApp {
                 ctx.viewport = size;
             }
             AppEvent::Theme { kind } => {
-                self.state.theme = if kind == ThemeKind::Dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                };
+                self.state.theme = kind;
+                ctx.theme = kind;
+                crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
+                self.sync_backdrop_plan();
                 self.state.bump();
             }
             AppEvent::A11y {
@@ -467,8 +466,11 @@ impl Application for GalleryApp {
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
-                // 缩放档位由 AppContext 统一吸附并激活 OSD 提示，随后强制重建场景。
-                ctx.set_ui_scale(scale);
+                // 缩放档位由 AppContext 统一吸附并激活 OSD 提示，同时反向回写内存态与设置页缩放。
+                let applied = ctx.set_ui_scale(scale);
+                self.state.custom_ui_scale = Some(applied);
+                self.state.zoom_step = crate::pages::settings::nearest_zoom_step(applied);
+                self.state.settings_state.display.ui_scale = applied;
                 self.state.bump();
             }
             AppEvent::LocaleChanged { locale } => {
@@ -605,10 +607,16 @@ impl Application for GalleryApp {
                 kind.default_window_config(self.state.locale),
             ));
         }
-        // 同步主题、语言与全局圆角设置回运行时上下文。
-        let theme_kind = crate::theme::kind(self.state.theme.is_dark());
+        // 同步顶栏/设置页缩放、三态主题（含高对比度后景挂起）与全局圆角设置回运行时上下文。
+        let target_ui_scale = self.state.zoom();
+        if (ctx.ui_scale - target_ui_scale).abs() > 1e-4 {
+            let _ = ctx.set_ui_scale(target_ui_scale);
+        }
+        let theme_kind = crate::theme::kind(self.state.theme);
         if ctx.theme != theme_kind {
             ctx.theme = theme_kind;
+            crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
+            self.sync_backdrop_plan();
         }
         if ctx.corner_settings() != self.state.settings_state.appearance.corner {
             ctx.set_corner_settings(self.state.settings_state.appearance.corner);
@@ -857,7 +865,7 @@ impl Application for GalleryApp {
 impl GalleryApp {
     /// 启动时默认挂载真实托管系统托盘，提交常规与急救菜单并注册零锁急救回调。
     fn mount_default_tray(&mut self, ctx: &mut AppContext) {
-        let tray_theme = if self.state.theme.is_dark() {
+        let tray_theme = if crate::theme::is_dark(self.state.theme) {
             TrayThemeMode::Dark
         } else {
             TrayThemeMode::Light
@@ -974,9 +982,11 @@ impl GalleryApp {
             ctx.set_window_close_policy(policy);
         }
 
-        let theme_kind = crate::theme::kind(self.state.theme.is_dark());
+        let theme_kind = crate::theme::kind(self.state.theme);
         if ctx.theme != theme_kind {
             ctx.theme = theme_kind;
+            crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
+            self.sync_backdrop_plan();
         }
 
         self.state.tray.supports_custom_menu = ctx.supports_custom_menu();
@@ -988,7 +998,7 @@ impl GalleryApp {
             return;
         };
 
-        let tray_theme = if self.state.theme.is_dark() {
+        let tray_theme = if crate::theme::is_dark(self.state.theme) {
             TrayThemeMode::Dark
         } else {
             TrayThemeMode::Light
@@ -1082,14 +1092,24 @@ impl GalleryApp {
                     }
                     crate::tray::MENU_THEME_LIGHT => {
                         self.state.settings_state.appearance.theme = ThemePreference::Light;
-                        self.state.theme = ThemeMode::Light;
+                        self.state.theme = ThemeKind::Light;
                         ctx.theme = ThemeKind::Light;
+                        crate::pages::settings::sync_effective_backdrop_to_showcase(
+                            &mut self.state,
+                            ctx,
+                        );
+                        self.sync_backdrop_plan();
                         self.state.tray.push_log("Menu: Theme -> Light");
                     }
                     crate::tray::MENU_THEME_DARK => {
                         self.state.settings_state.appearance.theme = ThemePreference::Dark;
-                        self.state.theme = ThemeMode::Dark;
+                        self.state.theme = ThemeKind::Dark;
                         ctx.theme = ThemeKind::Dark;
+                        crate::pages::settings::sync_effective_backdrop_to_showcase(
+                            &mut self.state,
+                            ctx,
+                        );
+                        self.sync_backdrop_plan();
                         self.state.tray.push_log("Menu: Theme -> Dark");
                     }
                     crate::tray::MENU_NAV_HOME => {
