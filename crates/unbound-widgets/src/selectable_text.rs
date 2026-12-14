@@ -255,7 +255,11 @@ pub fn word_range_at(text: &str, byte_idx: usize) -> Range<usize> {
     start_byte..end_byte
 }
 
-fn approx_char_advance(ch: char, font_size: f32) -> f32 {
+/// 按字符类别估算单字符前进宽度（ASCII 取 `0.56em`，CJK 等宽字符取 `1em`）。
+///
+/// 该估算是「无字体引擎」路径下折行、命中测试与高度测算的唯一口径，
+/// 保证 Toast 等提示控件的可见行数与卡片高度不会互相脱节。
+pub(crate) fn approx_char_advance(ch: char, font_size: f32) -> f32 {
     if ch.is_ascii() {
         (font_size * 0.56).max(6.0)
     } else {

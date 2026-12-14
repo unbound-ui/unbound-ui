@@ -149,11 +149,13 @@ pub fn format_copyable_notice_text(title: &str, message: &str) -> String {
 }
 
 /// 提示家族通用内置复制按钮与划词选区状态机（复用 [`CopyButtonState`] 的 1500ms 勾选反馈与 [`ReadOnlyTextSelection`]）。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoticeCopyState {
     copy_button: CopyButtonState,
     pending_clipboard_copy: Option<String>,
     selection: ReadOnlyTextSelection,
+    /// 提示家族正文的内部滚动偏移；`None` 表示尚未被内部滚轮接管，沿用描述符自带偏移。
+    body_scroll_y: Option<f32>,
 }
 
 impl NoticeCopyState {
@@ -164,7 +166,26 @@ impl NoticeCopyState {
             copy_button: CopyButtonState::new(),
             pending_clipboard_copy: None,
             selection: ReadOnlyTextSelection::new(),
+            body_scroll_y: None,
         }
+    }
+
+    /// 当前由状态机持有的正文滚动偏移（`None` 表示沿用描述符自带偏移）。
+    #[must_use]
+    pub const fn notice_body_scroll_y(&self) -> Option<f32> {
+        self.body_scroll_y
+    }
+
+    /// 以 `base` 为起点累加滚轮增量并夹紧到 `0.0..=max`。
+    ///
+    /// 返回 `true` 表示正文确实可内滚（调用方应消费该滚轮事件，禁止穿透到宿主滚动区）。
+    pub fn scroll_notice_body_by(&mut self, delta: f32, base: f32, max: f32) -> bool {
+        if max <= 0.5 {
+            return false;
+        }
+        let current = self.body_scroll_y.unwrap_or(base).clamp(0.0, max);
+        self.body_scroll_y = Some(crate::toast::clamped_body_scroll(current, delta, max));
+        true
     }
 
     /// 访问内部 [`CopyButtonState`] 状态机。
@@ -237,11 +258,12 @@ impl NoticeCopyState {
         self.copy_button.tick(dt_ms)
     }
 
-    /// 立即重置为未复制常态并清空挂起队列与文本选区。
+    /// 立即重置为未复制常态并清空挂起队列、文本选区与正文滚动偏移。
     pub fn reset(&mut self) {
         self.copy_button.reset();
         self.pending_clipboard_copy = None;
         let _ = self.selection.clear();
+        self.body_scroll_y = None;
     }
 }
 

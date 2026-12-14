@@ -9,6 +9,8 @@
 //! 控件保持纯函数特性：[`ToastStack::tick`] 推进时钟并在退场弹簧收敛后回报已移除 ID，
 //! [`emit_toast`] 仅依据条目当前状态直接向 [`WidgetOutput::overlays`] 发射顶层 [`OverlaySurface::toast`] 浮卡。
 
+use core::ops::Range;
+
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
@@ -24,6 +26,7 @@ use crate::copy_button::{
 };
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::surface;
+use crate::selectable_text::{SelectableTextLine, approx_char_advance};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{ControlState, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
 
@@ -68,8 +71,12 @@ pub const TOAST_COLLAPSED_MAX_LINES: usize = 4;
 pub const TOAST_DETAILS_ONLY_CHARS: usize = 1200;
 /// 「还有 N 条」摘要条高度（逻辑像素）。
 pub const TOAST_MORE_ROW_HEIGHT: f32 = 26.0;
+/// 「展开 / 收起」文字按钮行高（逻辑像素；任何态都固定占位，避免切换时正文视口跳动）。
+pub const TOAST_EXPAND_ROW_HEIGHT: f32 = 24.0;
 /// 正文内滚滚动条宽度（逻辑像素，悬停加宽由宿主决定）。
 pub const TOAST_SCROLLBAR_WIDTH: f32 = 3.0;
+/// 单次滚轮刻度在展开态正文上的滚动步长（逻辑像素，固定 3 行）。
+pub const TOAST_WHEEL_STEP: f32 = TOAST_BODY_LINE_HEIGHT * 3.0;
 
 const TOAST_SHADOW: f32 = 18.0;
 const TOAST_PAD_X: f32 = 16.0;
@@ -430,6 +437,16 @@ impl ToastEntry {
         self.message.chars().count() > TOAST_DETAILS_ONLY_CHARS
     }
 
+    /// 把正文按给定内容宽度折行后的字节范围（相对 `message` 自身）。
+    ///
+    /// 这是绘制、命中测试与高度测算共用的唯一折行口径：贪心折行、保留 `\n` 硬换行，
+    /// 并按 `approx_char_advance` 估算字符宽度（含 CJK 宽字符），
+    /// 避免「估算 4 行、实际只画 1 行」这类口径脱节。
+    #[must_use]
+    pub fn body_line_ranges(&self, content_width: f32) -> Vec<Range<usize>> {
+        wrap_notice_ranges(&self.message, TOAST_BODY_SIZE, content_width)
+    }
+
     /// 估算正文在给定卡片宽度下的行数（无字体引擎时的保守估计）。
     #[must_use]
     pub fn estimated_body_lines(&self, card_width: f32) -> usize {
@@ -438,12 +455,7 @@ impl ToastEntry {
         }
         let probe = Rect::new(0.0, 0.0, card_width.max(120.0), TOAST_COMPACT_HEIGHT);
         let content_width = self.content_rect(probe).size.x.max(40.0);
-        let avg_char_w = (TOAST_BODY_SIZE * 0.56).max(1.0);
-        let chars_per_line = (content_width / avg_char_w).floor().max(1.0) as usize;
-        self.message
-            .split('\n')
-            .map(|line| line.chars().count().max(1).div_ceil(chars_per_line))
-            .sum()
+        self.body_line_ranges(content_width).len()
     }
 
     /// 卡片高度上限：折叠 `168`，展开 `min(280, 视口高 × 0.4)`。
@@ -486,7 +498,11 @@ impl ToastEntry {
     pub fn body_rect(&self, rect: Rect) -> Rect {
         let content = self.content_rect(rect);
         let body_top = content.origin.y + TOAST_TITLE_LINE_HEIGHT + TOAST_TITLE_BODY_GAP;
-        let reserved = if self.is_expandable() { 24.0 } else { 0.0 };
+        let reserved = if self.is_expandable() {
+            TOAST_EXPAND_ROW_HEIGHT
+        } else {
+            0.0
+        };
         let body_bottom = (content.max().y - reserved).max(body_top);
         let collapsed_limit = TOAST_COLLAPSED_MAX_LINES as f32 * TOAST_BODY_LINE_HEIGHT;
         let body_height = if self.expanded {
@@ -507,9 +523,9 @@ impl ToastEntry {
         let body = self.body_rect(rect);
         Some(Rect::new(
             (content.max().x - 48.0).max(content.origin.x),
-            (body.max().y - 24.0).max(content.origin.y),
+            (body.max().y - TOAST_EXPAND_ROW_HEIGHT).max(content.origin.y),
             48.0,
-            24.0,
+            TOAST_EXPAND_ROW_HEIGHT,
         ))
     }
 
@@ -519,15 +535,99 @@ impl ToastEntry {
         if self.expanded { "Collapse" } else { "Expand" }
     }
 
+    /// 正文（标题行 + 正文视觉行）的可选文本行列表，供绘制与命中共用同一套行盒。
+    ///
+    /// * 折叠态严格只给出前 [`TOAST_COLLAPSED_MAX_LINES`] 行；
+    /// * 展开态按 `scroll` 只给出完整落在正文视口内的整行，并保持**未滚动**的卡片坐标，
+    ///   由 [`emit_toast`] 统一施加滚动位移后再做视口裁剪。
+    #[must_use]
+    pub fn wrapped_selectable_lines(
+        &self,
+        rect: Rect,
+        scroll: f32,
+    ) -> (String, Vec<SelectableTextLine>) {
+        let title = self.display_title();
+        let full_text = format_copyable_notice_text(&title, &self.message);
+        let content = self.content_rect(rect);
+        let body = self.body_rect(rect);
+        let mut lines = Vec::new();
+        let mut body_offset = 0usize;
+        if !title.is_empty() {
+            lines.push(SelectableTextLine::new(
+                0..title.len(),
+                Rect::new(
+                    content.origin.x,
+                    content.origin.y,
+                    content.width(),
+                    TOAST_TITLE_LINE_HEIGHT,
+                ),
+                TOAST_TITLE_SIZE,
+                600,
+            ));
+            // `format_copyable_notice_text` 在标题与正文之间插入一个 `\n`（1 字节）。
+            body_offset = title.len() + 1;
+        }
+        if self.message.is_empty() {
+            return (full_text, lines);
+        }
+        let scroll = scroll.max(0.0);
+        let limit = if self.expanded {
+            usize::MAX
+        } else {
+            TOAST_COLLAPSED_MAX_LINES
+        };
+        for (index, range) in self
+            .body_line_ranges(body.width())
+            .into_iter()
+            .take(limit)
+            .enumerate()
+        {
+            let top = body.origin.y + index as f32 * TOAST_BODY_LINE_HEIGHT;
+            if self.expanded {
+                let shifted_top = top - scroll;
+                // 与 [`emit_toast`] 的裁剪口径保持一致：只保留完整落在正文视口内的整行。
+                if shifted_top < body.origin.y - 0.5
+                    || shifted_top + TOAST_BODY_LINE_HEIGHT > body.max().y + 0.5
+                {
+                    continue;
+                }
+            }
+            lines.push(SelectableTextLine::new(
+                body_offset + range.start..body_offset + range.end,
+                Rect::new(
+                    content.origin.x,
+                    top,
+                    content.width(),
+                    TOAST_BODY_LINE_HEIGHT,
+                ),
+                TOAST_BODY_SIZE,
+                400,
+            ));
+        }
+        (full_text, lines)
+    }
+
+    /// 结合状态侧滚轮偏移与描述符自带偏移，给出当前生效的正文滚动偏移（夹紧到可滚上限）。
+    #[must_use]
+    pub fn effective_body_scroll(&self, state_scroll: Option<f32>, rect: Rect) -> f32 {
+        if !self.expanded {
+            return 0.0;
+        }
+        state_scroll
+            .unwrap_or(self.body_scroll_y)
+            .clamp(0.0, self.max_body_scroll(rect))
+    }
+
     /// 展开态正文最大滚动偏移（逻辑像素）。
     #[must_use]
     pub fn max_body_scroll(&self, rect: Rect) -> f32 {
         if !self.expanded || self.is_details_only() {
             return 0.0;
         }
-        let estimated = self.estimated_body_lines(rect.width().max(TOAST_WIDTH)) as f32
-            * TOAST_BODY_LINE_HEIGHT;
-        (estimated - self.body_rect(rect).height()).max(0.0)
+        let content_width = self.content_rect(rect).width().max(1.0);
+        let body_height =
+            self.body_line_ranges(content_width).len() as f32 * TOAST_BODY_LINE_HEIGHT;
+        (body_height - self.body_rect(rect).height()).max(0.0)
     }
 
     /// 按滚轮增量滚动展开态正文；返回是否消费了该滚轮事件（不越界也不穿透）。
@@ -536,7 +636,7 @@ impl ToastEntry {
             return false;
         }
         let max = self.max_body_scroll(rect);
-        let next = (self.body_scroll_y + delta).clamp(0.0, max);
+        let next = clamped_body_scroll(self.body_scroll_y, delta, max);
         let changed = (next - self.body_scroll_y).abs() > f32::EPSILON;
         self.body_scroll_y = next;
         changed || max > 0.0
@@ -711,7 +811,14 @@ impl ToastEntry {
                 .max(TOAST_TITLE_LINE_HEIGHT);
             let body_h = measure_block(&self.message, TOAST_BODY_SIZE, content_width)
                 .max(TOAST_BODY_LINE_HEIGHT);
-            let total = TOAST_PAD_Y * 2.0 + title_h + TOAST_TITLE_BODY_GAP + body_h;
+            // 「展开 / 收起」行在任何态都固定占位，必须计入内容高度，
+            // 否则 `body_rect` 预留的该行会把最后一行正文挤出视口。
+            let feedback_row = if self.is_expandable() {
+                TOAST_EXPAND_ROW_HEIGHT
+            } else {
+                0.0
+            };
+            let total = TOAST_PAD_Y * 2.0 + title_h + TOAST_TITLE_BODY_GAP + body_h + feedback_row;
             total.max(TOAST_MIN_MULTI_HEIGHT).ceil()
         }
     }
@@ -748,27 +855,77 @@ impl ToastEntry {
     }
 }
 
-fn estimate_wrapped_text_height(text: &str, font_size: f32, max_width: f32) -> f32 {
-    let line_height = if font_size >= 13.0 {
-        TOAST_TITLE_LINE_HEIGHT
-    } else {
-        TOAST_BODY_LINE_HEIGHT
-    };
+/// 正文滚动的唯一夹紧口径：`ToastEntry::scroll_body_by` 与状态侧滚轮路由共用同一套数学，
+/// 保证宿主直接调用与 `UiWidget::reduce` 的滚轮路径绝不会出现偏移分歧。
+#[must_use]
+pub fn clamped_body_scroll(current: f32, delta: f32, max: f32) -> f32 {
+    (current + delta).clamp(0.0, max.max(0.0))
+}
+
+/// 按统一估算口径把一段文本贪心折成视觉行，返回各行在 `text` 内的字节范围。
+///
+/// 与 `unbound_text` 的真实整形不同，这里不依赖字体引擎（`reduce` 阶段拿不到引擎），
+/// 因此折行、命中测试与高度测算必须共用本函数，才能保证可见行数与卡片高度一致。
+fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<usize>> {
     if text.is_empty() {
-        return line_height;
+        return Vec::new();
     }
-    let avg_char_w = (font_size * 0.56).max(1.0);
-    let chars_per_line = (max_width / avg_char_w).floor().max(1.0) as usize;
-    let mut lines: usize = 0;
-    for raw_line in text.split('\n') {
-        let char_count = raw_line.chars().count();
-        if char_count == 0 {
-            lines = lines.saturating_add(1);
-        } else {
-            lines = lines.saturating_add(char_count.div_ceil(chars_per_line));
+    let limit = max_width.max(1.0);
+    let mut ranges = Vec::new();
+    // 当前行起点、当前行累计宽度、最近一个可断行的字节位置（空白之后）。
+    let mut line_start = 0usize;
+    let mut line_width = 0.0_f32;
+    let mut last_break: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '\n' {
+            ranges.push(line_start..idx);
+            line_start = idx + ch.len_utf8();
+            line_width = 0.0;
+            last_break = None;
+            continue;
+        }
+        let advance = approx_char_advance(ch, font_size);
+        if line_width + advance > limit && idx > line_start {
+            let brk = last_break.filter(|b| *b > line_start).unwrap_or(idx);
+            ranges.push(line_start..brk);
+            // 断行后重新累计断点之后的宽度（断点落在空白之后时空白不再占宽）。
+            line_start = brk;
+            line_width = text[line_start..idx]
+                .chars()
+                .map(|c| approx_char_advance(c, font_size))
+                .sum();
+            last_break = None;
+        }
+        line_width += advance;
+        if ch.is_whitespace() {
+            last_break = Some(idx + ch.len_utf8());
         }
     }
-    (lines.max(1) as f32) * line_height
+    ranges.push(line_start..text.len());
+    ranges
+}
+
+fn estimate_wrapped_text_height(text: &str, font_size: f32, max_width: f32) -> f32 {
+    if font_size >= 13.0 {
+        // 标题按单行 18px 行盒渲染，仅在估算超过一行时抬高卡片高度。
+        if text.is_empty() {
+            return TOAST_TITLE_LINE_HEIGHT;
+        }
+        let avg_char_w = (font_size * 0.56).max(1.0);
+        let chars_per_line = (max_width / avg_char_w).floor().max(1.0) as usize;
+        let mut lines: usize = 0;
+        for raw_line in text.split('\n') {
+            let char_count = raw_line.chars().count();
+            if char_count == 0 {
+                lines = lines.saturating_add(1);
+            } else {
+                lines = lines.saturating_add(char_count.div_ceil(chars_per_line));
+            }
+        }
+        return (lines.max(1) as f32) * TOAST_TITLE_LINE_HEIGHT;
+    }
+    // 正文与绘制 / 命中共用同一套折行口径，杜绝「估算 N 行、实际只画 1 行」。
+    (wrap_notice_ranges(text, font_size, max_width).len().max(1) as f32) * TOAST_BODY_LINE_HEIGHT
 }
 
 /// 单次 [`ToastStack::tick`] 的输出结果。
@@ -1312,6 +1469,9 @@ pub fn emit_toast(
     let opacity = entry.opacity();
     let effective_opacity = opacity * if controls.card.disabled { 0.6 } else { 1.0 };
     let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
+    // 字形由调用方以未平移的卡片坐标传入，因此正文视口必须同样取未平移坐标，
+    // 否则入场/重排动画期间会拿「已平移视口」去裁剪「未平移字形」而误删行。
+    let base_rect = rect;
     let rect = Rect::new(
         rect.origin.x,
         rect.origin.y + offset_y,
@@ -1455,8 +1615,8 @@ pub fn emit_toast(
     } else {
         Token::TEXT_PRIMARY
     };
-    let body_top = entry.body_rect(rect).origin.y;
-    let body_view = entry.body_rect(rect);
+    let body_view = entry.body_rect(base_rect);
+    let body_top = body_view.origin.y;
     let scroll = if entry.expanded {
         entry.body_scroll_y.max(0.0)
     } else {
@@ -1465,18 +1625,19 @@ pub fn emit_toast(
     let visible_glyphs: Vec<GlyphQuad> = toast_glyphs
         .iter()
         .copied()
-        .filter(|quad| {
-            // 标题始终可见；正文只保留视口内的行，杜绝正文溢出卡片。
-            quad.rect.max().y <= body_top + 0.5
-                || (quad.rect.origin.y >= body_view.origin.y - 0.5
-                    && quad.rect.max().y <= body_view.max().y + 0.5)
-        })
-        .map(|mut quad| {
+        .filter_map(|mut quad| {
+            // 标题始终可见；正文必须先施加滚动位移，再按视口裁剪，
+            // 否则从视口下方滚入的行会被误判为「视口外」而整行丢失。
             if quad.rect.origin.y >= body_top - 0.5 {
                 quad.rect.origin.y -= scroll;
+                if quad.rect.origin.y < body_view.origin.y - 0.5
+                    || quad.rect.max().y > body_view.max().y + 0.5
+                {
+                    return None;
+                }
             }
             quad.rect.origin.y += offset_y;
-            quad
+            Some(quad)
         })
         .collect();
     if !visible_glyphs.is_empty() {
@@ -1491,12 +1652,13 @@ pub fn emit_toast(
 
     // 5.1 展开态正文滚动条（固定槽位：不可滚动时透明，保持 24 态图元数恒定）。
     let body_scroll_max = entry.max_body_scroll(rect);
+    let thumb_view = entry.body_rect(rect);
     let mut thumb = surface(
         Rect::new(
-            body_view.max().x - TOAST_SCROLLBAR_WIDTH,
-            body_view.origin.y,
+            thumb_view.max().x - TOAST_SCROLLBAR_WIDTH,
+            thumb_view.origin.y,
             TOAST_SCROLLBAR_WIDTH,
-            body_view.height().max(0.0),
+            thumb_view.height().max(0.0),
         ),
         0.0,
         Token::CONTROL_STROKE,
@@ -2181,5 +2343,228 @@ mod tests {
         ];
         assert!(heights[0] <= TOAST_COLLAPSED_MAX_HEIGHT);
         assert!(heights[1] <= (480.0 * 0.4_f32).max(120.0));
+    }
+
+    fn long_entry() -> ToastEntry {
+        ToastEntry::new(1, "Scan finished", Severity::Info).with_message(
+            "Found 340882 unknown fields across the Eagle library metadata files while scanning the imported library. ".repeat(6),
+        )
+    }
+
+    fn glyph_at(rect: Rect) -> GlyphQuad {
+        GlyphQuad {
+            rect,
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }
+    }
+
+    fn glyph_primitive_count(primitives: &[GpuPrimitiveInstance]) -> usize {
+        primitives
+            .iter()
+            .filter(|prim| {
+                matches!(
+                    GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags).0,
+                    PrimType::Glyph
+                )
+            })
+            .count()
+    }
+
+    /// 回归：折叠态严格 4 行，展开态按 280 高度铺满正文视口（远超 4 行）。
+    #[test]
+    fn collapsed_body_is_strictly_four_lines_and_expanded_fills_the_viewport() {
+        let toast = long_entry();
+        let collapsed_h = toast.estimated_height_clamped(TOAST_WIDTH, 720.0);
+        assert!(collapsed_h <= TOAST_COLLAPSED_MAX_HEIGHT);
+        let collapsed_r = Rect::new(900.0, 400.0, TOAST_WIDTH, collapsed_h);
+        let (_, collapsed_lines) = toast.wrapped_selectable_lines(collapsed_r, 0.0);
+        let collapsed_body = collapsed_lines.len().saturating_sub(1);
+        assert_eq!(collapsed_body, TOAST_COLLAPSED_MAX_LINES);
+        let body_view = toast.body_rect(collapsed_r);
+        let last = collapsed_lines.last().expect("collapsed body line");
+        assert!(last.rect.max().y <= body_view.max().y + 0.5);
+        let collapsed_body_budget = TOAST_COLLAPSED_MAX_LINES as f32 * TOAST_BODY_LINE_HEIGHT;
+        assert!((body_view.height() - collapsed_body_budget).abs() < 0.5);
+
+        let expanded = toast.clone().with_expanded(true);
+        let expanded_h = expanded.estimated_height_clamped(TOAST_WIDTH, 720.0);
+        assert!((expanded_h - TOAST_EXPANDED_MAX_HEIGHT).abs() < 0.5);
+        let expanded_r = Rect::new(900.0, 400.0, TOAST_WIDTH, expanded_h);
+        let expanded_body_view = expanded.body_rect(expanded_r);
+        let capacity = (expanded_body_view.height() / TOAST_BODY_LINE_HEIGHT).floor() as usize;
+        assert!(capacity > TOAST_COLLAPSED_MAX_LINES);
+        let (_, expanded_lines) = expanded.wrapped_selectable_lines(expanded_r, 0.0);
+        assert_eq!(expanded_lines.len().saturating_sub(1), capacity);
+        for line in expanded_lines.iter().skip(1) {
+            assert!(line.rect.origin.y >= expanded_body_view.origin.y - 0.5);
+            assert!(line.rect.max().y <= expanded_body_view.max().y + 0.5);
+        }
+    }
+
+    /// 回归：滚轮在展开态驱动正文内滚并被消费，折叠态不吞事件。
+    #[test]
+    fn wheel_scrolls_expanded_body_through_state_and_is_consumed() {
+        use crate::copy_button::NoticeCopyState;
+        use crate::ergonomics::{UiWidget, WidgetInputEvent, WidgetReduceCtx};
+        use unbound_math::Vec2;
+
+        let expanded = long_entry().with_expanded(true);
+        let rect = Rect::new(900.0, 400.0, TOAST_WIDTH, TOAST_EXPANDED_MAX_HEIGHT);
+        let max_scroll = expanded.max_body_scroll(rect);
+        assert!(max_scroll > 0.0);
+
+        let mut state = NoticeCopyState::new();
+        let outcome = expanded.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -1.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert!(outcome.consumed);
+        let first = state.notice_body_scroll_y();
+        assert!(first.is_some_and(|offset| (offset - TOAST_WHEEL_STEP).abs() < 0.01));
+
+        // 反向滚轮把偏移拉回顶部，且任何增量都不会越界。
+        let _ = expanded.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, 3.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert_eq!(state.notice_body_scroll_y(), Some(0.0));
+        let _ = expanded.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -1000.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        let clamped = state.notice_body_scroll_y();
+        assert!(clamped.is_some_and(|offset| (offset - max_scroll).abs() < 0.01));
+
+        // 折叠态不持有内滚，滚轮事件必须穿透给宿主滚动区。
+        let collapsed = long_entry();
+        let collapsed_r = Rect::new(900.0, 400.0, TOAST_WIDTH, TOAST_COLLAPSED_MAX_HEIGHT);
+        let mut collapsed_state = NoticeCopyState::new();
+        let collapsed_outcome = collapsed.reduce(
+            &mut collapsed_state,
+            collapsed_r,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -1.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert!(!collapsed_outcome.consumed);
+        assert_eq!(collapsed_state.notice_body_scroll_y(), None);
+
+        // 宿主侧同一套 `scroll_body_by` 口径同样生效并被夹紧。
+        let mut host_entry = expanded.clone();
+        assert!(host_entry.scroll_body_by(TOAST_WHEEL_STEP, rect));
+        assert!((host_entry.body_scroll_y - TOAST_WHEEL_STEP).abs() < 0.01);
+        assert!(host_entry.scroll_body_by(max_scroll * 4.0, rect));
+        assert!((host_entry.body_scroll_y - max_scroll).abs() < 0.01);
+        assert!((host_entry.effective_body_scroll(None, rect) - max_scroll).abs() < 0.01);
+    }
+
+    /// 回归：滚动位移必须先施加再裁剪，否则从视口下方滚入的行会被整行丢弃。
+    #[test]
+    fn emit_toast_keeps_body_lines_scrolled_into_view() {
+        let mut toast = long_entry().with_expanded(true);
+        toast.y_spring.value = 0.0;
+        toast.opacity_spring.value = 1.0;
+        let rect = Rect::new(900.0, 400.0, TOAST_WIDTH, TOAST_EXPANDED_MAX_HEIGHT);
+        let body_view = toast.body_rect(rect);
+        let content = toast.content_rect(rect);
+        let total = toast.body_line_ranges(content.width()).len();
+        assert!(total > 10, "message must wrap into many lines");
+        let glyphs: Vec<GlyphQuad> = (0..total)
+            .map(|index| {
+                glyph_at(Rect::new(
+                    content.origin.x,
+                    body_view.origin.y + index as f32 * TOAST_BODY_LINE_HEIGHT,
+                    content.width(),
+                    TOAST_BODY_LINE_HEIGHT,
+                ))
+            })
+            .collect();
+
+        let scroll = TOAST_BODY_LINE_HEIGHT * 5.0;
+        toast.body_scroll_y = scroll;
+        let out = emit_toast(41, &toast, rect, &glyphs, ControlState::default());
+        let rendered = glyph_primitive_count(&out.output.overlays[0].primitives);
+        let expected = (0..total)
+            .filter(|index| {
+                let top = body_view.origin.y + *index as f32 * TOAST_BODY_LINE_HEIGHT - scroll;
+                top >= body_view.origin.y - 0.5
+                    && top + TOAST_BODY_LINE_HEIGHT <= body_view.max().y + 0.5
+            })
+            .count();
+        let legacy = (0..total)
+            .filter(|index| {
+                let top = body_view.origin.y + *index as f32 * TOAST_BODY_LINE_HEIGHT;
+                top >= body_view.origin.y - 0.5
+                    && top + TOAST_BODY_LINE_HEIGHT <= body_view.max().y + 0.5
+            })
+            .count();
+        assert_eq!(rendered, expected, "scrolled-in lines must survive");
+        assert!(expected < legacy, "scroll must leave the viewport top");
+        assert!(rendered > TOAST_COLLAPSED_MAX_LINES);
+    }
+
+    /// 24 态探针：展开且可内滚的 Toast 在所有交互态下浮层图元数恒定。
+    #[test]
+    fn expanded_scrollable_toast_keeps_24_state_primitive_count_stable() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{FluentColorIcon, IconAtlas};
+
+        let mut toast = long_entry()
+            .with_expanded(true)
+            .copyable(true)
+            .with_icon(FluentColorIcon::TaskCenter);
+        toast.y_spring.value = 0.0;
+        toast.opacity_spring.value = 1.0;
+        let rect = Rect::new(900.0, 400.0, TOAST_WIDTH, TOAST_EXPANDED_MAX_HEIGHT);
+        let (_, lines) = toast.wrapped_selectable_lines(rect, 0.0);
+        assert!(lines.len() > TOAST_COLLAPSED_MAX_LINES + 1);
+        let glyphs: Vec<GlyphQuad> = lines.iter().map(|line| glyph_at(line.rect)).collect();
+
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_toast(42, &toast, rect, &glyphs, control);
+                        IconEmitContext::new(&mut atlas, 1.0)
+                            .resolve_widget_output(&mut out.output);
+                        counts.push(out.output.overlays[0].primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "expanded Toast 24-state overlay primitive counts diverged: {counts:?}"
+        );
     }
 }

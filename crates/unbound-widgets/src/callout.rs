@@ -174,7 +174,7 @@ impl CalloutDesc {
 }
 
 /// 提示框状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CalloutState {
     pub closed: bool,
     copy: NoticeCopyState,
