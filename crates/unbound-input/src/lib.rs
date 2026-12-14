@@ -26,9 +26,10 @@ pub mod shortcut_display;
 
 pub use commands::{
     CommandId, CommandMeta, CommandRegistry, CommandSource, ConflictSeverity, DefaultBinding,
-    EffectiveBinding, KeymapOverrideEntry, KeymapOverrideKind, KeymapOverrides, ShortcutConflict,
-    ShortcutContextFrame, ShortcutContextStack, builtin_commands, contexts_overlap,
-    detect_conflicts, is_forbidden_global_left_click, should_isolate_for_text_input,
+    EffectiveBinding, KeymapOverrideEntry, KeymapOverrideKind, KeymapOverrides,
+    PointerTargetContext, ShortcutConflict, ShortcutContextFrame, ShortcutContextStack,
+    builtin_commands, contexts_overlap, detect_conflicts, is_forbidden_global_left_click,
+    pointer_target_contexts, should_isolate_for_text_input,
 };
 pub use cursor::{
     CURSOR_ANGLE_BUCKETS, CURSOR_ANGLE_STEP_DEG, CursorKind, CursorSource, CursorStack,

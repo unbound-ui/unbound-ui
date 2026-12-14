@@ -827,6 +827,8 @@ struct ActivePressState<A> {
     down_time: f64,
     /// 是否已触发 `Hold` 或 `Drag` 消费，防止松开时再误发 `Click`。
     consumed_by_hold_or_drag: bool,
+    /// 按住期间指针是否曾离开 `click_slop` 范围（防止拖出再拖回原点误触发 `Click`）。
+    exceeded_click_slop: bool,
     /// `Press` 是否已被延后等待竞争阶段仲裁。
     deferred_press: Option<ResolvedBinding<A>>,
     /// 是否处于连发状态。
@@ -1045,6 +1047,9 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             return;
         }
         let delta = position - active.down_pos;
+        if delta.length() > self.config.click_slop {
+            active.exceeded_click_slop = true;
+        }
         if delta.length() < self.config.drag_slop {
             return;
         }
@@ -1250,6 +1255,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                 down_pos: position,
                 down_time: now,
                 consumed_by_hold_or_drag: false,
+                exceeded_click_slop: false,
                 deferred_press,
                 has_repeat: repeat_b,
                 hold_candidate: hold_b,
@@ -1288,17 +1294,19 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         let Some(active) = self.active_press.take() else {
             return;
         };
-        if active.chord != chord {
-            // 释放的是其他键，恢复 active_press。
+        if active.chord.key != chord.key {
+            // 释放的是其他键（例如先松修饰键），保留主键的 active_press。
             self.active_press = Some(active);
             return;
         }
+
+        let matched_chord = active.chord;
 
         if let Some(rel) = active.release_candidate {
             out.push(ShortcutMatch {
                 action: rel.action,
                 phase: TriggerPhase::Release,
-                chord,
+                chord: matched_chord,
                 context: rel.context,
             });
         }
@@ -1307,12 +1315,13 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             return;
         }
 
-        let within_click_slop = (position - active.down_pos).length() <= self.config.click_slop;
+        let within_click_slop = !active.exceeded_click_slop
+            && (position - active.down_pos).length() <= self.config.click_slop;
 
         if active.competes_with_double_tap {
             // 需要等待 DoubleTap 时间窗结束才能决定是 Click/Press 还是 DoubleTap。
             self.pending_tap = Some(PendingTapState {
-                chord,
+                chord: matched_chord,
                 pos: position,
                 down_time: active.down_time,
                 deferred_click: if within_click_slop {
@@ -1329,7 +1338,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             out.push(ShortcutMatch {
                 action: pb.action,
                 phase: TriggerPhase::Press,
-                chord,
+                chord: matched_chord,
                 context: pb.context,
             });
         }
@@ -1339,7 +1348,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                 out.push(ShortcutMatch {
                     action: cb.action,
                     phase: TriggerPhase::Click,
-                    chord,
+                    chord: matched_chord,
                     context: cb.context,
                 });
             }
@@ -1867,5 +1876,603 @@ mod tests {
         let seq = InputSequence::single(InputChord::character('a').with_ctrl());
         assert!(!seq.0.spilled());
         assert_eq!(seq.len(), 1);
+    }
+
+    #[test]
+    fn releasing_modifier_before_primary_key_clears_active_press_and_prevents_phantom_hold() {
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let key_chord = InputChord::character('k').with_ctrl();
+        engine.bind(ShortcutBinding::new(
+            key_chord,
+            TriggerPhase::Click,
+            None,
+            "kb.click",
+        ));
+        engine.bind(ShortcutBinding::new(
+            key_chord,
+            TriggerPhase::Hold,
+            None,
+            "kb.hold",
+        ));
+
+        let mouse_chord = InputChord::mouse(MouseButton::Middle).with_ctrl();
+        engine.bind(ShortcutBinding::new(
+            mouse_chord,
+            TriggerPhase::Hold,
+            None,
+            "mouse.hold",
+        ));
+
+        // 1. 键盘组合键：按 Ctrl+K -> 先松 Ctrl -> 再松 K（此时无 Ctrl 修饰位）
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: key_chord,
+                        position: Vec2::ZERO,
+                        now: 0.0,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        // 先松修饰键 Ctrl 不应误清空主键按压态
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: InputChord::modifier(ModifierKey::Ctrl),
+                        position: Vec2::ZERO,
+                        now: 0.05,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        // 再松主键 K（修饰位已清空）应按主键匹配并触发 Click（保留原按下和弦），同时清空 active_press
+        let rel_kb = engine.process(
+            ShortcutInputEvent::Release {
+                chord: InputChord::character('k'),
+                position: Vec2::ZERO,
+                now: 0.1,
+            },
+            &[],
+        );
+        assert_eq!(rel_kb.len(), 1);
+        assert_eq!(rel_kb[0].action, "kb.click");
+        assert_eq!(rel_kb[0].phase, TriggerPhase::Click);
+        assert_eq!(rel_kb[0].chord, key_chord);
+        // 后续推进时钟越过 hold_threshold，绝不触发幽灵 Hold
+        assert!(
+            engine
+                .process(ShortcutInputEvent::Tick { now: 1.0 }, &[])
+                .is_empty()
+        );
+
+        // 2. 鼠标组合键：按 Ctrl+Middle -> 先松 Ctrl -> 再松 Middle（仅绑定 Hold）
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: mouse_chord,
+                        position: Vec2::new(10.0, 20.0),
+                        now: 2.0,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: InputChord::modifier(ModifierKey::Ctrl),
+                        position: Vec2::new(10.0, 20.0),
+                        now: 2.05,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: InputChord::mouse(MouseButton::Middle),
+                        position: Vec2::new(10.0, 20.0),
+                        now: 2.1,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        // 后续推进时钟越过 hold_threshold，绝不触发幽灵 Hold
+        assert!(
+            engine
+                .process(ShortcutInputEvent::Tick { now: 3.0 }, &[])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn drag_out_and_return_to_origin_suppresses_click() {
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let mid = InputChord::mouse(MouseButton::Middle);
+        engine.bind(ShortcutBinding::new(
+            mid,
+            TriggerPhase::Click,
+            None,
+            "mid.click",
+        ));
+
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: mid,
+                position: Vec2::new(50.0, 50.0),
+                now: 0.0,
+            },
+            &[],
+        );
+        engine.process(
+            ShortcutInputEvent::Move {
+                position: Vec2::new(120.0, 50.0),
+                now: 0.05,
+            },
+            &[],
+        );
+        engine.process(
+            ShortcutInputEvent::Move {
+                position: Vec2::new(50.0, 50.0),
+                now: 0.1,
+            },
+            &[],
+        );
+        let up = engine.process(
+            ShortcutInputEvent::Release {
+                chord: mid,
+                position: Vec2::new(50.0, 50.0),
+                now: 0.12,
+            },
+            &[],
+        );
+        assert!(
+            up.is_empty(),
+            "dragging past slop and returning to origin must not trigger Click"
+        );
+    }
+
+    #[test]
+    fn repeat_events_isolate_press_preserve_hold_and_drive_press_repeat() {
+        // 1. 纯 Press 绑定：Repeat 绝不重复触发 Press
+        let mut press_engine = ShortcutEngine::<&'static str>::new();
+        let ctrl_w = InputChord::character('w').with_ctrl();
+        press_engine.bind(ShortcutBinding::press(ctrl_w, None, "tab.close"));
+
+        let first = press_engine.process(
+            ShortcutInputEvent::Press {
+                chord: ctrl_w,
+                position: Vec2::ZERO,
+                now: 0.0,
+            },
+            &[],
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].action, "tab.close");
+        for step in 1..=4 {
+            let rep = press_engine.process(
+                ShortcutInputEvent::Repeat {
+                    chord: ctrl_w,
+                    position: Vec2::ZERO,
+                    now: f64::from(step) * 0.1,
+                },
+                &[],
+            );
+            assert!(
+                rep.is_empty(),
+                "Repeat must not re-fire TriggerPhase::Press"
+            );
+        }
+
+        // 2. Press 与 Hold 竞争：Repeat 不触发 Press 且不重置 Hold 计时，越过阈值后准确触发一次 Hold
+        let mut hold_engine = ShortcutEngine::<&'static str>::new();
+        let key_h = InputChord::character('h').with_ctrl();
+        hold_engine.bind(ShortcutBinding::press(key_h, None, "h.press"));
+        hold_engine.bind(ShortcutBinding::new(
+            key_h,
+            TriggerPhase::Hold,
+            None,
+            "h.hold",
+        ));
+
+        assert!(
+            hold_engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: key_h,
+                        position: Vec2::ZERO,
+                        now: 1.0,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        // 阈值前连发不触发 Press 也不重置计时
+        assert!(
+            hold_engine
+                .process(
+                    ShortcutInputEvent::Repeat {
+                        chord: key_h,
+                        position: Vec2::ZERO,
+                        now: 1.2,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            hold_engine
+                .process(
+                    ShortcutInputEvent::Repeat {
+                        chord: key_h,
+                        position: Vec2::ZERO,
+                        now: 1.4,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        // 越过默认 hold_threshold (0.45s) 后触发唯一一次 Hold
+        let hold_hit = hold_engine.process(
+            ShortcutInputEvent::Repeat {
+                chord: key_h,
+                position: Vec2::ZERO,
+                now: 1.5,
+            },
+            &[],
+        );
+        assert_eq!(hold_hit.len(), 1);
+        assert_eq!(hold_hit[0].action, "h.hold");
+        assert_eq!(hold_hit[0].phase, TriggerPhase::Hold);
+        // 后续连发与松开不再重复触发
+        assert!(
+            hold_engine
+                .process(
+                    ShortcutInputEvent::Repeat {
+                        chord: key_h,
+                        position: Vec2::ZERO,
+                        now: 1.6,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            hold_engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: key_h,
+                        position: Vec2::ZERO,
+                        now: 1.7,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+
+        // 3. PressRepeat 绑定：每次 Repeat 持续触发，Release 后停止
+        let mut repeat_engine = ShortcutEngine::<&'static str>::new();
+        let arrow = InputChord::named("ArrowDown");
+        repeat_engine.bind(ShortcutBinding::new(
+            arrow,
+            TriggerPhase::PressRepeat,
+            None,
+            "nav.down",
+        ));
+        assert_eq!(
+            repeat_engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: arrow,
+                        position: Vec2::ZERO,
+                        now: 2.0,
+                    },
+                    &[]
+                )
+                .len(),
+            1
+        );
+        assert_eq!(
+            repeat_engine
+                .process(
+                    ShortcutInputEvent::Repeat {
+                        chord: arrow,
+                        position: Vec2::ZERO,
+                        now: 2.1,
+                    },
+                    &[]
+                )
+                .len(),
+            1
+        );
+        assert!(
+            repeat_engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: arrow,
+                        position: Vec2::ZERO,
+                        now: 2.2,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            repeat_engine
+                .process(
+                    ShortcutInputEvent::Repeat {
+                        chord: arrow,
+                        position: Vec2::ZERO,
+                        now: 2.3,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn move_drives_directional_drag_and_respects_slop_threshold() {
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let right_btn = InputChord::mouse(MouseButton::Right);
+        engine.bind(ShortcutBinding::new(
+            right_btn,
+            TriggerPhase::Click,
+            None,
+            "r.click",
+        ));
+        engine.bind(ShortcutBinding::new(
+            right_btn,
+            TriggerPhase::Drag(DragDirection::Right),
+            None,
+            "r.drag_right",
+        ));
+        engine.bind(ShortcutBinding::new(
+            right_btn,
+            TriggerPhase::Hold,
+            None,
+            "r.hold",
+        ));
+
+        // 1. 低于 drag_slop 的微小移动不触发 Drag，松手仍触发 Click
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: right_btn,
+                position: Vec2::new(10.0, 10.0),
+                now: 0.0,
+            },
+            &[],
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Move {
+                        position: Vec2::new(12.0, 10.0),
+                        now: 0.02,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        let click_m = engine.process(
+            ShortcutInputEvent::Release {
+                chord: right_btn,
+                position: Vec2::new(12.0, 10.0),
+                now: 0.05,
+            },
+            &[],
+        );
+        assert_eq!(click_m.len(), 1);
+        assert_eq!(click_m[0].action, "r.click");
+
+        // 2. 反方向拖拽不匹配 DragDirection::Right，也不误触发 Click
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: right_btn,
+                position: Vec2::new(50.0, 50.0),
+                now: 1.0,
+            },
+            &[],
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Move {
+                        position: Vec2::new(30.0, 50.0),
+                        now: 1.05,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: right_btn,
+                        position: Vec2::new(30.0, 50.0),
+                        now: 1.1,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+
+        // 3. 向右超过 drag_slop 触发 Drag(Right)，并抑制后续 Hold 与 Click
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: right_btn,
+                position: Vec2::new(50.0, 50.0),
+                now: 2.0,
+            },
+            &[],
+        );
+        let drag_m = engine.process(
+            ShortcutInputEvent::Move {
+                position: Vec2::new(62.0, 51.0),
+                now: 2.05,
+            },
+            &[],
+        );
+        assert_eq!(drag_m.len(), 1);
+        assert_eq!(drag_m[0].action, "r.drag_right");
+        assert_eq!(drag_m[0].phase, TriggerPhase::Drag(DragDirection::Right));
+        assert!(
+            engine
+                .process(ShortcutInputEvent::Tick { now: 2.8 }, &[])
+                .is_empty()
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: right_btn,
+                        position: Vec2::new(62.0, 51.0),
+                        now: 2.9,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn clear_transient_resets_sequence_active_press_and_pending_tap() {
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let seq_a = InputChord::character('k').with_ctrl();
+        let seq_b = InputChord::character('s').with_ctrl();
+        engine.bind(ShortcutBinding::new(
+            [seq_a, seq_b],
+            TriggerPhase::Press,
+            None,
+            "seq.open",
+        ));
+
+        let mid = InputChord::mouse(MouseButton::Middle);
+        engine.bind(ShortcutBinding::new(
+            mid,
+            TriggerPhase::Click,
+            None,
+            "mid.click",
+        ));
+        engine.bind(ShortcutBinding::new(
+            mid,
+            TriggerPhase::Hold,
+            None,
+            "mid.hold",
+        ));
+        engine.bind(ShortcutBinding::new(
+            mid,
+            TriggerPhase::DoubleTap,
+            None,
+            "mid.double",
+        ));
+        engine.bind(ShortcutBinding::new(
+            mid,
+            TriggerPhase::Release,
+            None,
+            "mid.release",
+        ));
+
+        // 1. 清理挂起的多步序列
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: seq_a,
+                position: Vec2::ZERO,
+                now: 0.0,
+            },
+            &[],
+        );
+        assert!(engine.pending_sequence().is_some());
+        engine.clear_transient();
+        assert!(engine.pending_sequence().is_none());
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: seq_b,
+                        position: Vec2::ZERO,
+                        now: 0.1,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+
+        // 2. 清理活跃按压态（失焦后不再触发幽灵 Hold 或 Release/Click）
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: mid,
+                position: Vec2::ZERO,
+                now: 1.0,
+            },
+            &[],
+        );
+        engine.clear_transient();
+        assert!(
+            engine
+                .process(ShortcutInputEvent::Tick { now: 2.0 }, &[])
+                .is_empty()
+        );
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Release {
+                        chord: mid,
+                        position: Vec2::ZERO,
+                        now: 2.1,
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
+
+        // 3. 清理待定连击（失焦后既不超时回落 Click，也不再与下一次点击组成 DoubleTap）
+        engine.process(
+            ShortcutInputEvent::Press {
+                chord: mid,
+                position: Vec2::ZERO,
+                now: 3.0,
+            },
+            &[],
+        );
+        let rel = engine.process(
+            ShortcutInputEvent::Release {
+                chord: mid,
+                position: Vec2::ZERO,
+                now: 3.05,
+            },
+            &[],
+        );
+        // 仅 Release 立即触发，Click 进入 pending_tap 等待 DoubleTap 窗口
+        assert_eq!(rel.len(), 1);
+        assert_eq!(rel[0].phase, TriggerPhase::Release);
+
+        engine.clear_transient();
+        // 越过 double_tap_window 不再回落 Click
+        assert!(
+            engine
+                .process(ShortcutInputEvent::Tick { now: 3.5 }, &[])
+                .is_empty()
+        );
+        // 紧接着的再次按下不会误触发 DoubleTap
+        let fresh_press = engine.process(
+            ShortcutInputEvent::Press {
+                chord: mid,
+                position: Vec2::ZERO,
+                now: 3.1,
+            },
+            &[],
+        );
+        assert!(fresh_press.is_empty());
     }
 }
