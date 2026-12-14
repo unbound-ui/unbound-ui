@@ -32,6 +32,7 @@ pub mod marquee;
 pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
+pub mod reorder;
 pub mod search_box;
 pub mod shell;
 #[cfg(feature = "parity-fixtures")]
@@ -158,6 +159,25 @@ pub use font_icon::{FontIconDesc, emit_font_icon, emit_font_icon_with_shaper};
 pub use icon_renderer::{
     IconDrawCommand, IconEmitContext, SymbolShaper, SystemIconExtractor, emit_animated_icon_source,
     emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
+};
+pub use reorder::{
+    DEFAULT_GROUP_FALLBACK_TITLE, DragFinish, DragPhase, DragUpdate, DropPlacement,
+    ITEM_KEY_PREFIX, LinearDropPosition, LinearOrderNode, LinearOrderOverlay,
+    LinearReconcileResult, LinearReconciledNode, MAX_USER_NODES_PER_CONTAINER,
+    NAV_MAX_USER_GROUP_DEPTH, PersistedReorderLayout, REORDER_AUTO_SCROLL_EDGE_DP,
+    REORDER_AUTO_SCROLL_MAX_SPEED_DP_PER_SEC, REORDER_DRAG_THRESHOLD_DP, REORDER_DROP_AFTER_RATIO,
+    REORDER_DROP_BEFORE_RATIO, REORDER_INSERTION_LINE_THICKNESS_DP, ReconcileResult,
+    ReconciledNode, ReorderAutoScrollConfig, ReorderAxis, ReorderDragSession, ReorderDropTarget,
+    ReorderLayoutOverlay, ReorderMenuAction, ReorderMenuEntry, ReorderMenuLabels,
+    ReorderMenuTargetKind, ReorderMoveDirection, ReorderNode, SETTINGS_MAX_USER_GROUP_DEPTH,
+    SanitizeConfig, SourceItem, USER_GROUP_PREFIX, USER_SEPARATOR_PREFIX, UserGroupKind,
+    UserNodeIdAllocator, build_reorder_context_menu, compute_drop_placement,
+    compute_drop_placement_in_rect, compute_edge_auto_scroll_delta,
+    compute_edge_auto_scroll_velocity, derive_disambiguated_keys, derive_item_key,
+    format_user_group_id, format_user_separator_id, is_user_group_id, is_user_node_id,
+    is_user_separator_id, isolate_business_key, parse_user_group_seq, parse_user_separator_seq,
+    reconcile_hierarchical, reconcile_linear, sanitize_linear_overlay, sanitize_reorder_overlay,
+    sanitize_title,
 };
 pub use shell::{
     AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, ICON_BADGE_SIZE, IconButtonDesc,

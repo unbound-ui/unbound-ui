@@ -1,0 +1,451 @@
+//! 通用拖拽排序状态机、落点分区计算与滚动边缘自动滚动计算。
+//!
+//! 本模块保持零渲染与零持久化依赖，仅封装纯几何与交互状态转换：
+//! - `4dp` 拖拽阈值仲裁（未超阈值松手触发点击，超阈值切入 Preview 拖拽态）；
+//! - `25% / 50% / 25%` 落点分区（插前 / 拖入组内 / 插后）；
+//! - `24dp` 滚动容器首尾热点区平滑边缘自动滚动速率计算；
+//! - `Esc` 取消回滚（恢复 `Idle` 且绝不触发脏标）。
+
+use unbound_math::{Rect, Vec2};
+
+/// 指针拖拽激活阈值（逻辑像素，dp）。
+pub const REORDER_DRAG_THRESHOLD_DP: f32 = 4.0;
+
+/// 悬停可折叠分组时顶部“插前”分区占比（`0.0..0.25`）。
+pub const REORDER_DROP_BEFORE_RATIO: f32 = 0.25;
+
+/// 悬停可折叠分组时底部“插后”分区起始占比（`0.75..=1.0`）。
+pub const REORDER_DROP_AFTER_RATIO: f32 = 0.75;
+
+/// 拖拽指针触发边缘自动滚动的首尾热点区宽度/高度（逻辑像素，dp）。
+pub const REORDER_AUTO_SCROLL_EDGE_DP: f32 = 24.0;
+
+/// 边缘自动滚动默认最大速率（逻辑像素/秒）。
+pub const REORDER_AUTO_SCROLL_MAX_SPEED_DP_PER_SEC: f32 = 360.0;
+
+/// 拖拽 Preview 态插入指示线默认厚度（逻辑像素，dp）。
+pub const REORDER_INSERTION_LINE_THICKNESS_DP: f32 = 2.0;
+
+/// 排序容器主轴方向。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ReorderAxis {
+    /// 垂直列表/侧边栏（如 `NavigationView`、`Settings` 侧边栏、`ListBox`）。
+    #[default]
+    Vertical,
+    /// 水平栏位（如 `Top` 模式导航栏、`ColumnHeaderBar`、`Toolbar`）。
+    Horizontal,
+}
+
+/// 键盘无障碍重排移动方向（对应 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`）。
+///
+/// 水平控件将左/右/首/尾同步映射至 `Up` / `Down` / `Top` / `Bottom`。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ReorderMoveDirection {
+    /// 向主轴前一位移动（垂直向上 / 水平向左）。
+    Up,
+    /// 向主轴后一位移动（垂直向下 / 水平向右）。
+    Down,
+    /// 直接移动至当前容器首位。
+    Top,
+    /// 直接移动至当前容器末尾。
+    Bottom,
+}
+
+/// 层级排序落点相对目标节点的位置分区。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DropPlacement {
+    /// 插入到目标节点之前（前 `25%` 区域，或不可成组目标的前 `50%`）。
+    Before,
+    /// 拖入目标分组内部（可折叠分组中间 `50%` 区域）。
+    IntoGroup,
+    /// 插入到目标节点之后（后 `25%` 区域，或不可成组目标的后 `50%`）。
+    After,
+}
+
+/// 一维排序落点位置（无分组概念）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LinearDropPosition {
+    /// 插入到目标节点之前。
+    Before,
+    /// 插入到目标节点之后。
+    After,
+}
+
+/// 拖拽 Preview 态下解析出的当前投放目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderDropTarget {
+    /// 目标节点稳定键。
+    pub target_id: String,
+    /// 相对目标节点的落点分区。
+    pub placement: DropPlacement,
+}
+
+impl ReorderDropTarget {
+    /// 构造指定目标节点与落点分区的投放描述。
+    #[must_use]
+    pub fn new(target_id: impl Into<String>, placement: DropPlacement) -> Self {
+        Self {
+            target_id: target_id.into(),
+            placement,
+        }
+    }
+}
+
+/// 指针拖拽状态机当前阶段。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DragPhase {
+    /// 空闲态，无候选或活跃拖拽。
+    #[default]
+    Idle,
+    /// 已按下但位移尚未达到阈值，松手时应按普通点击处理。
+    Pending,
+    /// 位移已达阈值，处于 Preview 拖拽态（仅瞬态预览，未提交持久化）。
+    Dragging,
+}
+
+/// 指针移动后状态机返回的推进结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DragUpdate {
+    /// 当前无活跃会话。
+    Idle,
+    /// 仍处于阈值之内，未进入拖拽态。
+    Pending,
+    /// 本帧刚跨越阈值，首次切入拖拽 Preview 态。
+    StartedDragging,
+    /// 持续处于拖拽 Preview 态。
+    Dragging,
+}
+
+/// 指针抬起时状态机返回的终态仲裁结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DragFinish {
+    /// 当前无活跃会话。
+    None,
+    /// 指针位移未达阈值，应按普通点击激活条目（避免误切页）。
+    Click {
+        /// 被点击的条目稳定键。
+        item_id: String,
+    },
+    /// 指针已进入拖拽态并松手，若 `target` 为 `Some` 则提交排序并置脏标。
+    Drop {
+        /// 被拖拽的源节点稳定键。
+        source_id: String,
+        /// 最终投放目标（悬停空白或无效落点时为 `None`）。
+        target: Option<ReorderDropTarget>,
+    },
+}
+
+/// 跨控件共享的瞬态拖拽会话状态机（Preview 与 Commit 严格隔离）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReorderDragSession {
+    phase: DragPhase,
+    source_id: Option<String>,
+    press_origin: Vec2,
+    current_pointer: Vec2,
+    axis: ReorderAxis,
+    drop_target: Option<ReorderDropTarget>,
+    threshold_dp: f32,
+}
+
+impl Default for ReorderDragSession {
+    fn default() -> Self {
+        Self::new(ReorderAxis::Vertical)
+    }
+}
+
+impl ReorderDragSession {
+    /// 使用默认 `4dp` 阈值创建拖拽会话状态机。
+    #[must_use]
+    pub const fn new(axis: ReorderAxis) -> Self {
+        Self {
+            phase: DragPhase::Idle,
+            source_id: None,
+            press_origin: Vec2::new(0.0, 0.0),
+            current_pointer: Vec2::new(0.0, 0.0),
+            axis,
+            drop_target: None,
+            threshold_dp: REORDER_DRAG_THRESHOLD_DP,
+        }
+    }
+
+    /// 使用自定义拖拽阈值创建会话状态机（非有限或负值回退至默认 `4dp`）。
+    #[must_use]
+    pub fn with_threshold(axis: ReorderAxis, threshold_dp: f32) -> Self {
+        let threshold = if threshold_dp.is_finite() && threshold_dp >= 0.0 {
+            threshold_dp
+        } else {
+            REORDER_DRAG_THRESHOLD_DP
+        };
+        Self {
+            threshold_dp: threshold,
+            ..Self::new(axis)
+        }
+    }
+
+    /// 返回当前排序主轴。
+    #[must_use]
+    pub const fn axis(&self) -> ReorderAxis {
+        self.axis
+    }
+
+    /// 返回当前拖拽阈值（dp）。
+    #[must_use]
+    pub const fn threshold_dp(&self) -> f32 {
+        self.threshold_dp
+    }
+
+    /// 返回当前所处拖拽阶段。
+    #[must_use]
+    pub const fn phase(&self) -> DragPhase {
+        self.phase
+    }
+
+    /// 是否处于拖拽 Preview 态。
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        matches!(self.phase, DragPhase::Dragging)
+    }
+
+    /// 是否处于待激活点击/拖拽仲裁态。
+    #[must_use]
+    pub const fn is_pending(&self) -> bool {
+        matches!(self.phase, DragPhase::Pending)
+    }
+
+    /// 返回当前候选或正在拖拽的源节点 ID。
+    #[must_use]
+    pub fn source_id(&self) -> Option<&str> {
+        self.source_id.as_deref()
+    }
+
+    /// 返回按下起点坐标。
+    #[must_use]
+    pub const fn press_origin(&self) -> Vec2 {
+        self.press_origin
+    }
+
+    /// 返回最新指针坐标。
+    #[must_use]
+    pub const fn current_pointer(&self) -> Vec2 {
+        self.current_pointer
+    }
+
+    /// 返回当前 Preview 投放目标。
+    #[must_use]
+    pub const fn drop_target(&self) -> Option<&ReorderDropTarget> {
+        self.drop_target.as_ref()
+    }
+
+    /// 在 `pointer_down` 时登记候选拖拽起点并进入 `Pending` 态。
+    pub fn begin_press(&mut self, source_id: impl Into<String>, pointer: Vec2) {
+        self.phase = DragPhase::Pending;
+        self.source_id = Some(source_id.into());
+        self.press_origin = pointer;
+        self.current_pointer = pointer;
+        self.drop_target = None;
+    }
+
+    /// 在 `pointer_move` 时更新指针位置并检查是否跨越 `4dp` 阈值。
+    pub fn update_pointer(&mut self, pointer: Vec2) -> DragUpdate {
+        if self.phase == DragPhase::Idle {
+            return DragUpdate::Idle;
+        }
+        self.current_pointer = pointer;
+        match self.phase {
+            DragPhase::Idle => DragUpdate::Idle,
+            DragPhase::Pending => {
+                let dx = pointer.x - self.press_origin.x;
+                let dy = pointer.y - self.press_origin.y;
+                let dist_sq = dx * dx + dy * dy;
+                let threshold_sq = self.threshold_dp * self.threshold_dp;
+                if dist_sq.is_finite() && dist_sq >= threshold_sq {
+                    self.phase = DragPhase::Dragging;
+                    DragUpdate::StartedDragging
+                } else {
+                    DragUpdate::Pending
+                }
+            }
+            DragPhase::Dragging => DragUpdate::Dragging,
+        }
+    }
+
+    /// 更新拖拽 Preview 态下的当前投放目标（仅在 `Dragging` 态生效）。
+    pub fn set_drop_target(&mut self, target: Option<ReorderDropTarget>) {
+        if self.phase == DragPhase::Dragging {
+            self.drop_target = target;
+        }
+    }
+
+    /// 中止并回滚当前拖拽会话（如按下 `Esc` 或窗口失焦），返回是否实际取消了活跃会话。
+    ///
+    /// 调用方收到 `true` 时仅需清除 Preview 视觉，严禁置持久化脏标。
+    pub fn cancel(&mut self) -> bool {
+        let was_active = self.phase != DragPhase::Idle;
+        self.phase = DragPhase::Idle;
+        self.source_id = None;
+        self.drop_target = None;
+        was_active
+    }
+
+    /// 在 `pointer_up` 时结束会话并仲裁是普通点击还是拖拽投放。
+    pub fn finish_pointer_up(&mut self) -> DragFinish {
+        let phase = self.phase;
+        let source_id = self.source_id.take();
+        let drop_target = self.drop_target.take();
+        self.phase = DragPhase::Idle;
+
+        match (phase, source_id) {
+            (DragPhase::Pending, Some(item_id)) => DragFinish::Click { item_id },
+            (DragPhase::Dragging, Some(source_id)) => DragFinish::Drop {
+                source_id,
+                target: drop_target,
+            },
+            _ => DragFinish::None,
+        }
+    }
+}
+
+/// 根据指针沿主轴坐标与目标区间计算落点分区。
+///
+/// - 当 `allow_into_group == true` 时：前 `25%` 为 [`DropPlacement::Before`]，中间 `50%` 为
+///   [`DropPlacement::IntoGroup`]，后 `25%` 为 [`DropPlacement::After`]；
+/// - 当 `allow_into_group == false` 时：前 `50%` 为 [`DropPlacement::Before`]，后 `50%` 为
+///   [`DropPlacement::After`]。
+#[must_use]
+pub fn compute_drop_placement(
+    pointer_axis_pos: f32,
+    target_start: f32,
+    target_extent: f32,
+    allow_into_group: bool,
+) -> DropPlacement {
+    if !pointer_axis_pos.is_finite()
+        || !target_start.is_finite()
+        || !target_extent.is_finite()
+        || target_extent <= 0.0
+    {
+        return DropPlacement::After;
+    }
+
+    let ratio = ((pointer_axis_pos - target_start) / target_extent).clamp(0.0, 1.0);
+    if allow_into_group {
+        if ratio < REORDER_DROP_BEFORE_RATIO {
+            DropPlacement::Before
+        } else if ratio <= REORDER_DROP_AFTER_RATIO {
+            DropPlacement::IntoGroup
+        } else {
+            DropPlacement::After
+        }
+    } else if ratio < 0.5 {
+        DropPlacement::Before
+    } else {
+        DropPlacement::After
+    }
+}
+
+/// 基于二维矩形与排序主轴计算落点分区。
+#[must_use]
+pub fn compute_drop_placement_in_rect(
+    pointer: Vec2,
+    target_rect: Rect,
+    axis: ReorderAxis,
+    allow_into_group: bool,
+) -> DropPlacement {
+    match axis {
+        ReorderAxis::Vertical => compute_drop_placement(
+            pointer.y,
+            target_rect.origin.y,
+            target_rect.size.y,
+            allow_into_group,
+        ),
+        ReorderAxis::Horizontal => compute_drop_placement(
+            pointer.x,
+            target_rect.origin.x,
+            target_rect.size.x,
+            allow_into_group,
+        ),
+    }
+}
+
+/// 滚动容器首尾热点区边缘自动滚动参数。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ReorderAutoScrollConfig {
+    /// 首尾热点区厚度（默认 `24dp`）。
+    pub edge_zone_dp: f32,
+    /// 指针贴近容器边缘时的最大滚动速率（dp/s）。
+    pub max_speed_dp_per_sec: f32,
+}
+
+impl Default for ReorderAutoScrollConfig {
+    fn default() -> Self {
+        Self {
+            edge_zone_dp: REORDER_AUTO_SCROLL_EDGE_DP,
+            max_speed_dp_per_sec: REORDER_AUTO_SCROLL_MAX_SPEED_DP_PER_SEC,
+        }
+    }
+}
+
+/// 计算拖拽指针位于滚动视口首尾 `24dp` 热点区时的有符号自动滚动速率（dp/s）。
+///
+/// - 指针位于首部热点区 `[viewport_start, viewport_start + edge)` 时返回负值（向首部滚动）；
+/// - 指针位于尾部热点区 `(viewport_end - edge, viewport_end]` 时返回正值（向尾部滚动）；
+/// - 指针位于中间安全区、视口外或输入非有限时返回 `0.0`；
+/// - 当视口尺寸小于两倍热点区时，自动按半视口钳制热点区以防首尾重叠。
+#[must_use]
+pub fn compute_edge_auto_scroll_velocity(
+    pointer_axis_pos: f32,
+    viewport_start: f32,
+    viewport_extent: f32,
+    config: ReorderAutoScrollConfig,
+) -> f32 {
+    if !pointer_axis_pos.is_finite()
+        || !viewport_start.is_finite()
+        || !viewport_extent.is_finite()
+        || !config.edge_zone_dp.is_finite()
+        || !config.max_speed_dp_per_sec.is_finite()
+        || viewport_extent <= 0.0
+        || config.edge_zone_dp <= 0.0
+        || config.max_speed_dp_per_sec <= 0.0
+    {
+        return 0.0;
+    }
+
+    let viewport_end = viewport_start + viewport_extent;
+    if pointer_axis_pos < viewport_start || pointer_axis_pos > viewport_end {
+        return 0.0;
+    }
+
+    let effective_edge = config.edge_zone_dp.min(viewport_extent * 0.5);
+    if effective_edge <= 0.0 {
+        return 0.0;
+    }
+
+    let dist_from_start = pointer_axis_pos - viewport_start;
+    if dist_from_start < effective_edge {
+        let factor = ((effective_edge - dist_from_start) / effective_edge).clamp(0.0, 1.0);
+        return -factor * config.max_speed_dp_per_sec;
+    }
+
+    let dist_from_end = viewport_end - pointer_axis_pos;
+    if dist_from_end < effective_edge {
+        let factor = ((effective_edge - dist_from_end) / effective_edge).clamp(0.0, 1.0);
+        return factor * config.max_speed_dp_per_sec;
+    }
+
+    0.0
+}
+
+/// 根据帧间隔 `dt_secs` 计算当前帧应施加的边缘自动滚动偏移增量（dp）。
+#[must_use]
+pub fn compute_edge_auto_scroll_delta(
+    pointer_axis_pos: f32,
+    viewport_start: f32,
+    viewport_extent: f32,
+    dt_secs: f32,
+    config: ReorderAutoScrollConfig,
+) -> f32 {
+    if !dt_secs.is_finite() || dt_secs <= 0.0 {
+        return 0.0;
+    }
+    compute_edge_auto_scroll_velocity(pointer_axis_pos, viewport_start, viewport_extent, config)
+        * dt_secs
+}
