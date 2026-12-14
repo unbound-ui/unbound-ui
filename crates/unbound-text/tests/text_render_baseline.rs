@@ -489,3 +489,48 @@ fn regression_text_engine_settings_isolation() {
         "engine_b width must remain identical to untouched baseline engine"
     );
 }
+
+/// 基准 5：验证 ADR-0120 收紧 `AtlasConfig::default().padding = 1` 后的单页小字号装箱密度收益
+/// 与 `GlyphCache::padding = 2` 不变量。
+#[test]
+fn baseline_default_slot_padding_improves_small_glyph_density() {
+    let config = AtlasConfig::default();
+    assert_eq!(config.page_size, 2048);
+    assert_eq!(
+        config.padding, 1,
+        "AtlasConfig::default().padding must be 1 px per ADR-0120"
+    );
+
+    #[expect(
+        deprecated,
+        reason = "verify legacy GlyphCache::padding invariant remains 2 px"
+    )]
+    {
+        let cache = GlyphCache::new();
+        assert_eq!(
+            cache.padding, 2,
+            "GlyphCache glyph-level padding must remain 2 px"
+        );
+    }
+
+    // 18x18 字形槽位在 padding=1 时步进 19 px，2048/19 = 107，单页可容纳 107*107 = 11,449 个
+    // （相比 padding=2 时的 102*102 = 10,404 个提升约 10.0%）。
+    let mut atlas = GlyphAtlas::new(config);
+    let mut evicted = Vec::new();
+    const SINGLE_PAGE_TARGET: u16 = 11_449;
+    for glyph_id in 1..=SINGLE_PAGE_TARGET {
+        let key = GlyphKey::new(glyph_id, 14.0, 0, false, 1);
+        let slot = atlas.allocate_coverage(key, 18, 18, &mut evicted);
+        assert!(slot.is_some(), "slot {glyph_id} must fit in default atlas");
+    }
+    assert_eq!(
+        atlas.r8.layer_count(),
+        1,
+        "11,449 18x18 glyphs must fit within a single 2048x2048 R8 page with 1 px slot padding"
+    );
+    assert_eq!(
+        atlas.allocated_bytes(),
+        4 * 1024 * 1024,
+        "single R8 page must occupy exactly 4 MiB"
+    );
+}

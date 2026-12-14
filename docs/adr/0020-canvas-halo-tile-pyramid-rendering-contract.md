@@ -34,3 +34,7 @@
 | `TileKey { image_id, lod, tx, ty }` | `TileKey { level, x, y }`，`TileKey::parent` 向上回溯 |
 | `TilePyramidSpec::new(image_id, w, h)` + `lod_dimensions` / `grid_size` | `TilePyramidSpec::new(w, h, tile_size)`（含 `with_default_tile_size`）+ `level_dimensions` / `max_level` |
 | `TileDrawCommand` + `plan_visible_tiles` | `ResolvedTileDraw` + `TilePyramidCache` / `TileSchedulePlan`（可见区优先、预取环与 LRU 淘汰队列同源输出） |
+
+## 后续演进交叉引用（2026-12-14）
+
+跨五大图集的统一页尺寸对齐、驱动真实显存记账、按需 `VK_IMAGE_USAGE_STORAGE_BIT` 解耦、采样零渗色门禁（`halo_px < 3` 禁止 `halo_uv = true + LANCZOS3`）以及未来 BC7 压缩大图瓦片切换路线 B（`2048²`/`4096²` + `504+4×2=512`）红线，统一由 [ADR-0120](./0120-unified-texture-atlas-packing-vram-accounting-and-bleeding-governance.md) 治理；当前纯 RGBA8 阶段继续沿用本 ADR 的 `512+4px` Halo 逻辑瓦片契约。

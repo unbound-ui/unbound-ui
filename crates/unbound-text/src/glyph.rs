@@ -1820,6 +1820,56 @@ fn pad_r8(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
     out
 }
 
+/// 单趟 8-邻域 Alpha Bleeding：将非透明边缘像素 RGB 外扩至相邻 `a == 0` 透明像素（保持 `a = 0`）。
+///
+/// 与 `unbound-icons` 的 `apply_alpha_bleeding_1pass` 保持同源契约，防止彩色 Emoji 在非 1:1 缩放下
+/// 经双线性采样跨透明边缘插值出 `[0, 0, 0]` 暗边伪影（ADR-0120）。
+fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let snapshot = rgba.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            if snapshot[idx + 3] != 0 {
+                continue;
+            }
+            let mut sum_r: u32 = 0;
+            let mut sum_g: u32 = 0;
+            let mut sum_b: u32 = 0;
+            let mut count: u32 = 0;
+
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h - 1);
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    if ny == y && nx == x {
+                        continue;
+                    }
+                    let nidx = (ny * w + nx) * 4;
+                    if snapshot[nidx + 3] > 0 {
+                        sum_r += u32::from(snapshot[nidx]);
+                        sum_g += u32::from(snapshot[nidx + 1]);
+                        sum_b += u32::from(snapshot[nidx + 2]);
+                        count += 1;
+                    }
+                }
+            }
+            if let Some(nz) = core::num::NonZeroU32::new(count) {
+                rgba[idx] = (sum_r / nz) as u8;
+                rgba[idx + 1] = (sum_g / nz) as u8;
+                rgba[idx + 2] = (sum_b / nz) as u8;
+                rgba[idx + 3] = 0;
+            }
+        }
+    }
+}
+
 fn pad_rgba(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
     let pw = w + pad * 2;
     let ph = h + pad * 2;
@@ -1829,6 +1879,7 @@ fn pad_rgba(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
         let src_off = (y * w * 4) as usize;
         out[dst..dst + (w * 4) as usize].copy_from_slice(&src[src_off..src_off + (w * 4) as usize]);
     }
+    apply_alpha_bleeding_1pass(&mut out, pw, ph);
     out
 }
 
@@ -2641,5 +2692,64 @@ mod tests {
         assert!(!has_fvar_table(&ttc, 2));
         assert!(!has_fvar_table(&[], 0));
         assert!(!has_fvar_table(b"not-a-font", 0));
+    }
+
+    /// 彩色 Emoji 经 `pad_rgba` 填充后必须执行 1-pass alpha-bleeding：
+    /// 紧邻非透明像素的透明边距与内部透明孔洞继承 8-邻域非透明像素平均 RGB 且保持 `alpha == 0`，
+    /// 消除非 1:1 缩放下的双线性暗边伪影。
+    #[test]
+    fn color_glyph_padding_applies_1pass_alpha_bleeding() {
+        // 构造 3x1 彩色位图：[红(a=255), 透明(a=0), 绿(a=255)]，字形级 padding = 2 -> 输出 7x5。
+        let src: Vec<u8> = vec![
+            240, 20, 40, 255, // (0,0) 红
+            0, 0, 0, 0, // (1,0) 内部透明孔洞
+            40, 220, 80, 255, // (2,0) 绿
+        ];
+        let mut cache = GlyphCache::new();
+        assert_eq!(
+            cache.padding, 2,
+            "GlyphCache glyph-level padding must remain 2 px"
+        );
+        let key = GlyphKey::styled(77, 24.0, 0, false, 1, 400, false);
+        let resolved = cache
+            .commit_raster(key, 24.0, 3, 1, 0.0, 20.0, true, src, false)
+            .expect("commit color glyph");
+        assert!(resolved.color);
+        assert_eq!(resolved.slot.w, 7);
+        assert_eq!(resolved.slot.h, 5);
+
+        let updates = cache.take_updates();
+        assert_eq!(updates.len(), 1);
+        let update = &updates[0];
+        assert_eq!(update.target, AtlasTarget::Color);
+        assert_eq!((update.width, update.height), (7, 5));
+
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * update.width + x) * 4) as usize;
+            [
+                update.data[i],
+                update.data[i + 1],
+                update.data[i + 2],
+                update.data[i + 3],
+            ]
+        };
+
+        // 原始不透明像素保持不变（位于 y=2, x=2 与 x=4）。
+        assert_eq!(px(2, 2), [240, 20, 40, 255]);
+        assert_eq!(px(4, 2), [40, 220, 80, 255]);
+
+        // 内部透明像素 (3,2) 同时邻接红与绿，应取均值且保持 alpha == 0。
+        assert_eq!(px(3, 2), [140, 120, 60, 0]);
+
+        // 紧邻红色像素 (2,2) 的外侧透明边距像素 (1,2) 与 (2,1) 应继承红色 RGB 且 alpha == 0。
+        assert_eq!(px(1, 2), [240, 20, 40, 0]);
+        assert_eq!(px(2, 1), [240, 20, 40, 0]);
+
+        // 紧邻绿色像素 (4,2) 的外侧透明边距像素 (5,2) 与 (4,3) 应继承绿色 RGB 且 alpha == 0。
+        assert_eq!(px(5, 2), [40, 220, 80, 0]);
+        assert_eq!(px(4, 3), [40, 220, 80, 0]);
+
+        // 距离非透明像素 2 px 的最外层角点 (0,0) 在 1-pass 下保持全零。
+        assert_eq!(px(0, 0), [0, 0, 0, 0]);
     }
 }

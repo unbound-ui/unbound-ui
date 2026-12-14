@@ -78,3 +78,7 @@
 
 - **实证收益**：规整宽高密度静态负载（200 张）显存占用降低 **33.3%**（12 页 / 48 MiB → 8 页 / 32 MiB，有效像素利用率约 **93.2%**），动态滚动 Churn 稳态降至 **4 页**（-33.3%）；通用任意 4px 对齐尺寸静态负载（200 张）显存占用降低 **20.0%**（5 页 / 20 MiB → 4 页 / 16 MiB，利用率约 **73.3%**）。
 - **已否决备选**：32px 细粒度水平货架（货架增殖导致小负载页数倒挂）、纯垂直宽列池（通用任意宽度负载退化回基线）、`MaxRects_BSSF`（动态 Churn 释放存在组合爆炸风险）、`Skyline_BL_Waste`（动态 Churn 严重退化）、可变小页阶梯 `1024→2048`（小目录显存反增且纯 `1024` 使 Bindless 槽位暴增 4 倍）。
+
+## 后续演进交叉引用（2026-12-14）
+
+`Bc7Atlas` 向页内双轴装箱（`S5_DualAxis_Shared2048`：精确宽列 + 精确高行 + Guillotine BSSF）、活跃页按档位条带索引与最大空闲矩形面积缓存、非 4 倍数内容离线 edge-replicate 规范、`Non-CLAMP_TO_EDGE => subrect_tile` 回归护栏以及跨五大图集统一显存记账与采样零渗色治理，详见顶层 [ADR-0120](./0120-unified-texture-atlas-packing-vram-accounting-and-bleeding-governance.md)。
