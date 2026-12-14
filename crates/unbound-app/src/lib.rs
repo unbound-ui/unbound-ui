@@ -18967,6 +18967,8 @@ impl<A: Application> AppRuntime<A> {
             effective_scale: self.ctx.effective_scale(),
             scale_osd_remaining: 0.0,
             font_scale: self.ctx.font_scale(),
+            shimmer_phase: 0.0,
+            spinner_phase: 0.0,
         };
 
         let mut sb_view = ViewBuilder {
