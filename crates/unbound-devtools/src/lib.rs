@@ -92,6 +92,9 @@ pub use widget_adapter::{
     estimate_headless_text_width, is_cjk_wide_char, measure_text_line,
 };
 
+/// Elements 元素树单行高度（像素，与 `emit.rs::TREE_ROW_HEIGHT` 保持一致）。
+pub const DEVTOOLS_TREE_ROW_HEIGHT: f32 = 24.0;
+
 /// DevTools 面板顶层焦点作用域与各面板搜索/过滤输入框的稳定焦点标识。
 pub const DEVTOOLS_FOCUS_SCOPE_ID: unbound_input::ScopeId =
     unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0001);
@@ -110,6 +113,42 @@ pub const DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID: unbound_input::FocusId =
 /// VRAM 面板显存搜索框焦点标识。
 pub const DEVTOOLS_VRAM_SEARCH_FOCUS_ID: unbound_input::FocusId =
     unbound_input::FocusId::new(0xDE07_0001_0000_0005);
+/// Elements 元素树地标焦点作用域。
+pub const DEVTOOLS_ELEMENTS_TREE_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0010);
+/// Elements 虚拟化元素树容器级单焦点标识（配合 `ActiveDescendant` + `BringIntoView`）。
+pub const DEVTOOLS_ELEMENTS_TREE_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0010);
+/// Elements 详情区地标焦点作用域（涵盖子 Tab、伪状态、盒模型与事件列表）。
+pub const DEVTOOLS_ELEMENTS_DETAIL_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0011);
+/// Elements 详情子 Tab 条水平 `Roving` 焦点作用域。
+pub const DEVTOOLS_ELEMENTS_TABS_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0012);
+/// Elements Styles 页签四层盒模型图示焦点标识。
+pub const DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0013);
+/// Elements Events & Health 页签事件列表容器级单焦点标识。
+pub const DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0014);
+/// Performance 子视图 Tab 条水平 `Roving` 焦点作用域。
+pub const DEVTOOLS_PERF_TABS_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0020);
+/// Performance 主工作区/Pass/图元列表地标焦点作用域。
+pub const DEVTOOLS_PERF_LIST_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0021);
+/// Performance 主工作区/Pass/图元列表容器级单焦点标识。
+pub const DEVTOOLS_PERF_LIST_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0021);
+/// Console 级别与来源筛选芯片水平 `Roving` 焦点作用域。
+pub const DEVTOOLS_CONSOLE_CHIPS_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0030);
+/// Console 日志列表地标焦点作用域。
+pub const DEVTOOLS_CONSOLE_LIST_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0031);
+/// Console 虚拟化日志列表容器级单焦点标识（配合 `ActiveDescendant` + `BringIntoView`）。
+pub const DEVTOOLS_CONSOLE_LIST_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0031);
 
 /// 判断指定焦点标识是否归属 DevTools 面板或其任一子控件。
 #[must_use]
@@ -123,6 +162,11 @@ pub const fn is_devtools_focus_id(id: unbound_input::FocusId) -> bool {
             | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
             | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
             | DEVTOOLS_FRAME_SEARCH_FOCUS_ID
+            | DEVTOOLS_ELEMENTS_TREE_FOCUS_ID
+            | DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID
+            | DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID
+            | DEVTOOLS_PERF_LIST_FOCUS_ID
+            | DEVTOOLS_CONSOLE_LIST_FOCUS_ID
     ) || ((raw & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE)
 }
 
@@ -3727,6 +3771,12 @@ pub enum DevToolsAction {
     ClearConsoleSearch,
     /// 选中控制台指定序列号日志行（`extend = true` 表示 Shift 区间多选）。
     SelectConsoleLine { seq: u64, extend: bool },
+    /// `PrimaryMod+Click` 离散切换单条控制台日志行的选中态。
+    ToggleConsoleLineSelection(u64),
+    /// 切换 DevTools 外壳 `?` 快捷键速查浮层。
+    ToggleShortcutsOverlay,
+    /// 关闭 DevTools 外壳 `?` 快捷键速查浮层。
+    CloseShortcutsOverlay,
     /// 复制当前选中的控制台日志行。
     CopyConsoleSelection,
     /// 复制当前全部过滤后的控制台日志行。
@@ -4084,6 +4134,13 @@ pub enum DevToolsContextTarget {
         /// 目标文本跨度编号。
         span_id: u32,
     },
+    /// Performance 面板主工作区或列表项。
+    PerformanceWorkspace,
+    /// Console 面板日志行或日志视口。
+    ConsoleLog {
+        /// 右键命中的日志行序列号（空视口区域右键时为 `None`）。
+        seq: Option<u64>,
+    },
 }
 
 /// DevTools 右键菜单语义动作枚举。
@@ -4125,6 +4182,28 @@ pub enum DevToolsContextAction {
     CopyTabSummary,
     /// 跳转至 `Frame` 面板定位当前 UI 节点对应的绘制事件。
     LocateInFrame,
+    /// Performance 右键菜单：开始或停止录制。
+    PerfToggleRecording,
+    /// Performance 右键菜单：抓取当前帧。
+    PerfCaptureFrame,
+    /// Performance 右键菜单：刷新内存与显存拓扑。
+    PerfRefreshVram,
+    /// Performance 右键菜单：打开 VRAM 显存检查器。
+    PerfOpenVramInspector,
+    /// Performance 右键菜单：跳转至当前选中图元对应的 UI 元素。
+    PerfJumpToElement,
+    /// Console 右键菜单：复制当前选中日志行。
+    ConsoleCopySelected,
+    /// Console 右键菜单：复制全部可见日志。
+    ConsoleCopyAll,
+    /// Console 右键菜单：清空控制台日志。
+    ConsoleClear,
+    /// Console 右键菜单：切换自动跟随底部。
+    ConsoleToggleFollowTail,
+    /// Console 右键菜单：切换自动折行。
+    ConsoleToggleWrap,
+    /// Console 右键菜单：切换时间戳显示。
+    ConsoleToggleTimestamps,
 }
 
 impl DevToolsContextAction {
@@ -4150,6 +4229,17 @@ impl DevToolsContextAction {
             Self::CopyProperty => strings.menu_copy_property,
             Self::CopyTabSummary => strings.menu_copy_tab_summary,
             Self::LocateInFrame => strings.menu_locate_in_frame,
+            Self::PerfToggleRecording => strings.menu_perf_start_recording,
+            Self::PerfCaptureFrame => strings.menu_perf_capture_frame,
+            Self::PerfRefreshVram => strings.menu_perf_refresh_vram,
+            Self::PerfOpenVramInspector => strings.menu_perf_open_vram,
+            Self::PerfJumpToElement => strings.menu_perf_jump_to_element,
+            Self::ConsoleCopySelected => strings.menu_console_copy_selected,
+            Self::ConsoleCopyAll => strings.menu_console_copy_all,
+            Self::ConsoleClear => strings.menu_console_clear,
+            Self::ConsoleToggleFollowTail => strings.menu_console_toggle_follow,
+            Self::ConsoleToggleWrap => strings.menu_console_toggle_wrap,
+            Self::ConsoleToggleTimestamps => strings.menu_console_toggle_timestamps,
         }
     }
 }
@@ -4295,6 +4385,14 @@ pub struct DevToolsState {
     pub console_selection_anchor_seq: Option<u64>,
     /// Console 当前选中行的焦点序列号（与锚点构成多选区间）。
     pub console_selection_focus_seq: Option<u64>,
+    /// Console `PrimaryMod+Click` 离散多选序列号集合（与区间选区协同工作）。
+    pub console_selected_seqs: std::collections::BTreeSet<u64>,
+    /// Elements Events 页签键盘导航当前选中事件下标（对应 `snapshot.event_trace` 原始下标）。
+    pub selected_event_index: Option<usize>,
+    /// Performance 主工作区键盘导航选中条目下标（用于 Timeline/MemoryVram 容器级焦点导航）。
+    pub perf_selected_item_index: Option<usize>,
+    /// DevTools 外壳 `?` 快捷键速查浮层开关（接入 `DevToolsOverlaySession`）。
+    pub shortcuts_overlay_open: bool,
     /// 上次在 Console 面板查看过的最大 `seq`（用于计算未读错误/警告徽标）。
     pub console_last_seen_seq: u64,
     /// 是否正在拖拽调整抽屉尺寸。
@@ -4394,6 +4492,10 @@ impl DevToolsState {
             console_show_timestamps: true,
             console_selection_anchor_seq: None,
             console_selection_focus_seq: None,
+            console_selected_seqs: std::collections::BTreeSet::new(),
+            selected_event_index: None,
+            perf_selected_item_index: None,
+            shortcuts_overlay_open: false,
             console_last_seen_seq: 0,
             resizing: false,
             top_inset: 0.0,
@@ -4754,6 +4856,42 @@ impl DevToolsState {
         }
     }
 
+    /// 判断给定 Console 日志序列号当前是否处于选中态（兼容 `Shift` 连续区间与 `PrimaryMod+Click` 离散多选）。
+    #[must_use]
+    pub fn console_is_seq_selected(&self, seq: u64) -> bool {
+        if !self.console_selected_seqs.is_empty() {
+            return self.console_selected_seqs.contains(&seq);
+        }
+        self.console_selected_seq_range()
+            .is_some_and(|(lo, hi)| seq >= lo && seq <= hi)
+    }
+
+    /// 返回当前是否存在任意 Console 选中行。
+    #[must_use]
+    pub fn console_has_selection(&self) -> bool {
+        !self.console_selected_seqs.is_empty() || self.console_selected_seq_range().is_some()
+    }
+
+    /// `PrimaryMod+Click` 离散切换单条 Console 日志行的选中态。
+    pub fn toggle_console_line_selection(&mut self, seq: u64) {
+        if self.console_selected_seqs.is_empty() {
+            if let Some((lo, hi)) = self.console_selected_seq_range() {
+                for s in lo..=hi {
+                    self.console_selected_seqs.insert(s);
+                }
+            }
+        }
+        if !self.console_selected_seqs.remove(&seq) {
+            self.console_selected_seqs.insert(seq);
+        }
+        self.console_selection_focus_seq = Some(seq);
+        if self.console_selection_anchor_seq.is_none() {
+            self.console_selection_anchor_seq = Some(seq);
+        }
+        self.console_search_focused = false;
+        self.panel_has_focus = true;
+    }
+
     /// 将单条控制台日志格式化为纯文本复制行（剥离 ANSI 控制序列）。
     #[must_use]
     pub fn format_console_entry_plain(&self, entry: &DevToolsConsoleEntry) -> String {
@@ -5071,6 +5209,128 @@ impl DevToolsState {
             return true;
         }
         false
+    }
+
+    /// Elements 树键盘 `Home` 跳转（选中首条可见行）。
+    pub fn navigate_tree_home(&mut self, snapshot: &DevToolsSnapshot) -> bool {
+        let visible = self.visible_tree_row_indices(&snapshot.nodes);
+        let Some(&first_idx) = visible.first() else {
+            return false;
+        };
+        let target_key = snapshot.nodes[first_idx].key;
+        if self.selected_key == Some(target_key) {
+            return false;
+        }
+        self.selected_key = Some(target_key);
+        self.pick_mode = DevToolsPickMode::Off;
+        true
+    }
+
+    /// Elements 树键盘 `End` 跳转（选中末条可见行）。
+    pub fn navigate_tree_end(&mut self, snapshot: &DevToolsSnapshot) -> bool {
+        let visible = self.visible_tree_row_indices(&snapshot.nodes);
+        let Some(&last_idx) = visible.last() else {
+            return false;
+        };
+        let target_key = snapshot.nodes[last_idx].key;
+        if self.selected_key == Some(target_key) {
+            return false;
+        }
+        self.selected_key = Some(target_key);
+        self.pick_mode = DevToolsPickMode::Off;
+        true
+    }
+
+    /// Elements 树键盘 `PageUp` 翻页跳转（向上跨越 `page_rows` 行并钳制至首行）。
+    pub fn navigate_tree_page_up(&mut self, snapshot: &DevToolsSnapshot, page_rows: usize) -> bool {
+        let visible = self.visible_tree_row_indices(&snapshot.nodes);
+        if visible.is_empty() {
+            return false;
+        }
+        let step = page_rows.max(1);
+        let cur = self
+            .selected_key
+            .and_then(|key| {
+                visible
+                    .iter()
+                    .position(|&idx| snapshot.nodes[idx].key == key)
+            })
+            .unwrap_or(0);
+        let next = cur.saturating_sub(step);
+        let target_key = snapshot.nodes[visible[next]].key;
+        if self.selected_key == Some(target_key) {
+            return false;
+        }
+        self.selected_key = Some(target_key);
+        self.pick_mode = DevToolsPickMode::Off;
+        true
+    }
+
+    /// Elements 树键盘 `PageDown` 翻页跳转（向下跨越 `page_rows` 行并钳制至末行）。
+    pub fn navigate_tree_page_down(
+        &mut self,
+        snapshot: &DevToolsSnapshot,
+        page_rows: usize,
+    ) -> bool {
+        let visible = self.visible_tree_row_indices(&snapshot.nodes);
+        if visible.is_empty() {
+            return false;
+        }
+        let step = page_rows.max(1);
+        let cur = self
+            .selected_key
+            .and_then(|key| {
+                visible
+                    .iter()
+                    .position(|&idx| snapshot.nodes[idx].key == key)
+            })
+            .unwrap_or(0);
+        let next = (cur + step).min(visible.len() - 1);
+        let target_key = snapshot.nodes[visible[next]].key;
+        if self.selected_key == Some(target_key) {
+            return false;
+        }
+        self.selected_key = Some(target_key);
+        self.pick_mode = DevToolsPickMode::Off;
+        true
+    }
+
+    /// 布局后 `BringIntoView`：确保当前选中的 Elements 树行滚动进入树区可见视口。
+    pub fn ensure_selected_tree_visible(
+        &mut self,
+        snapshot: &DevToolsSnapshot,
+        viewport_height: f32,
+    ) {
+        if viewport_height <= 1.0 {
+            return;
+        }
+        let Some(selected_key) = self.selected_key else {
+            return;
+        };
+        let visible = self.visible_tree_row_indices(&snapshot.nodes);
+        let Some(row_pos) = visible
+            .iter()
+            .position(|&idx| snapshot.nodes[idx].key == selected_key)
+        else {
+            return;
+        };
+        let row_top = row_pos as f32 * DEVTOOLS_TREE_ROW_HEIGHT;
+        let row_bottom = row_top + DEVTOOLS_TREE_ROW_HEIGHT;
+        let scroll_y = self.tree_scroll.offset().y;
+        let content_h = visible.len() as f32 * DEVTOOLS_TREE_ROW_HEIGHT + 8.0;
+        let max_scroll = (content_h - viewport_height).max(0.0);
+        let next_y = if row_top < scroll_y {
+            row_top
+        } else if row_bottom > scroll_y + viewport_height {
+            row_bottom - viewport_height
+        } else {
+            scroll_y
+        }
+        .clamp(0.0, max_scroll);
+        if (next_y - scroll_y).abs() > 0.5 {
+            self.tree_scroll
+                .set_offset_unclamped(Vec2::new(0.0, next_y));
+        }
     }
 
     /// 切换当前选中节点的实时隐藏覆写（对应 Chrome DevTools `H` 键）；未选中节点返回 `false`。
@@ -5417,6 +5677,7 @@ impl DevToolsState {
                 self.console_scroll.set_offset_unclamped(Vec2::ZERO);
                 self.console_selection_anchor_seq = None;
                 self.console_selection_focus_seq = None;
+                self.console_selected_seqs.clear();
             }
             DevToolsAction::ToggleConsoleFollowTail => {
                 self.console_follow_tail = !self.console_follow_tail;
@@ -5451,6 +5712,7 @@ impl DevToolsState {
                 self.console_search_edit.set_text("");
             }
             DevToolsAction::SelectConsoleLine { seq, extend } => {
+                self.console_selected_seqs.clear();
                 if extend {
                     if self.console_selection_anchor_seq.is_none() {
                         self.console_selection_anchor_seq = Some(seq);
@@ -5462,6 +5724,20 @@ impl DevToolsState {
                 }
                 self.console_search_focused = false;
                 self.panel_has_focus = true;
+            }
+            DevToolsAction::ToggleConsoleLineSelection(seq) => {
+                self.toggle_console_line_selection(seq);
+            }
+            DevToolsAction::ToggleShortcutsOverlay => {
+                self.shortcuts_overlay_open = !self.shortcuts_overlay_open;
+                if self.shortcuts_overlay_open {
+                    self.close_context_menu();
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                }
+            }
+            DevToolsAction::CloseShortcutsOverlay => {
+                self.shortcuts_overlay_open = false;
             }
             DevToolsAction::CopyConsoleSelection | DevToolsAction::CopyConsoleAll => {}
             DevToolsAction::OpenVramInspector {
@@ -6105,6 +6381,107 @@ impl DevToolsState {
             open: true,
             anchor,
             target: Some(DevToolsContextTarget::DetailSpan { span_id }),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 针对 Performance 面板打开独立右键上下文菜单（接入 `DevToolsOverlaySession`）。
+    pub fn open_performance_context_menu(
+        &mut self,
+        anchor: Vec2,
+        is_recording: bool,
+        has_jump_element: bool,
+    ) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.shortcuts_overlay_open = false;
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let record_label = if is_recording {
+            strings.menu_perf_stop_recording
+        } else {
+            strings.menu_perf_start_recording
+        };
+        let items = vec![
+            DevToolsContextMenuItem {
+                action: DevToolsContextAction::PerfToggleRecording,
+                label: record_label.to_owned(),
+                enabled: true,
+                separator_before: false,
+            },
+            DevToolsContextMenuItem {
+                action: DevToolsContextAction::PerfCaptureFrame,
+                label: strings.menu_perf_capture_frame.to_owned(),
+                enabled: true,
+                separator_before: false,
+            },
+            DevToolsContextMenuItem {
+                action: DevToolsContextAction::PerfRefreshVram,
+                label: strings.menu_perf_refresh_vram.to_owned(),
+                enabled: true,
+                separator_before: false,
+            },
+            DevToolsContextMenuItem {
+                action: DevToolsContextAction::PerfOpenVramInspector,
+                label: strings.menu_perf_open_vram.to_owned(),
+                enabled: true,
+                separator_before: true,
+            },
+            DevToolsContextMenuItem {
+                action: DevToolsContextAction::PerfJumpToElement,
+                label: strings.menu_perf_jump_to_element.to_owned(),
+                enabled: has_jump_element,
+                separator_before: false,
+            },
+        ];
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::PerformanceWorkspace),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 针对 Console 面板日志行或视口打开独立右键上下文菜单（接入 `DevToolsOverlaySession`）。
+    pub fn open_console_context_menu(
+        &mut self,
+        seq: Option<u64>,
+        anchor: Vec2,
+        has_selection: bool,
+    ) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.shortcuts_overlay_open = false;
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+        let items = vec![
+            make(
+                DevToolsContextAction::ConsoleCopySelected,
+                has_selection || seq.is_some(),
+                false,
+            ),
+            make(DevToolsContextAction::ConsoleCopyAll, true, false),
+            make(DevToolsContextAction::ConsoleClear, true, true),
+            make(DevToolsContextAction::ConsoleToggleFollowTail, true, true),
+            make(DevToolsContextAction::ConsoleToggleWrap, true, false),
+            make(DevToolsContextAction::ConsoleToggleTimestamps, true, false),
+        ];
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::ConsoleLog { seq }),
             items,
             hovered_index: None,
             menu_rect: Rect::ZERO,

@@ -259,10 +259,11 @@ pub(super) fn finalize_devtools_focus_payload(
     };
 
     let mut declared_ids = vec![super::DEVTOOLS_PANEL_FOCUS_ID];
-    let mut push_search_node = |payload: &mut FocusPayload,
-                                focus_id: unbound_input::FocusId,
-                                rect: Option<Rect>,
-                                clip_rect: Option<Rect>| {
+    let push_search_node = |payload: &mut FocusPayload,
+                            declared_ids: &mut Vec<unbound_input::FocusId>,
+                            focus_id: unbound_input::FocusId,
+                            rect: Option<Rect>,
+                            clip_rect: Option<Rect>| {
         declared_ids.push(focus_id);
         payload.push_node(
             unbound_input::FocusNode::new(focus_id)
@@ -285,37 +286,109 @@ pub(super) fn finalize_devtools_focus_payload(
             });
             push_search_node(
                 &mut payload,
+                &mut declared_ids,
                 super::DEVTOOLS_SEARCH_FOCUS_ID,
                 search_rect,
                 None,
             );
 
-            if state.active_tab == DevToolsTab::StylesAndLayout
-                && let Some(filter_rect) = find_hit_rect(super::devtools_style_filter_box_key())
-            {
-                let clip = (layout.detail_rect.size.x > 1.0 && layout.detail_rect.size.y > 1.0)
-                    .then_some(layout.detail_rect);
-                push_search_node(
-                    &mut payload,
-                    super::DEVTOOLS_STYLE_FILTER_FOCUS_ID,
-                    Some(filter_rect),
-                    clip,
+            // Elements 元素树地标分区：虚拟列表容器级单 FocusNode（配合 ActiveDescendant + BringIntoView）。
+            if layout.tree_rect.size.x > 1.0 && layout.tree_rect.size.y > 1.0 {
+                payload.begin_scope(
+                    unbound_input::FocusScope::new(super::DEVTOOLS_ELEMENTS_TREE_SCOPE_ID)
+                        .with_landmark(true),
                 );
+                declared_ids.push(super::DEVTOOLS_ELEMENTS_TREE_FOCUS_ID);
+                payload.push_node(unbound_input::FocusNode::new(
+                    super::DEVTOOLS_ELEMENTS_TREE_FOCUS_ID,
+                ));
+                payload.push_visual(
+                    super::DEVTOOLS_ELEMENTS_TREE_FOCUS_ID,
+                    unbound_widgets::FocusVisualSpec::new(layout.tree_rect, 2.0),
+                    None,
+                );
+                payload.end_scope();
+            }
+
+            // Elements 详情区地标分区（涵盖样式过滤框、盒模型与事件列表容器）。
+            if layout.detail_rect.size.x > 1.0 && layout.detail_rect.size.y > 1.0 {
+                payload.begin_scope(
+                    unbound_input::FocusScope::new(super::DEVTOOLS_ELEMENTS_DETAIL_SCOPE_ID)
+                        .with_landmark(true),
+                );
+                let clip = Some(layout.detail_rect);
+                if state.active_tab == DevToolsTab::StylesAndLayout {
+                    if let Some(filter_rect) = find_hit_rect(super::devtools_style_filter_box_key())
+                    {
+                        push_search_node(
+                            &mut payload,
+                            &mut declared_ids,
+                            super::DEVTOOLS_STYLE_FILTER_FOCUS_ID,
+                            Some(filter_rect),
+                            clip,
+                        );
+                    }
+                    declared_ids.push(super::DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID);
+                    payload.push_node(
+                        unbound_input::FocusNode::new(super::DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID)
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                    if child_payload
+                        .find_visual(super::DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID)
+                        .is_none()
+                    {
+                        payload.push_visual(
+                            super::DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID,
+                            unbound_widgets::FocusVisualSpec::new(layout.detail_rect, 4.0),
+                            clip,
+                        );
+                    }
+                } else if state.active_tab == DevToolsTab::EventsAndHealth {
+                    declared_ids.push(super::DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID);
+                    payload.push_node(unbound_input::FocusNode::new(
+                        super::DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
+                    ));
+                    payload.push_visual(
+                        super::DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
+                        unbound_widgets::FocusVisualSpec::new(layout.detail_rect, 2.0),
+                        clip,
+                    );
+                }
+                payload.end_scope();
             }
         }
         DevToolsPanel::Console => {
             let console_search_rect = find_hit_rect(super::devtools_console_search_box_key());
             push_search_node(
                 &mut payload,
+                &mut declared_ids,
                 super::DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
                 console_search_rect,
                 None,
             );
+            // Console 虚拟化日志列表地标分区：容器级单 FocusNode（配合 ActiveDescendant + BringIntoView）。
+            if layout.detail_rect.size.x > 1.0 && layout.detail_rect.size.y > 1.0 {
+                payload.begin_scope(
+                    unbound_input::FocusScope::new(super::DEVTOOLS_CONSOLE_LIST_SCOPE_ID)
+                        .with_landmark(true),
+                );
+                declared_ids.push(super::DEVTOOLS_CONSOLE_LIST_FOCUS_ID);
+                payload.push_node(unbound_input::FocusNode::new(
+                    super::DEVTOOLS_CONSOLE_LIST_FOCUS_ID,
+                ));
+                payload.push_visual(
+                    super::DEVTOOLS_CONSOLE_LIST_FOCUS_ID,
+                    unbound_widgets::FocusVisualSpec::new(layout.detail_rect, 2.0),
+                    None,
+                );
+                payload.end_scope();
+            }
         }
         DevToolsPanel::Vram => {
             let vram_search_rect = find_hit_rect(super::devtools_vram_search_box_key());
             push_search_node(
                 &mut payload,
+                &mut declared_ids,
                 super::DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
                 vram_search_rect,
                 None,
@@ -325,6 +398,7 @@ pub(super) fn finalize_devtools_focus_payload(
             let frame_search_rect = find_hit_rect(super::devtools_frame_search_box_key());
             push_search_node(
                 &mut payload,
+                &mut declared_ids,
                 super::DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
                 frame_search_rect,
                 None,
@@ -332,6 +406,23 @@ pub(super) fn finalize_devtools_focus_payload(
         }
         DevToolsPanel::Performance => {
             // Performance 面板无专属搜索框，严禁发射其他隐藏面板的搜索框节点。
+            // 声明 Performance 主工作区/Pass/图元列表容器级单焦点地标。
+            if layout.detail_rect.size.x > 1.0 && layout.detail_rect.size.y > 1.0 {
+                payload.begin_scope(
+                    unbound_input::FocusScope::new(super::DEVTOOLS_PERF_LIST_SCOPE_ID)
+                        .with_landmark(true),
+                );
+                declared_ids.push(super::DEVTOOLS_PERF_LIST_FOCUS_ID);
+                payload.push_node(unbound_input::FocusNode::new(
+                    super::DEVTOOLS_PERF_LIST_FOCUS_ID,
+                ));
+                payload.push_visual(
+                    super::DEVTOOLS_PERF_LIST_FOCUS_ID,
+                    unbound_widgets::FocusVisualSpec::new(layout.detail_rect, 2.0),
+                    None,
+                );
+                payload.end_scope();
+            }
         }
     }
 
@@ -990,6 +1081,16 @@ fn emit_devtools_panel_inner(
             );
         }
 
+        if state.shortcuts_overlay_open {
+            emit_shortcuts_overlay(
+                state,
+                layout.panel_rect,
+                z_handle + 26,
+                &mut out,
+                &mut emitter,
+            );
+        }
+
         let focus_payload =
             finalize_devtools_focus_payload(&layout, state, &out, emitter.focus_payload);
         return DevToolsPanelOutput {
@@ -1103,9 +1204,33 @@ fn emit_devtools_panel_inner(
             );
         }
 
+        let (context_menu_rect, context_menu_item_rects) =
+            if state.context_menu.open && !state.context_menu.items.is_empty() {
+                emit_context_menu(
+                    &state.context_menu,
+                    snapshot.viewport,
+                    z_handle + 24,
+                    &mut out,
+                    &mut emitter,
+                )
+            } else {
+                (Rect::ZERO, Vec::new())
+            };
+
+        if state.shortcuts_overlay_open {
+            emit_shortcuts_overlay(
+                state,
+                layout.panel_rect,
+                z_handle + 26,
+                &mut out,
+                &mut emitter,
+            );
+        }
+
         if !state.dock_menu_open
             && !state.target_menu_open
             && !state.context_menu.open
+            && !state.shortcuts_overlay_open
             && let Some(hovered_key) = state.hovered_key
             && let Some(&(_, anchor_rect, label)) =
                 tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
@@ -1133,8 +1258,8 @@ fn emit_devtools_panel_inner(
             tree_content_height: 0.0,
             detail_content_height: perf_content_height,
             selectable_spans: emitter.spans,
-            context_menu_rect: Rect::ZERO,
-            context_menu_item_rects: Vec::new(),
+            context_menu_rect,
+            context_menu_item_rects,
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
             preview_slots: [None, None],
@@ -1298,10 +1423,21 @@ fn emit_devtools_panel_inner(
             (Rect::ZERO, Vec::new())
         };
 
+    if state.shortcuts_overlay_open {
+        emit_shortcuts_overlay(
+            state,
+            layout.panel_rect,
+            z_handle + 26,
+            &mut out,
+            &mut emitter,
+        );
+    }
+
     // 14. 轻量 Fluent 2 浮动 Tooltip（仅在无下拉/右键菜单展开且悬停顶栏或搜索栏图标按钮时显示）。
     if !state.dock_menu_open
         && !state.target_menu_open
         && !state.context_menu.open
+        && !state.shortcuts_overlay_open
         && let Some(hovered_key) = state.hovered_key
         && let Some(&(_, anchor_rect, label)) =
             tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
@@ -4265,6 +4401,15 @@ fn emit_tab_bar(
     };
     emitter.focus_payload.extend(tabs_fp);
 
+    emitter.focus_payload.begin_scope(
+        unbound_input::FocusScope::new(super::DEVTOOLS_ELEMENTS_TABS_SCOPE_ID).with_roving(
+            unbound_input::RovingPolicy::Linear {
+                orientation: unbound_input::RovingOrientation::Horizontal,
+                wrap: true,
+                activation: unbound_input::RovingActivation::ManualActivate,
+            },
+        ),
+    );
     for (i, tab) in DevToolsTab::ALL.iter().copied().enumerate() {
         let x = tab_bar_rect.origin.x + (i as f32) * tab_w;
         let rect = Rect::new(x, tab_bar_rect.origin.y, tab_w, tab_bar_rect.size.y);
@@ -4307,6 +4452,7 @@ fn emit_tab_bar(
             None,
         );
     }
+    emitter.focus_payload.end_scope();
 }
 
 /// 发射当前激活详情标签页的可滚动内容区。
@@ -4598,9 +4744,14 @@ fn emit_styles_tab(
         y += FORCE_STATE_BAR_HEIGHT + 6.0;
     }
 
-    // 1. 四层盒模型嵌套矩形图。
+    // 1. 四层盒模型嵌套矩形图（附着精确焦点环几何）。
     let diagram_rect = Rect::new(x, y, w, BOX_MODEL_DIAGRAM_HEIGHT);
     if rect_intersects_y(diagram_rect, *detail_rect) {
+        emitter.focus_payload.push_visual(
+            super::DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID,
+            unbound_widgets::FocusVisualSpec::new(diagram_rect, 4.0),
+            Some(*detail_rect),
+        );
         emit_box_model_diagram(
             diagram_rect,
             &detail.box_model,
@@ -6413,6 +6564,125 @@ pub fn compute_char_x_offsets(
 }
 
 /// 在 `DEBUG_LAYER` 顶层通过原生不透明 `Menu` 发射上下文菜单，自动测宽与视口边界夹紧。
+/// 发射 DevTools 外壳 `?` 快捷键速查浮层（渲染于 `DEBUG_LAYER`，零宿主 `UiWorld` 污染）。
+fn emit_shortcuts_overlay(
+    state: &DevToolsState,
+    panel_rect: Rect,
+    z_base: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    if panel_rect.size.x < 120.0 || panel_rect.size.y < 100.0 {
+        return;
+    }
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let rows: [(&str, &str); 9] = [
+        ("Ctrl+[ / Ctrl+]", "Switch DevTools panel"),
+        ("F6 / Tab", "Cycle panel landmarks & controls"),
+        ("?", "Toggle shortcuts cheat-sheet"),
+        ("Ctrl+F", "Focus active panel search"),
+        ("H", "Hide / show selected element (Elements)"),
+        (
+            "Home / End / PgUp / PgDn",
+            "Jump in Elements / Performance / Console",
+        ),
+        (
+            "Ctrl+E / Ctrl+Shift+F / Ctrl+R",
+            "Record / Capture / Refresh (Performance)",
+        ),
+        (
+            "Shift+Click / Ctrl+Click",
+            "Range / Discrete multi-select (Console)",
+        ),
+        (
+            "Shift+F10 / Right-Click / Esc",
+            "Open context menu / Dismiss overlay",
+        ),
+    ];
+    let card_w = (panel_rect.size.x - 32.0).clamp(240.0, 440.0);
+    let row_h = 20.0;
+    let card_h = (56.0 + rows.len() as f32 * row_h + 24.0).min(panel_rect.size.y - 24.0);
+    let card_x = panel_rect.origin.x + (panel_rect.size.x - card_w) * 0.5;
+    let card_y = panel_rect.origin.y + (panel_rect.size.y - card_h) * 0.5;
+    let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+
+    out.primitives.push(outlined(
+        card_rect,
+        8.0,
+        Token::SURFACE_RAISED,
+        Token::DIVIDER,
+        1.0,
+        0.0,
+        z_base,
+    ));
+    emitter.push_plain(
+        out,
+        strings.shortcuts_overlay_title,
+        Rect::new(card_x + 14.0, card_y + 10.0, card_w - 28.0, 22.0),
+        13.0,
+        600,
+        AlignX::Left,
+        AlignY::Middle,
+        Token::TEXT_PRIMARY,
+        z_base + 1,
+    );
+    out.primitives.push(surface(
+        Rect::new(card_x + 12.0, card_y + 36.0, card_w - 24.0, 1.0),
+        0.0,
+        Token::DIVIDER,
+        z_base + 1,
+    ));
+
+    let mut y = card_y + 44.0;
+    let max_y = card_rect.max().y - 24.0;
+    for (keys, desc) in rows {
+        if y + row_h > max_y {
+            break;
+        }
+        let key_w = (card_w * 0.44).clamp(96.0, 190.0);
+        emitter.push_plain(
+            out,
+            keys,
+            Rect::new(card_x + 14.0, y, key_w, row_h),
+            10.5,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::PRIMARY,
+            z_base + 1,
+        );
+        emitter.push_plain(
+            out,
+            desc,
+            Rect::new(
+                card_x + 14.0 + key_w + 6.0,
+                y,
+                (card_w - 34.0 - key_w).max(40.0),
+                row_h,
+            ),
+            10.5,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_base + 1,
+        );
+        y += row_h;
+    }
+
+    emitter.push_plain(
+        out,
+        strings.shortcuts_overlay_hint,
+        Rect::new(card_x + 14.0, card_rect.max().y - 22.0, card_w - 28.0, 16.0),
+        10.0,
+        400,
+        AlignX::Right,
+        AlignY::Middle,
+        Token::TEXT_DISABLED,
+        z_base + 1,
+    );
+}
+
 fn emit_context_menu(
     menu: &DevToolsContextMenuState,
     viewport: Vec2,

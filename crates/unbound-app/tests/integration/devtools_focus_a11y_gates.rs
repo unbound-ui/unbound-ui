@@ -1341,3 +1341,544 @@ fn gate_1603_panel_switch_prunes_overlay_session_and_return_focus_stack_both_mod
         );
     }
 }
+
+/// #1605 门禁 A：Elements 分区焦点（`F6`/`Tab`）、树行 `Home`/`End`/`PageUp`/`PageDown`、`ActiveDescendant`、
+/// 2D 树行双击折展、`Space`/`Enter` 切换详情子 Tab 与伪状态复选框，且零宿主 `UiWorld` 污染（双态参数化）。
+#[test]
+fn gate_1605_elements_partitions_double_click_home_end_and_activation_both_modes() {
+    use unbound_devtools::{
+        DEVTOOLS_ELEMENTS_TREE_FOCUS_ID, DevToolsTab, PseudoStateKind,
+        devtools_forced_pseudo_state_key, devtools_tab_key, devtools_tree_row_key,
+    };
+    use unbound_input::FocusId;
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+
+        // 1. 聚焦 Elements 树容器并验证 Home / End / PageDown / PageUp + ActiveDescendant。
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_ELEMENTS_TREE_FOCUS_ID);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::End, Modifiers::default(), UNDOCKED_VP);
+        let end_key = h.runtime().inspector().devtools().selected_key;
+        assert!(
+            end_key.is_some(),
+            "{mode:?}: End in Elements tree must select the last visible row"
+        );
+        let snap = h
+            .runtime()
+            .inspector()
+            .last_snapshot()
+            .cloned()
+            .expect("Elements snapshot must exist");
+        let end_idx = snap
+            .nodes
+            .iter()
+            .position(|n| Some(n.key) == end_key)
+            .expect("end_key must exist in snapshot");
+        assert_eq!(
+            h.runtime().devtools_active_descendant(),
+            Some((
+                DEVTOOLS_ELEMENTS_TREE_FOCUS_ID,
+                FocusId::new(devtools_tree_row_key(end_idx)),
+            )),
+            "{mode:?}: End in Elements tree must update ActiveDescendant"
+        );
+
+        h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+        let home_key = h.runtime().inspector().devtools().selected_key;
+        assert!(
+            home_key.is_some() && home_key != end_key,
+            "{mode:?}: Home in Elements tree must jump back to first visible row"
+        );
+        let home_idx = snap
+            .nodes
+            .iter()
+            .position(|n| Some(n.key) == home_key)
+            .expect("home_key must exist in snapshot");
+        assert_eq!(
+            h.runtime().devtools_active_descendant(),
+            Some((
+                DEVTOOLS_ELEMENTS_TREE_FOCUS_ID,
+                FocusId::new(devtools_tree_row_key(home_idx)),
+            )),
+            "{mode:?}: Home in Elements tree must update ActiveDescendant"
+        );
+
+        h.send_devtools_key_tap(mode, AppKey::PageDown, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().selected_key,
+            end_key,
+            "{mode:?}: PageDown in compact Elements tree must advance to last visible row"
+        );
+        h.send_devtools_key_tap(mode, AppKey::PageUp, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().selected_key,
+            home_key,
+            "{mode:?}: PageUp in compact Elements tree must return to first visible row"
+        );
+
+        // 2. 2D 树行双击折展：在 Docked 与 Undocked 模式下对根节点树行连续左键两次，切换 expanded_keys。
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        if let Some(layout) = h.runtime().inspector().last_panel_layout() {
+            let center = Vec2::new(
+                layout.tree_rect.origin.x + 60.0,
+                layout.tree_rect.origin.y + 12.0,
+            );
+            let root_key = snap.nodes[0].key;
+            let was_expanded = h
+                .runtime()
+                .inspector()
+                .devtools()
+                .expanded_keys
+                .contains(&root_key);
+            for _ in 0..2 {
+                match mode {
+                    DevToolsHarnessMode::Docked => {
+                        let _ = h.runtime_mut().pointer_move(center);
+                        let _ = h
+                            .runtime_mut()
+                            .pointer_down(center, unbound_input::PointerButton::Left);
+                        let _ = h
+                            .runtime_mut()
+                            .pointer_up(center, unbound_input::PointerButton::Left);
+                    }
+                    DevToolsHarnessMode::Undocked => {
+                        let mv = unbound_platform::PlatformEvent::CursorMoved {
+                            x: f64::from(center.x),
+                            y: f64::from(center.y),
+                        };
+                        let down = unbound_platform::PlatformEvent::MouseInput {
+                            button: unbound_platform::MouseButton::Left,
+                            state: unbound_platform::ButtonState::Pressed,
+                        };
+                        let up = unbound_platform::PlatformEvent::MouseInput {
+                            button: unbound_platform::MouseButton::Left,
+                            state: unbound_platform::ButtonState::Released,
+                        };
+                        let _ = h
+                            .runtime_mut()
+                            .handle_undocked_devtools_window_event(&mv, UNDOCKED_VP);
+                        let _ = h
+                            .runtime_mut()
+                            .handle_undocked_devtools_window_event(&down, UNDOCKED_VP);
+                        let _ = h
+                            .runtime_mut()
+                            .handle_undocked_devtools_window_event(&up, UNDOCKED_VP);
+                    }
+                }
+            }
+            let now_expanded = h
+                .runtime()
+                .inspector()
+                .devtools()
+                .expanded_keys
+                .contains(&root_key);
+            assert_ne!(
+                was_expanded, now_expanded,
+                "{mode:?}: double-clicking 2D tree row must toggle parent expand/collapse state"
+            );
+            // 恢复展开以便后续断言。
+            if !now_expanded {
+                h.runtime_mut()
+                    .dispatch_devtools_action(DevToolsAction::ToggleExpand(root_key), vp);
+            }
+        }
+
+        // 3. Space/Enter 激活详情子 Tab（StylesAndLayout -> EventsAndHealth）与伪状态复选框。
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let events_tab_fid = FocusId::new(devtools_tab_key(DevToolsTab::EventsAndHealth));
+        h.runtime_mut().focus_devtools_for_test(events_tab_fid);
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_tab,
+            DevToolsTab::EventsAndHealth,
+            "{mode:?}: Enter on detail sub-tab must switch active_tab to EventsAndHealth"
+        );
+
+        let styles_tab_fid = FocusId::new(devtools_tab_key(DevToolsTab::StylesAndLayout));
+        h.runtime_mut().focus_devtools_for_test(styles_tab_fid);
+        h.send_devtools_key_tap(mode, AppKey::Space, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_tab,
+            DevToolsTab::StylesAndLayout,
+            "{mode:?}: Space on detail sub-tab must switch active_tab back to StylesAndLayout"
+        );
+
+        // 先展开 `:hov` 强制伪状态栏，再聚焦 `:hover` 伪状态复选框并用 Space 切换。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::ToggleForceStateBar, vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let hover_fid = FocusId::new(devtools_forced_pseudo_state_key(PseudoStateKind::Hover));
+        h.runtime_mut().focus_devtools_for_test(hover_fid);
+        let selected_node = h
+            .runtime()
+            .inspector()
+            .devtools()
+            .selected_key
+            .expect("selected node must exist");
+        let before_hover = h
+            .runtime()
+            .inspector()
+            .devtools()
+            .forced_state_for(selected_node)
+            .hover;
+        h.send_devtools_key_tap(mode, AppKey::Space, Modifiers::default(), UNDOCKED_VP);
+        let after_hover = h
+            .runtime()
+            .inspector()
+            .devtools()
+            .forced_state_for(selected_node)
+            .hover;
+        assert_ne!(
+            before_hover, after_hover,
+            "{mode:?}: Space on focused pseudo-state checkbox must toggle forced :hover"
+        );
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: Elements keyboard/mouse workflow must never mutate host UiWorld"
+        );
+    }
+}
+
+/// #1605 门禁 B：Performance 子视图切换、容器级单焦点列表导航与 `Enter` 跳转、
+/// `PrimaryMod+E` / `PrimaryMod+Shift+F` / `PrimaryMod+R` 快捷键与 `Shift+F10` 右键菜单闭环（双态参数化）。
+#[test]
+fn gate_1605_performance_subview_nav_shortcuts_and_context_menu_both_modes() {
+    use unbound_app::DevToolsOverlayMenuKind;
+    use unbound_devtools::{
+        DEVTOOLS_PERF_LIST_FOCUS_ID, PerformanceSubView, devtools_perf_subview_key,
+    };
+    use unbound_input::FocusId;
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        h.select_devtools_panel(DevToolsPanel::Performance);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        // 1. 子视图 Tab Roving + Space 切换（Timeline -> MemoryVram）。
+        let mem_tab_fid = FocusId::new(devtools_perf_subview_key(PerformanceSubView::MemoryVram));
+        h.runtime_mut().focus_devtools_for_test(mem_tab_fid);
+        h.send_devtools_key_tap(mode, AppKey::Space, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_perf_view,
+            PerformanceSubView::MemoryVram,
+            "{mode:?}: Space on MemoryVram sub-view tab must switch active_perf_view"
+        );
+
+        // 2. PrimaryMod+E 切换录制状态。
+        let primary = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let rec_before = h.runtime_mut().performance_mut().is_recording();
+        h.send_devtools_key_tap(mode, AppKey::Character('e'), primary, UNDOCKED_VP);
+        assert_ne!(
+            h.runtime_mut().performance_mut().is_recording(),
+            rec_before,
+            "{mode:?}: PrimaryMod+E in Performance panel must toggle recording"
+        );
+        // 还原停止录制。
+        h.send_devtools_key_tap(mode, AppKey::Character('e'), primary, UNDOCKED_VP);
+        assert_eq!(h.runtime_mut().performance_mut().is_recording(), rec_before);
+
+        // 3. PrimaryMod+Shift+F 触发单帧抓帧，PrimaryMod+R 触发刷新（均不崩溃、不串扰 Elements）。
+        let primary_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        h.send_devtools_key_tap(mode, AppKey::Character('f'), primary_shift, UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Character('r'), primary, UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        // 4. 容器级单焦点导航（MemoryVram 列表 Down + Enter 跳转至 VRAM 面板）。
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_PERF_LIST_FOCUS_ID);
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            h.runtime()
+                .inspector()
+                .devtools()
+                .perf_selected_item_index
+                .is_some(),
+            "{mode:?}: Down in Performance list container must advance perf_selected_item_index"
+        );
+
+        // 5. Shift+F10 打开 PerformanceContextMenu（接入 DevToolsOverlaySession），Esc 关闭并归还焦点。
+        let shift_only = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        h.send_devtools_key_tap(mode, AppKey::F(10), shift_only, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::PerformanceContextMenu),
+            "{mode:?}: Shift+F10 in Performance panel must open PerformanceContextMenu via DevToolsOverlaySession"
+        );
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            h.runtime().devtools_overlay_session().is_none(),
+            "{mode:?}: Esc must dismiss PerformanceContextMenu and clear DevToolsOverlaySession"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_PERF_LIST_FOCUS_ID),
+            "{mode:?}: Esc on PerformanceContextMenu must restore Return-Focus"
+        );
+
+        // 6. MemoryVram 列表容器 Enter 跳转至 VRAM 面板。
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_panel,
+            DevToolsPanel::Vram,
+            "{mode:?}: Enter in MemoryVram list container must jump to Vram panel"
+        );
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: Performance keyboard/menu workflow must never mutate host UiWorld"
+        );
+    }
+}
+
+/// #1605 门禁 C：Console 方向键行光标（`ActiveDescendant` + `BringIntoView`）、`PrimaryMod+Click` 离散多选、
+/// 筛选芯片 `Roving` 激活与 `Shift+F10` 右键上下文菜单（双态参数化）。
+#[test]
+fn gate_1605_console_cursor_discrete_multiselect_chips_and_context_menu_both_modes() {
+    use unbound_app::DevToolsOverlayMenuKind;
+    use unbound_app::console_capture::ConsoleLogStore;
+    use unbound_devtools::{
+        ConsoleLevel, ConsoleSource, DEVTOOLS_CONSOLE_LIST_FOCUS_ID,
+        devtools_console_level_chip_key,
+    };
+    use unbound_input::FocusId;
+
+    let store = ConsoleLogStore::global();
+    let mut seqs = Vec::new();
+    for i in 0..5 {
+        store.push_entry(
+            ConsoleSource::Log,
+            ConsoleLevel::Info,
+            "gate_1605",
+            format!("console-gate-1605-entry-{i}"),
+        );
+        seqs.push(store.latest_seq());
+    }
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        h.select_devtools_panel(DevToolsPanel::Console);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+
+        // 1. 聚焦 Console 列表容器，方向键移动选中行光标并更新 ActiveDescendant。
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_CONSOLE_LIST_FOCUS_ID);
+        h.send_devtools_key_tap(mode, AppKey::End, Modifiers::default(), UNDOCKED_VP);
+        let end_seq = h
+            .runtime()
+            .inspector()
+            .devtools()
+            .console_selection_focus_seq
+            .expect("End in Console list must select last row");
+        let end_ad = h.runtime().devtools_active_descendant();
+        assert_eq!(
+            end_ad.map(|(container, _)| container),
+            Some(DEVTOOLS_CONSOLE_LIST_FOCUS_ID),
+            "{mode:?}: End in Console list must update ActiveDescendant on console list container"
+        );
+
+        h.send_devtools_key_tap(mode, AppKey::Up, Modifiers::default(), UNDOCKED_VP);
+        let up_seq = h
+            .runtime()
+            .inspector()
+            .devtools()
+            .console_selection_focus_seq
+            .expect("Up in Console list must select previous row");
+        assert!(
+            up_seq < end_seq,
+            "{mode:?}: Up in Console list must move cursor to an earlier entry"
+        );
+
+        // 2. PrimaryMod+Click 离散多选：选中两条非相邻日志行，中间行不被选中。
+        let first_seq = seqs[0];
+        let mid_seq = seqs[1];
+        let third_seq = seqs[2];
+        h.runtime_mut().dispatch_devtools_action(
+            DevToolsAction::SelectConsoleLine {
+                seq: first_seq,
+                extend: false,
+            },
+            vp,
+        );
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::ToggleConsoleLineSelection(third_seq), vp);
+        assert!(
+            h.runtime()
+                .inspector()
+                .devtools()
+                .console_is_seq_selected(first_seq),
+            "{mode:?}: first discrete-selected console row must be selected"
+        );
+        assert!(
+            !h.runtime()
+                .inspector()
+                .devtools()
+                .console_is_seq_selected(mid_seq),
+            "{mode:?}: middle non-selected console row must stay unselected"
+        );
+        assert!(
+            h.runtime()
+                .inspector()
+                .devtools()
+                .console_is_seq_selected(third_seq),
+            "{mode:?}: third discrete-selected console row must be selected"
+        );
+
+        // 3. 筛选芯片键盘激活：Space 切换 Info 级别筛选芯片。
+        let info_chip_fid = FocusId::new(devtools_console_level_chip_key(ConsoleLevel::Info));
+        h.runtime_mut().focus_devtools_for_test(info_chip_fid);
+        let before_mask = h.runtime().inspector().devtools().console_level_mask;
+        h.send_devtools_key_tap(mode, AppKey::Space, Modifiers::default(), UNDOCKED_VP);
+        assert_ne!(
+            h.runtime().inspector().devtools().console_level_mask,
+            before_mask,
+            "{mode:?}: Space on Console level filter chip must toggle level mask"
+        );
+        // 还原 Info 芯片。
+        h.send_devtools_key_tap(mode, AppKey::Space, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().console_level_mask,
+            before_mask
+        );
+
+        // 4. Shift+F10 打开 ConsoleContextMenu（接入 DevToolsOverlaySession），Esc 关闭并归还焦点。
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_CONSOLE_LIST_FOCUS_ID);
+        let shift_only = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        h.send_devtools_key_tap(mode, AppKey::F(10), shift_only, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::ConsoleContextMenu),
+            "{mode:?}: Shift+F10 in Console panel must open ConsoleContextMenu via DevToolsOverlaySession"
+        );
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(h.runtime().devtools_overlay_session().is_none());
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_CONSOLE_LIST_FOCUS_ID),
+            "{mode:?}: Esc on ConsoleContextMenu must restore Return-Focus"
+        );
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: Console keyboard/menu workflow must never mutate host UiWorld"
+        );
+    }
+}
+
+/// #1605 门禁 D：DevTools 外壳 `PrimaryMod+[` / `PrimaryMod+]` 顶层面板切换与 `?` 快捷键速查浮层
+/// （接入 `DevToolsOverlaySession`、搜索框输入时不误触发、`Esc`/`?` 关闭并归还焦点，双态参数化）。
+#[test]
+fn gate_1605_shell_panel_cycle_and_shortcuts_overlay_both_modes() {
+    use unbound_app::DevToolsOverlayMenuKind;
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_PANEL_FOCUS_ID);
+
+        let primary = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+
+        // 1. PrimaryMod+] 顺序切换顶层面板，PrimaryMod+[ 逆序切回。
+        assert_eq!(
+            h.runtime().inspector().devtools().active_panel,
+            DevToolsPanel::Elements
+        );
+        h.send_devtools_key_tap(mode, AppKey::Character(']'), primary, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_panel,
+            DevToolsPanel::ALL[1],
+            "{mode:?}: PrimaryMod+] must advance to next top-level panel"
+        );
+        h.send_devtools_key_tap(mode, AppKey::Character('['), primary, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().active_panel,
+            DevToolsPanel::Elements,
+            "{mode:?}: PrimaryMod+[ must return to previous top-level panel"
+        );
+
+        // 2. 搜索框聚焦时按 `?` 不得误弹出速查浮层。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::FocusSearch(true), vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let shift_only = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        h.send_devtools_key_tap(mode, AppKey::Character('?'), shift_only, UNDOCKED_VP);
+        assert!(
+            !h.runtime().inspector().devtools().shortcuts_overlay_open,
+            "{mode:?}: '?' while text input is focused must NOT open shortcuts overlay"
+        );
+
+        // 3. 退回面板容器后按 `?` 弹出速查浮层，接入 DevToolsOverlaySession，Esc 关闭并归还焦点。
+        h.runtime_mut()
+            .focus_devtools_for_test(DEVTOOLS_PANEL_FOCUS_ID);
+        h.send_devtools_key_tap(mode, AppKey::Character('?'), shift_only, UNDOCKED_VP);
+        assert!(
+            h.runtime().inspector().devtools().shortcuts_overlay_open,
+            "{mode:?}: '?' on panel container must open shortcuts overlay"
+        );
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::ShortcutsOverlay),
+            "{mode:?}: shortcuts overlay must be tracked by DevToolsOverlaySession"
+        );
+        let overlay_prims = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert!(
+            !overlay_prims.is_empty(),
+            "{mode:?}: shortcuts overlay must emit visible primitives"
+        );
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime().inspector().devtools().shortcuts_overlay_open,
+            "{mode:?}: Esc must dismiss shortcuts overlay"
+        );
+        assert!(h.runtime().devtools_overlay_session().is_none());
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_PANEL_FOCUS_ID),
+            "{mode:?}: Esc dismissing shortcuts overlay must restore Return-Focus"
+        );
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: Shell shortcuts & overlay must never mutate host UiWorld"
+        );
+    }
+}

@@ -1685,13 +1685,12 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();
-                if let Some((lo, hi)) = dt.console_selected_seq_range() {
+                if dt.console_has_selection() {
                     let query_lower = dt.console_search_query_lower();
                     let lines: Vec<String> = entries
                         .iter()
                         .filter(|e| {
-                            e.seq >= lo
-                                && e.seq <= hi
+                            dt.console_is_seq_selected(e.seq)
                                 && dt.console_matches_entry_with_query(
                                     e.as_ref(),
                                     query_lower.as_deref(),
@@ -2099,25 +2098,40 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             Some(unbound_devtools::DevToolsHitTarget::TreeRow(node_idx)) => {
-                let node_key = self
+                let node_info = self
                     .inspector
                     .last_snapshot()
-                    .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
-                if let Some(node_key) = node_key {
+                    .and_then(|snap| snap.nodes.get(node_idx).map(|n| (n.key, n.has_children)));
+                if let Some((node_key, has_children)) = node_info {
                     let now_ms = self.now_ms();
                     let is_double =
                         self.exploded_last_tree_click
                             .is_some_and(|(prev_key, prev_ms)| {
                                 prev_key == node_key && now_ms.saturating_sub(prev_ms) <= 350
                             });
-                    self.exploded_last_tree_click = Some((node_key, now_ms));
+                    self.exploded_last_tree_click = if is_double {
+                        None
+                    } else {
+                        Some((node_key, now_ms))
+                    };
                     let _ = self.handle_devtools_action(
                         unbound_devtools::DevToolsAction::SelectNode(node_key),
                         viewport,
                     );
-                    if is_double && self.exploded_view.is_active() {
-                        let _ = self.focus_exploded_node(node_key);
+                    if is_double {
+                        if self.exploded_view.is_active() {
+                            let _ = self.focus_exploded_node(node_key);
+                        } else if has_children {
+                            let _ = self.handle_devtools_action(
+                                unbound_devtools::DevToolsAction::ToggleExpand(node_key),
+                                viewport,
+                            );
+                        }
                     }
+                    self.set_devtools_focus(
+                        Some(unbound_devtools::DEVTOOLS_ELEMENTS_TREE_FOCUS_ID),
+                        FocusCause::Pointer,
+                    );
                     changed = true;
                 }
             }
@@ -2299,13 +2313,24 @@ impl<A: Application> AppRuntime<A> {
                         .map(|e| e.seq)
                 };
                 if let Some(seq) = target_seq {
-                    let _ = self.handle_devtools_action(
+                    let primary_mod = (self.devtools_undocked_modifiers.ctrl
+                        || self.devtools_undocked_modifiers.meta
+                        || self.ctx.modifiers.ctrl
+                        || self.ctx.modifiers.meta)
+                        && !(self.devtools_undocked_modifiers.alt || self.ctx.modifiers.alt);
+                    let action = if primary_mod {
+                        unbound_devtools::DevToolsAction::ToggleConsoleLineSelection(seq)
+                    } else {
                         unbound_devtools::DevToolsAction::SelectConsoleLine {
                             seq,
                             extend: self.devtools_undocked_modifiers.shift
                                 || self.ctx.modifiers.shift,
-                        },
-                        viewport,
+                        }
+                    };
+                    let _ = self.handle_devtools_action(action, viewport);
+                    self.set_devtools_focus(
+                        Some(unbound_devtools::DEVTOOLS_CONSOLE_LIST_FOCUS_ID),
+                        FocusCause::Pointer,
                     );
                     changed = true;
                 }
@@ -3148,7 +3173,61 @@ impl<A: Application> AppRuntime<A> {
                 self.sync_devtools_overlay_session();
                 self.mark_devtools_paint()
             }
-            _ => DirtyFlags::NONE,
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleRow(filtered_idx)) => {
+                let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+                let target_seq = {
+                    let dt = self.inspector.devtools();
+                    let query_lower = dt.console_search_query_lower();
+                    entries
+                        .iter()
+                        .filter(|e| {
+                            dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
+                        })
+                        .nth(filtered_idx)
+                        .map(|e| e.seq)
+                };
+                if let Some(seq) = target_seq
+                    && !self.inspector.devtools().console_is_seq_selected(seq)
+                {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::SelectConsoleLine { seq, extend: false },
+                        viewport,
+                    );
+                }
+                let has_selection = self.inspector.devtools().console_has_selection();
+                self.inspector.devtools_mut().open_console_context_menu(
+                    target_seq,
+                    pos,
+                    has_selection,
+                );
+                self.sync_devtools_overlay_session();
+                self.mark_devtools_paint()
+            }
+            _ => match self.inspector.devtools().active_panel {
+                unbound_devtools::DevToolsPanel::Performance => {
+                    let is_recording = self.performance.is_recording();
+                    let has_jump_element = self.perf_selected_primitive_node_key().is_some();
+                    self.inspector.devtools_mut().open_performance_context_menu(
+                        pos,
+                        is_recording,
+                        has_jump_element,
+                    );
+                    self.sync_devtools_overlay_session();
+                    self.mark_devtools_paint()
+                }
+                unbound_devtools::DevToolsPanel::Console => {
+                    let has_selection = self.inspector.devtools().console_has_selection();
+                    let focus_seq = self.inspector.devtools().console_selection_focus_seq;
+                    self.inspector.devtools_mut().open_console_context_menu(
+                        focus_seq,
+                        pos,
+                        has_selection,
+                    );
+                    self.sync_devtools_overlay_session();
+                    self.mark_devtools_paint()
+                }
+                _ => DirtyFlags::NONE,
+            },
         }
     }
 
@@ -3333,6 +3412,94 @@ impl<A: Application> AppRuntime<A> {
                     _ => {}
                 }
             }
+            Some(unbound_devtools::DevToolsContextTarget::PerformanceWorkspace) => match action {
+                unbound_devtools::DevToolsContextAction::PerfToggleRecording => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::TogglePerfRecording,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::PerfCaptureFrame => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::TriggerFrameCapture,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::PerfRefreshVram => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::RefreshTlsfTopology,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::PerfOpenVramInspector => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::OpenVramInspector {
+                            focus_category: None,
+                            focus_resource_id: None,
+                        },
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::PerfJumpToElement => {
+                    if let Some(node_key) = self.perf_selected_primitive_node_key() {
+                        let _ = self.handle_devtools_action(
+                            unbound_devtools::DevToolsAction::JumpToElementByKey(node_key),
+                            viewport,
+                        );
+                    }
+                }
+                _ => {}
+            },
+            Some(unbound_devtools::DevToolsContextTarget::ConsoleLog { seq }) => match action {
+                unbound_devtools::DevToolsContextAction::ConsoleCopySelected => {
+                    if !self.inspector.devtools().console_has_selection()
+                        && let Some(seq) = seq
+                    {
+                        let _ = self.handle_devtools_action(
+                            unbound_devtools::DevToolsAction::SelectConsoleLine {
+                                seq,
+                                extend: false,
+                            },
+                            viewport,
+                        );
+                    }
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::CopyConsoleSelection,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ConsoleCopyAll => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::CopyConsoleAll,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ConsoleClear => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::ClearConsole,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ConsoleToggleFollowTail => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::ToggleConsoleFollowTail,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ConsoleToggleWrap => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::ToggleConsoleWrap,
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ConsoleToggleTimestamps => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::ToggleConsoleTimestamps,
+                        viewport,
+                    );
+                }
+                _ => {}
+            },
             None => {}
         }
     }
