@@ -605,6 +605,7 @@ pub struct WindowedRunner<A: Application> {
     appearance: WindowAppearance,
     /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
     external_gpu_slots: ExternalGpuSlotMap,
+    bound_snapshots: FxHashMap<crate::ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
     /// 外部纹理与视频表面零拷贝 GPU 高斯模糊槽位复用跟踪器。
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     /// 非 BC7 硬件降级路径下的 RGBA8 图集页缓冲：`page_id -> (bindless_slot, rgba_canvas)`。
@@ -768,6 +769,7 @@ impl<A: Application> WindowedRunner<A> {
             frame_metrics: None,
             appearance: WindowAppearance::new(),
             external_gpu_slots: FxHashMap::default(),
+            bound_snapshots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
@@ -1069,6 +1071,7 @@ impl<A: Application> WindowedRunner<A> {
             runtime: &mut self.runtime,
             renderer: &mut self.renderer,
             external_gpu_slots: &mut self.external_gpu_slots,
+            bound_snapshots: &mut self.bound_snapshots,
             blur_tracker: &mut self.blur_tracker,
             bc7_fallback_pages: &mut self.bc7_fallback_pages,
             bc7_fallback_standalone: &mut self.bc7_fallback_standalone,
@@ -2244,6 +2247,7 @@ impl<A: Application> WindowedRunner<A> {
     /// 在单窗 GPU 设备丢失时失效全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
         self.external_gpu_slots.clear();
+        self.bound_snapshots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();

@@ -18808,6 +18808,361 @@ impl<A: Application> AppRuntime<A> {
         rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
     }
 
+    /// 按宿主容器键从最近帧 `Scene` 截取子树，并以指定超采倍率经 `vkCmdBlitImage(LINEAR)`
+    /// 降采样输出至目标物理尺寸 [`unbound_gpu::SharedSnapshotTexture`]（不二次触发 `app.view()`）。
+    ///
+    /// 若当前 `Scene` 中未找到 `key` 对应子树，返回 `Ok(None)`。
+    ///
+    /// # Errors
+    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_subtree_snapshot_offscreen(
+        &self,
+        renderer: &mut unbound_gpu::Renderer,
+        key: u64,
+        dpi_scale: f32,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let Some(snap) = self.capture_element_snapshot(key) else {
+            return Ok(None);
+        };
+        let scene = snap.to_scene_upload(1, dpi_scale);
+        let tex = renderer.rasterize_primitives_offscreen_supersampled(
+            &scene,
+            [snap.size.x, snap.size.y],
+            dpi_scale,
+            supersample_scale,
+            feather,
+        )?;
+        Ok(Some(tex))
+    }
+
+    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并导出规范化图元快照。
+    ///
+    /// 沙盒使用独立的临时 `World`、`SceneCollector`、`LayoutSolver`、`WidgetStateStore`、
+    /// `FocusManager` 与命中/浮层容器，并在返回前完整还原主运行时状态，
+    /// 绝不写回主 `WidgetStateStore`、焦点状态、悬停命中树或触发资源懒加载。
+    pub fn build_offscreen_sandbox_snapshot<F>(
+        &mut self,
+        viewport: Vec2,
+        build_view: F,
+    ) -> unbound_widgets::ElementPrimitiveSnapshot
+    where
+        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
+    {
+        let safe_vp = Vec2::new(viewport.x.max(1.0), viewport.y.max(1.0));
+        let mut sb_world = UiWorld::new();
+        let sb_root = sb_world.root();
+        sb_world.set_desc(sb_root, RawNodeDesc::container().size(safe_vp.x, safe_vp.y));
+        let mut sb_collector = SceneCollector::new(ROOT);
+        let mut sb_pending = Vec::new();
+        let mut sb_layout = LayoutEngine::new();
+        let mut sb_layout_initialized = false;
+        let mut sb_widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
+        let mut sb_node_keys = FxHashMap::default();
+        let mut sb_sub_widget_rects = FxHashMap::default();
+        let mut sb_seen_keys = FxHashSet::default();
+        let mut sb_declared_children = FxHashMap::default();
+        let mut sb_ephemeral_nodes = Vec::new();
+        let mut sb_overlays = OverlayManager::new();
+        let mut sb_focus = FocusManager::default();
+        let mut sb_hit_owners = FxHashMap::default();
+        let mut sb_memo_cache = ViewMemoCache::new();
+        let mut sb_scroll_areas = Rc::new(RefCell::new(Vec::new()));
+        let mut sb_expanders = Rc::new(RefCell::new(Vec::new()));
+        let mut sb_anim_demand = Rc::new(RefCell::new(AnimationDemandTracker::default()));
+        let mut sb_content_anims = Rc::new(RefCell::new(ActiveContentAnimations::default()));
+        let mut sb_form_bindings = FormBindingStore::new();
+        let mut sb_bound_action_keys = FxHashSet::default();
+        let mut sb_registered_selects = Vec::new();
+        let mut sb_active_select_popups = Vec::new();
+        let mut sb_registered_path_pickers = Vec::new();
+        let mut sb_path_picker_inputs = FxHashMap::default();
+        let mut sb_managed_path_pickers = FxHashMap::default();
+        let mut sb_semantic_intents = FxHashMap::default();
+        let mut sb_semantic_regions = Vec::new();
+        let mut sb_title_bar_bindings = FxHashMap::default();
+        let mut sb_title_bar_binding_seq = 0u64;
+        let mut sb_title_bar_slot_shields = FxHashSet::default();
+        let mut sb_scope_shortcut_contexts = FxHashMap::default();
+        let mut sb_mounted_widgets = FxHashMap::default();
+        let mut sb_custom_vp_nodes = FxHashMap::default();
+        let mut sb_custom_vp_entries = Vec::new();
+        let mut sb_texture_blurs = Vec::new();
+        let mut sb_blur_targets = Vec::new();
+        let mut sb_declared_overlays = FxHashSet::default();
+        let mut sb_overlay_pending_ranges = Vec::new();
+        let mut sb_flyout_placements = Vec::new();
+        let mut sb_exclusion_zones = Vec::new();
+        let mut sb_window_content_overlay = WindowContentOverlayState::new();
+        let mut sb_workspace_pending_ranges = Vec::new();
+        let mut sb_tooltip_anchors = FxHashMap::default();
+        let mut sb_extra_atlas_uploads = Vec::new();
+        let mut sb_assets = AssetHub::new();
+
+        // 暂存并隔离主运行时状态，确保沙盒视图构建与布局求解零副作用。
+        let prev_vp = self.ctx.viewport;
+        let prev_last_ran_layout = self.last_frame_ran_layout;
+        let prev_force_rebuild = self.force_rebuild;
+        let prev_layout_stats = self.last_layout_stats;
+        let prev_vp_resize_count = self.custom_viewport_frame_resize_count;
+        let prev_vp_scale_dirty = self.custom_viewport_scale_dirty;
+        let prev_avoidance_anims = self.has_active_avoidance_animations;
+        self.ctx.viewport = safe_vp;
+        self.force_rebuild = false;
+        core::mem::swap(&mut self.world, &mut sb_world);
+        core::mem::swap(&mut self.collector, &mut sb_collector);
+        core::mem::swap(&mut self.pending, &mut sb_pending);
+        core::mem::swap(&mut self.layout, &mut sb_layout);
+        core::mem::swap(&mut self.layout_initialized, &mut sb_layout_initialized);
+        core::mem::swap(&mut self.widget_state, &mut sb_widget_state);
+        core::mem::swap(&mut self.node_keys, &mut sb_node_keys);
+        core::mem::swap(&mut self.sub_widget_rects, &mut sb_sub_widget_rects);
+        core::mem::swap(&mut self.seen_keys, &mut sb_seen_keys);
+        core::mem::swap(&mut self.declared_children, &mut sb_declared_children);
+        core::mem::swap(&mut self.ephemeral_nodes, &mut sb_ephemeral_nodes);
+        core::mem::swap(&mut self.overlays, &mut sb_overlays);
+        core::mem::swap(&mut self.focus, &mut sb_focus);
+        core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
+        core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
+        core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
+        core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
+        core::mem::swap(&mut self.animation_demand, &mut sb_anim_demand);
+        core::mem::swap(&mut self.active_content_animations, &mut sb_content_anims);
+        core::mem::swap(&mut self.form_bindings, &mut sb_form_bindings);
+        core::mem::swap(&mut self.bound_action_keys, &mut sb_bound_action_keys);
+        core::mem::swap(&mut self.registered_selects, &mut sb_registered_selects);
+        core::mem::swap(&mut self.active_select_popups, &mut sb_active_select_popups);
+        core::mem::swap(
+            &mut self.registered_path_pickers,
+            &mut sb_registered_path_pickers,
+        );
+        core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
+        core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
+        core::mem::swap(&mut self.semantic_intents, &mut sb_semantic_intents);
+        core::mem::swap(&mut self.semantic_regions, &mut sb_semantic_regions);
+        core::mem::swap(&mut self.title_bar_bindings, &mut sb_title_bar_bindings);
+        core::mem::swap(
+            &mut self.title_bar_binding_seq,
+            &mut sb_title_bar_binding_seq,
+        );
+        core::mem::swap(
+            &mut self.title_bar_slot_shields,
+            &mut sb_title_bar_slot_shields,
+        );
+        core::mem::swap(
+            &mut self.scope_shortcut_contexts,
+            &mut sb_scope_shortcut_contexts,
+        );
+        core::mem::swap(&mut self.mounted_widgets, &mut sb_mounted_widgets);
+        core::mem::swap(&mut self.custom_viewport_nodes, &mut sb_custom_vp_nodes);
+        core::mem::swap(
+            &mut self.custom_viewport_last_entries,
+            &mut sb_custom_vp_entries,
+        );
+        core::mem::swap(&mut self.last_texture_blurs, &mut sb_texture_blurs);
+        core::mem::swap(&mut self.last_blur_primitive_targets, &mut sb_blur_targets);
+
+        let sb_view_ctx = ViewContext {
+            viewport: safe_vp,
+            theme: self.ctx.theme,
+            motion_policy: self.ctx.motion_policy,
+            theme_transition: self.ctx.theme_transition,
+            theme_transition_remaining_secs: 0.0,
+            hovered: None,
+            hovered_ancestors: [0u64; 8],
+            hovered_ancestors_len: 0,
+            pressed: None,
+            focused: None,
+            focus_visible: false,
+            force: true,
+            window_maximized: self.ctx.window_maximized,
+            window_focused: false,
+            window_always_on_top: false,
+            window_fullscreen: false,
+            backdrop_active: self.ctx.backdrop_active,
+            active_title_bar_height: 0.0,
+            active_caption_buttons_width: 0.0,
+            locale: self.ctx.i18n.borrow().active_locale_enum(),
+            direction: self.ctx.i18n.borrow().direction(),
+            os_scale: self.ctx.os_scale,
+            elapsed_secs: self.time,
+            ui_scale: self.ctx.ui_scale,
+            effective_scale: self.ctx.effective_scale(),
+            scale_osd_remaining: 0.0,
+            font_scale: self.ctx.font_scale(),
+            shimmer_phase: 0.0,
+            spinner_phase: 0.0,
+        };
+
+        let mut sb_view = ViewBuilder {
+            collector: &mut self.collector,
+            ctx: sb_view_ctx,
+            world: &mut self.world,
+            assets: &mut sb_assets,
+            parent: sb_root,
+            pending: &mut self.pending,
+            widget_state: Rc::clone(&self.widget_state),
+            scroll_areas: Rc::clone(&self.ctx.scroll_areas),
+            active_settings_expanders: Rc::clone(&self.active_settings_expanders),
+            animation_demand: Rc::clone(&self.animation_demand),
+            active_content_animations: Rc::clone(&self.active_content_animations),
+            pointer: Vec2::new(-1.0, -1.0),
+            i18n: Rc::clone(&self.ctx.i18n),
+            node_keys: &mut self.node_keys,
+            sub_widget_rects: &self.sub_widget_rects,
+            seen_keys: &mut self.seen_keys,
+            declared_children: &mut self.declared_children,
+            ephemeral_nodes: &mut self.ephemeral_nodes,
+            scope_shortcut_contexts: &mut self.scope_shortcut_contexts,
+            title_bar_bindings: &mut self.title_bar_bindings,
+            title_bar_binding_seq: &mut self.title_bar_binding_seq,
+            title_bar_slot_shields: &mut self.title_bar_slot_shields,
+            semantic_intents: &mut self.semantic_intents,
+            semantic_regions: &mut self.semantic_regions,
+            event_sender: None,
+            depth: 0,
+            z_base: 0,
+            key_scope: KeyScope::root(),
+            form_bindings: &mut self.form_bindings,
+            bound_action_keys: &mut self.bound_action_keys,
+            registered_selects: &mut self.registered_selects,
+            active_select_popups: &mut self.active_select_popups,
+            registered_path_pickers: &mut self.registered_path_pickers,
+            path_picker_inputs: &mut self.path_picker_inputs,
+            managed_path_pickers: &mut self.managed_path_pickers,
+            overlays: &mut self.overlays,
+            focus: &mut self.focus,
+            declared_overlays: &mut sb_declared_overlays,
+            overlay_pending_ranges: &mut sb_overlay_pending_ranges,
+            pending_flyout_placements: &mut sb_flyout_placements,
+            avoidance_exclusion_zones: &mut sb_exclusion_zones,
+            window_content_overlay: &mut sb_window_content_overlay,
+            workspace_pending_ranges: &mut sb_workspace_pending_ranges,
+            in_tooltip_overlay: false,
+            managed_tooltip_anchors: &mut sb_tooltip_anchors,
+            active_managed_tooltip_anchor: None,
+            command_registry: &self.command_registry,
+            keymap_overrides: &self.keymap_overrides,
+            text_engine: &mut self.text_engine,
+            glyph_cache: &mut self.glyph_cache,
+            icon_atlas: &mut self.icon_atlas,
+            atlas_clock: self.frame_count,
+            canvas_camera_override: None,
+            devtools_top_inset_hint: None,
+            extra_atlas_uploads: &mut sb_extra_atlas_uploads,
+            memo_cache: &mut self.memo_cache,
+        };
+        build_view(&self.state, &mut sb_view);
+        drop(sb_view);
+
+        for (parent, desired) in self.declared_children.drain() {
+            let _ = self.world.sync_children_order(parent, &desired);
+        }
+        self.layout_pending(true);
+
+        let snap = unbound_widgets::ElementPrimitiveSnapshot {
+            primitives: core::mem::take(&mut self.collector.primitives),
+            transforms: core::mem::take(&mut self.collector.transforms),
+            clips: core::mem::take(&mut self.collector.clips),
+            payloads: core::mem::take(&mut self.collector.payloads),
+            size: safe_vp,
+            source_bounds: Rect::new(0.0, 0.0, safe_vp.x, safe_vp.y),
+            root_key: ROOT,
+        };
+
+        // 完整还原主运行时状态。
+        core::mem::swap(&mut self.last_blur_primitive_targets, &mut sb_blur_targets);
+        core::mem::swap(&mut self.last_texture_blurs, &mut sb_texture_blurs);
+        core::mem::swap(
+            &mut self.custom_viewport_last_entries,
+            &mut sb_custom_vp_entries,
+        );
+        core::mem::swap(&mut self.custom_viewport_nodes, &mut sb_custom_vp_nodes);
+        core::mem::swap(&mut self.mounted_widgets, &mut sb_mounted_widgets);
+        core::mem::swap(
+            &mut self.scope_shortcut_contexts,
+            &mut sb_scope_shortcut_contexts,
+        );
+        core::mem::swap(
+            &mut self.title_bar_slot_shields,
+            &mut sb_title_bar_slot_shields,
+        );
+        core::mem::swap(
+            &mut self.title_bar_binding_seq,
+            &mut sb_title_bar_binding_seq,
+        );
+        core::mem::swap(&mut self.title_bar_bindings, &mut sb_title_bar_bindings);
+        core::mem::swap(&mut self.semantic_regions, &mut sb_semantic_regions);
+        core::mem::swap(&mut self.semantic_intents, &mut sb_semantic_intents);
+        core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
+        core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
+        core::mem::swap(
+            &mut self.registered_path_pickers,
+            &mut sb_registered_path_pickers,
+        );
+        core::mem::swap(&mut self.active_select_popups, &mut sb_active_select_popups);
+        core::mem::swap(&mut self.registered_selects, &mut sb_registered_selects);
+        core::mem::swap(&mut self.bound_action_keys, &mut sb_bound_action_keys);
+        core::mem::swap(&mut self.form_bindings, &mut sb_form_bindings);
+        core::mem::swap(&mut self.active_content_animations, &mut sb_content_anims);
+        core::mem::swap(&mut self.animation_demand, &mut sb_anim_demand);
+        core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
+        core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
+        core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
+        core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
+        core::mem::swap(&mut self.focus, &mut sb_focus);
+        core::mem::swap(&mut self.overlays, &mut sb_overlays);
+        core::mem::swap(&mut self.ephemeral_nodes, &mut sb_ephemeral_nodes);
+        core::mem::swap(&mut self.declared_children, &mut sb_declared_children);
+        core::mem::swap(&mut self.seen_keys, &mut sb_seen_keys);
+        core::mem::swap(&mut self.sub_widget_rects, &mut sb_sub_widget_rects);
+        core::mem::swap(&mut self.node_keys, &mut sb_node_keys);
+        core::mem::swap(&mut self.widget_state, &mut sb_widget_state);
+        core::mem::swap(&mut self.layout_initialized, &mut sb_layout_initialized);
+        core::mem::swap(&mut self.layout, &mut sb_layout);
+        core::mem::swap(&mut self.pending, &mut sb_pending);
+        core::mem::swap(&mut self.collector, &mut sb_collector);
+        core::mem::swap(&mut self.world, &mut sb_world);
+        self.ctx.viewport = prev_vp;
+        self.last_frame_ran_layout = prev_last_ran_layout;
+        self.force_rebuild = prev_force_rebuild;
+        self.last_layout_stats = prev_layout_stats;
+        self.custom_viewport_frame_resize_count = prev_vp_resize_count;
+        self.custom_viewport_scale_dirty = prev_vp_scale_dirty;
+        self.has_active_avoidance_animations = prev_avoidance_anims;
+
+        snap
+    }
+
+    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景，并以指定超采倍率经
+    /// `vkCmdBlitImage(LINEAR)` 降采样光栅化至 [`unbound_gpu::SharedSnapshotTexture`]。
+    ///
+    /// # Errors
+    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_offscreen_sandbox_snapshot<F>(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+        viewport: Vec2,
+        dpi_scale: f32,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+        build_view: F,
+    ) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError>
+    where
+        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
+    {
+        let snap = self.build_offscreen_sandbox_snapshot(viewport, build_view);
+        let scene = snap.to_scene_upload(1, dpi_scale);
+        renderer.rasterize_primitives_offscreen_supersampled(
+            &scene,
+            [snap.size.x, snap.size.y],
+            dpi_scale,
+            supersample_scale,
+            feather,
+        )
+    }
+
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
@@ -23960,11 +24315,35 @@ impl<A: Application> AppRuntime<A> {
             phys_h,
         );
         let diff = diff_with_damage.diff;
-        let damage_rect = if inspector_params_changed {
+        let dirty_in_place = self.asset_hub.take_dirty_in_place_external_handles();
+        let mut damage_rect = if inspector_params_changed {
             None
         } else {
             diff_with_damage.damage
         };
+        if !dirty_in_place.is_empty()
+            && let Some(ref mut acc_damage) = damage_rect
+        {
+            let scale = self.ctx.effective_scale();
+            for handle in dirty_in_place {
+                if let Some((slot, _, _)) = self.asset_hub.external_texture_slot(handle) {
+                    for prim in &self.collector.primitives {
+                        if (prim.prim_type_and_flags & 0xFF) == unbound_gpu::PrimType::Image as u32
+                            && prim.border_token_or_tex == slot
+                        {
+                            let rect = primitive_screen_damage_rect(
+                                prim,
+                                &self.collector.transforms,
+                                scale,
+                                phys_w,
+                                phys_h,
+                            );
+                            *acc_damage = acc_damage.union(rect);
+                        }
+                    }
+                }
+            }
+        }
         let cpu_redraw_tier =
             if !self.last_frame_ran_layout && !self.force_rebuild && !dirty.needs_rebuild() {
                 self.tier1_zero_layout_frames = self.tier1_zero_layout_frames.saturating_add(1);
@@ -30326,6 +30705,57 @@ fn scrollbar_thumb_rect_for(
 ///
 /// # Errors
 /// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+/// 计算单个图元在物理像素空间中的最小包围脏区矩形。
+fn primitive_screen_damage_rect(
+    prim: &unbound_gpu::GpuPrimitiveInstance,
+    transforms: &[unbound_gpu::GpuTransform],
+    scale: f32,
+    phys_w: u32,
+    phys_h: u32,
+) -> unbound_gpu::damage::DamageRect {
+    let x = prim.local_pos[0];
+    let y = prim.local_pos[1];
+    let w = prim.size[0].max(0.0);
+    let h = prim.size[1].max(0.0);
+    let (min_x, min_y, max_x, max_y) = if let Some(t) = transforms.get(prim.transform_idx as usize)
+    {
+        let [m00, m10, m01, m11] = t.linear;
+        let [tx, ty] = t.translation;
+        let corners = [
+            (m00 * x + m01 * y + tx, m10 * x + m11 * y + ty),
+            (m00 * (x + w) + m01 * y + tx, m10 * (x + w) + m11 * y + ty),
+            (m00 * x + m01 * (y + h) + tx, m10 * x + m11 * (y + h) + ty),
+            (
+                m00 * (x + w) + m01 * (y + h) + tx,
+                m10 * (x + w) + m11 * (y + h) + ty,
+            ),
+        ];
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        for (cx, cy) in corners {
+            x0 = x0.min(cx);
+            y0 = y0.min(cy);
+            x1 = x1.max(cx);
+            y1 = y1.max(cy);
+        }
+        (x0, y0, x1, y1)
+    } else {
+        (x, y, x + w, y + h)
+    };
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let px0 = (min_x * s).floor().clamp(0.0, phys_w as f32) as u32;
+    let py0 = (min_y * s).floor().clamp(0.0, phys_h as f32) as u32;
+    let px1 = (max_x * s).ceil().clamp(0.0, phys_w as f32) as u32;
+    let py1 = (max_y * s).ceil().clamp(0.0, phys_h as f32) as u32;
+    unbound_gpu::damage::DamageRect::new(px0, py0, px1, py1)
+}
+
 pub fn rasterize_drag_snapshot_composite(
     renderer: &mut unbound_gpu::Renderer,
     composite: &unbound_widgets::DragSnapshotComposite,

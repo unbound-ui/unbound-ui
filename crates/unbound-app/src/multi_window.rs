@@ -135,6 +135,7 @@ pub struct WindowContext<A: Application> {
     theme_driver: ThemeTransitionDriver,
     appearance: WindowAppearance,
     external_gpu_slots: ExternalGpuSlotMap,
+    bound_snapshots: FxHashMap<crate::ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
@@ -245,6 +246,7 @@ impl<A: Application> WindowContext<A> {
             theme_driver,
             appearance: WindowAppearance::new(),
             external_gpu_slots: FxHashMap::default(),
+            bound_snapshots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
@@ -476,6 +478,7 @@ impl<A: Application> WindowContext<A> {
             runtime: &mut self.runtime,
             renderer: &mut self.renderer,
             external_gpu_slots: &mut self.external_gpu_slots,
+            bound_snapshots: &mut self.bound_snapshots,
             blur_tracker: &mut self.blur_tracker,
             bc7_fallback_pages: &mut self.bc7_fallback_pages,
             bc7_fallback_standalone: &mut self.bc7_fallback_standalone,
@@ -883,6 +886,7 @@ impl<A: Application> WindowContext<A> {
         self.splash_icon_light_slot = None;
         self.splash_icon_dark_slot = None;
         self.external_gpu_slots.clear();
+        self.bound_snapshots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();

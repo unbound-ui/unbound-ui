@@ -53,6 +53,7 @@ mod key_scope_action;
 mod keyboard_a11y_gates;
 mod keyboard_p1_28_controls;
 mod layout_runtime;
+mod managed_snapshot_sandbox;
 mod marquee;
 mod media_transport_controls;
 mod multi_window_dock_drop_eligibility;

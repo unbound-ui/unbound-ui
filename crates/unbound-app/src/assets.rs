@@ -406,6 +406,19 @@ pub enum ManagedExternalTextureOp {
         /// 纹理高度（像素）。
         height: u32,
     },
+    /// 将 `AssetHub` 暂存的 [`unbound_gpu::SharedSnapshotTexture`] 绑定或原地覆写至外部槽位。
+    BindSnapshot {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// `AssetHub` 暂存快照唯一编号。
+        snapshot_id: u64,
+        /// 纹理宽度（像素）。
+        width: u32,
+        /// 纹理高度（像素）。
+        height: u32,
+        /// 为 `true` 时保留既有 Bindless 槽位号原地覆写，旧快照入队延迟销毁。
+        in_place: bool,
+    },
     /// 销毁或解绑外部纹理并归还其 GPU Bindless 槽位。
     Release {
         /// 逻辑句柄。
@@ -766,6 +779,9 @@ pub struct AssetHub {
     png_dirty: bool,
     external_content_cache: FxHashMap<ContentHash128, ExternalContentEntry>,
     external_physical_refs: FxHashMap<ExternalTextureHandle, Vec<ExternalTextureHandle>>,
+    next_snapshot_id: u64,
+    pending_snapshots: FxHashMap<u64, unbound_gpu::SharedSnapshotTexture>,
+    dirty_in_place_handles: Vec<ExternalTextureHandle>,
 }
 
 impl std::fmt::Debug for AssetHub {
@@ -824,6 +840,9 @@ impl AssetHub {
             png_dirty: false,
             external_content_cache: FxHashMap::default(),
             external_physical_refs: FxHashMap::default(),
+            next_snapshot_id: 1,
+            pending_snapshots: FxHashMap::default(),
+            dirty_in_place_handles: Vec::new(),
         }
     }
 
@@ -2040,6 +2059,147 @@ impl AssetHub {
         handle
     }
 
+    /// 将离屏光栅化生成的 [`unbound_gpu::SharedSnapshotTexture`] 绑定为托管外部纹理句柄并附带调试标签。
+    pub fn bind_shared_snapshot_texture_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        snapshot: unbound_gpu::SharedSnapshotTexture,
+    ) -> ExternalTextureHandle {
+        let handle = self.bind_shared_snapshot_texture(snapshot);
+        self.set_external_texture_label(handle, label);
+        handle
+    }
+
+    /// 将离屏光栅化生成的 [`unbound_gpu::SharedSnapshotTexture`] 绑定为托管外部纹理句柄。
+    ///
+    /// 渲染宿主会在帧前自动将其注册到 Bindless 外部槽位并回写 [`ExternalTextureState::Ready`]；
+    /// 后续可通过 [`Self::overwrite_shared_snapshot_texture`] 在同一槽位原地覆写。
+    pub fn bind_shared_snapshot_texture(
+        &mut self,
+        snapshot: unbound_gpu::SharedSnapshotTexture,
+    ) -> ExternalTextureHandle {
+        let handle = self.alloc_external_handle_id();
+        let (width, height) = snapshot.physical_size();
+        let snapshot_id = self.next_snapshot_id;
+        self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1).max(1);
+        self.pending_snapshots.insert(snapshot_id, snapshot);
+        self.external_textures.insert(
+            handle,
+            ExternalTextureRecord {
+                state: ExternalTextureState::Pending,
+                width,
+                height,
+                srgb: true,
+                format: ExternalTextureFormat::Rgba8Unorm,
+                mip_levels: 1,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
+                managed_pipeline: true,
+                physical_handle: handle,
+                content_key: None,
+            },
+        );
+        self.external_physical_refs.insert(handle, vec![handle]);
+        self.managed_external_ops
+            .push(ManagedExternalTextureOp::BindSnapshot {
+                handle,
+                snapshot_id,
+                width,
+                height,
+                in_place: false,
+            });
+        self.external_dirty = true;
+        handle
+    }
+
+    /// 使用新的 [`unbound_gpu::SharedSnapshotTexture`] 原位覆写既有托管外部纹理句柄。
+    ///
+    /// 保留原有 Bindless 槽位号不变，旧快照纹理在渲染宿主切换后自动入队 `DeferredDestroyQueue`
+    /// 延迟销毁；同时记录局部 `PAINT` 脏区句柄，避免触发固定外框容器的布局重排。
+    pub fn overwrite_shared_snapshot_texture(
+        &mut self,
+        handle: ExternalTextureHandle,
+        snapshot: unbound_gpu::SharedSnapshotTexture,
+    ) -> bool {
+        let Some(record) = self.external_textures.get(&handle).copied() else {
+            return false;
+        };
+        if !record.managed_pipeline {
+            return false;
+        }
+        let phys = record.physical_handle;
+        let (width, height) = snapshot.physical_size();
+        let mut coalesced_in_place = matches!(record.state, ExternalTextureState::Ready { .. });
+        match record.state {
+            ExternalTextureState::Pending | ExternalTextureState::Ready { .. } => {
+                if let Some(rec) = self.external_textures.get_mut(&handle) {
+                    rec.width = width;
+                    rec.height = height;
+                    if let ExternalTextureState::Ready { slot, .. } = rec.state {
+                        rec.state = ExternalTextureState::Ready {
+                            slot,
+                            width,
+                            height,
+                        };
+                    }
+                }
+                // 若同一帧内尚未提交到 GPU，则合并丢弃前序暂存快照，仅保留最新快照。
+                let mut dropped_ids = Vec::new();
+                self.managed_external_ops.retain(|op| {
+                    if let ManagedExternalTextureOp::BindSnapshot {
+                        handle: h,
+                        snapshot_id,
+                        in_place,
+                        ..
+                    } = op
+                    {
+                        if *h == phys {
+                            coalesced_in_place = *in_place;
+                            dropped_ids.push(*snapshot_id);
+                            return false;
+                        }
+                    }
+                    true
+                });
+                for id in dropped_ids {
+                    self.pending_snapshots.remove(&id);
+                }
+                let snapshot_id = self.next_snapshot_id;
+                self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1).max(1);
+                self.pending_snapshots.insert(snapshot_id, snapshot);
+                self.managed_external_ops
+                    .push(ManagedExternalTextureOp::BindSnapshot {
+                        handle: phys,
+                        snapshot_id,
+                        width,
+                        height,
+                        in_place: coalesced_in_place,
+                    });
+                if matches!(record.state, ExternalTextureState::Ready { .. })
+                    && !self.dirty_in_place_handles.contains(&handle)
+                {
+                    self.dirty_in_place_handles.push(handle);
+                }
+                self.external_dirty = true;
+                true
+            }
+            ExternalTextureState::Failed | ExternalTextureState::Released => false,
+        }
+    }
+
+    /// 取出暂存的离屏快照所有权供渲染宿主绑定或原位覆写。
+    pub fn take_pending_snapshot(
+        &mut self,
+        snapshot_id: u64,
+    ) -> Option<unbound_gpu::SharedSnapshotTexture> {
+        self.pending_snapshots.remove(&snapshot_id)
+    }
+
+    /// 取出本帧原位覆写且已就绪的外部纹理句柄列表，用于推导纯 `PAINT` 局部脏区。
+    pub(crate) fn take_dirty_in_place_external_handles(&mut self) -> Vec<ExternalTextureHandle> {
+        core::mem::take(&mut self.dirty_in_place_handles)
+    }
+
     /// 取出并清空本帧待执行的通用外部纹理与零拷贝句柄 GPU 操作队列。
     pub fn take_managed_external_texture_ops(&mut self) -> Vec<ManagedExternalTextureOp> {
         core::mem::take(&mut self.managed_external_ops)
@@ -2188,6 +2348,11 @@ impl AssetHub {
                     ManagedExternalTextureOp::Upload { handle: h, .. }
                         | ManagedExternalTextureOp::ImportWin32 { handle: h, .. }
                         | ManagedExternalTextureOp::RegisterView { handle: h, .. }
+                        | ManagedExternalTextureOp::BindSnapshot {
+                            handle: h,
+                            in_place: false,
+                            ..
+                        }
                         if *h == phys
                 )
             })
@@ -2206,13 +2371,30 @@ impl AssetHub {
             | ExternalTextureOp::SetSampler { handle: h, .. } => *h != phys,
             ExternalTextureOp::Release { .. } => true,
         });
+        let mut dropped_snapshot_ids = Vec::new();
         self.managed_external_ops.retain(|op| match op {
             ManagedExternalTextureOp::Upload { handle: h, .. }
             | ManagedExternalTextureOp::Update { handle: h, .. }
             | ManagedExternalTextureOp::ImportWin32 { handle: h, .. }
             | ManagedExternalTextureOp::RegisterView { handle: h, .. } => *h != phys,
+            ManagedExternalTextureOp::BindSnapshot {
+                handle: h,
+                snapshot_id,
+                ..
+            } => {
+                if *h == phys {
+                    dropped_snapshot_ids.push(*snapshot_id);
+                    false
+                } else {
+                    true
+                }
+            }
             ManagedExternalTextureOp::Release { .. } => true,
         });
+        for id in dropped_snapshot_ids {
+            self.pending_snapshots.remove(&id);
+        }
+        self.dirty_in_place_handles.retain(|h| *h != handle);
         if let Some(slot) = prev_slot {
             self.remove_blurred_slots_for_source(slot);
             self.slot_generations.remove(&slot);

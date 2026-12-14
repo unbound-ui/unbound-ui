@@ -274,6 +274,7 @@ pub struct OffscreenTestHarness<A: Application> {
             unbound_gpu::TextureAddressMode,
         ),
     >,
+    bound_snapshots: FxHashMap<ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
@@ -343,6 +344,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             on_before_render: None,
             viewport_pass_factories: Vec::new(),
             external_gpu_slots: FxHashMap::default(),
+            bound_snapshots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
@@ -473,6 +475,7 @@ impl<A: Application> OffscreenTestHarness<A> {
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
 
         self.external_gpu_slots.clear();
+        self.bound_snapshots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
@@ -638,6 +641,57 @@ impl<A: Application> OffscreenTestHarness<A> {
         &self,
     ) -> Option<unbound_gpu::damage::FullRedrawReason> {
         self.last_gpu_full_redraw_reason
+    }
+
+    /// 按宿主容器键从最近帧 `Scene` 截取子树并执行 GPU 超采线性降采样捕获（不二次触发 `view()`）。
+    pub fn capture_subtree_snapshot_offscreen(
+        &mut self,
+        key: u64,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, String> {
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(renderer) = self.renderer.as_mut() else {
+            return Err("offscreen renderer already destroyed".to_string());
+        };
+        let dpi_scale = self.runtime.context().effective_scale();
+        self.runtime
+            .capture_subtree_snapshot_offscreen(
+                renderer,
+                key,
+                dpi_scale,
+                supersample_scale,
+                feather,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并执行 GPU 超采线性降采样捕获。
+    pub fn capture_offscreen_sandbox_snapshot<F>(
+        &mut self,
+        viewport: Vec2,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+        build_view: F,
+    ) -> Result<unbound_gpu::SharedSnapshotTexture, String>
+    where
+        F: FnOnce(&A::State, &mut crate::ViewBuilder<'_>),
+    {
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(renderer) = self.renderer.as_mut() else {
+            return Err("offscreen renderer already destroyed".to_string());
+        };
+        let dpi_scale = self.runtime.context().effective_scale();
+        self.runtime
+            .capture_offscreen_sandbox_snapshot(
+                renderer,
+                viewport,
+                dpi_scale,
+                supersample_scale,
+                feather,
+                build_view,
+            )
+            .map_err(|e| e.to_string())
     }
 
     /// 推进并离屏渲染单帧，同步全部纹理/3D 视口资源并回读 RGBA8 像素。
@@ -1214,7 +1268,100 @@ impl<A: Application> OffscreenTestHarness<A> {
                         }
                     }
                 }
+                ManagedExternalTextureOp::BindSnapshot {
+                    handle,
+                    snapshot_id,
+                    width,
+                    height,
+                    in_place,
+                } => {
+                    let Some(snapshot) = self
+                        .runtime
+                        .asset_hub_mut()
+                        .take_pending_snapshot(snapshot_id)
+                    else {
+                        self.runtime.asset_hub_mut().commit_external_texture_slot(
+                            handle,
+                            Err("missing pending shared snapshot texture".to_string()),
+                        );
+                        needs_rebuild = true;
+                        continue;
+                    };
+                    if in_place && let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        match renderer.rebind_external_texture(
+                            slot,
+                            snapshot.view(),
+                            snapshot.sampler(),
+                        ) {
+                            Ok(()) => {
+                                entry.1 = width;
+                                entry.2 = height;
+                                if let Some(old_snap) =
+                                    self.bound_snapshots.insert(handle, snapshot)
+                                {
+                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                }
+                                for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
+                                    let _ = renderer.release_external_texture(blur_slot);
+                                }
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .clear_blurred_texture_slots_for_source(slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(slot));
+                            }
+                            Err(error) => {
+                                renderer.retire_shared_snapshot_texture(snapshot);
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                needs_rebuild = true;
+                            }
+                        }
+                    } else {
+                        match renderer
+                            .register_external_texture(snapshot.view(), snapshot.sampler())
+                        {
+                            Ok(slot) => {
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (
+                                        slot,
+                                        width,
+                                        height,
+                                        false,
+                                        unbound_gpu::ExternalTextureFilter::Linear,
+                                        unbound_gpu::TextureAddressMode::ClampToEdge,
+                                    ),
+                                );
+                                if let Some(old_snap) =
+                                    self.bound_snapshots.insert(handle, snapshot)
+                                {
+                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                }
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(slot));
+                                needs_rebuild = true;
+                            }
+                            Err(error) => {
+                                renderer.retire_shared_snapshot_texture(snapshot);
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                needs_rebuild = true;
+                            }
+                        }
+                    }
+                }
                 ManagedExternalTextureOp::Release { handle } => {
+                    if let Some(old_snap) = self.bound_snapshots.remove(&handle) {
+                        renderer.retire_shared_snapshot_texture(old_snap);
+                    }
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
@@ -1731,6 +1878,9 @@ impl<A: Application> Drop for OffscreenTestHarness<A> {
                 .runtime
                 .render_captures_mut()
                 .on_window_closed(Some(&gpu));
+            for (_, snap) in self.bound_snapshots.drain() {
+                renderer.retire_shared_snapshot_texture(snap);
+            }
             renderer.destroy();
         } else {
             self.runtime.clear_bound_frame_preview_slots();
