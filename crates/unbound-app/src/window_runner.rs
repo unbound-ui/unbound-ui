@@ -1139,6 +1139,9 @@ impl<A: Application> WindowedRunner<A> {
             return;
         }
         let policy = self.runtime.motion_policy();
+        let _ = self
+            .theme_driver
+            .sync_outline_settings(self.runtime.context().outline_settings());
         let outcome = self.theme_driver.sync_preset(
             key,
             sys_accent,
@@ -1157,6 +1160,9 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 无渲染器依赖地刷新内部 `theme_driver` 状态（供主窗隐藏态下自绘托盘菜单读取最新主题与强调色）。
     fn refresh_theme_driver_for_tray(&mut self) -> bool {
+        let _ = self
+            .theme_driver
+            .sync_outline_settings(self.runtime.context().outline_settings());
         let (key, sys_accent) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();

@@ -143,7 +143,8 @@ pub use unbound_text::{
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
+    OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token,
+    WindowCornerTier,
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,

@@ -13,6 +13,7 @@
 //!
 
 pub mod corner;
+pub mod outline;
 pub mod presets;
 pub mod settings_model;
 pub mod snapping;
@@ -25,6 +26,12 @@ pub mod zoom;
 pub use corner::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     ResolvedCorner, WindowCornerTier,
+};
+pub use outline::{
+    DEFAULT_FOCUS_RING_INNER_BASE_WIDTH, DEFAULT_FOCUS_RING_OUTER_BASE_WIDTH,
+    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, LIGHT_FOCUS_OUTLINE_WIDTH_RATIO,
+    MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH, MIN_OUTLINE_OUTSET_GAP,
+    MIN_OUTLINE_PRIMARY_WIDTH, OutlineMetrics, OutlineSettings,
 };
 pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
@@ -1887,6 +1894,8 @@ pub struct ThemeState {
     lut: ThemeLut,
     /// 已执行的切换次数，用于诊断。
     switches: u64,
+    /// 当前外框与焦点几何度量配置（ADR-0124）。
+    outline: OutlineSettings,
 }
 
 impl Default for ThemeState {
@@ -1905,6 +1914,7 @@ impl ThemeState {
             current: kind,
             lut,
             switches: 0,
+            outline: OutlineSettings::default(),
         }
     }
 
@@ -1974,6 +1984,61 @@ impl ThemeState {
                 changed: false,
             },
         }
+    }
+
+    /// 读取当前生效的外框与焦点几何度量配置。
+    #[must_use]
+    pub const fn outline_settings(&self) -> OutlineSettings {
+        self.outline
+    }
+
+    /// 同步外框与焦点几何度量配置（自动钳制主宽度至 `1.0..=4.0px` 与间距至 `0.0..=4.0px`）。
+    ///
+    /// 配置发生变更时返回 `true`。
+    pub fn set_outline_settings(&mut self, settings: OutlineSettings) -> bool {
+        let sanitized = settings.sanitized();
+        if self.outline == sanitized {
+            return false;
+        }
+        self.outline = sanitized;
+        true
+    }
+
+    /// 返回当前外框与焦点的标准化只读度量。
+    #[must_use]
+    pub fn outline_metrics(&self) -> OutlineMetrics {
+        self.outline.metrics()
+    }
+
+    /// 选中外框宽度（主宽度的 `1.0x`，范围 `1.0..=4.0px`，默认 `2.0px`）。
+    #[must_use]
+    pub fn selection_outline_width(&self) -> f32 {
+        self.outline.metrics().selection_outline_width
+    }
+
+    /// 轻焦点派生外框宽度（主宽度的 `0.75x`，范围 `0.75..=3.0px`，默认 `1.5px`）。
+    #[must_use]
+    pub fn light_focus_outline_width(&self) -> f32 {
+        self.outline.metrics().light_focus_outline_width
+    }
+
+    /// 外框相对内层控件边界的外扩贴合间距（范围 `0.0..=4.0px`，默认 `0.0px`）。
+    #[must_use]
+    pub fn outline_outset_gap(&self) -> f32 {
+        self.outline.metrics().outset_gap
+    }
+
+    /// 焦点环双层线宽缩放倍率（以默认 `2.0px` 为基准 `1.0x`，范围 `0.5..=2.0`）。
+    #[must_use]
+    pub fn focus_ring_scale(&self) -> f32 {
+        self.outline.metrics().focus_ring_scale
+    }
+
+    /// 缩放后的焦点环双层描边宽度 `(outer_width, inner_width)`。
+    #[must_use]
+    pub fn focus_ring_widths(&self) -> (f32, f32) {
+        let m = self.outline.metrics();
+        (m.focus_ring_outer_width, m.focus_ring_inner_width)
     }
 }
 
@@ -2498,5 +2563,40 @@ mod tests {
             assert_eq!(hc.color(Token::FOCUS_RING).a, 1.0);
             assert_eq!(hc.color(Token::FOCUS_RING_INNER), Color::BLACK);
         }
+    }
+
+    #[test]
+    fn theme_state_exposes_outline_metrics_and_clamps_updates() {
+        let mut state = ThemeState::default();
+        assert_eq!(state.selection_outline_width(), 2.0);
+        assert_eq!(state.light_focus_outline_width(), 1.5);
+        assert_eq!(state.outline_outset_gap(), 0.0);
+        assert_eq!(state.focus_ring_scale(), 1.0);
+        assert_eq!(state.focus_ring_widths(), (2.0, 1.0));
+
+        assert!(state.set_outline_settings(OutlineSettings {
+            primary_width: 3.0,
+            outset_gap: 1.5,
+        }));
+        assert_eq!(state.selection_outline_width(), 3.0);
+        assert_eq!(state.light_focus_outline_width(), 2.25);
+        assert_eq!(state.outline_outset_gap(), 1.5);
+        assert_eq!(state.focus_ring_scale(), 1.5);
+        assert_eq!(state.focus_ring_widths(), (3.0, 1.5));
+
+        // 超界输入应被自动钳制，且重复设置同值返回 false。
+        assert!(state.set_outline_settings(OutlineSettings {
+            primary_width: 99.0,
+            outset_gap: -5.0,
+        }));
+        assert_eq!(state.selection_outline_width(), 4.0);
+        assert_eq!(state.light_focus_outline_width(), 3.0);
+        assert_eq!(state.outline_outset_gap(), 0.0);
+        assert_eq!(state.focus_ring_scale(), 2.0);
+        assert_eq!(state.focus_ring_widths(), (4.0, 2.0));
+        assert!(!state.set_outline_settings(OutlineSettings {
+            primary_width: 4.0,
+            outset_gap: 0.0,
+        }));
     }
 }

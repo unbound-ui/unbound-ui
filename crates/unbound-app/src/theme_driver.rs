@@ -146,6 +146,17 @@ impl ThemeTransitionDriver {
         self.transition.is_active()
     }
 
+    /// 读取内部 [`ThemeState`] 只读视图（含外框与焦点标准化度量）。
+    #[must_use]
+    pub const fn theme_state(&self) -> &ThemeState {
+        &self.theme
+    }
+
+    /// 同步外框与焦点几何度量配置至内部 [`ThemeState`]。
+    pub fn sync_outline_settings(&mut self, settings: unbound_theme::OutlineSettings) -> bool {
+        self.theme.set_outline_settings(settings)
+    }
+
     /// 当前线性进度（`0.0..=1.0`，静止时恒为 `1.0`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
@@ -222,9 +233,11 @@ impl ThemeTransitionDriver {
         system_accent: Option<Color>,
         renderer: Option<&mut Renderer>,
     ) {
+        let prev_outline = self.theme.outline_settings();
         let set = build_theme_set(key.1, key.2, system_accent)
             .with_transparent_mica_calibration(self.transparent_backdrop);
         self.theme = ThemeState::new(set, key.0);
+        let _ = self.theme.set_outline_settings(prev_outline);
         self.transition.snap_to(self.theme.active_palette());
         self.uploaded_preset = Some(key);
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
@@ -250,9 +263,11 @@ impl ThemeTransitionDriver {
         if prev_preset_accent != Some((key.1, key.2, key.3))
             || prev_transparent != Some(self.transparent_backdrop)
         {
+            let prev_outline = self.theme.outline_settings();
             let set = build_theme_set(key.1, key.2, system_accent)
                 .with_transparent_mica_calibration(self.transparent_backdrop);
             self.theme = ThemeState::new(set, key.0);
+            let _ = self.theme.set_outline_settings(prev_outline);
         } else {
             let _ = self.theme.switch(key.0);
         }

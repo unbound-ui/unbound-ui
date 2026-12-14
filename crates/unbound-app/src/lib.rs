@@ -2166,6 +2166,8 @@ pub struct AppContext {
     pub surface_style: unbound_theme::SurfaceStyle,
     /// 全局圆角系统偏好设置（曲率预设、全局半径尺度与自定义超椭圆指数）。
     pub corner_settings: unbound_theme::CornerSettings,
+    /// 全局外框与焦点几何度量配置（主宽度、外扩贴合间距，ADR-0124）。
+    pub outline_settings: unbound_theme::OutlineSettings,
     /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
@@ -2207,6 +2209,8 @@ pub struct AppContext {
     focus_visual_active: bool,
     /// 当前窗口的焦点环视觉策略。
     focus_visual_policy: FocusVisualPolicy,
+    /// 应用通过 [`Self::set_focus_visual_policy`] 排队的焦点视觉策略变更。
+    pending_focus_visual_policy: Option<FocusVisualPolicy>,
     /// 当前聚焦节点在 [`FocusTree`] 中由内向外的祖先作用域链。
     focused_scope_ancestors: Vec<ScopeId>,
     /// 当前聚焦节点声明的文本编辑与 IME 模式。
@@ -2441,6 +2445,7 @@ impl AppContext {
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
+            outline_settings: unbound_theme::OutlineSettings::default(),
             pending_corner_preference: None,
             active_title_bar_height: 0.0,
             active_caption_buttons_width: 0.0,
@@ -2462,6 +2467,7 @@ impl AppContext {
             focused_id: None,
             focus_visual_active: false,
             focus_visual_policy: FocusVisualPolicy::Auto,
+            pending_focus_visual_policy: None,
             focused_scope_ancestors: Vec::new(),
             focused_text_input_mode: TextInputMode::None,
             hovered: None,
@@ -3674,6 +3680,40 @@ impl AppContext {
     #[must_use]
     pub const fn corner_context(&self) -> unbound_theme::CornerContext {
         unbound_theme::CornerContext::new(self.corner_settings)
+    }
+
+    /// 设置全局外框与焦点几何度量配置（自动钳制主宽度至 `1.0..=4.0px` 与间距至 `0.0..=4.0px`）。
+    pub fn set_outline_settings(&mut self, settings: unbound_theme::OutlineSettings) {
+        self.outline_settings = settings.sanitized();
+    }
+
+    /// 读取当前全局外框与焦点几何度量配置。
+    #[must_use]
+    pub const fn outline_settings(&self) -> unbound_theme::OutlineSettings {
+        self.outline_settings
+    }
+
+    /// 读取当前全局外框与焦点的标准化只读度量（选中外框 `1.0x`、轻焦点 `0.75x`、外扩间距与焦点环缩放）。
+    #[must_use]
+    pub fn outline_metrics(&self) -> unbound_theme::OutlineMetrics {
+        self.outline_settings.metrics()
+    }
+
+    /// 设置焦点环视觉显示策略（同步更新当前上下文并入队同步至 [`FocusManager`]）。
+    pub fn set_focus_visual_policy(&mut self, policy: FocusVisualPolicy) {
+        self.focus_visual_policy = policy;
+        self.pending_focus_visual_policy = Some(policy);
+    }
+
+    /// 读取当前焦点环视觉显示策略。
+    #[must_use]
+    pub const fn focus_visual_policy(&self) -> FocusVisualPolicy {
+        self.focus_visual_policy
+    }
+
+    /// 取出待同步至 [`FocusManager`] 的焦点视觉策略变更。
+    pub fn take_pending_focus_visual_policy(&mut self) -> Option<FocusVisualPolicy> {
+        self.pending_focus_visual_policy.take()
     }
 
     /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
@@ -31132,6 +31172,9 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_focus_context(&mut self) {
+        if let Some(policy) = self.ctx.take_pending_focus_visual_policy() {
+            self.focus.set_visual_policy(policy);
+        }
         let prev_focused = self.ctx.focused_id;
         let _ = self.sync_modal_stack_press_guard();
         let focused = self.focus.focused();
