@@ -864,7 +864,13 @@ impl SkeletonPresetWidget {
     /// 注入全局同步扫光相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
-        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self.shared_phase = phase.map(|p| {
+            if p.is_finite() {
+                p.rem_euclid(1.0)
+            } else {
+                0.0
+            }
+        });
         self
     }
 }
@@ -942,7 +948,13 @@ impl SpinnerWidget {
     /// 注入全局同步旋转相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
-        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self.shared_phase = phase.map(|p| {
+            if p.is_finite() {
+                p.rem_euclid(1.0)
+            } else {
+                0.0
+            }
+        });
         self
     }
 }
@@ -1023,7 +1035,13 @@ impl LoadingOverlayWidget {
     /// 注入全局同步旋转相位 `[0.0, 1.0)`。
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
-        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self.shared_phase = phase.map(|p| {
+            if p.is_finite() {
+                p.rem_euclid(1.0)
+            } else {
+                0.0
+            }
+        });
         self
     }
 }
