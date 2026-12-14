@@ -312,6 +312,8 @@ pub struct InputDropdownDesc {
     pub hovered_index: Option<usize>,
     /// 列表单行高度（默认 `36.0`）。
     pub row_height: f32,
+    /// 可选最大可见行数上限；为 `None` 时按条目数自然展开（仍受视口高度约束）。
+    pub max_visible_rows: Option<usize>,
     /// 可选底部 Footer（`None` 或 `visible == false` 时完全隐藏）。
     pub footer: Option<InputDropdownFooter>,
     /// 可选匹配高亮查询串。
@@ -334,6 +336,7 @@ impl InputDropdownDesc {
             selected_index: None,
             hovered_index: None,
             row_height: INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT,
+            max_visible_rows: None,
             footer: None,
             highlight_query: None,
             style: InputDropdownStyle::default(),
@@ -380,6 +383,13 @@ impl InputDropdownDesc {
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height;
+        self
+    }
+
+    /// 设置下拉列表最大可见行数上限（`0` 将安全钳制为至少 1 行高度）。
+    #[must_use]
+    pub const fn with_max_visible_rows(mut self, max_rows: usize) -> Self {
+        self.max_visible_rows = Some(max_rows);
         self
     }
 
@@ -575,7 +585,11 @@ fn estimate_shortcut_keys_width(keys: &[String]) -> f32 {
 pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownLayout {
     let pad = desc.style.padding.max(0.0);
     let row_h = desc.row_height.max(1.0);
-    let row_count = desc.items.len().max(1);
+    let raw_rows = desc.items.len().max(1);
+    let row_count = match desc.max_visible_rows {
+        Some(limit) => raw_rows.min(limit.max(1)),
+        None => raw_rows,
+    };
     let footer_active = desc.footer.as_ref().filter(|f| f.is_active());
     let footer_total_h = if footer_active.is_some() {
         INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT + desc.style.footer_height.max(24.0)
@@ -1309,5 +1323,57 @@ mod tests {
         }
         assert!(icon_counts.iter().all(|&c| c == 3));
         assert!(prim_counts.iter().all(|&c| c == 4));
+    }
+
+    #[test]
+    fn input_dropdown_clamps_visible_rows_and_height_with_max_visible_rows() {
+        let anchor = Rect::new(40.0, 40.0, 320.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let items: Vec<InputDropdownItem> = (0..10)
+            .map(|idx| InputDropdownItem::new(format!("item-{idx}"), format!("Item {idx}")))
+            .collect();
+
+        // 1. 限制最多 4 行：视口高度严格等于 4 * row_height，远小于未限制时的 10 行高度。
+        let unbounded = InputDropdownDesc::new(anchor, viewport).with_items(items.clone());
+        let bounded = unbounded.clone().with_max_visible_rows(4);
+        let unbounded_layout = compute_input_dropdown_layout(&unbounded);
+        let bounded_layout = compute_input_dropdown_layout(&bounded);
+        assert_eq!(bounded.max_visible_rows, Some(4));
+        assert!(
+            (bounded_layout.list_viewport.height() - INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT * 4.0).abs()
+                < 1e-3
+        );
+        assert!(bounded_layout.popup_rect.height() < unbounded_layout.popup_rect.height());
+
+        // 2. 边界值 0 与 1 均安全钳制为 1 行高度，不发生 panic 或零高坍缩。
+        for edge_limit in [0usize, 1usize] {
+            let edge_desc = unbounded.clone().with_max_visible_rows(edge_limit);
+            let edge_layout = compute_input_dropdown_layout(&edge_desc);
+            assert!(
+                (edge_layout.list_viewport.height() - INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT).abs()
+                    < 1e-3
+            );
+            let mut state = InputDropdownState {
+                open: true,
+                ..InputDropdownState::new()
+            };
+            let out = emit_input_dropdown(600 + edge_limit as u64, &edge_desc, &mut state);
+            assert_eq!(out.overlays.len(), 1);
+            assert!(!state.popup_rect.is_empty());
+        }
+
+        // 3. 上限大于实际条目数时按实际条目数展开，不虚增空白行。
+        let short_items = vec![
+            InputDropdownItem::new("a", "Alpha"),
+            InputDropdownItem::new("b", "Beta"),
+        ];
+        let short_desc = InputDropdownDesc::new(anchor, viewport)
+            .with_items(short_items)
+            .with_max_visible_rows(8);
+        let short_layout = compute_input_dropdown_layout(&short_desc);
+        assert!(
+            (short_layout.list_viewport.height() - INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT * 2.0).abs()
+                < 1e-3
+        );
     }
 }
