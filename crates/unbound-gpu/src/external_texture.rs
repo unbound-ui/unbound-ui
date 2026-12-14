@@ -789,8 +789,8 @@ pub(crate) struct ExternalTextureManager {
     imported: HashMap<u32, OwnedImportedTexture>,
     slot_generations: HashMap<u32, u64>,
     next_generation: u64,
-    deferred_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
-    deferred_imported_destroys: DeferredDestroyQueue<OwnedImportedTexture>,
+    deferred_destroys: DeferredDestroyQueue<(u32, ManagedExternalTexture)>,
+    deferred_imported_destroys: DeferredDestroyQueue<(u32, OwnedImportedTexture)>,
     pending_imported_transitions: Vec<PendingImportedTransition>,
     /// 按 `frames_in_flight` 分槽隔离的持久化异步 Staging 环（懒分配显存）。
     staging_slots: Vec<ExternalStagingSlot>,
@@ -1055,7 +1055,7 @@ impl ExternalTextureManager {
             })
             .collect();
         entries.sort_unstable_by_key(|e| e.slot);
-        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, entry| {
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, (_, entry)| {
             acc.saturating_add(entry.allocation_bytes)
         });
         (entries, deferred)
@@ -1068,10 +1068,9 @@ impl ExternalTextureManager {
             .managed
             .values()
             .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
-        let deferred = self
-            .deferred_destroys
-            .iter()
-            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, (_, tex)| {
+            acc.saturating_add(tex.allocation_bytes)
+        });
         active.saturating_add(deferred)
     }
 
@@ -1284,12 +1283,13 @@ impl ExternalTextureManager {
         self.update_texture(gpu, slot, bgra)
     }
 
-    /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
+    /// 将托管或导入外部纹理连同其 Bindless 槽位推入延迟销毁队列。
+    ///
+    /// 本方法不立即覆写描述符也不提前归还槽位，留待 [`Self::reclaim_deferred`] 在对应在飞帧
+    /// 围栏退役后严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行，
+    /// 防止触发 `VUID-vkUpdateDescriptorSets-None-03047` 或在飞帧采样到复用槽位的 `UNDEFINED` 图像。
     pub(crate) fn destroy_texture(
         &mut self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
-        external_slots: &mut ExternalTextureSlots,
         frame_index: u64,
         frames_in_flight: u32,
         slot: u32,
@@ -1300,28 +1300,18 @@ impl ExternalTextureManager {
             )));
         }
         if let Some(texture) = self.managed.remove(&slot) {
-            if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
-                self.managed.insert(slot, texture);
-                return Err(error);
-            }
             self.slot_generations.remove(&slot);
-            external_slots.release(slot);
             self.pending_uploads.retain(|u| u.slot != slot);
             self.deferred_destroys
-                .defer(frame_index, frames_in_flight, texture);
+                .defer(frame_index, frames_in_flight, (slot, texture));
             return Ok(());
         }
         if let Some(imported) = self.imported.remove(&slot) {
-            if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
-                self.imported.insert(slot, imported);
-                return Err(error);
-            }
             self.slot_generations.remove(&slot);
-            external_slots.release(slot);
             self.pending_imported_transitions
                 .retain(|t| t.image != imported.imported.image);
             self.deferred_imported_destroys
-                .defer(frame_index, frames_in_flight, imported);
+                .defer(frame_index, frames_in_flight, (slot, imported));
             return Ok(());
         }
         Err(GpuError::InvalidArgument(format!(
@@ -1641,16 +1631,29 @@ impl ExternalTextureManager {
         }
 
         if let Some(tmp) = oneshot_buffer {
-            self.deferred_staging
-                .defer(current_frame, frames_in_flight, tmp);
+            self.deferred_staging.defer_current_frame_submission(
+                current_frame,
+                frames_in_flight,
+                tmp,
+            );
         }
         Ok(())
     }
 
     /// 回收已完成全部在飞帧引用的延迟销毁外部纹理与 Staging 缓冲，并在持续低水位时弹性缩容。
+    ///
+    /// 当延迟销毁纹理的在飞帧围栏退役后，严格按
+    /// `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行，
+    /// 确保不会触发 `VUID-vkUpdateDescriptorSets-None-03047`。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "deferred reclamation requires device, pipelines, slot allocator, heap cache, and frame generation metadata"
+    )]
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
         heap_cache: &mut ExternalHeapCache,
         completed_generation: u64,
         retired_frame_slot: usize,
@@ -1658,15 +1661,21 @@ impl ExternalTextureManager {
         frames_in_flight: u32,
     ) {
         self.deferred_destroys
-            .drain_ready_with(completed_generation, |texture| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该纹理。
+            .drain_ready_with(completed_generation, |(slot, texture)| {
+                let _ = pipelines.unbind_external_texture(gpu, slot);
+                // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用该纹理。
                 unsafe { texture.destroy(gpu) };
+                external_slots.release(slot);
             });
-        self.deferred_imported_destroys
-            .drain_ready_with(completed_generation, |imported| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该导入纹理。
+        self.deferred_imported_destroys.drain_ready_with(
+            completed_generation,
+            |(slot, imported)| {
+                let _ = pipelines.unbind_external_texture(gpu, slot);
+                // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用该导入纹理。
                 unsafe { imported.destroy(gpu, heap_cache) };
-            });
+                external_slots.release(slot);
+            },
+        );
         self.deferred_staging
             .drain_ready_with(completed_generation, |buffer| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再读取该 Staging 缓冲。
@@ -1724,14 +1733,15 @@ impl ExternalTextureManager {
             // SAFETY: 设备已空闲，可直接销毁 Win32 导入外部纹理。
             unsafe { imported.destroy(gpu, heap_cache) };
         }
-        self.deferred_destroys.drain_all_with(|texture| {
+        self.deferred_destroys.drain_all_with(|(_, texture)| {
             // SAFETY: 设备已空闲，可立即排空全部延迟销毁对象。
             unsafe { texture.destroy(gpu) };
         });
-        self.deferred_imported_destroys.drain_all_with(|imported| {
-            // SAFETY: 设备已空闲，可立即排空全部延迟销毁导入对象。
-            unsafe { imported.destroy(gpu, heap_cache) };
-        });
+        self.deferred_imported_destroys
+            .drain_all_with(|(_, imported)| {
+                // SAFETY: 设备已空闲，可立即排空全部延迟销毁导入对象。
+                unsafe { imported.destroy(gpu, heap_cache) };
+            });
     }
 }
 

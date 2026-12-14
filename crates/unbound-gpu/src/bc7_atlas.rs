@@ -412,11 +412,9 @@ impl Bc7AtlasManager {
         Ok(())
     }
 
-    /// 解绑并延迟销毁指定 BC7 图集页；底层 Vulkan 对象与 Bindless 槽位在 `frames_in_flight` 帧后回收。
+    /// 延迟销毁指定 BC7 图集页；描述符解绑、底层 Vulkan 对象与 Bindless 槽位在 `frames_in_flight` 帧后按序回收。
     pub(crate) fn destroy_page(
         &mut self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
         page_id: u32,
         current_frame: u64,
         frames_in_flight: u32,
@@ -426,11 +424,6 @@ impl Bc7AtlasManager {
                 "BC7 atlas page {page_id} does not exist"
             )));
         };
-        let slot = page.bindless_slot;
-        if let Err(err) = pipelines.unbind_external_texture(gpu, slot) {
-            self.pages.insert(page_id, page);
-            return Err(err);
-        }
         // 清理尚未录制的同页上传任务，避免向已退役图像发起拷贝。
         self.pending_uploads
             .retain(|u| u.target != Bc7UploadTarget::Page(page_id));
@@ -483,11 +476,9 @@ impl Bc7AtlasManager {
         Ok(slot)
     }
 
-    /// 解绑并延迟销毁独立 BC7 纹理；底层 Vulkan 对象与 Bindless 槽位在 `frames_in_flight` 帧后回收。
+    /// 延迟销毁独立 BC7 纹理；描述符解绑、底层 Vulkan 对象与 Bindless 槽位在 `frames_in_flight` 帧后按序回收。
     pub(crate) fn destroy_external(
         &mut self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
         slot: u32,
         current_frame: u64,
         frames_in_flight: u32,
@@ -502,10 +493,6 @@ impl Bc7AtlasManager {
                 "bindless slot {slot} is not a managed external BC7 texture"
             )));
         };
-        if let Err(err) = pipelines.unbind_external_texture(gpu, slot) {
-            self.external_images.insert(slot, image);
-            return Err(err);
-        }
         self.pending_uploads
             .retain(|u| u.target != Bc7UploadTarget::External(slot));
         self.deferred_images
@@ -850,17 +837,29 @@ impl Bc7AtlasManager {
         // `record_pending_uploads` 在当前帧 `frame_index` 尚未递增前录制，而 `reclaim_deferred`
         // 接收 `completed_generation = frame_index + 1`，故须 `+1` 才与本帧围栏退役精确对齐。
         if let Some(tmp_buf) = oneshot_staging {
-            self.deferred_staging
-                .defer(current_frame.saturating_add(1), frames_in_flight, tmp_buf);
+            self.deferred_staging.defer_current_frame_submission(
+                current_frame,
+                frames_in_flight,
+                tmp_buf,
+            );
         }
 
         Ok(())
     }
 
     /// 回收已完成全部在飞帧引用的延迟销毁 BC7 图像、旧 Staging 缓冲并推进空闲帧弹性缩容。
+    ///
+    /// 当延迟销毁 BC7 图像的在飞帧围栏退役后，严格按
+    /// `unbind_external_texture` → `image.destroy` → `external_slots.release` 顺序执行，
+    /// 确保不会触发 `VUID-vkUpdateDescriptorSets-None-03047`。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "deferred reclamation requires device, pipelines, slot allocator, and frame generation metadata"
+    )]
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
+        pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
         completed_generation: u64,
         frame_slot: usize,
@@ -870,7 +869,8 @@ impl Bc7AtlasManager {
         self.deferred_images
             .drain_ready_with(completed_generation, |image| {
                 let slot = image.bindless_slot;
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该图像。
+                let _ = pipelines.unbind_external_texture(gpu, slot);
+                // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用该图像。
                 unsafe { image.destroy(gpu) };
                 external_slots.release(slot);
             });

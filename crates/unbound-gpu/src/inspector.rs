@@ -367,6 +367,18 @@ impl ExtendedExternalSlots {
         None
     }
 
+    /// 判断指定槽位当前是否处于已分配状态。
+    #[must_use]
+    pub const fn is_allocated(&self, slot: u32) -> bool {
+        if !self.owns(slot) {
+            return false;
+        }
+        let rel = slot - self.base_slot;
+        let word_idx = (rel / 64) as usize;
+        let bit = rel % 64;
+        (self.words[word_idx] & (1u64 << bit)) != 0
+    }
+
     /// 释放已分配的槽位。
     pub fn release(&mut self, slot: u32) -> bool {
         if !self.owns(slot) {

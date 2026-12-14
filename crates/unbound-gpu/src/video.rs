@@ -538,7 +538,10 @@ impl VideoSurface {
 /// 推入延迟销毁队列的视频 GPU 资源枚举。
 #[derive(Debug)]
 enum VideoDeferredResource {
+    /// 尺寸变化或原地替换时退役的旧视频表面（槽位仍由新表面持有，不解绑也不归还）。
     Surface(VideoSurface),
+    /// 销毁视频表面时退役的资源（围栏退役后按 `unbind → destroy → release` 顺序回收槽位）。
+    SurfaceWithSlot { slot: u32, surface: VideoSurface },
     #[cfg(windows)]
     Imported(ImportedExternalVideoImage),
 }
@@ -546,7 +549,7 @@ enum VideoDeferredResource {
 impl VideoDeferredResource {
     unsafe fn destroy(self, gpu: &Gpu) {
         match self {
-            Self::Surface(surface) => surface.destroy(gpu),
+            Self::Surface(surface) | Self::SurfaceWithSlot { surface, .. } => surface.destroy(gpu),
             #[cfg(windows)]
             Self::Imported(imported) => imported.destroy(gpu),
         }
@@ -1523,14 +1526,14 @@ impl VideoSurfaceManager {
             Ok(tier) => tier,
             Err(err) => {
                 if allocated_new {
-                    let _ = pipelines.unbind_external_texture(gpu, slot);
-                    external_slots.release(slot);
                     if let Some(surface) = self.surfaces.remove(&slot) {
                         self.deferred_destroys.defer(
                             current_frame,
                             frames_in_flight,
-                            VideoDeferredResource::Surface(surface),
+                            VideoDeferredResource::SurfaceWithSlot { slot, surface },
                         );
+                    } else {
+                        external_slots.release(slot);
                     }
                 }
                 return Err(err);
@@ -1658,11 +1661,9 @@ impl VideoSurfaceManager {
     }
 
     /// 解绑并延迟销毁指定视频表面槽位。
+    /// 将指定视频表面连同其 Bindless 槽位推入延迟销毁队列，待在飞帧围栏退役后按序解绑、销毁并归还槽位。
     pub(crate) fn destroy_video_surface(
         &mut self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
-        external_slots: &mut ExternalTextureSlots,
         current_frame: u64,
         frames_in_flight: u32,
         slot: u32,
@@ -1677,25 +1678,36 @@ impl VideoSurfaceManager {
                 "bindless slot {slot} is not an active video surface"
             )));
         };
-        if let Err(err) = pipelines.unbind_external_texture(gpu, slot) {
-            self.surfaces.insert(slot, surface);
-            return Err(err);
-        }
-        external_slots.release(slot);
         self.deferred_destroys.defer(
             current_frame,
             frames_in_flight,
-            VideoDeferredResource::Surface(surface),
+            VideoDeferredResource::SurfaceWithSlot { slot, surface },
         );
         Ok(())
     }
 
     /// 在渲染帧围栏退役后回收所有已安全退役的视频资源与异步 Staging 缓冲。
-    pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
+    ///
+    /// 携带槽位的退役表面严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行。
+    pub(crate) fn reclaim_deferred(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        completed_generation: u64,
+    ) {
         self.deferred_destroys
-            .drain_ready_with(completed_generation, |res| {
-                // SAFETY: 对应在飞帧均已退役，GPU 不再引用该视频资源。
-                unsafe { res.destroy(gpu) };
+            .drain_ready_with(completed_generation, |res| match res {
+                VideoDeferredResource::SurfaceWithSlot { slot, surface } => {
+                    let _ = pipelines.unbind_external_texture(gpu, slot);
+                    // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用该视频表面。
+                    unsafe { surface.destroy(gpu) };
+                    external_slots.release(slot);
+                }
+                other => {
+                    // SAFETY: 对应在飞帧均已退役，GPU 不再引用该视频资源。
+                    unsafe { other.destroy(gpu) };
+                }
             });
         self.ring.reclaim_deferred(gpu);
     }
@@ -1733,7 +1745,8 @@ impl VideoSurfaceManager {
         infos.sort_unstable_by_key(|info| info.bindless_slot);
         let deferred = self.deferred_destroys.iter().fold(0u64, |acc, res| {
             let bytes = match res {
-                VideoDeferredResource::Surface(surface) => surface.vram_bytes(),
+                VideoDeferredResource::Surface(surface)
+                | VideoDeferredResource::SurfaceWithSlot { surface, .. } => surface.vram_bytes(),
                 #[cfg(windows)]
                 VideoDeferredResource::Imported(_) => 0,
             };
@@ -1759,7 +1772,8 @@ impl VideoSurfaceManager {
         });
         let deferred = self.deferred_destroys.iter().fold(0u64, |acc, res| {
             let bytes = match res {
-                VideoDeferredResource::Surface(surface) => surface.vram_bytes(),
+                VideoDeferredResource::Surface(surface)
+                | VideoDeferredResource::SurfaceWithSlot { surface, .. } => surface.vram_bytes(),
                 #[cfg(windows)]
                 VideoDeferredResource::Imported(_) => 0,
             };

@@ -145,6 +145,12 @@ impl ExternalTextureSlots {
         self.inner.allocate()
     }
 
+    /// 判断指定槽位当前是否处于已分配状态。
+    #[must_use]
+    pub const fn is_allocated(&self, slot: u32) -> bool {
+        self.inner.is_allocated(slot)
+    }
+
     /// 释放由 [`Self::allocate`] 返回的槽位。若槽位越界或本就空闲则返回 `false`。
     pub fn release(&mut self, slot: u32) -> bool {
         self.inner.release(slot)
