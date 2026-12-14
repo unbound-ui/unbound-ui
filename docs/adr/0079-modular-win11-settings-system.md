@@ -103,3 +103,23 @@
 3. **行容器防溢加固与公共无头布局不变量断言器（`unbound-app::testing`）**：
    - 为 `SettingsCard::custom_row`、`ViewBuilder::row_between` 与 `ViewBuilder::settings_card` 补齐 `min_width: 0` 防溢约束，防止长文案与嵌套列反向撑破卡片边界；
    - 在 `unbound_app::testing`（并经 `prelude` 重导出）导出 `check_headless_layout_invariants` / `assert_headless_layout_invariants` / `check_text_input_glyph_clips`（及 `HeadlessTestHarness::check_layout_invariants` / `assert_layout_invariants`），供 `unbound-settings` 与下游应用设置页在 `640px` / `1280px` 双视口无头回归测试中永久拦截卡片右缘越界、流式兄弟重叠与未裁剪文本输入字形（`clip_idx == CLIP_NONE`）。
+
+## Phase 5 三段式设置侧栏分区、单源投影器与权威命名契约（2026-12-14 补充，关联 #1629 / #1635）
+
+为消除多款桌面应用在设置侧栏中通用项与业务项混排、命名分裂与位置漂移问题，确立以下统一架构契约：
+
+1. **三段式首尾位置锚定（`SettingsSidebarZone`）**：
+   - **顶部通用体验区（`Experience`）**：固定权威顺序为 `Appearance`（外观）→ `Background`（背景）→ `Display`（显示与字体）→ `Language`（语言与区域）→ `Motion`（动效）。
+   - **中间应用专属区（`App`）**：承载宿主应用注册的全部业务模块（支持可选命名分组与区内 `reorder_modules` / `insert_module_at` 排序），与上下通用区以 `1px` 极淡细分隔线自动隔开。
+   - **末尾系统与维护区（`System`）**：固定权威顺序为 `Network`（网络与代理）→ `PromptsAndBehavior`（提示与行为）→ `Updates`（更新），并允许宿主通过 `register_module_in_zone(SettingsSidebarZone::System, ...)` 追加「关于 / 诊断」等系统尾项。
+   - **可选固定底栏（`Footer`）**：通过 `register_footer_module` 注册，硬限 `<= 2` 项（超出时 `debug_assert!` 并在 release 静默回落至 `System` 尾区），非空时固定在侧栏滚动区下方并自带顶部 `1px` 分隔线；空时不占高度。
+2. **注册表防逃逸与零兼容破坏（`SettingsRegistry`）**：
+   - 保持 `SettingsModuleDescriptor` 既有公开字段与结构体字面量构造 100% 源码兼容，分区/分组/底栏布局元数据收归 `SettingsRegistry` 内部；
+   - `register_module` 对自定义模块默认归入 `App` 区；对内置模块 ID 禁止覆写标题、图标与所属分区（仅合并额外可搜索项）；`reorder_modules` 与 `insert_module_at` 收束为仅在 `App` 区内生效。
+   - `BuiltinSettingsModule::ALL` 同步校准为 `[Appearance, Background, Display, Language, Motion, Network, PromptsAndBehavior, Updates]`。
+3. **单一纯函数投影器（`SidebarProjection`）与双路径像素等价**：
+   - `SettingsRegistry::project_sidebar(...) -> SidebarProjection` 输出 `SidebarEntry::{Header, Separator, Item}` 与 `footer_items`；`Item` 携带指向 `registry.modules()` 的真实 `module_index`，保持 `KIND_NAV_MODULE` 解码兼容，并驱动 `ContentTransitionHostDesc` 视觉转场方向。
+   - 投影器自动折叠空区并剔除首尾及连续孤儿 `Separator`；声明式设置视图与画布门面统一消费该投影，键盘 `FocusScope` 导航自动跳过 `Header` 与 `Separator`。
+   - `unbound-theme::typography::geometry` 新增单一真相源常量 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`，水平起止齐平 `SETTINGS_SIDEBAR_PADDING_X = 12.0`）与 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` `Token::TEXT_SECONDARY` Regular，左对齐 `12.0`）。
+4. **权威双语命名三处同源（`i18n.rs`）**：
+   - 将 `Language` 权威更新为 `Language & Region` / `语言与区域`，将 `Network` 权威更新为 `Network & Proxy` / `网络与代理`（与 `Updates` / `更新` 解耦，避免破坏性「重置」误触）；侧栏项、内容页主标题与搜索结果 `module_title` 三处同源生效，并在模块关键词中保留旧短词确保检索零退化。
