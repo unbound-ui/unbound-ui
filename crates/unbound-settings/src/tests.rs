@@ -545,7 +545,10 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     );
     assert!((ctx.ui_scale - 1.25).abs() < 1e-4);
     assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
-    assert!(!ctx.smooth_scrolling());
+    assert!(
+        !ctx.motion_policy()
+            .effective_enabled(unbound_app::MotionCategory::Scrolling)
+    );
 
     // 只读 OS 透明策略关闭时，窗口后景自动降级为 None，但不改写已保存的 surface_style 与 backdrop 偏好。
     ctx.set_transparency_enabled(false);

@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use unbound_anim::{MotionCategory, MotionPolicy};
+
 use unbound_gpu::ImageChannelMask;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
@@ -205,14 +207,14 @@ pub struct SplashController {
     start: Instant,
     fade_start: Option<Instant>,
     phase: SplashPhase,
-    reduced_motion: bool,
+    motion_policy: MotionPolicy,
     timed_out: bool,
 }
 
 impl SplashController {
-    /// 按显式 `reduced_motion` 构造启动画面状态机（便于纯 CPU 确定性测试）。
+    /// 按显式 [`MotionPolicy`] 构造启动画面状态机（便于纯 CPU 确定性测试）。
     #[must_use]
-    pub fn new(config: SplashConfig, start: Instant, reduced_motion: bool) -> Self {
+    pub fn new(config: SplashConfig, start: Instant, motion_policy: MotionPolicy) -> Self {
         let phase = if config.enabled {
             SplashPhase::Showing
         } else {
@@ -223,7 +225,7 @@ impl SplashController {
             start,
             fade_start: None,
             phase,
-            reduced_motion,
+            motion_policy,
             timed_out: false,
         }
     }
@@ -231,7 +233,27 @@ impl SplashController {
     /// 自动读取操作系统减弱动态效果设置并构造状态机。
     #[must_use]
     pub fn with_system_motion(config: SplashConfig, start: Instant) -> Self {
-        Self::new(config, start, unbound_platform::prefers_reduced_motion())
+        Self::new(
+            config,
+            start,
+            MotionPolicy::new(unbound_platform::prefers_reduced_motion(), 1.0),
+        )
+    }
+
+    /// 运行期同步四分类 [`MotionPolicy`]（消费 `MotionCategory::SurfaceFade`）。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = policy;
+        if matches!(self.phase, SplashPhase::FadingOut)
+            && policy.should_snap_for(MotionCategory::SurfaceFade, false)
+        {
+            self.phase = SplashPhase::Done;
+        }
+    }
+
+    /// 返回当前生效的 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
     }
 
     /// 返回当前配置只读引用。
@@ -277,13 +299,19 @@ impl SplashController {
             SplashPhase::Showing => 1.0,
             SplashPhase::Done => 0.0,
             SplashPhase::FadingOut => {
-                if self.reduced_motion || self.config.fade_duration.is_zero() {
+                let snap_fade = self
+                    .motion_policy
+                    .should_snap_for(MotionCategory::SurfaceFade, false);
+                if snap_fade || self.config.fade_duration.is_zero() {
                     return 0.0;
                 }
                 let Some(fade_start) = self.fade_start else {
                     return 1.0;
                 };
-                let elapsed = now.saturating_duration_since(fade_start).as_secs_f32();
+                let speed = self
+                    .motion_policy
+                    .effective_speed_for(MotionCategory::SurfaceFade);
+                let elapsed = now.saturating_duration_since(fade_start).as_secs_f32() * speed;
                 let total = self.config.fade_duration.as_secs_f32().max(f32::EPSILON);
                 let t = (elapsed / total).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
@@ -316,7 +344,11 @@ impl SplashController {
                     if just_timed_out {
                         self.timed_out = true;
                     }
-                    if self.reduced_motion || self.config.fade_duration.is_zero() {
+                    if self
+                        .motion_policy
+                        .should_snap_for(MotionCategory::SurfaceFade, false)
+                        || self.config.fade_duration.is_zero()
+                    {
                         self.phase = SplashPhase::Done;
                     } else {
                         self.phase = SplashPhase::FadingOut;
@@ -334,11 +366,25 @@ impl SplashController {
                 }
             }
             SplashPhase::FadingOut => {
-                let done = self.reduced_motion
+                let speed = self
+                    .motion_policy
+                    .effective_speed_for(MotionCategory::SurfaceFade);
+                let effective_dur = if (speed - 1.0).abs() <= f32::EPSILON {
+                    self.config.fade_duration
+                } else if speed > 0.0 {
+                    Duration::from_secs_f64(
+                        self.config.fade_duration.as_secs_f64() / f64::from(speed),
+                    )
+                } else {
+                    Duration::ZERO
+                };
+                let done = self
+                    .motion_policy
+                    .should_snap_for(MotionCategory::SurfaceFade, false)
                     || self.config.fade_duration.is_zero()
-                    || self.fade_start.is_none_or(|start| {
-                        now.saturating_duration_since(start) >= self.config.fade_duration
-                    });
+                    || self
+                        .fade_start
+                        .is_none_or(|start| now.saturating_duration_since(start) >= effective_dur);
                 if done {
                     self.phase = SplashPhase::Done;
                 }
@@ -572,7 +618,7 @@ mod tests {
             fade_duration: Duration::from_millis(180),
             ..SplashConfig::enabled()
         };
-        let mut ctrl = SplashController::new(cfg, t0, false);
+        let mut ctrl = SplashController::new(cfg, t0, MotionPolicy::normal());
         assert_eq!(ctrl.phase(), SplashPhase::Showing);
         assert!((ctrl.opacity(t0) - 1.0).abs() < 1e-6);
 
@@ -599,7 +645,7 @@ mod tests {
             fade_duration: Duration::from_millis(180),
             ..SplashConfig::enabled()
         };
-        let mut ctrl = SplashController::new(cfg, t0, false);
+        let mut ctrl = SplashController::new(cfg, t0, MotionPolicy::normal());
         let t_reveal = t0 + Duration::from_millis(350);
         ctrl.on_window_revealed(t_reveal);
 
@@ -773,13 +819,13 @@ mod tests {
         let t0 = Instant::now();
         let default_cfg = SplashConfig::default();
         assert!(!default_cfg.enabled);
-        let default_ctrl = SplashController::new(default_cfg, t0, false);
+        let default_ctrl = SplashController::new(default_cfg, t0, MotionPolicy::normal());
         assert_eq!(default_ctrl.phase(), SplashPhase::Done);
         assert!(!default_ctrl.should_skip_underlying_frame());
 
         let opt_in_cfg = SplashConfig::enabled();
         assert!(opt_in_cfg.enabled);
-        let mut opt_in_ctrl = SplashController::new(opt_in_cfg, t0, false);
+        let mut opt_in_ctrl = SplashController::new(opt_in_cfg, t0, MotionPolicy::normal());
         assert_eq!(opt_in_ctrl.phase(), SplashPhase::Showing);
         assert!(opt_in_ctrl.should_skip_underlying_frame());
 

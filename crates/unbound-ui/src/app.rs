@@ -821,7 +821,10 @@ impl AppContext {
         let changed = (clamped - self.ui_scale).abs() > 1e-4;
         self.ui_scale = clamped;
         if changed {
-            self.scale_osd.trigger_show(clamped, self.reduced_motion);
+            self.scale_osd.trigger_show(
+                clamped,
+                unbound_app::MotionPolicy::new(self.reduced_motion, 1.0),
+            );
             self.sync_viewport_from_physical();
             self.dirty = true;
         } else {
@@ -857,7 +860,10 @@ impl AppContext {
     pub fn step_ui_scale(&mut self, delta: i32) -> f32 {
         let next = unbound_theme::presets::step_ui_scale(self.ui_scale, delta);
         self.ui_scale = next;
-        self.scale_osd.trigger_show(next, self.reduced_motion);
+        self.scale_osd.trigger_show(
+            next,
+            unbound_app::MotionPolicy::new(self.reduced_motion, 1.0),
+        );
         self.sync_viewport_from_physical();
         self.dirty = true;
         self.pending_ops.push(PendingContextOp::StepUiScale(delta));
@@ -1010,7 +1016,10 @@ impl AppContext {
     }
 
     fn tick_scale_osd(&mut self, dt_secs: f32) -> bool {
-        self.scale_osd.tick(dt_secs, self.reduced_motion)
+        self.scale_osd.tick(
+            dt_secs,
+            unbound_app::MotionPolicy::new(self.reduced_motion, 1.0),
+        )
     }
 
     fn take_scale_osd_dirty(&mut self) -> bool {
@@ -1018,7 +1027,8 @@ impl AppContext {
     }
 
     fn begin_scale_osd_fade_out(&mut self) {
-        self.scale_osd.begin_fade_out(self.reduced_motion);
+        self.scale_osd
+            .begin_fade_out(unbound_app::MotionPolicy::new(self.reduced_motion, 1.0));
         if self.scale_osd.take_dirty() {
             self.dirty = true;
         }

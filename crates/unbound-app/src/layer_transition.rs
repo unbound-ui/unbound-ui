@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+use unbound_anim::{MotionCategory, MotionPolicy};
+
 /// 默认交叉淡入淡出过渡时长（150ms）。
 pub const DEFAULT_CROSS_FADE_DURATION: Duration = Duration::from_millis(150);
 
@@ -66,6 +68,8 @@ pub struct OpacityTransitionConfig {
     pub easing: OpacityEasing,
     /// 是否遵循系统减弱动态效果偏好；为 `true` 时跳过插值立即瞬切。
     pub reduced_motion: bool,
+    /// 四分类动效策略（消费 [`MotionCategory::SurfaceFade`] 开关与速率倍率）。
+    pub motion_policy: MotionPolicy,
     /// 淡出图层自动清理的最小可见不透明度阈值。
     pub min_visible_opacity: f32,
 }
@@ -76,6 +80,7 @@ impl Default for OpacityTransitionConfig {
             duration: DEFAULT_CROSS_FADE_DURATION,
             easing: OpacityEasing::EaseOutCubic,
             reduced_motion: false,
+            motion_policy: MotionPolicy::normal(),
             min_visible_opacity: DEFAULT_MIN_VISIBLE_OPACITY,
         }
     }
@@ -108,6 +113,15 @@ impl OpacityTransitionConfig {
     #[must_use]
     pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.reduced_motion = reduced_motion;
+        self.motion_policy.reduced_motion = reduced_motion;
+        self
+    }
+
+    /// 绑定四分类 [`MotionPolicy`]（消费 `MotionCategory::SurfaceFade`）。
+    #[must_use]
+    pub const fn with_motion_policy(mut self, policy: MotionPolicy) -> Self {
+        self.motion_policy = policy;
+        self.reduced_motion = policy.should_snap_for(MotionCategory::SurfaceFade, false);
         self
     }
 
@@ -125,7 +139,11 @@ impl OpacityTransitionConfig {
     /// 判断当前配置是否应当执行零时长瞬切。
     #[must_use]
     pub fn is_instant(self) -> bool {
-        self.reduced_motion || self.duration.is_zero()
+        self.reduced_motion
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::SurfaceFade, false)
+            || self.duration.is_zero()
     }
 }
 
@@ -219,7 +237,17 @@ impl<K: Clone + PartialEq> LayerCrossFadeState<K> {
     /// 动态切换 `reduced_motion` 开关；开启时立即收敛当前活跃过渡并清理旧图层。
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
         self.config.reduced_motion = reduced_motion;
-        if reduced_motion {
+        self.config.motion_policy.reduced_motion = reduced_motion;
+        if self.config.is_instant() {
+            self.finish_immediately();
+        }
+    }
+
+    /// 动态同步四分类 [`MotionPolicy`]（消费 `MotionCategory::SurfaceFade`）；瞬切态立即收敛并清理旧图层。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.config.motion_policy = policy;
+        self.config.reduced_motion = policy.should_snap_for(MotionCategory::SurfaceFade, false);
+        if self.config.is_instant() {
             self.finish_immediately();
         }
     }
@@ -324,6 +352,11 @@ impl<K: Clone + PartialEq> LayerCrossFadeState<K> {
             return false;
         }
 
+        let effective_dt_secs = self
+            .config
+            .motion_policy
+            .effective_dt_for(MotionCategory::SurfaceFade, dt.as_secs_f32());
+        let scaled_dt = Duration::from_secs_f32(effective_dt_secs);
         let duration_secs = self.config.duration.as_secs_f32().max(f32::EPSILON);
         let threshold = self.config.min_visible_opacity;
         let mut any_running = false;
@@ -333,7 +366,7 @@ impl<K: Clone + PartialEq> LayerCrossFadeState<K> {
                 track.current_opacity = track.target_opacity;
                 continue;
             }
-            track.elapsed = track.elapsed.saturating_add(dt);
+            track.elapsed = track.elapsed.saturating_add(scaled_dt);
             let progress = (track.elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
             let eased = self.config.easing.sample(progress);
             track.current_opacity = (track.start_opacity

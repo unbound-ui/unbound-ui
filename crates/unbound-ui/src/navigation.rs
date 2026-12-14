@@ -11,11 +11,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
 pub use unbound_app::{
-    ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
+    CategoryMotionPolicy, ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
     LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
     LoadingOverlayDesc, LoadingOverlayWidget, LoadingPlaceholder, LoadingRevealMode,
-    LoadingScopeState, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, MotionPolicy,
+    LoadingScopeState, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, MotionCategory, MotionPolicy,
     MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, NavigationAxis,
     NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
     SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, ScopedFreeze, SkeletonBlockSpec,
@@ -165,7 +165,7 @@ impl NavigationShell {
 
     /// 同步更新导航壳层消费的全局 [`MotionPolicy`]（减弱动效时立即瞬切收口）。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
-        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        self.motion_policy = policy;
         self.state.set_motion_policy(self.motion_policy, &self.desc);
         self.page_transition.set_policy(self.motion_policy);
         self.last_layout = self.desc.compute_layout(&self.state);
@@ -343,7 +343,9 @@ impl NavigationShell {
                 prev_selected.is_some(),
             );
         }
-        if !self.motion_policy.reduced_motion
+        if !self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false)
             && events.iter().any(|ev| {
                 matches!(
                     ev,

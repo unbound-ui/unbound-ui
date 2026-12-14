@@ -441,7 +441,7 @@ impl AvoidanceSession {
         config: &AvoidanceLayoutConfig,
         now_ms: u64,
         dt_sec: f32,
-        reduced_motion: bool,
+        policy: unbound_anim::MotionPolicy,
     ) -> AvoidanceSessionOutput {
         // 缓存配置自带排除区，并合并会话级持久+帧级单向跨层排除区。
         self.last_config_exclusions.clear();
@@ -701,11 +701,7 @@ impl AvoidanceSession {
         let solution = AvoidanceSolution {
             items: filtered_items,
         };
-        let policy = if reduced_motion {
-            unbound_anim::MotionPolicy::reduced()
-        } else {
-            unbound_anim::MotionPolicy::normal()
-        };
+
         let animating = self.animator.step(&solution, dt_sec, policy, self.resizing);
 
         AvoidanceSessionOutput {
@@ -978,7 +974,13 @@ mod tests {
 
         // 帧 1：宽视口，完整落位。
         let wide_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 300.0, 200.0));
-        let out1 = session.solve(core::slice::from_ref(&item), &wide_cfg, 1_000, 0.016, true);
+        let out1 = session.solve(
+            core::slice::from_ref(&item),
+            &wide_cfg,
+            1_000,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         assert_eq!(
             out1.solution.get(1).expect("item 1").placement_state,
             AvoidancePlacementState::Full
@@ -992,7 +994,7 @@ mod tests {
             &narrow_cfg,
             1_016,
             0.016,
-            true,
+            unbound_anim::MotionPolicy::normal(),
         );
         assert_eq!(
             out2.solution.get(1).expect("item 1").placement_state,
@@ -1007,7 +1009,7 @@ mod tests {
             &borderline_cfg,
             1_066,
             0.016,
-            true,
+            unbound_anim::MotionPolicy::normal(),
         );
         assert_eq!(
             out3.solution.get(1).expect("item 1").placement_state,
@@ -1021,7 +1023,7 @@ mod tests {
             &borderline_cfg,
             1_300,
             0.016,
-            true,
+            unbound_anim::MotionPolicy::normal(),
         );
         assert_eq!(
             out4.solution.get(1).expect("item 1").placement_state,
@@ -1031,7 +1033,13 @@ mod tests {
 
         // 帧 5：视口恢复至 225dp（余量 25dp >= 20dp）且超过 200ms 冷却，允许升级回 Full。
         let ample_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 225.0, 200.0));
-        let out5 = session.solve(&[item], &ample_cfg, 1_300, 0.016, true);
+        let out5 = session.solve(
+            &[item],
+            &ample_cfg,
+            1_300,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         assert_eq!(
             out5.solution.get(1).expect("item 1").placement_state,
             AvoidancePlacementState::Full
@@ -1056,15 +1064,33 @@ mod tests {
         let narrow_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 150.0, 200.0));
         let ample_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 230.0, 200.0));
 
-        let _ = session.solve(core::slice::from_ref(&item), &wide_cfg, 0, 0.016, true);
-        let shrunk = session.solve(core::slice::from_ref(&item), &narrow_cfg, 16, 0.016, true);
+        let _ = session.solve(
+            core::slice::from_ref(&item),
+            &wide_cfg,
+            0,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
+        let shrunk = session.solve(
+            core::slice::from_ref(&item),
+            &narrow_cfg,
+            16,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         assert_eq!(
             shrunk.solution.get(7).expect("item 7").placement_state,
             AvoidancePlacementState::Shrunk
         );
 
         // 仅水平轴增加余量（高度始终为 200dp 满高），冷却过后必须成功恢复 Full。
-        let restored = session.solve(&[item], &ample_cfg, 300, 0.016, true);
+        let restored = session.solve(
+            &[item],
+            &ample_cfg,
+            300,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         assert_eq!(
             restored.solution.get(7).expect("item 7").placement_state,
             AvoidancePlacementState::Full
@@ -1087,8 +1113,20 @@ mod tests {
 
         // 活跃 resize 期间降级至 AutoSuspended。
         session.set_resizing(true);
-        let _ = session.solve(core::slice::from_ref(&item), &ample, 0, 0.016, false);
-        let out_down = session.solve(core::slice::from_ref(&item), &tight, 16, 0.016, false);
+        let _ = session.solve(
+            core::slice::from_ref(&item),
+            &ample,
+            0,
+            0.016,
+            unbound_anim::MotionPolicy::reduced(),
+        );
+        let out_down = session.solve(
+            core::slice::from_ref(&item),
+            &tight,
+            16,
+            0.016,
+            unbound_anim::MotionPolicy::reduced(),
+        );
         assert_eq!(
             out_down.solution.get(2).expect("item 2").placement_state,
             AvoidancePlacementState::AutoSuspended
@@ -1097,7 +1135,13 @@ mod tests {
         assert!(!out_down.animating);
 
         // 即使空间完全充足且过了 500ms，只要仍在 resize 中就禁止升级。
-        let out_locked = session.solve(core::slice::from_ref(&item), &ample, 600, 0.016, false);
+        let out_locked = session.solve(
+            core::slice::from_ref(&item),
+            &ample,
+            600,
+            0.016,
+            unbound_anim::MotionPolicy::reduced(),
+        );
         assert_eq!(
             out_locked.solution.get(2).expect("item 2").placement_state,
             AvoidancePlacementState::AutoSuspended
@@ -1106,7 +1150,13 @@ mod tests {
 
         // 结束 resize 后，只读探测通过，立即恢复 Full。
         session.set_resizing(false);
-        let out_restored = session.solve(&[item], &ample, 616, 0.016, false);
+        let out_restored = session.solve(
+            &[item],
+            &ample,
+            616,
+            0.016,
+            unbound_anim::MotionPolicy::reduced(),
+        );
         assert_eq!(
             out_restored
                 .solution
@@ -1204,7 +1254,7 @@ mod tests {
             &cfg,
             0,
             0.016,
-            true,
+            unbound_anim::MotionPolicy::normal(),
         );
 
         let snap = session.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(1));
@@ -1228,7 +1278,13 @@ mod tests {
         let cfg = AvoidanceLayoutConfig::new(Rect::new(8.0, 8.0, 784.0, 584.0));
         let start = Rect::new(200.0, 360.0, 160.0, 60.0);
         let item = AvoidanceItem::dragging(10, AvoidanceLayerId::CHROME, start);
-        let _ = session.solve(&[item], &cfg, 0, 0.016, true);
+        let _ = session.solve(
+            &[item],
+            &cfg,
+            0,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
 
         let snap = session.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(10));
         let hard = snap.hard_obstacles();
@@ -1254,7 +1310,13 @@ mod tests {
 
         // 松手切回 Movable 提交给 AvoidanceSession：落位应零回弹。
         let released = AvoidanceItem::movable(10, AvoidanceLayerId::CHROME, 50, drag_res.rect);
-        let after = session.solve(&[released], &cfg, 16, 0.016, true);
+        let after = session.solve(
+            &[released],
+            &cfg,
+            16,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let solved = after.solution.get(10).expect("solved released item");
         assert!(
             (solved.resolved_rect.origin - drag_res.rect.origin).length() < 1e-2,
@@ -1281,7 +1343,13 @@ mod tests {
         // 帧 1：在窄视口下降级至 Shrunk，落位在 (0, 10, 150, 80)。
         let mut tight_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 150.0, 300.0));
         tight_cfg.default_gap = 8.0;
-        let out1 = session.solve(core::slice::from_ref(&movable), &tight_cfg, 0, 0.016, true);
+        let out1 = session.solve(
+            core::slice::from_ref(&movable),
+            &tight_cfg,
+            0,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let shrunk_rect = out1.solution.rect_of(1).expect("item 1");
         assert_eq!(
             out1.solution.get(1).expect("item 1").placement_state,
@@ -1291,7 +1359,13 @@ mod tests {
         // 帧 2（冷却期内 16ms）：视口放宽，但在旧 Shrunk 槽位出现一个新 Fixed 障碍。
         // 滞回不得把节点强行留在与新障碍重叠的旧槽位。
         let blocker = AvoidanceItem::fixed(2, AvoidanceLayerId::CHROME, 100, shrunk_rect);
-        let out2 = session.solve(&[blocker, movable], &cfg, 16, 0.016, true);
+        let out2 = session.solve(
+            &[blocker, movable],
+            &cfg,
+            16,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let final_rect = out2.solution.rect_of(1).expect("item 1");
         assert!(
             !rects_conflict_with_gap(final_rect, shrunk_rect, 8.0),
@@ -1317,7 +1391,13 @@ mod tests {
             50,
             Rect::new(148.0, 100.0, 80.0, 80.0),
         );
-        let out1 = session.solve(&[fixed.clone(), movable_left], &cfg, 0, 0.016, true);
+        let out1 = session.solve(
+            &[fixed.clone(), movable_left],
+            &cfg,
+            0,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let rect1 = out1.solution.rect_of(11).expect("item 11");
         assert!(rect1.max().x <= fixed.desired_rect.origin.x);
 
@@ -1328,7 +1408,13 @@ mod tests {
             50,
             Rect::new(152.0, 100.0, 80.0, 80.0),
         );
-        let out2 = session.solve(&[fixed, movable_perturbed], &cfg, 16, 0.016, true);
+        let out2 = session.solve(
+            &[fixed, movable_perturbed],
+            &cfg,
+            16,
+            0.016,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let rect2 = out2.solution.rect_of(11).expect("item 11");
         assert!((rect2.origin.x - rect1.origin.x).abs() < 1e-3);
     }

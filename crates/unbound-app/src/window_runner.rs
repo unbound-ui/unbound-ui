@@ -1138,9 +1138,14 @@ impl<A: Application> WindowedRunner<A> {
         if self.renderer.is_none() {
             return;
         }
-        let outcome =
-            self.theme_driver
-                .sync_preset(key, sys_accent, transition_cfg, self.renderer.as_mut());
+        let policy = self.runtime.motion_policy();
+        let outcome = self.theme_driver.sync_preset(
+            key,
+            sys_accent,
+            transition_cfg,
+            policy,
+            self.renderer.as_mut(),
+        );
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         if outcome.lut_updated {
             // 切换主题或强调色只改变 4 KiB LUT：既不重排也不重传图元，
@@ -4995,13 +5000,27 @@ mod tests {
         assert!(
             runner
                 .theme_driver
-                .sync_preset_at(key, sys_accent, cfg, 0.0, 0.0, false)
+                .sync_preset_at(
+                    key,
+                    sys_accent,
+                    cfg,
+                    0.0,
+                    0.0,
+                    unbound_anim::MotionPolicy::normal()
+                )
                 .lut_updated
         );
         assert!(
             !runner
                 .theme_driver
-                .sync_preset_at(key, sys_accent, cfg, 0.2, 0.2, false)
+                .sync_preset_at(
+                    key,
+                    sys_accent,
+                    cfg,
+                    0.2,
+                    0.2,
+                    unbound_anim::MotionPolicy::normal()
+                )
                 .lut_updated
         );
 
@@ -5022,9 +5041,14 @@ mod tests {
         assert_eq!(runner.runtime().icon_atlas_stats().rgba8_entries, 0);
 
         // 主题快照已失效：相同主题配置下必须重新要求上传 LUT。
-        let resync = runner
-            .theme_driver
-            .sync_preset_at(key, sys_accent, cfg, 0.5, 0.5, false);
+        let resync = runner.theme_driver.sync_preset_at(
+            key,
+            sys_accent,
+            cfg,
+            0.5,
+            0.5,
+            unbound_anim::MotionPolicy::normal(),
+        );
         assert!(resync.lut_updated);
         assert!(!resync.animating);
 

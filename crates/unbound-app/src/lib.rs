@@ -85,7 +85,9 @@ pub use collapsible_split_pane::{
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
 };
-pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
+pub use unbound_anim::{
+    CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, MotionCategory,
+};
 pub mod console_capture;
 pub mod content_transition;
 pub use console_capture as console;
@@ -2134,8 +2136,6 @@ pub struct AppContext {
     pub follow_system_accent: bool,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
-    /// 是否启用框架级平滑滚动（默认 `true`；关闭时程序化平滑滚动自动退化为瞬时跳转）。
-    pub smooth_scrolling: bool,
     /// 框架级主题过渡配置（默认 240ms ease-out，设为 `0` 关闭过渡）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒，由运行器逐帧同步，供自绘后景叠化继承）。
@@ -2426,7 +2426,6 @@ impl AppContext {
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
             ),
-            smooth_scrolling: true,
             theme_transition: unbound_theme::ThemeTransitionConfig::default(),
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
@@ -3448,10 +3447,20 @@ impl AppContext {
         self.motion_policy
     }
 
-    /// 覆写全局 [`unbound_anim::MotionPolicy`]（自动钳制 `speed_scale` 至合法范围）。
+    /// 结合系统减弱动画偏好解析 [`unbound_theme::MotionSettings`] 并注入 [`Self::motion_policy`]（单一注入闭环）。
+    pub fn apply_motion_settings(&mut self, settings: &unbound_theme::MotionSettings) {
+        let os_reduced = unbound_platform::prefers_reduced_motion();
+        self.motion_policy = settings.resolve_policy(os_reduced);
+    }
+
+    /// 覆写全局 [`unbound_anim::MotionPolicy`]（保留总开关与四分类开关，自动钳制 `speed_scale` 至合法范围）。
     pub fn set_motion_policy(&mut self, policy: unbound_anim::MotionPolicy) {
-        self.motion_policy =
-            unbound_anim::MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        self.motion_policy = unbound_anim::MotionPolicy::with_categories(
+            policy.enabled,
+            policy.reduced_motion,
+            policy.speed_scale,
+            policy.categories,
+        );
     }
 
     /// 返回当前是否开启减弱动画。
@@ -3465,21 +3474,11 @@ impl AppContext {
         self.motion_policy.reduced_motion = reduced_motion;
     }
 
-    /// 显式覆写全局动画速率倍率（钳制至 `0.05..=2.0`）。
+    /// 显式覆写全局默认动画速率倍率（钳制至 `0.05..=2.0`）。
     pub fn set_motion_speed_scale(&mut self, speed_scale: f32) {
-        self.motion_policy =
-            unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale);
-    }
-
-    /// 返回当前是否启用框架级平滑滚动。
-    #[must_use]
-    pub const fn smooth_scrolling(&self) -> bool {
-        self.smooth_scrolling
-    }
-
-    /// 设置是否启用框架级平滑滚动。
-    pub fn set_smooth_scrolling(&mut self, enabled: bool) {
-        self.smooth_scrolling = enabled;
+        self.motion_policy.speed_scale =
+            unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale)
+                .speed_scale;
     }
 
     /// 返回最近一帧汇总的只读性能快照（ADR-0071）。
@@ -3728,8 +3727,7 @@ impl AppContext {
         let changed = (clamped - self.ui_scale).abs() > 1e-4;
         self.ui_scale = clamped;
         if changed {
-            self.scale_osd
-                .trigger_show(clamped, self.motion_policy.reduced_motion);
+            self.scale_osd.trigger_show(clamped, self.motion_policy);
         } else {
             self.scale_osd.sync_scale_silent(clamped);
         }
@@ -3801,8 +3799,7 @@ impl AppContext {
     pub fn step_ui_scale(&mut self, delta_steps: i32) -> f32 {
         let next = unbound_theme::presets::step_ui_scale(self.ui_scale, delta_steps);
         self.ui_scale = next;
-        self.scale_osd
-            .trigger_show(next, self.motion_policy.reduced_motion);
+        self.scale_osd.trigger_show(next, self.motion_policy);
         self.scale_osd_remaining = self.scale_osd.remaining_secs();
         self.sync_viewport_from_physical();
         next
@@ -3878,9 +3875,7 @@ impl AppContext {
     }
 
     pub(crate) fn tick_scale_osd(&mut self, dt_secs: f32) -> bool {
-        let changed = self
-            .scale_osd
-            .tick(dt_secs, self.motion_policy.reduced_motion);
+        let changed = self.scale_osd.tick(dt_secs, self.motion_policy);
         self.scale_osd_remaining = self.scale_osd.remaining_secs();
         changed
     }
@@ -3890,8 +3885,7 @@ impl AppContext {
     }
 
     pub(crate) fn begin_scale_osd_fade_out(&mut self) {
-        self.scale_osd
-            .begin_fade_out(self.motion_policy.reduced_motion);
+        self.scale_osd.begin_fade_out(self.motion_policy);
         self.scale_osd_remaining = self.scale_osd.remaining_secs();
     }
 
@@ -12915,7 +12909,8 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.shimmer_phase);
+        let shared_phase = (!policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false))
+            .then_some(self.ctx.shimmer_phase);
         let mut layout = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -12939,7 +12934,9 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        if desc.shared_phase.is_none() && !policy.reduced_motion {
+        if desc.shared_phase.is_none()
+            && !policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false)
+        {
             desc = desc.with_shared_phase(Some(self.ctx.shimmer_phase));
         }
         let mut layout = RawNodeDesc::container();
@@ -13064,7 +13061,8 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.spinner_phase);
+        let shared_phase = (!policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false))
+            .then_some(self.ctx.spinner_phase);
         let layout = RawNodeDesc::container()
             .absolute()
             .inset(unbound_abi::Edges::all(0.0))
@@ -19703,7 +19701,9 @@ impl<A: Application> AppRuntime<A> {
     pub fn tick_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
         let tick_started = Instant::now();
         let anim_dirty = self.advance_with_clock(anim_dt, clock_dt);
-        let exploded_tick = self.exploded_view.tick(anim_dt);
+        let exploded_tick = self
+            .exploded_view
+            .tick_with_policy(anim_dt, self.ctx.motion_policy);
         if exploded_tick.changed {
             if exploded_tick.exited {
                 self.router.set_exploded_resolver(None);
@@ -19867,9 +19867,20 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.motion_policy
     }
 
+    /// 结合系统减弱动画偏好解析 [`unbound_theme::MotionSettings`] 并更新运行时全局动效策略。
+    pub fn apply_motion_settings(&mut self, settings: &unbound_theme::MotionSettings) {
+        let policy = settings.resolve_policy(unbound_platform::prefers_reduced_motion());
+        self.set_motion_policy(policy);
+    }
+
     /// 覆写运行时全局 [`unbound_anim::MotionPolicy`] 并在变化时标记场景重建。
     pub fn set_motion_policy(&mut self, policy: unbound_anim::MotionPolicy) {
-        let clamped = unbound_anim::MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        let clamped = unbound_anim::MotionPolicy::with_categories(
+            policy.enabled,
+            policy.reduced_motion,
+            policy.speed_scale,
+            policy.categories,
+        );
         if self.ctx.motion_policy != clamped {
             self.ctx.motion_policy = clamped;
             self.force_rebuild = true;
@@ -23079,6 +23090,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if step > 0.0 && !self.scroll_areas.is_empty() {
+            let policy = self.ctx.motion_policy;
             let (anim_moved, scrollbar_changed) = {
                 let mut store = self.widget_state.borrow_mut();
                 let mut anim_moved = false;
@@ -23086,7 +23098,7 @@ impl<A: Application> AppRuntime<A> {
                 for area in &self.scroll_areas {
                     if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
                         let desc = area.to_scroll_view_desc();
-                        if st.is_animating() && st.step(&desc, step) {
+                        if st.is_animating() && st.step_with_policy(&desc, step, policy) {
                             anim_moved = true;
                         }
                         let v_thumb = unbound_widgets::scrollbar_thumb_node(
@@ -23111,7 +23123,7 @@ impl<A: Application> AppRuntime<A> {
                                 || self.ctx.hovered == Some(v_track)
                                 || self.ctx.hovered == Some(h_thumb)
                                 || self.ctx.hovered == Some(h_track));
-                        if st.tick_scrollbar(step, hovering) {
+                        if st.tick_scrollbar_with_policy(step, hovering, policy) {
                             changed = true;
                         }
                     }
@@ -25752,9 +25764,10 @@ impl<A: Application> AppRuntime<A> {
                     );
                     let before = st.offset();
                     let effective_immediate = immediate
-                        || !self.ctx.smooth_scrolling
-                        || self.ctx.motion_policy.reduced_motion
-                        || self.ctx.motion_policy.speed_scale <= 0.0;
+                        || self
+                            .ctx
+                            .motion_policy
+                            .should_snap_for(unbound_anim::MotionCategory::Scrolling, false);
                     if effective_immediate {
                         st.jump_to(&desc, offset);
                     } else {
@@ -25778,9 +25791,10 @@ impl<A: Application> AppRuntime<A> {
                         );
                         let before = st.offset();
                         let effective_immediate = immediate
-                            || !self.ctx.smooth_scrolling
-                            || self.ctx.motion_policy.reduced_motion
-                            || self.ctx.motion_policy.speed_scale <= 0.0;
+                            || self
+                                .ctx
+                                .motion_policy
+                                .should_snap_for(unbound_anim::MotionCategory::Scrolling, false);
                         if effective_immediate {
                             st.scroll_by_immediate(&desc, delta);
                         } else {
@@ -25804,7 +25818,12 @@ impl<A: Application> AppRuntime<A> {
                             unbound_widgets::ScrollState::new,
                         );
                         if st.scroll_into_view(&desc, target) {
-                            if immediate {
+                            if immediate
+                                || self
+                                    .ctx
+                                    .motion_policy
+                                    .should_snap_for(unbound_anim::MotionCategory::Scrolling, false)
+                            {
                                 let t = st.target();
                                 st.jump_to(&desc, t);
                             }

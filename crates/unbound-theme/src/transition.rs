@@ -56,20 +56,6 @@ impl ThemeTransitionConfig {
         }
     }
 
-    /// 结合系统「减弱动画」偏好解析最终生效的过渡时长（秒）；返回 `0.0` 表示强制瞬切。
-    #[must_use]
-    pub fn effective_duration_secs(&self, reduced_motion: bool) -> f32 {
-        if !self.enabled
-            || reduced_motion
-            || !self.duration_secs.is_finite()
-            || self.duration_secs <= 0.0
-        {
-            0.0
-        } else {
-            self.duration_secs
-        }
-    }
-
     /// 结合四分类 [`MotionPolicy`]（归属 [`MotionCategory::SurfaceFade`]）解析最终生效的过渡时长（秒）；
     /// 返回 `0.0` 表示强制瞬切。
     #[must_use]
@@ -467,14 +453,21 @@ mod tests {
     fn default_config_is_240ms_and_respects_reduced_motion() {
         let cfg = ThemeTransitionConfig::default();
         assert!((cfg.duration_secs - 0.24).abs() < 1e-6);
-        assert!((cfg.effective_duration_secs(false) - 0.24).abs() < 1e-6);
-        assert_eq!(cfg.effective_duration_secs(true), 0.0);
+        assert!((cfg.effective_duration_for_policy(MotionPolicy::normal()) - 0.24).abs() < 1e-6);
         assert_eq!(
-            ThemeTransitionConfig::from_millis(0).effective_duration_secs(false),
+            cfg.effective_duration_for_policy(MotionPolicy::reduced()),
+            0.0
+        );
+        assert_eq!(
+            ThemeTransitionConfig::from_millis(0)
+                .effective_duration_for_policy(MotionPolicy::normal()),
             0.0
         );
         assert!(
-            (ThemeTransitionConfig::from_millis(300).effective_duration_secs(false) - 0.3).abs()
+            (ThemeTransitionConfig::from_millis(300)
+                .effective_duration_for_policy(MotionPolicy::normal())
+                - 0.3)
+                .abs()
                 < 1e-6
         );
     }
@@ -832,7 +825,8 @@ mod tests {
         let dark = set.palette(ThemeKind::Dark);
         let hc = set.palette(ThemeKind::HighContrast);
 
-        let reduced_duration = ThemeTransitionConfig::default().effective_duration_secs(true);
+        let reduced_duration =
+            ThemeTransitionConfig::default().effective_duration_for_policy(MotionPolicy::reduced());
         assert_eq!(reduced_duration, 0.0);
 
         for (from, to, duration) in [

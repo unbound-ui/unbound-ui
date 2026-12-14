@@ -6,6 +6,7 @@
 //! 同时提供统一的 2D 规范正交视图矩阵 $M(\theta, f_x, f_y) = R(\theta) \cdot S(s_x, s_y)$、
 //! 光标锚定对数缩放与阻尼插值、45° 磁吸旋转与动态最小缩放下限。
 
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::Camera;
 use unbound_math::{CHUNK_SIZE, Rect, Vec2};
 
@@ -560,29 +561,29 @@ impl ViewportCamera2D {
     }
 
     /// 屏幕视觉顺时针旋转增量（例如 `+45.0` 或 `-45.0`），带 130ms 快速平滑动画。
-    pub fn rotate_by(&mut self, delta_deg: f32, reduced_motion: bool) {
+    pub fn rotate_by(&mut self, delta_deg: f32, policy: MotionPolicy) {
         let target = normalize_angle_360(self.target_rotation_deg() + delta_deg);
-        self.set_target_rotation(target, reduced_motion);
+        self.set_target_rotation(target, policy);
     }
 
     /// 按 `step_deg` 网格执行方向性步进旋转吸附，并返回实际施加的有符号角增量（度）。
     ///
     /// 基于 [`Self::target_rotation_deg`] 推导目标角，确保在 130ms 旋转动画进行期间连按可正确累积；
     /// 当 `steps == 0` 或有效增量为 `0.0` 时不触发无意义动画。
-    pub fn rotate_snap_step(&mut self, steps: i32, step_deg: f32, reduced_motion: bool) -> f32 {
+    pub fn rotate_snap_step(&mut self, steps: i32, step_deg: f32, policy: MotionPolicy) -> f32 {
         let (target_deg, applied_delta) =
             compute_step_snap_rotation(self.target_rotation_deg(), steps, step_deg);
         if steps != 0 && applied_delta != 0.0 {
-            self.set_target_rotation(target_deg, reduced_motion);
+            self.set_target_rotation(target_deg, policy);
         }
         applied_delta
     }
 
     /// 设定目标旋转角度（沿最短圆弧 130ms 平滑过渡；`reduced_motion` 时瞬切）。
-    pub fn set_target_rotation(&mut self, target_deg: f32, reduced_motion: bool) {
+    pub fn set_target_rotation(&mut self, target_deg: f32, policy: MotionPolicy) {
         let target = normalize_angle_360(target_deg);
         let diff = shortest_angle_delta_deg(self.rotation_deg, target);
-        if reduced_motion || diff.abs() <= 1e-3 {
+        if policy.should_snap_for(MotionCategory::Movement, false) || diff.abs() <= 1e-3 {
             self.rotation_deg = target;
             self.angle_transition = None;
         } else {
@@ -634,13 +635,13 @@ impl ViewportCamera2D {
         target_center: Vec2,
         target_zoom: f32,
         duration_sec: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         self.start_sync_transition(
             target_center,
             target_zoom,
             duration_sec,
-            reduced_motion,
+            policy,
             TransitionCoordMode::WorldCenter,
         );
     }
@@ -651,13 +652,13 @@ impl ViewportCamera2D {
         target_pan: Vec2,
         target_zoom: f32,
         duration_sec: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         self.start_sync_transition(
             target_pan,
             target_zoom,
             duration_sec,
-            reduced_motion,
+            policy,
             TransitionCoordMode::ScreenPan,
         );
     }
@@ -672,7 +673,7 @@ impl ViewportCamera2D {
             target_pos,
             target_zoom,
             remaining,
-            false,
+            MotionPolicy::normal(),
             self.transition_mode,
         );
     }
@@ -682,7 +683,7 @@ impl ViewportCamera2D {
         target_pos: Vec2,
         target_zoom: f32,
         duration_sec: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
         mode: TransitionCoordMode,
     ) {
         let safe_zoom = if target_zoom.is_finite() {
@@ -706,7 +707,10 @@ impl ViewportCamera2D {
         let pos_close = (self.center.x - safe_pos.x).abs() <= 0.25
             && (self.center.y - safe_pos.y).abs() <= 0.25;
         let zoom_close = (self.zoom - safe_zoom).abs() <= 1e-4 * safe_zoom.max(1.0);
-        if reduced_motion || duration_sec <= 1e-4 || (pos_close && zoom_close) {
+        if policy.should_snap_for(MotionCategory::Movement, false)
+            || duration_sec <= 1e-4
+            || (pos_close && zoom_close)
+        {
             self.center = safe_pos;
             self.zoom = safe_zoom;
             self.viewport_transition = None;
@@ -748,11 +752,11 @@ impl ViewportCamera2D {
         viewport_rect: Rect,
         target_zoom: f32,
         duration_sec: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         let target_center =
             self.anchor_zoom_target_center(screen_anchor, viewport_rect, target_zoom);
-        self.transition_to(target_center, target_zoom, duration_sec, reduced_motion);
+        self.transition_to(target_center, target_zoom, duration_sec, policy);
     }
 
     /// 将屏幕拖拽增量 `(dx, dy)` 转换为世界空间平移并直接施加到当前相机（实时跟手）。
@@ -766,16 +770,18 @@ impl ViewportCamera2D {
     }
 
     /// 推进所有活跃的平滑动画；返回本帧是否发生了状态变化。
-    pub fn step_animations(&mut self, dt_sec: f32, reduced_motion: bool) -> bool {
+    pub fn step_animations(&mut self, dt_sec: f32, policy: MotionPolicy) -> bool {
+        let snap = policy.should_snap_for(MotionCategory::Movement, false);
+        let eff_dt = policy.effective_dt_for(MotionCategory::Movement, dt_sec);
         let mut changed = false;
         if let Some(mut t) = self.viewport_transition {
-            if reduced_motion {
+            if snap {
                 self.center = t.target_pos;
                 self.zoom = t.target_zoom;
                 self.viewport_transition = None;
                 changed = true;
             } else {
-                let (c, z, done) = t.step_with_mode(dt_sec, self.transition_mode);
+                let (c, z, done) = t.step_with_mode(eff_dt, self.transition_mode);
                 self.center = c;
                 self.zoom = z;
                 self.viewport_transition = if done { None } else { Some(t) };
@@ -783,12 +789,12 @@ impl ViewportCamera2D {
             }
         }
         if let Some(mut a) = self.angle_transition {
-            if reduced_motion {
+            if snap {
                 self.rotation_deg = normalize_angle_360(a.target_deg);
                 self.angle_transition = None;
                 changed = true;
             } else {
-                let (deg, done) = a.step(dt_sec);
+                let (deg, done) = a.step(eff_dt);
                 self.rotation_deg = deg;
                 self.angle_transition = if done { None } else { Some(a) };
                 changed = true;
@@ -1261,6 +1267,7 @@ impl CanvasCamera2D {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_anim::MotionPolicy;
 
     #[test]
     fn world_and_screen_roundtrip_across_chunks_rotation_and_flips() {
@@ -1315,7 +1322,7 @@ mod tests {
                         ..Default::default()
                     };
                     let world_before = cam.screen_to_world(anchor, vp);
-                    cam.zoom_at_anchor(anchor, vp, 3.5, 0.0, true);
+                    cam.zoom_at_anchor(anchor, vp, 3.5, 0.0, MotionPolicy::reduced());
                     let screen_after = cam.world_to_screen(world_before, vp);
                     assert!(
                         (screen_after.x - anchor.x).abs() < 1e-2
@@ -1372,9 +1379,9 @@ mod tests {
             zoom: s0,
             ..Default::default()
         };
-        cam.transition_to_screen_pan(pan1, s1, 0.18, false);
+        cam.transition_to_screen_pan(pan1, s1, 0.18, MotionPolicy::normal());
         for _ in 0..30 {
-            cam.step_animations(0.01, false);
+            cam.step_animations(0.01, MotionPolicy::normal());
             let expected = Vec2::new(
                 anchor.x + (pan0.x - anchor.x) * (cam.zoom / s0),
                 anchor.y + (pan0.y - anchor.y) * (cam.zoom / s0),
@@ -1470,28 +1477,28 @@ mod tests {
         };
 
         // 零步数或非法步进不应触发动画。
-        assert_eq!(cam.rotate_snap_step(0, 45.0, false), 0.0);
+        assert_eq!(cam.rotate_snap_step(0, 45.0, MotionPolicy::normal()), 0.0);
         assert!(!cam.is_animating());
-        assert_eq!(cam.rotate_snap_step(1, -15.0, false), 0.0);
+        assert_eq!(cam.rotate_snap_step(1, -15.0, MotionPolicy::normal()), 0.0);
         assert!(!cam.is_animating());
 
         // 从 10° 首次 +1：吸附至 45°，返回 +35°。
-        let d1 = cam.rotate_snap_step(1, 45.0, false);
+        let d1 = cam.rotate_snap_step(1, 45.0, MotionPolicy::normal());
         assert!((d1 - 35.0).abs() < 1e-4);
         assert!((cam.target_rotation_deg() - 45.0).abs() < 1e-4);
         assert!(cam.is_animating());
 
         // 动画进行中途连按 +1：基于 target_rotation_deg (45°) 累积至 90°，返回 +45°。
-        cam.step_animations(0.05, false);
+        cam.step_animations(0.05, MotionPolicy::normal());
         assert!(cam.is_animating());
-        let d2 = cam.rotate_snap_step(1, 45.0, false);
+        let d2 = cam.rotate_snap_step(1, 45.0, MotionPolicy::normal());
         assert!((d2 - 45.0).abs() < 1e-4);
         assert!((cam.target_rotation_deg() - 90.0).abs() < 1e-4);
         assert!(cam.is_animating());
 
         // 动画收敛至精确目标角 90°。
-        cam.step_animations(0.1, false);
-        cam.step_animations(0.1, false);
+        cam.step_animations(0.1, MotionPolicy::normal());
+        cam.step_animations(0.1, MotionPolicy::normal());
         assert!(!cam.is_animating());
         assert!((cam.rotation_deg - 90.0).abs() < 1e-4);
     }

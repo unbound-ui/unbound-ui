@@ -71,9 +71,9 @@ impl<A: Application> AppRuntime<A> {
     /// 返回当前是否启用减弱动态效果（平台系统设置或运行时 `MotionPolicy` 覆写）。
     #[inline]
     pub(crate) fn exploded_reduced_motion(&self) -> bool {
-        self.ctx.motion_policy.reduced_motion
-            || self.ctx.motion_policy.speed_scale <= 0.0
-            || unbound_platform::prefers_reduced_motion()
+        self.ctx
+            .motion_policy
+            .should_snap_for(unbound_anim::MotionCategory::Movement, false)
     }
 
     /// 构造当前爆炸视图的只读图层清单（未激活时返回 `None`）。

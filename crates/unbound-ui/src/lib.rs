@@ -52,7 +52,8 @@ pub use settings::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, DEFAULT_BACKDROP_STRENGTH,
     DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
     FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, FontSettings, JsonSettingsStore, LanguageSettings, Locale,
-    LocaleOption, LocalizedText, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
+    LocaleOption, LocalizedText, MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings,
+    MotionCategorySettingsMap, MotionSettings,
     NARROW_SETTINGS_SIDEBAR_WIDTH, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
     PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
@@ -106,15 +107,15 @@ pub use welcome::{
 };
 
 pub use unbound_app::{
-    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause,
-    FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
+    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy, Edges, F6Result,
+    FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
     FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions,
-    LayoutDirection, Live, OperationSilenceGuard, PathPickerDialogOptions, ResourceKey,
-    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent, SemanticRegion,
-    SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode,
-    TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested, launch_options,
-    path_picker_labels, strip_framework_args,
+    LayoutDirection, Live, MotionCategory, MotionPolicy, OperationSilenceGuard,
+    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
+    ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent,
+    SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode,
+    TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested,
+    launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

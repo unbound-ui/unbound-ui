@@ -148,15 +148,10 @@ impl<A: Application> AppRuntime<A> {
             let cfg = AvoidanceLayoutConfig::new(safe_area);
             let now_ms = self.now_ms();
             let policy = self.ctx.motion_policy;
-            let reduced_motion = policy.reduced_motion || policy.speed_scale <= 0.0;
-            let dt_sec = (raw_dt_sec * policy.speed_scale).clamp(0.0, 0.25);
-            let out = self.avoidance_session.solve(
-                &avoidance_items,
-                &cfg,
-                now_ms,
-                dt_sec,
-                reduced_motion,
-            );
+            let dt_sec = raw_dt_sec.clamp(0.0, 0.25);
+            let out = self
+                .avoidance_session
+                .solve(&avoidance_items, &cfg, now_ms, dt_sec, policy);
             self.has_active_avoidance_animations = out.animating;
             if out.animating {
                 self.force_rebuild = true;

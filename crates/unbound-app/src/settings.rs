@@ -153,12 +153,13 @@ impl SettingsExpanderAnimState {
             0.0_f32
         };
         let prev = self.progress;
-        if policy.reduced_motion || policy.speed_scale <= 0.0 {
+        if policy.should_snap_for(unbound_anim::MotionCategory::Movement, false) {
             self.linear_progress = target;
             self.progress = target;
             return (self.progress - prev).abs() > 1e-4;
         }
-        let delta = (dt.max(0.0) * policy.speed_scale) / SETTINGS_EXPANDER_ANIM_DURATION_S;
+        let delta = policy.effective_dt_for(unbound_anim::MotionCategory::Movement, dt)
+            / SETTINGS_EXPANDER_ANIM_DURATION_S;
         if self.linear_progress < target {
             self.linear_progress = (self.linear_progress + delta).min(target);
         } else if self.linear_progress > target {
@@ -2955,8 +2956,10 @@ impl<'a> ViewBuilder<'a> {
             }
             if anim.target_expanded != expanded {
                 anim.target_expanded = expanded;
-                if self.ctx.motion_policy.reduced_motion
-                    || self.ctx.motion_policy.speed_scale <= 0.0
+                if self
+                    .ctx
+                    .motion_policy
+                    .should_snap_for(unbound_anim::MotionCategory::Movement, false)
                 {
                     let snap = if expanded { 1.0 } else { 0.0 };
                     anim.linear_progress = snap;

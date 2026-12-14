@@ -897,7 +897,13 @@ fn avoidance_session_jitter_100_frames_has_at_most_one_transition() {
     for frame in 0..100u64 {
         let width = if frame % 2 == 0 { 199.0 } else { 201.0 };
         let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, width, 400.0));
-        let out = session.solve(core::slice::from_ref(&item), &cfg, frame * 16, 0.016, true);
+        let out = session.solve(
+            core::slice::from_ref(&item),
+            &cfg,
+            frame * 16,
+            0.016,
+            unbound_app::MotionPolicy::normal(),
+        );
         assert_eq!(
             out.solution.get(1).expect("item 1").placement_state,
             AvoidancePlacementState::Shrunk
@@ -935,7 +941,13 @@ fn cross_layer_exclusion_zone_shrinks_popup_safe_area_without_displacing_chrome(
     );
 
     let cfg = AvoidanceLayoutConfig::new(viewport);
-    let out = session.solve(&[chrome, popup], &cfg, 1_000, 0.016, true);
+    let out = session.solve(
+        &[chrome, popup],
+        &cfg,
+        1_000,
+        0.016,
+        unbound_app::MotionPolicy::normal(),
+    );
     let solved_chrome = out.solution.get(10).expect("chrome item");
     let solved_popup = out.solution.get(20).expect("popup item");
 
