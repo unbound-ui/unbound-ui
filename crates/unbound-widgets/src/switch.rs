@@ -173,8 +173,12 @@ impl SwitchTokens {
 pub struct SwitchDesc {
     /// 开关占用的行矩形，轨道位于行末右侧。
     pub rect: Rect,
-    /// 无障碍标签。
+    /// 视觉标签（同时作为未指定 `accessible_name` 时的无障碍名称回退）。
     pub label: String,
+    /// 可选独立无障碍名称（设置后覆盖 `label` 发布到 AccessKit，即使隐藏视觉标签也保留语义名）。
+    pub accessible_name: Option<String>,
+    /// 是否在视觉上绘制 `label`（默认为 `true`；设为 `false` 时不占位且不发射左侧/上方标题文本）。
+    pub show_label: bool,
     /// 开启状态显示在开关轨道左侧的可选状态文案（如 `"On"`）。
     pub on_label: Option<String>,
     /// 关闭状态显示在开关轨道左侧的可选状态文案（如 `"Off"`）。
@@ -203,6 +207,8 @@ impl SwitchDesc {
         Self {
             rect,
             label: label.into(),
+            accessible_name: None,
+            show_label: true,
             on_label: None,
             off_label: None,
             on: false,
@@ -212,6 +218,42 @@ impl SwitchDesc {
             layout: SwitchLayout::Row,
             z: 700,
         }
+    }
+
+    /// 设置独立无障碍名称（空串退化为 `None`，此时回退到 `label`）。
+    #[must_use]
+    pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.accessible_name = (!name.is_empty()).then_some(name);
+        self
+    }
+
+    /// 控制是否在视觉上绘制 `label`（`false` 时不占位且不发射视觉标题文本图元）。
+    #[must_use]
+    pub const fn with_show_label(mut self, show_label: bool) -> Self {
+        self.show_label = show_label;
+        self
+    }
+
+    /// 隐藏视觉上的 `label`（仅保留状态词与轨道），同时在 AccessKit 中保留无障碍名称。
+    #[must_use]
+    pub const fn with_hidden_label(self) -> Self {
+        self.with_show_label(false)
+    }
+
+    /// 返回当前生效的无障碍名称（优先使用非空 `accessible_name`，否则回退到 `label`）。
+    #[must_use]
+    pub fn effective_accessible_name(&self) -> &str {
+        self.accessible_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.label)
+    }
+
+    /// 当前是否应当在视觉上测量与绘制 `label`。
+    #[must_use]
+    pub fn has_visible_label(&self) -> bool {
+        self.show_label && !self.label.is_empty()
     }
 
     /// 切换排版。
@@ -443,7 +485,7 @@ pub fn emit_switch(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Switch, desc.label.clone(), desc.rect)
+    let a11y = A11yNode::new(Role::Switch, desc.effective_accessible_name().to_owned(), desc.rect)
         .clickable()
         .disabled(state.disabled)
         .with_toggled(if desc.on {
@@ -676,5 +718,39 @@ mod tests {
             assert_eq!(out_pressed.primitives[0].border_width, expected_stroke);
         }
         assert_eq!(SWITCH_LABEL_GAP, 12.0);
+    }
+
+    #[test]
+    fn accessible_name_overrides_label_and_hidden_label_preserves_a11y_name() {
+        let tokens = SwitchTokens::standard();
+        let hidden = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Notifications")
+            .with_hidden_label()
+            .with_on(true);
+        assert!(!hidden.has_visible_label());
+        assert_eq!(hidden.effective_accessible_name(), "Notifications");
+
+        let out_hidden = emit_switch(1, &hidden, ControlState::default(), &[], tokens);
+        let a11y_hidden = out_hidden.a11y.expect("hidden-label switch must emit a11y node");
+        assert_eq!(a11y_hidden.role, Role::Switch);
+        assert_eq!(a11y_hidden.label, "Notifications");
+
+        let named = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "")
+            .with_accessible_name("Auto Sync")
+            .with_on(false);
+        assert!(!named.has_visible_label());
+        assert_eq!(named.effective_accessible_name(), "Auto Sync");
+
+        let out_named = emit_switch(2, &named, ControlState::default(), &[], tokens);
+        let a11y_named = out_named.a11y.expect("bare switch with accessible_name must emit a11y node");
+        assert_eq!(a11y_named.role, Role::Switch);
+        assert_eq!(a11y_named.label, "Auto Sync");
+
+        let overridden = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Sync")
+            .with_accessible_name("Auto Sync in background")
+            .with_hidden_label();
+        assert_eq!(overridden.effective_accessible_name(), "Auto Sync in background");
+        let empty_override = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Sync")
+            .with_accessible_name("");
+        assert_eq!(empty_override.effective_accessible_name(), "Sync");
     }
 }

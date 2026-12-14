@@ -1378,10 +1378,10 @@ impl UiWidget for SwitchDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let label_w = if self.label.is_empty() {
-            0.0
-        } else {
+        let label_w = if self.has_visible_label() {
             text_ctx.measure_line(&self.label, 14.0, 400).x
+        } else {
+            0.0
         };
         let state_label_w = [self.on_label.as_deref(), self.off_label.as_deref()]
             .into_iter()
@@ -1463,10 +1463,11 @@ impl UiWidget for SwitchDesc {
         // Win11 设置行是「文字在左、可选状态文案在轨道左侧 12px、开关在右」；
         // WinUI 模板的 Header 排版则是「标题在上、开关在左下」。
         let state_text = desc.active_state_label().filter(|s| !s.is_empty());
+        let show_visual_label = desc.has_visible_label();
         let mut glyphs = Vec::new();
         match desc.layout {
             SwitchLayout::Header => {
-                if !desc.label.is_empty() {
+                if show_visual_label {
                     let label_r = Rect::new(
                         rect.origin.x,
                         rect.origin.y,
@@ -1507,7 +1508,7 @@ impl UiWidget for SwitchDesc {
                 if let Some(status) = state_text {
                     let avail_w = (state_right - rect.origin.x).max(0.0);
                     let measured_status_w = text_ctx.measure_line(status, 14.0, 400).x.ceil();
-                    if desc.label.is_empty() {
+                    if !show_visual_label {
                         let status_r =
                             Rect::new(rect.origin.x, rect.origin.y, avail_w, rect.height());
                         glyphs.extend(text_ctx.shape_line_ellipsized(
@@ -1547,7 +1548,7 @@ impl UiWidget for SwitchDesc {
                             ));
                         }
                     }
-                } else if !desc.label.is_empty() {
+                } else if show_visual_label {
                     let label_r = Rect::new(
                         rect.origin.x,
                         rect.origin.y,
@@ -10123,6 +10124,92 @@ mod tests {
         assert!(
             (bare_size.x - expected_w).abs() < 1e-3,
             "SwitchDesc::on must size to safe track width without stray label text, got {bare_size:?}"
+        );
+    }
+
+    #[test]
+    fn switch_hidden_label_omits_left_label_width_and_glyphs_while_keeping_state_and_a11y() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let visible = SwitchDesc::labeled("Background Sync", true)
+            .with_state_labels("On", "Off");
+        let hidden = SwitchDesc::labeled("Background Sync", true)
+            .with_state_labels("On", "Off")
+            .with_hidden_label();
+        let bare_named = SwitchDesc::on(true)
+            .with_state_labels("On", "Off")
+            .with_accessible_name("Background Sync");
+
+        let visible_size = visible.intrinsic_size(&mut text_ctx);
+        let hidden_size = hidden.intrinsic_size(&mut text_ctx);
+        let bare_size = bare_named.intrinsic_size(&mut text_ctx);
+
+        assert!(
+            hidden_size.x < visible_size.x,
+            "hidden label switch must not reserve width for left label: hidden={hidden_size:?}, visible={visible_size:?}"
+        );
+        assert!(
+            (hidden_size.x - bare_size.x).abs() < 1e-3,
+            "hidden label switch must match bare switch width: hidden={hidden_size:?}, bare={bare_size:?}"
+        );
+
+        let rect = Rect::new(0.0, 0.0, hidden_size.x, hidden_size.y);
+        let out_hidden = hidden.emit_laid_out(
+            10,
+            rect,
+            ControlState::default(),
+            &true,
+            &mut text_ctx,
+        );
+        let out_bare = bare_named.emit_laid_out(
+            11,
+            rect,
+            ControlState::default(),
+            &true,
+            &mut text_ctx,
+        );
+
+        // 仅绘制状态词 "On" 字形 + 轨道/旋钮（2 个基础图元），不发射左侧标题字形
+        assert_eq!(
+            out_hidden.primitives.len(),
+            out_bare.primitives.len(),
+            "hidden label switch must emit identical primitive count as bare switch with state label"
+        );
+        let a11y_hidden = out_hidden.a11y.expect("hidden label switch must emit a11y node");
+        assert_eq!(a11y_hidden.role, accesskit::Role::Switch);
+        assert_eq!(a11y_hidden.label, "Background Sync");
+
+        let a11y_bare = out_bare.a11y.expect("bare switch with accessible_name must emit a11y node");
+        assert_eq!(a11y_bare.role, accesskit::Role::Switch);
+        assert_eq!(a11y_bare.label, "Background Sync");
+
+        // 无状态词且隐藏标签时，仅发射轨道与旋钮（2 个图元，0 个字形）
+        let track_only = SwitchDesc::labeled("Only Track", false).with_hidden_label();
+        let track_only_size = track_only.intrinsic_size(&mut text_ctx);
+        let expected_track_w = track_only.track_size.0 + crate::switch::SWITCH_TRACK_BLEED * 2.0;
+        assert!(
+            (track_only_size.x - expected_track_w).abs() < 1e-3,
+            "hidden-label switch without state labels must size to track width only, got {track_only_size:?}"
+        );
+        let out_track_only = track_only.emit_laid_out(
+            12,
+            Rect::new(0.0, 0.0, track_only_size.x, track_only_size.y),
+            ControlState::default(),
+            &false,
+            &mut text_ctx,
+        );
+        assert_eq!(out_track_only.primitives.len(), 2);
+        assert_eq!(
+            out_track_only.a11y.expect("a11y node").label,
+            "Only Track"
         );
     }
 
