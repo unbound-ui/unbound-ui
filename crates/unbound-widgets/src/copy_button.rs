@@ -12,11 +12,15 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
+};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::selectable_text::ReadOnlyTextSelection;
@@ -30,6 +34,107 @@ pub const COPY_FEEDBACK_DURATION_MS: u32 = 1500;
 
 /// 提示家族内置紧凑复制按钮正方形边长（逻辑像素）。
 pub const NOTICE_COPY_BUTTON_SIZE: f32 = 24.0;
+
+/// 卡片右侧为复制按钮预留的固定沟槽宽度（逻辑像素）。
+///
+/// 契约：宿主必须把文本列的右界收在 `卡右缘 − 48`（同时有关闭按钮时 `− 76`），
+/// 让复制按钮始终落在这条沟槽内，从物理上保证「复制图标绝不压字」。
+pub const COPY_BUTTON_GUTTER_WIDTH: f32 = 40.0;
+
+/// 复制按钮视觉正方形边长（逻辑像素）。
+pub const COPY_BUTTON_VISUAL_SIZE: f32 = 24.0;
+
+/// 复制按钮图标光学尺寸（逻辑像素）。
+pub const COPY_BUTTON_ICON_SIZE: f32 = 16.0;
+
+/// 复制按钮最小命中区边长（逻辑像素，满足 `≥ 32dp` 触屏热区）。
+pub const COPY_BUTTON_HIT_SIZE: f32 = 32.0;
+
+/// 图标与可读文字之间的间距（逻辑像素）。
+pub const COPY_BUTTON_LABEL_GAP: f32 = 6.0;
+
+/// 无关闭按钮时文本列右界相对卡右缘的内缩（逻辑像素）。
+pub const COPY_BUTTON_TEXT_INSET: f32 = 48.0;
+
+/// 同时存在复制与关闭按钮时文本列右界相对卡右缘的内缩（逻辑像素）。
+pub const COPY_BUTTON_TEXT_INSET_WITH_CLOSE: f32 = 76.0;
+
+/// 卡片级强调态：按钮平时常显低对比，卡片悬停或聚焦时升为高对比。
+///
+/// 明确不做「纯悬停才出现」——触屏、键盘与远程桌面都必须能发现复制入口。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CopyButtonEmphasis {
+    /// 常态：`TEXT_SECONDARY` 常显。
+    #[default]
+    Rest,
+    /// 宿主卡片悬停：图标升为 `TEXT_PRIMARY`。
+    HostHover,
+    /// 宿主卡片或按钮键盘聚焦：图标升为 `TEXT_PRIMARY`。
+    HostFocus,
+}
+
+/// 返回卡片右侧固定复制沟槽矩形（宽 `40`，与卡片同高）。
+///
+/// 宿主应把该矩形整体从文本排版宽度中扣除，而不是让文本与按钮竞争同一段宽度。
+#[must_use]
+pub fn copy_gutter_rect(card_rect: Rect) -> Rect {
+    let width = COPY_BUTTON_GUTTER_WIDTH.min(card_rect.width().max(0.0));
+    Rect::new(
+        card_rect.max().x - width,
+        card_rect.origin.y,
+        width,
+        card_rect.height(),
+    )
+}
+
+/// 返回卡片文本列矩形（右界已扣除复制沟槽；同时有关闭按钮时再扣一个按钮位）。
+#[must_use]
+pub fn copy_text_column_rect(card_rect: Rect, with_close: bool) -> Rect {
+    let inset = if with_close {
+        COPY_BUTTON_TEXT_INSET_WITH_CLOSE
+    } else {
+        COPY_BUTTON_TEXT_INSET
+    };
+    Rect::new(
+        card_rect.origin.x,
+        card_rect.origin.y,
+        (card_rect.width() - inset).max(0.0),
+        card_rect.height(),
+    )
+}
+
+/// 返回复制按钮视觉矩形（`24×24`，与卡片首行标题基线对齐）。
+///
+/// `first_line_top` 是卡片首行标题的顶边相对卡片顶边的偏移，默认按 `12px` 卡片内边距对齐。
+#[must_use]
+pub fn copy_visual_rect(card_rect: Rect, with_close: bool, first_line_top: f32) -> Rect {
+    let close_reserve = if with_close {
+        COPY_BUTTON_VISUAL_SIZE + 4.0
+    } else {
+        0.0
+    };
+    let x = card_rect.max().x - 8.0 - close_reserve - COPY_BUTTON_VISUAL_SIZE;
+    Rect::new(
+        x.max(card_rect.origin.x),
+        card_rect.origin.y + first_line_top,
+        COPY_BUTTON_VISUAL_SIZE,
+        COPY_BUTTON_VISUAL_SIZE,
+    )
+}
+
+/// 把视觉矩形外扩为 `≥ 32×32` 的命中区（触屏可达），并夹在卡片内。
+#[must_use]
+pub fn copy_hit_rect(visual_rect: Rect) -> Rect {
+    let width = COPY_BUTTON_HIT_SIZE.max(visual_rect.width());
+    let height = COPY_BUTTON_HIT_SIZE.max(visual_rect.height());
+    Rect::new(
+        visual_rect.origin.x + (visual_rect.width() - width) * 0.5,
+        visual_rect.origin.y + (visual_rect.height() - height) * 0.5,
+        width,
+        height,
+    )
+}
+
 
 /// 按提示家族统一规范拼接可复制全文：
 /// 同时存在非空标题与正文时以换行符拼接（`title + "\n" + message`），否则返回非空单段。
@@ -306,6 +411,10 @@ pub struct CopyButtonDesc {
     pub label: String,
     /// 成功态无障碍与提示文案（默认 `"Copied"`）。
     pub copied_label: String,
+    /// 是否在图标右侧排布可读文字（决定 [`UiWidget::intrinsic_size`] 的自然宽度）。
+    pub show_label: bool,
+    /// 卡片级强调态（决定常态对比度，不改变按钮是否出现）。
+    pub emphasis: CopyButtonEmphasis,
     /// 绘制 z-index。
     pub z: u16,
 }
@@ -319,6 +428,8 @@ impl CopyButtonDesc {
             copied: false,
             label: "Copy".to_owned(),
             copied_label: "Copied".to_owned(),
+            show_label: false,
+            emphasis: CopyButtonEmphasis::Rest,
             z: 20,
         }
     }
@@ -346,6 +457,58 @@ impl CopyButtonDesc {
         self.label = label.into();
         self.copied_label = copied_label.into();
         self
+    }
+
+    /// 设置按钮的无障碍名称并提供可读文字（由控件内部自行塑形）。
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self.show_label = true;
+        self
+    }
+
+    /// 控制是否显示可读文字（默认仅图标）。
+    #[must_use]
+    pub const fn with_visible_label(mut self, show_label: bool) -> Self {
+        self.show_label = show_label;
+        self
+    }
+
+    /// 设置卡片级强调态。
+    #[must_use]
+    pub const fn with_emphasis(mut self, emphasis: CopyButtonEmphasis) -> Self {
+        self.emphasis = emphasis;
+        self
+    }
+
+    /// 返回图标光学尺寸（逻辑像素）。
+    #[must_use]
+    pub fn icon_size(&self) -> f32 {
+        if self.show_label && !self.label.is_empty() {
+            COPY_BUTTON_ICON_SIZE
+        } else {
+            COPY_BUTTON_VISUAL_SIZE * (2.0 / 3.0)
+        }
+    }
+
+    /// 返回文字排版矩形（仅在 [`Self::show_label`] 为真时有意义）。
+    #[must_use]
+    pub fn label_rect(&self) -> Rect {
+        let left = self.rect.origin.x + 8.0 + self.icon_size() + COPY_BUTTON_LABEL_GAP;
+        Rect::new(
+            left,
+            self.rect.origin.y,
+            (self.rect.max().x - 8.0 - left).max(0.0),
+            self.rect.height(),
+        )
+    }
+
+    /// 该按钮当前是否应升为高对比（卡片悬停/聚焦或按钮自身交互态）。
+    #[must_use]
+    pub fn is_emphasized(&self, state: ControlState) -> bool {
+        self.emphasis != CopyButtonEmphasis::Rest
+            || state.focused
+            || state.phase != PointerPhase::Idle
     }
 }
 
@@ -376,9 +539,18 @@ pub fn emit_copy_button(
         (Token::HOVER, Token::INPUT_BORDER_HOVER, Token::TEXT_PRIMARY)
     } else {
         (
-            Token::CONTROL_FILL,
+            // 常态常显；卡片悬停/聚焦仅抬升对比并给 `CONTROL_HOVER` 底，绝不隐藏。
+            if desc.is_emphasized(state) {
+                Token::CONTROL_HOVER
+            } else {
+                Token::CONTROL_FILL
+            },
             Token::CONTROL_STROKE,
-            Token::TEXT_PRIMARY,
+            if desc.is_emphasized(state) {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
         )
     };
 
@@ -388,7 +560,7 @@ pub fn emit_copy_button(
     let cx = if label_glyphs.is_empty() {
         r.origin.x + r.width() * 0.5
     } else {
-        r.origin.x + 14.0
+        r.origin.x + 8.0 + COPY_BUTTON_ICON_SIZE * 0.5
     };
     let cy = r.origin.y + r.height() * 0.5;
     if desc.copied {
@@ -433,8 +605,9 @@ pub fn emit_copy_button(
         );
     }
 
+    let hit_rect = copy_hit_rect(r);
     let focus_visual = (state.focus_visible && !state.disabled)
-        .then(|| crate::FocusVisualSpec::standard(r, COPY_CONTROL_RADIUS));
+        .then(|| crate::FocusVisualSpec::standard(hit_rect, COPY_CONTROL_RADIUS));
 
     if !label_glyphs.is_empty() {
         emit_glyphs(
@@ -451,11 +624,11 @@ pub fn emit_copy_button(
     } else {
         desc.label.clone()
     };
-    let a11y = A11yNode::new(Role::Button, active_label, r)
+    let a11y = A11yNode::new(Role::Button, active_label, hit_rect)
         .clickable()
         .disabled(state.disabled);
     let hit = (!state.disabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
+        HitRegion::new(node, CONTROL_LAYER, u32::from(z), hit_rect)
             .with_shape(Shape::Rounded {
                 radii: [COPY_CONTROL_RADIUS; 4],
                 corner_n: 2.0,
@@ -479,6 +652,70 @@ pub fn emit_copy_button(
         );
     }
     out
+}
+
+impl UiWidget for CopyButtonDesc {
+    type State = CopyButtonState;
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let label_width = if self.show_label && !self.label.is_empty() {
+            text_ctx.measure_line(&self.label, 12.0, 400).x
+        } else {
+            0.0
+        };
+        let natural_width = if label_width > 0.0 {
+            8.0 + COPY_BUTTON_ICON_SIZE + COPY_BUTTON_LABEL_GAP + label_width + 8.0
+        } else {
+            COPY_BUTTON_VISUAL_SIZE
+        };
+        Vec2::new(
+            self.rect.width().max(natural_width),
+            self.rect.height().max(COPY_BUTTON_VISUAL_SIZE),
+        )
+    }
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            // 按压即消费，避免冒泡到宿主卡片触发选中或拖拽。
+            WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::consumed(),
+            WidgetInputEvent::PointerUp { .. } => {
+                WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.copied = state.is_copied();
+        let label_glyphs = if desc.show_label && !desc.label.is_empty() {
+            text_ctx.shape_line_ellipsized(
+                &desc.label,
+                desc.label_rect(),
+                12.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        } else {
+            Vec::new()
+        };
+        emit_copy_button(node, &desc, control, &label_glyphs)
+    }
 }
 
 /// 只读可选中复制输入框状态机（支持选区复制与内嵌复制按钮反馈，禁止内容写入）。
@@ -1164,5 +1401,65 @@ mod tests {
         }
         assert_eq!(resolved_counts.len(), 48);
         assert!(resolved_counts.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn card_gutter_contract_keeps_the_text_column_out_of_the_copy_slot() {
+        let card = Rect::new(100.0, 40.0, 360.0, 96.0);
+        let gutter = copy_gutter_rect(card);
+        assert_eq!(gutter.width(), COPY_BUTTON_GUTTER_WIDTH);
+        assert_eq!(gutter.max().x, card.max().x);
+
+        let with_copy = copy_text_column_rect(card, false);
+        assert_eq!(with_copy.max().x, card.max().x - COPY_BUTTON_TEXT_INSET);
+        assert!(with_copy.max().x <= gutter.origin.x, "text column must stop before the gutter");
+
+        let with_close = copy_text_column_rect(card, true);
+        assert_eq!(
+            with_close.max().x,
+            card.max().x - COPY_BUTTON_TEXT_INSET_WITH_CLOSE
+        );
+
+        let visual = copy_visual_rect(card, false, 12.0);
+        assert_eq!(visual.size.x, COPY_BUTTON_VISUAL_SIZE);
+        assert!(gutter.contains_point(visual.origin));
+        let hit = copy_hit_rect(visual);
+        assert!(hit.width() >= COPY_BUTTON_HIT_SIZE);
+        assert!(hit.height() >= COPY_BUTTON_HIT_SIZE);
+    }
+
+    #[test]
+    fn labelled_copy_button_reports_icon_gap_text_as_intrinsic_width() {
+        let desc = CopyButtonDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0)).with_label("Copy");
+        assert!(desc.show_label);
+        let label_rect = desc.label_rect();
+        assert!(
+            label_rect.origin.x
+                >= 8.0 + COPY_BUTTON_ICON_SIZE + COPY_BUTTON_LABEL_GAP
+        );
+        assert_eq!(desc.label, "Copy");
+        assert!(!desc.copied);
+    }
+
+    #[test]
+    fn card_emphasis_raises_icon_contrast_without_adding_primitives() {
+        let rect = Rect::new(0.0, 0.0, 24.0, 24.0);
+        let rest = CopyButtonDesc::new(rect);
+        let emphasized = CopyButtonDesc::new(rect).with_emphasis(CopyButtonEmphasis::HostHover);
+        let rest_out = emit_copy_button(1, &rest, ControlState::default(), &[]);
+        let emph_out = emit_copy_button(2, &emphasized, ControlState::default(), &[]);
+        assert_eq!(rest_out.primitives.len(), emph_out.primitives.len());
+        // 卡片强调态同时抬升底板与图标对比度。
+        assert_ne!(
+            rest_out.primitives[0].fill_token_or_uv,
+            emph_out.primitives[0].fill_token_or_uv
+        );
+        assert_ne!(
+            rest_out.primitives[1].fill_token_or_uv,
+            emph_out.primitives[1].fill_token_or_uv
+        );
+        // 按钮在两种卡片态下都可见，绝不靠纯悬停才出现。
+        assert!(rest_out.hit.is_some());
+        assert!(emph_out.hit.is_some());
     }
 }

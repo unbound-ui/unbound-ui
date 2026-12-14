@@ -9324,6 +9324,18 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 声明式向导进度步进快捷方式（一条线串联圆形节点，默认撑满父容器宽度）。
+    #[track_caller]
+    pub fn wizard_steps(&mut self, key: u64, desc: unbound_widgets::WizardStepsDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式复制按钮快捷方式（图标 + 可选可读文字，由控件内部自行塑形）。
+    #[track_caller]
+    pub fn copy_button(&mut self, key: u64, desc: unbound_widgets::CopyButtonDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
     /// 声明式角落堆叠通知卡片快捷方式。
     #[track_caller]
     pub fn growl(&mut self, key: u64, desc: unbound_widgets::GrowlDesc) -> NodeId {

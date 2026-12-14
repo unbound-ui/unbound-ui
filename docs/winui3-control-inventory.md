@@ -10,10 +10,10 @@
 | --- | --- | --- | --- |
 | **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
 | **已实现 · 社区生态扩展控件** | `Community` | **72** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
-| **已实现 · Unbound 自有独有控件** | `Exclusive` | **51** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **233** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **已实现 · Unbound 自有独有控件** | `Exclusive` | **53** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
+| **已实现小计（`WidgetCatalogId`）** | — | **235** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
 | **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **0** | T1: 0 / T2: 0 / T3: 0，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **233** | 已实现 (233) + 规划中 (0) |
+| **生态总计** | — | **235** | 已实现 (235) + 规划中 (0) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
@@ -23,7 +23,7 @@
 | `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 25 | 0 | **30** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 2 | 3 | 0 | **5** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
 | `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 3 | 0 | **8** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
-| `ExclusiveNative` | Exclusive Native | 0 | 0 | 51 | **51** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
+| `ExclusiveNative` | Exclusive Native | 0 | 0 | 53 | **53** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
 
 ## 三、按具体出处项目（`ControlOrigin`）汇总
 
@@ -36,24 +36,24 @@
 | `WinUIEx` | WinUIEx | `Community` | 2 | 0 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
 | `LiveCharts2` | LiveCharts2 | `Community` | 1 | 0 | 1 | [Link](https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation) |
 | `PowerToys` | PowerToys | `Community` | 1 | 0 | 1 | [Link](https://github.com/microsoft/PowerToys) |
-| `UnboundNative` | Unbound Native | `Exclusive` | 51 | 0 | 51 | [Link](https://github.com/unbound-ui/unbound-ui) |
+| `UnboundNative` | Unbound Native | `Exclusive` | 53 | 0 | 53 | [Link](https://github.com/unbound-ui/unbound-ui) |
 
 ## 四、按功能分类（`ControlCategory`）汇总
 
 | `ControlCategory` | 英文标签 | 已实现 | 规划中 | 合计 |
 | --- | --- | --- | --- | --- |
-| `BasicInput` | Basic Input | 27 | 0 | 27 |
+| `BasicInput` | Basic Input | 28 | 0 | 28 |
 | `TextAndForm` | Text & Form | 25 | 0 | 25 |
 | `DateAndTime` | Date & Time | 6 | 0 | 6 |
 | `CollectionsAndData` | Collections & Data | 28 | 0 | 28 |
 | `LayoutAndContainers` | Layout & Containers | 43 | 0 | 43 |
-| `Navigation` | Navigation | 10 | 0 | 10 |
+| `Navigation` | Navigation | 11 | 0 | 11 |
 | `MenusAndToolbars` | Menus & Toolbars | 16 | 0 | 16 |
 | `DialogsAndOverlays` | Dialogs & Overlays | 17 | 0 | 17 |
 | `StatusMediaAndScrolling` | Status, Media & Scrolling | 40 | 0 | 40 |
 | `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 21 | 0 | 21 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 233 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 235 项）
 
 ### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
 
@@ -247,7 +247,7 @@
 | `LiveChartsSuite` | Cartesian / Polar / Pie Chart Suite | `Collections & Data` | `LiveCharts2` | `NoUpstreamWinUi3Package` | `livecharts_suite.rs` |
 | `ShortcutKeyVisual` | ShortcutControl / KeyVisual | `Basic Input` | `PowerToys` | `NoUpstreamWinUi3Package` | `shortcut_key_visual.rs` |
 
-### 5.3 Unbound 自有独有控件（Exclusive）（51 项）
+### 5.3 Unbound 自有独有控件（Exclusive）（53 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -302,6 +302,8 @@
 | `CustomViewport` | CustomViewport | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `custom_viewport.rs` |
 | `ShortcutHint` | ShortcutHint | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `shortcut_hint.rs` |
 | `CornerPreview` | CornerPreview | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `corner_preview.rs` |
+| `CopyButton` | CopyButton | `Basic Input` | `Unbound Native` | `ExclusiveNative` | `copy_button.rs` |
+| `WizardSteps` | WizardSteps | `Navigation` | `Unbound Native` | `ExclusiveNative` | `wizard_steps.rs` |
 
 ## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 0 项）
 
