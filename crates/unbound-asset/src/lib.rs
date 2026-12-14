@@ -33,8 +33,8 @@ pub use compressed::{
     CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
     CompressedTextureRoute, CompressedUploadQueue, DEFAULT_COLUMN_WIDTHS,
     DEFAULT_COMPRESSED_ATLAS_THRESHOLD, HybridMultiPageAtlasAllocator, PendingCompressedUpload,
-    UploadPacingBudget, bc7_solid_mode6_block, decode_bc7_to_rgba8_fallback,
-    route_compressed_texture,
+    UploadPacingBudget, align_up_bc7_block, bc7_solid_mode6_block, decode_bc7_to_rgba8_fallback,
+    pad_rgba8_edge_replicate_for_bc7, route_compressed_texture,
 };
 pub use decode::{Decoder, KindDecoder, PngDecoder, RawDecoder};
 pub use pipeline::{AssetPipeline, Completed, PipelineConfig};

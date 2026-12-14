@@ -4,8 +4,9 @@
 //! 提供确定性的 BC7 压缩纹理建模能力：
 //!
 //! 1. **格式与载荷校验**：强校验 4×4 块对齐、非零尺寸与精确字节长度（1 B/px）。
-//! 2. **大小分流与同页混合多页分配**：`HybridMultiPageAtlasAllocator` 在固定 `2048×2048`
-//!    多页空间内统一精确宽列池与 Guillotine BSSF 共边合并，支持活跃页优先、冷却空页隔离复用与整页清空重置。
+//! 2. **大小分流与同页双轴混合多页分配**：`HybridMultiPageAtlasAllocator` 在固定 `2048×2048`
+//!    多页空间内统一精确宽列池、精确高行池与 Guillotine BSSF 共边合并，配合活跃页按档位可用条带索引
+//!    与最大空闲矩形缓存，支持活跃页优先、冷却空页隔离复用与整页清空重置。
 //! 3. **帧级上传节拍队列**：`CompressedUploadQueue` 按 `UploadPacingBudget` 双维度封顶
 //!    （条数 + 字节数）按 FIFO 排空，支持按 `AssetId` 去重覆写与离屏取消。
 //! 4. **纯 Rust 软解降级**：`decode_bc7_to_rgba8_fallback` 对 Mode 6 块精确解码为 RGBA8，
@@ -30,7 +31,7 @@ pub const BC7_ATLAS_PAGE_BYTES: u64 = (BC7_ATLAS_PAGE_SIZE as u64) * (BC7_ATLAS_
 /// 默认压缩纹理路由阈值（宽高均不超过 512px 进入多页图集，否则走独立外部槽）。
 pub const DEFAULT_COMPRESSED_ATLAS_THRESHOLD: u32 = 512;
 
-/// 默认 4px 块对齐精确宽列宽度集合（仅精确命中时进入列路径，其余走同页 Guillotine BSSF）。
+/// 默认 4px 块对齐双轴精确条带档位集合（精确宽列与精确高行共用，其余走同页 Guillotine BSSF）。
 pub const DEFAULT_COLUMN_WIDTHS: [u32; 4] = [64, 128, 256, 512];
 
 /// 自由矩形增量前沿共边合并的硬上限轮数，保证主线程释放耗时严格有界。
@@ -502,6 +503,126 @@ fn decode_bc7_block_rgba8(block: [u8; 16]) -> [[u8; 4]; 16] {
     [[r, g, b, 0xFF]; 16]
 }
 
+/// 将像素边长向上对齐到 4×4 BC7 压缩块边界（零值返回 0）。
+#[must_use]
+pub const fn align_up_bc7_block(dim: u32) -> u32 {
+    if dim == 0 {
+        0
+    } else {
+        dim.div_ceil(BC7_BLOCK_DIM).saturating_mul(BC7_BLOCK_DIM)
+    }
+}
+
+/// 将 RGBA8 像素缓冲区按 4×4 BC7 块边界执行右/下边缘复制（edge-replicate）填充。
+///
+/// 当存储内容尺寸（`stored_content_size`）不是 4 的倍数时，离线 BC7 编码前必须复制最外层
+/// 有效纹素填齐 4×4 块边界，而非填充透明黑 `[0, 0, 0, 0]`，以杜绝边缘压缩块的透明黑渗色。
+///
+/// 返回 `(aligned_width, aligned_height, padded_rgba)`。
+///
+/// # Errors
+/// - 当 `width == 0` 或 `height == 0` 时返回 [`CompressedTextureError::ZeroDimension`]；
+/// - 当输入字节长度与 `width * height * 4` 不匹配或尺寸溢出时返回
+///   [`CompressedTextureError::ByteLengthMismatch`]。
+pub fn pad_rgba8_edge_replicate_for_bc7(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32, Vec<u8>), CompressedTextureError> {
+    if width == 0 || height == 0 {
+        return Err(CompressedTextureError::ZeroDimension { width, height });
+    }
+    let width_usize =
+        usize::try_from(width).map_err(|_| CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        })?;
+    let height_usize =
+        usize::try_from(height).map_err(|_| CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        })?;
+    let expected = width_usize
+        .checked_mul(height_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        })?;
+    if rgba.len() != expected {
+        return Err(CompressedTextureError::ByteLengthMismatch {
+            expected,
+            actual: rgba.len(),
+            width,
+            height,
+        });
+    }
+
+    let aligned_width = align_up_bc7_block(width);
+    let aligned_height = align_up_bc7_block(height);
+    if aligned_width == width && aligned_height == height {
+        return Ok((width, height, rgba.to_vec()));
+    }
+
+    let aligned_w_usize =
+        usize::try_from(aligned_width).map_err(|_| CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        })?;
+    let aligned_h_usize = usize::try_from(aligned_height).map_err(|_| {
+        CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        }
+    })?;
+    let out_len = aligned_w_usize
+        .checked_mul(aligned_h_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(CompressedTextureError::ByteLengthMismatch {
+            expected: usize::MAX,
+            actual: rgba.len(),
+            width,
+            height,
+        })?;
+
+    let mut out = vec![0u8; out_len];
+    let src_row_bytes = width_usize * 4;
+    let dst_row_bytes = aligned_w_usize * 4;
+
+    // 拷贝全部有效行，并将最右侧有效纹素复制到右边缘补齐列。
+    for y in 0..height_usize {
+        let src_start = y * src_row_bytes;
+        let dst_start = y * dst_row_bytes;
+        let src_row = &rgba[src_start..src_start + src_row_bytes];
+        out[dst_start..dst_start + src_row_bytes].copy_from_slice(src_row);
+        let right_edge_pixel = &src_row[src_row_bytes - 4..src_row_bytes];
+        for x in width_usize..aligned_w_usize {
+            let px_off = dst_start + x * 4;
+            out[px_off..px_off + 4].copy_from_slice(right_edge_pixel);
+        }
+    }
+
+    // 将最底有效行（已含右边缘复制）整行复制到下边缘补齐行，右下角自然复制 (w-1, h-1)。
+    let last_valid_row_start = (height_usize - 1) * dst_row_bytes;
+    let last_valid_row_end = last_valid_row_start + dst_row_bytes;
+    for y in height_usize..aligned_h_usize {
+        let dst_start = y * dst_row_bytes;
+        out.copy_within(last_valid_row_start..last_valid_row_end, dst_start);
+    }
+
+    Ok((aligned_width, aligned_height, out))
+}
+
 /// 压缩纹理尺寸分流目标。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CompressedTextureRoute {
@@ -534,6 +655,8 @@ pub struct AtlasPageId(pub u32);
 enum AtlasPlacement {
     /// 位于精确宽列池中的指定宽度列内。
     Column { width: u32 },
+    /// 位于精确高行池中的指定高度行内。
+    Row { height: u32 },
     /// 位于同页 Guillotine 自由矩形池内。
     Guillotine,
 }
@@ -553,7 +676,7 @@ pub struct AtlasAllocation {
     pub height: u32,
     /// 所属图集页边长（像素）。
     pub page_size: u32,
-    /// 不透明内部归属元数据（区分精确宽列与 Guillotine 路径）。
+    /// 不透明内部归属元数据（区分精确宽列、精确高行与 Guillotine 路径）。
     placement: AtlasPlacement,
 }
 
@@ -574,19 +697,77 @@ impl AtlasAllocation {
     }
 }
 
-/// 精确宽列内的垂直空闲区间（严格按 `y` 升序维护且两两不相邻、不重叠）。
+/// 精确宽列或精确高行内的一维空闲区间（严格按 `offset` 升序维护且两两不相邻、不重叠）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct VerticalSpan {
-    y: u32,
-    height: u32,
+struct Span1D {
+    offset: u32,
+    len: u32,
 }
 
-/// 同页内的单条全高精确宽列。
+/// 精确宽列（垂直一维空闲区间集合）。
 #[derive(Clone, Debug)]
 struct AtlasColumn {
     x: u32,
+    y: u32,
     width: u32,
-    free_spans: Vec<VerticalSpan>,
+    height: u32,
+    tier_idx: usize,
+    free_spans: Vec<Span1D>,
+    max_free_span: u32,
+}
+
+impl AtlasColumn {
+    fn recompute_max_free_span(&mut self) {
+        self.max_free_span = self.free_spans.iter().map(|s| s.len).max().unwrap_or(0);
+    }
+
+    const fn as_rect(&self) -> FreeRect {
+        FreeRect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.free_spans.len() == 1
+            && self.free_spans[0].offset == self.y
+            && self.free_spans[0].len == self.height
+    }
+}
+
+/// 精确高行（水平一维空闲区间集合）。
+#[derive(Clone, Debug)]
+struct AtlasRow {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    tier_idx: usize,
+    free_spans: Vec<Span1D>,
+    max_free_span: u32,
+}
+
+impl AtlasRow {
+    fn recompute_max_free_span(&mut self) {
+        self.max_free_span = self.free_spans.iter().map(|s| s.len).max().unwrap_or(0);
+    }
+
+    const fn as_rect(&self) -> FreeRect {
+        FreeRect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.free_spans.len() == 1
+            && self.free_spans[0].offset == self.x
+            && self.free_spans[0].len == self.width
+    }
 }
 
 /// 同页 Guillotine 自由矩形池中的空闲矩形。
@@ -605,6 +786,10 @@ impl FreeRect {
             && other.x < self.x + self.width
             && self.y < other.y + other.height
             && other.y < self.y + self.height
+    }
+
+    const fn area(self) -> u64 {
+        (self.width as u64) * (self.height as u64)
     }
 }
 
@@ -670,9 +855,51 @@ fn coalesce_free_rect_frontier(free_rects: &mut Vec<FreeRect>, mut current: Free
     free_rects.push(current);
 }
 
+/// 对有序且互不重叠的一维空闲区间执行严格防重叠释放与即时相邻合并。
+fn free_span_1d(spans: &mut Vec<Span1D>, offset: u32, len: u32) -> bool {
+    let Some(end) = offset.checked_add(len) else {
+        return false;
+    };
+    let idx = spans.partition_point(|span| span.offset < offset);
+    if idx > 0 {
+        let prev = spans[idx - 1];
+        if prev.offset + prev.len > offset {
+            return false;
+        }
+    }
+    if idx < spans.len() {
+        let next = spans[idx];
+        if end > next.offset {
+            return false;
+        }
+    }
+
+    let merge_prev = idx > 0 && spans[idx - 1].offset + spans[idx - 1].len == offset;
+    let merge_next = idx < spans.len() && end == spans[idx].offset;
+
+    match (merge_prev, merge_next) {
+        (true, true) => {
+            let next_len = spans[idx].len;
+            spans[idx - 1].len += len + next_len;
+            spans.remove(idx);
+        }
+        (true, false) => {
+            spans[idx - 1].len += len;
+        }
+        (false, true) => {
+            spans[idx].offset = offset;
+            spans[idx].len += len;
+        }
+        (false, false) => {
+            spans.insert(idx, Span1D { offset, len });
+        }
+    }
+    true
+}
+
 /// 对 `free_rects[rect_idx]` 执行 Shorter Leftover Axis（SAS）分裂并返回分配左上角 `(x, y)`。
 ///
-/// 若待分裂矩形为全高条带（`y == 0 && height == page_size`）且剩余宽度足够容纳最小配置列宽，
+/// 若待分裂矩形为全高条带（`y == 0 && height == page_size`）且剩余宽度足够容纳最小配置档位，
 /// 则强制垂直切割以保留右侧全高自由条带，防止单张非标小图击穿整页列池。
 fn guillotine_split_sas(
     free_rects: &mut Vec<FreeRect>,
@@ -680,7 +907,7 @@ fn guillotine_split_sas(
     width: u32,
     height: u32,
     page_size: u32,
-    min_col_width: Option<u32>,
+    min_tier: Option<u32>,
 ) -> (u32, u32) {
     let rect = free_rects.swap_remove(rect_idx);
     let rem_w = rect.width - width;
@@ -705,8 +932,12 @@ fn guillotine_split_sas(
     } else {
         let protect_full_height_strip = rect.y == 0
             && rect.height == page_size
-            && min_col_width.is_some_and(|min_col| rem_w >= min_col);
-        if protect_full_height_strip || rem_w > rem_h {
+            && min_tier.is_some_and(|min_col| rem_w >= min_col);
+        let protect_full_width_strip = !protect_full_height_strip
+            && rect.x == 0
+            && rect.width == page_size
+            && min_tier.is_some_and(|min_row| rem_h >= min_row);
+        if protect_full_height_strip || (!protect_full_width_strip && rem_w > rem_h) {
             // 垂直切割：右侧保留完整高度，下方保留分配宽度。
             free_rects.push(FreeRect {
                 x: rect.x + width,
@@ -739,34 +970,124 @@ fn guillotine_split_sas(
     (rect.x, rect.y)
 }
 
+/// 紧凑多页位图（每 `u64` 覆盖 64 页，支持任意活跃页数下的 O(1) 摊还低页号优先定位）。
+#[derive(Clone, Debug, Default)]
+struct PageBitmap {
+    words: Vec<u64>,
+}
+
+impl PageBitmap {
+    fn set(&mut self, index: usize) {
+        let word_idx = index / 64;
+        let bit = index % 64;
+        if word_idx >= self.words.len() {
+            self.words.resize(word_idx + 1, 0);
+        }
+        self.words[word_idx] |= 1u64 << bit;
+    }
+
+    fn clear(&mut self, index: usize) {
+        let word_idx = index / 64;
+        if let Some(word) = self.words.get_mut(word_idx) {
+            *word &= !(1u64 << (index % 64));
+        }
+    }
+
+    fn set_bool(&mut self, index: usize, value: bool) {
+        if value {
+            self.set(index);
+        } else {
+            self.clear(index);
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.words.clear();
+    }
+
+    fn word_at(&self, word_idx: usize) -> u64 {
+        self.words.get(word_idx).copied().unwrap_or(0)
+    }
+
+    fn first_set(&self) -> Option<usize> {
+        for (word_idx, &word) in self.words.iter().enumerate() {
+            if word != 0 {
+                return Some(word_idx * 64 + word.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+}
+
+/// 单页可用容量快速提示缓存（按档位最大条带空闲长度 + 最大自由矩形面积/边长）。
+#[derive(Clone, Debug)]
+struct PageAvailabilityHint {
+    max_col_span_by_tier: Vec<u32>,
+    max_row_span_by_tier: Vec<u32>,
+    max_free_rect_area: u64,
+    max_free_rect_w: u32,
+    max_free_rect_h: u32,
+}
+
+impl PageAvailabilityHint {
+    fn new_empty(tier_count: usize, page_size: u32) -> Self {
+        Self {
+            max_col_span_by_tier: vec![0; tier_count],
+            max_row_span_by_tier: vec![0; tier_count],
+            max_free_rect_area: (page_size as u64) * (page_size as u64),
+            max_free_rect_w: page_size,
+            max_free_rect_h: page_size,
+        }
+    }
+
+    fn reset_empty(&mut self, page_size: u32) {
+        self.max_col_span_by_tier.fill(0);
+        self.max_row_span_by_tier.fill(0);
+        self.max_free_rect_area = (page_size as u64) * (page_size as u64);
+        self.max_free_rect_w = page_size;
+        self.max_free_rect_h = page_size;
+    }
+
+    fn can_fit_free_rect(&self, width: u32, height: u32, req_area: u64) -> bool {
+        self.max_free_rect_area >= req_area
+            && self.max_free_rect_w >= width
+            && self.max_free_rect_h >= height
+    }
+}
+
 /// 逻辑多页混合图集中的单页状态。
 #[derive(Clone, Debug)]
 struct AtlasPage {
     id: AtlasPageId,
     active_count: usize,
     columns: Vec<AtlasColumn>,
+    rows: Vec<AtlasRow>,
     free_rects: Vec<FreeRect>,
+    hint: PageAvailabilityHint,
 }
 
 impl AtlasPage {
     /// 创建一张完整空闲的新逻辑页。
-    fn new_empty(id: AtlasPageId, page_size: u32) -> Self {
+    fn new_empty(id: AtlasPageId, page_size: u32, tier_count: usize) -> Self {
         Self {
             id,
             active_count: 0,
             columns: Vec::new(),
+            rows: Vec::new(),
             free_rects: vec![FreeRect {
                 x: 0,
                 y: 0,
                 width: page_size,
                 height: page_size,
             }],
+            hint: PageAvailabilityHint::new_empty(tier_count, page_size),
         }
     }
 
-    /// 整页清空时的 $O(1)$ 重置：清空列池并还原为整页单自由矩形。
+    /// 整页清空时的 $O(1)$ 重置：清空双轴条带池并还原为整页单自由矩形。
     fn reset_empty(&mut self, page_size: u32) {
         self.columns.clear();
+        self.rows.clear();
         self.free_rects.clear();
         self.free_rects.push(FreeRect {
             x: 0,
@@ -774,25 +1095,73 @@ impl AtlasPage {
             width: page_size,
             height: page_size,
         });
+        self.hint.reset_empty(page_size);
+    }
+
+    /// 刷新指定列档位的最大连续空闲高度缓存。
+    fn refresh_col_tier_hint(&mut self, tier_idx: usize) {
+        let max_span = self
+            .columns
+            .iter()
+            .filter(|c| c.tier_idx == tier_idx)
+            .map(|c| c.max_free_span)
+            .max()
+            .unwrap_or(0);
+        if let Some(slot) = self.hint.max_col_span_by_tier.get_mut(tier_idx) {
+            *slot = max_span;
+        }
+    }
+
+    /// 刷新指定行档位的最大连续空闲宽度缓存。
+    fn refresh_row_tier_hint(&mut self, tier_idx: usize) {
+        let max_span = self
+            .rows
+            .iter()
+            .filter(|r| r.tier_idx == tier_idx)
+            .map(|r| r.max_free_span)
+            .max()
+            .unwrap_or(0);
+        if let Some(slot) = self.hint.max_row_span_by_tier.get_mut(tier_idx) {
+            *slot = max_span;
+        }
+    }
+
+    /// 刷新自由矩形池的最大面积与最大宽/高缓存。
+    fn refresh_free_rect_hint(&mut self) {
+        let mut max_area = 0u64;
+        let mut max_w = 0u32;
+        let mut max_h = 0u32;
+        for rect in &self.free_rects {
+            max_area = max_area.max(rect.area());
+            max_w = max_w.max(rect.width);
+            max_h = max_h.max(rect.height);
+        }
+        self.hint.max_free_rect_area = max_area;
+        self.hint.max_free_rect_w = max_w;
+        self.hint.max_free_rect_h = max_h;
     }
 }
 
-/// 同页混合多页动态图集分配器（精确宽列池 + Guillotine BSSF 有界前沿合并）。
+/// 同页双轴混合多页动态图集分配器（`S5_DualAxis_Shared2048`：精确宽列 + 精确高行 + Guillotine BSSF）。
 ///
 /// 核心策略：
-/// 1. **精确宽列池**：宽度精确命中 `column_widths`（默认 `[64, 128, 256, 512]`）时优先在
-///    同页已有同宽列中按精确高度执行垂直 Best-Fit，或从同页全高自由条带左侧切出新列；
-///    列清空时自动注销并整条归还同页自由矩形池。
-/// 2. **同页 Guillotine BSSF**：其余任意 4px 对齐尺寸（及列路径无法容纳时的回落）走同页
-///    Guillotine Best Short Side Fit + Shorter Leftover Axis 分裂，对全高条带实施垂直切保护。
-/// 3. **多页分层调度**：严格优先在活跃页（`active_count > 0`）按低页号顺序（Page-First）
-///    装箱；全部活跃页满载时优先复用冷却空页（`active_count == 0`）；最后才开辟新逻辑页。
+/// 1. **页内双轴精确条带池**：宽度或高度精确命中 `column_widths`（默认 `[64, 128, 256, 512]`）时，
+///    优先在同页已有精确宽列 / 精确高行中执行一维 Best-Fit，或从同页自由矩形切出新列 / 新行；
+///    任意列或行清空后即时注销并整条归还同页自由矩形池执行有界共边合并。
+/// 2. **同页 Guillotine BSSF**：其余任意 4px 对齐尺寸（及条带路径无法容纳时的回落）走同页
+///    Guillotine Best Short Side Fit + Shorter Leftover Axis 分裂，对全高/全宽条带实施防击穿保护。
+/// 3. **活跃页索引加速与多页分层调度**：维护按档位可用条带位图与单页最大空闲矩形缓存，
+///    严格保持活跃页低页号优先（Page-First）与冷却空页隔离，仅在全部活跃页满载时复用冷却空页或开辟新页。
 #[derive(Clone, Debug)]
 pub struct HybridMultiPageAtlasAllocator {
     page_size: u32,
     column_widths: Vec<u32>,
     next_page_id: u32,
     pages: Vec<AtlasPage>,
+    empty_pages_bitmap: PageBitmap,
+    col_tier_ready: Vec<PageBitmap>,
+    row_tier_ready: Vec<PageBitmap>,
+    free_rect_ready: PageBitmap,
 }
 
 impl Default for HybridMultiPageAtlasAllocator {
@@ -802,15 +1171,15 @@ impl Default for HybridMultiPageAtlasAllocator {
 }
 
 impl HybridMultiPageAtlasAllocator {
-    /// 使用默认配置（`2048×2048` 页、精确列宽 `[64, 128, 256, 512]`）构造分配器。
+    /// 使用默认配置（`2048×2048` 页、双轴精确条带档位 `[64, 128, 256, 512]`）构造分配器。
     #[must_use]
     pub fn new() -> Self {
         Self::with_config(BC7_ATLAS_PAGE_SIZE, DEFAULT_COLUMN_WIDTHS.to_vec())
     }
 
-    /// 使用自定义页尺寸与精确列宽列表构造分配器。
+    /// 使用自定义页尺寸与双轴精确条带档位列表构造分配器。
     ///
-    /// 非法列宽（零值、未按 4px 对齐或超过页尺寸）会被自动过滤，剩余列宽按升序去重。
+    /// 非法档位（零值、未按 4px 对齐或超过页尺寸）会被自动过滤，剩余档位按升序去重。
     #[must_use]
     pub fn with_config(page_size: u32, column_widths: Vec<u32>) -> Self {
         let mut normalized: Vec<u32> = column_widths
@@ -819,19 +1188,72 @@ impl HybridMultiPageAtlasAllocator {
             .collect();
         normalized.sort_unstable();
         normalized.dedup();
+        let tier_count = normalized.len();
         Self {
             page_size,
             column_widths: normalized,
             next_page_id: 0,
             pages: Vec::new(),
+            empty_pages_bitmap: PageBitmap::default(),
+            col_tier_ready: vec![PageBitmap::default(); tier_count],
+            row_tier_ready: vec![PageBitmap::default(); tier_count],
+            free_rect_ready: PageBitmap::default(),
+        }
+    }
+
+    /// 同步单页在跨页位图索引中的全部就绪位（仅活跃页置位条带与自由矩形索引，空页置位冷却空页索引）。
+    fn sync_page_bitmaps(&mut self, page_idx: usize) {
+        let Some(page) = self.pages.get(page_idx) else {
+            return;
+        };
+        let is_active = page.active_count > 0;
+        self.empty_pages_bitmap.set_bool(page_idx, !is_active);
+        self.free_rect_ready
+            .set_bool(page_idx, is_active && page.hint.max_free_rect_area > 0);
+        for (tier_idx, bitmap) in self.col_tier_ready.iter_mut().enumerate() {
+            let ready = is_active
+                && page
+                    .hint
+                    .max_col_span_by_tier
+                    .get(tier_idx)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+            bitmap.set_bool(page_idx, ready);
+        }
+        for (tier_idx, bitmap) in self.row_tier_ready.iter_mut().enumerate() {
+            let ready = is_active
+                && page
+                    .hint
+                    .max_row_span_by_tier
+                    .get(tier_idx)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+            bitmap.set_bool(page_idx, ready);
+        }
+    }
+
+    /// 在移除页导致索引左移后重建全部跨页位图，确保与 `self.pages` 严格一致。
+    fn rebuild_page_bitmaps(&mut self) {
+        self.empty_pages_bitmap.clear_all();
+        self.free_rect_ready.clear_all();
+        for bitmap in &mut self.col_tier_ready {
+            bitmap.clear_all();
+        }
+        for bitmap in &mut self.row_tier_ready {
+            bitmap.clear_all();
+        }
+        for page_idx in 0..self.pages.len() {
+            self.sync_page_bitmaps(page_idx);
         }
     }
 
     /// 为指定尺寸分配一块 4px 对齐的图集区域，返回 `(分配结果, 是否新建了逻辑图集页)`。
     ///
     /// 多页调度优先级：
-    /// 1. 活跃页（`active_count > 0`）按低页号顺序（Page-First）尝试单页混合装箱；
-    /// 2. 全部活跃页均无法容纳时，复用首个冷却空页（`active_count == 0`，`created_page = false`）；
+    /// 1. 通过活跃页位图索引按低页号顺序（Page-First）跳过无可能容纳的页，在候选活跃页内尝试双轴混合装箱；
+    /// 2. 全部活跃页均无法容纳时，通过冷却空页位图 O(1) 复用首个冷却空页（`created_page = false`）；
     /// 3. 最后开辟新逻辑页并返回 `created_page = true`。
     ///
     /// # Errors
@@ -861,38 +1283,70 @@ impl HybridMultiPageAtlasAllocator {
             });
         }
 
-        // 优先级 1：仅在活跃页中按低页号顺序（Page-First）尝试单页混合装箱，避免误唤醒冷却空页。
-        for page_idx in 0..self.pages.len() {
-            if self.pages[page_idx].active_count == 0 {
-                continue;
+        let col_tier = self.column_widths.binary_search(&width).ok();
+        let row_tier = self.column_widths.binary_search(&height).ok();
+        let req_area = u64::from(width) * u64::from(height);
+        let word_count = self.pages.len().div_ceil(64);
+
+        // 优先级 1：利用按档位条带位图与自由矩形位图，按低页号顺序（Page-First）精准定位候选活跃页。
+        for word_idx in 0..word_count {
+            let mut candidate_word = self.free_rect_ready.word_at(word_idx);
+            if let Some(ct) = col_tier {
+                candidate_word |= self.col_tier_ready[ct].word_at(word_idx);
             }
-            if let Some(alloc) = self.try_allocate_in_page_index(page_idx, width, height) {
-                return Ok((alloc, false));
+            if let Some(rt) = row_tier {
+                candidate_word |= self.row_tier_ready[rt].word_at(word_idx);
+            }
+            while candidate_word != 0 {
+                let bit = candidate_word.trailing_zeros() as usize;
+                candidate_word &= candidate_word - 1;
+                let page_idx = word_idx * 64 + bit;
+                if page_idx >= self.pages.len() {
+                    break;
+                }
+                let hint = &self.pages[page_idx].hint;
+                let can_col = col_tier.is_some_and(|t| hint.max_col_span_by_tier[t] >= height);
+                let can_row = row_tier.is_some_and(|t| hint.max_row_span_by_tier[t] >= width);
+                let can_free = hint.can_fit_free_rect(width, height, req_area);
+                if !can_col && !can_row && !can_free {
+                    continue;
+                }
+                if let Some(alloc) = self.try_allocate_in_page_index(
+                    page_idx, width, height, col_tier, row_tier, req_area,
+                ) {
+                    return Ok((alloc, false));
+                }
             }
         }
 
-        // 优先级 2：全部活跃页满载时，优先复用首个冷却空页（零物理页创建开销）。
-        for page_idx in 0..self.pages.len() {
-            if self.pages[page_idx].active_count != 0 {
-                continue;
-            }
-            if let Some(alloc) = self.try_allocate_in_page_index(page_idx, width, height) {
-                return Ok((alloc, false));
-            }
+        // 优先级 2：全部活跃页满载时，O(1) 复用首个冷却空页（零物理页创建开销）。
+        if let Some(empty_idx) = self.empty_pages_bitmap.first_set()
+            && empty_idx < self.pages.len()
+            && let Some(alloc) = self
+                .try_allocate_in_page_index(empty_idx, width, height, col_tier, row_tier, req_area)
+        {
+            return Ok((alloc, false));
         }
 
         // 优先级 3：开辟新逻辑页并完成分配。
         let page_id = AtlasPageId(self.next_page_id);
         self.next_page_id += 1;
         let new_idx = self.pages.len();
-        self.pages
-            .push(AtlasPage::new_empty(page_id, self.page_size));
-        if let Some(alloc) = self.try_allocate_in_page_index(new_idx, width, height) {
+        self.pages.push(AtlasPage::new_empty(
+            page_id,
+            self.page_size,
+            self.column_widths.len(),
+        ));
+        self.sync_page_bitmaps(new_idx);
+        if let Some(alloc) =
+            self.try_allocate_in_page_index(new_idx, width, height, col_tier, row_tier, req_area)
+        {
             return Ok((alloc, true));
         }
 
         // 理论上空白页必然容纳已校验的 `width <= page_size && height <= page_size`；此处兜底防状态残留。
         self.pages.pop();
+        self.rebuild_page_bitmaps();
         Err(CompressedTextureError::InvalidRegion {
             x: 0,
             y: 0,
@@ -902,108 +1356,284 @@ impl HybridMultiPageAtlasAllocator {
         })
     }
 
-    /// 在指定索引的单页内尝试混合装箱（精确宽列垂直 Best-Fit -> 全高条带开列 -> Guillotine BSSF）。
+    /// 在指定索引的单页内尝试双轴混合装箱（已有宽列/高行 Best-Fit -> 自由矩形开列/开行 -> Guillotine BSSF）。
     fn try_allocate_in_page_index(
         &mut self,
         page_idx: usize,
         width: u32,
         height: u32,
+        col_tier: Option<usize>,
+        row_tier: Option<usize>,
+        req_area: u64,
     ) -> Option<AtlasAllocation> {
         let page_size = self.page_size;
-        let is_exact_column = self.column_widths.binary_search(&width).is_ok();
-        let min_col_width = self.column_widths.first().copied();
+        let min_tier = self.column_widths.first().copied();
         let page = self.pages.get_mut(page_idx)?;
 
-        if is_exact_column {
-            // 步骤 1：在同页已有同宽列中执行垂直 Best-Fit。
-            let mut best_span: Option<(usize, usize, u32)> = None;
+        // 步骤 1：在同页已有精确宽列与精确高行中执行一维 Best-Fit，择最紧凑者落位。
+        let mut best_col: Option<(usize, usize, u32)> = None;
+        if let Some(ct) = col_tier
+            && page.hint.max_col_span_by_tier[ct] >= height
+        {
             for (col_idx, col) in page.columns.iter().enumerate() {
-                if col.width != width {
+                if col.tier_idx != ct || col.max_free_span < height {
                     continue;
                 }
                 for (span_idx, span) in col.free_spans.iter().enumerate() {
-                    if span.height < height {
+                    if span.len < height {
                         continue;
                     }
-                    let waste = span.height - height;
-                    if best_span.is_none_or(|(_, _, best_waste)| waste < best_waste) {
-                        best_span = Some((col_idx, span_idx, waste));
+                    let waste = span.len - height;
+                    if best_col.is_none_or(|(_, _, best_waste)| waste < best_waste) {
+                        best_col = Some((col_idx, span_idx, waste));
                         if waste == 0 {
                             break;
                         }
                     }
                 }
-            }
-            if let Some((col_idx, span_idx, _)) = best_span {
-                let col = &mut page.columns[col_idx];
-                let span = col.free_spans[span_idx];
-                let alloc_y = span.y;
-                if span.height == height {
-                    col.free_spans.remove(span_idx);
-                } else {
-                    col.free_spans[span_idx] = VerticalSpan {
-                        y: span.y + height,
-                        height: span.height - height,
-                    };
+                if best_col.is_some_and(|(_, _, w)| w == 0) {
+                    break;
                 }
-                page.active_count += 1;
-                return Some(AtlasAllocation {
-                    page: page.id,
-                    x: col.x,
-                    y: alloc_y,
-                    width,
-                    height,
-                    page_size,
-                    placement: AtlasPlacement::Column { width },
-                });
             }
+        }
 
-            // 步骤 2：从同页全高自由条带（y == 0 && height == page_size && width >= col_width）左侧切出新列。
-            let mut best_strip: Option<(usize, u32)> = None;
-            for (rect_idx, rect) in page.free_rects.iter().enumerate() {
-                if rect.y == 0 && rect.height == page_size && rect.width >= width {
-                    let waste = rect.width - width;
-                    if best_strip.is_none_or(|(_, best_waste)| waste < best_waste) {
-                        best_strip = Some((rect_idx, waste));
+        let mut best_row: Option<(usize, usize, u32)> = None;
+        if let Some(rt) = row_tier
+            && page.hint.max_row_span_by_tier[rt] >= width
+        {
+            for (row_idx, row) in page.rows.iter().enumerate() {
+                if row.tier_idx != rt || row.max_free_span < width {
+                    continue;
+                }
+                for (span_idx, span) in row.free_spans.iter().enumerate() {
+                    if span.len < width {
+                        continue;
+                    }
+                    let waste = span.len - width;
+                    if best_row.is_none_or(|(_, _, best_waste)| waste < best_waste) {
+                        best_row = Some((row_idx, span_idx, waste));
                         if waste == 0 {
                             break;
                         }
                     }
                 }
-            }
-            if let Some((rect_idx, _)) = best_strip {
-                let strip = page.free_rects.swap_remove(rect_idx);
-                if strip.width > width {
-                    page.free_rects.push(FreeRect {
-                        x: strip.x + width,
-                        y: 0,
-                        width: strip.width - width,
-                        height: page_size,
-                    });
+                if best_row.is_some_and(|(_, _, w)| w == 0) {
+                    break;
                 }
-                let mut free_spans = Vec::new();
-                if height < page_size {
-                    free_spans.push(VerticalSpan {
-                        y: height,
-                        height: page_size - height,
-                    });
+            }
+        }
+
+        let prefer_existing_row = match (best_col, best_row) {
+            (None, Some(_)) => true,
+            (Some((_, _, cw)), Some((_, _, rw))) => rw < cw || (rw == cw && height < width),
+            _ => false,
+        };
+
+        if prefer_existing_row && let Some((row_idx, span_idx, _)) = best_row {
+            let row = &mut page.rows[row_idx];
+            let span = row.free_spans[span_idx];
+            let alloc_x = span.offset;
+            let alloc_y = row.y;
+            let rt = row.tier_idx;
+            if span.len == width {
+                row.free_spans.remove(span_idx);
+            } else {
+                row.free_spans[span_idx] = Span1D {
+                    offset: span.offset + width,
+                    len: span.len - width,
+                };
+            }
+            row.recompute_max_free_span();
+            page.active_count += 1;
+            page.refresh_row_tier_hint(rt);
+            let page_id = page.id;
+            self.sync_page_bitmaps(page_idx);
+            return Some(AtlasAllocation {
+                page: page_id,
+                x: alloc_x,
+                y: alloc_y,
+                width,
+                height,
+                page_size,
+                placement: AtlasPlacement::Row { height },
+            });
+        }
+
+        if let Some((col_idx, span_idx, _)) = best_col {
+            let col = &mut page.columns[col_idx];
+            let span = col.free_spans[span_idx];
+            let alloc_x = col.x;
+            let alloc_y = span.offset;
+            let ct = col.tier_idx;
+            if span.len == height {
+                col.free_spans.remove(span_idx);
+            } else {
+                col.free_spans[span_idx] = Span1D {
+                    offset: span.offset + height,
+                    len: span.len - height,
+                };
+            }
+            col.recompute_max_free_span();
+            page.active_count += 1;
+            page.refresh_col_tier_hint(ct);
+            let page_id = page.id;
+            self.sync_page_bitmaps(page_idx);
+            return Some(AtlasAllocation {
+                page: page_id,
+                x: alloc_x,
+                y: alloc_y,
+                width,
+                height,
+                page_size,
+                placement: AtlasPlacement::Column { width },
+            });
+        }
+
+        // 若自由矩形池缓存已排除容纳可能，直接 O(1) 返回。
+        if !page.hint.can_fit_free_rect(width, height, req_area) {
+            return None;
+        }
+
+        // 步骤 2：从同页自由矩形池切出新精确宽列或新精确高行（优先全页边长条带，其次最大长度与最小余量）。
+        let min_other = min_tier.unwrap_or(BC7_BLOCK_DIM);
+        let mut best_new_col: Option<(usize, bool, u32, u32)> = None;
+        if col_tier.is_some() {
+            for (rect_idx, rect) in page.free_rects.iter().enumerate() {
+                if rect.width < width || rect.height < height {
+                    continue;
                 }
-                page.columns.push(AtlasColumn {
-                    x: strip.x,
-                    width,
-                    free_spans,
+                let full_height = rect.y == 0 && rect.height == page_size;
+                if !full_height && rect.height < height.saturating_add(min_other) {
+                    continue;
+                }
+                let waste_w = rect.width - width;
+                let better = best_new_col.is_none_or(|(_, bf, bh, bw)| {
+                    (full_height, rect.height, core::cmp::Reverse(waste_w))
+                        > (bf, bh, core::cmp::Reverse(bw))
                 });
-                page.active_count += 1;
-                return Some(AtlasAllocation {
-                    page: page.id,
+                if better {
+                    best_new_col = Some((rect_idx, full_height, rect.height, waste_w));
+                }
+            }
+        }
+
+        let mut best_new_row: Option<(usize, bool, u32, u32)> = None;
+        if row_tier.is_some() {
+            for (rect_idx, rect) in page.free_rects.iter().enumerate() {
+                if rect.height < height || rect.width < width {
+                    continue;
+                }
+                let full_width = rect.x == 0 && rect.width == page_size;
+                if !full_width && rect.width < width.saturating_add(min_other) {
+                    continue;
+                }
+                let waste_h = rect.height - height;
+                let better = best_new_row.is_none_or(|(_, bf, bw, bh)| {
+                    (full_width, rect.width, core::cmp::Reverse(waste_h))
+                        > (bf, bw, core::cmp::Reverse(bh))
+                });
+                if better {
+                    best_new_row = Some((rect_idx, full_width, rect.width, waste_h));
+                }
+            }
+        }
+
+        let open_row = match (best_new_col, best_new_row) {
+            (None, Some(_)) => true,
+            (Some((_, col_full, _, _)), Some((_, row_full, _, _))) => {
+                if row_full != col_full {
+                    row_full
+                } else {
+                    height < width
+                }
+            }
+            _ => false,
+        };
+
+        if open_row && let (Some(rt), Some((rect_idx, _, _, _))) = (row_tier, best_new_row) {
+            let strip = page.free_rects.swap_remove(rect_idx);
+            if strip.height > height {
+                page.free_rects.push(FreeRect {
                     x: strip.x,
-                    y: 0,
-                    width,
-                    height,
-                    page_size,
-                    placement: AtlasPlacement::Column { width },
+                    y: strip.y + height,
+                    width: strip.width,
+                    height: strip.height - height,
                 });
             }
+            let mut free_spans = Vec::new();
+            let max_free_span = strip.width - width;
+            if max_free_span > 0 {
+                free_spans.push(Span1D {
+                    offset: strip.x + width,
+                    len: max_free_span,
+                });
+            }
+            page.rows.push(AtlasRow {
+                x: strip.x,
+                y: strip.y,
+                width: strip.width,
+                height,
+                tier_idx: rt,
+                free_spans,
+                max_free_span,
+            });
+            page.active_count += 1;
+            page.refresh_row_tier_hint(rt);
+            page.refresh_free_rect_hint();
+            let page_id = page.id;
+            self.sync_page_bitmaps(page_idx);
+            return Some(AtlasAllocation {
+                page: page_id,
+                x: strip.x,
+                y: strip.y,
+                width,
+                height,
+                page_size,
+                placement: AtlasPlacement::Row { height },
+            });
+        }
+
+        if let (Some(ct), Some((rect_idx, _, _, _))) = (col_tier, best_new_col) {
+            let strip = page.free_rects.swap_remove(rect_idx);
+            if strip.width > width {
+                page.free_rects.push(FreeRect {
+                    x: strip.x + width,
+                    y: strip.y,
+                    width: strip.width - width,
+                    height: strip.height,
+                });
+            }
+            let mut free_spans = Vec::new();
+            let max_free_span = strip.height - height;
+            if max_free_span > 0 {
+                free_spans.push(Span1D {
+                    offset: strip.y + height,
+                    len: max_free_span,
+                });
+            }
+            page.columns.push(AtlasColumn {
+                x: strip.x,
+                y: strip.y,
+                width,
+                height: strip.height,
+                tier_idx: ct,
+                free_spans,
+                max_free_span,
+            });
+            page.active_count += 1;
+            page.refresh_col_tier_hint(ct);
+            page.refresh_free_rect_hint();
+            let page_id = page.id;
+            self.sync_page_bitmaps(page_idx);
+            return Some(AtlasAllocation {
+                page: page_id,
+                x: strip.x,
+                y: strip.y,
+                width,
+                height,
+                page_size,
+                placement: AtlasPlacement::Column { width },
+            });
         }
 
         // 步骤 3：同页 Guillotine BSSF（Best Short Side Fit）+ Shorter Leftover Axis 分裂。
@@ -1032,11 +1662,14 @@ impl HybridMultiPageAtlasAllocator {
                 width,
                 height,
                 page_size,
-                min_col_width,
+                min_tier,
             );
             page.active_count += 1;
+            page.refresh_free_rect_hint();
+            let page_id = page.id;
+            self.sync_page_bitmaps(page_idx);
             return Some(AtlasAllocation {
-                page: page.id,
+                page: page_id,
                 x: alloc_x,
                 y: alloc_y,
                 width,
@@ -1049,9 +1682,9 @@ impl HybridMultiPageAtlasAllocator {
         None
     }
 
-    /// 释放一条分配记录并回收空闲空间（列内即时合并、空列归还、前沿有界共边合并与空页 $O(1)$ 重置）。
+    /// 释放一条分配记录并回收空闲空间（条带内即时合并、空列/空行归还、前沿有界共边合并与空页 $O(1)$ 重置）。
     ///
-    /// 无论列分支还是 Guillotine 分支均严格校验非零尺寸、4px 对齐、页存在、`active_count > 0`、
+    /// 无论宽列、高行还是 Guillotine 分支均严格校验非零尺寸、4px 对齐、页存在、`active_count > 0`、
     /// 区域边界以及不与同页现有空闲结构重叠；任何非法或重复释放返回 `false` 且零状态污染。
     pub fn free(&mut self, alloc: AtlasAllocation) -> bool {
         if alloc.width == 0 || alloc.height == 0 {
@@ -1078,89 +1711,75 @@ impl HybridMultiPageAtlasAllocator {
         }
 
         let page_size = self.page_size;
-        let Some(page) = self.pages.iter_mut().find(|p| p.id == alloc.page) else {
+        let Some(page_idx) = self.pages.iter().position(|p| p.id == alloc.page) else {
             return false;
         };
-        if page.active_count == 0 {
+        if self.pages[page_idx].active_count == 0 {
             return false;
         }
 
-        match alloc.placement {
+        let freed_ok = match alloc.placement {
             AtlasPlacement::Column { width: col_width } => {
                 if alloc.width != col_width {
                     return false;
                 }
-                let Some(col_idx) = page
-                    .columns
-                    .iter()
-                    .position(|c| c.x == alloc.x && c.width == col_width)
-                else {
+                let page = &mut self.pages[page_idx];
+                let Some(col_idx) = page.columns.iter().position(|c| {
+                    c.x == alloc.x
+                        && c.width == col_width
+                        && alloc.y >= c.y
+                        && alloc_y2 <= c.y + c.height
+                }) else {
                     return false;
                 };
-                let col = &mut page.columns[col_idx];
-                let idx = col.free_spans.partition_point(|span| span.y < alloc.y);
-
-                // 校验释放区间不与上下已有空闲区间重叠，防止重复释放破坏不变量。
-                if idx > 0 {
-                    let above = col.free_spans[idx - 1];
-                    if above.y + above.height > alloc.y {
-                        return false;
-                    }
+                let tier_idx = page.columns[col_idx].tier_idx;
+                if !free_span_1d(&mut page.columns[col_idx].free_spans, alloc.y, alloc.height) {
+                    return false;
                 }
-                if idx < col.free_spans.len() {
-                    let below = col.free_spans[idx];
-                    if alloc_y2 > below.y {
-                        return false;
-                    }
-                }
-
-                let merge_above = idx > 0
-                    && col.free_spans[idx - 1].y + col.free_spans[idx - 1].height == alloc.y;
-                let merge_below = idx < col.free_spans.len() && alloc_y2 == col.free_spans[idx].y;
-
-                match (merge_above, merge_below) {
-                    (true, true) => {
-                        let below_height = col.free_spans[idx].height;
-                        col.free_spans[idx - 1].height += alloc.height + below_height;
-                        col.free_spans.remove(idx);
-                    }
-                    (true, false) => {
-                        col.free_spans[idx - 1].height += alloc.height;
-                    }
-                    (false, true) => {
-                        col.free_spans[idx].y = alloc.y;
-                        col.free_spans[idx].height += alloc.height;
-                    }
-                    (false, false) => {
-                        col.free_spans.insert(
-                            idx,
-                            VerticalSpan {
-                                y: alloc.y,
-                                height: alloc.height,
-                            },
-                        );
-                    }
-                }
+                page.columns[col_idx].recompute_max_free_span();
 
                 page.active_count -= 1;
                 if page.active_count == 0 {
                     page.reset_empty(page_size);
                 } else {
-                    let is_col_empty = col.free_spans.len() == 1
-                        && col.free_spans[0].y == 0
-                        && col.free_spans[0].height == page_size;
-                    if is_col_empty {
+                    if page.columns[col_idx].is_empty() {
                         let reclaimed = page.columns.swap_remove(col_idx);
-                        coalesce_free_rect_frontier(
-                            &mut page.free_rects,
-                            FreeRect {
-                                x: reclaimed.x,
-                                y: 0,
-                                width: reclaimed.width,
-                                height: page_size,
-                            },
-                        );
+                        coalesce_free_rect_frontier(&mut page.free_rects, reclaimed.as_rect());
+                        page.refresh_free_rect_hint();
                     }
+                    page.refresh_col_tier_hint(tier_idx);
+                }
+                true
+            }
+            AtlasPlacement::Row { height: row_height } => {
+                if alloc.height != row_height {
+                    return false;
+                }
+                let page = &mut self.pages[page_idx];
+                let Some(row_idx) = page.rows.iter().position(|r| {
+                    r.y == alloc.y
+                        && r.height == row_height
+                        && alloc.x >= r.x
+                        && alloc_x2 <= r.x + r.width
+                }) else {
+                    return false;
+                };
+                let tier_idx = page.rows[row_idx].tier_idx;
+                if !free_span_1d(&mut page.rows[row_idx].free_spans, alloc.x, alloc.width) {
+                    return false;
+                }
+                page.rows[row_idx].recompute_max_free_span();
+
+                page.active_count -= 1;
+                if page.active_count == 0 {
+                    page.reset_empty(page_size);
+                } else {
+                    if page.rows[row_idx].is_empty() {
+                        let reclaimed = page.rows.swap_remove(row_idx);
+                        coalesce_free_rect_frontier(&mut page.free_rects, reclaimed.as_rect());
+                        page.refresh_free_rect_hint();
+                    }
+                    page.refresh_row_tier_hint(tier_idx);
                 }
                 true
             }
@@ -1171,14 +1790,11 @@ impl HybridMultiPageAtlasAllocator {
                     width: alloc.width,
                     height: alloc.height,
                 };
-                // 严苛校验：归还矩形不得与同页任何已有自由矩形或精确宽列重叠（防止双释或篡改）。
-                if page.free_rects.iter().any(|r| r.overlaps(freed)) {
-                    return false;
-                }
-                if page
-                    .columns
-                    .iter()
-                    .any(|col| alloc.x < col.x + col.width && col.x < alloc_x2)
+                let page = &mut self.pages[page_idx];
+                // 严苛校验：归还矩形不得与同页任何已有自由矩形、精确宽列或精确高行重叠（防止双释或篡改）。
+                if page.free_rects.iter().any(|r| r.overlaps(freed))
+                    || page.columns.iter().any(|c| c.as_rect().overlaps(freed))
+                    || page.rows.iter().any(|r| r.as_rect().overlaps(freed))
                 {
                     return false;
                 }
@@ -1188,10 +1804,16 @@ impl HybridMultiPageAtlasAllocator {
                     page.reset_empty(page_size);
                 } else {
                     coalesce_free_rect_frontier(&mut page.free_rects, freed);
+                    page.refresh_free_rect_hint();
                 }
                 true
             }
+        };
+
+        if freed_ok {
+            self.sync_page_bitmaps(page_idx);
         }
+        freed_ok
     }
 
     /// 返回当前存活的逻辑图集页总数。
@@ -1242,6 +1864,7 @@ impl HybridMultiPageAtlasAllocator {
             .position(|p| p.id == page && p.active_count == 0)
         {
             self.pages.remove(pos);
+            self.rebuild_page_bitmaps();
             true
         } else {
             false
@@ -1252,6 +1875,7 @@ impl HybridMultiPageAtlasAllocator {
     pub fn remove_page(&mut self, page: AtlasPageId) -> bool {
         if let Some(pos) = self.pages.iter().position(|p| p.id == page) {
             self.pages.remove(pos);
+            self.rebuild_page_bitmaps();
             true
         } else {
             false
@@ -1261,14 +1885,16 @@ impl HybridMultiPageAtlasAllocator {
     /// 清空全部逻辑页（保留递增页 ID 计数器以避免与旧句柄混淆）。
     pub fn clear(&mut self) {
         self.pages.clear();
+        self.rebuild_page_bitmaps();
     }
 
-    /// 返回指定页内所有列空闲区间与自由矩形的总计数；若页不存在则返回 `None`。
+    /// 返回指定页内所有双轴条带空闲区间与自由矩形的总计数；若页不存在则返回 `None`。
     #[must_use]
     pub fn page_free_span_count(&self, page: AtlasPageId) -> Option<usize> {
         self.pages.iter().find(|p| p.id == page).map(|p| {
             let col_spans: usize = p.columns.iter().map(|c| c.free_spans.len()).sum();
-            col_spans + p.free_rects.len()
+            let row_spans: usize = p.rows.iter().map(|r| r.free_spans.len()).sum();
+            col_spans + row_spans + p.free_rects.len()
         })
     }
 }
@@ -2415,5 +3041,245 @@ mod tests {
         assert_eq!(batch5.items[0].id, AssetId(12));
         assert_eq!(batch5.total_bytes, 4096);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn allocator_packs_landscape_exact_height_rows_and_reclaims_coalesced_free_rects() {
+        let mut alloc = HybridMultiPageAtlasAllocator::new();
+
+        // 横排短边 POT 纹理（高度命中 256，宽度非档位）应沿同一精确高行水平紧密排布。
+        let (r1, c1) = alloc.allocate(340, 256).unwrap();
+        let (r2, c2) = alloc.allocate(400, 256).unwrap();
+        let (r3, c3) = alloc.allocate(500, 256).unwrap();
+        assert!(c1 && !c2 && !c3);
+        assert_eq!(r1.page, r2.page);
+        assert_eq!(r1.page, r3.page);
+        assert_eq!((r1.x, r1.y), (0, 0));
+        assert_eq!((r2.x, r2.y), (340, 0));
+        assert_eq!((r3.x, r3.y), (740, 0));
+
+        // 同页混入竖排短边 POT（宽命中 256，高非档位）与非标 Guillotine 条目，零重叠共存。
+        let (v1, cv1) = alloc.allocate(256, 340).unwrap();
+        let (v2, cv2) = alloc.allocate(256, 400).unwrap();
+        let (g1, cg1) = alloc.allocate(180, 140).unwrap();
+        assert!(!cv1 && !cv2 && !cg1);
+        assert_eq!(v1.page, r1.page);
+        assert_eq!(v2.page, r1.page);
+        assert_eq!(g1.page, r1.page);
+        assert_eq!(
+            v1.x, v2.x,
+            "vertical POT items should stack in the same exact-width column"
+        );
+        assert_eq!(v2.y, v1.y + v1.height);
+        assert_invariants(&[r1, r2, r3, v1, v2, g1], BC7_ATLAS_PAGE_SIZE);
+
+        // 双释与伪造篡改必须拒绝且不污染状态。
+        assert!(alloc.free(r2));
+        assert!(!alloc.free(r2));
+        let mut bad_row_height = r1;
+        bad_row_height.height = 128;
+        assert!(!alloc.free(bad_row_height));
+        for item in [r1, r3, v1, v2, g1] {
+            assert!(alloc.free(item));
+        }
+        assert!(alloc.is_page_empty(r1.page));
+        assert_eq!(alloc.page_free_span_count(r1.page), Some(1));
+
+        // 验证空精确高行清空后即时归还同页 Guillotine 空闲池并完成共边合并：
+        // 开辟 1 条 512 全宽行（保留存活）+ 6 条 256 全宽行（占满 512 + 1536 = 2048 高度）。
+        let (keep_row, _) = alloc.allocate(2048, 512).unwrap();
+        let mut rows_256 = Vec::new();
+        for _ in 0..6 {
+            let (item, created) = alloc.allocate(2048, 256).unwrap();
+            assert!(!created);
+            rows_256.push(item);
+        }
+        assert_eq!(alloc.active_page_count(), 1);
+        assert_invariants(
+            &[keep_row]
+                .into_iter()
+                .chain(rows_256.iter().copied())
+                .collect::<Vec<_>>(),
+            BC7_ATLAS_PAGE_SIZE,
+        );
+
+        // 释放相邻两条 256 高行，归还后合并为 2048×512 全宽自由条带，再次申请必须复用同页。
+        assert!(alloc.free(rows_256[0]));
+        assert!(alloc.free(rows_256[1]));
+        let (reclaimed_512, created_new) = alloc.allocate(2048, 512).unwrap();
+        assert!(
+            !created_new,
+            "coalesced empty rows must fit a 2048x512 row on the same page"
+        );
+        assert_eq!(reclaimed_512.page, keep_row.page);
+
+        assert!(alloc.free(keep_row));
+        assert!(alloc.free(reclaimed_512));
+        for item in &rows_256[2..] {
+            assert!(alloc.free(*item));
+        }
+        assert!(alloc.is_page_empty(keep_row.page));
+        assert_eq!(alloc.page_free_span_count(keep_row.page), Some(1));
+    }
+
+    #[test]
+    fn allocator_thirty_plus_active_pages_index_stays_consistent_across_churn() {
+        let mut alloc = HybridMultiPageAtlasAllocator::new();
+        let mut live: Vec<AtlasAllocation> = Vec::new();
+
+        // 构造 34 张活跃页：每页塞满 16 张 512×512，再额外放混合双轴与非标尺寸。
+        for _ in 0..(32 * 16) {
+            let (entry, _) = alloc.allocate(512, 512).unwrap();
+            live.push(entry);
+        }
+        // 在后续两页混装精确宽列、精确高行与非标矩形。
+        for _ in 0..24 {
+            live.push(alloc.allocate(256, 300).unwrap().0);
+            live.push(alloc.allocate(300, 256).unwrap().0);
+            live.push(alloc.allocate(180, 140).unwrap().0);
+        }
+        let initial_pages = alloc.active_page_count();
+        assert!(
+            initial_pages >= 33,
+            "expected at least 33 active pages, got {initial_pages}"
+        );
+
+        // 在第 3 页与第 20 页各腾出一个 512×512 空位；第 10 页整页清空并保留为冷却空页。
+        let page_ids = alloc.page_ids();
+        let p3 = page_ids[3];
+        let p10 = page_ids[10];
+        let p20 = page_ids[20];
+
+        let mut freed_p3 = false;
+        let mut freed_p20 = false;
+        live.retain(|item| {
+            if item.page == p10 {
+                assert!(alloc.free(*item));
+                false
+            } else if item.page == p3 && !freed_p3 {
+                assert!(alloc.free(*item));
+                freed_p3 = true;
+                false
+            } else if item.page == p20 && !freed_p20 {
+                assert!(alloc.free(*item));
+                freed_p20 = true;
+                false
+            } else {
+                true
+            }
+        });
+        assert!(alloc.is_page_empty(p10));
+
+        // 连续分配两张 512×512：必须按 Page-First 顺序先命中 p3、再命中 p20，且不唤醒冷却空页 p10。
+        let (re1, created1) = alloc.allocate(512, 512).unwrap();
+        let (re2, created2) = alloc.allocate(512, 512).unwrap();
+        assert!(!created1 && !created2);
+        assert_eq!(
+            re1.page, p3,
+            "Page-First index must hit lowest active page with space"
+        );
+        assert_eq!(
+            re2.page, p20,
+            "Page-First index must hit next active page with space"
+        );
+        assert!(
+            alloc.is_page_empty(p10),
+            "cooling empty page must stay isolated"
+        );
+        live.push(re1);
+        live.push(re2);
+
+        // 移除冷却空页 p10 后，索引必须保持与剩余页严格同步。
+        assert!(alloc.remove_empty_page(p10));
+        assert_eq!(alloc.active_page_count(), initial_pages - 1);
+
+        // 在末尾活跃页再腾出一条横排精确高行空位与非标空位，验证再次分配能精准命中。
+        let tail_row_idx = live
+            .iter()
+            .position(|item| item.width == 300 && item.height == 256)
+            .unwrap();
+        let tail_row = live.swap_remove(tail_row_idx);
+        let tail_row_page = tail_row.page;
+        assert!(alloc.free(tail_row));
+        let (re_row, created_row) = alloc.allocate(300, 256).unwrap();
+        assert!(!created_row);
+        assert_eq!(re_row.page, tail_row_page);
+        live.push(re_row);
+
+        assert_invariants(&live, BC7_ATLAS_PAGE_SIZE);
+        for item in live {
+            assert!(alloc.free(item));
+        }
+        assert_eq!(alloc.empty_pages().len(), alloc.active_page_count());
+    }
+
+    #[test]
+    fn pad_rgba8_edge_replicate_for_bc7_replicates_outermost_texels_and_validates_inputs() {
+        assert_eq!(align_up_bc7_block(0), 0);
+        assert_eq!(align_up_bc7_block(1), 4);
+        assert_eq!(align_up_bc7_block(4), 4);
+        assert_eq!(align_up_bc7_block(5), 8);
+        assert_eq!(align_up_bc7_block(13), 16);
+
+        // 非法尺寸与长度校验。
+        assert_eq!(
+            pad_rgba8_edge_replicate_for_bc7(&[], 0, 3),
+            Err(CompressedTextureError::ZeroDimension {
+                width: 0,
+                height: 3,
+            })
+        );
+        assert_eq!(
+            pad_rgba8_edge_replicate_for_bc7(&[], 5, 0),
+            Err(CompressedTextureError::ZeroDimension {
+                width: 5,
+                height: 0,
+            })
+        );
+        assert_eq!(
+            pad_rgba8_edge_replicate_for_bc7(&[0u8; 12], 5, 3),
+            Err(CompressedTextureError::ByteLengthMismatch {
+                expected: 5 * 3 * 4,
+                actual: 12,
+                width: 5,
+                height: 3,
+            })
+        );
+
+        // 5×3 非 4 倍数内容：对齐至 8×4，右边缘复制 x=4，底边缘复制 y=2，右下角复制 (4, 2)。
+        let mut src = Vec::with_capacity(5 * 3 * 4);
+        for y in 0..3u8 {
+            for x in 0..5u8 {
+                src.extend_from_slice(&[20 + x * 40, 30 + y * 60, 100 + x * 10 + y, 255]);
+            }
+        }
+        let (aw, ah, padded) = pad_rgba8_edge_replicate_for_bc7(&src, 5, 3).unwrap();
+        assert_eq!((aw, ah), (8, 4));
+        assert_eq!(padded.len(), 8 * 4 * 4);
+        for y in 0..4usize {
+            let sy = y.min(2);
+            for x in 0..8usize {
+                let sx = x.min(4);
+                let dst_off = (y * 8 + x) * 4;
+                let src_off = (sy * 5 + sx) * 4;
+                assert_eq!(
+                    &padded[dst_off..dst_off + 4],
+                    &src[src_off..src_off + 4],
+                    "pixel ({x}, {y}) must replicate ({sx}, {sy}) rather than transparent black"
+                );
+            }
+        }
+
+        // 1×1 最小边界：4×4 全像素严格等于原像素。
+        let px1 = [180u8, 90, 45, 255];
+        let (w1, h1, pad1) = pad_rgba8_edge_replicate_for_bc7(&px1, 1, 1).unwrap();
+        assert_eq!((w1, h1), (4, 4));
+        assert!(pad1.chunks_exact(4).all(|px| px == px1));
+
+        // 已 4 对齐的 8×4 输入原样保持。
+        let aligned_src = vec![77u8; 8 * 4 * 4];
+        let (w2, h2, pad2) = pad_rgba8_edge_replicate_for_bc7(&aligned_src, 8, 4).unwrap();
+        assert_eq!((w2, h2), (8, 4));
+        assert_eq!(pad2, aligned_src);
     }
 }
