@@ -242,7 +242,7 @@ pub(super) fn finalize_devtools_focus_payload(
     payload.begin_scope(
         unbound_input::FocusScope::new(super::DEVTOOLS_FOCUS_SCOPE_ID)
             .with_self_focusable(true)
-            .with_landmark(true),
+            .with_landmark(state.active_panel != super::DevToolsPanel::Vram),
     );
     payload.push_visual(
         super::DEVTOOLS_PANEL_FOCUS_ID,
@@ -6563,7 +6563,6 @@ pub fn compute_char_x_offsets(
     xs
 }
 
-/// 在 `DEBUG_LAYER` 顶层通过原生不透明 `Menu` 发射上下文菜单，自动测宽与视口边界夹紧。
 /// 发射 DevTools 外壳 `?` 快捷键速查浮层（渲染于 `DEBUG_LAYER`，零宿主 `UiWorld` 污染）。
 fn emit_shortcuts_overlay(
     state: &DevToolsState,
@@ -6683,7 +6682,8 @@ fn emit_shortcuts_overlay(
     );
 }
 
-fn emit_context_menu(
+/// 在 `DEBUG_LAYER` 顶层通过原生不透明 `Menu` 发射上下文菜单，自动测宽与视口边界夹紧。
+pub(super) fn emit_context_menu(
     menu: &DevToolsContextMenuState,
     viewport: Vec2,
     z_menu: u16,

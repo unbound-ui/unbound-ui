@@ -12,7 +12,10 @@ use unbound_gpu::{
     VramUnsampleableReason, vram_format_is_single_channel_r8, vram_format_needs_linear_source,
 };
 use unbound_icons::FluentIcon;
-use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
+use unbound_input::{
+    ActivationPolicy, ClipRect, CursorKind, DEBUG_LAYER, FocusId, FocusNode, FocusScope, HitRegion,
+    RovingOrientation, RovingPolicy, TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
@@ -33,20 +36,24 @@ use super::texture_inspector::{
 };
 use super::widget_adapter::ellipsize_text_line;
 use super::{
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsDockSide, DevToolsSpanSection,
-    DevToolsState, VramChannelFilter, VramExportFormat, VramExportState, VramInspectorState,
-    VramSelection, VramSortBy, VramSortOrder, VramViewMode, devtools_splitter_handle_key,
-    devtools_vram_category_clear_key, devtools_vram_category_dropdown_key,
-    devtools_vram_category_menu_key, devtools_vram_category_option_key,
-    devtools_vram_channel_dropdown_key, devtools_vram_channel_key, devtools_vram_channel_menu_key,
-    devtools_vram_checkerboard_key, devtools_vram_copy_summary_key, devtools_vram_delta_info_key,
-    devtools_vram_export_png_key, devtools_vram_freeze_key, devtools_vram_list_scroll_key,
-    devtools_vram_overlay_bounds_key, devtools_vram_preview_canvas_key,
-    devtools_vram_preview_fit_key, devtools_vram_preview_one_to_one_key,
-    devtools_vram_preview_resolve_key, devtools_vram_props_copy_key,
-    devtools_vram_props_scroll_key, devtools_vram_refresh_key, devtools_vram_row_key,
-    devtools_vram_row_toggle_key, devtools_vram_search_box_key, devtools_vram_search_clear_key,
-    devtools_vram_sort_column_key, devtools_vram_sort_dropdown_key, devtools_vram_sort_menu_key,
+    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_VRAM_LIST_FOCUS_ID,
+    DEVTOOLS_VRAM_LIST_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
+    DEVTOOLS_VRAM_PREVIEW_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_PROPS_FOCUS_ID,
+    DEVTOOLS_VRAM_PROPS_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID, DevToolsDockSide,
+    DevToolsSpanSection, DevToolsState, VramChannelFilter, VramExportFormat, VramExportState,
+    VramInspectorState, VramSelection, VramSortBy, VramSortOrder, VramViewMode,
+    devtools_splitter_handle_key, devtools_vram_category_clear_key,
+    devtools_vram_category_dropdown_key, devtools_vram_category_menu_key,
+    devtools_vram_category_option_key, devtools_vram_channel_dropdown_key,
+    devtools_vram_channel_key, devtools_vram_channel_menu_key, devtools_vram_checkerboard_key,
+    devtools_vram_copy_summary_key, devtools_vram_delta_info_key, devtools_vram_export_png_key,
+    devtools_vram_freeze_key, devtools_vram_list_scroll_key, devtools_vram_overlay_bounds_key,
+    devtools_vram_preview_canvas_key, devtools_vram_preview_fit_key,
+    devtools_vram_preview_one_to_one_key, devtools_vram_preview_resolve_key,
+    devtools_vram_props_area_key, devtools_vram_props_copy_key, devtools_vram_props_scroll_key,
+    devtools_vram_refresh_key, devtools_vram_row_key, devtools_vram_row_toggle_key,
+    devtools_vram_search_box_key, devtools_vram_search_clear_key, devtools_vram_sort_column_key,
+    devtools_vram_sort_dropdown_key, devtools_vram_sort_menu_key,
     devtools_vram_stacked_segment_key, devtools_vram_subitem_overlay_key, devtools_vram_toast_key,
     devtools_vram_view_mode_key,
 };
@@ -57,8 +64,8 @@ use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TextInputDesc, TextInputVisual, ToastEntry,
-    ToggleButtonDesc, WidgetOutput,
+    BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualMargin, FocusVisualSpec,
+    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, WidgetOutput,
 };
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
@@ -1284,7 +1291,21 @@ pub(super) fn emit_vram_panel(
         &mut local_tooltips,
     );
 
-    // 2. 左侧/上方：Tree / List 虚拟滚动区。
+    // 2. 左侧/上方：Tree / List 虚拟滚动区（F6 地标分区 + 容器级单 FocusNode）。
+    let has_list_landmark = layout.tree_rect.size.x > 4.0 && layout.tree_rect.size.y > 4.0;
+    if has_list_landmark {
+        emitter
+            .focus_payload
+            .begin_scope(FocusScope::new(DEVTOOLS_VRAM_LIST_LANDMARK_SCOPE_ID).with_landmark(true));
+        emitter.focus_payload.push_node(
+            FocusNode::new(DEVTOOLS_VRAM_LIST_FOCUS_ID).with_activation(ActivationPolicy::Custom),
+        );
+        emitter.focus_payload.push_visual(
+            DEVTOOLS_VRAM_LIST_FOCUS_ID,
+            FocusVisualSpec::new(layout.tree_rect, 2.0),
+            None,
+        );
+    }
     if layout.tree_rect.size.x > 0.0 && layout.tree_rect.size.y > 0.0 {
         out.primitives.push(surface(
             layout.tree_rect,
@@ -1329,6 +1350,9 @@ pub(super) fn emit_vram_panel(
             (0.0, layout.tree_rect, start)
         };
     let tree_end = out.primitives.len();
+    if has_list_landmark {
+        emitter.focus_payload.end_scope();
+    }
 
     // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）并发射原生叠加滚动条。
     out.scroll_areas.push(state.vram_list_scrollable_area(
@@ -1478,6 +1502,20 @@ pub(super) fn emit_vram_panel(
         );
     }
 
+    // 5.5 VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡右键或 Shift+F10/Menu 唤起）。
+    let (context_menu_rect, context_menu_item_rects) =
+        if state.context_menu.open && !state.context_menu.items.is_empty() {
+            super::emit::emit_context_menu(
+                &state.context_menu,
+                snapshot.viewport,
+                z_handle + 22,
+                &mut out,
+                &mut emitter,
+            )
+        } else {
+            (Rect::ZERO, Vec::new())
+        };
+
     // 6. 轻量原生 Toast（导出反馈或复制反馈，严格锚定在右侧预览画布区内，绝不遮挡属性面板或越入左侧资源树）。
     let toast_bounds = if preview_canvas_rect.size.x >= 80.0 && preview_canvas_rect.size.y >= 36.0 {
         preview_canvas_rect
@@ -1540,8 +1578,8 @@ pub(super) fn emit_vram_panel(
         tree_content_height,
         detail_content_height: props_content_height,
         selectable_spans: emitter.spans,
-        context_menu_rect: Rect::ZERO,
-        context_menu_item_rects: Vec::new(),
+        context_menu_rect,
+        context_menu_item_rects,
         vram_preview_binding: preview_binding,
         vram_preview_primitive_index: preview_prim_idx,
         preview_slots: [preview_slot_0, None],
@@ -1818,6 +1856,12 @@ fn emit_vram_controls_bar(
     };
     let btn_h = 22.0;
 
+    emitter.focus_payload.begin_scope(
+        FocusScope::new(DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID)
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true)),
+    );
+
     let mut x = rect.origin.x + 8.0;
     // Tree / List 原生切换按钮组。
     for mode in VramViewMode::ALL {
@@ -1901,6 +1945,13 @@ fn emit_vram_controls_bar(
         z_chrome + 1,
         None,
     );
+    // 搜索框已由 `finalize_devtools_focus_payload` 以 `DEVTOOLS_VRAM_SEARCH_FOCUS_ID` 作为独立 Tab 停点声明，
+    // 此处移除其底层热区键对应的重复 FocusNode，避免并入工具栏 Roving 作用域。
+    let search_hit_fid = FocusId::new(search_key);
+    emitter
+        .focus_payload
+        .focus_emits
+        .retain(|emit| !matches!(emit, FocusEmit::Node(n) if n.id == search_hit_fid));
     let search_icon_rect = Rect::new(search_rect.origin.x + 4.0, row1_y + 3.0, 16.0, 16.0);
     push_fluent_icon(
         out,
@@ -2252,6 +2303,7 @@ fn emit_vram_controls_bar(
         }
     }
 
+    emitter.focus_payload.end_scope();
     (cat_btn_rect, sort_btn_rect)
 }
 
@@ -2350,7 +2402,7 @@ fn emit_vram_list_pane(
                 resource_count,
                 expanded,
             } => {
-                let selected = state.vram.selection == Some(VramSelection::Category(category));
+                let selected = state.vram.is_selected(VramSelection::Category(category));
                 if selected {
                     push_rgba_rect(
                         &mut out.primitives,
@@ -2451,7 +2503,7 @@ fn emit_vram_list_pane(
                 has_children,
             } => {
                 let res = &inv.resources[resource_index];
-                let selected = state.vram.selection == Some(VramSelection::Resource(res.id));
+                let selected = state.vram.is_selected(VramSelection::Resource(res.id));
                 if selected {
                     push_rgba_rect(
                         &mut out.primitives,
@@ -2561,11 +2613,10 @@ fn emit_vram_list_pane(
                 sub_item_index,
                 depth,
             } => {
-                let selected = state.vram.selection
-                    == Some(VramSelection::SubItem {
-                        resource_id,
-                        sub_item_index,
-                    });
+                let selected = state.vram.is_selected(VramSelection::SubItem {
+                    resource_id,
+                    sub_item_index,
+                });
                 if selected {
                     push_rgba_rect(
                         &mut out.primitives,
@@ -2942,6 +2993,19 @@ fn emit_vram_right_pane(
     );
 
     let selected_res = find_selected_resource(snapshot, state);
+
+    // 右上纹理预览画布 F6 地标分区：画布焦点节点声明 ActivationPolicy::Custom 并排在首位，
+    // 采用外扩 FocusVisualMargin::Standard 避免焦点环遮挡纹理像素。
+    let has_preview_landmark = preview_area.size.x > 4.0 && preview_area.size.y > 4.0;
+    if has_preview_landmark {
+        emitter.focus_payload.begin_scope(
+            FocusScope::new(DEVTOOLS_VRAM_PREVIEW_LANDMARK_SCOPE_ID).with_landmark(true),
+        );
+        emitter.focus_payload.push_node(
+            FocusNode::new(DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID)
+                .with_activation(ActivationPolicy::Custom),
+        );
+    }
     let (ch_btn_rect, preview_canvas_rect, binding, preview_prim_idx) =
         if let Some(res) = selected_res {
             if res.previewable {
@@ -2971,6 +3035,15 @@ fn emit_vram_right_pane(
                     out,
                     emitter,
                 );
+                out.sub_hits.push(
+                    HitRegion::new(
+                        devtools_vram_preview_canvas_key(),
+                        DEBUG_LAYER,
+                        u32::from(z_content),
+                        preview_area,
+                    )
+                    .with_cursor(CursorKind::Default),
+                );
                 (Rect::ZERO, preview_area, None, None)
             }
         } else {
@@ -2985,9 +3058,46 @@ fn emit_vram_right_pane(
                 Token::TEXT_SECONDARY,
                 z_text,
             );
+            out.sub_hits.push(
+                HitRegion::new(
+                    devtools_vram_preview_canvas_key(),
+                    DEBUG_LAYER,
+                    u32::from(z_content),
+                    preview_area,
+                )
+                .with_cursor(CursorKind::Default),
+            );
             (Rect::ZERO, preview_area, None, None)
         };
+    if has_preview_landmark {
+        let visual_rect = if preview_canvas_rect.size.x > 4.0 && preview_canvas_rect.size.y > 4.0 {
+            preview_canvas_rect
+        } else {
+            preview_area
+        };
+        emitter.focus_payload.push_visual(
+            DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
+            FocusVisualSpec::new(visual_rect, 2.0).with_margin(FocusVisualMargin::Standard),
+            None,
+        );
+        emitter.focus_payload.end_scope();
+    }
 
+    // 右下属性卡 F6 地标分区。
+    let has_props_landmark = props_area.size.x > 4.0 && props_area.size.y > 4.0;
+    if has_props_landmark {
+        emitter.focus_payload.begin_scope(
+            FocusScope::new(DEVTOOLS_VRAM_PROPS_LANDMARK_SCOPE_ID).with_landmark(true),
+        );
+        emitter
+            .focus_payload
+            .push_node(FocusNode::new(DEVTOOLS_VRAM_PROPS_FOCUS_ID));
+        emitter.focus_payload.push_visual(
+            DEVTOOLS_VRAM_PROPS_FOCUS_ID,
+            FocusVisualSpec::new(props_area, 2.0),
+            None,
+        );
+    }
     let (props_viewport, props_content_h, props_start) = emit_vram_properties_card(
         props_area,
         selected_res,
@@ -2999,6 +3109,9 @@ fn emit_vram_right_pane(
         out,
         emitter,
     );
+    if has_props_landmark {
+        emitter.focus_payload.end_scope();
+    }
 
     (
         props_viewport,
@@ -3528,6 +3641,15 @@ fn emit_vram_properties_card(
         0.0,
         z_content,
     ));
+    out.sub_hits.push(
+        HitRegion::new(
+            devtools_vram_props_area_key(),
+            DEBUG_LAYER,
+            u32::from(z_content),
+            area,
+        )
+        .with_cursor(CursorKind::Default),
+    );
 
     let hdr_h = 24.0_f32.min(area.size.y);
     let hdr_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, hdr_h);

@@ -16692,10 +16692,14 @@ pub struct AppRuntime<A: Application> {
     active_vram_encode_rx: Option<ActiveVramEncodeTask>,
     /// 可配置 VRAM PNG 导出目录（默认回退系统临时目录）。
     vram_export_dir: Option<std::path::PathBuf>,
-    /// VRAM 预览画布左键拖拽平移的上一指针坐标。
+    /// VRAM 预览画布拖拽平移的上一指针坐标（支持左键与中键）。
     vram_pan_last_pos: Option<Vec2>,
+    /// VRAM 预览画布当前正在拖拽平移的鼠标按键（`Left` 或 `Middle`）。
+    vram_pan_button: Option<PointerButton>,
     /// VRAM 预览画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     vram_last_canvas_click_ms: Option<u64>,
+    /// VRAM 资源树表最近一次行点击 `(row_idx, timestamp_ms)`（用于 350ms 双击折展）。
+    vram_last_row_click: Option<(usize, u64)>,
     performance: PerformanceCollector,
     /// 每窗独占写的渲染捕获仓库（完全独立于 `PerformanceCollector` 与 `TelemetryMode::Off`）。
     render_captures: RenderCaptureStore,
@@ -17076,7 +17080,9 @@ impl<A: Application> AppRuntime<A> {
             active_vram_encode_rx: None,
             vram_export_dir: None,
             vram_pan_last_pos: None,
+            vram_pan_button: None,
             vram_last_canvas_click_ms: None,
+            vram_last_row_click: None,
             performance: PerformanceCollector::new(),
             render_captures: RenderCaptureStore::new(),
             mcp_live_diagnostic_mode: None,

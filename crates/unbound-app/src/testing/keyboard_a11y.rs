@@ -751,6 +751,7 @@ fn app_key_to_platform_key(key: AppKey) -> unbound_platform::PlatformKey {
         AppKey::End => PK::Named("End".to_string()),
         AppKey::PageUp => PK::Named("PageUp".to_string()),
         AppKey::PageDown => PK::Named("PageDown".to_string()),
+        AppKey::ContextMenu => PK::Named("ContextMenu".to_string()),
         AppKey::F(n) => PK::Named(format!("F{n}")),
         _ => PK::Other(0),
     }

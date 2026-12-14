@@ -132,6 +132,7 @@ impl<A: Application> AppRuntime<A> {
         dt.console_search_focused = target == Some(DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID);
         dt.vram.search_focused = target == Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID);
         dt.frame.search_focused = target == Some(unbound_devtools::DEVTOOLS_FRAME_SEARCH_FOCUS_ID);
+        self.sync_vram_active_descendant();
     }
 }
 
@@ -1159,7 +1160,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 选中单通道 R8 纹理资源时自动切换预览通道至 `ImageChannelMask::Red`（拒绝误判 `R8G8B8A8_UNORM`）。
-    fn maybe_auto_switch_r8_channel(&mut self, resource_id: u64) {
+    pub(crate) fn maybe_auto_switch_r8_channel(&mut self, resource_id: u64) {
         let is_r8 = self
             .inspector
             .vram_inventory()
@@ -1195,7 +1196,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 复制当前 VRAM 选中资源或子项属性摘要至系统剪贴板。
-    fn copy_vram_selected_props_summary(&mut self) {
+    pub(crate) fn copy_vram_selected_props_summary(&mut self) {
         let Some(inv) = self.inspector.vram_inventory() else {
             return;
         };
@@ -1217,7 +1218,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 返回当前 VRAM 选中资源的 ID（若选中了资源或其子项）。
-    fn selected_vram_resource_id(&self) -> Option<u64> {
+    pub(crate) fn selected_vram_resource_id(&self) -> Option<u64> {
         match self.inspector.devtools().vram.selection {
             Some(unbound_devtools::VramSelection::Resource(id))
             | Some(unbound_devtools::VramSelection::SubItem {
@@ -1733,7 +1734,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 统一分发面板内左键命中的 [`unbound_devtools::DevToolsHitTarget`]（停靠与独立窗口复用）。
-    fn dispatch_devtools_panel_left_click(
+    pub(crate) fn dispatch_devtools_panel_left_click(
         &mut self,
         target: Option<unbound_devtools::DevToolsHitTarget>,
         pos: Vec2,
@@ -2439,48 +2440,147 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::VramRow(idx)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_VRAM_LIST_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     let rows = unbound_devtools::resolve_vram_visible_rows(
                         &snapshot,
                         self.inspector.devtools(),
                     );
-                    match rows.get(idx).copied() {
+                    let mods = self.devtools_active_modifiers();
+                    let is_primary_mod = (mods.ctrl || mods.meta) && !mods.alt;
+                    let row_kind = rows.get(idx).copied();
+                    let row_sel = match row_kind {
                         Some(unbound_devtools::VramVisibleRowKind::Category(cat)) => {
-                            let _ = self.handle_devtools_action(
-                                unbound_devtools::DevToolsAction::VramSelectCategory(cat),
-                                viewport,
-                            );
-                            changed = true;
+                            Some(unbound_devtools::VramSelection::Category(cat))
                         }
                         Some(unbound_devtools::VramVisibleRowKind::Resource(res_id)) => {
-                            let _ = self.handle_devtools_action(
-                                unbound_devtools::DevToolsAction::VramSelectResource(res_id),
-                                viewport,
-                            );
-                            changed = true;
+                            Some(unbound_devtools::VramSelection::Resource(res_id))
                         }
                         Some(unbound_devtools::VramVisibleRowKind::SubItem {
                             resource_id,
                             sub_item_index,
-                        }) => {
-                            let _ = self.handle_devtools_action(
-                                unbound_devtools::DevToolsAction::VramSelectSubItem {
-                                    resource_id,
-                                    sub_item_index,
-                                    scroll_into_view: false,
-                                },
-                                viewport,
-                            );
-                            changed = true;
+                        }) => Some(unbound_devtools::VramSelection::SubItem {
+                            resource_id,
+                            sub_item_index,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(sel) = row_sel
+                        && mods.shift
+                        && !is_primary_mod
+                    {
+                        self.vram_last_row_click = None;
+                        self.inspector
+                            .devtools_mut()
+                            .vram
+                            .select_range_from_rows(&rows, idx);
+                        if let unbound_devtools::VramSelection::Resource(res_id)
+                        | unbound_devtools::VramSelection::SubItem {
+                            resource_id: res_id,
+                            ..
+                        } = sel
+                        {
+                            self.maybe_auto_switch_r8_channel(res_id);
                         }
-                        Some(unbound_devtools::VramVisibleRowKind::UncapPage(res_id)) => {
-                            let _ = self.handle_devtools_action(
-                                unbound_devtools::DevToolsAction::VramUncapPageSubItems(res_id),
-                                viewport,
-                            );
-                            changed = true;
+                        self.sync_vram_active_descendant();
+                        changed = true;
+                    } else if let Some(sel) = row_sel
+                        && is_primary_mod
+                        && !mods.shift
+                    {
+                        self.vram_last_row_click = None;
+                        self.inspector
+                            .devtools_mut()
+                            .vram
+                            .toggle_multi_selection(sel);
+                        if let Some(
+                            unbound_devtools::VramSelection::Resource(res_id)
+                            | unbound_devtools::VramSelection::SubItem {
+                                resource_id: res_id,
+                                ..
+                            },
+                        ) = self.inspector.devtools().vram.selection
+                        {
+                            self.maybe_auto_switch_r8_channel(res_id);
                         }
-                        Some(unbound_devtools::VramVisibleRowKind::EmptyCategory) | None => {}
+                        self.sync_vram_active_descendant();
+                        changed = true;
+                    } else {
+                        let now_ms = self.now_ms();
+                        let is_double =
+                            self.vram_last_row_click.is_some_and(|(prev_idx, prev_ms)| {
+                                prev_idx == idx && now_ms.saturating_sub(prev_ms) <= 350
+                            });
+                        match row_kind {
+                            Some(unbound_devtools::VramVisibleRowKind::Category(cat)) => {
+                                let _ = self.handle_devtools_action(
+                                    unbound_devtools::DevToolsAction::VramSelectCategory(cat),
+                                    viewport,
+                                );
+                                if is_double {
+                                    self.vram_last_row_click = None;
+                                    let _ = self.handle_devtools_action(
+                                        unbound_devtools::DevToolsAction::VramToggleCategoryExpand(
+                                            cat,
+                                        ),
+                                        viewport,
+                                    );
+                                } else {
+                                    self.vram_last_row_click = Some((idx, now_ms));
+                                }
+                                changed = true;
+                            }
+                            Some(unbound_devtools::VramVisibleRowKind::Resource(res_id)) => {
+                                let _ = self.handle_devtools_action(
+                                    unbound_devtools::DevToolsAction::VramSelectResource(res_id),
+                                    viewport,
+                                );
+                                if is_double {
+                                    self.vram_last_row_click = None;
+                                    if self.inspector.devtools().vram.view_mode
+                                        == unbound_devtools::VramViewMode::Tree
+                                    {
+                                        let _ = self.handle_devtools_action(
+                                            unbound_devtools::DevToolsAction::VramTogglePageExpand(
+                                                res_id,
+                                            ),
+                                            viewport,
+                                        );
+                                    }
+                                } else {
+                                    self.vram_last_row_click = Some((idx, now_ms));
+                                }
+                                changed = true;
+                            }
+                            Some(unbound_devtools::VramVisibleRowKind::SubItem {
+                                resource_id,
+                                sub_item_index,
+                            }) => {
+                                self.vram_last_row_click = Some((idx, now_ms));
+                                let _ = self.handle_devtools_action(
+                                    unbound_devtools::DevToolsAction::VramSelectSubItem {
+                                        resource_id,
+                                        sub_item_index,
+                                        scroll_into_view: false,
+                                    },
+                                    viewport,
+                                );
+                                changed = true;
+                            }
+                            Some(unbound_devtools::VramVisibleRowKind::UncapPage(res_id)) => {
+                                self.vram_last_row_click = None;
+                                let _ = self.handle_devtools_action(
+                                    unbound_devtools::DevToolsAction::VramUncapPageSubItems(res_id),
+                                    viewport,
+                                );
+                                changed = true;
+                            }
+                            Some(unbound_devtools::VramVisibleRowKind::EmptyCategory) | None => {}
+                        }
+                        self.sync_vram_active_descendant();
                     }
                 }
             }
@@ -2561,6 +2661,10 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             Some(unbound_devtools::DevToolsHitTarget::VramPreviewCanvas) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let now_ms = self.now_ms();
                 let is_double = self
                     .vram_last_canvas_click_ms
@@ -2568,6 +2672,7 @@ impl<A: Application> AppRuntime<A> {
                 if is_double {
                     self.vram_last_canvas_click_ms = None;
                     self.vram_pan_last_pos = None;
+                    self.vram_pan_button = None;
                     let _ = self.handle_devtools_action(
                         unbound_devtools::DevToolsAction::VramPreviewResetFit,
                         viewport,
@@ -2575,10 +2680,15 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     self.vram_last_canvas_click_ms = Some(now_ms);
                     self.vram_pan_last_pos = Some(pos);
+                    self.vram_pan_button = Some(PointerButton::Left);
                 }
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(sub_idx)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 if let Some(resource_id) = self.selected_vram_resource_id() {
                     let _ = self.handle_devtools_action(
                         unbound_devtools::DevToolsAction::VramSelectSubItem {
@@ -2589,8 +2699,16 @@ impl<A: Application> AppRuntime<A> {
                         viewport,
                     );
                     self.vram_pan_last_pos = Some(pos);
+                    self.vram_pan_button = Some(PointerButton::Left);
                     changed = true;
                 }
+            }
+            Some(unbound_devtools::DevToolsHitTarget::VramPropertiesArea) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_VRAM_PROPS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
+                changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::VramPreviewResolveButton) => {
                 if let Some(res_id) = self.selected_vram_resource_id() {
@@ -3005,6 +3123,24 @@ impl<A: Application> AppRuntime<A> {
                 return Some(self.handle_devtools_panel_right_click(target, pos, viewport));
             }
 
+            if button == PointerButton::Middle
+                && matches!(
+                    target,
+                    Some(
+                        unbound_devtools::DevToolsHitTarget::VramPreviewCanvas
+                            | unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(_)
+                    )
+                )
+            {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
+                self.vram_pan_last_pos = Some(pos);
+                self.vram_pan_button = Some(PointerButton::Middle);
+                return Some(self.mark_devtools_paint());
+            }
+
             if button != PointerButton::Left {
                 return Some(if cleared_focus_ring {
                     self.mark_devtools_paint()
@@ -3203,6 +3339,18 @@ impl<A: Application> AppRuntime<A> {
                 self.sync_devtools_overlay_session();
                 self.mark_devtools_paint()
             }
+            Some(
+                unbound_devtools::DevToolsHitTarget::VramRow(idx)
+                | unbound_devtools::DevToolsHitTarget::VramRowToggle(idx),
+            ) => self.open_vram_row_context_menu_at(idx, pos, viewport),
+            Some(
+                unbound_devtools::DevToolsHitTarget::VramPreviewCanvas
+                | unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(_),
+            ) => self.open_vram_preview_context_menu_at(pos),
+            Some(
+                unbound_devtools::DevToolsHitTarget::VramPropertiesArea
+                | unbound_devtools::DevToolsHitTarget::VramPropsCopySummaryButton,
+            ) => self.open_vram_props_context_menu_at(pos),
             _ => match self.inspector.devtools().active_panel {
                 unbound_devtools::DevToolsPanel::Performance => {
                     let is_recording = self.performance.is_recording();
@@ -3500,6 +3648,15 @@ impl<A: Application> AppRuntime<A> {
                 }
                 _ => {}
             },
+            Some(unbound_devtools::DevToolsContextTarget::VramRow { kind, .. }) => {
+                self.execute_vram_context_action(action, Some(kind), viewport);
+            }
+            Some(
+                unbound_devtools::DevToolsContextTarget::VramPreviewCanvas
+                | unbound_devtools::DevToolsContextTarget::VramPropertiesCard,
+            ) => {
+                self.execute_vram_context_action(action, None, viewport);
+            }
             None => {}
         }
     }
@@ -3518,7 +3675,10 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.pointer = host_pos;
             return Some(DirtyFlags::NONE);
         }
-        if button == PointerButton::Left && self.vram_pan_last_pos.take().is_some() {
+        if self.vram_pan_button.is_none_or(|b| b == button)
+            && self.vram_pan_last_pos.take().is_some()
+        {
+            self.vram_pan_button = None;
             self.ctx.pointer = host_pos;
             let _ = self.inspector.take_panel_swallow_next_up(button);
             return Some(self.mark_devtools_paint());
@@ -4184,7 +4344,10 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let pos = self.devtools_undocked_pointer;
                 if *state == unbound_platform::ButtonState::Released {
-                    if ptr_btn == PointerButton::Left && self.vram_pan_last_pos.take().is_some() {
+                    if self.vram_pan_button.is_none_or(|b| b == ptr_btn)
+                        && self.vram_pan_last_pos.take().is_some()
+                    {
+                        self.vram_pan_button = None;
                         return true;
                     }
                     if ptr_btn == PointerButton::Left
@@ -4264,6 +4427,23 @@ impl<A: Application> AppRuntime<A> {
                     return self.handle_devtools_panel_right_click(target, pos, devtools_viewport)
                         != DirtyFlags::NONE
                         || cleared_focus_ring;
+                }
+                if ptr_btn == PointerButton::Middle
+                    && matches!(
+                        target,
+                        Some(
+                            unbound_devtools::DevToolsHitTarget::VramPreviewCanvas
+                                | unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(_)
+                        )
+                    )
+                {
+                    self.set_devtools_focus(
+                        Some(unbound_devtools::DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID),
+                        FocusCause::Pointer,
+                    );
+                    self.vram_pan_last_pos = Some(pos);
+                    self.vram_pan_button = Some(PointerButton::Middle);
+                    return true;
                 }
                 if ptr_btn != PointerButton::Left {
                     return cleared_focus_ring;
@@ -4362,6 +4542,7 @@ impl<A: Application> AppRuntime<A> {
             }
             unbound_platform::PlatformEvent::CaptureLost => {
                 self.vram_pan_last_pos = None;
+                self.vram_pan_button = None;
                 self.inspector.cancel_drags();
                 let dt = self.inspector.devtools_mut();
                 dt.hovered_key = None;
@@ -5284,6 +5465,7 @@ fn translate_platform_key_for_devtools(key: &unbound_platform::PlatformKey) -> A
             "End" => AppKey::End,
             "PageUp" => AppKey::PageUp,
             "PageDown" => AppKey::PageDown,
+            "ContextMenu" => AppKey::ContextMenu,
             other => {
                 if let Some(num) = other.strip_prefix('F').and_then(|s| s.parse::<u8>().ok()) {
                     AppKey::F(num)
