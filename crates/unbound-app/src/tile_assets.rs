@@ -705,7 +705,51 @@ impl TileAtlasPool {
     ///
     /// # Errors
     /// 当句柄不存在、已释放、像素长度不匹配或图集分配失败时返回 [`GpuError`]。
+    /// 将指定逻辑句柄从旧的内容去重项解除绑定；若引用归零则同步清理缓存映射。
+    fn detach_handle_from_content_key(
+        &mut self,
+        handle: TileAtlasHandle,
+        old_key: Option<ContentHash128>,
+    ) {
+        let Some(old_key) = old_key else {
+            return;
+        };
+        let mut remove_owner = None;
+        if let Some(entry) = self.content_cache.get_mut(&old_key) {
+            let prev_len = entry.handles.len();
+            entry.handles.retain(|h| *h != handle);
+            if entry.handles.len() != prev_len {
+                entry.ref_count = entry.ref_count.saturating_sub(1);
+            }
+            if entry.ref_count == 0 {
+                remove_owner = Some(entry.owner_handle);
+            }
+        }
+        if let Some(removed_owner) = remove_owner {
+            self.content_cache.remove(&old_key);
+            self.owner_to_content.remove(&removed_owner);
+        }
+    }
+
     pub fn update_tile(&mut self, handle: TileAtlasHandle, rgba: Vec<u8>) -> Result<(), GpuError> {
+        self.update_tile_with_allocator(handle, rgba, |allocator, owner| {
+            allocator.allocate_or_evict(owner)
+        })
+    }
+
+    fn update_tile_with_allocator<F>(
+        &mut self,
+        handle: TileAtlasHandle,
+        rgba: Vec<u8>,
+        allocate: F,
+    ) -> Result<(), GpuError>
+    where
+        F: FnOnce(
+            &mut TileAtlasAllocator<TileAtlasHandle>,
+            TileAtlasHandle,
+        )
+            -> Result<unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>, GpuError>,
+    {
         let layout = self.allocator.layout();
         validate_tile_rgba8_bytes(layout, &rgba)?;
 
@@ -736,22 +780,13 @@ impl TileAtlasPool {
             &rgba,
         );
 
-        // 先从旧内容去重项脱离，判定原物理格是否仍被其他共享句柄持有。
-        let mut can_reuse_old_owner = true;
-        if let Some(old_key) = old_record.content_key {
-            if let Some(entry) = self.content_cache.get_mut(&old_key) {
-                entry.handles.retain(|h| *h != handle);
-                entry.ref_count = entry.ref_count.saturating_sub(1);
-                if entry.ref_count > 0 {
-                    // 仍有其他句柄共享旧物理格，必须触发 COW 分配新物理格。
-                    can_reuse_old_owner = false;
-                } else {
-                    let removed_owner = entry.owner_handle;
-                    self.content_cache.remove(&old_key);
-                    self.owner_to_content.remove(&removed_owner);
-                }
-            }
-        }
+        // 先只读判定原物理格是否仍被其他共享句柄持有；延后至分配成功后再扣减旧引用计数，
+        // 避免 `allocate_or_evict` 失败时破坏旧 `content_cache` 一致性。
+        let can_reuse_old_owner = old_record.content_key.is_none_or(|old_key| {
+            self.content_cache
+                .get(&old_key)
+                .is_none_or(|entry| !entry.handles.iter().any(|&h| h != handle))
+        });
 
         // 若新像素内容已在去重缓存中驻留，直接复用既有物理格并释放旧独占格。
         if let Some(existing_owner) = self
@@ -760,13 +795,22 @@ impl TileAtlasPool {
             .map(|entry| entry.owner_handle)
         {
             if self.allocator.locate(&existing_owner).is_some() {
-                if can_reuse_old_owner && old_record.owner_handle != existing_owner {
-                    let _ = self.allocator.release(&old_record.owner_handle);
-                }
-                if let Some(entry) = self.content_cache.get_mut(&new_content_key) {
-                    entry.ref_count = entry.ref_count.saturating_add(1);
-                    entry.zero_ref_since = None;
-                    entry.handles.push(handle);
+                if old_record.content_key == Some(new_content_key)
+                    && old_record.owner_handle == existing_owner
+                {
+                    if let Some(entry) = self.content_cache.get_mut(&new_content_key) {
+                        entry.zero_ref_since = None;
+                    }
+                } else {
+                    self.detach_handle_from_content_key(handle, old_record.content_key);
+                    if can_reuse_old_owner && old_record.owner_handle != existing_owner {
+                        let _ = self.allocator.release(&old_record.owner_handle);
+                    }
+                    if let Some(entry) = self.content_cache.get_mut(&new_content_key) {
+                        entry.ref_count = entry.ref_count.saturating_add(1);
+                        entry.zero_ref_since = None;
+                        entry.handles.push(handle);
+                    }
                 }
                 let _ = self.allocator.touch(&existing_owner);
                 self.entries.insert(
@@ -794,7 +838,20 @@ impl TileAtlasPool {
             self.evict_oldest_zero_ref_if_full();
             self.alloc_handle_id()
         };
-        let outcome = self.allocator.allocate_or_evict(target_owner)?;
+        let outcome = allocate(&mut self.allocator, target_owner)?;
+        if self
+            .allocator
+            .layout()
+            .cell_origin(outcome.location.cell_index)
+            .is_none()
+        {
+            return Err(GpuError::Allocation(
+                "allocated tile cell index out of range".into(),
+            ));
+        }
+
+        // 分配已成功且后续写入不可失败，此时再从旧去重项脱离，既防失败污染也避免淘汰误伤自身。
+        self.detach_handle_from_content_key(handle, old_record.content_key);
         self.apply_alloc_outcome(
             handle,
             target_owner,
@@ -1198,11 +1255,28 @@ impl TileAtlasPool {
             return Vec::new();
         };
         let layout = self.allocator.layout();
-        let mut items = Vec::new();
-        for (&handle, record) in &self.entries {
+        // 按物理格所属 `owner_handle` 去重，避免共享同一物理格的多个逻辑句柄在 L2 视图重复叠加输出；
+        // 同组内确定性优先选择 `owner_handle` 自身，否则选择最小逻辑句柄 ID。
+        let mut rep_by_owner: FxHashMap<TileAtlasHandle, (TileAtlasHandle, TileRecord)> =
+            FxHashMap::default();
+        for (&handle, &record) in &self.entries {
             if record.status != TileRecordStatus::Resident {
                 continue;
             }
+            rep_by_owner
+                .entry(record.owner_handle)
+                .and_modify(|(rep_handle, rep_record)| {
+                    let prefer_current = handle == record.owner_handle
+                        || (*rep_handle != record.owner_handle && handle.0 < rep_handle.0);
+                    if prefer_current {
+                        *rep_handle = handle;
+                        *rep_record = record;
+                    }
+                })
+                .or_insert((handle, record));
+        }
+        let mut items = Vec::with_capacity(rep_by_owner.len());
+        for (handle, record) in rep_by_owner.into_values() {
             let Some(loc) = self.allocator.locate(&record.owner_handle) else {
                 continue;
             };
@@ -1765,5 +1839,92 @@ mod tests {
         assert_eq!(pool.resident_tile_count(), 2);
         let _ = pool.advance_frame();
         assert_eq!(pool.resident_tile_count(), 0);
+    }
+
+    #[test]
+    fn page_items_by_slot_deduplicates_shared_physical_cells() {
+        let layout = TileAtlasLayout::custom(64, 2, 2).expect("2x2 tile layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 0);
+        let shared_bytes = vec![0x5Au8; layout.cell_byte_len()];
+
+        let h0 = pool
+            .upload_tile_labeled("tile://shared/0", shared_bytes.clone())
+            .expect("h0");
+        let h1 = pool
+            .upload_tile_labeled("tile://shared/1", shared_bytes.clone())
+            .expect("h1");
+        let h2 = pool
+            .upload_tile_labeled("tile://shared/2", shared_bytes)
+            .expect("h2");
+
+        let slot = pool.resolve(h0).expect("h0 resolved").bindless_slot;
+        let items = pool.page_items_by_slot(slot);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].handle, h0);
+        assert_eq!(items[0].label, Some("tile://shared/0"));
+
+        // 释放原始 owner 后，共享物理格仍只输出 1 条且确定性切至剩余最小句柄 h1。
+        assert!(pool.release_tile(h0));
+        let items_after = pool.page_items_by_slot(slot);
+        assert_eq!(items_after.len(), 1);
+        assert_eq!(items_after[0].handle, h1);
+        assert_eq!(items_after[0].label, Some("tile://shared/1"));
+
+        assert!(pool.release_tile(h1));
+        assert!(pool.release_tile(h2));
+        assert!(pool.page_items_by_slot(slot).is_empty());
+    }
+
+    #[test]
+    fn update_tile_allocation_failure_preserves_old_content_cache_and_ref_count() {
+        let layout = TileAtlasLayout::custom(64, 2, 2).expect("2x2 tile layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 0);
+        let bytes_a = vec![0x11u8; layout.cell_byte_len()];
+        let bytes_b = vec![0x22u8; layout.cell_byte_len()];
+        let bytes_c = vec![0x33u8; layout.cell_byte_len()];
+        let bytes_d = vec![0x44u8; layout.cell_byte_len()];
+
+        // 1. 共享物理格 COW 分配失败：旧 content_cache 引用计数与句柄集合必须完整保留。
+        let h0 = pool.upload_tile(bytes_a.clone()).expect("h0");
+        let h1 = pool.upload_tile(bytes_a).expect("h1");
+        let loc_a = pool.resolve(h0).expect("h0 resolved");
+        assert_eq!(pool.tile_ref_count(h0), 2);
+        assert_eq!(pool.tile_ref_count(h1), 2);
+
+        let err = pool
+            .update_tile_with_allocator(h1, bytes_b, |_, _| {
+                Err(GpuError::Allocation(
+                    "simulated tile allocation failure".into(),
+                ))
+            })
+            .expect_err("simulated failure must propagate");
+        assert!(matches!(err, GpuError::Allocation(_)));
+        assert_eq!(pool.tile_ref_count(h0), 2);
+        assert_eq!(pool.tile_ref_count(h1), 2);
+        assert_eq!(pool.resolve(h0), Some(loc_a));
+        assert_eq!(pool.resolve(h1), Some(loc_a));
+        assert!(pool.release_tile(h0));
+        assert_eq!(pool.tile_ref_count(h1), 1);
+        assert_eq!(pool.resolve(h1), Some(loc_a));
+
+        // 2. 独占物理格分配失败：旧 content_cache 条目不得被提前删除，后续相同内容仍可命中去重。
+        let h2 = pool.upload_tile(bytes_c.clone()).expect("h2");
+        let loc_c = pool.resolve(h2).expect("h2 resolved");
+        let _ = pool.take_ops();
+        let err = pool
+            .update_tile_with_allocator(h2, bytes_d, |_, _| {
+                Err(GpuError::Allocation(
+                    "simulated tile allocation failure".into(),
+                ))
+            })
+            .expect_err("simulated failure must propagate");
+        assert!(matches!(err, GpuError::Allocation(_)));
+        assert_eq!(pool.tile_ref_count(h2), 1);
+        assert_eq!(pool.resolve(h2), Some(loc_c));
+
+        let h3 = pool.upload_tile(bytes_c).expect("h3 dedup hit");
+        assert_eq!(pool.resolve(h3), Some(loc_c));
+        assert_eq!(pool.tile_ref_count(h2), 2);
+        assert!(pool.take_ops().is_empty());
     }
 }
