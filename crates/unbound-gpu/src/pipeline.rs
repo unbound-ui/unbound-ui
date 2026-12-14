@@ -817,6 +817,8 @@ pub struct Pipelines {
     pub atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 最近一次同步到主描述符集的图集页分配代次。
     synced_atlas_generation: u64,
+    /// 懒编译的 4 条独立诊断视图管线（常态/Normal 模式保持 `None`，零编译零显存开销）。
+    diagnostic: std::sync::Mutex<Option<crate::diagnostic_pipelines::DiagnosticPipelines>>,
     /// 按需懒编译的爆炸视图 3D 管线缓存（关闭爆炸视图时零编译）。
     exploded: std::sync::Mutex<ExplodedPipelineCache>,
 }
@@ -1260,6 +1262,7 @@ impl Pipelines {
             dummy_rgba,
             atlases: None,
             synced_atlas_generation: 0,
+            diagnostic: std::sync::Mutex::new(None),
             exploded: std::sync::Mutex::new(ExplodedPipelineCache::default()),
         };
         pipelines.bind_dummy_atlases(gpu)?;
@@ -1800,6 +1803,36 @@ impl Pipelines {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// 诊断视图管线是否已触发过懒编译（常规启动与 `Normal` 模式应始终为 `false`）。
+    #[must_use]
+    pub fn is_diagnostic_compiled(&self) -> bool {
+        let guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_some()
+    }
+
+    /// 懒编译并获取指定颜色附件格式的 4 条诊断图形管线（`Overdraw`/`Wireframe`/`ClipBounds`/`OpaqueCore`）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 着色器模块或管线编译错误。
+    pub fn ensure_diagnostic_pipelines(
+        &self,
+        gpu: &Gpu,
+        format: vk::Format,
+    ) -> Result<crate::diagnostic_pipelines::DiagnosticPipelineSet, GpuError> {
+        let mut guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(diag) = guard.as_mut() {
+            return diag.ensure_for_format(gpu, self.graphics_layout, format);
+        }
+        let mut diag = crate::diagnostic_pipelines::DiagnosticPipelines::new(
+            gpu,
+            self.graphics_layout,
+            Some(format),
+        )?;
+        let set = diag.ensure_for_format(gpu, self.graphics_layout, format)?;
+        *guard = Some(diag);
+        Ok(set)
+    }
+
     /// 已懒缓存的非默认颜色格式管线变体数量。
     #[must_use]
     pub fn cached_format_variant_count(&self) -> usize {
@@ -1902,8 +1935,14 @@ impl Pipelines {
     /// 设备必须处于空闲状态。
     pub unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
-        // 先持锁关闭并销毁所有 Tier 1 管线，保证任何并发预热线程不会触碰即将销毁的布局与着色器模块。
+        // 先持锁关闭并销毁所有 Tier 1 管线与懒编译诊断管线，保证销毁顺序安全。
         self.tier1.destroy(device);
+        {
+            let mut guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut diag) = guard.take() {
+                diag.destroy(device);
+            }
+        }
         self.exploded
             .lock()
             .unwrap_or_else(|e| e.into_inner())

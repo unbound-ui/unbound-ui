@@ -9,10 +9,11 @@
 //! 统一收敛于本独立模块，最小化对 `devtools_host.rs` 与 `keyboard_dispatch/mod.rs` 的修改切面。
 
 use unbound_devtools::{
-    DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_PANEL_FOCUS_ID,
-    DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID,
-    DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction, DevToolsDockSide, DevToolsPanel, FocusPayload,
-    is_devtools_focus_id, is_devtools_text_input_focus_id,
+    DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
+    DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_SEARCH_FOCUS_ID,
+    DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction,
+    DevToolsDockSide, DevToolsPanel, DevToolsPickMode, FocusPayload, is_devtools_focus_id,
+    is_devtools_text_input_focus_id,
 };
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{F6Result, FocusCause, FocusId, FocusManager, FocusTree};
@@ -38,6 +39,8 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.vram.category_dropdown_open = false;
     dt.vram.sort_dropdown_open = false;
     dt.vram.channel_dropdown_open = false;
+    dt.frame.history_dropdown_open = false;
+    dt.frame.texture.channel_dropdown_open = false;
 }
 
 /// 在面板合流边界消费 `#[must_use]` [`FocusPayload`]：
@@ -355,6 +358,7 @@ impl<A: Application> AppRuntime<A> {
             }
             Some(DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Console,
             Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Vram,
+            Some(DEVTOOLS_FRAME_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Frame,
             _ => true,
         };
         if !still_valid {
@@ -380,10 +384,14 @@ impl<A: Application> AppRuntime<A> {
         if dt.vram.category_dropdown_open
             || dt.vram.sort_dropdown_open
             || dt.vram.channel_dropdown_open
+            || dt.frame.history_dropdown_open
+            || dt.frame.texture.channel_dropdown_open
         {
             dt.vram.category_dropdown_open = false;
             dt.vram.sort_dropdown_open = false;
             dt.vram.channel_dropdown_open = false;
+            dt.frame.history_dropdown_open = false;
+            dt.frame.texture.channel_dropdown_open = false;
             return true;
         }
         false
@@ -539,6 +547,71 @@ impl<A: Application> AppRuntime<A> {
                         return Some((flags, true));
                     }
                 }
+                DevToolsPanel::Frame => {
+                    let viewport = self.full_viewport;
+                    match key {
+                        AppKey::Up if !modifiers.shift => {
+                            let flags = if self.step_frame_event(-1) {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Down if !modifiers.shift => {
+                            let flags = if self.step_frame_event(1) {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Left if !modifiers.shift => {
+                            let flags = if self.navigate_frame_event_left() {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Right if !modifiers.shift => {
+                            let flags = if self.navigate_frame_event_right() {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Character('[') if !modifiers.shift => {
+                            let flags = if self.step_frame_pass(-1) {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Character(']') if !modifiers.shift => {
+                            let flags = if self.step_frame_pass(1) {
+                                self.mark_devtools_paint()
+                            } else {
+                                DirtyFlags::NONE
+                            };
+                            return Some((flags, true));
+                        }
+                        AppKey::Character(c)
+                            if !modifiers.shift && c.eq_ignore_ascii_case(&'p') =>
+                        {
+                            return Some((
+                                self.handle_devtools_action(
+                                    DevToolsAction::TogglePixelPick,
+                                    viewport,
+                                ),
+                                true,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 DevToolsPanel::Vram | DevToolsPanel::Performance => {
                     // VRAM 与 Performance 面板严禁落入隐藏的 Elements 树方向键或 `H` 键隐藏逻辑。
                 }
@@ -554,6 +627,7 @@ impl<A: Application> AppRuntime<A> {
                     DevToolsPanel::Elements => Some(DevToolsAction::FocusSearch(true)),
                     DevToolsPanel::Console => Some(DevToolsAction::FocusConsoleSearch(true)),
                     DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
+                    DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
                     DevToolsPanel::Performance => None,
                 };
                 if let Some(action) = maybe_action {
@@ -590,7 +664,7 @@ impl<A: Application> AppRuntime<A> {
                         self.performance.request_tlsf_topology();
                         return Some((self.mark_devtools_paint(), true));
                     }
-                    DevToolsPanel::Elements | DevToolsPanel::Console => {}
+                    DevToolsPanel::Elements | DevToolsPanel::Console | DevToolsPanel::Frame => {}
                 }
             }
         }
@@ -643,16 +717,30 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // Step 5 Escape 兜底：退出 Pick Mode 或取消拖拽（非聚焦停靠态绝不抢吃宿主 Escape）。
+        // Step 5 Escape 兜底：退出 Pick Mode、取消拖拽或清除 Frame 锁定像素（非聚焦停靠态绝不抢吃宿主 Escape）。
         if pressed && key == AppKey::Escape && devtools_owns_escape {
-            if self.inspector.devtools().pick_mode {
-                self.inspector.devtools_mut().pick_mode = false;
+            if self.inspector.devtools().pick_mode.is_active() {
+                self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
                 let _ = self.inspector.clear_pick();
+                let _ = self.inspector.set_hovered_pick_pixel(None);
                 return Some((self.mark_devtools_paint(), true));
             }
-            if self.inspector.devtools().resizing || self.inspector.is_dragging_splitter() {
+            if self.inspector.devtools().resizing
+                || self.inspector.is_dragging_splitter()
+                || self.inspector.is_dragging_scrollbar()
+                || self.inspector.is_dragging_frame_control()
+            {
                 self.inspector.cancel_drags();
                 return Some((self.mark_devtools_paint(), true));
+            }
+            if active_panel == DevToolsPanel::Frame
+                && self.inspector.devtools().frame.selected_pixel.is_some()
+            {
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(DevToolsAction::FrameClearPixel, viewport),
+                    true,
+                ));
             }
         }
 
@@ -769,6 +857,31 @@ impl<A: Application> AppRuntime<A> {
                         .pop()
                         .is_some()
                     {
+                        return Some(self.mark_devtools_paint());
+                    }
+                    Some(DirtyFlags::NONE)
+                }
+                AppKey::Escape | AppKey::Enter => {
+                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
+                    Some(self.mark_devtools_paint())
+                }
+                _ => None,
+            },
+            DEVTOOLS_FRAME_SEARCH_FOCUS_ID => match key {
+                AppKey::Backspace => {
+                    if self
+                        .inspector
+                        .devtools_mut()
+                        .frame
+                        .search_query
+                        .pop()
+                        .is_some()
+                    {
+                        self.inspector
+                            .devtools_mut()
+                            .frame
+                            .events_scroll
+                            .set_offset_unclamped(Vec2::ZERO);
                         return Some(self.mark_devtools_paint());
                     }
                     Some(DirtyFlags::NONE)

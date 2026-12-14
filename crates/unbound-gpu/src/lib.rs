@@ -24,6 +24,7 @@
 pub mod atlas;
 pub(crate) mod backdrop_blur;
 pub mod bc7_atlas;
+pub mod capture;
 pub mod curve;
 pub mod custom_pass;
 pub(crate) mod custom_viewport;
@@ -32,14 +33,17 @@ pub mod data;
 pub mod debug;
 pub mod deferred_destroy;
 pub mod device;
+pub mod diagnostic_pipelines;
 pub mod exploded;
 pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
 pub mod pipeline;
 pub mod pipeline_cache;
+pub mod pixel_history;
 pub mod pool;
 pub mod quarantine;
+pub mod replay;
 pub mod ring;
 pub mod sdf;
 pub mod shader;
@@ -62,6 +66,18 @@ pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{
     BC7_BLOCK_BYTES, BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK, BC7_PAGE_SIZE,
     validate_bc7_subregion,
+};
+pub use capture::{
+    CAPTURE_SCHEMA_VERSION, CAPTURE_STORE_MAX_BYTES, CaptureMode, CaptureTrigger,
+    CapturedRtTexture, DiagnosticSurface, DiagnosticViewMode, DualLayerEpoch, FrameCaptureResult,
+    FrozenExternalResourceRef, FrozenSceneData, GpuMetricAvailability,
+    INDIRECT_READBACK_BYTES_PER_PASS, IndirectDrawReadback, MAX_INDIRECT_READBACK_COMMANDS,
+    PREVIEW_SLOT_COUNT, PassEventKind, PassEventNode, PixelHistoryEntry, PixelHistoryKind,
+    PixelRejectReason, PreviewSlotBinding, PreviewSlotSource, RenderFrameCapture, RtAnchorKind,
+    RtCaptureBudget, RtSnapshotMeta, SINGLE_FRAME_4K_MAX_FULL_RES_ANCHORS,
+    SINGLE_FRAME_4K_PIXEL_THRESHOLD, SINGLE_FRAME_RT_BUDGET_4K_BYTES,
+    SINGLE_FRAME_RT_BUDGET_1080P_BYTES, StaleResourceWarning, derive_frame_timing_from_events,
+    estimate_rt_bytes,
 };
 pub use curve::{CurveDraw, cubic_to_draws};
 pub use custom_pass::{
@@ -130,7 +146,10 @@ pub use staging_policy::{
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
 pub use tile_atlas::TileAtlasPageInfo;
-pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
+pub use timing::{
+    DynamicTimestampPool, FrameTiming, MAX_QUERIES_PER_FRAME, RetiredTimingFrame, TimestampScope,
+    resolve_event_gpu_ms, timestamp_elapsed_ms, timestamp_tick_delta,
+};
 pub use tlsf::{
     AllocError, MIN_BLOCK, Tlsf, TlsfBlockSegment, TlsfBlockState, TlsfBucketCell, TlsfStats,
     TlsfTopologySnapshot,
@@ -143,6 +162,9 @@ pub use vram_inventory::{
     vram_format_needs_linear_source,
 };
 
+pub use diagnostic_pipelines::{
+    DiagnosticPipelineSet, DiagnosticPipelines, mode_requires_diagnostic_pipelines,
+};
 pub use exploded::{
     EXPLODED_FLAG_BACK_FACE_VIEW, EXPLODED_FLAG_HIDE_SHADOWS, EXPLODED_NODE_FLAG_HIDDEN,
     ExplodedStageStyle, ExplodedViewConfig, ExplodedWireframeConfig, GpuExplodedViewParams,
@@ -168,6 +190,18 @@ pub use pipeline::{
 pub use pipeline_cache::{
     CACHE_HEADER_BYTES, CacheLoadOutcome, PipelineCacheKey, default_pipeline_cache_path,
     load_pipeline_cache_blob, save_pipeline_cache_blob, spirv_fingerprint,
+};
+pub use pixel_history::{
+    CpuPixelCandidate, CustomViewportPlacement, NodePrimitiveSpan, PixelHistoryQuery,
+    PixelHistoryResult, bgra8_to_rgba_f32, build_ui_primitive_entry, decode_pixel_rgba_f32,
+    even_aligned_2x2_scissor, filter_candidates_at_pixel, readback_single_pixel_rgba,
+    resolve_node_id, rgba_changed, rgba8_to_rgba_f32,
+};
+pub use replay::{
+    ATLAS_R8_SENTINEL_SLOT, ATLAS_RGBA_SENTINEL_SLOT, CachedReplayEntry,
+    DEFAULT_REPLAY_CACHE_CAPACITY, ReplayCache, ReplayCacheKey, ReplayOutput, ReplayRequest,
+    ReplayTarget, create_offscreen_replay_texture, reconcile_external_resources,
+    select_segment_primitives,
 };
 pub use texture_blur::{
     DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,

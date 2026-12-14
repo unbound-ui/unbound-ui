@@ -496,8 +496,14 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.uploaded_scene_revision = None;
 
         let (width, height) = match self.renderer.take() {
-            Some(old_renderer) => {
+            Some(mut old_renderer) => {
                 let size = old_renderer.size();
+                let _ = old_renderer.wait_all_in_flight_and_unbind_preview();
+                self.runtime.clear_bound_frame_preview_slots();
+                let _ = self
+                    .runtime
+                    .render_captures_mut()
+                    .on_device_lost(Some(&old_renderer.gpu));
                 old_renderer.gpu.wait_idle();
                 old_renderer.destroy();
                 size
@@ -592,6 +598,7 @@ impl<A: Application> OffscreenTestHarness<A> {
         let w = width.max(1);
         let h = height.max(1);
         self.runtime.resize(Vec2::new(w as f32, h as f32));
+        let _ = self.runtime.render_captures_mut().on_surface_resized();
         self.uploaded_scene_revision = None;
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let renderer = self
@@ -721,27 +728,34 @@ impl<A: Application> OffscreenTestHarness<A> {
                 self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
             }
             let (actual_w, actual_h) = renderer.size();
+            if self.runtime.render_captures().has_pending_gpu_destroy() {
+                let _ = renderer.wait_all_in_flight_and_unbind_preview();
+                self.runtime.clear_bound_frame_preview_slots();
+                let gpu = renderer.shared_gpu();
+                let _ = self
+                    .runtime
+                    .render_captures_mut()
+                    .flush_pending_gpu_destroy(&gpu);
+            }
             self.runtime.prepare_docked_vram_preview(&mut renderer);
+            let _ = self.runtime.prepare_docked_preview_slots(&mut renderer);
+            let _ = self.runtime.poll_pending_frame_pixel_history(&mut renderer);
+            renderer.set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
             let effective_scale = self.runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
             let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
             let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
-            let scene_data = self.runtime.scene();
-            let dirty_ranges = if bumps_gen {
-                &[][..]
+            let host_primitive_count = self.runtime.host_primitive_count();
+            let host_backdrop_count = self.runtime.host_backdrop_count();
+            let host_offset = self.runtime.last_host_offset();
+            let capture_armed = self.runtime.render_captures().is_armed();
+            let capture_custom_viewports = if capture_armed {
+                crate::render_capture_store::snapshot_custom_viewports(
+                    self.runtime.last_custom_viewports(),
+                )
             } else {
-                report.diff.ranges()
+                Vec::new()
             };
-            let scene = crate::scene_upload_with_canvas_camera(
-                scene_data,
-                &backdrops,
-                camera,
-                canvas_camera,
-                self.scene_generation,
-                dirty_ranges,
-                report.aux_changed || bumps_gen,
-            );
-
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
             appearance.set_backdrop_strength(self.runtime.backdrop_strength());
@@ -754,10 +768,110 @@ impl<A: Application> OffscreenTestHarness<A> {
                 caps,
                 self.runtime.context().theme,
             );
-            crate::sync_scene_inspector_params(&mut renderer, scene_data);
             self.runtime.sync_renderer_exploded_view(&mut renderer);
+            let dirty_ranges = if bumps_gen {
+                &[][..]
+            } else {
+                report.diff.ranges()
+            };
+            let (scene_data, render_captures) = self.runtime.scene_and_render_captures_mut();
+            let scene = crate::scene_upload_with_canvas_camera(
+                scene_data,
+                &backdrops,
+                camera,
+                canvas_camera,
+                self.scene_generation,
+                dirty_ranges,
+                report.aux_changed || bumps_gen,
+            );
+
+            crate::sync_scene_inspector_params(&mut renderer, scene_data);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
-            if self.partial_redraw_enabled {
+            renderer.set_capture_epoch(render_captures.epoch());
+            let now = std::time::Instant::now();
+            if let Some(plan) = render_captures.begin_capturing(now) {
+                let clamped_prims = host_primitive_count.min(scene.primitives.len());
+                let clamped_backdrops = host_backdrop_count.min(scene.backdrops.len());
+                let has_overlays = clamped_prims < scene.primitives.len()
+                    || clamped_backdrops < scene.backdrops.len();
+                let capture_node_spans = crate::render_capture_store::snapshot_node_spans(
+                    &scene_data.node_spans,
+                    clamped_prims,
+                );
+                let capture_res: Result<Option<unbound_gpu::capture::FrameCaptureResult>, String> =
+                    if !plan.include_devtools && has_overlays {
+                        (|| {
+                            let host_scene = unbound_gpu::SceneUpload {
+                                primitives: &scene.primitives[..clamped_prims],
+                                transforms: scene.transforms,
+                                clips: scene.clips,
+                                payloads: scene.payloads,
+                                generation: scene.generation.wrapping_add(0x4000_0000_0000_0000),
+                                camera: scene.camera,
+                                key_prefix: scene.key_prefix,
+                                dirty_ranges: &[],
+                                aux_changed: true,
+                                backdrops: &scene.backdrops[..clamped_backdrops],
+                                canvas_camera: scene.canvas_camera,
+                                canvas_primitive_count: scene
+                                    .canvas_primitive_count
+                                    .min(u32::try_from(clamped_prims).unwrap_or(u32::MAX)),
+                            };
+                            renderer
+                                .arm_one_shot_capture(plan.mode)
+                                .map_err(|e| e.to_string())?;
+                            renderer.render(&host_scene).map_err(|e| e.to_string())?;
+                            let captured = renderer
+                                .read_last_capture_blocking()
+                                .map_err(|e| e.to_string())?;
+                            let present_scene = unbound_gpu::SceneUpload {
+                                dirty_ranges: &[],
+                                aux_changed: true,
+                                ..scene
+                            };
+                            renderer.render(&present_scene).map_err(|e| e.to_string())?;
+                            Ok(captured)
+                        })()
+                    } else {
+                        (|| {
+                            renderer
+                                .arm_one_shot_capture(plan.mode)
+                                .map_err(|e| e.to_string())?;
+                            renderer.render(&scene).map_err(|e| e.to_string())?;
+                            renderer
+                                .read_last_capture_blocking()
+                                .map_err(|e| e.to_string())
+                        })()
+                    };
+                match capture_res {
+                    Ok(Some(captured)) => {
+                        let _ = render_captures.finish_capturing_immediately_with_metadata(
+                            captured,
+                            clamped_prims,
+                            [host_offset.x, host_offset.y],
+                            capture_node_spans,
+                            capture_custom_viewports,
+                            now,
+                            None,
+                        );
+                    }
+                    Ok(None) => {
+                        let _ = render_captures.abort_in_flight(
+                            crate::render_capture_store::RenderCaptureError::Io {
+                                detail: "offscreen render capture produced no frame".to_owned(),
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let _ = render_captures.abort_in_flight(
+                            crate::render_capture_store::RenderCaptureError::Io {
+                                detail: err.clone(),
+                            },
+                        );
+                        return Err(err);
+                    }
+                }
+            } else if self.partial_redraw_enabled {
                 let frame_damage = if bumps_gen { None } else { report.damage_rect };
                 renderer
                     .render_with_damage(&scene, frame_damage)
@@ -1608,9 +1722,19 @@ impl<A: Application> InteractionDriver for OffscreenTestHarness<A> {
 
 impl<A: Application> Drop for OffscreenTestHarness<A> {
     fn drop(&mut self) {
-        if let Some(renderer) = self.renderer.take() {
+        if let Some(mut renderer) = self.renderer.take() {
             let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = renderer.wait_all_in_flight_and_unbind_preview();
+            self.runtime.clear_bound_frame_preview_slots();
+            let gpu = renderer.shared_gpu();
+            let _ = self
+                .runtime
+                .render_captures_mut()
+                .on_window_closed(Some(&gpu));
             renderer.destroy();
+        } else {
+            self.runtime.clear_bound_frame_preview_slots();
+            let _ = self.runtime.render_captures_mut().on_window_closed(None);
         }
     }
 }

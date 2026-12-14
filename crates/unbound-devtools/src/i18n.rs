@@ -211,6 +211,8 @@ pub struct DevToolsStrings {
     pub menu_copy_all_properties: &'static str,
     /// 右键菜单：复制显示名称。
     pub menu_copy_display_name: &'static str,
+    /// Elements 右键菜单：定位当前节点到 Frame 面板。
+    pub menu_locate_in_frame: &'static str,
     /// 右键菜单：选中父节点。
     pub menu_select_parent: &'static str,
     /// 右键菜单：切换盒模型高亮。
@@ -280,7 +282,6 @@ pub struct DevToolsStrings {
     /// Performance 子视图：Memory & VRAM。
     pub perf_subview_memory_vram: &'static str,
     /// Performance 子视图：Frame Capture。
-    pub perf_subview_frame_capture: &'static str,
     /// Performance 工具条：开始录制按钮。
     pub perf_record: &'static str,
     /// Performance 工具条：停止录制按钮。
@@ -382,7 +383,71 @@ pub struct DevToolsStrings {
     /// 工具提示：清除搜索过滤。
     pub tooltip_search_clear: &'static str,
     /// 顶层面板：VRAM 显存检查器。
+    /// 顶层 `Frame` 帧调试面板标签。
+    pub panel_frame: &'static str,
     pub panel_vram: &'static str,
+    /// `Frame` 面板完整抓帧按钮。
+    pub frame_capture_inspect: &'static str,
+    /// `Frame` 面板仅计时抓帧按钮。
+    pub frame_capture_timing: &'static str,
+    /// `Frame` 面板历史下拉默认标题。
+    pub frame_history_label: &'static str,
+    /// `Frame` 面板像素拾取按钮。
+    pub frame_pick_pixel: &'static str,
+    /// `Frame` 面板视口尺寸漂移告警徽标。
+    pub frame_warn_resized: &'static str,
+    /// `Frame` 面板外部资源代次漂移告警徽标。
+    pub frame_warn_stale: &'static str,
+    /// `Frame` 面板时间戳槽位截断告警徽标。
+    pub frame_warn_timestamps: &'static str,
+    /// `Frame` 面板 RT 预算截断告警徽标。
+    pub frame_warn_rt_budget: &'static str,
+    /// `Frame` 面板事件搜索框占位符。
+    pub frame_events_search_placeholder: &'static str,
+    /// `Frame` 面板空态提示。
+    pub frame_empty_hint: &'static str,
+    /// `Frame` 面板无 GPU 计时占位符。
+    pub frame_timing_unavailable: &'static str,
+    /// `Frame` 面板事件步进上一条按钮提示。
+    pub frame_step_prev: &'static str,
+    /// `Frame` 面板事件步进下一条按钮提示。
+    pub frame_step_next: &'static str,
+    /// `Frame` 面板右栏 Tab：Pipeline。
+    pub frame_tab_pipeline: &'static str,
+    /// `Frame` 面板右栏 Tab：Resources。
+    pub frame_tab_resources: &'static str,
+    /// `Frame` 面板右栏 Tab：Pixel History。
+    pub frame_tab_pixel: &'static str,
+    /// `Frame` 面板窄屏底栏 Tab：Events。
+    pub frame_tab_events: &'static str,
+    /// `Frame` 面板跳转 Elements 按钮。
+    pub frame_jump_elements: &'static str,
+    /// `Frame` 面板跳转 VRAM 按钮。
+    pub frame_jump_vram: &'static str,
+    /// `Frame` 面板仅计时模式无 RT 提示。
+    pub frame_timing_only_hint: &'static str,
+    /// `Frame` 面板无像素历史提示。
+    pub frame_pixel_empty_hint: &'static str,
+    /// 共享纹理检视器：深度重映射开关。
+    pub tex_depth_remap: &'static str,
+    /// 共享纹理检视器：HDR 色调映射按钮。
+    pub tex_hdr_tonemap: &'static str,
+    /// 共享纹理检视器：卷帘对比开关。
+    pub tex_compare_wipe: &'static str,
+    /// 共享纹理检视器：诊断视图标签。
+    pub tex_diag_normal: &'static str,
+    pub tex_diag_overdraw: &'static str,
+    pub tex_diag_wireframe: &'static str,
+    pub tex_diag_clip_bounds: &'static str,
+    pub tex_diag_opaque_core: &'static str,
+    pub tex_diag_pass_isolation: &'static str,
+    /// 共享纹理检视器：诊断作用面（冻结 vs 实时）。
+    pub tex_diag_surface_frozen: &'static str,
+    pub tex_diag_surface_live: &'static str,
+    /// 共享纹理检视器：像素十字准星开关。
+    pub tex_crosshair: &'static str,
+    /// 共享纹理检视器：纹理不可用/断链提示。
+    pub tex_unavailable_hint: &'static str,
     /// Performance VRAM 卡片：在显存检查器中查看按钮（完整文案）。
     pub perf_open_vram_inspector: &'static str,
     /// Performance VRAM 卡片：在显存检查器中查看按钮（窄宽紧凑文案）。
@@ -761,6 +826,7 @@ impl DevToolsStrings {
         menu_copy_property: "Copy Property",
         menu_copy_all_properties: "Copy All Properties",
         menu_copy_display_name: "Copy Display Name",
+        menu_locate_in_frame: "Locate in Frame",
         menu_select_parent: "Select Parent",
         menu_toggle_box_model: "Toggle Box Model",
         menu_toggle_exploded_view: "Toggle 3D Exploded View (Ctrl+Shift+E)",
@@ -795,7 +861,6 @@ impl DevToolsStrings {
         tooltip_console_copy_all: "Copy all filtered logs",
         perf_subview_timeline: "Timeline",
         perf_subview_memory_vram: "Memory & VRAM",
-        perf_subview_frame_capture: "Frame Capture",
         perf_record: "Record",
         perf_stop: "Stop",
         perf_capture_frame: "Capture Frame",
@@ -846,7 +911,42 @@ impl DevToolsStrings {
         tooltip_search_prev: "Previous match (Shift+Enter)",
         tooltip_search_next: "Next match (Enter)",
         tooltip_search_clear: "Clear filter",
+        panel_frame: "Frame",
         panel_vram: "VRAM",
+        frame_capture_inspect: "Capture (Inspect)",
+        frame_capture_timing: "Timing Only",
+        frame_history_label: "History",
+        frame_pick_pixel: "Pick Pixel",
+        frame_warn_resized: "Viewport Resized",
+        frame_warn_stale: "Stale Resources",
+        frame_warn_timestamps: "Timestamps Truncated",
+        frame_warn_rt_budget: "RT Budget Truncated",
+        frame_events_search_placeholder: "Filter events...",
+        frame_empty_hint: "No frame captured yet. Click Capture (Inspect) to begin.",
+        frame_timing_unavailable: "N/A",
+        frame_step_prev: "Previous Event",
+        frame_step_next: "Next Event",
+        frame_tab_pipeline: "Pipeline",
+        frame_tab_resources: "Resources",
+        frame_tab_pixel: "Pixel",
+        frame_tab_events: "Events",
+        frame_jump_elements: "Jump to Element",
+        frame_jump_vram: "Open in VRAM",
+        frame_timing_only_hint: "Timing-only capture has no frozen RT snapshots.",
+        frame_pixel_empty_hint: "Pick a pixel on the canvas to inspect its draw history.",
+        tex_depth_remap: "Depth",
+        tex_hdr_tonemap: "HDR",
+        tex_compare_wipe: "Compare",
+        tex_diag_normal: "Normal",
+        tex_diag_overdraw: "Overdraw",
+        tex_diag_wireframe: "Wireframe",
+        tex_diag_clip_bounds: "Clip Bounds",
+        tex_diag_opaque_core: "Opaque Core",
+        tex_diag_pass_isolation: "Pass Iso",
+        tex_diag_surface_frozen: "Frozen",
+        tex_diag_surface_live: "Live",
+        tex_crosshair: "Crosshair",
+        tex_unavailable_hint: "No preview texture bound",
         perf_open_vram_inspector: "Open in VRAM Inspector",
         perf_open_vram_short: "Inspect VRAM",
         tree_empty_no_nodes: "No UI nodes",
@@ -1080,6 +1180,7 @@ impl DevToolsStrings {
         menu_copy_property: "复制属性",
         menu_copy_all_properties: "复制全部属性",
         menu_copy_display_name: "复制显示名称",
+        menu_locate_in_frame: "在帧调试中定位",
         menu_select_parent: "选中父节点",
         menu_toggle_box_model: "切换盒模型高亮",
         menu_toggle_exploded_view: "切换 3D 爆炸视图 (Ctrl+Shift+E)",
@@ -1114,7 +1215,6 @@ impl DevToolsStrings {
         tooltip_console_copy_all: "复制全部过滤后日志",
         perf_subview_timeline: "时间线",
         perf_subview_memory_vram: "内存与显存",
-        perf_subview_frame_capture: "单帧解剖",
         perf_record: "录制",
         perf_stop: "停止",
         perf_capture_frame: "捕获单帧",
@@ -1165,7 +1265,42 @@ impl DevToolsStrings {
         tooltip_search_prev: "上一个匹配 (Shift+Enter)",
         tooltip_search_next: "下一个匹配 (Enter)",
         tooltip_search_clear: "清除过滤",
+        panel_frame: "帧调试",
         panel_vram: "显存",
+        frame_capture_inspect: "完整抓帧",
+        frame_capture_timing: "仅计时",
+        frame_history_label: "抓帧历史",
+        frame_pick_pixel: "像素拾取",
+        frame_warn_resized: "视口已缩放",
+        frame_warn_stale: "资源已过期",
+        frame_warn_timestamps: "时间戳已截断",
+        frame_warn_rt_budget: "RT 预算截断",
+        frame_events_search_placeholder: "筛选 Pass / 绘制事件...",
+        frame_empty_hint: "尚未抓帧，点击「完整抓帧」开始单帧调试。",
+        frame_timing_unavailable: "不可用",
+        frame_step_prev: "上一事件",
+        frame_step_next: "下一事件",
+        frame_tab_pipeline: "管线",
+        frame_tab_resources: "资源",
+        frame_tab_pixel: "像素",
+        frame_tab_events: "事件",
+        frame_jump_elements: "跳转元素",
+        frame_jump_vram: "在显存中查看",
+        frame_timing_only_hint: "仅计时抓帧不含冻结渲染目标快照。",
+        frame_pixel_empty_hint: "点击画布像素即可查看绘制回溯历史。",
+        tex_depth_remap: "深度重映射",
+        tex_hdr_tonemap: "HDR 色调",
+        tex_compare_wipe: "卷帘对比",
+        tex_diag_normal: "正常",
+        tex_diag_overdraw: "重绘热力",
+        tex_diag_wireframe: "线框",
+        tex_diag_clip_bounds: "裁剪边界",
+        tex_diag_opaque_core: "不透明核",
+        tex_diag_pass_isolation: "单 Pass 隔离",
+        tex_diag_surface_frozen: "冻结画布",
+        tex_diag_surface_live: "实时视口",
+        tex_crosshair: "十字准星",
+        tex_unavailable_hint: "当前无绑定预览纹理",
         perf_open_vram_inspector: "在显存检查器中查看",
         perf_open_vram_short: "查看显存",
         tree_empty_no_nodes: "暂无 UI 节点",

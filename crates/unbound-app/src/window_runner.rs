@@ -104,6 +104,82 @@ impl<A: Application> crate::control_plane::ScopedHostHooks<A> for RendererContro
             .as_ref()
             .map(|renderer| rt.collect_vram_inventory_l1(renderer, self.swapchain_meta))
     }
+
+    fn has_live_gpu_renderer(&self) -> bool {
+        self.renderer.is_some()
+    }
+
+    fn query_pixel_history(
+        &mut self,
+        capture: &unbound_gpu::capture::FrameCaptureResult,
+        scene_x: u32,
+        scene_y: u32,
+        node_spans: &[unbound_gpu::NodePrimitiveSpan],
+        custom_viewports: &[unbound_gpu::CustomViewportPlacement],
+    ) -> Option<Result<Vec<unbound_gpu::capture::PixelHistoryEntry>, String>> {
+        let renderer = self.renderer.as_mut()?;
+        let query = unbound_gpu::PixelHistoryQuery {
+            x: scene_x,
+            y: scene_y,
+            node_spans: node_spans.to_vec(),
+            custom_viewports: custom_viewports.to_vec(),
+        };
+        Some(
+            renderer
+                .query_pixel_history(capture, &query)
+                .map(|res| res.entries)
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    fn readback_captured_rt(
+        &mut self,
+        capture: &unbound_gpu::capture::FrameCaptureResult,
+        snapshot_index: usize,
+    ) -> Option<Result<crate::control_plane::ReadbackPixels, String>> {
+        let renderer = self.renderer.as_ref()?;
+        let tex = capture.rt_textures.get(snapshot_index)?;
+        let width = tex.meta.width;
+        let height = tex.meta.height;
+        if tex.meta.is_depth {
+            Some(
+                tex.readback_depth_f32(&renderer.gpu)
+                    .map(|depths| crate::control_plane::ReadbackPixels::DepthF32 {
+                        width,
+                        height,
+                        depths,
+                    })
+                    .map_err(|err| err.to_string()),
+            )
+        } else {
+            let is_bgra = matches!(
+                tex.meta.format,
+                unbound_gpu::vk::Format::B8G8R8A8_SRGB | unbound_gpu::vk::Format::B8G8R8A8_UNORM
+            );
+            Some(
+                tex.readback_color_bytes(&renderer.gpu)
+                    .map(|mut bytes| {
+                        if is_bgra {
+                            for px in bytes.chunks_exact_mut(4) {
+                                px.swap(0, 2);
+                            }
+                        }
+                        crate::control_plane::ReadbackPixels::Rgba8 {
+                            width,
+                            height,
+                            rgba: bytes,
+                        }
+                    })
+                    .map_err(|err| err.to_string()),
+            )
+        }
+    }
+
+    fn set_live_diagnostic_mode(&mut self, mode: unbound_gpu::capture::DiagnosticViewMode) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_live_diagnostic_mode(mode);
+        }
+    }
 }
 
 #[cfg(all(feature = "control-plane", feature = "offscreen"))]
@@ -2074,6 +2150,10 @@ impl<A: Application> WindowedRunner<A> {
             if let Some(mut surf) = self.devtools_window.take() {
                 surf.wait_all_in_flight_and_unbind_preview();
                 let wid = surf.window_id();
+                #[cfg(feature = "control-plane")]
+                if let Some(gw) = self.control_gateway.as_ref() {
+                    gw.unbind_undocked_devtools_host(wid.0);
+                }
                 surf.destroy();
                 self.pending_devtools_close = Some(wid);
             }
@@ -2085,6 +2165,10 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
             let wid = devtools_surface.window_id();
+            #[cfg(feature = "control-plane")]
+            if let Some(gw) = self.control_gateway.as_ref() {
+                gw.unbind_undocked_devtools_host(wid.0);
+            }
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
         }
@@ -2096,6 +2180,18 @@ impl<A: Application> WindowedRunner<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.wait_all_in_flight_and_unbind_preview();
+            self.runtime.clear_bound_frame_preview_slots();
+            let gpu = renderer.shared_gpu();
+            let _ = self
+                .runtime
+                .render_captures_mut()
+                .on_window_closed(Some(&gpu));
+        } else {
+            self.runtime.clear_bound_frame_preview_slots();
+            let _ = self.runtime.render_captures_mut().on_window_closed(None);
+        }
         self.atlases = None;
         let mut swapchain = self.swapchain.take();
         let mut surface = self.surface.take();
@@ -2168,6 +2264,7 @@ impl<A: Application> WindowedRunner<A> {
         // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
         // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
+        let _ = self.runtime.render_captures_mut().on_device_lost(None);
         self.runtime.clear_icon_atlas();
         self.runtime.request_full_rebuild();
     }
@@ -2179,9 +2276,14 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
             let wid = devtools_surface.window_id();
+            #[cfg(feature = "control-plane")]
+            if let Some(gw) = self.control_gateway.as_ref() {
+                gw.unbind_undocked_devtools_host(wid.0);
+            }
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
         }
+        self.runtime.clear_bound_frame_preview_slots();
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -2542,7 +2644,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     &self.control_title,
                 ) {
                     Ok(devtools_surface) => {
+                        let dt_wid = devtools_surface.window_id().0;
                         self.devtools_window = Some(devtools_surface);
+                        #[cfg(feature = "control-plane")]
+                        if let Some(gw) = self.control_gateway.as_ref() {
+                            gw.bind_undocked_devtools_host(dt_wid, 1);
+                        }
                         window.request_redraw();
                     }
                     Err(err) => {
@@ -2882,6 +2989,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let area = self.runtime.devtools_undocked_ime_cursor_area(surf.scale());
                         surf.sync_ime_cursor_area(window, area);
                     }
+                    #[cfg(feature = "control-plane")]
+                    if *focused && let Some(gw) = self.control_gateway.as_ref() {
+                        gw.set_focused_window(win_id.0);
+                    }
                     needs_redraw = true;
                 }
                 PlatformEvent::RedrawRequested => {
@@ -3200,6 +3311,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 state.pacer.set_focused(focused);
                 if focused {
                     state.pacer.note_activity(Instant::now());
+                    #[cfg(feature = "control-plane")]
+                    if let Some(gw) = self.control_gateway.as_ref() {
+                        gw.set_focused_window(1);
+                    }
                 } else {
                     self.modifiers = Modifiers::default();
                 }
@@ -3330,8 +3445,21 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 surf.mark_dirty();
             }
         }
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = crate::render_capture_store::poll_gpu_capture_readback(
+                self.runtime.render_captures_mut(),
+                renderer,
+                Instant::now(),
+            );
+        }
         self.sync_devtools_window_lifecycle();
+        let capture_one_shot_redraw = !state.pacer.is_suspended()
+            && self
+                .runtime
+                .render_captures_mut()
+                .take_pending_redraw_request();
         if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
+            || capture_one_shot_redraw
             || self.deferred_reveal.is_pending()
             || self.deferred_hide.is_pending()
         {
@@ -3374,18 +3502,39 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             icon_atlas,
                         )
                     };
-                    let target = self.renderer.as_ref().and_then(|r| {
-                        self.runtime
-                            .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
-                    });
-                    let bound_slot = surf.sync_vram_preview_binding(target);
-                    if let Some(prim_idx) = frame.vram_preview_primitive_index {
-                        if let Some(slot) = bound_slot {
-                            if let Some(prim) = frame.primitives.get_mut(prim_idx) {
-                                prim.border_token_or_tex = slot;
+                    let has_dual_slots =
+                        frame.preview_slots[0].is_some() || frame.preview_slots[1].is_some();
+                    if has_dual_slots {
+                        let targets = self.renderer.as_mut().map_or([None, None], |r| {
+                            self.runtime
+                                .resolve_undocked_preview_slots(r, &frame.preview_slots)
+                        });
+                        let bound_slots = surf.sync_preview_slot_bindings(targets);
+                        for slot_idx in 0..2 {
+                            if let Some(prim_idx) = frame.preview_primitive_indices[slot_idx] {
+                                if let Some(slot) = bound_slots[slot_idx] {
+                                    if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                        prim.border_token_or_tex = slot;
+                                    }
+                                } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                    prim.size = [0.0; 2];
+                                }
                             }
-                        } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
-                            prim.size = [0.0; 2];
+                        }
+                    } else {
+                        let target = self.renderer.as_ref().and_then(|r| {
+                            self.runtime
+                                .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
+                        });
+                        let bound_slot = surf.sync_vram_preview_binding(target);
+                        if let Some(prim_idx) = frame.vram_preview_primitive_index {
+                            if let Some(slot) = bound_slot {
+                                if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                    prim.border_token_or_tex = slot;
+                                }
+                            } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                prim.size = [0.0; 2];
+                            }
                         }
                     }
                     if let Err(err) = surf.render(&frame, &theme_lut) {
@@ -3538,6 +3687,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     self.committed_request = (width, height);
                     self.swapchain_dirty = false;
                 }
+                let _ = self.runtime.render_captures_mut().on_surface_resized();
+                renderer.set_capture_epoch(self.runtime.render_captures().epoch());
                 if let Err(error) = renderer.ensure_depth_size(actual_w, actual_h) {
                     eprintln!("[unbound-app] Could not resize depth buffer: {error:?}");
                 }
@@ -3727,15 +3878,54 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     .flush_active_vram_readback_before_reclaim(renderer);
                             }
                             if let Some(surf) = self.devtools_window.as_mut()
-                                && surf.bound_preview_target().is_some()
+                                && surf.has_any_bound_preview()
                             {
                                 surf.wait_all_in_flight_and_unbind_preview();
                                 surf.mark_dirty();
                             }
                         }
+                        if self.runtime.render_captures().has_pending_gpu_destroy() {
+                            let _ = renderer.wait_all_in_flight_and_unbind_preview();
+                            self.runtime.clear_bound_frame_preview_slots();
+                            if let Some(surf) = self.devtools_window.as_mut() {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
+                            let gpu = renderer.shared_gpu();
+                            let _ = self
+                                .runtime
+                                .render_captures_mut()
+                                .flush_pending_gpu_destroy(&gpu);
+                        }
                         self.runtime.prepare_docked_vram_preview(renderer);
+                        let _ = self.runtime.prepare_docked_preview_slots(renderer);
+                        let _ = self.runtime.poll_pending_frame_pixel_history(renderer);
+                        renderer
+                            .set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
-                        let scene_data = self.runtime.scene();
+                        let perf_active = self.runtime.is_performance_monitor_active();
+                        let host_primitive_count = self.runtime.host_primitive_count();
+                        let host_backdrop_count = self.runtime.host_backdrop_count();
+                        let host_offset = self.runtime.last_host_offset();
+                        let capture_armed = self.runtime.render_captures().is_armed();
+                        let capture_custom_viewports = if capture_armed {
+                            crate::render_capture_store::snapshot_custom_viewports(
+                                self.runtime.last_custom_viewports(),
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        self.runtime.sync_renderer_exploded_view(renderer);
+                        let (scene_data, render_captures) =
+                            self.runtime.scene_and_render_captures_mut();
+                        let capture_node_spans = if capture_armed {
+                            crate::render_capture_store::snapshot_node_spans(
+                                &scene_data.node_spans,
+                                host_primitive_count.min(scene_data.primitives.len()),
+                            )
+                        } else {
+                            Vec::new()
+                        };
                         let scene = crate::scene_upload_with_canvas_camera(
                             scene_data,
                             &backdrops,
@@ -3749,10 +3939,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         // 根背景清屏 alpha 由外观账本统一派生：原生后景要 0 让 DWM 材质
                         // 透出，自绘与纯色路径要 1。它只影响清屏色，不重配交换链。
                         // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0071）。
-                        let _ = renderer
-                            .set_timing_enabled(self.runtime.is_performance_monitor_active());
+                        let _ = renderer.set_timing_enabled(perf_active);
                         crate::sync_scene_inspector_params(renderer, scene_data);
-                        self.runtime.sync_renderer_exploded_view(renderer);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
                         let frame_damage = if self.frame_dropped || blur_backfilled {
@@ -3762,57 +3950,66 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         };
                         let render_started = Instant::now();
                         let mut present_damage = None;
-                        let render_ok = match renderer.render_into_swapchain_ring(
-                            &scene,
-                            swapchain,
-                            &image,
-                            frame_damage,
-                        ) {
-                            Err(ref err) => {
-                                self.frame_dropped = true;
-                                if is_device_lost(err) {
-                                    eprintln!(
-                                        "[unbound-app] GPU device lost during render. Triggering recovery..."
-                                    );
-                                    let _ = self.finish_deferred_reveal(state, window, true);
-                                    let _ = self.finish_deferred_hide(state, window, true);
-                                    return self.recover_gpu_or_trip_breaker(
-                                        window,
-                                        "render_into_swapchain: DeviceLost",
-                                    );
-                                }
-                                eprintln!("[unbound-app] render failed: {err:?}");
-                                // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
-                                self.swapchain_dirty = true;
-                                false
-                            }
-                            Ok((_, dmg)) => {
-                                present_damage = dmg;
-                                self.frame_dropped = false;
-                                let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                                let incremental_upload =
-                                    !matches!(report.diff, crate::SceneDiff::Whole);
-                                self.runtime.finish_gpu_frame_telemetry(
-                                    renderer,
-                                    swapchain.estimated_vram_bytes(),
-                                    render_ms,
-                                    incremental_upload,
-                                );
-                                if self
-                                    .runtime
-                                    .sync_vram_inspector(renderer, swapchain.vram_meta())
-                                {
-                                    window.request_redraw();
-                                    if let Some(surf) = self.devtools_window.as_mut() {
-                                        surf.mark_dirty();
+                        let render_ok =
+                            match crate::render_capture_store::render_frame_with_capture_isolation(
+                                render_captures,
+                                renderer,
+                                &scene,
+                                swapchain,
+                                &image,
+                                frame_damage,
+                                host_primitive_count,
+                                host_backdrop_count,
+                                [host_offset.x, host_offset.y],
+                                capture_node_spans,
+                                capture_custom_viewports,
+                                render_started,
+                            ) {
+                                Err(ref err) => {
+                                    self.frame_dropped = true;
+                                    if is_device_lost(err) {
+                                        eprintln!(
+                                            "[unbound-app] GPU device lost during render. Triggering recovery..."
+                                        );
+                                        let _ = self.finish_deferred_reveal(state, window, true);
+                                        let _ = self.finish_deferred_hide(state, window, true);
+                                        return self.recover_gpu_or_trip_breaker(
+                                            window,
+                                            "render_into_swapchain: DeviceLost",
+                                        );
                                     }
+                                    eprintln!("[unbound-app] render failed: {err:?}");
+                                    // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
+                                    self.swapchain_dirty = true;
+                                    false
                                 }
-                                if self.runtime.has_active_vram_export() {
-                                    window.request_redraw();
+                                Ok((_, dmg)) => {
+                                    present_damage = dmg;
+                                    self.frame_dropped = false;
+                                    let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                                    let incremental_upload =
+                                        !matches!(report.diff, crate::SceneDiff::Whole);
+                                    self.runtime.finish_gpu_frame_telemetry(
+                                        renderer,
+                                        swapchain.estimated_vram_bytes(),
+                                        render_ms,
+                                        incremental_upload,
+                                    );
+                                    if self
+                                        .runtime
+                                        .sync_vram_inspector(renderer, swapchain.vram_meta())
+                                    {
+                                        window.request_redraw();
+                                        if let Some(surf) = self.devtools_window.as_mut() {
+                                            surf.mark_dirty();
+                                        }
+                                    }
+                                    if self.runtime.has_active_vram_export() {
+                                        window.request_redraw();
+                                    }
+                                    true
                                 }
-                                true
-                            }
-                        };
+                            };
 
                         if !render_ok {
                             let _ = self.finish_deferred_reveal(state, window, true);
@@ -3990,7 +4187,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             .as_ref()
             .is_some_and(|surf| surf.window_id() == win_id)
         {
-            if let Some(surf) = self.devtools_window.take() {
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.wait_all_in_flight_and_unbind_preview();
+                #[cfg(feature = "control-plane")]
+                if let Some(gw) = self.control_gateway.as_ref() {
+                    gw.unbind_undocked_devtools_host(win_id.0);
+                }
                 surf.destroy();
             }
             self.devtools_window_pending = false;

@@ -35,12 +35,25 @@ use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 mod console_emit;
 mod emit;
 mod exploded_hud;
+mod frame_emit;
 mod i18n;
 mod perf_emit;
+mod texture_inspector;
 mod vram_emit;
 pub mod widget_adapter;
 
+pub use frame_emit::{
+    FRAME_MEDIUM_BREAKPOINT, FRAME_WIDE_BREAKPOINT, FrameLayoutTier, FramePanelLayout,
+    capture_has_warnings, compute_frame_panel_layout, compute_frame_shell_layout,
+    frame_texture_inspector_keys, resolve_visible_frame_events,
+};
 pub use i18n::{DevToolsLocale, DevToolsStrings};
+pub use texture_inspector::{
+    TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH, TEXTURE_INSPECTOR_CTRL_HEIGHT,
+    TEXTURE_INSPECTOR_MAX_ZOOM, TEXTURE_INSPECTOR_MIN_ZOOM, TextureInspectorCaps,
+    TextureInspectorEmitResult, TextureInspectorKeys, TextureInspectorSource,
+    TextureInspectorState, diagnostic_mode_label,
+};
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
 pub use vram_emit::{
     VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
@@ -108,10 +121,11 @@ pub const fn is_devtools_focus_id(id: unbound_input::FocusId) -> bool {
             | DEVTOOLS_STYLE_FILTER_FOCUS_ID
             | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
             | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+            | DEVTOOLS_FRAME_SEARCH_FOCUS_ID
     ) || ((raw & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE)
 }
 
-/// 判断指定焦点标识是否为 DevTools 4 个搜索/过滤文本输入框之一。
+/// 判断指定焦点标识是否为 DevTools 5 个搜索/过滤文本输入框之一。
 #[must_use]
 pub const fn is_devtools_text_input_focus_id(id: unbound_input::FocusId) -> bool {
     matches!(
@@ -120,6 +134,7 @@ pub const fn is_devtools_text_input_focus_id(id: unbound_input::FocusId) -> bool
             | DEVTOOLS_STYLE_FILTER_FOCUS_ID
             | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
             | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+            | DEVTOOLS_FRAME_SEARCH_FOCUS_ID
     )
 }
 
@@ -149,9 +164,19 @@ const KIND_CONSOLE_ROW: u64 = 0x0000_0000_D000_0000;
 const KIND_VRAM_ROW: u64 = 0x0000_0000_E000_0000;
 const KIND_VRAM_ROW_TOGGLE: u64 = 0x0000_0000_F000_0000;
 const KIND_VRAM_SUBITEM_OVERLAY: u64 = 0x0000_0000_1100_0000;
+const KIND_FRAME_EVENT_ROW: u64 = 0x0000_0000_1200_0000;
+const KIND_FRAME_EVENT_TOGGLE: u64 = 0x0000_0000_1300_0000;
+const KIND_FRAME_HISTORY_OPTION: u64 = 0x0000_0000_1400_0000;
+const KIND_FRAME_RT_SNAPSHOT: u64 = 0x0000_0000_1500_0000;
+const KIND_FRAME_JUMP_ELEMENT: u64 = 0x0000_0000_1600_0000;
+const KIND_FRAME_JUMP_VRAM: u64 = 0x0000_0000_1700_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
+
+/// `Frame` 面板事件搜索框的稳定焦点标识（与宿主 `DEVTOOLS_*_FOCUS_ID` 命名空间对齐）。
+pub const DEVTOOLS_FRAME_SEARCH_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0006);
 
 const STATIC_PANEL: u64 = 0x0001;
 const STATIC_PICK_BUTTON: u64 = 0x0002;
@@ -201,7 +226,6 @@ const STATIC_PANEL_ELEMENTS: u64 = 0x002E;
 const STATIC_PANEL_PERFORMANCE: u64 = 0x002F;
 const STATIC_PERF_SUBVIEW_TIMELINE: u64 = 0x0030;
 const STATIC_PERF_SUBVIEW_MEMORY_VRAM: u64 = 0x0031;
-const STATIC_PERF_SUBVIEW_FRAME_CAPTURE: u64 = 0x0032;
 const STATIC_PERF_RECORD_TOGGLE: u64 = 0x0033;
 const STATIC_PERF_CAPTURE_FRAME: u64 = 0x0034;
 const STATIC_PERF_REFRESH_TLSF: u64 = 0x0035;
@@ -259,7 +283,44 @@ const STATIC_VRAM_CAT_MENU: u64 = 0x008D;
 const STATIC_VRAM_SORT_MENU: u64 = 0x008E;
 const STATIC_VRAM_CH_MENU: u64 = 0x008F;
 const STATIC_VRAM_TOAST: u64 = 0x0090;
-const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x0091;
+const STATIC_PANEL_FRAME: u64 = 0x0091;
+const STATIC_FRAME_CAPTURE_INSPECT: u64 = 0x0092;
+const STATIC_FRAME_CAPTURE_TIMING: u64 = 0x0093;
+const STATIC_FRAME_HISTORY_DROPDOWN: u64 = 0x0094;
+const STATIC_FRAME_HISTORY_MENU: u64 = 0x0095;
+const STATIC_FRAME_PICK_PIXEL: u64 = 0x0096;
+const STATIC_FRAME_STEP_PREV: u64 = 0x0097;
+const STATIC_FRAME_STEP_NEXT: u64 = 0x0098;
+const STATIC_FRAME_SEARCH_BOX: u64 = 0x0099;
+const STATIC_FRAME_SEARCH_CLEAR: u64 = 0x009A;
+const STATIC_FRAME_EVENTS_SCROLL: u64 = 0x009B;
+const STATIC_FRAME_INSPECTOR_SCROLL: u64 = 0x009C;
+const STATIC_FRAME_LEFT_SPLITTER: u64 = 0x009D;
+const STATIC_FRAME_RIGHT_SPLITTER: u64 = 0x009E;
+const STATIC_FRAME_TAB_PIPELINE: u64 = 0x009F;
+const STATIC_FRAME_TAB_RESOURCES: u64 = 0x00A0;
+const STATIC_FRAME_TAB_PIXEL: u64 = 0x00A1;
+const STATIC_FRAME_NARROW_EVENTS: u64 = 0x00A2;
+const STATIC_FRAME_NARROW_PIPELINE: u64 = 0x00A3;
+const STATIC_FRAME_NARROW_RESOURCES: u64 = 0x00A4;
+const STATIC_FRAME_NARROW_PIXEL: u64 = 0x00A5;
+const STATIC_FRAME_TEX_CANVAS: u64 = 0x00A6;
+const STATIC_FRAME_TEX_FIT: u64 = 0x00A7;
+const STATIC_FRAME_TEX_ONE_TO_ONE: u64 = 0x00A8;
+const STATIC_FRAME_CH_BASE: u64 = 0x00A9; // 0x00A9..=0x00AF (7 通道)
+const STATIC_FRAME_CH_DROPDOWN: u64 = 0x00B0;
+const STATIC_FRAME_CH_MENU: u64 = 0x00B1;
+const STATIC_FRAME_CHECKERBOARD: u64 = 0x00B2;
+const STATIC_FRAME_EXPORT_PNG: u64 = 0x00B3;
+const STATIC_FRAME_DEPTH_REMAP: u64 = 0x00B4;
+const STATIC_FRAME_HDR_TONEMAP: u64 = 0x00B5;
+const STATIC_FRAME_COMPARE_TOGGLE: u64 = 0x00B6;
+const STATIC_FRAME_COMPARE_HANDLE: u64 = 0x00B7;
+const STATIC_FRAME_DIAG_MODE: u64 = 0x00B8;
+const STATIC_FRAME_DIAG_SURFACE: u64 = 0x00B9;
+const STATIC_FRAME_CROSSHAIR_TOGGLE: u64 = 0x00BA;
+const STATIC_FRAME_TOAST: u64 = 0x00BB;
+const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x00BC;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -793,15 +854,23 @@ pub enum DevToolsPanel {
     Elements,
     /// 实时控制台日志流（`stdout` / `stderr` / `log` / `tracing`，支持 ANSI、级别与来源过滤）。
     Console,
-    /// 性能剖析面板（时间线、内存与显存拓扑、单帧渲染解剖）。
+    /// 性能剖析面板（时间线、内存与显存拓扑）。
     Performance,
+    /// 顶层渲染管线帧调试器面板（Pass/Draw 事件树、共享纹理检视器、管线与像素历史）。
+    Frame,
     /// 显存检查器面板（12 类显存盘点、图集装箱明细与零拷贝纹理预览）。
     Vram,
 }
 
 impl DevToolsPanel {
-    /// 全部顶层面板，按顶部工具栏展示顺序排列（Elements | Console | Performance | VRAM）。
-    pub const ALL: [Self; 4] = [Self::Elements, Self::Console, Self::Performance, Self::Vram];
+    /// 全部顶层面板，按顶部工具栏展示顺序排列（Elements | Console | Performance | Frame | VRAM）。
+    pub const ALL: [Self; 5] = [
+        Self::Elements,
+        Self::Console,
+        Self::Performance,
+        Self::Frame,
+        Self::Vram,
+    ];
 
     /// 返回用于界面展示的英文面板名。
     #[must_use]
@@ -810,6 +879,7 @@ impl DevToolsPanel {
             Self::Elements => "Elements",
             Self::Console => "Console",
             Self::Performance => "Performance",
+            Self::Frame => "Frame",
             Self::Vram => "VRAM",
         }
     }
@@ -821,8 +891,200 @@ impl DevToolsPanel {
             Self::Elements => strings.panel_elements,
             Self::Console => strings.panel_console,
             Self::Performance => strings.panel_performance,
+            Self::Frame => strings.panel_frame,
             Self::Vram => strings.panel_vram,
         }
+    }
+}
+
+/// DevTools 全局互斥画布拾取模式（元素拾取与物理像素拾取严格互斥）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevToolsPickMode {
+    /// 关闭拾取模式。
+    #[default]
+    Off,
+    /// 主视口 UI 元素拾取模式。
+    Element,
+    /// 主视口物理像素拾取模式（联动 `Frame` 面板 Pixel History）。
+    Pixel,
+}
+
+impl DevToolsPickMode {
+    /// 是否处于任意拾取模式。
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// 是否处于元素拾取模式。
+    #[must_use]
+    pub const fn is_element(self) -> bool {
+        matches!(self, Self::Element)
+    }
+
+    /// 是否处于物理像素拾取模式。
+    #[must_use]
+    pub const fn is_pixel(self) -> bool {
+        matches!(self, Self::Pixel)
+    }
+}
+
+/// `Frame` 面板宽屏/中屏右侧检查器 3 标签页。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FrameInspectorTab {
+    /// 渲染管线状态、Indirect 计数与着色器信息。
+    #[default]
+    Pipeline,
+    /// 当前事件关联的锚点 RT 快照与资源跳转。
+    Resources,
+    /// 指定物理像素的确定性混合前后 RGBA 与剔除历史。
+    Pixel,
+}
+
+impl FrameInspectorTab {
+    /// 宽屏/中屏检查器全部标签页顺序。
+    pub const ALL: [Self; 3] = [Self::Pipeline, Self::Resources, Self::Pixel];
+}
+
+/// `Frame` 面板窄屏（`< 640px`）底部抽屉 4 标签页。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FrameNarrowDrawerTab {
+    /// 事件树列表。
+    #[default]
+    Events,
+    /// 渲染管线状态。
+    Pipeline,
+    /// 资源与锚点 RT 列表。
+    Resources,
+    /// 像素历史。
+    Pixel,
+}
+
+impl FrameNarrowDrawerTab {
+    /// 窄屏底部抽屉全部标签页顺序。
+    pub const ALL: [Self; 4] = [Self::Events, Self::Pipeline, Self::Resources, Self::Pixel];
+}
+
+/// `Frame` 面板历史帧下拉项摘要（由宿主 `RenderCaptureStore` 投影提供）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameHistorySummary {
+    /// 单调递增抓帧 ID。
+    pub capture_id: u64,
+    /// 捕获时的帧序号。
+    pub frame_index: u64,
+    /// 捕获时的物理视口尺寸 `(width, height)`。
+    pub viewport_extent: (u32, u32),
+    /// 总 GPU 耗时（毫秒，`None` 表示当前环境无 GPU 时间戳）。
+    pub total_gpu_ms: Option<f32>,
+    /// 是否被当前 F12 面板锁定（仅豁免 300s TTL，不豁免 128 MiB 硬顶）。
+    pub pinned: bool,
+    /// 捕获模式（`TimingOnly` / `Inspect`）。
+    pub mode: unbound_gpu::CaptureMode,
+}
+
+/// `Frame` 顶层面板独立交互状态（纯内存瞬态，严格遵守 ADR-0062）。
+#[derive(Clone, Debug)]
+pub struct FrameInspectorState {
+    /// 宽屏/中屏检查器当前激活标签页。
+    pub active_tab: FrameInspectorTab,
+    /// 窄屏底部抽屉当前激活标签页。
+    pub narrow_drawer_tab: FrameNarrowDrawerTab,
+    /// 当前选中的历史抓帧 ID（`None` 时跟随最新抓帧）。
+    pub selected_capture_id: Option<u64>,
+    /// 当前选中的渲染事件 ID。
+    pub selected_event_id: Option<u32>,
+    /// 当前选中的锚点 RT 快照下标。
+    pub selected_rt_snapshot: Option<usize>,
+    /// 当前锁定的宿主物理像素坐标 `[px, py]`。
+    pub selected_pixel: Option<[u32; 2]>,
+    /// 已折叠的父事件 ID 集合。
+    pub collapsed_event_ids: FxHashSet<u32>,
+    /// 事件树搜索过滤词。
+    pub search_query: String,
+    /// 事件搜索框是否聚焦。
+    pub search_focused: bool,
+    /// 历史帧下拉菜单是否展开。
+    pub history_dropdown_open: bool,
+    /// 宽屏左栏（Event 树）占比（`0.18..=0.45`）。
+    pub left_split_ratio: f32,
+    /// 宽屏/中屏右栏（Inspector）占比（`0.22..=0.50`）。
+    pub right_split_ratio: f32,
+    /// Event 树垂直滚动状态。
+    pub events_scroll: ScrollState,
+    /// Event 树显式滚动持久化策略（ADR-0062 强制 `Ephemeral`）。
+    pub events_scroll_persistence: ScrollPersistence,
+    /// Inspector 检查器垂直滚动状态。
+    pub inspector_scroll: ScrollState,
+    /// Inspector 检查器显式滚动持久化策略（ADR-0062 强制 `Ephemeral`）。
+    pub inspector_scroll_persistence: ScrollPersistence,
+    /// 共享零拷贝纹理检视器交互状态。
+    pub texture: TextureInspectorState,
+    /// 非阻断轻提示（文案与剩余展示帧数）。
+    pub toast: Option<(String, u8)>,
+}
+
+impl Default for FrameInspectorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameInspectorState {
+    /// 创建默认 `Frame` 面板状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            active_tab: FrameInspectorTab::Pipeline,
+            narrow_drawer_tab: FrameNarrowDrawerTab::Events,
+            selected_capture_id: None,
+            selected_event_id: None,
+            selected_rt_snapshot: None,
+            selected_pixel: None,
+            collapsed_event_ids: FxHashSet::default(),
+            search_query: String::new(),
+            search_focused: false,
+            history_dropdown_open: false,
+            left_split_ratio: 0.26,
+            right_split_ratio: 0.28,
+            events_scroll: ScrollState::new(),
+            events_scroll_persistence: ScrollPersistence::Ephemeral,
+            inspector_scroll: ScrollState::new(),
+            inspector_scroll_persistence: ScrollPersistence::Ephemeral,
+            texture: TextureInspectorState::new(),
+            toast: None,
+        }
+    }
+
+    /// 构造 Event 树显式瞬态滚动容器描述符（ADR-0062）。
+    #[must_use]
+    pub fn events_scrollable_area(
+        &self,
+        key: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            key,
+            viewport,
+            content_height.max(viewport.size.y),
+            self.events_scroll_persistence.clone(),
+        )
+    }
+
+    /// 构造 Inspector 显式瞬态滚动容器描述符（ADR-0062）。
+    #[must_use]
+    pub fn inspector_scrollable_area(
+        &self,
+        key: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            key,
+            viewport,
+            content_height.max(viewport.size.y),
+            self.inspector_scroll_persistence.clone(),
+        )
     }
 }
 
@@ -1413,7 +1675,7 @@ pub struct DevToolsConsoleStats {
     pub capture_active: bool,
 }
 
-/// Performance 顶层面板的三大二级子视图。
+/// Performance 顶层面板的二级子视图（单帧抓帧已升格为顶层 `DevToolsPanel::Frame`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerformanceSubView {
     /// 帧时间线、FPS / 1% Low / P95 指标与 CPU/GPU 分阶段拆解。
@@ -1421,13 +1683,11 @@ pub enum PerformanceSubView {
     Timeline,
     /// 进程 RAM 账本、GPU VRAM 分类账与 TLSF 显存块级格子图。
     MemoryVram,
-    /// 单帧渲染解剖（Pass 列表、图元明细、Overdraw 统计与中间资源预览）。
-    FrameCapture,
 }
 
 impl PerformanceSubView {
     /// 全部二级子视图，按 Performance 子工具条展示顺序排列。
-    pub const ALL: [Self; 3] = [Self::Timeline, Self::MemoryVram, Self::FrameCapture];
+    pub const ALL: [Self; 2] = [Self::Timeline, Self::MemoryVram];
 
     /// 返回用于界面展示的英文子视图名。
     #[must_use]
@@ -1435,7 +1695,6 @@ impl PerformanceSubView {
         match self {
             Self::Timeline => "Timeline",
             Self::MemoryVram => "Memory & VRAM",
-            Self::FrameCapture => "Frame Capture",
         }
     }
 
@@ -1445,7 +1704,6 @@ impl PerformanceSubView {
         match self {
             Self::Timeline => strings.perf_subview_timeline,
             Self::MemoryVram => strings.perf_subview_memory_vram,
-            Self::FrameCapture => strings.perf_subview_frame_capture,
         }
     }
 }
@@ -1648,6 +1906,70 @@ pub enum DevToolsHitTarget {
     VramPreviewResolveButton,
     /// VRAM 属性卡：一键复制摘要按钮。
     VramPropsCopySummaryButton,
+    /// Frame 顶栏：完整抓帧（Inspect）按钮。
+    FrameCaptureInspectButton,
+    /// Frame 顶栏：仅计时抓帧（Timing Only）按钮。
+    FrameCaptureTimingButton,
+    /// Frame 顶栏：历史帧下拉触发按钮。
+    FrameHistoryDropdownButton,
+    /// Frame 历史帧下拉菜单条目（携带下标）。
+    FrameHistoryOption(usize),
+    /// Frame 顶栏：像素拾取（Pick Pixel）切换按钮。
+    FramePickPixelButton,
+    /// Frame 窄屏步进条：上一事件按钮。
+    FrameStepPrevButton,
+    /// Frame 窄屏步进条：下一事件按钮。
+    FrameStepNextButton,
+    /// Frame 事件树：搜索输入框。
+    FrameSearchBox,
+    /// Frame 事件树：清空搜索按钮。
+    FrameSearchClearButton,
+    /// Frame 宽屏左栏拖拽分隔条。
+    FrameLeftSplitter,
+    /// Frame 宽屏/中屏右栏拖拽分隔条。
+    FrameRightSplitter,
+    /// Frame 事件树单行（携带 `event_id`）。
+    FrameEventRow(u32),
+    /// Frame 事件树展开/折叠箭头（携带 `event_id`）。
+    FrameEventToggle(u32),
+    /// Frame 宽屏/中屏检查器标签页。
+    FrameInspectorTabButton(FrameInspectorTab),
+    /// Frame 窄屏底部抽屉标签页。
+    FrameNarrowTabButton(FrameNarrowDrawerTab),
+    /// Frame 资源列表中的锚点 RT 快照行（携带下标）。
+    FrameRtSnapshotRow(usize),
+    /// Frame 像素历史跳转至 Elements 按钮（携带像素历史条目下标）。
+    FrameJumpElementButton(usize),
+    /// Frame 资源列表跳转至 VRAM 检查器按钮（携带 RT 快照下标）。
+    FrameJumpVramButton(usize),
+    /// Frame 共享纹理检视器：画布热区。
+    FrameTexCanvas,
+    /// Frame 共享纹理检视器：Fit 按钮。
+    FrameTexFitButton,
+    /// Frame 共享纹理检视器：1:1 按钮。
+    FrameTexOneToOneButton,
+    /// Frame 共享纹理检视器：7 态通道按钮。
+    FrameTexChannelButton(VramChannelFilter),
+    /// Frame 共享纹理检视器：窄屏通道下拉按钮。
+    FrameTexChannelDropdownButton,
+    /// Frame 共享纹理检视器：棋盘格底纹开关。
+    FrameTexCheckerboardToggle,
+    /// Frame 共享纹理检视器：导出 PNG 按钮。
+    FrameTexExportPngButton,
+    /// Frame 共享纹理检视器：深度重映射开关。
+    FrameTexDepthRemapToggle,
+    /// Frame 共享纹理检视器：HDR 色调映射循环按钮。
+    FrameTexHdrToneMapButton,
+    /// Frame 共享纹理检视器：双槽卷帘对比开关。
+    FrameTexCompareToggle,
+    /// Frame 共享纹理检视器：卷帘分割线拖拽手柄。
+    FrameTexCompareHandle,
+    /// Frame 共享纹理检视器：诊断视图循环按钮。
+    FrameTexDiagnosticModeButton,
+    /// Frame 共享纹理检视器：诊断作用面（冻结/实时）切换按钮。
+    FrameTexDiagnosticSurfaceButton,
+    /// Frame 共享纹理检视器：像素十字准星开关。
+    FrameTexCrosshairToggle,
 }
 
 /// 解码由 `unbound-widgets::scroll::emit_scrollbar` 衍生的 DevTools 滚动条滑块/轨道热区键，
@@ -1963,6 +2285,7 @@ pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
         DevToolsPanel::Elements => STATIC_PANEL_ELEMENTS,
         DevToolsPanel::Console => STATIC_PANEL_CONSOLE,
         DevToolsPanel::Performance => STATIC_PANEL_PERFORMANCE,
+        DevToolsPanel::Frame => STATIC_PANEL_FRAME,
         DevToolsPanel::Vram => STATIC_PANEL_VRAM,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
@@ -2054,7 +2377,6 @@ pub const fn devtools_perf_subview_key(view: PerformanceSubView) -> u64 {
     let code = match view {
         PerformanceSubView::Timeline => STATIC_PERF_SUBVIEW_TIMELINE,
         PerformanceSubView::MemoryVram => STATIC_PERF_SUBVIEW_MEMORY_VRAM,
-        PerformanceSubView::FrameCapture => STATIC_PERF_SUBVIEW_FRAME_CAPTURE,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
 }
@@ -2315,6 +2637,239 @@ pub const fn devtools_vram_props_scroll_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PROPS_SCROLL
 }
 
+/// 构造 `Frame` 面板完整抓帧（Inspect）按钮热区键。
+#[must_use]
+pub const fn devtools_frame_capture_inspect_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CAPTURE_INSPECT
+}
+
+/// 构造 `Frame` 面板仅计时抓帧（Timing Only）按钮热区键。
+#[must_use]
+pub const fn devtools_frame_capture_timing_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CAPTURE_TIMING
+}
+
+/// 构造 `Frame` 面板历史帧下拉按钮热区键。
+#[must_use]
+pub const fn devtools_frame_history_dropdown_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HISTORY_DROPDOWN
+}
+
+/// 构造 `Frame` 面板历史帧下拉菜单外框键。
+#[must_use]
+pub const fn devtools_frame_history_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HISTORY_MENU
+}
+
+/// 构造 `Frame` 面板历史帧下拉项热区键。
+#[must_use]
+pub const fn devtools_frame_history_option_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_HISTORY_OPTION | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板像素拾取切换按钮热区键。
+#[must_use]
+pub const fn devtools_frame_pick_pixel_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_PICK_PIXEL
+}
+
+/// 构造 `Frame` 面板窄屏上一事件步进按钮热区键。
+#[must_use]
+pub const fn devtools_frame_step_prev_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_STEP_PREV
+}
+
+/// 构造 `Frame` 面板窄屏下一事件步进按钮热区键。
+#[must_use]
+pub const fn devtools_frame_step_next_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_STEP_NEXT
+}
+
+/// 构造 `Frame` 面板事件搜索输入框热区键。
+#[must_use]
+pub const fn devtools_frame_search_box_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_SEARCH_BOX
+}
+
+/// 构造 `Frame` 面板事件搜索清空按钮热区键。
+#[must_use]
+pub const fn devtools_frame_search_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_SEARCH_CLEAR
+}
+
+/// 构造 `Frame` 面板事件树滚动容器键。
+#[must_use]
+pub const fn devtools_frame_events_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_EVENTS_SCROLL
+}
+
+/// 构造 `Frame` 面板属性检查器滚动容器键。
+#[must_use]
+pub const fn devtools_frame_inspector_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_INSPECTOR_SCROLL
+}
+
+/// 构造 `Frame` 面板宽屏左栏拖拽分隔条热区键。
+#[must_use]
+pub const fn devtools_frame_left_splitter_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_LEFT_SPLITTER
+}
+
+/// 构造 `Frame` 面板宽屏/中屏右栏拖拽分隔条热区键。
+#[must_use]
+pub const fn devtools_frame_right_splitter_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_RIGHT_SPLITTER
+}
+
+/// 构造 `Frame` 面板宽屏/中屏检查器标签页热区键。
+#[must_use]
+pub const fn devtools_frame_inspector_tab_key(tab: FrameInspectorTab) -> u64 {
+    let code = match tab {
+        FrameInspectorTab::Pipeline => STATIC_FRAME_TAB_PIPELINE,
+        FrameInspectorTab::Resources => STATIC_FRAME_TAB_RESOURCES,
+        FrameInspectorTab::Pixel => STATIC_FRAME_TAB_PIXEL,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 `Frame` 面板窄屏底部抽屉标签页热区键。
+#[must_use]
+pub const fn devtools_frame_narrow_tab_key(tab: FrameNarrowDrawerTab) -> u64 {
+    let code = match tab {
+        FrameNarrowDrawerTab::Events => STATIC_FRAME_NARROW_EVENTS,
+        FrameNarrowDrawerTab::Pipeline => STATIC_FRAME_NARROW_PIPELINE,
+        FrameNarrowDrawerTab::Resources => STATIC_FRAME_NARROW_RESOURCES,
+        FrameNarrowDrawerTab::Pixel => STATIC_FRAME_NARROW_PIXEL,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 `Frame` 面板事件树单行热区键。
+#[must_use]
+pub const fn devtools_frame_event_row_key(event_id: u32) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_EVENT_ROW | (event_id as u64 & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板事件树折叠/展开箭头热区键。
+#[must_use]
+pub const fn devtools_frame_event_toggle_key(event_id: u32) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_EVENT_TOGGLE | (event_id as u64 & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板资源页签锚点 RT 快照行热区键。
+#[must_use]
+pub const fn devtools_frame_rt_snapshot_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_RT_SNAPSHOT | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板像素历史跳转至 `Elements` 按钮热区键。
+#[must_use]
+pub const fn devtools_frame_jump_element_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_JUMP_ELEMENT | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板资源页签跳转至 `VRAM` 检查器按钮热区键。
+#[must_use]
+pub const fn devtools_frame_jump_vram_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_JUMP_VRAM | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 `Frame` 面板共享纹理检视器画布热区键。
+#[must_use]
+pub const fn devtools_frame_tex_canvas_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TEX_CANVAS
+}
+
+/// 构造 `Frame` 面板共享纹理检视器 Fit 按钮热区键。
+#[must_use]
+pub const fn devtools_frame_tex_fit_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TEX_FIT
+}
+
+/// 构造 `Frame` 面板共享纹理检视器 1:1 按钮热区键。
+#[must_use]
+pub const fn devtools_frame_tex_one_to_one_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TEX_ONE_TO_ONE
+}
+
+/// 构造 `Frame` 面板共享纹理检视器 7 态通道按钮热区键。
+#[must_use]
+pub const fn devtools_frame_channel_key(channel: VramChannelFilter) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_FRAME_CH_BASE + channel.index() as u64)
+}
+
+/// 构造 `Frame` 面板共享纹理检视器窄屏通道下拉按钮热区键。
+#[must_use]
+pub const fn devtools_frame_channel_dropdown_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CH_DROPDOWN
+}
+
+/// 构造 `Frame` 面板共享纹理检视器通道下拉菜单外框键。
+#[must_use]
+pub const fn devtools_frame_channel_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CH_MENU
+}
+
+/// 构造 `Frame` 面板共享纹理检视器棋盘格开关热区键。
+#[must_use]
+pub const fn devtools_frame_checkerboard_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CHECKERBOARD
+}
+
+/// 构造 `Frame` 面板共享纹理检视器导出 PNG 按钮热区键。
+#[must_use]
+pub const fn devtools_frame_export_png_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_EXPORT_PNG
+}
+
+/// 构造 `Frame` 面板共享纹理检视器深度重映射开关热区键。
+#[must_use]
+pub const fn devtools_frame_depth_remap_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_REMAP
+}
+
+/// 构造 `Frame` 面板共享纹理检视器 HDR 色调映射按钮热区键。
+#[must_use]
+pub const fn devtools_frame_hdr_tonemap_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_TONEMAP
+}
+
+/// 构造 `Frame` 面板共享纹理检视器卷帘对比开关热区键。
+#[must_use]
+pub const fn devtools_frame_compare_toggle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_COMPARE_TOGGLE
+}
+
+/// 构造 `Frame` 面板共享纹理检视器卷帘分割线手柄热区键。
+#[must_use]
+pub const fn devtools_frame_compare_handle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_COMPARE_HANDLE
+}
+
+/// 构造 `Frame` 面板共享纹理检视器诊断视图切换按钮热区键。
+#[must_use]
+pub const fn devtools_frame_diag_mode_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DIAG_MODE
+}
+
+/// 构造 `Frame` 面板共享纹理检视器诊断作用面切换按钮热区键。
+#[must_use]
+pub const fn devtools_frame_diag_surface_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DIAG_SURFACE
+}
+
+/// 构造 `Frame` 面板共享纹理检视器像素十字准星开关热区键。
+#[must_use]
+pub const fn devtools_frame_crosshair_toggle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_CROSSHAIR_TOGGLE
+}
+
+/// 构造 `Frame` 面板非阻断 Toast 轻提示键。
+#[must_use]
+pub const fn devtools_frame_toast_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TOAST
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -2407,6 +2962,38 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::VramSubItemOverlay(idx) => devtools_vram_subitem_overlay_key(idx),
         DevToolsHitTarget::VramPreviewResolveButton => devtools_vram_preview_resolve_key(),
         DevToolsHitTarget::VramPropsCopySummaryButton => devtools_vram_props_copy_key(),
+        DevToolsHitTarget::FrameCaptureInspectButton => devtools_frame_capture_inspect_key(),
+        DevToolsHitTarget::FrameCaptureTimingButton => devtools_frame_capture_timing_key(),
+        DevToolsHitTarget::FrameHistoryDropdownButton => devtools_frame_history_dropdown_key(),
+        DevToolsHitTarget::FrameHistoryOption(idx) => devtools_frame_history_option_key(idx),
+        DevToolsHitTarget::FramePickPixelButton => devtools_frame_pick_pixel_key(),
+        DevToolsHitTarget::FrameStepPrevButton => devtools_frame_step_prev_key(),
+        DevToolsHitTarget::FrameStepNextButton => devtools_frame_step_next_key(),
+        DevToolsHitTarget::FrameSearchBox => devtools_frame_search_box_key(),
+        DevToolsHitTarget::FrameSearchClearButton => devtools_frame_search_clear_key(),
+        DevToolsHitTarget::FrameLeftSplitter => devtools_frame_left_splitter_key(),
+        DevToolsHitTarget::FrameRightSplitter => devtools_frame_right_splitter_key(),
+        DevToolsHitTarget::FrameEventRow(id) => devtools_frame_event_row_key(id),
+        DevToolsHitTarget::FrameEventToggle(id) => devtools_frame_event_toggle_key(id),
+        DevToolsHitTarget::FrameInspectorTabButton(tab) => devtools_frame_inspector_tab_key(tab),
+        DevToolsHitTarget::FrameNarrowTabButton(tab) => devtools_frame_narrow_tab_key(tab),
+        DevToolsHitTarget::FrameRtSnapshotRow(idx) => devtools_frame_rt_snapshot_key(idx),
+        DevToolsHitTarget::FrameJumpElementButton(idx) => devtools_frame_jump_element_key(idx),
+        DevToolsHitTarget::FrameJumpVramButton(idx) => devtools_frame_jump_vram_key(idx),
+        DevToolsHitTarget::FrameTexCanvas => devtools_frame_tex_canvas_key(),
+        DevToolsHitTarget::FrameTexFitButton => devtools_frame_tex_fit_key(),
+        DevToolsHitTarget::FrameTexOneToOneButton => devtools_frame_tex_one_to_one_key(),
+        DevToolsHitTarget::FrameTexChannelButton(ch) => devtools_frame_channel_key(ch),
+        DevToolsHitTarget::FrameTexChannelDropdownButton => devtools_frame_channel_dropdown_key(),
+        DevToolsHitTarget::FrameTexCheckerboardToggle => devtools_frame_checkerboard_key(),
+        DevToolsHitTarget::FrameTexExportPngButton => devtools_frame_export_png_key(),
+        DevToolsHitTarget::FrameTexDepthRemapToggle => devtools_frame_depth_remap_key(),
+        DevToolsHitTarget::FrameTexHdrToneMapButton => devtools_frame_hdr_tonemap_key(),
+        DevToolsHitTarget::FrameTexCompareToggle => devtools_frame_compare_toggle_key(),
+        DevToolsHitTarget::FrameTexCompareHandle => devtools_frame_compare_handle_key(),
+        DevToolsHitTarget::FrameTexDiagnosticModeButton => devtools_frame_diag_mode_key(),
+        DevToolsHitTarget::FrameTexDiagnosticSurfaceButton => devtools_frame_diag_surface_key(),
+        DevToolsHitTarget::FrameTexCrosshairToggle => devtools_frame_crosshair_toggle_key(),
     }
 }
 
@@ -2541,12 +3128,10 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_PERF_SUBVIEW_MEMORY_VRAM => Some(DevToolsHitTarget::PerfSubViewTab(
                 PerformanceSubView::MemoryVram,
             )),
-            STATIC_PERF_SUBVIEW_FRAME_CAPTURE => Some(DevToolsHitTarget::PerfSubViewTab(
-                PerformanceSubView::FrameCapture,
-            )),
             STATIC_PERF_RECORD_TOGGLE => Some(DevToolsHitTarget::PerfRecordButton),
             STATIC_PERF_CAPTURE_FRAME => Some(DevToolsHitTarget::PerfCaptureFrameButton),
             STATIC_PERF_REFRESH_TLSF => Some(DevToolsHitTarget::PerfRefreshTlsfButton),
+            STATIC_PANEL_FRAME => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Frame)),
             STATIC_PANEL_VRAM => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Vram)),
             STATIC_PERF_OPEN_VRAM_INSPECTOR => Some(DevToolsHitTarget::PerfOpenVramInspectorButton),
             STATIC_VRAM_VIEW_TREE => {
@@ -2605,6 +3190,57 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
                     None => None,
                 }
             }
+            STATIC_FRAME_CAPTURE_INSPECT => Some(DevToolsHitTarget::FrameCaptureInspectButton),
+            STATIC_FRAME_CAPTURE_TIMING => Some(DevToolsHitTarget::FrameCaptureTimingButton),
+            STATIC_FRAME_HISTORY_DROPDOWN => Some(DevToolsHitTarget::FrameHistoryDropdownButton),
+            STATIC_FRAME_PICK_PIXEL => Some(DevToolsHitTarget::FramePickPixelButton),
+            STATIC_FRAME_STEP_PREV => Some(DevToolsHitTarget::FrameStepPrevButton),
+            STATIC_FRAME_STEP_NEXT => Some(DevToolsHitTarget::FrameStepNextButton),
+            STATIC_FRAME_SEARCH_BOX => Some(DevToolsHitTarget::FrameSearchBox),
+            STATIC_FRAME_SEARCH_CLEAR => Some(DevToolsHitTarget::FrameSearchClearButton),
+            STATIC_FRAME_LEFT_SPLITTER => Some(DevToolsHitTarget::FrameLeftSplitter),
+            STATIC_FRAME_RIGHT_SPLITTER => Some(DevToolsHitTarget::FrameRightSplitter),
+            STATIC_FRAME_TAB_PIPELINE => Some(DevToolsHitTarget::FrameInspectorTabButton(
+                FrameInspectorTab::Pipeline,
+            )),
+            STATIC_FRAME_TAB_RESOURCES => Some(DevToolsHitTarget::FrameInspectorTabButton(
+                FrameInspectorTab::Resources,
+            )),
+            STATIC_FRAME_TAB_PIXEL => Some(DevToolsHitTarget::FrameInspectorTabButton(
+                FrameInspectorTab::Pixel,
+            )),
+            STATIC_FRAME_NARROW_EVENTS => Some(DevToolsHitTarget::FrameNarrowTabButton(
+                FrameNarrowDrawerTab::Events,
+            )),
+            STATIC_FRAME_NARROW_PIPELINE => Some(DevToolsHitTarget::FrameNarrowTabButton(
+                FrameNarrowDrawerTab::Pipeline,
+            )),
+            STATIC_FRAME_NARROW_RESOURCES => Some(DevToolsHitTarget::FrameNarrowTabButton(
+                FrameNarrowDrawerTab::Resources,
+            )),
+            STATIC_FRAME_NARROW_PIXEL => Some(DevToolsHitTarget::FrameNarrowTabButton(
+                FrameNarrowDrawerTab::Pixel,
+            )),
+            STATIC_FRAME_TEX_CANVAS => Some(DevToolsHitTarget::FrameTexCanvas),
+            STATIC_FRAME_TEX_FIT => Some(DevToolsHitTarget::FrameTexFitButton),
+            STATIC_FRAME_TEX_ONE_TO_ONE => Some(DevToolsHitTarget::FrameTexOneToOneButton),
+            STATIC_FRAME_CH_DROPDOWN => Some(DevToolsHitTarget::FrameTexChannelDropdownButton),
+            STATIC_FRAME_CHECKERBOARD => Some(DevToolsHitTarget::FrameTexCheckerboardToggle),
+            STATIC_FRAME_EXPORT_PNG => Some(DevToolsHitTarget::FrameTexExportPngButton),
+            STATIC_FRAME_DEPTH_REMAP => Some(DevToolsHitTarget::FrameTexDepthRemapToggle),
+            STATIC_FRAME_HDR_TONEMAP => Some(DevToolsHitTarget::FrameTexHdrToneMapButton),
+            STATIC_FRAME_COMPARE_TOGGLE => Some(DevToolsHitTarget::FrameTexCompareToggle),
+            STATIC_FRAME_COMPARE_HANDLE => Some(DevToolsHitTarget::FrameTexCompareHandle),
+            STATIC_FRAME_DIAG_MODE => Some(DevToolsHitTarget::FrameTexDiagnosticModeButton),
+            STATIC_FRAME_DIAG_SURFACE => Some(DevToolsHitTarget::FrameTexDiagnosticSurfaceButton),
+            STATIC_FRAME_CROSSHAIR_TOGGLE => Some(DevToolsHitTarget::FrameTexCrosshairToggle),
+            p if p >= STATIC_FRAME_CH_BASE && p < STATIC_FRAME_CH_BASE + 7 => {
+                let idx = (p - STATIC_FRAME_CH_BASE) as usize;
+                match VramChannelFilter::from_index(idx) {
+                    Some(v) => Some(DevToolsHitTarget::FrameTexChannelButton(v)),
+                    None => None,
+                }
+            }
             _ => None,
         },
         KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
@@ -2625,6 +3261,14 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
         KIND_VRAM_ROW => Some(DevToolsHitTarget::VramRow(payload as usize)),
         KIND_VRAM_ROW_TOGGLE => Some(DevToolsHitTarget::VramRowToggle(payload as usize)),
         KIND_VRAM_SUBITEM_OVERLAY => Some(DevToolsHitTarget::VramSubItemOverlay(payload as u32)),
+        KIND_FRAME_EVENT_ROW => Some(DevToolsHitTarget::FrameEventRow(payload as u32)),
+        KIND_FRAME_EVENT_TOGGLE => Some(DevToolsHitTarget::FrameEventToggle(payload as u32)),
+        KIND_FRAME_HISTORY_OPTION => Some(DevToolsHitTarget::FrameHistoryOption(payload as usize)),
+        KIND_FRAME_RT_SNAPSHOT => Some(DevToolsHitTarget::FrameRtSnapshotRow(payload as usize)),
+        KIND_FRAME_JUMP_ELEMENT => {
+            Some(DevToolsHitTarget::FrameJumpElementButton(payload as usize))
+        }
+        KIND_FRAME_JUMP_VRAM => Some(DevToolsHitTarget::FrameJumpVramButton(payload as usize)),
         _ => None,
     }
 }
@@ -2951,6 +3595,16 @@ pub struct DevToolsSnapshot {
     pub vram_inventory: Option<GpuVramInventorySnapshot>,
     /// 按需采集的 L2 图集装箱子项明细映射（`resource_id -> Arc<[VramSubItem]>`）。
     pub vram_sub_items: FxHashMap<u64, Arc<[VramSubItem]>>,
+    /// 当前 `Frame` 面板激活的历史抓帧 ID。
+    pub active_capture_id: Option<u64>,
+    /// 当前 `Frame` 面板激活的真实 GPU 单帧捕获快照。
+    pub active_frame_capture: Option<unbound_gpu::RenderFrameCapture>,
+    /// 宿主 `RenderCaptureStore` 中全部存活抓帧的轻量摘要列表（供历史下拉选择器使用）。
+    pub frame_history: Vec<FrameHistorySummary>,
+    /// 当前选定像素的确定性 Pixel History 条目列表。
+    pub active_pixel_history: Vec<unbound_gpu::PixelHistoryEntry>,
+    /// `Frame` 面板双预览槽位对应的外部 Bindless 纹理槽位（`[0]` 主槽，`[1]` 对比副槽）。
+    pub frame_preview_slots: [Option<u32>; 2],
 }
 
 /// DevTools 交互动作枚举（由面板点击、快捷键或拖拽事件翻译而来）。
@@ -3070,11 +3724,95 @@ pub enum DevToolsAction {
     CopyConsoleSelection,
     /// 复制当前全部过滤后的控制台日志行。
     CopyConsoleAll,
-    /// 从 Performance 等入口跳转至 `VRAM` 面板（可选自动聚焦分类）。
+    /// 从 Performance / Frame 等入口跳转至 `VRAM` 面板（可选自动聚焦分类与具体资源 ID）。
     OpenVramInspector {
         /// 若为 `Some(cat)`，自动按该分类筛选并展开其树节点。
         focus_category: Option<VramCategory>,
+        /// 若为 `Some(id)`，自动选中该显存资源。
+        focus_resource_id: Option<u64>,
     },
+    /// 从 `Elements` 右键菜单跳转至 `Frame` 面板并定位该 UI 节点对应的绘制事件。
+    LocateNodeInFrame(u64),
+    /// 显式切换全局互斥拾取模式（`Off` / `Element` / `Pixel`）。
+    SetPickMode(DevToolsPickMode),
+    /// 切换主视口物理像素拾取模式（与 `Element` 拾取严格互斥）。
+    TogglePixelPick,
+    /// 在 `Frame` 面板触发指定模式的真实 GPU 抓帧（`Inspect` / `TimingOnly`）。
+    FrameTriggerCapture(unbound_gpu::CaptureMode),
+    /// 选中 `Frame` 面板历史帧列表中的指定 `capture_id`。
+    FrameSelectCapture(u64),
+    /// 展开或收起 `Frame` 面板历史帧下拉菜单。
+    FrameToggleHistoryDropdown,
+    /// 选中 `Frame` 面板事件树中的指定 `event_id`。
+    FrameSelectEvent(u32),
+    /// 展开或折叠 `Frame` 面板事件树中的指定父事件 `event_id`。
+    FrameToggleEventExpand(u32),
+    /// 切换 `Frame` 面板宽屏/中屏检查器标签页。
+    FrameSelectInspectorTab(FrameInspectorTab),
+    /// 切换 `Frame` 面板窄屏底部抽屉标签页。
+    FrameSelectNarrowTab(FrameNarrowDrawerTab),
+    /// 选中 `Frame` 面板资源页签中的锚点 RT 快照下标。
+    FrameSelectRtSnapshot(usize),
+    /// 设置 `Frame` 面板事件搜索框聚焦状态。
+    FrameFocusSearch(bool),
+    /// 更新 `Frame` 面板事件搜索过滤词。
+    FrameSetSearchQuery(String),
+    /// 清空 `Frame` 面板事件搜索过滤词。
+    FrameClearSearch,
+    /// 锁定指定宿主物理像素并切换到 Pixel History 页签。
+    FrameSelectPixel([u32; 2]),
+    /// 清除已锁定的物理像素坐标。
+    FrameClearPixel,
+    /// 设置 `Frame` 面板宽屏左栏分割比例。
+    FrameSetLeftSplitRatio(f32),
+    /// 设置 `Frame` 面板宽屏/中屏右栏分割比例。
+    FrameSetRightSplitRatio(f32),
+    /// `Frame` 共享纹理检视器：重置为 Fit 适配缩放。
+    FrameTexResetFit,
+    /// `Frame` 共享纹理检视器：设置为 1:1 像素缩放。
+    FrameTexSetOneToOne,
+    /// `Frame` 共享纹理检视器：以画布相对坐标为锚点缩放。
+    FrameTexZoomAt {
+        /// 缩放倍率因子。
+        factor: f32,
+        /// 指针相对画布左上角的偏移。
+        cursor_rel: Vec2,
+    },
+    /// `Frame` 共享纹理检视器：拖拽平移增量。
+    FrameTexPanDelta(Vec2),
+    /// `Frame` 共享纹理检视器：切换 7 态通道过滤器。
+    FrameTexSetChannel(VramChannelFilter),
+    /// `Frame` 共享纹理检视器：展开或收起窄屏通道下拉菜单。
+    FrameTexToggleChannelDropdown,
+    /// `Frame` 共享纹理检视器：切换棋盘格透明底纹。
+    FrameTexToggleCheckerboard,
+    /// `Frame` 共享纹理检视器：切换 `D32_SFLOAT` 深度重映射。
+    FrameTexToggleDepthRemap,
+    /// `Frame` 共享纹理检视器：设置深度重映射区间 `[min, max]`。
+    FrameTexSetDepthRange {
+        /// 最小深度值。
+        min: f32,
+        /// 最大深度值。
+        max: f32,
+    },
+    /// `Frame` 共享纹理检视器：循环切换 HDR 色调映射算子。
+    FrameTexCycleHdrToneMap,
+    /// `Frame` 共享纹理检视器：开关双槽卷帘对比。
+    FrameTexToggleCompare,
+    /// `Frame` 共享纹理检视器：设置双槽卷帘分割比例（`0.05..=0.95`）。
+    FrameTexSetCompareWipe(f32),
+    /// `Frame` 共享纹理检视器：循环切换 6 种诊断视图。
+    FrameTexCycleDiagnosticMode,
+    /// `Frame` 共享纹理检视器：显式设置诊断视图模式。
+    FrameTexSetDiagnosticMode(unbound_gpu::DiagnosticViewMode),
+    /// `Frame` 共享纹理检视器：切换诊断视图作用面（冻结画布 vs 实时主视口）。
+    FrameTexToggleDiagnosticSurface,
+    /// `Frame` 共享纹理检视器：切换像素十字准星显示。
+    FrameTexToggleCrosshair,
+    /// `Frame` 共享纹理检视器：触发当前阶段纹理异步 PNG 导出。
+    FrameExportPng,
+    /// 在 `Frame` 面板展示非阻断 Toast 轻提示。
+    FrameShowToast(String),
     /// 点击顶部 12 类堆叠条切换分类筛选。
     VramToggleCategoryFilter(VramCategory),
     /// 显式设置分类筛选（`None` 表示全部 12 类）。
@@ -3179,6 +3917,8 @@ pub enum DevToolsSpanSection {
     Perf,
     /// VRAM 页签：底部紧凑属性卡键值行。
     VramProperties,
+    /// Frame 页签：管线检查器与像素历史文本。
+    FrameInspector,
 }
 
 /// 当帧注册的单段可选中文本跨度（用于拖选、双击全选、选区高亮与右键复制）。
@@ -3376,6 +4116,8 @@ pub enum DevToolsContextAction {
     CopyProperty,
     /// 复制当前活动详情页签的全部可读摘要。
     CopyTabSummary,
+    /// 跳转至 `Frame` 面板定位当前 UI 节点对应的绘制事件。
+    LocateInFrame,
 }
 
 impl DevToolsContextAction {
@@ -3400,6 +4142,7 @@ impl DevToolsContextAction {
             Self::CopyValue => strings.menu_copy_value,
             Self::CopyProperty => strings.menu_copy_property,
             Self::CopyTabSummary => strings.menu_copy_tab_summary,
+            Self::LocateInFrame => strings.menu_locate_in_frame,
         }
     }
 }
@@ -3443,8 +4186,8 @@ pub struct DevToolsState {
     pub open: bool,
     /// 面板界面当前语言（由运行时从 `AppContext::locale()` 实时同步）。
     pub locale: DevToolsLocale,
-    /// 是否处于画布元素拾取（Pick）模式。
-    pub pick_mode: bool,
+    /// 全局互斥画布拾取模式（`Off` / `Element` / `Pixel`）。
+    pub pick_mode: DevToolsPickMode,
     /// 3D 爆炸视图是否处于激活态（由宿主每帧同步，驱动工具栏按钮高亮态）。
     pub exploded_view_active: bool,
     /// 当前停靠方向（`Right` / `Bottom` / `Left` / `Undocked`）。
@@ -3573,6 +4316,8 @@ pub struct DevToolsState {
     has_toggled_any: bool,
     /// 显存检查器（`DevToolsPanel::Vram`）独立交互状态。
     pub vram: VramInspectorState,
+    /// 顶层渲染管线帧调试器（`DevToolsPanel::Frame`）独立交互状态。
+    pub frame: FrameInspectorState,
 }
 
 impl Default for DevToolsState {
@@ -3591,7 +4336,7 @@ impl DevToolsState {
         Self {
             open: false,
             locale: DevToolsLocale::EnUs,
-            pick_mode: false,
+            pick_mode: DevToolsPickMode::Off,
             exploded_view_active: false,
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
@@ -3656,6 +4401,7 @@ impl DevToolsState {
             initialized_roots: FxHashSet::default(),
             has_toggled_any: false,
             vram: VramInspectorState::new(),
+            frame: FrameInspectorState::new(),
         }
     }
 
@@ -4104,7 +4850,7 @@ impl DevToolsState {
         self.search_match_index = next_idx;
         let target_key = snapshot.nodes[matches[next_idx]].key;
         self.selected_key = Some(target_key);
-        self.pick_mode = false;
+        self.pick_mode = DevToolsPickMode::Off;
         self.expand_ancestors_of(target_key, &snapshot.nodes);
         true
     }
@@ -4131,7 +4877,7 @@ impl DevToolsState {
         self.search_match_index = prev_idx;
         let target_key = snapshot.nodes[matches[prev_idx]].key;
         self.selected_key = Some(target_key);
-        self.pick_mode = false;
+        self.pick_mode = DevToolsPickMode::Off;
         self.expand_ancestors_of(target_key, &snapshot.nodes);
         true
     }
@@ -4159,12 +4905,12 @@ impl DevToolsState {
             Some(0) => false,
             Some(p) => {
                 self.selected_key = Some(snapshot.nodes[visible[p - 1]].key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 true
             }
             None => {
                 self.selected_key = Some(snapshot.nodes[visible[0]].key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 true
             }
         }
@@ -4184,13 +4930,13 @@ impl DevToolsState {
         match pos {
             Some(p) if p + 1 < visible.len() => {
                 self.selected_key = Some(snapshot.nodes[visible[p + 1]].key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 true
             }
             Some(_) => false,
             None => {
                 self.selected_key = Some(snapshot.nodes[visible[0]].key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 true
             }
         }
@@ -4225,7 +4971,7 @@ impl DevToolsState {
                 let next_node = &snapshot.nodes[next_idx];
                 if next_node.parent_key == Some(selected_key) || next_node.depth > node.depth {
                     self.selected_key = Some(next_node.key);
-                    self.pick_mode = false;
+                    self.pick_mode = DevToolsPickMode::Off;
                     return true;
                 }
             }
@@ -4251,7 +4997,7 @@ impl DevToolsState {
         }
         if let Some(parent_key) = node.parent_key {
             self.selected_key = Some(parent_key);
-            self.pick_mode = false;
+            self.pick_mode = DevToolsPickMode::Off;
             return true;
         }
         false
@@ -4374,7 +5120,11 @@ impl DevToolsState {
     pub fn apply_action(&mut self, action: DevToolsAction, viewport: Vec2) {
         match action {
             DevToolsAction::TogglePick => {
-                self.pick_mode = !self.pick_mode;
+                self.pick_mode = if self.pick_mode == DevToolsPickMode::Element {
+                    DevToolsPickMode::Off
+                } else {
+                    DevToolsPickMode::Element
+                };
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
             }
@@ -4438,7 +5188,7 @@ impl DevToolsState {
             }
             DevToolsAction::Close => {
                 self.open = false;
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 self.search_focused = false;
                 self.style_filter_focused = false;
                 self.console_search_focused = false;
@@ -4454,7 +5204,7 @@ impl DevToolsState {
             }
             DevToolsAction::SelectNode(key) => {
                 self.selected_key = Some(key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
             }
             DevToolsAction::HoverNode(key) => {
                 self.hovered_tree_key = key;
@@ -4527,12 +5277,12 @@ impl DevToolsState {
             }
             DevToolsAction::JumpToEventTarget(node_key) => {
                 self.selected_key = Some(node_key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
             }
             DevToolsAction::CopySourceLoc | DevToolsAction::CopySummary => {}
             DevToolsAction::JumpToViolation(node_key) => {
                 self.selected_key = Some(node_key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
             }
             DevToolsAction::ResizeDelta(delta) => {
                 if delta.is_finite() && self.dock.is_docked() {
@@ -4548,17 +5298,27 @@ impl DevToolsState {
                 self.style_filter_focused = false;
                 self.console_search_focused = false;
                 self.clear_text_selection();
-                if panel != DevToolsPanel::Elements {
-                    self.pick_mode = false;
+                self.frame.search_focused = false;
+                self.frame.history_dropdown_open = false;
+                self.frame.texture.channel_dropdown_open = false;
+                let keep_pick = (panel == DevToolsPanel::Elements
+                    && self.pick_mode == DevToolsPickMode::Element)
+                    || (panel == DevToolsPanel::Frame && self.pick_mode == DevToolsPickMode::Pixel);
+                if !keep_pick {
+                    self.pick_mode = DevToolsPickMode::Off;
                 }
             }
             DevToolsAction::SelectPerfSubView(view) => {
                 self.active_perf_view = view;
                 self.perf_scroll_y = 0.0;
             }
-            DevToolsAction::TogglePerfRecording
-            | DevToolsAction::TriggerFrameCapture
-            | DevToolsAction::RefreshTlsfTopology => {}
+            DevToolsAction::TriggerFrameCapture => {
+                self.active_panel = DevToolsPanel::Frame;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.pick_mode = DevToolsPickMode::Off;
+            }
+            DevToolsAction::TogglePerfRecording | DevToolsAction::RefreshTlsfTopology => {}
             DevToolsAction::SelectCapturedPass(idx) => {
                 if self.selected_capture_pass == Some(idx) {
                     self.selected_capture_pass = None;
@@ -4573,7 +5333,7 @@ impl DevToolsState {
             DevToolsAction::JumpToElementByKey(node_key) => {
                 self.active_panel = DevToolsPanel::Elements;
                 self.selected_key = Some(node_key);
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
             }
@@ -4628,19 +5388,240 @@ impl DevToolsState {
                 self.panel_has_focus = true;
             }
             DevToolsAction::CopyConsoleSelection | DevToolsAction::CopyConsoleAll => {}
-            DevToolsAction::OpenVramInspector { focus_category } => {
+            DevToolsAction::OpenVramInspector {
+                focus_category,
+                focus_resource_id,
+            } => {
                 self.active_panel = DevToolsPanel::Vram;
-                self.pick_mode = false;
+                self.pick_mode = DevToolsPickMode::Off;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
                 self.search_focused = false;
                 self.style_filter_focused = false;
+                self.frame.search_focused = false;
                 self.clear_text_selection();
                 if let Some(cat) = focus_category {
                     self.vram.category_filter = Some(cat);
                     self.vram.expanded_categories.insert(cat);
                     self.vram.initialized_categories.insert(cat);
                 }
+                if let Some(res_id) = focus_resource_id {
+                    self.vram.selection = Some(VramSelection::Resource(res_id));
+                }
+            }
+            DevToolsAction::LocateNodeInFrame(node_key) => {
+                self.selected_key = Some(node_key);
+                self.active_panel = DevToolsPanel::Frame;
+                self.frame.active_tab = FrameInspectorTab::Pipeline;
+                self.pick_mode = DevToolsPickMode::Off;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.context_menu.open = false;
+            }
+            DevToolsAction::SetPickMode(mode) => {
+                self.pick_mode = mode;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+            }
+            DevToolsAction::TogglePixelPick => {
+                if self.pick_mode == DevToolsPickMode::Pixel {
+                    self.pick_mode = DevToolsPickMode::Off;
+                } else {
+                    self.pick_mode = DevToolsPickMode::Pixel;
+                    self.active_panel = DevToolsPanel::Frame;
+                }
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+            }
+            DevToolsAction::FrameTriggerCapture(_) | DevToolsAction::FrameExportPng => {
+                self.frame.history_dropdown_open = false;
+            }
+            DevToolsAction::FrameSelectCapture(capture_id) => {
+                self.frame.selected_capture_id = Some(capture_id);
+                self.frame.selected_event_id = None;
+                self.frame.selected_rt_snapshot = None;
+                self.frame.history_dropdown_open = false;
+                self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameToggleHistoryDropdown => {
+                self.frame.history_dropdown_open = !self.frame.history_dropdown_open;
+                self.frame.texture.channel_dropdown_open = false;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+            }
+            DevToolsAction::FrameSelectEvent(event_id) => {
+                self.frame.selected_event_id = Some(event_id);
+                self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameToggleEventExpand(event_id) => {
+                if !self.frame.collapsed_event_ids.remove(&event_id) {
+                    self.frame.collapsed_event_ids.insert(event_id);
+                }
+            }
+            DevToolsAction::FrameSelectInspectorTab(tab) => {
+                self.frame.active_tab = tab;
+                self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameSelectNarrowTab(tab) => {
+                self.frame.narrow_drawer_tab = tab;
+                self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameSelectRtSnapshot(idx) => {
+                self.frame.selected_rt_snapshot = Some(idx);
+            }
+            DevToolsAction::FrameFocusSearch(focused) => {
+                self.frame.search_focused = focused;
+                if focused {
+                    self.search_focused = false;
+                    self.style_filter_focused = false;
+                    self.console_search_focused = false;
+                    self.vram.search_focused = false;
+                    self.panel_has_focus = true;
+                }
+            }
+            DevToolsAction::FrameSetSearchQuery(query) => {
+                self.frame.search_query = query;
+                self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameClearSearch => {
+                self.frame.search_query.clear();
+                self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FrameSelectPixel(pixel) => {
+                self.frame.selected_pixel = Some(pixel);
+                self.frame.texture.crosshair_pixel = Some(pixel);
+                self.frame.texture.show_crosshair = true;
+                self.frame.active_tab = FrameInspectorTab::Pixel;
+                self.frame.narrow_drawer_tab = FrameNarrowDrawerTab::Pixel;
+                if self.pick_mode == DevToolsPickMode::Pixel {
+                    self.pick_mode = DevToolsPickMode::Off;
+                }
+            }
+            DevToolsAction::FrameClearPixel => {
+                self.frame.selected_pixel = None;
+                self.frame.texture.crosshair_pixel = None;
+            }
+            DevToolsAction::FrameSetLeftSplitRatio(ratio) => {
+                if ratio.is_finite() {
+                    self.frame.left_split_ratio = ratio.clamp(0.18, 0.45);
+                }
+            }
+            DevToolsAction::FrameSetRightSplitRatio(ratio) => {
+                if ratio.is_finite() {
+                    self.frame.right_split_ratio = ratio.clamp(0.22, 0.50);
+                }
+            }
+            DevToolsAction::FrameTexResetFit => {
+                self.frame.texture.reset_fit();
+            }
+            DevToolsAction::FrameTexSetOneToOne => {
+                self.frame.texture.set_one_to_one();
+            }
+            DevToolsAction::FrameTexZoomAt { factor, cursor_rel } => {
+                self.frame.texture.zoom_at(factor, cursor_rel);
+            }
+            DevToolsAction::FrameTexPanDelta(delta) => {
+                self.frame.texture.pan_delta(delta);
+            }
+            DevToolsAction::FrameTexSetChannel(ch) => {
+                self.frame.texture.channel = ch;
+                self.frame.texture.channel_dropdown_open = false;
+            }
+            DevToolsAction::FrameTexToggleChannelDropdown => {
+                self.frame.texture.channel_dropdown_open =
+                    !self.frame.texture.channel_dropdown_open;
+                self.frame.history_dropdown_open = false;
+            }
+            DevToolsAction::FrameTexToggleCheckerboard => {
+                self.frame.texture.checkerboard = !self.frame.texture.checkerboard;
+            }
+            DevToolsAction::FrameTexToggleDepthRemap => {
+                self.frame.texture.depth_range_enabled = !self.frame.texture.depth_range_enabled;
+            }
+            DevToolsAction::FrameTexSetDepthRange { min, max } => {
+                if min.is_finite() && max.is_finite() {
+                    let lo = min.clamp(0.0, 1.0);
+                    let hi = max.clamp(0.0, 1.0);
+                    self.frame.texture.depth_range_min = lo.min(hi);
+                    self.frame.texture.depth_range_max = hi.max(lo + 1e-4).min(1.0);
+                }
+            }
+            DevToolsAction::FrameTexCycleHdrToneMap => {
+                if !self.frame.texture.hdr_enabled {
+                    self.frame.texture.hdr_enabled = true;
+                    self.frame.texture.tone_map = unbound_gpu::HdrToneMapOp::AcesFilmic;
+                } else {
+                    match self.frame.texture.tone_map {
+                        unbound_gpu::HdrToneMapOp::Linear => {
+                            self.frame.texture.tone_map = unbound_gpu::HdrToneMapOp::AcesFilmic;
+                        }
+                        unbound_gpu::HdrToneMapOp::AcesFilmic => {
+                            self.frame.texture.tone_map = unbound_gpu::HdrToneMapOp::AgX;
+                        }
+                        unbound_gpu::HdrToneMapOp::AgX => {
+                            self.frame.texture.tone_map =
+                                unbound_gpu::HdrToneMapOp::KhronosPbrNeutral;
+                        }
+                        unbound_gpu::HdrToneMapOp::KhronosPbrNeutral => {
+                            self.frame.texture.tone_map =
+                                unbound_gpu::HdrToneMapOp::ReinhardExtended;
+                        }
+                        unbound_gpu::HdrToneMapOp::ReinhardExtended => {
+                            self.frame.texture.hdr_enabled = false;
+                            self.frame.texture.tone_map = unbound_gpu::HdrToneMapOp::Linear;
+                        }
+                    }
+                }
+            }
+            DevToolsAction::FrameTexToggleCompare => {
+                self.frame.texture.compare_enabled = !self.frame.texture.compare_enabled;
+            }
+            DevToolsAction::FrameTexSetCompareWipe(ratio) => {
+                self.frame.texture.set_compare_wipe(ratio);
+            }
+            DevToolsAction::FrameTexCycleDiagnosticMode => {
+                self.frame.texture.diagnostic_mode = match self.frame.texture.diagnostic_mode {
+                    unbound_gpu::DiagnosticViewMode::Normal => {
+                        unbound_gpu::DiagnosticViewMode::Overdraw
+                    }
+                    unbound_gpu::DiagnosticViewMode::Overdraw => {
+                        unbound_gpu::DiagnosticViewMode::Wireframe
+                    }
+                    unbound_gpu::DiagnosticViewMode::Wireframe => {
+                        unbound_gpu::DiagnosticViewMode::ClipBounds
+                    }
+                    unbound_gpu::DiagnosticViewMode::ClipBounds => {
+                        unbound_gpu::DiagnosticViewMode::OpaqueCore
+                    }
+                    unbound_gpu::DiagnosticViewMode::OpaqueCore => {
+                        unbound_gpu::DiagnosticViewMode::PassIsolation {
+                            pass_index: self.frame.selected_event_id.unwrap_or(0),
+                        }
+                    }
+                    unbound_gpu::DiagnosticViewMode::PassIsolation { .. } => {
+                        unbound_gpu::DiagnosticViewMode::Normal
+                    }
+                };
+            }
+            DevToolsAction::FrameTexSetDiagnosticMode(mode) => {
+                self.frame.texture.diagnostic_mode = mode;
+            }
+            DevToolsAction::FrameTexToggleDiagnosticSurface => {
+                self.frame.texture.diagnostic_surface = match self.frame.texture.diagnostic_surface
+                {
+                    unbound_gpu::DiagnosticSurface::FrozenCanvas => {
+                        unbound_gpu::DiagnosticSurface::LiveViewport
+                    }
+                    unbound_gpu::DiagnosticSurface::LiveViewport => {
+                        unbound_gpu::DiagnosticSurface::FrozenCanvas
+                    }
+                };
+            }
+            DevToolsAction::FrameTexToggleCrosshair => {
+                self.frame.texture.show_crosshair = !self.frame.texture.show_crosshair;
+            }
+            DevToolsAction::FrameShowToast(msg) => {
+                self.frame.toast = Some((msg, 120));
             }
             DevToolsAction::VramToggleCategoryFilter(cat) => {
                 if self.vram.category_filter == Some(cat) {
@@ -4989,6 +5970,7 @@ impl DevToolsState {
             make(DevToolsContextAction::ToggleBoxModel, true, false),
             make(DevToolsContextAction::ToggleExplodedView, true, false),
             make(DevToolsContextAction::FilterByTag, has_tag, false),
+            make(DevToolsContextAction::LocateInFrame, true, true),
         ];
 
         self.context_menu = DevToolsContextMenuState {
@@ -5104,7 +6086,7 @@ impl DevToolsState {
             return false;
         };
         self.selected_key = Some(parent_key);
-        self.pick_mode = false;
+        self.pick_mode = DevToolsPickMode::Off;
         self.expand_ancestors_of(parent_key, &snapshot.nodes);
         true
     }
@@ -5312,25 +6294,26 @@ mod tests {
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
         DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot,
-        DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsSnapshot, DevToolsState,
-        DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
-        decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
-        devtools_capture_primitive_row_key, devtools_clear_overrides_key,
-        devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
-        devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
-        devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
-        devtools_events_clear_key, devtools_events_pause_key, devtools_exploded_view_button_key,
-        devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
-        devtools_panel_tab_key, devtools_perf_capture_frame_key, devtools_perf_record_key,
-        devtools_perf_refresh_tlsf_key, devtools_perf_scroll_key, devtools_perf_subview_key,
-        devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
-        devtools_search_clear_key, devtools_search_next_key, devtools_search_prev_key,
-        devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
-        devtools_target_window_button_key, devtools_target_window_item_key,
-        devtools_target_window_menu_key, devtools_toggle_box_model_key,
-        devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
-        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
-        devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
+        DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot,
+        DevToolsState, DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView,
+        PseudoStateKind, decode_devtools_key, devtools_capture_pass_row_key,
+        devtools_capture_primitive_jump_key, devtools_capture_primitive_row_key,
+        devtools_clear_overrides_key, devtools_close_button_key, devtools_copy_source_key,
+        devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+        devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+        devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+        devtools_exploded_view_button_key, devtools_force_state_toggle_key,
+        devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
+        devtools_perf_capture_frame_key, devtools_perf_record_key, devtools_perf_refresh_tlsf_key,
+        devtools_perf_scroll_key, devtools_perf_subview_key, devtools_pick_button_key,
+        devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+        devtools_search_next_key, devtools_search_prev_key, devtools_splitter_handle_key,
+        devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
+        devtools_target_window_item_key, devtools_target_window_menu_key,
+        devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
+        devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
+        devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
+        encode_devtools_key, is_devtools_key,
     };
     use rustc_hash::FxHashSet;
     use unbound_math::{Rect, Vec2};
@@ -6000,11 +6983,11 @@ mod tests {
         state.open = true;
 
         state.apply_action(DevToolsAction::TogglePick, viewport);
-        assert!(state.pick_mode);
+        assert_eq!(state.pick_mode, DevToolsPickMode::Element);
 
         state.apply_action(DevToolsAction::SelectNode(99), viewport);
         assert_eq!(state.selected_key, Some(99));
-        assert!(!state.pick_mode);
+        assert_eq!(state.pick_mode, DevToolsPickMode::Off);
 
         state.apply_action(DevToolsAction::HoverNode(Some(77)), viewport);
         assert_eq!(state.hovered_tree_key, Some(77));
@@ -6040,7 +7023,7 @@ mod tests {
 
         state.apply_action(DevToolsAction::Close, viewport);
         assert!(!state.open);
-        assert!(!state.pick_mode);
+        assert_eq!(state.pick_mode, DevToolsPickMode::Off);
         assert!(!state.search_focused);
         assert!(!state.resizing);
         assert_eq!(state.hovered_tree_key, None);
@@ -6291,13 +7274,13 @@ mod tests {
         assert_eq!(state.active_panel, DevToolsPanel::Elements);
         assert_eq!(state.active_perf_view, PerformanceSubView::Timeline);
 
-        state.pick_mode = true;
+        state.pick_mode = DevToolsPickMode::Element;
         state.apply_action(
             DevToolsAction::SelectPanel(DevToolsPanel::Performance),
             viewport,
         );
         assert_eq!(state.active_panel, DevToolsPanel::Performance);
-        assert!(!state.pick_mode);
+        assert_eq!(state.pick_mode, DevToolsPickMode::Off);
 
         state.perf_scroll_y = 120.0;
         state.apply_action(
@@ -6307,10 +7290,7 @@ mod tests {
         assert_eq!(state.active_perf_view, PerformanceSubView::MemoryVram);
         assert_eq!(state.perf_scroll_y, 0.0);
 
-        state.apply_action(
-            DevToolsAction::SelectPerfSubView(PerformanceSubView::FrameCapture),
-            viewport,
-        );
+        state.apply_action(DevToolsAction::SelectPanel(DevToolsPanel::Frame), viewport);
         state.apply_action(DevToolsAction::SelectCapturedPass(1), viewport);
         assert_eq!(state.selected_capture_pass, Some(1));
         state.apply_action(DevToolsAction::SelectCapturedPrimitive(7), viewport);

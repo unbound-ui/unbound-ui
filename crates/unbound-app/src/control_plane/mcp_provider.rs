@@ -21,9 +21,16 @@ use super::protocol::{
     PerfDiffRequest, PerfRecordStartRequest, PerfVramResourcesQuery, ReproBundle, ResizeRequest,
     SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowTarget,
 };
+use super::render_protocol::{
+    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, RenderCaptureApiRequest, RenderDiffCapturesRequest,
+    RenderErrorPayload, RenderInspectEventRequest, RenderListEventsRequest,
+    RenderPixelHistoryRequest, RenderReadbackFormat, RenderReadbackTargetRequest,
+    RenderSetDiagnosticModeRequest,
+};
 use super::server::{
-    GatewayState, execute_on_window, execute_screenshot, extract_screenshot_scope,
-    extract_window_target, list_commands_with_custom, try_call_gateway_extension,
+    GatewayState, execute_on_window, execute_screenshot, extract_optional_window_target,
+    extract_screenshot_scope, extract_window_target, list_commands_with_custom,
+    try_call_gateway_extension,
 };
 
 /// `unbound-app` 原生底层 UI 控制面工具提供者。
@@ -419,16 +426,6 @@ fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
             false,
         ),
         ui_spec_annotated(
-            "perf_capture_frame",
-            "Capture a deterministic CPU-side FrameCaptureSnapshot from the frozen host scene or queue a capture for the next frame",
-            json!({
-                "type": "object",
-                "properties": { "window": { "type": "string" } }
-            }),
-            false,
-            false,
-        ),
-        ui_spec_annotated(
             "perf_diff",
             "Save a named performance baseline or compute a deterministic PerformanceDiffReport against a saved baseline",
             json!({
@@ -452,17 +449,154 @@ fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
         ),
         ui_spec_annotated(
             "devtools_navigate",
-            "Control DevTools open state, top-level panel, performance sub-view, and optional node or primitive highlighting",
+            "Control DevTools open state, top-level panel (including Frame), performance sub-view, and optional node, primitive, or Frame capture/event/pixel linking",
             json!({
                 "type": "object",
                 "properties": {
                     "window": { "type": "string" },
                     "open": { "type": "boolean" },
-                    "panel": { "type": "string", "enum": ["elements", "console", "performance", "vram"] },
-                    "perfView": { "type": "string", "enum": ["timeline", "memoryVram", "frameCapture"] },
+                    "panel": { "type": "string", "enum": ["elements", "console", "performance", "frame", "vram"] },
+                    "perfView": { "type": "string", "enum": ["timeline", "memoryVram"] },
                     "highlightNodeKey": { "type": "integer" },
-                    "highlightPrimitive": { "type": "integer" }
+                    "highlightPrimitive": { "type": "integer" },
+                    "captureId": { "type": "integer", "minimum": 1 },
+                    "eventId": { "type": "integer", "minimum": 0 },
+                    "pixel": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0 },
+                        "minItems": 2,
+                        "maxItems": 2
+                    }
                 }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_capture",
+            "Trigger a single-frame GPU render pipeline capture and return a compact summary (<= 8 KiB) with captureId, pass overview, and warnings without inlining event details or Base64 pixels",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["inspect", "timing_only"] },
+                    "includeDevtools": { "type": "boolean" },
+                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 5000 }
+                }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_list_captures",
+            "List active render captures stored in the target window's RenderCaptureStore with size, age, pin status, and GPU availability",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" }
+                }
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_list_events",
+            "List Pass/Event summaries for a render capture with optional passKind/label filters and pagination (limit capped at 200)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "captureId": { "type": "integer", "minimum": 1 },
+                    "kind": { "type": "string" },
+                    "parentId": { "type": "integer", "minimum": 0 },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["captureId"]
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_inspect_event",
+            "Inspect a single Pass/Event in a render capture including pipeline state, descriptor bindings, external resources, warnings, and optional paginated primitives (limit capped at 50)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "captureId": { "type": "integer", "minimum": 1 },
+                    "eventId": { "type": "integer", "minimum": 0 },
+                    "includePrimitives": { "type": "boolean" },
+                    "primitiveOffset": { "type": "integer", "minimum": 0 },
+                    "primitiveLimit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["captureId", "eventId"]
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_pixel_history",
+            "Query pixel history at host-content physical coordinates (x, y) deducting docked DevTools offset (maxEntries capped at 128)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "captureId": { "type": "integer", "minimum": 1 },
+                    "x": { "type": "integer", "minimum": 0 },
+                    "y": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 128 }
+                },
+                "required": ["captureId", "x", "y"]
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_readback_target",
+            "Read back statistical metrics (min/max/mean/nonZeroRatio/nanInfCount/sha256) of a captured render target; defaults to server-generated private png_path (disabled in CrossDeviceHttp) or bounded inline_png (maxDim <= 512)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "captureId": { "type": "integer", "minimum": 1 },
+                    "eventId": { "type": "integer", "minimum": 0 },
+                    "target": { "type": "string", "enum": ["color", "depth"] },
+                    "format": { "type": "string", "enum": ["png_path", "stats_only", "inline_png"] },
+                    "maxDim": { "type": "integer", "minimum": 1, "maximum": 512 }
+                },
+                "required": ["captureId"]
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_diff_captures",
+            "Diff two render captures from the same window across pass structure, GPU/CPU timing, primitive counts, and Indirect draw counts",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "baseCaptureId": { "type": "integer", "minimum": 1 },
+                    "targetCaptureId": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["baseCaptureId", "targetCaptureId"]
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "render_set_diagnostic_mode",
+            "Switch render diagnostic visualization mode (normal, overdraw, clip_bounds, wireframe, opaque_core, pass_isolation) on the live viewport or frozen canvas",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["normal", "overdraw", "wireframe", "clip_bounds", "opaque_core", "pass_isolation"] },
+                    "passIndex": { "type": "integer", "minimum": 0 },
+                    "surface": { "type": "string", "enum": ["live_viewport", "frozen_canvas"] }
+                },
+                "required": ["mode"]
             }),
             false,
             false,
@@ -730,7 +864,6 @@ fn call_ui_control_tool(
             )
         }
         "perf_record_stop" => mcp_window_call(state, &target, BridgeCommand::PerfRecordStop),
-        "perf_capture_frame" => mcp_window_call(state, &target, BridgeCommand::PerfCaptureFrame),
         "perf_diff" => {
             let request: PerfDiffRequest = serde_json::from_value(args).map_err(|e| {
                 JsonRpcError::invalid_params(format!("invalid perf diff request: {e}"))
@@ -781,10 +914,171 @@ fn call_ui_control_tool(
             Ok(ToolCallResult::json(&json!({ "cleared": true })))
         }
         "devtools_navigate" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
             let request: DevToolsNavigateRequest = serde_json::from_value(args).map_err(|e| {
                 JsonRpcError::invalid_params(format!("invalid devtools navigate request: {e}"))
             })?;
-            mcp_window_call(state, &target, BridgeCommand::DevToolsNavigate(request))
+            let entry = if let Some(cid) = request.capture_id {
+                match state.resolve_capture_window(explicit_window.as_ref(), cid) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(mcp_render_error(&err)),
+                }
+            } else {
+                let win_target = explicit_window.unwrap_or(WindowTarget::Main);
+                match state.resolve_render_window(&win_target) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(ToolCallResult::error(err)),
+                }
+            };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::DevToolsNavigate(request),
+            )))
+        }
+        "render_capture" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderCaptureApiRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid render capture request: {e}"))
+            })?;
+            let win_target = explicit_window.unwrap_or(WindowTarget::Focused);
+            let entry = match state.resolve_render_window(&win_target) {
+                Ok(e) => e,
+                Err(err) => return Ok(ToolCallResult::error(err)),
+            };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderCapture {
+                    request,
+                    test_injectors_enabled: state.test_injectors_enabled(),
+                    offscreen: state.offscreen,
+                },
+            )))
+        }
+        "render_list_captures" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let win_target = explicit_window.unwrap_or(WindowTarget::Focused);
+            let entry = match state.resolve_render_window(&win_target) {
+                Ok(e) => e,
+                Err(err) => return Ok(ToolCallResult::error(err)),
+            };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderListCaptures,
+            )))
+        }
+        "render_list_events" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderListEventsRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid render list events request: {e}"))
+            })?;
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(mcp_render_error(&err)),
+                };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderListEvents(request),
+            )))
+        }
+        "render_inspect_event" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderInspectEventRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid render inspect event request: {e}"))
+            })?;
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(mcp_render_error(&err)),
+                };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderInspectEvent(request),
+            )))
+        }
+        "render_pixel_history" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderPixelHistoryRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid render pixel history request: {e}"))
+            })?;
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(mcp_render_error(&err)),
+                };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderPixelHistory(request),
+            )))
+        }
+        "render_readback_target" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderReadbackTargetRequest =
+                serde_json::from_value(args).map_err(|e| {
+                    JsonRpcError::invalid_params(format!(
+                        "invalid render readback target request: {e}"
+                    ))
+                })?;
+            if state.is_cross_device_http() && request.format == RenderReadbackFormat::PngPath {
+                return Ok(mcp_render_error(&RenderErrorPayload::new(
+                    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE,
+                    "render_readback_target format `png_path` is disabled in CrossDeviceHttp mode; use `stats_only` or `inline_png`",
+                )));
+            }
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => return Ok(mcp_render_error(&err)),
+                };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderReadbackTarget(request),
+            )))
+        }
+        "render_diff_captures" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderDiffCapturesRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid render diff captures request: {e}"))
+            })?;
+            let entry = match state.resolve_diff_window(
+                explicit_window.as_ref(),
+                request.base_capture_id,
+                request.target_capture_id,
+            ) {
+                Ok(e) => e,
+                Err(err) => return Ok(mcp_render_error(&err)),
+            };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderDiffCaptures(request),
+            )))
+        }
+        "render_set_diagnostic_mode" => {
+            let explicit_window = extract_optional_window_target(&args, None)
+                .map_err(JsonRpcError::invalid_params)?;
+            let request: RenderSetDiagnosticModeRequest =
+                serde_json::from_value(args).map_err(|e| {
+                    JsonRpcError::invalid_params(format!(
+                        "invalid render diagnostic mode request: {e}"
+                    ))
+                })?;
+            let win_target = explicit_window.unwrap_or(WindowTarget::Focused);
+            let entry = match state.resolve_render_window(&win_target) {
+                Ok(e) => e,
+                Err(err) => return Ok(ToolCallResult::error(err)),
+            };
+            Ok(mcp_render_result(state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderSetDiagnosticMode(request),
+            )))
         }
         "export_repro" => {
             let steps = state
@@ -881,4 +1175,17 @@ pub(crate) fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, S
         return Ok(ClipboardRequest::Read);
     }
     serde_json::from_value(body).map_err(|e| e.to_string())
+}
+
+fn mcp_render_error(err: &RenderErrorPayload) -> ToolCallResult {
+    let text = serde_json::to_string_pretty(err)
+        .unwrap_or_else(|_| format!("{}: {}", err.code, err.error));
+    ToolCallResult::error(text)
+}
+
+fn mcp_render_result(result: Result<Value, Box<RenderErrorPayload>>) -> ToolCallResult {
+    match result {
+        Ok(val) => ToolCallResult::json(&val),
+        Err(err) => mcp_render_error(&err),
+    }
 }

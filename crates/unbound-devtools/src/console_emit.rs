@@ -1166,6 +1166,11 @@ where
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            preview_slots: [None, None],
+            preview_primitive_indices: [None, None],
+            frame_events_content_height: 0.0,
+            frame_inspector_content_height: 0.0,
+            frame_layout: None,
             focus_payload: super::FocusPayload::new(),
         };
     }
@@ -1346,6 +1351,11 @@ where
         context_menu_item_rects: Vec::new(),
         vram_preview_binding: None,
         vram_preview_primitive_index: None,
+        preview_slots: [None, None],
+        preview_primitive_indices: [None, None],
+        frame_events_content_height: 0.0,
+        frame_inspector_content_height: 0.0,
+        frame_layout: None,
         focus_payload,
     }
 }

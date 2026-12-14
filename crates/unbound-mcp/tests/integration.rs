@@ -894,3 +894,158 @@ fn http_server_rejects_oversized_header_lines_and_too_many_headers() {
     let _ = stream.read_to_string(&mut resp);
     assert!(resp.starts_with("HTTP/1.1 400 Bad Request"));
 }
+
+#[test]
+fn cross_device_http_blocks_render_readback_png_path_and_allows_stats_only() {
+    struct DummyReadbackProvider;
+
+    impl ToolProvider for DummyReadbackProvider {
+        fn provider_id(&self) -> &str {
+            "render"
+        }
+
+        fn namespace(&self) -> Option<&str> {
+            Some("render")
+        }
+
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            vec![McpToolSpec::new(
+                "render_readback_target",
+                "Read back captured render target",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "captureId": { "type": "integer" },
+                        "format": { "type": "string" }
+                    },
+                    "required": ["captureId"]
+                }),
+                McpCapabilityTier::UiControl,
+            )]
+        }
+
+        fn call_tool(
+            &self,
+            name: &str,
+            arguments: Value,
+        ) -> Result<ToolCallResult, unbound_mcp::JsonRpcError> {
+            if name == "render_readback_target" {
+                return Ok(ToolCallResult::json(&json!({
+                    "ok": true,
+                    "format": arguments.get("format").cloned().unwrap_or(json!("png_path"))
+                })));
+            }
+            Err(unbound_mcp::JsonRpcError::method_not_found(name))
+        }
+    }
+
+    let registry = Arc::new(McpToolRegistry::new());
+    registry
+        .register_provider(Arc::new(DummyReadbackProvider))
+        .expect("register DummyReadbackProvider");
+    let policy = McpPolicyStore::new(McpPolicy::allow_all_builtin());
+    let dispatcher = Arc::new(McpDispatcher::new(
+        ServerInfo::new("render-guard-test", "0.1.0"),
+        registry,
+        policy,
+    ));
+
+    let token = "cross-device-test-token-1502";
+    let cfg = McpHttpConfig::cross_device(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    let server = McpHttpServer::start(cfg, dispatcher, TokenStore::with_token(token))
+        .expect("start cross-device server");
+    let addr = server.local_addr();
+    let host = addr.to_string();
+    let auth = format!("Bearer {token}");
+
+    // 1. 默认省略 format（即 png_path）必须被 CrossDeviceHttp 拦截并返回 PNG_PATH_DISABLED_CROSS_DEVICE。
+    let default_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {
+            "name": "render_readback_target",
+            "arguments": { "captureId": 1 }
+        }
+    }))
+    .expect("serialize default call");
+    let resp_default = send_raw_http(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        Some(&default_body),
+    );
+    assert_eq!(resp_default.status, 200);
+    let parsed_default: Value = serde_json::from_slice(&resp_default.body).expect("parse default");
+    assert_eq!(parsed_default["error"]["code"], -32003);
+    assert_eq!(
+        parsed_default["error"]["data"]["code"],
+        unbound_mcp::CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE
+    );
+
+    // 2. 显式传入 format="png_path" 同样被拦截。
+    let explicit_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": {
+            "name": "render_readback_target",
+            "arguments": { "captureId": 1, "format": "png_path" }
+        }
+    }))
+    .expect("serialize explicit call");
+    let resp_explicit = send_raw_http(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        Some(&explicit_body),
+    );
+    let parsed_explicit: Value =
+        serde_json::from_slice(&resp_explicit.body).expect("parse explicit");
+    assert_eq!(parsed_explicit["error"]["code"], -32003);
+    assert_eq!(
+        parsed_explicit["error"]["data"]["code"],
+        unbound_mcp::CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE
+    );
+
+    // 3. format="stats_only" 与 format="inline_png" 放行。
+    for fmt in ["stats_only", "inline_png"] {
+        let ok_body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "render_readback_target",
+                "arguments": { "captureId": 1, "format": fmt }
+            }
+        }))
+        .expect("serialize allowed call");
+        let resp_ok = send_raw_http(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Host", &host),
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+            ],
+            Some(&ok_body),
+        );
+        let parsed_ok: Value = serde_json::from_slice(&resp_ok.body).expect("parse allowed");
+        assert_ne!(
+            parsed_ok["result"]["isError"],
+            json!(true),
+            "format={fmt} should be allowed in CrossDeviceHttp"
+        );
+    }
+}

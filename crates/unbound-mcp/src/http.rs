@@ -19,6 +19,59 @@ use tracing::{debug, warn};
 
 use crate::auth::{HttpAuthPolicy, NetworkExposureMode, TokenStore, TransportPeerKind};
 use crate::dispatcher::McpDispatcher;
+use crate::protocol::{JsonRpcError, jsonrpc_err_response};
+
+/// 跨设备 HTTP 监听模式下拦截 `render_readback_target` 暴露本机 `png_path` 路径时返回的错误码。
+pub const CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE: &str = "PNG_PATH_DISABLED_CROSS_DEVICE";
+
+/// 判断指定 MCP 工具调用在跨设备模式下是否会暴露本机 `png_path` 绝对路径。
+///
+/// `render_readback_target` 默认格式为 `png_path`（省略 `format` 时亦按 `png_path` 处理），
+/// 在跨设备 HTTP 模式下默认禁止该格式以防止泄露宿主机本地绝对路径。
+#[must_use]
+pub fn is_cross_device_blocked_readback(tool_name: &str, arguments: &Value) -> bool {
+    if tool_name != "render_readback_target" {
+        return false;
+    }
+    match arguments.get("format").and_then(Value::as_str) {
+        None => true,
+        Some(fmt) => matches!(
+            fmt.to_ascii_lowercase().as_str(),
+            "png_path" | "pngpath" | "png-path"
+        ),
+    }
+}
+
+/// 在跨设备 HTTP 模式下对原始 JSON-RPC `tools/call` 请求体实施本机 `png_path` 路径防泄露拦截。
+fn intercept_cross_device_readback(body: &[u8]) -> Option<Value> {
+    let req: Value = serde_json::from_slice(body).ok()?;
+    let obj = req.as_object()?;
+    if obj.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let id = obj.get("id")?.clone();
+    let params = obj.get("params")?.as_object()?;
+    let name = params.get("name")?.as_str()?;
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !is_cross_device_blocked_readback(name, &args) {
+        return None;
+    }
+    let err = JsonRpcError::new(
+        -32003,
+        format!(
+            "{CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE}: render_readback_target format `png_path` is disabled in CrossDeviceHttp mode; use `stats_only` or `inline_png`"
+        ),
+    )
+    .with_data(json!({
+        "code": CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE,
+        "tool": name,
+        "allowedFormats": ["stats_only", "inline_png"],
+    }));
+    Some(jsonrpc_err_response(id, &err))
+}
 
 /// 默认最大 HTTP 请求体大小（16 MiB）。
 pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -424,7 +477,13 @@ fn handle_http_connection<S: Read + Write>(
         match req.method.as_str() {
             "POST" => {
                 let wants_sse = prefers_sse(req.headers.get("accept").map(String::as_str));
-                match shared.dispatcher.handle_bytes(&req.body) {
+                let response = if shared.auth_policy.exposure == NetworkExposureMode::CrossDevice {
+                    intercept_cross_device_readback(&req.body)
+                        .or_else(|| shared.dispatcher.handle_bytes(&req.body))
+                } else {
+                    shared.dispatcher.handle_bytes(&req.body)
+                };
+                match response {
                     Some(val) if wants_sse => {
                         let payload =
                             serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned());

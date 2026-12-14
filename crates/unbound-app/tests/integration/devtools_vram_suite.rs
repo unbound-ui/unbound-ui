@@ -140,6 +140,7 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
     // 3. 切换至 VRAM 面板并渲染，触发 L1 采集。
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::OpenVramInspector {
+            focus_resource_id: None,
             focus_category: None,
         },
         Vec2::new(1080.0, 700.0),
@@ -260,6 +261,7 @@ fn l3_vram_undocked_slot_binding_wait_unbind_and_frozen_stale_degradation() {
 
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::OpenVramInspector {
+            focus_resource_id: None,
             focus_category: None,
         },
         Vec2::new(1080.0, 700.0),
@@ -371,6 +373,7 @@ fn l3_vram_async_offscreen_blit_png_export_writes_valid_png() {
 
     harness.runtime_mut().dispatch_devtools_action(
         DevToolsAction::OpenVramInspector {
+            focus_resource_id: None,
             focus_category: None,
         },
         Vec2::new(1080.0, 700.0),
@@ -872,6 +875,7 @@ mod control_plane_vram_tests {
                 perf_view: None,
                 highlight_node_key: None,
                 highlight_primitive: None,
+                ..DevToolsNavigateRequest::default()
             })
             .expect("serialize DevToolsNavigateRequest");
             let (st, nav_body) = raw_http_request(

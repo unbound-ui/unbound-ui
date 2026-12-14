@@ -106,7 +106,7 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         meta: false,
     };
     harness.key_tap(AppKey::Character('c'), ctrl_shift);
-    assert!(harness.runtime().devtools_state().pick_mode);
+    assert!(harness.runtime().devtools_state().pick_mode.is_active());
 
     harness.click(btn_rect.center());
     assert_eq!(
@@ -114,7 +114,7 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         Some(TARGET_BTN_KEY),
         "Pick click must select target button"
     );
-    assert!(!harness.runtime().devtools_state().pick_mode);
+    assert!(!harness.runtime().devtools_state().pick_mode.is_active());
     assert_eq!(
         harness.runtime().state().clicks,
         0,

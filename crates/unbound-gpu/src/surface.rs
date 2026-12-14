@@ -435,6 +435,8 @@ pub struct AcquiredImage {
     ///
     /// 渲染提交在访问该图像前必须等待此信号量。
     pub available: vk::Semaphore,
+    /// 该交换链图像是否支持 `TRANSFER_SRC`（如 Wayland / WSLg 不支持时为 `false`，Inspect 走离屏镜像兜底）。
+    pub supports_transfer_src: bool,
     /// 该图像的渲染提交完成后必须触发的信号量。
     ///
     /// 每张交换链图像独占一个“渲染完成”信号量。不能复用单个全局信号量：
@@ -696,6 +698,7 @@ pub struct Swapchain {
     /// 轮转池中下一个可用的信号量索引。
     next_semaphore: usize,
     format: vk::Format,
+    supports_transfer_src: bool,
     color_space: vk::ColorSpaceKHR,
     /// 创建时实际采用的合成方式（请求不受支持时已回退为不透明）。
     composite_alpha: CompositeAlphaMode,
@@ -907,6 +910,8 @@ impl Swapchain {
             }
         }
 
+        let image_usage = resolve_swapchain_image_usage(capabilities.supported_usage_flags);
+        let supports_transfer_src = image_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let mut create_info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface.handle())
             .min_image_count(image_count)
@@ -914,9 +919,7 @@ impl Swapchain {
             .image_color_space(chosen.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(resolve_swapchain_image_usage(
-                capabilities.supported_usage_flags,
-            ))
+            .image_usage(image_usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .queue_family_indices(&queue_family_indices)
             .pre_transform(capabilities.current_transform)
@@ -1013,6 +1016,7 @@ impl Swapchain {
             render_finished_semaphores,
             next_semaphore: 0,
             format: chosen.format,
+            supports_transfer_src,
             color_space: chosen.color_space,
             composite_alpha,
             next_index: 0,
@@ -1206,6 +1210,12 @@ impl Swapchain {
     ///
     /// # Errors
     /// 透传 Vulkan 错误（含表面丢失）。
+    /// 当前交换链图像是否支持 `TRANSFER_SRC` 直接拷图。
+    #[must_use]
+    pub const fn supports_transfer_src(&self) -> bool {
+        self.supports_transfer_src
+    }
+
     pub fn acquire(&mut self, timeout_ns: u64) -> Result<AcquiredImage, GpuError> {
         match self.acquire_outcome(timeout_ns)? {
             AcquireOutcome::Ready { image, .. } => Ok(image),
@@ -1254,6 +1264,7 @@ impl Swapchain {
                         available: semaphore,
                         image: self.images[index as usize],
                         format: self.format,
+                        supports_transfer_src: self.supports_transfer_src,
                         render_finished: self.render_finished_semaphores[slot],
                     },
                     suboptimal,

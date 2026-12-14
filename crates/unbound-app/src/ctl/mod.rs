@@ -4,6 +4,14 @@
 //! 当首个命令行参数为 `ctl` 时，直接跳过窗口创建与 GPU 初始化，作为轻量 CLI 客户端
 //! 读取用户私有运行时目录中的实例发现清单并操控运行中的同应用主实例。
 
+mod render_cli;
+
+pub use render_cli::{
+    parse_render_capture_args, parse_render_diag_args, parse_render_diff_args,
+    parse_render_events_args, parse_render_inspect_args, parse_render_pixel_args,
+    parse_render_readback_args,
+};
+
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -16,8 +24,8 @@ use crate::control_plane::{
     ClipboardOutcome, ClipboardRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
     DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
-    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse,
-    PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
+    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfDiffAction,
+    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
     PerfRecordStopResponse, PerfSnapshotResponse, PerfVramResourcesResponse,
     PerformanceSubViewTarget, ResizeOutcome, ResizeRequest, TreeSnapshot, WindowSummary,
     decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
@@ -664,6 +672,9 @@ fn execute_ctl_subcommand(
         }
         "devtools" => {
             execute_devtools_subcommand(endpoint, opts, tail)?;
+        }
+        "render" => {
+            render_cli::execute_render_subcommand(endpoint, opts, tail)?;
         }
         "console" => {
             execute_console_subcommand(endpoint, opts, tail)?;
@@ -1848,35 +1859,6 @@ fn execute_perf_subcommand(
                 }
             }
         }
-        "capture-frame" => {
-            let mut body = json!({});
-            if let Some(ref w) = opts.window {
-                body["window"] = json!(w);
-            }
-            let val = http_call(endpoint, "POST", "/perf/capture-frame", Some(&body))?;
-            if opts.json {
-                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
-            } else {
-                let resp: PerfCaptureFrameResponse = serde_json::from_value(val)
-                    .map_err(|e| format!("invalid perf capture-frame response: {e}"))?;
-                match resp.capture {
-                    Some(c) => println!(
-                        "frame_id={} viewport={:.0}x{:.0} total={} visible={} culled={} draws={} indirect={} passes={} max_overdraw={}",
-                        c.frame_id,
-                        c.viewport[0],
-                        c.viewport[1],
-                        c.total_primitives,
-                        c.visible_primitives,
-                        c.culled_primitives,
-                        c.recorded_draw_calls,
-                        c.indirect_draw_runs,
-                        c.passes.len(),
-                        c.overdraw.max_overdraw,
-                    ),
-                    None => println!("pending"),
-                }
-            }
-        }
         "diff" => {
             let req = parse_perf_diff_args(flags).map_err(CtlCallError::from)?;
             let mut body = serde_json::to_value(&req)
@@ -1995,7 +1977,7 @@ fn execute_perf_subcommand(
         }
         _ => {
             return Err(CtlCallError::from(
-                "usage: ctl perf <snapshot|memory|vram|record-start|record-stop|capture-frame|diff> [flags...]"
+                "usage: ctl perf <snapshot|memory|vram|record-start|record-stop|diff> [flags...]"
                     .to_owned(),
             ));
         }
@@ -2087,7 +2069,7 @@ fn execute_devtools_subcommand(
     let sub = tail.first().map(String::as_str).unwrap_or("");
     if sub != "navigate" {
         return Err(CtlCallError::from(
-            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance|vram>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]" 
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance|frame|vram>] [--perf-view <timeline|memory-vram>] [--highlight-node <id>] [--highlight-primitive <idx>] [--capture-id <id>] [--event-id <id>] [--pixel <x,y>]" 
                 .to_owned(),
         ));
     }
@@ -2283,10 +2265,11 @@ pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateR
                     "elements" => DevToolsPanelTarget::Elements,
                     "console" => DevToolsPanelTarget::Console,
                     "performance" | "perf" => DevToolsPanelTarget::Performance,
+                    "frame" => DevToolsPanelTarget::Frame,
                     "vram" => DevToolsPanelTarget::Vram,
                     _ => {
                         return Err(format!(
-                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, `performance`, or `vram`)"
+                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, `performance`, `frame`, or `vram`)"
                         ));
                     }
                 });
@@ -2301,12 +2284,9 @@ pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateR
                     "memory-vram" | "memory_vram" | "memoryvram" => {
                         PerformanceSubViewTarget::MemoryVram
                     }
-                    "frame-capture" | "frame_capture" | "framecapture" => {
-                        PerformanceSubViewTarget::FrameCapture
-                    }
                     _ => {
                         return Err(format!(
-                            "invalid `--perf-view` value `{raw}` (expected `timeline`, `memory-vram`, or `frame-capture`)"
+                            "invalid `--perf-view` value `{raw}` (expected `timeline` or `memory-vram`)"
                         ));
                     }
                 });
@@ -2330,6 +2310,44 @@ pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateR
                     .parse::<u32>()
                     .map_err(|_| format!("invalid `--highlight-primitive` value `{raw}`"))?;
                 req.highlight_primitive = Some(prim);
+                idx += 2;
+            }
+            "--capture-id" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--capture-id`".to_owned())?;
+                let cid = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--capture-id` value `{raw}`"))?;
+                req.capture_id = Some(cid);
+                idx += 2;
+            }
+            "--event-id" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--event-id`".to_owned())?;
+                let eid = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid `--event-id` value `{raw}`"))?;
+                req.event_id = Some(eid);
+                idx += 2;
+            }
+            "--pixel" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--pixel`".to_owned())?;
+                let (xs, ys) = raw
+                    .split_once(',')
+                    .ok_or_else(|| format!("invalid `--pixel` value `{raw}` (expected `x,y`)"))?;
+                let x = xs
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid `--pixel` x coordinate `{raw}`"))?;
+                let y = ys
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid `--pixel` y coordinate `{raw}`"))?;
+                req.pixel = Some([x, y]);
                 idx += 2;
             }
             other => {
@@ -2786,8 +2804,9 @@ fn print_usage() {
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\
-         \x20 perf <snapshot|memory|vram|record-start|record-stop|capture-frame|diff> [flags...]\n\
-         \x20 devtools navigate [--open|--close] [--panel <elements|performance|vram>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]\n\
+         \x20 perf <snapshot|memory|vram|record-start|record-stop|diff> [flags...]\n\
+          render <capture|list|events|inspect|pixel|readback|diff|diag> [flags...]\n\
+         \x20 devtools navigate [--open|--close] [--panel <elements|console|performance|frame|vram>] [--perf-view <timeline|memory-vram>] [--highlight-node <id>] [--highlight-primitive <idx>] [--capture-id <id>] [--event-id <id>] [--pixel <x,y>]\n\
          \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
 }
