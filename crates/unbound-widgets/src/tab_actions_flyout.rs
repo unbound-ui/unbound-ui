@@ -1477,8 +1477,8 @@ mod tests {
 
     #[test]
     fn flyout_uses_surface_chrome_overlay_and_responds_to_surface_style() {
-        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use unbound_theme::ThemeKind;
 
         let mut state = TabActionsFlyoutState::new();

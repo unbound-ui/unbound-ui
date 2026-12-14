@@ -2,7 +2,7 @@
 //!
 //! 工具栏刻意设计为单*行*互斥工具加缩放读数。可滚动或嵌套的工具面板每次都需二次查找；
 //! 单行布局只需记忆一次。底板材质统一经由 [`crate::surface_chrome::SurfaceChrome::overlay`]
-//! 解析并响应全局 `SurfaceStyle` 与高对比/无透明降级，可通过 [`emit_canvas_toolbar_overlay`]
+//! 解析并响应全局 `SurfaceStyle` 与高对比/无透明降级，可通过 [`build_canvas_toolbar_overlay`]
 //! 挂载至非阻断 `OverlaySurface::floating_chrome` 浮层通道并接入分层避让。
 
 use accesskit::Role;
@@ -283,7 +283,8 @@ impl CanvasToolbarDesc {
         if desired.width() <= 0.0 || desired.height() <= 0.0 || exclusions.is_empty() {
             return desired;
         }
-        let config = AvoidanceLayoutConfig::from_viewport(self.viewport, 8.0)
+        let config = AvoidanceLayoutConfig::new(self.viewport)
+            .with_safe_insets(8.0, 8.0, 8.0, 8.0)
             .with_exclusion_rects(exclusions.iter().copied());
         let item = self.avoidance_item(node, 0);
         let solution = LayeredAvoidanceSolver::solve(&config, &[item]);
@@ -478,19 +479,19 @@ pub fn emit_canvas_toolbar(
 /// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`]（`OverlayKind::FloatingChrome` /
 /// `ZBand::WindowOverlay`），底板统一经由 `SurfaceChrome::overlay` 解析。
 #[must_use]
-pub fn emit_canvas_toolbar_overlay(
+pub fn build_canvas_toolbar_overlay(
     node: u64,
     desc: &CanvasToolbarDesc,
     state: &CanvasToolbarState,
     glyphs: &[GlyphQuad],
     control: ControlState,
 ) -> CanvasToolbarOutput {
-    emit_canvas_toolbar_overlay_avoiding(node, desc, state, glyphs, control, &[])
+    build_canvas_toolbar_overlay_avoiding(node, desc, state, glyphs, control, &[])
 }
 
 /// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`] 并结合分层避让避开给定排除矩形。
 #[must_use]
-pub fn emit_canvas_toolbar_overlay_avoiding(
+pub fn build_canvas_toolbar_overlay_avoiding(
     node: u64,
     desc: &CanvasToolbarDesc,
     state: &CanvasToolbarState,
@@ -686,7 +687,7 @@ mod tests {
 
         let desc = desc();
         let state = CanvasToolbarState::new(1.0);
-        let emitted = emit_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default());
+        let emitted = build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default());
         assert!(emitted.backdrop.is_none());
         assert_eq!(emitted.output.overlays.len(), 1);
         let ov = &emitted.output.overlays[0];
@@ -707,7 +708,7 @@ mod tests {
         });
         acrylic.push(
             6,
-            emit_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
         );
         assert_eq!(acrylic.backdrops.len(), 1);
         assert!(acrylic.primitives[0].opacity() < 1.0);
@@ -721,7 +722,7 @@ mod tests {
         });
         flat.push(
             6,
-            emit_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
         );
         assert!(flat.backdrops.is_empty());
         assert_eq!(flat.primitives[0].opacity(), 1.0);
@@ -736,14 +737,14 @@ mod tests {
         });
         hc.push(
             6,
-            emit_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
         );
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
 
         // 分层避让：避开与工具栏重叠的底部排除区。
         let blocker = desc.rect();
-        let avoided = emit_canvas_toolbar_overlay_avoiding(
+        let avoided = build_canvas_toolbar_overlay_avoiding(
             6,
             &desc,
             &state,

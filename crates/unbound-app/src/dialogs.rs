@@ -2478,7 +2478,6 @@ impl<'a> ViewBuilder<'a> {
     }
 }
 
-
 // ============================================================================
 // 托管浮层宿主入口：ToastHost / CommandPalette / Tour（ADR-0123）
 // ============================================================================
@@ -2652,9 +2651,12 @@ impl ViewBuilder<'_> {
             for (toast_entry, slot) in owned_entries.into_iter().zip(slots) {
                 let rel_x = (slot.origin.x - stack_rect.origin.x).max(0.0);
                 let rel_y = (slot.origin.y - stack_rect.origin.y).max(0.0);
-                let item_layout = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(rel_x, rel_y, slot.width().max(1.0), slot.height().max(1.0));
+                let item_layout = RawNodeDesc::container().absolute().bounds(
+                    rel_x,
+                    rel_y,
+                    slot.width().max(1.0),
+                    slot.height().max(1.0),
+                );
                 let item_key = toast_host_item_key(key, toast_entry.id);
                 ov.add_with_layout(item_key, item_layout, toast_entry);
             }

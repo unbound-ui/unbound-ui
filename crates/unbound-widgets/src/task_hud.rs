@@ -1191,7 +1191,9 @@ impl TaskHudDesc {
         if desired.width() <= 0.0 || desired.height() <= 0.0 || exclusions.is_empty() {
             return desired;
         }
-        let config = AvoidanceLayoutConfig::from_viewport(viewport, self.placement.edge_margin)
+        let inset = self.placement.inset.max(0.0);
+        let config = AvoidanceLayoutConfig::new(viewport)
+            .with_safe_insets(inset, inset, inset, inset)
             .with_exclusion_rects(exclusions.iter().copied());
         let item = AvoidanceItem::movable(node, AvoidanceLayerId::CHROME, 0, desired);
         let solution = LayeredAvoidanceSolver::solve(&config, &[item]);
@@ -1406,7 +1408,7 @@ pub fn emit_task_hud_overlay(
 
 /// 将 `TaskHud` 挂载为独立 [`OverlaySurface`] 并接入视口级分层避让求解（避开给定排除矩形）。
 #[must_use]
-pub fn emit_task_hud_overlay_avoiding(
+pub fn build_task_hud_overlay_avoiding(
     node: u64,
     viewport: Rect,
     desc: &TaskHudDesc,
@@ -1731,7 +1733,7 @@ mod tests {
 
         // 分层避让求解：避开右下角排除区。
         let blocker = Rect::new(900.0, 620.0, 380.0, 100.0);
-        let avoided = emit_task_hud_overlay_avoiding(
+        let avoided = build_task_hud_overlay_avoiding(
             77,
             viewport,
             &desc,

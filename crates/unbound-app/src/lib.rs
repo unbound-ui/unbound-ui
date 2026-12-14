@@ -11140,12 +11140,9 @@ impl<'a> ViewBuilder<'a> {
             );
         }
         let scope_id = ScopeId::from_raw(effective_key);
-        let entry = unbound_widgets::overlay::OverlayEntry::modal(
-            effective_key,
-            desc.rect,
-            scope_id,
-        )
-        .with_escape_policy(unbound_input::EscapePolicy::Dismiss);
+        let entry =
+            unbound_widgets::overlay::OverlayEntry::modal(effective_key, desc.rect, scope_id)
+                .with_escape_policy(unbound_input::EscapePolicy::Dismiss);
         let cp_key = command_palette_input_key(effective_key);
         let state_snapshot = state.clone();
         let overlay_node = self.overlay_layer(key, entry, |ov| {
@@ -11816,7 +11813,10 @@ impl<'a> ViewBuilder<'a> {
         width: f32,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        self.modal(StandardModal::drawer_right(scrim_key, drawer_key, width), build)
+        self.modal(
+            StandardModal::drawer_right(scrim_key, drawer_key, width),
+            build,
+        )
     }
 
     /// 声明左侧滑出抽屉浮层容器（[`StandardModal::drawer_left`] 的语义化薄包装，
@@ -11829,7 +11829,10 @@ impl<'a> ViewBuilder<'a> {
         width: f32,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        self.modal(StandardModal::drawer_left(scrim_key, drawer_key, width), build)
+        self.modal(
+            StandardModal::drawer_left(scrim_key, drawer_key, width),
+            build,
+        )
     }
 
     /// 声明式响应式导航壳层（宽屏左侧常驻侧栏，窄屏自动折叠为顶部汉堡菜单按钮 + 左侧浮层抽屉）。

@@ -1055,8 +1055,8 @@ mod tests {
 
     #[test]
     fn flyout_surface_chrome_responds_to_surface_style_and_high_contrast() {
-        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use unbound_theme::ThemeKind;
 
         let mut state = WorkspaceSpacesFlyoutState::new();

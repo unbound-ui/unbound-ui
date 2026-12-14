@@ -103,7 +103,10 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         .default_action(DefaultActionPolicy::Confirm(DRAWER_BTN_A))
         .with_resizable(ResizableSpec::new(UiStateScope::Ephemeral));
 
-    assert_eq!(left_cfg.placement, ModalPlacement::DockedLeft { margin: 0.0 });
+    assert_eq!(
+        left_cfg.placement,
+        ModalPlacement::DockedLeft { margin: 0.0 }
+    );
     assert_eq!(
         right_cfg.placement,
         ModalPlacement::DockedRight { margin: 0.0 }
@@ -129,7 +132,10 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         left_cfg.resolved_default_action(),
         right_cfg.resolved_default_action()
     );
-    assert_eq!(left_cfg.resize_behavior_mode(), ResizeBehaviorMode::SingleEdge);
+    assert_eq!(
+        left_cfg.resize_behavior_mode(),
+        ResizeBehaviorMode::SingleEdge
+    );
     assert_eq!(
         right_cfg.resize_behavior_mode(),
         ResizeBehaviorMode::SingleEdge
@@ -259,7 +265,11 @@ impl Application for ToastHostApp {
 
         // 在右下角与 ToastHost 重叠的位置声明一个开启避让的悬浮岛，验证避让坐标注册生效。
         let island_desc = FloatingSurfaceDesc::row(Vec2::new(500.0, 480.0)).with_avoidance(
-            FlyoutAvoidanceConfig::new(AvoidanceRole::Auxiliary).with_priority(10),
+            FlyoutAvoidanceConfig {
+                priority: 10,
+                role: AvoidanceRole::Movable,
+                ..FlyoutAvoidanceConfig::default()
+            },
         );
         let _ = ui.floating_surface(FLOATING_ISLAND_KEY, island_desc, |island| {
             island.button(FLOATING_BTN_KEY, ButtonDesc::label("Status"));
@@ -283,8 +293,16 @@ fn toast_host_mounts_topmost_overlay_surface_and_registers_avoidance_zone() {
         .expect("ToastHost must register in OverlayStack");
     assert_eq!(toast_entry.kind, OverlayKind::Toast);
     assert!(rt.overlays().is_non_blocking_overlay(TOAST_HOST_KEY));
-    assert!(rt.world.find_key(toast_host_item_key(TOAST_HOST_KEY, 1)).is_some());
-    assert!(rt.world.find_key(toast_host_item_key(TOAST_HOST_KEY, 2)).is_some());
+    assert!(
+        rt.world()
+            .find_key(toast_host_item_key(TOAST_HOST_KEY, 1))
+            .is_some()
+    );
+    assert!(
+        rt.world()
+            .find_key(toast_host_item_key(TOAST_HOST_KEY, 2))
+            .is_some()
+    );
 
     // 2. 经 SurfaceChrome::overlay 渲染：Acrylic 产出模糊请求，切至 Solid 归零。
     let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
