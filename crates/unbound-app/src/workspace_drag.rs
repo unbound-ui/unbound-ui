@@ -821,7 +821,9 @@ impl DragWatchdog {
         // 7. SplitResizeDrag 与 MarqueeSelect 任何失焦均立即回滚，绝不保留半拖分隔条或卡框。
         if matches!(
             active,
-            ActiveDragKind::SplitResizeDrag { .. } | ActiveDragKind::MarqueeSelect { .. }
+            ActiveDragKind::SplitResizeDrag { .. }
+                | ActiveDragKind::MarqueeSelect { .. }
+                | ActiveDragKind::ItemReorder { .. }
         ) && input.focus_switch != FocusSwitchTarget::SameWindow
         {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::SplitResizeFocusLost);
@@ -1881,7 +1883,8 @@ impl WorkspaceDragCoordinator {
         }
         match self.arbitrator.active() {
             ActiveDragKind::DataDrag { source_window, .. } => (source_window, None),
-            ActiveDragKind::MarqueeSelect { window_id, .. } => (Some(window_id), Some(window_id)),
+            ActiveDragKind::MarqueeSelect { window_id, .. }
+            | ActiveDragKind::ItemReorder { window_id, .. } => (Some(window_id), Some(window_id)),
             _ => (None, None),
         }
     }

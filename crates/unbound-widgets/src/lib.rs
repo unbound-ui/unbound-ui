@@ -541,6 +541,7 @@ define_widget_catalog! {
         ink_presenter,
         table_view_wasdk,
         chart_wasdk,
+        reorderable_list,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -1360,6 +1361,18 @@ pub use rating::{
     RATING_STAR_FILLED_GLYPH, RATING_STAR_OUTLINE_GLYPH, RatingDesc, RatingState, emit_rating,
     render_rating_with_text,
 };
+pub use reorderable_list::{
+    REORDER_CARD_STACK_GAP, REORDER_DRAG_THRESHOLD_DP, REORDER_GHOST_BAR_HEIGHT,
+    REORDER_GHOST_BAR_MAX_WIDTH, REORDER_GHOST_BAR_RADIUS, REORDER_HANDLE_ACTIVE_OPACITY,
+    REORDER_HANDLE_ICON_GAP, REORDER_HANDLE_INSET_X, REORDER_HANDLE_REST_OPACITY,
+    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, REORDER_INSERTION_LINE_HEIGHT,
+    REORDER_TEXT_BASELINE_X, ReorderDirection, ReorderDragSession, ReorderGhostBarWidget,
+    ReorderHandleSlotWidget, ReorderInsertionLineWidget, ReorderKeyboardGrab, ReorderMove,
+    ReorderOutcome, ReorderableListController, ReorderableListState, reorder_command_intent_key,
+    reorder_ghost_overlay_key, reorder_grab_cancel_key, reorder_grab_toggle_key,
+    reorder_handle_key, reorder_insertion_line_key, reorder_item_scope_key,
+    reorder_item_wrapper_key, reorder_live_region_key, stable_reorder_item_id,
+};
 pub use rich_text::{
     BlockKind, HEADING_SCALE, RICH_TEXT_SIZE, RichBlock, RichDocument, RichTextDesc,
     emit_rich_text, parse_markdown,
@@ -1507,8 +1520,7 @@ pub use tree_view::{
 };
 pub use virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 pub use virtual_views::{
-    FixedVirtualList, ReorderableListState, VariableVirtualList, VariableWindow, VirtualRowTokens,
-    emit_virtual_row,
+    FixedVirtualList, VariableVirtualList, VariableWindow, VirtualRowTokens, emit_virtual_row,
 };
 pub use watermark::{WatermarkDesc, emit_watermark};
 

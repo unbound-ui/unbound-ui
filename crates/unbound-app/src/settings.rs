@@ -11,10 +11,12 @@ pub use crate::settings_archetypes::{
     SettingsExpandableListItem, SettingsHeroHeader, SettingsListItemCard, SettingsListToolbar,
     SettingsUpdateHero, format_settings_metadata,
 };
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::SemanticIntent;
 use unbound_abi::{Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
+use unbound_input::commands::builtin_contexts;
+use unbound_input::{FocusCause, FocusScope, PointerButton, ScopeId};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
@@ -22,15 +24,21 @@ use unbound_widgets::menu::{
     MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MENU_SHADOW,
     MenuItem,
 };
+use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::overlay::{PlacedPopup, Placement, place_adaptive_popup};
 use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIconDesc, TextCtx,
-    UiWidget, WidgetOutput,
+    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, REORDER_HANDLE_INSET_X,
+    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection, ReorderGhostBarWidget,
+    ReorderHandleSlotWidget, ReorderInsertionLineWidget, ReorderOutcome, ReorderableListController,
+    ShellIconDesc, TextCtx, UiWidget, WidgetOutput, reorder_command_intent_key,
+    reorder_ghost_overlay_key, reorder_grab_cancel_key, reorder_grab_toggle_key,
+    reorder_handle_key, reorder_insertion_line_key, reorder_item_scope_key,
+    reorder_item_wrapper_key, reorder_live_region_key,
 };
 pub use unbound_widgets::{SettingsCardIconPolicy, SettingsIconSlot, SettingsIconSlotWidget};
 
-use crate::{KeyDiscriminator, NodeId, ViewBuilder, mix_key};
+use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, NodeId, ViewBuilder, mix_key};
 
 /// 行尾 `···` 溢出菜单触发按钮的标准尺寸（28×28px，与 `ButtonSize::Sm` 对齐）。
 const OVERFLOW_TRIGGER_SIZE: f32 = 28.0;
@@ -431,7 +439,31 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         min_height_override: Option<f32>,
         control: &mut dyn FnMut(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
-        if !icon_slot.has_icon() {
+        self.build_settings_row_with_icon_or_handle_dyn(
+            raw_key,
+            icon_slot,
+            None,
+            title,
+            subtitle,
+            highlighted,
+            min_height_override,
+            control,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn build_settings_row_with_icon_or_handle_dyn(
+        &mut self,
+        raw_key: u64,
+        icon_slot: SettingsIconSlot,
+        handle_slot: Option<(u64, ReorderHandleSlotWidget)>,
+        title: String,
+        subtitle: String,
+        highlighted: bool,
+        min_height_override: Option<f32>,
+        control: &mut dyn FnMut(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        if handle_slot.is_none() && !icon_slot.has_icon() {
             return self.build_settings_row_dyn(
                 raw_key,
                 title,
@@ -507,11 +539,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                     mix_key(raw_key, 0x5E77_0001),
                     geo::SETTINGS_ROW_ICON_GAP,
                     |r| {
-                        r.add_with_layout(
-                            mix_key(raw_key, 0x5E77_0002),
-                            icon_layout,
-                            SettingsIconSlotWidget::new(icon_slot),
-                        );
+                        if let Some((hkey, hwidget)) = handle_slot {
+                            let hlayout = icon_layout.stop_pointer_bubble();
+                            r.add_with_layout(hkey, hlayout, hwidget);
+                        } else {
+                            r.add_with_layout(
+                                mix_key(raw_key, 0x5E77_0002),
+                                icon_layout,
+                                SettingsIconSlotWidget::new(icon_slot),
+                            );
+                        }
                         text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
                             emit_wrapped_row_labels(
                                 left,
@@ -532,11 +569,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                     mix_key(raw_key, 0x5E77_0001),
                     geo::SETTINGS_ROW_ICON_GAP,
                     |r| {
-                        r.add_with_layout(
-                            mix_key(raw_key, 0x5E77_0002),
-                            icon_layout,
-                            SettingsIconSlotWidget::new(icon_slot),
-                        );
+                        if let Some((hkey, hwidget)) = handle_slot {
+                            let hlayout = icon_layout.stop_pointer_bubble();
+                            r.add_with_layout(hkey, hlayout, hwidget);
+                        } else {
+                            r.add_with_layout(
+                                mix_key(raw_key, 0x5E77_0002),
+                                icon_layout,
+                                SettingsIconSlotWidget::new(icon_slot),
+                            );
+                        }
                         text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
                             emit_wrapped_row_labels(
                                 left,
@@ -1498,6 +1540,541 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
     ) -> NodeId {
         self.view.settings_card(key, build)
     }
+
+    /// 声明式正交可重排设置卡片组（ADR-0122）。
+    ///
+    /// 零侵入包裹任意 `SettingsCard`、`SettingsExpander` 或自定义卡片：
+    /// - 复用左侧 `dx = 17px`、`24×20px` 图标槽承载六点抓手，死守 `59px` 正文左基线与 `3px` 卡距；
+    /// - 拖起时在顶层 Overlay 渲染紧凑 `44px` 幽灵条（逃逸 `NodeFlags::CLIP`）并绘制 `2px` 强调色插入线；
+    /// - 键盘排序接入 `"ReorderableItem"` 上下文与统一命令管线（默认 `Ctrl+Shift+Up/Down/Home/End` 与抓手 `Space` 拾放），
+    ///   强制锚定稳定业务 ID 跟焦并发布 `LiveRegion` 位置变更播报。
+    pub fn reorderable(
+        &mut self,
+        list_key: impl KeyDiscriminator,
+        controller: &ReorderableListController,
+        item_count: usize,
+        build: impl FnOnce(&mut ReorderableSettingsCardGroup<'_, '_>),
+    ) -> NodeId {
+        let raw_list_key = list_key.into_u64();
+        let mut emitted_ids = Vec::with_capacity(item_count);
+        let node = self.view.col_stretch(
+            raw_list_key,
+            unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+            |ui| {
+                let mut reorder_group = ReorderableSettingsCardGroup {
+                    view: ui,
+                    list_key: raw_list_key,
+                    controller,
+                    item_count,
+                    next_index: 0,
+                    emitted_ids: &mut emitted_ids,
+                };
+                build(&mut reorder_group);
+
+                // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
+                let live_key = reorder_live_region_key(raw_list_key);
+                let live_text = controller.last_announcement.clone().unwrap_or_default();
+                let mut live_desc = RawNodeDesc::container()
+                    .width(Dim::px(0.0))
+                    .height(Dim::px(0.0));
+                live_desc.flex_shrink = 0.0;
+                ui.container_semantic(
+                    live_key,
+                    live_desc,
+                    SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
+                    |_| {},
+                );
+            },
+        );
+
+        // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条（逃逸 CLIP）。
+        if let Some(session) = controller.drag.as_ref().filter(|s| s.active) {
+            let list_rect = self
+                .view
+                .widget_rect(raw_list_key)
+                .unwrap_or_else(|| self.view.viewport_rect());
+            let item_rects: Vec<(u64, Rect)> = emitted_ids
+                .iter()
+                .filter_map(|&id| {
+                    self.view
+                        .widget_rect(reorder_item_wrapper_key(raw_list_key, id))
+                        .map(|r| (id, r))
+                })
+                .collect();
+            if let Some(line_rect) = controller.insertion_line_rect(list_rect, &item_rects) {
+                let line_key = reorder_insertion_line_key(raw_list_key);
+                let line_entry = OverlayEntry::tooltip(line_key, raw_list_key, line_rect);
+                self.view.overlay_layer(line_key, line_entry, |ov| {
+                    let mut desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0));
+                    desc.flex_shrink = 0.0;
+                    ov.add_with_layout(
+                        mix_key(line_key, 0x1),
+                        desc,
+                        ReorderInsertionLineWidget::default(),
+                    );
+                });
+            }
+            if let Some(ghost_rect) = controller.ghost_bar_rect(list_rect.size.x) {
+                let ghost_key = reorder_ghost_overlay_key(raw_list_key);
+                let ghost_entry = OverlayEntry::tooltip(ghost_key, raw_list_key, ghost_rect);
+                let ghost_title = session.ghost_title.clone();
+                self.view.overlay_layer(ghost_key, ghost_entry, |ov| {
+                    let mut desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0));
+                    desc.flex_shrink = 0.0;
+                    ov.add_with_layout(
+                        mix_key(ghost_key, 0x1),
+                        desc,
+                        ReorderGhostBarWidget::new(ghost_title),
+                    );
+                });
+            }
+        }
+
+        node
+    }
+}
+
+/// 供 [`reduce_reorderable_list_event`] 使用的稳定条目元信息（零堆分配借用视图）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReorderableItemMeta<'a> {
+    /// 稳定业务 ID（严禁使用列表索引）。
+    pub id: u64,
+    /// 可读标题（用于紧凑幽灵条与 `LiveRegion` 播报）。
+    pub label: &'a str,
+    /// 当前是否处于展开态（拖起展开卡时记录并在状态中保留草稿）。
+    pub expanded: bool,
+}
+
+impl<'a> ReorderableItemMeta<'a> {
+    /// 构造单条可重排元信息。
+    #[must_use]
+    pub const fn new(id: u64, label: &'a str, expanded: bool) -> Self {
+        Self {
+            id,
+            label,
+            expanded,
+        }
+    }
+}
+
+/// 在 [`SettingsCardGroup::reorderable`] 内部声明可重排设置卡片与展开卡的构建器。
+pub struct ReorderableSettingsCardGroup<'a, 'b> {
+    view: &'b mut ViewBuilder<'a>,
+    list_key: u64,
+    controller: &'b ReorderableListController,
+    item_count: usize,
+    next_index: usize,
+    emitted_ids: &'b mut Vec<u64>,
+}
+
+impl<'a, 'b> ReorderableSettingsCardGroup<'a, 'b> {
+    fn prepare_item(
+        &mut self,
+        stable_item_id: u64,
+        title: &str,
+        icon_slot: SettingsIconSlot,
+    ) -> (u64, u64, u64, ReorderHandleSlotWidget) {
+        let position = self.next_index + 1;
+        let total = self.item_count.max(position);
+        self.next_index += 1;
+        self.emitted_ids.push(stable_item_id);
+
+        let scope_key = reorder_item_scope_key(self.list_key, stable_item_id);
+        let wrapper_key = reorder_item_wrapper_key(self.list_key, stable_item_id);
+        let handle_key = reorder_handle_key(self.list_key, stable_item_id);
+
+        let active_highlight = self.view.ctx.is_hovered(wrapper_key)
+            || self.view.ctx.is_hovered(handle_key)
+            || self.view.ctx.focused == Some(handle_key)
+            || self.view.ctx.focused == Some(wrapper_key);
+        let grabbed = self.controller.is_item_grabbed(stable_item_id);
+        let keyboard_grabbed = self.controller.keyboard_grabbed_item_id() == Some(stable_item_id);
+
+        let handle_widget = ReorderHandleSlotWidget::new(
+            self.list_key,
+            stable_item_id,
+            title,
+            position,
+            total,
+            icon_slot,
+            active_highlight,
+            grabbed,
+            keyboard_grabbed,
+        );
+        (scope_key, wrapper_key, handle_key, handle_widget)
+    }
+
+    fn wrap_item_scope(
+        &mut self,
+        scope_key: u64,
+        wrapper_key: u64,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        let scope = FocusScope::new(ScopeId::from_raw(scope_key))
+            .with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
+        let mut wrapper_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(0.0);
+        wrapper_desc.min_width = Dim::px(0.0);
+        wrapper_desc.flex_shrink = 0.0;
+        let mut out_node = self.view.world.root();
+        self.view.focus_scope(scope, |scoped| {
+            out_node = scoped.container(wrapper_key, wrapper_desc, build);
+        });
+        out_node
+    }
+
+    /// 声明一张可重排独立静态设置卡（复用 `dx = 17px` 图标槽六点抓手，守住 `59px` 左基线）。
+    pub fn card(
+        &mut self,
+        stable_item_id: u64,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let title_str = title.into();
+        let subtitle_str = subtitle.into();
+        let (scope_key, wrapper_key, handle_key, handle_widget) =
+            self.prepare_item(stable_item_id, &title_str, icon_slot.clone());
+        let card_key = mix_key(wrapper_key, 0xca2d_1001);
+        let mut control = Some(control);
+        self.wrap_item_scope(scope_key, wrapper_key, |ui| {
+            ui.settings_card(card_key, |card| {
+                card.build_settings_row_with_icon_or_handle_dyn(
+                    mix_key(card_key, 0xca2d_0001),
+                    icon_slot,
+                    Some((handle_key, handle_widget)),
+                    title_str,
+                    subtitle_str,
+                    false,
+                    None,
+                    &mut |v, k| {
+                        if let Some(c) = control.take() {
+                            c(v, k);
+                        }
+                    },
+                );
+            });
+        })
+    }
+
+    /// 声明一张含 `ToggleSwitch` 的可重排设置卡（`70px` 最小高，复用 `dx = 17px` 抓手槽）。
+    pub fn toggle_card(
+        &mut self,
+        stable_item_id: u64,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let title_str = title.into();
+        let subtitle_str = subtitle.into();
+        let (scope_key, wrapper_key, handle_key, handle_widget) =
+            self.prepare_item(stable_item_id, &title_str, icon_slot.clone());
+        let card_key = mix_key(wrapper_key, 0xca2d_1002);
+        let mut control = Some(control);
+        self.wrap_item_scope(scope_key, wrapper_key, |ui| {
+            ui.settings_card(card_key, |card| {
+                card.build_settings_row_with_icon_or_handle_dyn(
+                    mix_key(card_key, 0xca2d_0001),
+                    icon_slot,
+                    Some((handle_key, handle_widget)),
+                    title_str,
+                    subtitle_str,
+                    false,
+                    Some(unbound_theme::typography::geometry::SETTINGS_CARD_TOGGLE_MIN_HEIGHT),
+                    &mut |v, k| {
+                        if let Some(c) = control.take() {
+                            c(v, k);
+                        }
+                    },
+                );
+            });
+        })
+    }
+
+    /// 声明一张可重排折叠展开设置卡（`expander_key` 由调用方稳定传入用于展开切换，左侧抓手热区严格隔离）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn expander(
+        &mut self,
+        stable_item_id: u64,
+        expander_key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        expanded: bool,
+        build_body: impl FnOnce(&mut SettingsExpanderBody<'_, '_>),
+    ) -> NodeId {
+        let title_str = title.into();
+        let subtitle_str = subtitle.into();
+        let (scope_key, wrapper_key, handle_key, handle_widget) =
+            self.prepare_item(stable_item_id, &title_str, icon_slot.clone());
+        let exp_key = expander_key.into_u64();
+        let mut body_opt = Some(build_body);
+        self.wrap_item_scope(scope_key, wrapper_key, |ui| {
+            ui.settings_expander_with_density_and_handle_dyn(
+                exp_key,
+                icon_slot,
+                Some((handle_key, handle_widget)),
+                title_str,
+                subtitle_str,
+                expanded,
+                SettingsCardDensity::Standard,
+                None,
+                &mut |card| {
+                    if let Some(body) = body_opt.take() {
+                        let mut expander_body = SettingsExpanderBody::new(card.view, card.card_key);
+                        body(&mut expander_body);
+                    }
+                },
+            );
+        })
+    }
+
+    /// 声明一张带头部内联控件的可重排折叠展开设置卡（保留 `45px` 右双基线与 `59px` 左基线）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn expander_with_header_control(
+        &mut self,
+        stable_item_id: u64,
+        expander_key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        expanded: bool,
+        build_header_control: impl FnOnce(&mut ViewBuilder<'_>),
+        build_body: impl FnOnce(&mut SettingsExpanderBody<'_, '_>),
+    ) -> NodeId {
+        let title_str = title.into();
+        let subtitle_str = subtitle.into();
+        let (scope_key, wrapper_key, handle_key, handle_widget) =
+            self.prepare_item(stable_item_id, &title_str, icon_slot.clone());
+        let exp_key = expander_key.into_u64();
+        let mut header_opt = Some(build_header_control);
+        let mut header_adapter = |v: &mut ViewBuilder<'_>| {
+            if let Some(h) = header_opt.take() {
+                h(v);
+            }
+        };
+        let mut body_opt = Some(build_body);
+        self.wrap_item_scope(scope_key, wrapper_key, |ui| {
+            ui.settings_expander_with_density_and_handle_dyn(
+                exp_key,
+                icon_slot,
+                Some((handle_key, handle_widget)),
+                title_str,
+                subtitle_str,
+                expanded,
+                SettingsCardDensity::Standard,
+                Some(&mut header_adapter),
+                &mut |card| {
+                    if let Some(body) = body_opt.take() {
+                        let mut expander_body = SettingsExpanderBody::new(card.view, card.card_key);
+                        body(&mut expander_body);
+                    }
+                },
+            );
+        })
+    }
+
+    /// 零侵入包裹任意自定义卡片视图，并在 `dx = 17px` 位置叠加隔离抓手槽位。
+    pub fn custom_item(
+        &mut self,
+        stable_item_id: u64,
+        title: impl Into<String>,
+        icon_slot: SettingsIconSlot,
+        build_card: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        let title_str = title.into();
+        let (scope_key, wrapper_key, handle_key, handle_widget) =
+            self.prepare_item(stable_item_id, &title_str, icon_slot);
+        self.wrap_item_scope(scope_key, wrapper_key, |ui| {
+            build_card(ui);
+            let hlayout = RawNodeDesc::container()
+                .absolute()
+                .bounds(
+                    REORDER_HANDLE_INSET_X,
+                    24.0,
+                    REORDER_HANDLE_SLOT_WIDTH,
+                    REORDER_HANDLE_SLOT_HEIGHT,
+                )
+                .stop_pointer_bubble();
+            ui.add_with_layout(handle_key, hlayout, handle_widget);
+        })
+    }
+}
+
+/// 将应用级输入事件归约到正交可重排控制器（覆盖抓手拖拽、`ActiveDragKind::ItemReorder`、
+/// 取消回滚、`"ReorderableItem"` 键盘命令、`Space` 拾放、稳定 ID 跟焦与 `BringIntoView`）。
+pub fn reduce_reorderable_list_event(
+    list_key: u64,
+    controller: &mut ReorderableListController,
+    items: &[ReorderableItemMeta<'_>],
+    event: &AppEvent,
+    ctx: &mut AppContext,
+) -> Option<ReorderOutcome> {
+    let ordered_ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+    let item_rects: Vec<(u64, Rect)> = items
+        .iter()
+        .filter_map(|item| {
+            ctx.widget_rect(reorder_item_wrapper_key(list_key, item.id))
+                .map(|r| (item.id, r))
+        })
+        .collect();
+
+    let mut outcome: Option<ReorderOutcome> = None;
+
+    match event {
+        AppEvent::PointerDown {
+            pos,
+            target: Some(target),
+            button: PointerButton::Left,
+            ..
+        } => {
+            for (idx, item) in items.iter().enumerate() {
+                if *target == reorder_handle_key(list_key, item.id) {
+                    controller.begin_pointer_press(item.id, idx, *pos, item.label, item.expanded);
+                    ctx.request_capture(*target);
+                    outcome = Some(ReorderOutcome {
+                        consumed: true,
+                        focus_item_id: Some(item.id),
+                        ..Default::default()
+                    });
+                    break;
+                }
+            }
+        }
+        AppEvent::PointerMove { pos, .. } | AppEvent::Drag { pos, .. } => {
+            if controller.drag.is_some() {
+                let res = controller.update_pointer_move(*pos, &item_rects);
+                if res.consumed || res.begin_drag_item.is_some() {
+                    outcome = Some(res);
+                }
+            }
+        }
+        AppEvent::PointerUp {
+            button: PointerButton::Left,
+            ..
+        }
+        | AppEvent::DragEnd {
+            button: PointerButton::Left,
+            ..
+        } => {
+            if controller.drag.is_some() {
+                let res = controller.finish_pointer_release(&ordered_ids);
+                if res.consumed || res.finish_drag_item.is_some() {
+                    outcome = Some(res);
+                }
+            }
+        }
+        AppEvent::PointerDown {
+            button: PointerButton::Right,
+            ..
+        }
+        | AppEvent::PointerCancel { .. }
+        | AppEvent::WindowFocused(false)
+        | AppEvent::Key {
+            key: AppKey::Escape,
+            pressed: true,
+            ..
+        } => {
+            if controller.drag.is_some() {
+                let res = controller.cancel_pointer_drag();
+                if res.consumed || res.cancel_drag {
+                    outcome = Some(res);
+                }
+            }
+        }
+        AppEvent::Click { node, .. } => {
+            for item in items {
+                if *node == reorder_grab_toggle_key(list_key, item.id) {
+                    outcome =
+                        Some(controller.toggle_keyboard_grab(item.id, item.label, &ordered_ids));
+                    break;
+                }
+                if *node == reorder_grab_cancel_key(list_key, item.id) {
+                    outcome =
+                        Some(controller.cancel_keyboard_grab(item.id, item.label, &ordered_ids));
+                    break;
+                }
+                for dir in [
+                    ReorderDirection::Up,
+                    ReorderDirection::Down,
+                    ReorderDirection::Top,
+                    ReorderDirection::Bottom,
+                ] {
+                    if *node == reorder_command_intent_key(list_key, item.id, dir) {
+                        outcome = Some(controller.move_in_direction(
+                            item.id,
+                            item.label,
+                            &ordered_ids,
+                            dir,
+                        ));
+                        break;
+                    }
+                }
+                if outcome.is_some() {
+                    break;
+                }
+            }
+        }
+        AppEvent::Command { id, target, .. } => {
+            if let Some(dir) = ReorderDirection::from_command_id(id.as_str()) {
+                for item in items {
+                    let scope_key = reorder_item_scope_key(list_key, item.id);
+                    let handle_key = reorder_handle_key(list_key, item.id);
+                    let matched_target =
+                        matches!(*target, Some(t) if t == scope_key || t == handle_key);
+                    let matched_focus = ctx.is_focus_within(ScopeId::from_raw(scope_key))
+                        || ctx.is_focused(handle_key);
+                    if matched_target || matched_focus {
+                        outcome = Some(controller.move_in_direction(
+                            item.id,
+                            item.label,
+                            &ordered_ids,
+                            dir,
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(ref res) = outcome {
+        if let Some(item_id) = res.begin_drag_item {
+            let _ = ctx.begin_item_reorder(list_key, item_id);
+        }
+        if let Some(item_id) = res.finish_drag_item {
+            let _ = ctx.finish_item_reorder(list_key, item_id);
+        }
+        if res.cancel_drag {
+            let _ = ctx.cancel_item_reorder();
+            ctx.cancel_drag();
+        }
+        if let Some(item_id) = res.focus_item_id {
+            let handle_key = reorder_handle_key(list_key, item_id);
+            let scope_key = reorder_item_scope_key(list_key, item_id);
+            // 若当前焦点已在该稳定条目的作用域内部（如折叠头或抓手），保持其稳定焦点；否则锚定至该条目的稳定抓手键。
+            let target_focus = if ctx.is_focus_within(ScopeId::from_raw(scope_key)) {
+                ctx.focused_raw().unwrap_or(handle_key)
+            } else {
+                handle_key
+            };
+            ctx.request_focus = Some((target_focus, FocusCause::Keyboard));
+            if res.bring_into_view {
+                ctx.request_bring_into_view(target_focus);
+            }
+        }
+    }
+
+    outcome
 }
 
 impl<'a, 'b> core::ops::Deref for SettingsCardGroup<'a, 'b> {
@@ -1531,6 +2108,18 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         Self {
             group: SettingsCardGroup::new(view),
         }
+    }
+
+    /// 在当前分节内声明式包裹一组正交可重排设置卡片（透传至 [`SettingsCardGroup::reorderable`]）。
+    pub fn reorderable(
+        &mut self,
+        list_key: impl KeyDiscriminator,
+        controller: &ReorderableListController,
+        item_count: usize,
+        build: impl FnOnce(&mut ReorderableSettingsCardGroup<'_, '_>),
+    ) -> NodeId {
+        self.group
+            .reorderable(list_key, controller, item_count, build)
     }
 
     /// 在当前分节内显式嵌套一个子 [`SettingsCardGroup`]。
@@ -2305,6 +2894,32 @@ impl<'a> ViewBuilder<'a> {
         header_control: Option<&mut dyn FnMut(&mut Self)>,
         build_body: &mut dyn FnMut(&mut SettingsCard<'_, '_>),
     ) -> NodeId {
+        self.settings_expander_with_density_and_handle_dyn(
+            key,
+            icon_slot,
+            None,
+            title,
+            subtitle,
+            expanded,
+            density,
+            header_control,
+            build_body,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn settings_expander_with_density_and_handle_dyn(
+        &mut self,
+        key: u64,
+        icon_slot: SettingsIconSlot,
+        handle_slot: Option<(u64, ReorderHandleSlotWidget)>,
+        title: String,
+        subtitle: String,
+        expanded: bool,
+        density: SettingsCardDensity,
+        header_control: Option<&mut dyn FnMut(&mut Self)>,
+        build_body: &mut dyn FnMut(&mut SettingsCard<'_, '_>),
+    ) -> NodeId {
         use unbound_theme::typography::geometry as geo;
 
         let card_key = mix_key(key, 0xe49a_ca2d);
@@ -2397,7 +3012,7 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let node = self.container(card_key, card_desc, |ui| {
-            let has_icon = icon_slot.has_icon();
+            let has_icon = handle_slot.is_some() || icon_slot.has_icon();
             let (left_inset, pad_y, pad_right, min_height, icon_gap, chevron_gap) = match density {
                 SettingsCardDensity::Standard => (
                     if has_icon {
@@ -2471,11 +3086,16 @@ impl<'a> ViewBuilder<'a> {
                 };
                 if has_icon {
                     header.row_start(mix_key(key, 0x5E77_0001), icon_gap, |r| {
-                        r.add_with_layout(
-                            mix_key(key, 0x5E77_0002),
-                            icon_layout,
-                            SettingsIconSlotWidget::new(icon_slot),
-                        );
+                        if let Some((hkey, hwidget)) = handle_slot {
+                            let hlayout = icon_layout.stop_pointer_bubble();
+                            r.add_with_layout(hkey, hlayout, hwidget);
+                        } else {
+                            r.add_with_layout(
+                                mix_key(key, 0x5E77_0002),
+                                icon_layout,
+                                SettingsIconSlotWidget::new(icon_slot),
+                            );
+                        }
                         text_col_grow_clipped(r, mix_key(key, 0x5E77_0003), 2.0, |left| {
                             emit_wrapped_row_labels(
                                 left,
