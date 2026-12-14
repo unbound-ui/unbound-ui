@@ -2219,7 +2219,11 @@ impl<'a> ViewBuilder<'a> {
                     card_desc = card_desc
                         .width(Dim::px(card_bounds.width()))
                         .height(Dim::AUTO);
-                    card_desc.min_height = Dim::px(120.0_f32.min(card_bounds.height()));
+                    let min_adaptive_h = modal
+                        .resizable
+                        .as_ref()
+                        .map_or(120.0_f32, |s| s.min_size.y.max(120.0));
+                    card_desc.min_height = Dim::px(min_adaptive_h.min(card_bounds.height()));
                     card_desc.max_height = Dim::px(card_bounds.height());
                 } else {
                     card_desc = card_desc

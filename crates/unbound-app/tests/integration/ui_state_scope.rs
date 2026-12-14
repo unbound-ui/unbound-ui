@@ -1,4 +1,4 @@
-//! 通用四级 `UiStateScope`、持久化弹窗尺寸协议与共享缩放会话底座无头集成测试（ADR-0112 / #1588）。
+//! 通用四级 `UiStateScope`、持久化弹窗尺寸协议与共享缩放会话底座无头集成测试（ADR-0113 / #1588）。
 
 use std::collections::BTreeMap;
 

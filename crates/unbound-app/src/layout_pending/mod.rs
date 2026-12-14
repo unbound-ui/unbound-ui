@@ -299,6 +299,7 @@ impl<A: Application> AppRuntime<A> {
         // 锚定浮层单帧自适应落位与非重叠同级 Flyout split_z 合批（位于 Taffy 求解后、图元发射前）。
         let suspended_flyout_nodes =
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
+        self.reconcile_active_popup_resize_after_layout();
 
         self.mounted_widgets.clear();
         self.active_tick_widgets.clear();

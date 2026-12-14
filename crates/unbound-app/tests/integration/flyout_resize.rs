@@ -109,7 +109,7 @@ impl Application for FlyoutResizeApp {
         }
 
         let mut desc = if let Some(desired_rect) = state.floating_rect {
-            FlyoutDesc::floating(desired_rect)
+            FlyoutDesc::floating(desired_rect.origin, desired_rect.width())
         } else {
             FlyoutDesc::anchored(ANCHOR_KEY, state.placement)
         }
@@ -683,5 +683,84 @@ fn double_click_handle_resets_size_and_marks_persistent_dirty_respecting_disable
     assert!(
         runtime.state().open && runtime.state().dismissed.is_empty(),
         "double-click reset must not trigger Light-Dismiss"
+    );
+}
+
+#[test]
+fn unmounting_flyout_mid_resize_drag_cancels_session_and_clears_cursor_and_native_suppression() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
+    let _ = runtime.frame(0.016);
+
+    let initial = flyout_bounds(&runtime);
+    let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
+    runtime.pointer_move(left_edge);
+    runtime.pointer_down(left_edge, PointerButton::Left);
+    runtime.pointer_move(Vec2::new(left_edge.x - 30.0, left_edge.y));
+    let _ = runtime.frame(0.016);
+
+    assert!(runtime.is_popup_resizing());
+    assert!(runtime.is_native_popup_sync_suppressed());
+    assert_eq!(runtime.context().cursor, CursorKind::ResizeEastWest);
+
+    // 拖拽途中外部状态关闭 Flyout：帧重建后自动取消缩放会话并清理光标与原生窗抑制。
+    runtime.state_mut().open = false;
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    assert!(
+        !runtime.is_popup_resizing(),
+        "unmounting flyout mid-drag must cancel popup_resize_session"
+    );
+    assert!(
+        !runtime.is_native_popup_sync_suppressed(),
+        "unmounting flyout mid-drag must clear SyncNativePopup suppression"
+    );
+    assert_ne!(
+        runtime.context().cursor,
+        CursorKind::ResizeEastWest,
+        "unmounting flyout mid-drag must release resize cursor override"
+    );
+}
+
+#[test]
+fn double_click_disabled_does_not_start_drag_session_on_flyout_handle() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
+    let spec = ResizableSpec::new(UiStateScope::Session("flyout-dbl-disabled".to_owned()))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 520.0))
+        .with_double_click_reset(false);
+    runtime.state_mut().resizable = spec;
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    let initial = flyout_bounds(&runtime);
+    let left_edge = Vec2::new(initial.origin.x + 2.0, initial.origin.y + 90.0);
+    runtime.pointer_move(left_edge);
+    // 第一次点击后在双击时间窗内再次按下（click_count >= 2），不应误启动拖拽会话。
+    runtime.pointer_down(left_edge, PointerButton::Left);
+    runtime.pointer_up(left_edge, PointerButton::Left);
+    runtime.pointer_down(left_edge, PointerButton::Left);
+    let _ = runtime.frame(0.016);
+
+    assert!(
+        !runtime.is_popup_resizing(),
+        "double-click with double_click_reset=false must not start a resize drag session"
+    );
+    assert!(
+        !runtime.is_native_popup_sync_suppressed(),
+        "double-click with double_click_reset=false must not suppress native popup sync"
+    );
+
+    // 即使随后移动指针再释放，也不应改变尺寸。
+    runtime.pointer_move(Vec2::new(left_edge.x - 80.0, left_edge.y));
+    runtime.pointer_up(
+        Vec2::new(left_edge.x - 80.0, left_edge.y),
+        PointerButton::Left,
+    );
+    let _ = runtime.frame(0.016);
+    let after = flyout_bounds(&runtime);
+    assert!(
+        (after.width() - initial.width()).abs() < 1.5,
+        "double-click with double_click_reset=false must not resize: initial={initial:?}, after={after:?}"
     );
 }

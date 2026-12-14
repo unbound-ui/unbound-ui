@@ -507,7 +507,7 @@ pub struct WidgetStateStore {
     touch_log: Vec<u64>,
     /// 当前活跃的子树记忆化捕获深度（大于 0 时向 `touch_log` 追加键）。
     touch_capture_depth: u32,
-    /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0112，与 `release_scope` 级联联动）。
+    /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0113，与 `release_scope` 级联联动）。
     popup_sizes: PopupSizeStore,
 }
 
@@ -646,9 +646,12 @@ impl WidgetStateStore {
             .is_some_and(|freeze| freeze.active)
     }
 
-    /// 释放指定作用域的冻结保护并清除其归属快照，返回此前冻结的键数量。
+    /// 释放指定作用域的冻结保护、清除其归属快照，并同步级联回收该作用域下全部
+    /// [`crate::ui_state_scope::UiStateScope::Scoped`] 弹窗期望尺寸记录。
     ///
-    /// 实际控件状态条目留待帧末 [`Self::end_frame`] 按常规生命周期结算：
+    /// 返回值**仅统计** `scoped_freezes` 中此前处于冻结保护的键数量（不包含 `popup_sizes`
+    /// 回收的弹窗条目数，即使返回 `0` 也同样完成了 `Scoped` 弹窗尺寸的级联清理）。
+    /// 其余控件状态条目留待帧末 [`Self::end_frame`] 按常规生命周期结算：
     /// 非持久化键将触发 [`LifecycleEvent::Unmounted`] 并被回收，而经 [`Self::retain_key`]
     /// 保留的 ADR-0062 `ScrollPersistence::Persist` 滚动区状态仍可无损保留。
     pub fn release_scope(&mut self, scope_id: u64) -> usize {

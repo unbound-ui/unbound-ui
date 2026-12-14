@@ -346,7 +346,7 @@ fn temporary_viewport_shrink_clamps_effective_size_without_polluting_desired_siz
 
     let init = rt.widget_rect(MODAL_CARD_KEY).expect("initial layout");
     let br_pt = Vec2::new(init.max().x - 3.0, init.max().y - 3.0);
-    drag_modal_handle(&mut rt, br_pt, Vec2::new(br_pt.x + 80.0, br_pt.y + 60.0));
+    drag_modal_handle(&mut rt, br_pt, Vec2::new(br_pt.x + 80.0, br_pt.y + 160.0));
 
     let desired_rect = rt.widget_rect(MODAL_CARD_KEY).expect("resized layout");
     let desired_w = desired_rect.width();
@@ -565,4 +565,116 @@ fn alert_dialog_does_not_mount_resize_handles() {
     let _ = rt.pointer_move(edge_pt);
     let _ = rt.frame(1.0 / 60.0);
     assert_ne!(rt.context().cursor, CursorKind::ResizeEastWest);
+}
+
+#[test]
+fn zero_displacement_tap_on_shrunk_modal_edge_does_not_overwrite_desired_size() {
+    let persist_key = PersistKey::new("popup/test/modal-zero-move-tap");
+    let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key.clone()))
+        .with_size_bounds(Vec2::new(280.0, 200.0), Vec2::new(960.0, 720.0));
+    let viewport = Vec2::new(1280.0, 800.0);
+    let mut rt = AppRuntime::new(ResizableModalApp::new(spec.clone()), viewport);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 先拖拽放大并提交持久化 desired_size。
+    let initial = rt
+        .widget_rect(MODAL_CARD_KEY)
+        .expect("initial modal layout");
+    let right_pt = Vec2::new(initial.max().x - 2.0, initial.center().y);
+    drag_modal_handle(&mut rt, right_pt, Vec2::new(right_pt.x + 80.0, right_pt.y));
+
+    let desired_before = rt
+        .resolve_popup_desired_size(MODAL_KEY, &spec)
+        .expect("desired_size must be persisted after resize");
+    assert!(rt.take_persisted_popup_sizes_dirty());
+    assert!(!rt.is_persisted_popup_sizes_dirty());
+
+    // 临时缩小主窗口，使当帧 effective_size 严格小于 desired_size。
+    rt.resize(Vec2::new(500.0, 420.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+    let shrunk = rt.widget_rect(MODAL_CARD_KEY).expect("shrunk modal layout");
+    assert!(
+        shrunk.width() < desired_before.x - 10.0,
+        "expected shrunk width < desired_before.x: shrunk={shrunk:?}, desired={desired_before:?}"
+    );
+
+    // 在缩小态轻点边缘（按下 -> 零位移 Move -> 释放），不得将 effective_size 误提交覆写 desired_size。
+    let tap_pt = Vec2::new(shrunk.max().x - 2.0, shrunk.center().y);
+    let _ = rt.pointer_move(tap_pt);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_down(tap_pt, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_move(tap_pt);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_up(tap_pt, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let desired_after = rt
+        .resolve_popup_desired_size(MODAL_KEY, &spec)
+        .expect("desired_size must remain intact");
+    assert!(
+        (desired_after.x - desired_before.x).abs() <= 0.5
+            && (desired_after.y - desired_before.y).abs() <= 0.5,
+        "zero-displacement tap must not overwrite desired_size: before={desired_before:?}, after={desired_after:?}"
+    );
+    assert!(
+        !rt.is_persisted_popup_sizes_dirty(),
+        "zero-displacement tap must not mark persistent popup sizes dirty"
+    );
+
+    // 恢复大视口后应还原原始 desired_size。
+    rt.resize(viewport);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+    let restored = rt
+        .widget_rect(MODAL_CARD_KEY)
+        .expect("restored modal layout");
+    assert!(
+        (restored.width() - desired_before.x).abs() <= 1.0,
+        "restored width must match original desired_size: restored={restored:?}, desired={desired_before:?}"
+    );
+}
+
+#[test]
+fn unmounting_modal_mid_resize_drag_cancels_session_and_clears_cursor_and_native_suppression() {
+    let spec = ResizableSpec::new(UiStateScope::Session("modal-unmount-mid-drag".to_owned()))
+        .with_size_bounds(Vec2::new(280.0, 200.0), Vec2::new(960.0, 720.0));
+    let mut rt = AppRuntime::new(ResizableModalApp::new(spec), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let initial = rt
+        .widget_rect(MODAL_CARD_KEY)
+        .expect("initial modal layout");
+    let right_pt = Vec2::new(initial.max().x - 2.0, initial.center().y);
+    let _ = rt.pointer_move(right_pt);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_down(right_pt, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(right_pt.x + 24.0, right_pt.y));
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(rt.is_popup_resizing());
+    assert!(rt.is_native_popup_sync_suppressed());
+    assert_eq!(rt.context().cursor, CursorKind::ResizeEastWest);
+
+    // 拖拽途中外部状态直接卸载模态框：帧重建后必须自动取消会话并解除光标与原生窗抑制。
+    *rt.state_mut() = false;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(
+        !rt.is_popup_resizing(),
+        "unmounting modal mid-drag must cancel popup_resize_session"
+    );
+    assert!(
+        !rt.is_native_popup_sync_suppressed(),
+        "unmounting modal mid-drag must clear SyncNativePopup suppression"
+    );
+    assert_ne!(
+        rt.context().cursor,
+        CursorKind::ResizeEastWest,
+        "unmounting modal mid-drag must release resize cursor override"
+    );
 }

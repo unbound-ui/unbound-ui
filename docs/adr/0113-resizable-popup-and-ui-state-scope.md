@@ -86,7 +86,7 @@ pub enum UiStateScope {
 
 - 下游桌面应用（如 Dunting）在冷启动读盘后调用 `AppRuntime::hydrate_persisted_ui_state(snapshot)`，自动恢复 `popup_sizes` 与滚动偏移。
 - 宿主在帧末或定时器轮询 `AppRuntime::take_persisted_popup_sizes_dirty()`（或对比 `persisted_popup_sizes_revision()`），按宿主防抖策略调用 `export_persisted_ui_state()` 落盘或执行多窗口合并。
-- 当宿主执行全局 UI 偏好重置（如 `ResetScope::All`）时，可经快照置空重新水合或调用 `PopupSizeStore::clear_persisted()` 统一清理。
+- 当宿主执行全局 UI 偏好重置（如 `ResetScope::All`）时，可经快照置空重新水合或调用 `PopupSizeStore::clear_all_persistent()` 统一清理。
 
 ## 已否决方案及原因
 
