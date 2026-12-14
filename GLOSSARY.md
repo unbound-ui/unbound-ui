@@ -1227,12 +1227,20 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 ## 统一浮层与分层自动避让
 
 **弹出浮层（`Flyout`）**：
-锚定于触发控件或视口区域的非模态瞬态交互浮层，可承载富内容、列表或操作表单，并在视口空间不足时自动翻转、适配尺寸与触发轻关闭；其声明式滚动主体（`FlyoutScrollBody::Scrollable`）支持按 `ScrollAxis`（默认 `Vertical`，可选 `Horizontal` / `Both`）配置滚动轴，配合 `FlyoutExtent::Auto` 在宽或高任一维度超出安全区时按溢出维度自动激活对应方向按需滚动条，短/窄内容下紧贴收缩且不截断内容。它区别于阻塞主窗口交互的模态对话框（`Modal`）与纯展示且鼠标穿透的工具提示（`ToolTip`）。
-*避免使用*：手写绝对定位弹窗、非模态 Dialog、仅支持单一纵向滚动的硬编码浮层滚动区
+锚定于触发控件或视口区域的非模态瞬态交互浮层，可承载富内容、列表或操作表单，并通过 `place_adaptive_popup` 在视口安全区（扣除 `ExclusionZone` 且不双重扣减 `safe_margin`）内自动翻转、自适应伸展/收缩与触发轻关闭；其尺寸由类型防呆枚举 `FlyoutExtent::{Auto { min }, Capped { min, max }, Fixed(f32)}` 声明（默认 `Auto { min }` 无显式经验像素上限），配合 `FlyoutScrollBody::Scrollable` 的 `ScrollAxis`（默认 `Vertical`，可选 `Horizontal` / `Both`）在宽或高任一维度超出安全区时按溢出维度自动激活按需滚动条，短/窄内容下紧贴收缩且不截断内容。它区别于阻塞主窗口交互的模态对话框（`Modal`）与纯展示且鼠标穿透的工具提示（`ToolTip`）。
+*避免使用*：手写绝对定位弹窗、非模态 Dialog、仅支持单一纵向滚动或硬编码经验像素高度上限的浮层
+
+**弹窗自适应高度契约（Adaptive Popup Height Contract）**：
+按 ADR-0106 在全框架弹层与模态框统一执行的垂直高度单一真源约束：除固有几何控件与显式 `FlyoutExtent::Capped` / `Fixed`、`StandardModal::fixed_size` 外，垂直最大高度唯一来源于当前视口扣除安全边距与 `ExclusionZone` 后的可用高度，严禁在控件或宿主中写死经验像素上限（`*_MAX_HEIGHT`）或固定行数封顶；所有锚定弹层统一经 `place_adaptive_popup` 落位，并由编译期私有化旧定位原语与 CI 静态审计脚本（`scripts/check_popup_adaptive_height.py`）双轨防回退守护。
+*避免使用*：`place_anchored_popup`、`with_max_popup_height`、经验像素高度上限常量
+
+**模态框自适应高度模型（Adaptive Modal Height Model）**：
+`StandardAlertDialog` 与 `StandardModal`（居中 `Sm` / `Md` / `Lg` / `Xl` 档位与 `.with_width(w)`）统一的「宽度预设 + 内容自适应高度（`Dim::AUTO`）+ 视口安全区上限（`vp_h - DIALOG_VIEWPORT_INSET`）+ `adaptive_scroll_view` 按需滚动」布局契约：短内容紧贴收缩零留白且无滚动条，长内容在高窗自然突破旧经验上限伸展至安全区、在矮窗零溢出压缩并激活滚动条；`ModalSizePreset::Full`、`DockedLeft` / `DockedRight` 与显式 `.fixed_size(w, h)` 保留既有近全屏/全高/固定画布语义。
+*避免使用*：默认固定像素高度模态框、`DEFAULT_ALERT_DIALOG_MAX_HEIGHT`、`StandardModal::custom_size`
 
 **自适应滚动容器（`adaptive_scroll_view`）**：
-`ViewBuilder` 提供的语义化纵向自适应滚动容器原语（含 `adaptive_scroll_view` / `adaptive_scroll_view_with` / `adaptive_scroll_view_with_visibility`），其外层视口与内层内容容器的弹性约束与 `FlyoutScrollBody::Scrollable` 严格同构（外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层 `flex_shrink: 0.0`、`height: Dim::AUTO`），并显式要求传入 `ScrollPersistence` 以遵守 ADR-0062。它用于在 `FlyoutScrollBody::None` 多栏浮层等组合布局中让单个内容分栏参与两趟自适应测量：空间充足时自然撑开且不激活滚动条，空间受限时收缩并按需启用垂直滚动条；区别于默认满高且禁止收缩的常规 `scroll_view`。
-*避免使用*：在多栏 `Flyout` 分栏中直接套用满高 `scroll_view` 或手写散落的 `min_height: 0` / `flex_shrink` 滚动样板
+`ViewBuilder` 提供的语义化纵向自适应滚动容器原语（含 `adaptive_scroll_view` / `adaptive_scroll_view_with` / `adaptive_scroll_view_with_visibility`），其外层视口与内层内容容器的弹性约束与 `FlyoutScrollBody::Scrollable` 严格同构（外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层 `flex_shrink: 0.0`、`height: Dim::AUTO`），并显式要求传入 `ScrollPersistence` 以遵守 ADR-0062。它用于在 `FlyoutScrollBody::None` 多栏浮层与自适应模态对话框正文等组合布局中让内容区参与两趟自适应测量：空间充足时自然撑开且不激活滚动条，空间受限时收缩并按需启用垂直滚动条；区别于默认满高且禁止收缩的常规 `scroll_view`。
+*避免使用*：在多栏 `Flyout` 分栏或自适应模态框正文中直接套用满高 `scroll_view` 或手写散落的 `min_height: 0` / `flex_shrink` 滚动样板
 
 **浮层互斥组（`OverlayGroupId`）**：
 用于归类同区域互斥瞬态浮层的语义分组标识；同一互斥组内打开新浮层时会自动替换关闭旧浮层，避免多个同位瞬态浮层相互叠压。

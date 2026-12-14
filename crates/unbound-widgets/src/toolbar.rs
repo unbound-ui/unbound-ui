@@ -19,6 +19,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
+use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{glyphs, instance, outlined};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
@@ -246,6 +247,8 @@ pub struct ToolbarDesc {
     pub gap: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选窗口逻辑视口矩形（供溢出菜单经 [`place_adaptive_popup`] 自适应翻转与压缩）。
+    pub viewport: Option<Rect>,
 }
 
 impl ToolbarDesc {
@@ -260,7 +263,15 @@ impl ToolbarDesc {
             // WinUI CommandBar 分组间距 4（`AppBarSeparatorMargin` 两侧各 2）。
             gap: 4.0,
             z: 680,
+            viewport: None,
         }
+    }
+
+    /// 设置溢出菜单定位所依据的窗口视口矩形。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
+        self
     }
 
     /// 单个项的自然宽度。
@@ -516,8 +527,6 @@ const OVERFLOW_MENU_PADDING: f32 = 4.0;
 const OVERFLOW_MENU_ROW_HEIGHT: f32 = 32.0;
 /// 溢出弹出菜单最小宽度（`140px`）。
 const OVERFLOW_MENU_MIN_WIDTH: f32 = 140.0;
-/// 溢出弹出菜单与工具栏之间的垂直间距（`4px`）。
-const OVERFLOW_MENU_GAP: f32 = 4.0;
 /// 溢出菜单文本字符估算宽度（`8px`）。
 const OVERFLOW_MENU_CHAR_WIDTH: f32 = 8.0;
 /// 溢出菜单行水平内边距总和（`32px`）。
@@ -553,7 +562,7 @@ pub struct ToolbarLayout {
 }
 
 impl ToolbarLayout {
-    /// 计算展开后的 `...` 溢出弹出菜单几何布局（自动夹紧在工具栏水平范围内）。
+    /// 计算展开后的 `...` 溢出弹出菜单几何布局（经 [`place_adaptive_popup`] 按视口安全区自适应翻转与伸缩）。
     #[must_use]
     pub fn overflow_menu_layout(&self, desc: &ToolbarDesc) -> Option<ToolbarOverflowMenuLayout> {
         let ov_r = self.overflow?;
@@ -578,18 +587,27 @@ impl ToolbarLayout {
             .min(desc.rect.size.x.max(OVERFLOW_MENU_MIN_WIDTH));
         let menu_h = interactive_hidden.len() as f32 * OVERFLOW_MENU_ROW_HEIGHT
             + OVERFLOW_MENU_PADDING * 2.0;
-        let popup_x = ov_r
-            .origin
-            .x
-            .min(desc.rect.max().x - menu_w)
-            .max(desc.rect.origin.x);
-        let popup_rect = Rect::new(
-            popup_x,
-            desc.rect.max().y + OVERFLOW_MENU_GAP,
-            menu_w,
-            menu_h,
+        let min_h = (OVERFLOW_MENU_ROW_HEIGHT * 3.0 + OVERFLOW_MENU_PADDING * 2.0).min(menu_h);
+        let viewport = desc.viewport.unwrap_or_else(|| {
+            Rect::new(
+                desc.rect.origin.x,
+                0.0,
+                desc.rect.size.x.max(menu_w + TOOLTIP_VIEWPORT_MARGIN * 2.0),
+                crate::DEFAULT_VIEWPORT
+                    .1
+                    .max(desc.rect.max().y + menu_h + TOOLTIP_VIEWPORT_MARGIN * 2.0),
+            )
+        });
+        let placed = place_adaptive_popup(
+            ov_r,
+            Vec2::new(menu_w, menu_h),
+            Vec2::new(menu_w.min(OVERFLOW_MENU_MIN_WIDTH), min_h),
+            viewport,
+            Placement::BottomEnd,
+            TOOLTIP_VIEWPORT_MARGIN,
         );
-        let row_w = (menu_w - OVERFLOW_MENU_PADDING * 2.0).max(16.0);
+        let popup_rect = placed.rect;
+        let row_w = (popup_rect.width() - OVERFLOW_MENU_PADDING * 2.0).max(16.0);
         let item_rects = interactive_hidden
             .into_iter()
             .enumerate()
@@ -613,12 +631,14 @@ impl ToolbarLayout {
 }
 
 /// 工具栏的实时状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolbarState {
     /// 当前处于开启状态的切换按钮集合。
     pub toggles: FxHashSet<u64>,
     /// 溢出菜单是否处于打开状态。
     pub overflow_open: bool,
+    /// 溢出菜单列表纵向滚动偏移（逻辑像素）。
+    pub overflow_scroll_y: f32,
 }
 
 impl ToolbarState {
@@ -648,7 +668,51 @@ impl ToolbarState {
     /// 切换溢出菜单开关状态。
     pub fn toggle_overflow(&mut self) -> bool {
         self.overflow_open = !self.overflow_open;
+        self.overflow_scroll_y = 0.0;
         self.overflow_open
+    }
+
+    /// 处理溢出弹出菜单滚轮滚动增量（仅在溢出菜单展开且内容超限时生效，偏移变化时返回 `true`）。
+    pub fn handle_wheel(&mut self, desc: &ToolbarDesc, delta_y: f32) -> bool {
+        if !self.overflow_open || !delta_y.is_finite() {
+            return false;
+        }
+        let layout = desc.layout();
+        let Some(menu) = layout.overflow_menu_layout(desc) else {
+            return false;
+        };
+        let list_vp_h = (menu.popup_rect.height() - OVERFLOW_MENU_PADDING * 2.0).max(0.0);
+        let total_h = (menu.item_rects.len().max(1) as f32) * OVERFLOW_MENU_ROW_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        let current = if self.overflow_scroll_y.is_finite() {
+            self.overflow_scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let next = (current + delta_y).clamp(0.0, max_scroll);
+        if (next - self.overflow_scroll_y).abs() > f32::EPSILON {
+            self.overflow_scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 将宿主 `ScrollableArea` 的绝对纵向偏移同步写入溢出菜单状态并自动钳制。
+    pub fn sync_overflow_scroll(&mut self, desc: &ToolbarDesc, scroll_y: f32) {
+        let layout = desc.layout();
+        let Some(menu) = layout.overflow_menu_layout(desc) else {
+            self.overflow_scroll_y = 0.0;
+            return;
+        };
+        let list_vp_h = (menu.popup_rect.height() - OVERFLOW_MENU_PADDING * 2.0).max(0.0);
+        let total_h = (menu.item_rects.len().max(1) as f32) * OVERFLOW_MENU_ROW_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        self.overflow_scroll_y = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
     }
 
     /// 处理工具栏与溢出菜单的点击事件；命中可交互项时返回其 `id`（命中 `...` 按钮则切换溢出菜单并返回 `None`）。
@@ -656,14 +720,36 @@ impl ToolbarState {
         let layout = desc.layout();
         if self.overflow_open {
             if let Some(menu) = layout.overflow_menu_layout(desc) {
-                for entry in &menu.item_rects {
-                    if entry.rect.contains_point(point) {
-                        if let Some(item) = desc.items.get(entry.index) {
-                            if item.kind == ToolbarItemKind::Toggle {
-                                self.toggle(item.id);
+                let list_viewport = Rect::new(
+                    menu.popup_rect.origin.x + OVERFLOW_MENU_PADDING,
+                    menu.popup_rect.origin.y + OVERFLOW_MENU_PADDING,
+                    (menu.popup_rect.width() - OVERFLOW_MENU_PADDING * 2.0).max(0.0),
+                    (menu.popup_rect.height() - OVERFLOW_MENU_PADDING * 2.0).max(0.0),
+                );
+                let vwin = FixedRowVirtualWindow::new(
+                    list_viewport,
+                    OVERFLOW_MENU_ROW_HEIGHT,
+                    menu.item_rects.len(),
+                    self.overflow_scroll_y,
+                );
+                if list_viewport.contains_point(point) {
+                    for row_idx in vwin.visible_range() {
+                        let Some(entry) = menu.item_rects.get(row_idx) else {
+                            continue;
+                        };
+                        let row_rect = vwin.row_rect_with_height(
+                            row_idx,
+                            (OVERFLOW_MENU_ROW_HEIGHT - 2.0).max(1.0),
+                        );
+                        if row_rect.contains_point(point) {
+                            if let Some(item) = desc.items.get(entry.index) {
+                                if item.kind == ToolbarItemKind::Toggle {
+                                    self.toggle(item.id);
+                                }
+                                self.overflow_open = false;
+                                self.overflow_scroll_y = 0.0;
+                                return Some(item.id);
                             }
-                            self.overflow_open = false;
-                            return Some(item.id);
                         }
                     }
                 }
@@ -1016,14 +1102,39 @@ pub fn emit_toolbar_overflow_menu(
         HitRegion::new(overlay_key, CONTROL_LAYER, 0, menu.popup_rect)
             .with_cursor(CursorKind::Default),
     );
-    for entry in &menu.item_rects {
+    let list_viewport = Rect::new(
+        menu.popup_rect.origin.x + OVERFLOW_MENU_PADDING,
+        menu.popup_rect.origin.y + OVERFLOW_MENU_PADDING,
+        (menu.popup_rect.width() - OVERFLOW_MENU_PADDING * 2.0).max(0.0),
+        (menu.popup_rect.height() - OVERFLOW_MENU_PADDING * 2.0).max(0.0),
+    );
+    let vwin = FixedRowVirtualWindow::new(
+        list_viewport,
+        OVERFLOW_MENU_ROW_HEIGHT,
+        menu.item_rects.len(),
+        state.overflow_scroll_y,
+    );
+    let mut out = WidgetOutput::default();
+    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
+    vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, menu.popup_rect, &mut out);
+    let clip_idx = vwin.push_viewport_clip(&mut overlay);
+    let prim_start = overlay.primitives.len();
+    let icon_start = overlay.icons.len();
+    for row_idx in vwin.visible_range() {
+        let Some(entry) = menu.item_rects.get(row_idx) else {
+            continue;
+        };
         let Some(item) = desc.items.get(entry.index) else {
             continue;
         };
+        let row_rect = vwin.row_rect_with_height(row_idx, (OVERFLOW_MENU_ROW_HEIGHT - 2.0).max(1.0));
+        if !vwin.is_row_visible(row_rect) {
+            continue;
+        }
         let on = item.kind == ToolbarItemKind::Toggle && state.is_on(item.id);
         let row_fill = if on { tokens.item_on } else { Token::NONE };
         overlay.primitives.push(outlined(
-            entry.rect,
+            row_rect,
             4.0,
             row_fill,
             Token::NONE,
@@ -1033,11 +1144,11 @@ pub fn emit_toolbar_overflow_menu(
         ));
         if item.icon != WidgetIcon::None {
             let icon_size = 16.0_f32
-                .min(entry.rect.width().max(0.0))
-                .min(entry.rect.height().max(0.0));
+                .min(row_rect.width().max(0.0))
+                .min(row_rect.height().max(0.0));
             let icon_rect = Rect::new(
-                entry.rect.origin.x + 8.0,
-                entry.rect.origin.y + (entry.rect.height() - icon_size) * 0.5,
+                row_rect.origin.x + 8.0,
+                row_rect.origin.y + (row_rect.height() - icon_size) * 0.5,
                 icon_size,
                 icon_size,
             );
@@ -1051,18 +1162,23 @@ pub fn emit_toolbar_overflow_menu(
                 &mut overlay.icons,
             );
         }
-        let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
+        let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), row_rect).clickable();
         a11y.selected = on;
         overlay.with_sub_control(
             item.id,
-            HitRegion::new(item.id, CONTROL_LAYER, 1, entry.rect)
+            HitRegion::new(item.id, CONTROL_LAYER, 1, row_rect)
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer),
             a11y,
             false,
         );
     }
-    let mut out = WidgetOutput::default();
+    for prim in &mut overlay.primitives[prim_start..] {
+        prim.clip_idx = clip_idx;
+    }
+    for icon in &mut overlay.icons[icon_start..] {
+        icon.clip_idx = clip_idx;
+    }
     out.overlays.push(overlay);
     out
 }
@@ -1643,5 +1759,42 @@ mod tests {
             ToolbarTokens::standard(),
         );
         assert_eq!(button.hit.expect("button hit").z, u32::from(u16::MAX));
+    }
+
+    #[test]
+    fn overflow_menu_wheel_updates_scroll_and_shifts_visible_rows() {
+        let items: Vec<ToolbarItem> = (1..=20u64)
+            .map(|id| ToolbarItem::button(id, format!("Action {id}")))
+            .collect();
+        let desc = ToolbarDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0), items)
+            .with_viewport(Rect::new(0.0, 0.0, 640.0, 220.0));
+        let layout = desc.layout();
+        let mut state = ToolbarState::new();
+        state.overflow_open = true;
+
+        let before = emit_toolbar_overflow_menu(&desc, &layout, &state, ToolbarTokens::standard());
+        let first_before = before.overlays[0]
+            .a11y
+            .first()
+            .expect("overflow menu must emit visible row")
+            .1
+            .label
+            .clone();
+
+        assert!(state.handle_wheel(&desc, OVERFLOW_MENU_ROW_HEIGHT * 3.0));
+        assert!(state.overflow_scroll_y >= OVERFLOW_MENU_ROW_HEIGHT * 2.5);
+
+        let after = emit_toolbar_overflow_menu(&desc, &layout, &state, ToolbarTokens::standard());
+        let first_after = after.overlays[0]
+            .a11y
+            .first()
+            .expect("scrolled overflow menu must emit visible row")
+            .1
+            .label
+            .clone();
+        assert_ne!(
+            first_before, first_after,
+            "wheel scroll must advance visible rows in toolbar overflow menu"
+        );
     }
 }

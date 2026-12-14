@@ -284,7 +284,8 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
             // 2. 同帧 Popup 亚克力浮层（split_z == ZBand::POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
-                unbound_app::FlyoutDesc::floating(Rect::new(40.0, 40.0, 320.0, 220.0))
+                unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
+                    .with_height(unbound_app::FlyoutExtent::fixed(220.0))
                     .with_kind(unbound_widgets::overlay::OverlayKind::Popover),
                 |popup| {
                     popup.text_primary(POPUP_TEXT, "Shortcuts Popover", 14.0, 600);
@@ -432,7 +433,8 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
             // 同帧 Popup 亚克力浮层（split_z == ZBand::POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
-                unbound_app::FlyoutDesc::floating(Rect::new(40.0, 40.0, 320.0, 220.0))
+                unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
+                    .with_height(unbound_app::FlyoutExtent::fixed(220.0))
                     .with_kind(unbound_widgets::overlay::OverlayKind::Popover),
                 |popup| {
                     popup.text_primary(0x1206_1011, "Guarded Popup", 14.0, 600);

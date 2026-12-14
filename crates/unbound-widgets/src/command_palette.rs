@@ -176,7 +176,7 @@ pub struct CommandPaletteDesc {
     pub placeholder: String,
     /// 行高。
     pub row_height: f32,
-    /// 单次最多显示的行数。
+    /// 单次最多显示的行数（默认 `usize::MAX`，随面板与视口安全区自适应展开，无硬编码行数上限）。
     pub max_rows: usize,
     /// 绘制顺序键。
     pub z: u16,
@@ -190,9 +190,43 @@ impl CommandPaletteDesc {
             rect,
             placeholder: "Type a command…".to_owned(),
             row_height: COMMAND_ROW,
-            max_rows: 8,
+            max_rows: usize::MAX,
             z: 900,
         }
+    }
+
+    /// 依据条目数、单行高度与窗口视口安全区自适应计算居中顶部命令面板矩形（无固定像素或行数上限）。
+    ///
+    /// - 短内容时紧贴实际行数自然高度收缩，不留多余空白；
+    /// - 长内容在高视口下突破旧经验上限，持续伸展直至视口安全区最大可用高度；
+    /// - 矮视口下严格钳制在视口安全区内零溢出。
+    #[must_use]
+    pub fn resolve_adaptive_rect(
+        width: f32,
+        item_count: usize,
+        row_height: f32,
+        viewport: Rect,
+    ) -> Rect {
+        let margin = crate::overlay::TOOLTIP_VIEWPORT_MARGIN;
+        let safe_w = (viewport.width() - margin * 2.0).max(0.0);
+        let safe_h = (viewport.height() - margin * 2.0).max(0.0);
+        let w = width.max(200.0).min(safe_w);
+        let row_h = row_height.max(1.0);
+        let natural_h = COMMAND_INPUT + item_count as f32 * row_h;
+        let h = natural_h.max(COMMAND_INPUT).min(safe_h);
+        let x = viewport.origin.x + ((viewport.width() - w) * 0.5).max(margin);
+        let max_y = (viewport.max().y - margin - h).max(viewport.origin.y + margin);
+        let preferred_top = viewport.origin.y + (viewport.height() * 0.12).clamp(margin, 72.0);
+        let y = preferred_top.min(max_y).max(viewport.origin.y + margin);
+        Rect::new(x, y, w, h)
+    }
+
+    /// 返回依据当前结果数量与窗口视口安全区自适应伸缩后的面板描述符副本。
+    #[must_use]
+    pub fn adaptive_in_viewport(&self, item_count: usize, viewport: Rect) -> Self {
+        let mut out = self.clone();
+        out.rect = Self::resolve_adaptive_rect(self.rect.width(), item_count, self.row_height, viewport);
+        out
     }
 
     /// 搜索框矩形。
@@ -204,6 +238,12 @@ impl CommandPaletteDesc {
             self.rect.size.x,
             COMMAND_INPUT.min(self.rect.size.y),
         )
+    }
+
+    /// 命令面板列表瞬态滚动区域的稳定标识（ADR-0062）。
+    #[must_use]
+    pub const fn scroll_area_id(&self) -> u64 {
+        0x434D_5041_0001u64 ^ (self.z as u64)
     }
 
     /// 搜索框下方的列表矩形。
@@ -305,6 +345,8 @@ pub struct CommandPaletteState {
     pub search: SearchBoxState,
     /// 当前高亮结果的索引。
     pub selected: usize,
+    /// 命令结果列表纵向滚动偏移（逻辑像素）。
+    pub scroll_y: f32,
     /// 面板已知的所有命令。
     pub commands: Vec<Command>,
     /// 使用计数；数值越大表示越近期使用。
@@ -321,6 +363,7 @@ impl CommandPaletteState {
             open: false,
             search: SearchBoxState::new(),
             selected: 0,
+            scroll_y: 0.0,
             commands,
             recency: FxHashMap::default(),
             tick: 0,
@@ -361,6 +404,7 @@ impl CommandPaletteState {
         if outcome.changed {
             self.search.cache.invalidate();
             self.selected = 0;
+            self.scroll_y = 0.0;
         }
         outcome
     }
@@ -373,6 +417,7 @@ impl CommandPaletteState {
         self.search.edit = TextEditState::new();
         self.search.cache.invalidate();
         self.selected = 0;
+        self.scroll_y = 0.0;
     }
 
     /// 隐藏面板。
@@ -415,6 +460,7 @@ impl CommandPaletteState {
         self.search.edit = TextEditState::with_text(query);
         self.search.cache.invalidate();
         self.selected = 0;
+        self.scroll_y = 0.0;
     }
 
     /// 使用默认 [`SearchConfig`] 返回带得分与标题高亮区间的匹配命令列表。
@@ -502,12 +548,93 @@ impl CommandPaletteState {
         self.recency.get(&id).copied().unwrap_or(0)
     }
 
-    /// 按顺序返回列表可容纳的结果。
+    /// 计算列表在当前面板高度下的最大可滚动纵向偏移（逻辑像素）。
+    #[must_use]
+    pub fn max_scroll_y(&self, desc: &CommandPaletteDesc) -> f32 {
+        let row_h = desc.row_height.max(1.0);
+        let list_h = desc.list_rect().size.y.max(0.0);
+        let total_h = self.results().len() as f32 * row_h;
+        (total_h - list_h).max(0.0)
+    }
+
+    /// 按增量滚动命令结果列表并自动钳制在有效范围内，偏移变化时返回 `true`。
+    pub fn scroll_by(&mut self, desc: &CommandPaletteDesc, delta_y: f32) -> bool {
+        if !delta_y.is_finite() {
+            return false;
+        }
+        let max_scroll = self.max_scroll_y(desc);
+        let current = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let next = (current + delta_y).clamp(0.0, max_scroll);
+        if (next - self.scroll_y).abs() > f32::EPSILON {
+            self.scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 同步绝对纵向滚动偏移并自动钳制在有效范围内。
+    pub fn set_scroll_y(&mut self, desc: &CommandPaletteDesc, scroll_y: f32) {
+        let max_scroll = self.max_scroll_y(desc);
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+    }
+
+    /// 计算当前滚动视口对应的首条可见结果在 `self.results()` 中的起始索引。
+    #[must_use]
+    pub fn first_visible_row(&self, desc: &CommandPaletteDesc) -> usize {
+        let total = self.results().len();
+        let row_h = desc.row_height.max(1.0);
+        let list_h = desc.list_rect().size.y.max(0.0);
+        let fit_rows = if list_h > 0.0 {
+            (list_h / row_h).floor().max(1.0) as usize
+        } else {
+            0
+        };
+        let cap = desc.max_rows.min(fit_rows);
+        if cap == 0 || total == 0 {
+            return 0;
+        }
+        let max_scroll = (total as f32 * row_h - list_h).max(0.0);
+        let clamped = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        ((clamped / row_h).floor().max(0.0) as usize).min(total.saturating_sub(cap))
+    }
+
+    /// 按顺序返回列表视口当前可容纳的结果切片（结合 `scroll_y`、`desc.max_rows` 与列表区可用高度）。
     #[must_use]
     pub fn visible_results(&self, desc: &CommandPaletteDesc) -> Vec<usize> {
-        let mut results = self.results();
-        results.truncate(desc.max_rows);
-        results
+        let results = self.results();
+        let row_h = desc.row_height.max(1.0);
+        let list_h = desc.list_rect().size.y.max(0.0);
+        let fit_rows = if list_h > 0.0 {
+            (list_h / row_h).floor().max(1.0) as usize
+        } else {
+            0
+        };
+        let cap = desc.max_rows.min(fit_rows);
+        if cap == 0 || results.is_empty() {
+            return Vec::new();
+        }
+        let max_scroll = (results.len() as f32 * row_h - list_h).max(0.0);
+        let clamped = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let start =
+            ((clamped / row_h).floor().max(0.0) as usize).min(results.len().saturating_sub(cap));
+        results.into_iter().skip(start).take(cap).collect()
     }
 }
 
@@ -592,12 +719,29 @@ pub fn emit_command_palette(
         desc.z,
         if state.open { 1.0 } else { 0.0 },
     ));
+    let list_viewport = desc.list_rect();
+    let total_content_height = state.results().len() as f32 * desc.row_height.max(1.0);
+    let mut scroll_areas = Vec::new();
+    if state.open && list_viewport.size.y > 0.0 {
+        scroll_areas.push(
+            crate::scroll::ScrollableArea::vertical(
+                desc.scroll_area_id(),
+                list_viewport,
+                total_content_height,
+                crate::scroll::ScrollPersistence::Ephemeral,
+            )
+            .with_scrollbar_host_rect(desc.rect)
+            .with_layer(unbound_input::PORTAL_LAYER)
+            .with_z(desc.z.saturating_add(1)),
+        );
+    }
     WidgetOutput {
         primitives,
         payloads: Vec::new(),
         hit: None,
         a11y: None,
         focusable: false,
+        scroll_areas: scroll_areas.into(),
         ..Default::default()
     }
 }
@@ -624,7 +768,7 @@ pub fn emit_command_row(
     if rect.size.y <= 0.0 {
         return WidgetOutput::default();
     }
-    let highlighted = visible_index == state.selected;
+    let highlighted = state.first_visible_row(desc) + visible_index == state.selected;
     let disabled = control.disabled;
     let mut primitives = Vec::with_capacity(3 + label.len() + shortcut.len());
     let mut payloads = Vec::with_capacity(label.len() + shortcut.len());
@@ -1001,5 +1145,45 @@ mod tests {
             .effective_shortcut_spec()
             .expect("structured shortcut_spec preserved");
         assert_eq!(spec.phase, Some(TriggerPhase::Release));
+    }
+
+    #[test]
+    fn short_viewport_scrolling_slices_visible_results_and_updates_selection_highlight() {
+        let cmds: Vec<Command> = (0..20)
+            .map(|i| Command::new(i + 1, format!("Command {i}"), "General"))
+            .collect();
+        let mut state = CommandPaletteState::new(cmds);
+        state.open();
+        let desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 560.0, 400.0))
+            .adaptive_in_viewport(state.results().len(), Rect::new(0.0, 0.0, 1280.0, 260.0));
+        let before = state.visible_results(&desc);
+        assert!(!before.is_empty());
+        assert!(before.len() < 20);
+        assert_eq!(before[0], 0);
+        assert!(state.max_scroll_y(&desc) > 0.0);
+
+        assert!(state.scroll_by(&desc, COMMAND_ROW * 4.0));
+        let after = state.visible_results(&desc);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[0], 4);
+        assert_ne!(after, before);
+
+        state.selected = 5;
+        let row1 = emit_command_row(
+            &desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            &[],
+            CommandPaletteTokens::standard(),
+        );
+        let a11y = row1.a11y.expect("scrolled row must expose a11y");
+        assert!(a11y.selected, "result index 5 at visible_index 1 must be highlighted");
+        assert_eq!(row1.hit.expect("scrolled row hit").node, 6);
+
+        state.set_query("Command");
+        assert_eq!(state.scroll_y, 0.0);
+        assert_eq!(state.first_visible_row(&desc), 0);
     }
 }

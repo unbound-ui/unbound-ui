@@ -23,7 +23,9 @@ use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNode
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::overlay::{
+    OverlayEntry, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use unbound_widgets::primitive::surface;
 use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_box_clear_node};
 use unbound_widgets::text_input::TextInputEvent;
@@ -33,9 +35,9 @@ use unbound_widgets::{
     CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon,
     FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState,
     MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis,
-    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
-    TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
-    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    ScrollPersistence, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
+    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
+    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
     VerticalTabStripWidget, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
     WORKSPACE_TAB_MIN_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
@@ -3797,39 +3799,49 @@ impl WorkspaceWindowShell {
                     let popup_key = self.overflow_popup_node_key(ov_group_id);
                     let anchor_key = workspace_tab_overflow_node(group_key);
                     let items = self.build_tab_items(group, delegate);
-                    let row_h = 30.0;
+                    let row_h = 28.0;
+                    let row_gap = 2.0;
+                    let pad = 6.0;
                     let popup_w = 220.0;
-                    let popup_h = (items.len() as f32 * row_h + 12.0).clamp(44.0, 320.0);
+                    let natural_h = (items.len() as f32 * row_h
+                        + items.len().saturating_sub(1) as f32 * row_gap
+                        + pad * 2.0)
+                        .max(44.0);
+                    let min_h = (row_h * 3.0 + row_gap * 2.0 + pad * 2.0).min(natural_h);
                     let strip_r = self
                         .strip_rects
                         .get(&ov_group_id)
                         .copied()
                         .unwrap_or_else(|| Rect::new(0.0, effective_bar_h, 300.0, 36.0));
-                    let popup_x = (strip_r.max().x - popup_w)
-                        .clamp(4.0, (viewport.width() - popup_w - 4.0).max(4.0));
-                    let popup_y =
-                        (strip_r.max().y + 4.0).min((viewport.height() - popup_h - 4.0).max(4.0));
-                    let popup_bounds = Rect::new(popup_x, popup_y, popup_w, popup_h);
-                    let entry = OverlayEntry::menu(popup_key, anchor_key, popup_bounds);
+                    let placed = place_adaptive_popup(
+                        strip_r,
+                        Vec2::new(popup_w, natural_h),
+                        Vec2::new(popup_w, min_h),
+                        viewport,
+                        Placement::BottomEnd,
+                        TOOLTIP_VIEWPORT_MARGIN,
+                    );
+                    let entry = OverlayEntry::menu(popup_key, anchor_key, placed.rect);
 
                     root_ui.overlay_layer(popup_key, entry, |menu_ui| {
-                        let mut list_desc = RawNodeDesc::container()
-                            .column()
+                        let list_desc = RawNodeDesc::container()
                             .width(Dim::percent(100.0))
-                            .height(Dim::percent(100.0))
-                            .padding(Edges::all(6.0))
-                            .gap(2.0)
-                            .flags(NodeFlags::CLIP);
-                        list_desc.min_width = Dim::px(0.0);
-                        list_desc.min_height = Dim::px(0.0);
-                        menu_ui.container(mix_key(popup_key, 1), list_desc, |list| {
-                            for item in &items {
-                                let item_key =
-                                    workspace_overflow_item_node(group_key, item.slot_id);
-                                let btn = ButtonDesc::list_item(item.title.clone(), item.active);
-                                list.button(item_key, btn);
-                            }
-                        });
+                            .padding(Edges::all(pad))
+                            .gap(row_gap);
+                        menu_ui.adaptive_scroll_view_with(
+                            mix_key(popup_key, 1),
+                            list_desc,
+                            ScrollPersistence::Ephemeral,
+                            |list| {
+                                for item in &items {
+                                    let item_key =
+                                        workspace_overflow_item_node(group_key, item.slot_id);
+                                    let btn =
+                                        ButtonDesc::list_item(item.title.clone(), item.active);
+                                    list.button(item_key, btn);
+                                }
+                            },
+                        );
                     });
                 }
             }

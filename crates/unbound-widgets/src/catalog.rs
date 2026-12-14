@@ -1788,14 +1788,18 @@ where
             crate::number_input::emit_number_input(node, &desc, &number, state, &mut glyphs)
         }
         WidgetCatalogId::Overlay => {
-            // 通过真实 `place_anchored_popup` 计算浮层堆叠并在舞台中可视化锚点与弹出层关系。
+            // 通过真实 `place_adaptive_popup` 计算浮层堆叠并在舞台中可视化锚点与弹出层关系。
             let anchor_r = Rect::new(o.x + 12.0, o.y + 8.0, 132.0, 30.0);
-            let placed = crate::overlay::place_anchored_popup(
+            let popup_sz = Vec2::new(220.0_f32.min(rect.size.x), 56.0);
+            let placed = crate::overlay::place_adaptive_popup(
                 anchor_r,
-                Vec2::new(220.0_f32.min(rect.size.x), 56.0),
+                popup_sz,
+                popup_sz,
                 rect,
                 crate::overlay::Placement::BottomStart,
-            );
+                crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
+            )
+            .rect;
             let mut out = WidgetOutput::default();
             out.primitives.push(crate::primitive::outlined(
                 anchor_r,

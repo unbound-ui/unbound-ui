@@ -8,7 +8,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_widgets::button::BUTTON_LAYER;
-use unbound_widgets::overlay::place_anchored_popup_detailed;
+use unbound_widgets::overlay::place_adaptive_popup;
 use unbound_widgets::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::stacked_notifications_behavior::StackedNotificationItem;
 use unbound_widgets::{
@@ -208,7 +208,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let desc = NotificationCenterDesc::new(rect, items);\nlet glyphs = desc.shape_item_glyphs(&mut text_ctx, 12.0, 400);\nlet output = emit_notification_center(node, &desc, state, &glyphs);",
         ),
         WidgetCatalogId::Overlay => Some(
-            "let placed = place_anchored_popup_detailed(\n    anchor_rect,\n    Vec2::new(248.0, 72.0),\n    viewport,\n    Placement::BottomStart,\n);",
+            "let placed = place_adaptive_popup(\n    anchor_rect,\n    Vec2::new(248.0, 72.0),\n    Vec2::new(160.0, 48.0),\n    viewport,\n    Placement::BottomStart,\n    0.0,\n);",
         ),
         WidgetCatalogId::Popup => Some(
             "let desc = PopupDesc::new(rect, \"Quick Inspector\", \"Unanchored overlay surface • z-index 200\")\n    .with_z(200.0);\nlet output = emit_popup_with_shaper(node, &desc, state, |text, origin, size| {\n    canvas.shape(text, origin, size)\n});",
@@ -1793,12 +1793,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     anchor_h,
                 ),
             };
-            let placed = place_anchored_popup_detailed(
-                anchor_r,
-                Vec2::new(248.0_f32.min(stage.size.x), 72.0_f32.min(stage.size.y)),
-                stage,
-                placement,
-            );
+            let natural = Vec2::new(248.0_f32.min(stage.size.x), 72.0_f32.min(stage.size.y));
+            let min_size = Vec2::new(160.0_f32.min(natural.x), 48.0_f32.min(natural.y));
+            let placed = place_adaptive_popup(anchor_r, natural, min_size, stage, placement, 0.0);
             let flipped = placed.chosen_placement != placement;
             let status = if flipped {
                 format!("{placement:?} → {:?} (flipped)", placed.chosen_placement)

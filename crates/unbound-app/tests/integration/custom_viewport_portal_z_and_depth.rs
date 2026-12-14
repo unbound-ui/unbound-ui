@@ -788,7 +788,8 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
             if self.show_popup {
                 ui.flyout_simple(
                     POPUP_FLYOUT_KEY,
-                    FlyoutDesc::floating(Rect::new(16.0, 16.0, 240.0, 120.0))
+                    FlyoutDesc::floating(Vec2::new(16.0, 16.0), 240.0)
+                        .with_height(unbound_app::FlyoutExtent::fixed(120.0))
                         .with_kind(OverlayKind::Popover),
                     |popup| {
                         popup.button(
@@ -1114,7 +1115,8 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
                             );
                             hud.flyout_simple(
                                 NESTED_POPUP_FLYOUT,
-                                FlyoutDesc::floating(Rect::new(12.0, 12.0, 180.0, 90.0))
+                                FlyoutDesc::floating(Vec2::new(12.0, 12.0), 180.0)
+                                    .with_height(unbound_app::FlyoutExtent::fixed(90.0))
                                     .with_kind(OverlayKind::Popover),
                                 |popup| {
                                     popup.button(

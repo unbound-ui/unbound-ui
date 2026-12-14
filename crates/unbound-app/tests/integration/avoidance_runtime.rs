@@ -79,7 +79,7 @@ impl Application for AvoidanceIntegrationApp {
                     overflow_policy: OverflowPolicy::Suspend,
                     ..Default::default()
                 };
-                let desc = FlyoutDesc::floating(Rect::new(100.0, 100.0, 200.0, 120.0))
+                let desc = FlyoutDesc::floating(Vec2::new(100.0, 100.0), 200.0)
                     .with_sizing(FlyoutSizing::fixed(200.0, 120.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None)
@@ -101,7 +101,7 @@ impl Application for AvoidanceIntegrationApp {
                     layer: AvoidanceLayerId::CHROME,
                     ..Default::default()
                 };
-                let desc = FlyoutDesc::floating(Rect::new(100.0, 500.0, 160.0, 60.0))
+                let desc = FlyoutDesc::floating(Vec2::new(100.0, 500.0), 160.0)
                     .with_sizing(FlyoutSizing::fixed(160.0, 60.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None)
@@ -132,7 +132,7 @@ impl Application for AvoidanceIntegrationApp {
                 };
                 // 期望位置在窗口底部，迫使其实时避开 BOTTOM_BAR_KEY。
                 let desired_y = (ui.ctx.viewport.y - 60.0).max(0.0);
-                let desc = FlyoutDesc::floating(Rect::new(120.0, desired_y, 180.0, 50.0))
+                let desc = FlyoutDesc::floating(Vec2::new(120.0, desired_y), 180.0)
                     .with_sizing(FlyoutSizing::fixed(180.0, 50.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None)
@@ -151,7 +151,7 @@ impl Application for AvoidanceIntegrationApp {
                     layer: AvoidanceLayerId::CHROME,
                     ..Default::default()
                 };
-                let desc = FlyoutDesc::floating(Rect::new(100.0, 280.0, 160.0, 60.0))
+                let desc = FlyoutDesc::floating(Vec2::new(100.0, 280.0), 160.0)
                     .with_sizing(FlyoutSizing::fixed(160.0, 60.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None)
@@ -169,7 +169,7 @@ impl Application for AvoidanceIntegrationApp {
                     layer: AvoidanceLayerId::CHROME,
                     ..Default::default()
                 };
-                let desc = FlyoutDesc::floating(Rect::new(0.0, 520.0, 120.0, 50.0))
+                let desc = FlyoutDesc::floating(Vec2::new(0.0, 520.0), 120.0)
                     .with_sizing(FlyoutSizing::fixed(120.0, 50.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None)
@@ -207,7 +207,7 @@ impl Application for AvoidanceIntegrationApp {
                 };
 
                 let mk = |rect: Rect, avoid: FlyoutAvoidanceConfig| {
-                    FlyoutDesc::floating(rect)
+                    FlyoutDesc::floating(rect.origin, rect.width())
                         .with_sizing(FlyoutSizing::fixed(rect.width(), rect.height()))
                         .with_padding(FlyoutPadding::None)
                         .with_scroll(FlyoutScrollBody::None)
