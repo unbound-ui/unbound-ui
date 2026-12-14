@@ -36,8 +36,8 @@ fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
             SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
         ]
     );
 
@@ -102,10 +102,12 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             "快捷键".to_owned(),
         ],
     }]);
+    // insert_module_at 与 reorder_modules 仅在 App 区内生效，不跨区移动内置模块。
     registry.insert_module_at(1, custom_desc);
-    assert_eq!(registry.modules()[1].id, custom_id);
+    assert_eq!(registry.zone_of(&custom_id), Some(crate::SettingsSidebarZone::App));
+    assert_eq!(registry.modules()[3].id, custom_id);
 
-    // 重排模块顺序，未列出的模块保持原相对顺序跟在后面。
+    // 尝试将内置模块放入 reorder_modules 不会改变 Experience / System 权威顺序。
     registry.reorder_modules(&[
         SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
         custom_id.clone(),
@@ -114,13 +116,13 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     assert_eq!(
         reordered_ids,
         vec![
-            "language",
-            "shortcuts",
             "appearance",
             "display",
+            "language",
+            "shortcuts",
             "network",
-            "updates",
-            "prompts_and_behavior"
+            "prompts_and_behavior",
+            "updates"
         ]
     );
 
@@ -4499,7 +4501,7 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
 
     use super::{
         DEFAULT_SETTINGS_SIDEBAR_WIDTH, NARROW_SETTINGS_SIDEBAR_WIDTH, SettingsBadge,
-        SettingsModulePlacement, SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig,
+        SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig,
         encode_action_key, render_settings_view,
     };
 
@@ -4523,9 +4525,7 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
     impl SettingsRenderHooks for BadgeHooks {
         fn module_badge(&self, module_id: &SettingsModuleId) -> Option<SettingsBadge> {
             match module_id {
-                SettingsModuleId::Builtin(BuiltinSettingsModule::Updates) => {
-                    Some(SettingsBadge::Dot)
-                }
+                SettingsModuleId::Custom(id) if id == "about" => Some(SettingsBadge::Dot),
                 SettingsModuleId::Builtin(BuiltinSettingsModule::Network) => {
                     Some(SettingsBadge::Count(3))
                 }
@@ -4580,15 +4580,12 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
         LocalizedText::new("Proxy and mirrors"),
         FluentIcon::Cloud,
     ));
-    registry.register_module(
-        SettingsModuleDescriptor::new(
-            BuiltinSettingsModule::Updates,
-            LocalizedText::new("Updates"),
-            LocalizedText::new("App updates"),
-            FluentIcon::Sync,
-        )
-        .with_placement(SettingsModulePlacement::PinnedBottom),
-    );
+    registry.register_footer_module(SettingsModuleDescriptor::new(
+        "about",
+        LocalizedText::new("About"),
+        LocalizedText::new("App version and diagnostics"),
+        FluentIcon::Info,
+    ));
 
     // 2. 宽屏（1280px）下渲染固定侧栏（260px）、分组头、置底区与红点/数字徽标。
     let mut rt_wide = AppRuntime::new(
@@ -5230,4 +5227,466 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
     assert!(!still_anim);
     assert!(!vs.page_transition.is_animating());
     assert!(!vs.page_transition_transform().active);
+}
+
+
+#[test]
+fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() {
+    use crate::{SettingsSidebarZone, SidebarEntry};
+    use unbound_widgets::WidgetIcon;
+
+    let mut registry = SettingsRegistry::with_default_modules();
+
+    // 1. 内置模块防篡改：register_module 不可覆盖标题、图标或分区，仅合并额外可搜索项。
+    let tampered = SettingsModuleDescriptor {
+        id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        kind: SettingsModuleKind::Builtin(BuiltinSettingsModule::Appearance),
+        title: LocalizedText::bilingual("Hacked", "篡改"),
+        description: LocalizedText::new("Hacked desc"),
+        icon: WidgetIcon::from(FluentIcon::Warning),
+        group_header: Some(LocalizedText::new("BadGroup")),
+        placement: SettingsModulePlacement::PinnedBottom,
+        items: vec![SettingsItemMeta::new(
+            "appearance.extra_probe",
+            BuiltinSettingsModule::Appearance,
+            LocalizedText::bilingual("Extra Probe", "额外探测"),
+            LocalizedText::new("Extra searchable item"),
+        )],
+    };
+    registry.register_module(tampered);
+
+    let appearance = registry
+        .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance))
+        .unwrap();
+    assert_eq!(appearance.title_for(Locale::EnUs), "Appearance");
+    assert_eq!(appearance.title_for(Locale::ZhCn), "外观");
+    assert_eq!(
+        appearance.icon,
+        WidgetIcon::fluent_color(BuiltinSettingsModule::Appearance.color_icon())
+    );
+    assert_eq!(appearance.placement, SettingsModulePlacement::Primary);
+    assert_eq!(
+        registry.zone_of(&SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)),
+        Some(SettingsSidebarZone::Experience)
+    );
+    assert!(
+        appearance
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.extra_probe")
+    );
+
+    // 2. 自定义模块默认归入 App 区；register_module_in_zone 可追加 System 尾项。
+    registry.register_module(SettingsModuleDescriptor::new(
+        "workspace",
+        LocalizedText::bilingual("Workspace", "工作区"),
+        LocalizedText::new("Workspace defaults"),
+        FluentIcon::Folder,
+    ));
+    registry.register_module(SettingsModuleDescriptor::new(
+        "extensions",
+        LocalizedText::bilingual("Extensions", "扩展"),
+        LocalizedText::new("Extension host"),
+        FluentIcon::Settings,
+    ));
+    registry.register_module_in_zone(
+        SettingsSidebarZone::System,
+        SettingsModuleDescriptor::new(
+            "diagnostics",
+            LocalizedText::bilingual("Diagnostics", "诊断"),
+            LocalizedText::new("Runtime diagnostics"),
+            FluentIcon::Info,
+        ),
+    );
+
+    assert_eq!(
+        registry.zone_of(&SettingsModuleId::from("workspace")),
+        Some(SettingsSidebarZone::App)
+    );
+    assert_eq!(
+        registry.zone_of(&SettingsModuleId::from("diagnostics")),
+        Some(SettingsSidebarZone::System)
+    );
+
+    // 3. reorder_modules 与 insert_module_at 仅在 App 区内生效。
+    registry.reorder_modules(&[
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
+        SettingsModuleId::from("extensions"),
+        SettingsModuleId::from("workspace"),
+    ]);
+    registry.insert_module_at(
+        1,
+        SettingsModuleDescriptor::new(
+            "keybindings",
+            LocalizedText::bilingual("Keybindings", "快捷键"),
+            LocalizedText::new("Keybinding presets"),
+            FluentIcon::Keyboard,
+        ),
+    );
+
+    let projection = registry.project_sidebar(Locale::EnUs);
+    let item_ids: Vec<&str> = projection
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            SidebarEntry::Item { module_id, .. } => Some(module_id.id_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        item_ids,
+        vec![
+            "appearance",
+            "background",
+            "display",
+            "language",
+            "motion",
+            "extensions",
+            "keybindings",
+            "workspace",
+            "network",
+            "prompts_and_behavior",
+            "updates",
+            "diagnostics",
+        ]
+    );
+}
+
+#[test]
+fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
+    use crate::{SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SettingsSidebarZone, SidebarEntry};
+
+    fn assert_no_orphan_separators(entries: &[SidebarEntry]) {
+        assert!(!matches!(entries.first(), Some(SidebarEntry::Separator)));
+        assert!(!matches!(entries.last(), Some(SidebarEntry::Separator)));
+        for pair in entries.windows(2) {
+            assert!(
+                !(matches!(pair[0], SidebarEntry::Separator)
+                    && matches!(pair[1], SidebarEntry::Separator)),
+                "Consecutive separators detected in {entries:?}"
+            );
+        }
+    }
+
+    // 1. 默认 8 模块（无 App 项）：Experience(5) + Separator + System(3)。
+    let default_reg = SettingsRegistry::with_default_modules();
+    let default_proj = default_reg.project_sidebar(Locale::EnUs);
+    assert_no_orphan_separators(&default_proj.entries);
+    assert_eq!(
+        default_proj
+            .entries
+            .iter()
+            .filter(|e| matches!(e, SidebarEntry::Separator))
+            .count(),
+        1
+    );
+    assert!(default_proj.footer_items.is_empty());
+
+    // 2. 三区均有内容且 App 带命名分组头：Experience + Sep + Header + App + Sep + System。
+    let mut three_zone = SettingsRegistry::with_default_modules();
+    three_zone.register_app_group(
+        LocalizedText::bilingual("Application", "应用设置"),
+        vec![
+            SettingsModuleDescriptor::new(
+                "editor",
+                LocalizedText::bilingual("Editor", "编辑器"),
+                LocalizedText::new("Editor options"),
+                FluentIcon::Edit,
+            ),
+            SettingsModuleDescriptor::new(
+                "terminal",
+                LocalizedText::bilingual("Terminal", "终端"),
+                LocalizedText::new("Terminal options"),
+                FluentIcon::Code,
+            ),
+        ],
+    );
+    let three_proj = three_zone.project_sidebar(Locale::ZhCn);
+    assert_no_orphan_separators(&three_proj.entries);
+    assert_eq!(
+        three_proj
+            .entries
+            .iter()
+            .filter(|e| matches!(e, SidebarEntry::Separator))
+            .count(),
+        2
+    );
+    assert!(three_proj.entries.iter().any(|e| matches!(
+        e,
+        SidebarEntry::Header { title } if title == "应用设置"
+    )));
+
+    // 3. 裁剪整个 Experience 区：无首部孤儿分隔线。
+    let mut no_exp = three_zone.clone();
+    for b in [
+        BuiltinSettingsModule::Appearance,
+        BuiltinSettingsModule::Background,
+        BuiltinSettingsModule::Display,
+        BuiltinSettingsModule::Language,
+        BuiltinSettingsModule::Motion,
+    ] {
+        no_exp.without_module(b);
+    }
+    let no_exp_proj = no_exp.project_sidebar(Locale::EnUs);
+    assert_no_orphan_separators(&no_exp_proj.entries);
+    assert_eq!(
+        no_exp_proj
+            .entries
+            .iter()
+            .filter(|e| matches!(e, SidebarEntry::Separator))
+            .count(),
+        1
+    );
+
+    // 4. 裁剪整个 System 区：无尾部孤儿分隔线。
+    let mut no_sys = three_zone.clone();
+    for b in [
+        BuiltinSettingsModule::Network,
+        BuiltinSettingsModule::PromptsAndBehavior,
+        BuiltinSettingsModule::Updates,
+    ] {
+        no_sys.without_module(b);
+    }
+    let no_sys_proj = no_sys.project_sidebar(Locale::EnUs);
+    assert_no_orphan_separators(&no_sys_proj.entries);
+    assert_eq!(
+        no_sys_proj
+            .entries
+            .iter()
+            .filter(|e| matches!(e, SidebarEntry::Separator))
+            .count(),
+        1
+    );
+
+    // 5. 仅剩单区单模块：零分隔线。
+    let mut single = SettingsRegistry::empty();
+    single.register_module_in_zone(
+        SettingsSidebarZone::System,
+        SettingsModuleDescriptor::new(
+            "about",
+            LocalizedText::new("About"),
+            LocalizedText::new("About"),
+            FluentIcon::Info,
+        ),
+    );
+    let single_proj = single.project_sidebar(Locale::EnUs);
+    assert_no_orphan_separators(&single_proj.entries);
+    assert_eq!(single_proj.entries.len(), 1);
+
+    // 6. Footer 硬限 ≤ 2 项。
+    single
+        .register_footer_module(SettingsModuleDescriptor::new(
+            "footer_1",
+            LocalizedText::new("Footer 1"),
+            LocalizedText::new("Footer 1"),
+            FluentIcon::Info,
+        ))
+        .register_footer_module(SettingsModuleDescriptor::new(
+            "footer_2",
+            LocalizedText::new("Footer 2"),
+            LocalizedText::new("Footer 2"),
+            FluentIcon::Help,
+        ));
+    let footer_proj = single.project_sidebar(Locale::EnUs);
+    assert_eq!(
+        footer_proj.footer_items.len(),
+        SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "at most 2 modules")]
+fn footer_exceeding_two_items_triggers_debug_assert() {
+    let mut reg = SettingsRegistry::empty();
+    for idx in 1..=3 {
+        reg.register_footer_module(SettingsModuleDescriptor::new(
+            format!("footer_{idx}"),
+            LocalizedText::new(format!("Footer {idx}")),
+            LocalizedText::new("Footer"),
+            FluentIcon::Info,
+        ));
+    }
+}
+
+#[test]
+fn authoritative_bilingual_naming_syncs_sidebar_header_and_search_with_short_keywords() {
+    use crate::SettingsSearchIndex;
+
+    let reg = SettingsRegistry::with_default_modules();
+    let lang = reg
+        .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Language))
+        .unwrap();
+    let net = reg
+        .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Network))
+        .unwrap();
+
+    assert_eq!(lang.title_for(Locale::EnUs), "Language & Region");
+    assert_eq!(lang.title_for(Locale::ZhCn), "语言与区域");
+    assert_eq!(net.title_for(Locale::EnUs), "Network & Proxy");
+    assert_eq!(net.title_for(Locale::ZhCn), "网络与代理");
+
+    // 旧短词检索零退化，且命中结果的 module_title 返回新权威命名。
+    let hits_lang_en = SettingsSearchIndex::search(&reg, "Language", Locale::EnUs, 8);
+    assert!(
+        hits_lang_en
+            .iter()
+            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
+                && h.module_title == "Language & Region")
+    );
+    let hits_lang_zh = SettingsSearchIndex::search(&reg, "语言", Locale::ZhCn, 8);
+    assert!(
+        hits_lang_zh
+            .iter()
+            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
+                && h.module_title == "语言与区域")
+    );
+    let hits_net_en = SettingsSearchIndex::search(&reg, "Network", Locale::EnUs, 8);
+    assert!(
+        hits_net_en
+            .iter()
+            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+                && h.module_title == "Network & Proxy")
+    );
+    let hits_net_zh = SettingsSearchIndex::search(&reg, "网络", Locale::ZhCn, 8);
+    assert!(
+        hits_net_zh
+            .iter()
+            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+                && h.module_title == "网络与代理")
+    );
+}
+
+#[test]
+fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() {
+    use super::{NoopSettingsHooks, SettingsViewConfig, encode_action_key, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
+        Modifiers, mix_key,
+    };
+    use unbound_theme::typography;
+
+    const ROOT_KEY: u64 = 0x5E77_1636;
+    const KIND_NAV_MODULE: u16 = 0x0001;
+
+    struct ZoneSidebarApp {
+        registry: SettingsRegistry,
+    }
+
+    impl Application for ZoneSidebarApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event
+                && let Some(ev) = ctx.take_action::<SettingsEvent>(node)
+            {
+                if let SettingsEvent::ModuleNavigated { module_id, .. } = &ev {
+                    state.1.active_module = module_id.clone();
+                }
+                crate::apply_event(&mut state.0, &ev);
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut reg = SettingsRegistry::with_default_modules();
+    reg.register_app_group(
+        LocalizedText::bilingual("Workspace", "工作区"),
+        vec![SettingsModuleDescriptor::new(
+            "shortcuts",
+            LocalizedText::bilingual("Shortcuts", "快捷键"),
+            LocalizedText::new("Keyboard shortcuts"),
+            FluentIcon::Keyboard,
+        )],
+    );
+    reg.register_footer_module(SettingsModuleDescriptor::new(
+        "about",
+        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::new("Version info"),
+        FluentIcon::Info,
+    ));
+
+    let mut h = KeyboardA11yHarness::new(ZoneSidebarApp { registry: reg }, 1280, 900);
+    let _ = h.settle_frame();
+
+    let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
+    // Experience(5 项) 后索引 5 为 Separator，索引 6 为 App Header，索引 7 为 shortcuts Item，索引 8 为 Separator。
+    let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 5);
+    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 6);
+
+    let sep_rect = h
+        .runtime()
+        .widget_rect(sep_after_exp_key)
+        .expect("Separator between Experience and App must render");
+    let hdr_rect = h
+        .runtime()
+        .widget_rect(app_hdr_key)
+        .expect("App group header must render");
+    assert!(
+        (sep_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT).abs() < 0.5,
+        "Separator height must match 9.0px constant, got {}",
+        sep_rect.size.y
+    );
+    assert!(
+        (hdr_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT).abs() < 0.5,
+        "Group header height must match 24.0px constant, got {}",
+        hdr_rect.size.y
+    );
+
+    // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 Motion(idx 4) 直接跳到 shortcuts(idx 5)。
+    let motion_key = encode_action_key(KIND_NAV_MODULE, 4);
+    let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 5);
+    let network_key = encode_action_key(KIND_NAV_MODULE, 6);
+
+    h.runtime_mut().focus_node(Some(motion_key));
+    let _ = h.settle_frame();
+    assert_eq!(h.focused(), Some(motion_key));
+
+    let bare = Modifiers::default();
+    let _ = h.key_down(AppKey::Down, bare);
+    let _ = h.key_up(AppKey::Down, bare);
+    let _ = h.settle_frame();
+    assert_eq!(
+        h.focused(),
+        Some(shortcuts_key),
+        "ArrowDown from Motion must skip Separator & Header and land on shortcuts"
+    );
+
+    let _ = h.key_down(AppKey::Down, bare);
+    let _ = h.key_up(AppKey::Down, bare);
+    let _ = h.settle_frame();
+    assert_eq!(
+        h.focused(),
+        Some(network_key),
+        "ArrowDown from shortcuts must skip Separator and land on Network & Proxy"
+    );
+
+    // 验证 Enter 激活与模块 ID 1:1 一致。
+    let _ = h.enter();
+    let _ = h.settle_frame();
+    assert_eq!(
+        h.state().1.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+    );
 }
