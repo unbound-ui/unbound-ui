@@ -33,6 +33,20 @@ impl<T> DeferredDestroyQueue<T> {
         self.pending.push_back((retire_at, item));
     }
 
+    /// 将当前帧命令缓冲区刚刚录制的瞬态资源登记到延迟销毁队列中，待本帧提交的围栏退役后回收。
+    ///
+    /// 帧初 `reclaim_deferred` 传入 `completed_generation = frame_index.saturating_add(1)`，
+    /// 而录制阶段发生在 `frame_index` 递增之前；内部固定使用 `current_frame.saturating_add(1)`
+    /// 与本帧提交代次精确对齐，防止 `Frame N` 录制的资源在 `Frame N+1` 帧初被提前销毁。
+    pub fn defer_current_frame_submission(
+        &mut self,
+        current_frame: u64,
+        frames_in_flight: u32,
+        item: T,
+    ) {
+        self.defer(current_frame.saturating_add(1), frames_in_flight, item);
+    }
+
     /// 取出全部在 `completed_frame` 代次时已安全退役的对象并交由回调销毁。
     pub fn drain_ready_with(&mut self, completed_frame: u64, mut on_reclaim: impl FnMut(T)) {
         while let Some((retire_at, _)) = self.pending.front() {
@@ -185,5 +199,83 @@ mod tests {
         queue.drain_all_with(|item| reclaimed.push(item));
         assert_eq!(reclaimed, vec![1, 2, 3, 4]);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn defer_current_frame_submission_aligns_with_frame_start_completed_generation() {
+        let mut queue = DeferredDestroyQueue::new();
+        let frame_n: u64 = 10;
+        let frames_in_flight: u32 = 2;
+
+        // Frame N 录制期间提交一次性瞬态 Staging 缓冲。
+        queue.defer_current_frame_submission(frame_n, frames_in_flight, "frame-n-staging");
+        assert_eq!(queue.len(), 1);
+
+        // Frame N+1 帧初：completed_generation = (N + 1) + 1 = N + 2，Frame N 仍在飞，不得回收。
+        let mut reclaimed = Vec::new();
+        let frame_n_plus_1_completed = (frame_n + 1).saturating_add(1);
+        queue.drain_ready_with(frame_n_plus_1_completed, |item| reclaimed.push(item));
+        assert!(reclaimed.is_empty());
+        assert_eq!(queue.len(), 1);
+
+        // Frame N+2 帧初：completed_generation = (N + 2) + 1 = N + 3，Frame N 围栏已退役，精确回收。
+        let frame_n_plus_2_completed = (frame_n + 2).saturating_add(1);
+        queue.drain_ready_with(frame_n_plus_2_completed, |item| reclaimed.push(item));
+        assert_eq!(reclaimed, vec!["frame-n-staging"]);
+        assert!(queue.is_empty());
+
+        // u64::MAX 饱和边界不得溢出。
+        queue.defer_current_frame_submission(u64::MAX, 2, "at-max");
+        queue.drain_ready_with(u64::MAX - 1, |item| reclaimed.push(item));
+        assert_eq!(queue.len(), 1);
+        queue.drain_ready_with(u64::MAX, |item| reclaimed.push(item));
+        assert_eq!(reclaimed, vec!["frame-n-staging", "at-max"]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn deferred_bindless_slot_retirement_prevents_reuse_until_fence_retires() {
+        use crate::pipeline::ExternalTextureSlots;
+
+        let mut slots = ExternalTextureSlots::new();
+        let mut queue: DeferredDestroyQueue<(u32, &'static str)> = DeferredDestroyQueue::new();
+
+        let slot_a = slots.allocate().expect("allocate slot_a");
+        assert!(slots.is_allocated(slot_a));
+        assert!(!slots.is_allocated(0));
+
+        // Frame 10 帧前销毁 slot_a：仅入队，不得立即归还槽位。
+        queue.defer(10, 2, (slot_a, "tex-a"));
+        assert!(slots.is_allocated(slot_a));
+
+        // 同帧/次帧新分配必须获得不同槽位，杜绝在飞帧采样到复用槽位的 UNDEFINED 图像。
+        let slot_b = slots.allocate().expect("allocate slot_b");
+        assert_ne!(slot_b, slot_a);
+        assert!(slots.is_allocated(slot_b));
+
+        // completed_generation = 11（上一在飞帧尚未退役）：不得解绑或归还。
+        let mut events: Vec<(&'static str, u32)> = Vec::new();
+        queue.drain_ready_with(11, |(slot, _)| {
+            events.push(("unbind", slot));
+            events.push(("destroy", slot));
+            slots.release(slot);
+            events.push(("release", slot));
+        });
+        assert!(events.is_empty());
+        assert!(slots.is_allocated(slot_a));
+
+        // completed_generation = 12（在飞帧围栏退役）：严格按 unbind -> destroy -> release 回收。
+        queue.drain_ready_with(12, |(slot, _)| {
+            events.push(("unbind", slot));
+            events.push(("destroy", slot));
+            assert!(slots.release(slot));
+            events.push(("release", slot));
+        });
+        assert_eq!(
+            events,
+            vec![("unbind", slot_a), ("destroy", slot_a), ("release", slot_a)]
+        );
+        assert!(!slots.is_allocated(slot_a));
+        assert_eq!(slots.allocate(), Some(slot_a));
     }
 }

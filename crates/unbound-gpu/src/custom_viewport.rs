@@ -312,13 +312,22 @@ struct ManagedCustomViewport {
     detached: bool,
 }
 
+/// 等待在飞帧围栏退役的自定义视口延迟回收条目。
+#[derive(Debug)]
+struct DeferredViewportEntry {
+    /// 注销视口时携带待解绑并归还的 Bindless 槽位；仅替换附件时为 `None`。
+    slot: Option<u32>,
+    /// 待销毁的离屏视口附件；未分配过附件的视口注销时为 `None`。
+    attachments: Option<ViewportAttachments>,
+}
+
 /// 离屏自定义 GPU 视口子管理器：收拢已注册 Pass 映射、延迟销毁队列与调度统计。
 #[derive(Debug, Default)]
 pub(crate) struct CustomViewportManager {
     /// 已注册的自定义离屏 GPU 视口渲染 Pass 映射表。
     passes: HashMap<ViewportId, ManagedCustomViewport>,
-    /// 视口重建或注销后等待在飞帧退役的旧附件延迟销毁队列。
-    deferred_destroys: DeferredDestroyQueue<ViewportAttachments>,
+    /// 视口重建或注销后等待在飞帧退役的旧附件与槽位延迟销毁队列。
+    deferred_destroys: DeferredDestroyQueue<DeferredViewportEntry>,
     /// 最近一次已知已完成的 GPU 时间线代数（用于传递至外部 Pass 的同步信息）。
     last_completed_generation: u64,
     /// 累计录制的自定义视口 Pass 调度次数（供测试与诊断读取后清零）。
@@ -395,12 +404,12 @@ impl CustomViewportManager {
         Ok(slot)
     }
 
-    /// 注销指定自定义视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
+    /// 注销指定自定义视口 Pass：将 Bindless 槽位与旧离屏附件一并推入延迟销毁队列（含 `detached == true` 分支），
+    /// 待在飞帧围栏退役后按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序回收。
     pub(crate) fn unregister_pass(
         &mut self,
         gpu: &Gpu,
         pipelines: &Pipelines,
-        external_slots: &mut ExternalTextureSlots,
         frame_index: u64,
         id: ViewportId,
     ) -> Result<(), GpuError> {
@@ -410,11 +419,6 @@ impl CustomViewportManager {
                 id.raw()
             )));
         };
-        if let Err(error) = pipelines.unbind_external_texture(gpu, entry.slot) {
-            self.passes.insert(id, entry);
-            return Err(error);
-        }
-        external_slots.release(entry.slot);
         if !entry.detached {
             gpu.wait_idle();
             let dev = ViewportDeviceContext::new(gpu, pipelines.set_layout);
@@ -424,10 +428,14 @@ impl CustomViewportManager {
             // SAFETY: 挂起附件尚未绑定到描述符集，无在飞帧引用，可直接销毁。
             unsafe { pending.destroy(gpu) };
         }
-        if let Some(attachments) = entry.attachments {
-            self.deferred_destroys
-                .defer(frame_index, gpu.frames_in_flight(), attachments);
-        }
+        self.deferred_destroys.defer(
+            frame_index,
+            gpu.frames_in_flight(),
+            DeferredViewportEntry {
+                slot: Some(entry.slot),
+                attachments: entry.attachments,
+            },
+        );
         Ok(())
     }
 
@@ -594,10 +602,13 @@ impl CustomViewportManager {
             })
             .collect();
         infos.sort_unstable_by_key(|info| info.id);
-        let deferred = self
-            .deferred_destroys
-            .iter()
-            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes()));
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, entry| {
+            let bytes = entry
+                .attachments
+                .as_ref()
+                .map_or(0, ViewportAttachments::allocation_bytes);
+            acc.saturating_add(bytes)
+        });
         (infos, deferred)
     }
 
@@ -618,10 +629,13 @@ impl CustomViewportManager {
                 .saturating_add(pending)
                 .saturating_add(custom)
         });
-        let deferred = self
-            .deferred_destroys
-            .iter()
-            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes()));
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, entry| {
+            let bytes = entry
+                .attachments
+                .as_ref()
+                .map_or(0, ViewportAttachments::allocation_bytes);
+            acc.saturating_add(bytes)
+        });
         active.saturating_add(deferred)
     }
 
@@ -755,13 +769,29 @@ impl CustomViewportManager {
         copy_result
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁 3D 视口附件。
-    pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
+    /// 回收已完成全部在飞帧引用的延迟销毁 3D 视口附件与 Bindless 槽位。
+    ///
+    /// 注销条目在围栏退役后严格按 `unbind_external_texture` → `destroy` → `external_slots.release` 顺序执行。
+    pub(crate) fn reclaim_deferred(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        completed_generation: u64,
+    ) {
         self.last_completed_generation = self.last_completed_generation.max(completed_generation);
         self.deferred_destroys
-            .drain_ready_with(completed_generation, |attachments| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用这些视口附件。
-                unsafe { attachments.destroy(gpu) };
+            .drain_ready_with(completed_generation, |entry| {
+                if let Some(slot) = entry.slot {
+                    let _ = pipelines.unbind_external_texture(gpu, slot);
+                }
+                if let Some(attachments) = entry.attachments {
+                    // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用这些视口附件。
+                    unsafe { attachments.destroy(gpu) };
+                }
+                if let Some(slot) = entry.slot {
+                    external_slots.release(slot);
+                }
             });
     }
 
@@ -794,8 +824,14 @@ impl CustomViewportManager {
                 return Err(error);
             }
             if let Some(old_attachments) = entry.attachments.replace(new_attachments) {
-                self.deferred_destroys
-                    .defer(frame_index, gpu.frames_in_flight(), old_attachments);
+                self.deferred_destroys.defer(
+                    frame_index,
+                    gpu.frames_in_flight(),
+                    DeferredViewportEntry {
+                        slot: None,
+                        attachments: Some(old_attachments),
+                    },
+                );
             }
         }
         Ok(())
@@ -1207,9 +1243,11 @@ impl CustomViewportManager {
                 unsafe { attachments.destroy(gpu) };
             }
         }
-        self.deferred_destroys.drain_all_with(|attachments| {
-            // SAFETY: 设备已空闲且管线已销毁，可立即排空全部延迟销毁的 3D 视口附件。
-            unsafe { attachments.destroy(gpu) };
+        self.deferred_destroys.drain_all_with(|entry| {
+            if let Some(attachments) = entry.attachments {
+                // SAFETY: 设备已空闲且管线已销毁，可立即排空全部延迟销毁的 3D 视口附件。
+                unsafe { attachments.destroy(gpu) };
+            }
         });
     }
 }

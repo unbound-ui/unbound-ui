@@ -810,6 +810,8 @@ pub struct Renderer {
     atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 供调用方注册外部纹理的 Bindless 槽位（`48..304`）簿记器。
     external_slots: ExternalTextureSlots,
+    /// 非托管外部纹理释放后待在飞帧围栏退役再解绑并归还的 Bindless 槽位队列。
+    deferred_external_slot_unbinds: DeferredDestroyQueue<u32>,
     /// DevTools 双槽零拷贝预览复用的瞬态 `u_atlas_rgba` 外部槽位（槽 0 主/左，槽 1 副/右）。
     preview_slots: [Option<u32>; crate::capture::PREVIEW_SLOT_COUNT],
     /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
@@ -1370,6 +1372,7 @@ impl Renderer {
             staging_patches: Vec::new(),
             atlases: None,
             external_slots: ExternalTextureSlots::default(),
+            deferred_external_slot_unbinds: DeferredDestroyQueue::new(),
             preview_slots: [None; crate::capture::PREVIEW_SLOT_COUNT],
             external_textures,
             external_heap_cache: ExternalHeapCache::new(),
@@ -2552,6 +2555,8 @@ impl Renderer {
         let completed_generation = self.frame_index.saturating_add(1);
         self.external_textures.reclaim_deferred(
             &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
             &mut self.external_heap_cache,
             completed_generation,
             frame_slot,
@@ -2575,9 +2580,23 @@ impl Renderer {
                     depth.destroy(gpu_ref);
                 }
             });
-        self.video.reclaim_deferred(&self.gpu, completed_generation);
-        self.custom_viewport
-            .reclaim_deferred(&self.gpu, completed_generation);
+        self.video.reclaim_deferred(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            completed_generation,
+        );
+        self.custom_viewport.reclaim_deferred(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            completed_generation,
+        );
+        self.deferred_external_slot_unbinds
+            .drain_ready_with(completed_generation, |slot| {
+                let _ = self.pipelines.unbind_external_texture(&self.gpu, slot);
+                self.external_slots.release(slot);
+            });
         self.retired_snapshots
             .drain_ready_with(completed_generation, |res| res.destroy_now());
         self.custom_viewport.promote_pending_attachments(
@@ -2587,6 +2606,7 @@ impl Renderer {
         )?;
         self.bc7_atlas.reclaim_deferred(
             &self.gpu,
+            &self.pipelines,
             &mut self.external_slots,
             completed_generation,
             frame_slot,
@@ -4393,12 +4413,19 @@ impl Renderer {
         if self.bc7_atlas.contains_external(slot) {
             return self.destroy_external_bc7(slot);
         }
-        if !self.external_slots.release(slot) {
+        if !self.external_slots.is_allocated(slot)
+            || self
+                .deferred_external_slot_unbinds
+                .iter()
+                .any(|&pending| pending == slot)
+        {
             return Err(GpuError::InvalidArgument(format!(
                 "bindless slot {slot} is not a live external texture slot"
             )));
         }
-        self.pipelines.unbind_external_texture(&self.gpu, slot)
+        self.deferred_external_slot_unbinds
+            .defer(self.frame_index, self.frames.len() as u32, slot);
+        Ok(())
     }
 
     /// 上传 RGBA8 像素并由渲染器全权托管该外部 Bindless 纹理槽（`48..304`）。
@@ -4742,14 +4769,8 @@ impl Renderer {
     /// # Errors
     /// 当 `slot` 不属于当前已托管外部纹理时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_external_texture(&mut self, slot: u32) -> Result<(), GpuError> {
-        self.external_textures.destroy_texture(
-            &self.gpu,
-            &self.pipelines,
-            &mut self.external_slots,
-            self.frame_index,
-            self.frames.len() as u32,
-            slot,
-        )
+        self.external_textures
+            .destroy_texture(self.frame_index, self.frames.len() as u32, slot)
     }
 
     /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
@@ -4812,14 +4833,8 @@ impl Renderer {
     /// # Errors
     /// 当 `slot` 非有效视频表面槽位或解绑描述符失败时返回 [`GpuError`]。
     pub fn destroy_video_surface(&mut self, slot: u32) -> Result<(), GpuError> {
-        self.video.destroy_video_surface(
-            &self.gpu,
-            &self.pipelines,
-            &mut self.external_slots,
-            self.frame_index,
-            self.frames.len() as u32,
-            slot,
-        )
+        self.video
+            .destroy_video_surface(self.frame_index, self.frames.len() as u32, slot)
     }
 
     /// 当前处于视频延迟销毁队列中等待在飞帧退役的视频资源数量。
@@ -4946,13 +4961,8 @@ impl Renderer {
     /// # Errors
     /// 当 `id` 未注册或解绑描述符槽位失败时返回 [`GpuError`]。
     pub fn unregister_viewport_pass(&mut self, id: ViewportId) -> Result<(), GpuError> {
-        self.custom_viewport.unregister_pass(
-            &self.gpu,
-            &self.pipelines,
-            &mut self.external_slots,
-            self.frame_index,
-            id,
-        )
+        self.custom_viewport
+            .unregister_pass(&self.gpu, &self.pipelines, self.frame_index, id)
     }
 
     /// 仅更新已注册 3D 视口的布局矩形、渲染缩放与物理尺寸，保留自定义 Pass 自身的
@@ -5071,13 +5081,8 @@ impl Renderer {
     /// # Errors
     /// 当 `page_id` 不存在时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_bc7_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
-        self.bc7_atlas.destroy_page(
-            &self.gpu,
-            &self.pipelines,
-            page_id,
-            self.frame_index,
-            self.frames.len() as u32,
-        )
+        self.bc7_atlas
+            .destroy_page(page_id, self.frame_index, self.frames.len() as u32)
     }
 
     /// 创建并经持久化异步 Staging 环上传一张独立 BC7 纹理（适用于 `> 512px` 大图），
@@ -5107,13 +5112,8 @@ impl Renderer {
     /// # Errors
     /// 当 `slot` 不属于已托管的独立 BC7 纹理时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_external_bc7(&mut self, slot: u32) -> Result<(), GpuError> {
-        self.bc7_atlas.destroy_external(
-            &self.gpu,
-            &self.pipelines,
-            slot,
-            self.frame_index,
-            self.frames.len() as u32,
-        )
+        self.bc7_atlas
+            .destroy_external(slot, self.frame_index, self.frames.len() as u32)
     }
 
     /// 当前活跃的动态 BC7 图集页数量。
@@ -9947,6 +9947,9 @@ impl Renderer {
                 let _ = this.external_slots.release(slot);
             }
         }
+        this.deferred_external_slot_unbinds.drain_all_with(|slot| {
+            let _ = this.external_slots.release(slot);
+        });
         // SAFETY: 所有在飞帧围栏均已等待完成。
         unsafe { this.replay_cache.clear(&this.gpu) };
         if let Some(mut cap) = this.completed_capture.take() {
@@ -11587,22 +11590,23 @@ mod tests {
             .update_external_rgba8(slot, &updated)
             .expect("update external rgba8");
 
-        // 先提交一帧，再释放外部纹理：槽位立即归还，底层对象进入延迟销毁队列。
+        // 先提交一帧，再释放外部纹理：槽位与底层对象一并进入延迟销毁队列，围栏退役前不提前归还槽位。
         renderer.render(&scene(&[], &[], 1)).expect("frame 0");
         renderer
             .destroy_external_texture(slot)
             .expect("destroy external texture");
         assert_eq!(renderer.managed_external_texture_desc(slot), None);
-        assert_eq!(renderer.external_texture_count(), 0);
+        assert_eq!(renderer.external_texture_count(), 1);
         assert_eq!(renderer.pending_external_texture_destroys(), 1);
 
-        // 经过 frames_in_flight 帧提交后延迟队列应自动排空。
+        // 经过 frames_in_flight 帧提交后延迟队列应自动排空并归还槽位。
         for step in 0..frames_in_flight {
             renderer
                 .render(&scene(&[], &[], u64::from(step) + 2))
                 .expect("advance frame");
         }
         assert_eq!(renderer.pending_external_texture_destroys(), 0);
+        assert_eq!(renderer.external_texture_count(), 0);
         renderer.destroy();
     }
 

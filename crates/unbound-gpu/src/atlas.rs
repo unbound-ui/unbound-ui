@@ -1725,9 +1725,11 @@ impl AtlasSet {
         }
         state.async_upload_count = state.async_upload_count.saturating_add(recorded_rects);
         if let Some(tmp) = oneshot_slot {
-            state
-                .deferred_staging
-                .defer(current_frame, frames_in_flight, tmp);
+            state.deferred_staging.defer_current_frame_submission(
+                current_frame,
+                frames_in_flight,
+                tmp,
+            );
         }
         Ok(())
     }
