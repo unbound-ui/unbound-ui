@@ -159,6 +159,15 @@ impl ThemeModeToggleDesc {
         }
     }
 
+    /// 按当前配置推进一次托管状态中的主题偏好循环（四态或三态）。
+    fn cycle_preference(&self, state: &mut ThemePreference) {
+        *state = if self.include_high_contrast {
+            state.cycle_four_state()
+        } else {
+            state.cycle_three_state()
+        };
+    }
+
     /// 返回胶囊模式下显示的简短英文标签。
     #[must_use]
     pub const fn short_label(&self) -> &'static str {
@@ -400,22 +409,14 @@ impl UiWidget for ThemeModeToggleDesc {
         match event {
             // `WidgetInputEvent::PointerDown` 已携带 `button` 字段，常规控件默认仅接收左键（ADR-0087）。
             WidgetInputEvent::PointerDown { .. } => {
-                *state = if self.include_high_contrast {
-                    state.cycle_four_state()
-                } else {
-                    state.cycle_three_state()
-                };
+                self.cycle_preference(state);
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             WidgetInputEvent::Command { id, .. }
                 if !ctx.is_key_repeat
                     && id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM =>
             {
-                *state = if self.include_high_contrast {
-                    state.cycle_four_state()
-                } else {
-                    state.cycle_three_state()
-                };
+                self.cycle_preference(state);
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
@@ -426,11 +427,7 @@ impl UiWidget for ThemeModeToggleDesc {
                 // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => {
-                        *state = if self.include_high_contrast {
-                            state.cycle_four_state()
-                        } else {
-                            state.cycle_three_state()
-                        };
+                        self.cycle_preference(state);
                         WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
                     }
                     _ => WidgetReduceOutcome::ignored(),

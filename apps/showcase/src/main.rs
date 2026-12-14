@@ -1742,6 +1742,7 @@ fn render_to_png(
     app.set_effective_scale(zoom);
     let logical = Vec2::new(width as f32 / zoom, height as f32 / zoom);
     let mut runtime = AppRuntime::new(app, logical);
+    runtime.set_glyph_base_layer(8);
     runtime.sync_physical_viewport(Vec2::new(width as f32, height as f32), zoom);
     runtime.context_mut().theme = shot_theme;
 

@@ -1296,16 +1296,6 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "更新状态 — 点击查看更新说明",
         ),
         (
-            "tooltip.theme.to_light",
-            "Switch to Light theme",
-            "切换为浅色主题",
-        ),
-        (
-            "tooltip.theme.to_dark",
-            "Switch to Dark theme",
-            "切换为深色主题",
-        ),
-        (
             "tooltip.theme.cycle_light",
             "Theme: Light (click for Dark)",
             "主题：浅色（点击切换为深色）",

@@ -22580,7 +22580,10 @@ impl<A: Application> AppRuntime<A> {
                     if let Some(dirty) = self.handle_a11y_click(target) {
                         return dirty;
                     }
-                    focus_dirty = focus_dirty.merge(self.synthesize_keyboard_click(target));
+                    let click_dirty = self.synthesize_keyboard_click(target);
+                    if click_dirty != DirtyFlags::NONE {
+                        return focus_dirty.merge(click_dirty);
+                    }
                 }
             }
             A11yAction::SetValue => {
