@@ -157,27 +157,35 @@ impl Spring {
         if !dt.is_finite() || dt <= 0.0 {
             return !self.is_settled();
         }
-        let mut remaining = dt.min(0.25);
+        let prev_value = self.value;
+        let mut val = f64::from(self.value);
+        let mut vel = f64::from(self.velocity);
+        let target = f64::from(self.target);
+        let stiffness = f64::from(self.stiffness);
+        let damping = f64::from(self.damping);
+        let inv_mass = 1.0 / f64::from(self.mass.max(1e-3));
+        let mut remaining = f64::from(dt.min(0.25));
         while remaining > 0.0 {
-            let h = remaining.min(MAX_SUBSTEP);
-            // 半隐式欧拉法：先积分速度，再用*新*速度积分位置。具有辛几何性质，不会凭空增益能量。
-            //
-            let force = -self.stiffness * (self.value - self.target) - self.damping * self.velocity;
-            let accel = force / self.mass.max(1e-3);
-            self.velocity += accel * h;
-            self.value += self.velocity * h;
+            let h = remaining.min(f64::from(MAX_SUBSTEP));
+            // 半隐式欧拉法：先积分速度，再用*新*速度积分位置。以 f64 子步积分避免大坐标下 f32 ULP 舍入吞噬步进。
+            let force = -stiffness * (val - target) - damping * vel;
+            let accel = force * inv_mass;
+            vel += accel * h;
+            val += vel * h;
             remaining -= h;
         }
+        self.value = val as f32;
+        self.velocity = vel as f32;
         if !self.value.is_finite() || !self.velocity.is_finite() {
             // 积分发散（如刚度过大或数值溢出）。直接静止，避免在损坏状态上空转。
-            //
             self.value = self.target;
             self.velocity = 0.0;
             return false;
         }
-        if self.is_settled() {
-            // 吸附消除残余误差，使最后一帧与静止状态像素完全一致，节点可重新启用像素对齐。
-            //
+        let stalled_within_threshold =
+            (self.target - self.value).abs() <= self.rest_threshold && self.value == prev_value;
+        if self.is_settled() || stalled_within_threshold {
+            // 吸附消除残余误差，使最后一帧与静止状态像素完全一致，并防止大坐标下 f32 ULP 下溢导致永不休眠。
             self.value = self.target;
             self.velocity = 0.0;
             false
@@ -807,6 +815,27 @@ mod tests {
     /// 动画器永不移除它，调度器永不返回 `Idle`，导致应用以 100% CPU 空转
     /// 并在屏幕上出现 NaN 变换。
     ///
+    #[test]
+    fn large_coordinate_spring_settles_without_f32_ulp_stall() {
+        for &target in &[500.0_f32, 1920.0_f32] {
+            let mut s = Spring::new(SpringPreset::Precise, 0.0);
+            s.set_target(target);
+            for _ in 0..90 {
+                if !s.step(1.0 / 60.0) {
+                    break;
+                }
+            }
+            assert!(
+                s.is_settled(),
+                "大坐标目标 {target} 的弹簧必须在合理帧数内收敛，实际 value={}, velocity={}",
+                s.value,
+                s.velocity
+            );
+            assert_eq!(s.value, target);
+            assert_eq!(s.velocity, 0.0);
+        }
+    }
+
     #[test]
     fn a_nan_target_settles_instead_of_spinning_forever() {
         let mut spring = Spring::default();
