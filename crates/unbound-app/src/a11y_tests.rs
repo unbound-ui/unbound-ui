@@ -425,3 +425,64 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
         "standalone DevTools accessibility tree must include interactive controls"
     );
 }
+
+#[test]
+fn interactive_canvas_draw_list_emits_default_a11y_and_respects_override() {
+    const KEY_DEFAULT_CANVAS: u64 = 0xA11_0091;
+    const KEY_CUSTOM_CANVAS: u64 = 0xA11_0092;
+
+    struct CanvasA11yApp;
+    impl Application for CanvasA11yApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) -> Self::State {}
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+            let desc = RawNodeDesc::container()
+                .width(Dim::px(240.0))
+                .height(Dim::px(80.0))
+                .flags(NodeFlags::INTERACTIVE);
+            view.canvas_draw_list_with_layout(
+                KEY_DEFAULT_CANVAS,
+                desc,
+                Some(Vec2::new(240.0, 80.0)),
+                Vec::new(),
+            );
+            view.declare_semantics(
+                KEY_CUSTOM_CANVAS,
+                SemanticIntent::new(Role::Slider, "Audio waveform"),
+            );
+            view.canvas_draw_list_with_layout(
+                KEY_CUSTOM_CANVAS,
+                desc,
+                Some(Vec2::new(240.0, 80.0)),
+                Vec::new(),
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(CanvasA11yApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
+
+    let default_node = rt
+        .semantics()
+        .get(KEY_DEFAULT_CANVAS)
+        .expect("interactive CanvasDrawList must emit a default A11yNode");
+    assert_eq!(default_node.role, Role::Region);
+    assert_eq!(default_node.label, "Canvas");
+    assert!(default_node.actions.contains(A11yAction::Click));
+
+    let custom_node = rt
+        .semantics()
+        .get(KEY_CUSTOM_CANVAS)
+        .expect("overridden CanvasDrawList must have A11yNode");
+    assert_eq!(custom_node.role, Role::Slider);
+    assert_eq!(custom_node.label, "Audio waveform");
+
+    let gaps = crate::inspector::collect_a11y_gap_diagnostics(&rt.world, rt.semantics());
+    assert!(
+        gaps.is_empty(),
+        "interactive CanvasDrawList must not trigger a11y_missing_semantics, got: {gaps:?}"
+    );
+}
