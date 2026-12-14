@@ -1,7 +1,7 @@
 # ADR-0110：声明式内容切换宿主、作用域级状态冻结（`ScopedFreeze`）与内置防闪烁加载门控（`LoadingGateState`）
 
 - **状态**：已采纳（2026-12-13）
-- **关联工单**：`unbound-ui/unbound-ui#1422`、`#1423`、`#1424`、`#1425`、`#1426`、`#1427`
+- **关联工单**：`unbound-ui/unbound-ui#1422`、`#1423`、`#1424`、`#1425`、`#1426`、`#1427`、`#1621`、`#1622`
 - **关联 ADR**：ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0057（工作区壳层与多标签体系）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）
 
 ## 背景
@@ -23,16 +23,17 @@
   - 提供 100% 通用的结构化骨架预设 `SkeletonPreset::{List, CardGrid, SettingsCards, DetailSplit, TextBlock, Custom}`、无预设解析矢量 `Spinner` 回退（基于 `primitive::arc_stroke` / `PrimType::Arc`）与防闪烁加载门控 `LoadingGateState` / `LoadingPlaceholder`。
 - **`unbound-app`（声明式宿主与运行期驱动层）**：
   - 在 `state_store.rs` 中将全局冻结泛化为按 `scope_id` 索引的 `ScopedFreeze`，并提供 `MountPolicy::{Eager, LazyKeepAlive { max_cached }, LazyUnmount}` 与 `MountPolicyController`（支持容器默认策略、单页覆写、退场期保护与有界 LRU 淘汰）；全窗不透明覆盖层复用保留作用域 `WINDOW_OCCLUSION_FREEZE_SCOPE_ID`（`u64::MAX`），与后台休眠标签页互不干扰；
-  - 在 `content_transition.rs` 与 `lib.rs` 中提供 `ViewBuilder::content_transition_host` / `tab_content_host` / `navigation_content_host` / `navigation_scaffold_with_transition` 以及 `skeleton_preset` / `skeleton_box` / `spinner` / `loading_overlay` 快捷 API；
+  - 在 `content_transition.rs`、`lib.rs` 与 `settings.rs` 中提供 `ViewBuilder::content_transition_host` / `tab_content_host` / `navigation_content_host` / `navigation_content_host_with_header` / `navigation_scaffold_with_transition` / `navigation_scaffold_with_static_header` / `settings_page_scaffold_with_header` 以及 `skeleton_preset` / `skeleton_box` / `spinner` / `loading_overlay` 快捷 API；
   - 将活跃内容切换宿主、标签页、导航视图、骨架屏与加载环统一纳入 `AppRuntime::advance_with_clock` 推进闭环，并在 `ViewBuilder` 结束后把本帧转为就绪的 `ready_scroll_keys` 自动提交至 `ScrollPersistenceManager::mark_content_ready`。
 - **`unbound-ui`（外部应用 Facade 层）**：在 `unbound_ui::navigation` 中重导出上述内容切换宿主、挂载策略与加载门控公共类型，并同步升级 `NavigationShell` 接入方向推导与 `MotionPolicy`。
 - **`apps/showcase`（狗粮验证层）**：顶层外壳导航接入方向自适应内容切换宿主与 `MountPolicy` 保活；`TabView`、`NavigationView`、`Skeleton`、`ProgressRing` 演示页同步提供全参数交互演示。
 
-### 2. 双轨转场、裁剪与安全降级契约
+### 2. 默认单页入场（`SingleEnter`）、可选双轨转场与静态 Header 锚点契约
 
-- **`DualSlide`**：退场旧页与入场新页在宿主容器内以绝对定位叠放，旧页沿入场反方向微移并以 `MotionToken::OverlayExit` 快速淡出，新页按推导方向滑入；宿主外层强制开启 `NodeFlags::CLIP` 防止越界溢出，退场页作用域在动画收敛前免于 `WidgetStateStore` 回收。
-- **`SingleEnter` 与自动降级**：重型视图可通过 `ContentPageSpec::with_transition_mode(TransitionMode::SingleEnter)` 显式单页入场；当退场页 `renderable == false`、尚未挂载或在动画中途变为不可渲染时，`PageTransitionState` 自动清除退场槽位并无感降级为 `SingleEnter`，守住帧预算。
-- **`CrossFade`**：新旧页原地交叉淡入淡出（零空间位移），适用于纯淡变切换与加载态到真实内容的衔接。
+- **`SingleEnter`（全局默认）**：`TransitionMode::default()`、`PageTransitionState::new`、`ContentTransitionHostDesc::{new, tabs, vertical_tabs, navigation}`、`NavigationShell::new` 与 `WorkspaceShellConfig::default()` 统一默认采用 `SingleEnter`——切页时仅构建与动画目标新页（`outgoing_route_id == None`），彻底消除双页同框叠影并天然守住帧预算；垂直导航入场位移同步收紧至 `20dp`（`VERTICAL_SLIDE_OFFSET_DP = 20.0`），与 `ENTRANCE_OFFSET_Y_DP` 对齐。
+- **`DualSlide`（显式 opt-in）与安全降级**：调用方可通过 `.with_transition_mode(TransitionMode::DualSlide)` 显式启用双页滑出翻页，退场旧页与入场新页以绝对定位叠放，宿主外层强制开启 `NodeFlags::CLIP` 防止越界溢出，退场页作用域在动画收敛前免于 `WidgetStateStore` 回收；当退场页 `renderable == false`、尚未挂载或在动画中途变为不可渲染时自动降级为 `SingleEnter`。
+- **`CrossFade`（显式 opt-in）**：新旧页原地交叉淡入淡出（零空间位移），适用于纯淡变切换与加载态到真实内容的衔接。
+- **Static Header 锚点不变量**：导航与设置脚手架通过 `navigation_content_host_with_header` / `navigation_scaffold_with_static_header` / `settings_page_scaffold_with_header` 提供一等外置固定 Header 槽位（`flex_shrink = 0`），严格置于 `content_transition_host`（`flex_grow = 1, min_height = 0`）与 `scroll_view` 外部上方，并复用居中阅读列对齐约束；页面标题在切页动画与内容滚动期间始终保持静止，作为稳定的视觉注意力锚点。
 - **方向自适应推导**：
   - `NavigationViewPaneDisplayMode::Top` 与水平 `TabsDesc` 映射至 `NavigationAxis::Horizontal`（索引增 → `SlideFromRight`，索引减 → `SlideFromLeft`）；
   - `Left` / `LeftCompact` / `LeftMinimal` 与垂直标签栏映射至 `NavigationAxis::Vertical`（索引增 → `SlideFromBottom`，索引减 → `SlideFromTop`）；
@@ -62,13 +63,14 @@
 
 ## 不变量与验证
 
-1. **裁剪与退场防回收不变量**：`content_transition_host` 外层节点恒带 `NodeFlags::CLIP`，`DualSlide` 过渡期退场页免于回收且不触发 `LifecycleEvent::Unmounted`。
+1. **裁剪、默认单页无叠影与退场防回收不变量**：`content_transition_host` 外层节点恒带 `NodeFlags::CLIP`；默认 `SingleEnter` 在任意动画帧满足 `outgoing_route_id == None`；显式 `DualSlide` 过渡期退场页免于回收且不触发 `LifecycleEvent::Unmounted`。
+2. **Static Header 锚点不变量**：外置静态 Header 槽位严格位于 `content_transition_host` 与滚动容器外部上方，切页与滚动期间不产生位移或透明度变换，且在设置页脚手架中与下方居中阅读列左缘像素对齐。
 2. **静止零功耗不变量**：转场、导航/标签弹簧、骨架与加载门控收敛或隐藏后停止请求连续帧，`AppRuntime::tick` 返回 `DirtyFlags::NONE`，驱动 `FramePacer` 回落休眠（0% CPU/GPU）。
 3. **跨层回归测试**：由 `crates/unbound-widgets/tests/integration/tab_nav_loading_contract.rs` 与 `crates/unbound-app/tests/integration/content_transition_host.rs` 覆盖，并严格遵守单二进制集成测试布局门禁（`scripts/check_integration_test_layout.py`）。
 
 ## 淘汰方案与权衡
 
-- **纯单页入场**：无法呈现旧页反方向滑出的真实翻页感。
-- **强制全量双页同框**：重型 GPU 视图双树并发渲染会击穿帧预算。
+- **默认全量双页同框**：常规导航与设置切页同时叠放新旧页面易产生视觉重叠噪点，且对重型 GPU 视图不友好（已收敛为默认 `SingleEnter`，保留 `DualSlide`/`CrossFade` 作为显式 opt-in）。
+- **将页面标题置于转场或滚动容器内部**：切页时标题随之位移、滚动时滑出视口，破坏稳定视觉锚点（已通过一等外置 Static Header 槽位根治）。
 - **仅布尔懒挂载而不泛化 `WidgetStateStore`**：切离即被帧末回收，无法提供开箱即用的 Keep-Alive 状态保活。
 - **将内容闭包侵入塞入 `TabsDesc` / `NavigationViewDesc`**：破坏 `unbound-widgets` 纯控件分层，且无法复用到垂直标签栏、分段切换器与自定义导航壳层。

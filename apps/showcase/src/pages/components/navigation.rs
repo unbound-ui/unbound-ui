@@ -48,7 +48,7 @@ const KNOBS_NAVIGATION_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Settings", true),
     KnobSpec::toggle("Search", false),
     KnobSpec::toggle("BackButton", false),
-    KnobSpec::segmented("Transition", &["DualSlide", "SingleEnter", "CrossFade"], 0),
+    KnobSpec::segmented("Transition", &["SingleEnter", "DualSlide", "CrossFade"], 0),
     KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
 ];
 
@@ -58,7 +58,7 @@ const KNOBS_TAB_VIEW: &[KnobSpec] = &[
     KnobSpec::segmented("WidthMode", &["Fixed", "Adaptive"], 0),
     KnobSpec::toggle("Closable", true),
     KnobSpec::toggle("Addable", true),
-    KnobSpec::segmented("Transition", &["DualSlide", "SingleEnter", "CrossFade"], 0),
+    KnobSpec::segmented("Transition", &["SingleEnter", "DualSlide", "CrossFade"], 0),
     KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
 ];
 
@@ -135,10 +135,10 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
         WidgetCatalogId::NavigationView => Some(
-            "let host = ContentTransitionHostDesc::navigation(pages, active_id, pane_mode)\n    .with_transition_mode(TransitionMode::DualSlide)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, page_id| render_page(ui, page_id));",
+            "let host = ContentTransitionHostDesc::navigation(pages, active_id, pane_mode)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, page_id| render_page(ui, page_id));",
         ),
         WidgetCatalogId::TabView => Some(
-            "let host = ContentTransitionHostDesc::tabs(pages, active_tab_id)\n    .with_transition_mode(TransitionMode::DualSlide)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, tab_id| render_tab(ui, tab_id));",
+            "let host = ContentTransitionHostDesc::tabs(pages, active_tab_id)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, tab_id| render_tab(ui, tab_id));",
         ),
         WidgetCatalogId::Pivot => Some(
             "let desc = PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"])\n    .with_gap(12.0)\n    .with_selected(0);\nemit_pivot_item(item_node, &desc, idx, item_state, &quads);",
@@ -221,9 +221,9 @@ fn knob_index(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
 /// 将转场旋钮索引映射为 [`TransitionMode`] 及可读标签。
 fn transition_mode_from_knob(index: usize) -> (TransitionMode, &'static str) {
     match index {
-        1 => (TransitionMode::SingleEnter, "SingleEnter"),
+        1 => (TransitionMode::DualSlide, "DualSlide"),
         2 => (TransitionMode::CrossFade, "CrossFade"),
-        _ => (TransitionMode::DualSlide, "DualSlide"),
+        _ => (TransitionMode::SingleEnter, "SingleEnter"),
     }
 }
 

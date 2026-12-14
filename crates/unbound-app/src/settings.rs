@@ -2028,6 +2028,72 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 声明带外置固定静态 Header 锚点槽位的 Win11 响应式设置页脚手架。
+    ///
+    /// 在右侧内容列顶部固定放置静态 Header（`flex_shrink = 0`），自动复用自适应水平页边距
+    ///（`SETTINGS_PAGE_PADDING_WIDE` / `SETTINGS_PAGE_PADDING_NARROW`）与居中阅读列
+    ///（`max_content_width`）约束，保证 Header 与下方内容阅读列左缘像素对齐，且严格位于
+    /// 滚动与转场容器外部、切页与滚动时均不位移。
+    #[expect(clippy::too_many_arguments)]
+    pub fn settings_page_scaffold_with_header(
+        &mut self,
+        key: u64,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        max_content_width: f32,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_header: impl FnOnce(&mut Self),
+        build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        use unbound_theme::typography::geometry as geo;
+
+        let breakpoint = geo::SETTINGS_NAV_COLLAPSE_BREAKPOINT;
+        let page_pad_x = if self.viewport_rect().size.x < breakpoint {
+            geo::SETTINGS_PAGE_PADDING_NARROW
+        } else {
+            geo::SETTINGS_PAGE_PADDING_WIDE
+        };
+
+        self.navigation_scaffold(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            build_sidebar,
+            |pane| {
+                let mut header_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .align(unbound_abi::Align::Center)
+                    .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
+                header_wrap.flex_shrink = 0.0;
+                header_wrap.min_width = Dim::px(0.0);
+                pane.container(mix_key(key, 0x4ead_57a7), header_wrap, |center| {
+                    center.readable_column_with_max_width(
+                        mix_key(key, 0x4ead_c010),
+                        max_content_width,
+                        geo::SETTINGS_SECTION_GAP,
+                        build_header,
+                    );
+                });
+
+                let mut body_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .gap(0.0);
+                body_wrap.flex_grow = 1.0;
+                body_wrap.flex_basis = Dim::px(0.0);
+                body_wrap.min_width = Dim::px(0.0);
+                body_wrap.min_height = Dim::px(0.0);
+                pane.container(mix_key(key, 0xc017_57a7), body_wrap, build_content);
+            },
+        )
+    }
+
     /// 声明与 [`SettingsCard`] 同视觉语汇的可折叠设置分组卡片（Win11 Expander）。
     ///
     /// - 头部行直接绑定 `key` 并标记为可交互命中区：包含左侧可选图标、标题/副标题与右侧

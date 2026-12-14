@@ -1948,7 +1948,9 @@ pub fn emit_tabs_with_split_add_control_states(
     add_dropdown_control: ControlState,
 ) -> WidgetOutput {
     let mut st = state.clone();
-    st.snap(desc);
+    if !st.initialised {
+        st.snap(desc);
+    }
     let tokens = match desc.style {
         TabViewStyle::Standard => TabsTokens::standard(),
         TabViewStyle::ShellChrome => TabsTokens::shell_chrome(),

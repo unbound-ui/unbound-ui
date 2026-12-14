@@ -31,10 +31,11 @@ use unbound_theme::{
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
-    ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec, PathPickerDesc, PointerPhase,
-    PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
-    Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
-    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec,
+    NavigationViewPaneDisplayMode, PathPickerDesc, PointerPhase, PreviewBackdropVisual,
+    PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc, Severity, ShellIconDesc,
+    SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use unbound_app::i18n::Locale;
@@ -42,7 +43,9 @@ use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
 };
 use unbound_app::settings::{SettingsIconSlot, SettingsUpdateHero, select_option_key};
-use unbound_app::{AppContext, DevToolsPolicy, ViewBuilder, mix_key};
+use unbound_app::{
+    AppContext, ContentPageSpec, ContentTransitionHostDesc, DevToolsPolicy, ViewBuilder, mix_key,
+};
 use unbound_world::NodeId;
 
 use super::event::{SettingsEvent, SettingsViewState};
@@ -2004,163 +2007,200 @@ fn render_content_pane(
     pane_desc.min_width = Dim::px(0.0);
     pane_desc.min_height = Dim::px(0.0);
 
+    let active_page_id = settings_module_page_id(&view_state.active_module);
+    let mut transition_pages: Vec<ContentPageSpec> = registry
+        .modules()
+        .iter()
+        .map(|module| ContentPageSpec::new(settings_module_page_id(&module.id)))
+        .collect();
+    if !transition_pages
+        .iter()
+        .any(|spec| spec.page_id == active_page_id)
+    {
+        transition_pages.push(ContentPageSpec::new(active_page_id));
+    }
+    let host_desc = ContentTransitionHostDesc::navigation(
+        transition_pages,
+        active_page_id,
+        NavigationViewPaneDisplayMode::Left,
+    );
+
     root.landmark_scope(ScopeId::from_raw(mix_key(root_key, 0xc017_f600)), |root| {
         root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
-            if use_sticky_preview {
-                let mut header_wrap = RawNodeDesc::container()
-                    .column()
-                    .width(Dim::percent(100.0))
-                    .align(Align::Center)
-                    .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
-                header_wrap.flex_shrink = 0.0;
-                pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
-                    center.readable_column_with_max_width(
-                        mix_key(root_key, 0xc017_a002),
-                        config.max_content_width,
-                        typography::geometry::SETTINGS_SECTION_GAP,
-                        |col| {
-                            render_module_header(
-                                col, root_key, config, view_state, registry, strings,
-                            );
+            // 统一将模块标题头外提至转场宿主与滚动容器外部顶部，复用居中限宽列实现像素级左缘对齐。
+            let mut header_wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .align(Align::Center)
+                .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
+            header_wrap.flex_shrink = 0.0;
+            header_wrap.min_width = Dim::px(0.0);
+            pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
+                center.readable_column_with_max_width(
+                    mix_key(root_key, 0xc017_a002),
+                    config.max_content_width,
+                    typography::geometry::SETTINGS_SECTION_GAP,
+                    |col| {
+                        render_module_header(col, root_key, config, view_state, registry, strings);
+                        if use_sticky_preview {
                             render_settings_preview_card(
                                 col,
                                 mix_key(root_key, 0xc017_a003),
                                 config,
                                 state,
                             );
-                        },
-                    );
-                });
-            }
+                        }
+                    },
+                );
+            });
 
-            let scroll_top_pad = if use_sticky_preview { 4.0 } else { 24.0 };
-            let mut scroll_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::percent(100.0))
-                .padding(Edges::ltrb(page_pad_x, scroll_top_pad, page_pad_x, 32.0));
-            scroll_desc.flex_grow = 1.0;
-            scroll_desc.min_width = Dim::px(0.0);
-            scroll_desc.min_height = Dim::px(0.0);
+            pane.content_transition_host(
+                mix_key(root_key, 0xc017_72a5),
+                host_desc,
+                |host_ui, _page_id| {
+                    host_ui.unscoped(|body_ui| {
+                        let mut scroll_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .padding(Edges::ltrb(page_pad_x, 4.0, page_pad_x, 32.0));
+                        scroll_desc.flex_grow = 1.0;
+                        scroll_desc.min_width = Dim::px(0.0);
+                        scroll_desc.min_height = Dim::px(0.0);
 
-            pane.scroll_view_with_persistence(
-                view_state.content_scroll.id,
-                scroll_desc,
-                true,
-                view_state.content_scroll.persistence.clone(),
-                |scroll| {
-                    let mut center_desc = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::percent(100.0))
-                        .align(Align::Center);
-                    center_desc.flex_shrink = 0.0;
+                        body_ui.scroll_view_with_persistence(
+                            view_state.content_scroll.id,
+                            scroll_desc,
+                            true,
+                            view_state.content_scroll.persistence.clone(),
+                            |scroll| {
+                                let mut center_desc = RawNodeDesc::container()
+                                    .column()
+                                    .width(Dim::percent(100.0))
+                                    .align(Align::Center);
+                                center_desc.flex_shrink = 0.0;
 
-                    scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
-                        center.readable_column_with_max_width(
-                            mix_key(root_key, 0xc017_c010),
-                            config.max_content_width,
-                            typography::geometry::SETTINGS_SECTION_GAP,
-                            |col| {
-                                if !use_sticky_preview {
-                                    render_module_header(
-                                        col, root_key, config, view_state, registry, strings,
-                                    );
-                                }
+                                scroll.container(
+                                    mix_key(root_key, 0xc017_ee11),
+                                    center_desc,
+                                    |center| {
+                                        center.readable_column_with_max_width(
+                                            mix_key(root_key, 0xc017_c010),
+                                            config.max_content_width,
+                                            typography::geometry::SETTINGS_SECTION_GAP,
+                                            |col| {
+                                                match &view_state.active_module {
+                                                    SettingsModuleId::Builtin(builtin) => {
+                                                        match builtin {
+                                                            BuiltinSettingsModule::Appearance => {
+                                                                render_appearance_module(
+                                                                    col,
+                                                                    root_key,
+                                                                    &inline_config,
+                                                                    state,
+                                                                    view_state,
+                                                                    strings,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Background => {
+                                                                render_background_module(
+                                                                    col,
+                                                                    root_key,
+                                                                    &inline_config,
+                                                                    state,
+                                                                    view_state,
+                                                                    strings,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Display => {
+                                                                render_display_module(
+                                                                    col, root_key, state,
+                                                                    view_state, strings,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Language => {
+                                                                render_language_module(
+                                                                    col, root_key, state,
+                                                                    view_state, registry, strings,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Motion => {
+                                                                render_motion_module(
+                                                                    col, root_key, state,
+                                                                    view_state, strings,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Network => {
+                                                                render_network_module(
+                                                                    col, root_key, state,
+                                                                    view_state, strings, hooks,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::Updates => {
+                                                                render_updates_module(
+                                                                    col, root_key, state,
+                                                                    view_state, strings, hooks,
+                                                                );
+                                                            }
+                                                            BuiltinSettingsModule::PromptsAndBehavior => {
+                                                                render_prompts_and_behavior_module(
+                                                                    col,
+                                                                    root_key,
+                                                                    &inline_config,
+                                                                    state,
+                                                                    view_state,
+                                                                    registry,
+                                                                    strings,
+                                                                    hooks,
+                                                                );
+                                                            }
+                                                        }
 
-                                match &view_state.active_module {
-                                    SettingsModuleId::Builtin(builtin) => {
-                                        match builtin {
-                                            BuiltinSettingsModule::Appearance => {
-                                                render_appearance_module(
-                                                    col,
-                                                    root_key,
-                                                    &inline_config,
-                                                    state,
-                                                    view_state,
-                                                    strings,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Background => {
-                                                render_background_module(
-                                                    col,
-                                                    root_key,
-                                                    &inline_config,
-                                                    state,
-                                                    view_state,
-                                                    strings,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Display => {
-                                                render_display_module(
-                                                    col, root_key, state, view_state, strings,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Language => {
-                                                render_language_module(
-                                                    col, root_key, state, view_state, registry,
-                                                    strings,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Motion => {
-                                                render_motion_module(
-                                                    col, root_key, state, view_state, strings,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Network => {
-                                                render_network_module(
-                                                    col, root_key, state, view_state, strings,
-                                                    hooks,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::Updates => {
-                                                render_updates_module(
-                                                    col, root_key, state, view_state, strings,
-                                                    hooks,
-                                                );
-                                            }
-                                            BuiltinSettingsModule::PromptsAndBehavior => {
-                                                render_prompts_and_behavior_module(
-                                                    col,
-                                                    root_key,
-                                                    &inline_config,
-                                                    state,
-                                                    view_state,
-                                                    registry,
-                                                    strings,
-                                                    hooks,
-                                                );
-                                            }
-                                        }
+                                                        hooks.render_module_extra(col, *builtin);
 
-                                        hooks.render_module_extra(col, *builtin);
-
-                                        // 模块底部重置本页默认设置按钮。
-                                        let reset_key = encode_action_key(
-                                            KIND_RESET_MODULE,
-                                            builtin_module_index(*builtin),
+                                                        // 模块底部重置本页默认设置按钮。
+                                                        let reset_key = encode_action_key(
+                                                            KIND_RESET_MODULE,
+                                                            builtin_module_index(*builtin),
+                                                        );
+                                                        let reset_ev =
+                                                            SettingsEvent::ResetRequested(Some(
+                                                                *builtin,
+                                                            ));
+                                                        col.row_start(
+                                                            mix_key(root_key, 0x2e5e_7001),
+                                                            8.0,
+                                                            |row| {
+                                                                row.unscoped(|ui| {
+                                                                    ui.button_action(
+                                                                        reset_key,
+                                                                        ButtonDesc::label(
+                                                                            strings.reset_module,
+                                                                        )
+                                                                        .variant(
+                                                                            ButtonVariant::Subtle,
+                                                                        )
+                                                                        .size(ButtonSize::Sm)
+                                                                        .shell_icon(
+                                                                            FluentIcon::Refresh,
+                                                                        ),
+                                                                        reset_ev,
+                                                                    );
+                                                                });
+                                                            },
+                                                        );
+                                                    }
+                                                    SettingsModuleId::Custom(custom_id) => {
+                                                        hooks.render_custom_module(
+                                                            col,
+                                                            custom_id,
+                                                            view_state.current_subpage(),
+                                                        );
+                                                    }
+                                                }
+                                            },
                                         );
-                                        let reset_ev =
-                                            SettingsEvent::ResetRequested(Some(*builtin));
-                                        col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-                                            row.unscoped(|ui| {
-                                                ui.button_action(
-                                                    reset_key,
-                                                    ButtonDesc::label(strings.reset_module)
-                                                        .variant(ButtonVariant::Subtle)
-                                                        .size(ButtonSize::Sm)
-                                                        .shell_icon(FluentIcon::Refresh),
-                                                    reset_ev,
-                                                );
-                                            });
-                                        });
-                                    }
-                                    SettingsModuleId::Custom(custom_id) => {
-                                        hooks.render_custom_module(
-                                            col,
-                                            custom_id,
-                                            view_state.current_subpage(),
-                                        );
-                                    }
-                                }
+                                    },
+                                );
                             },
                         );
                     });
@@ -2168,6 +2208,21 @@ fn render_content_pane(
             );
         });
     });
+}
+
+/// 将设置模块标识映射为确定性内容切换页面 ID（内置模块 `1..=8`，自定义模块高位 FNV-1a 哈希）。
+fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
+    match module_id {
+        SettingsModuleId::Builtin(builtin) => u64::from(builtin_module_index(*builtin)) + 1,
+        SettingsModuleId::Custom(custom) => {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in custom.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+            0x8000_0000_0000_0000 | hash
+        }
+    }
 }
 
 /// 渲染页面标题与面包屑返回头。

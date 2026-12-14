@@ -3562,3 +3562,116 @@ fn settings_action_decoder_identifies_draggable_controls_and_excludes_buttons() 
         SETTINGS_THEME_CARD_DARK_KEY
     ));
 }
+
+#[test]
+fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll() {
+    use super::NoopSettingsHooks;
+    use super::view::{SettingsViewConfig, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x9201_4ead;
+
+    struct StaticHeaderSettingsApp {
+        active_module: SettingsModuleId,
+    }
+
+    impl Application for StaticHeaderSettingsApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = self.active_module.clone();
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            _: &mut Self::State,
+            event: AppEvent,
+            _: &mut AppContext,
+        ) -> EventOutcome {
+            let dirty = match event {
+                AppEvent::Resize { .. } => DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT),
+                _ => DirtyFlags::NONE,
+            };
+            EventOutcome::new(dirty)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(false);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        StaticHeaderSettingsApp {
+            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let header_wrap_key = mix_key(ROOT_KEY, 0xc017_a001);
+    let header_col_key = mix_key(ROOT_KEY, 0xc017_a002);
+    let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
+    let body_col_key = mix_key(ROOT_KEY, 0xc017_c010);
+
+    let Some(header_wrap_rect) = rt.widget_rect(header_wrap_key) else {
+        panic!("static header wrapper must exist even when sticky_preview_card is false");
+    };
+    let Some(header_col_rect) = rt.widget_rect(header_col_key) else {
+        panic!("static header readable column must exist");
+    };
+    let Some(host_rect) = rt.widget_rect(host_key) else {
+        panic!("content_transition_host must exist below static header");
+    };
+    let Some(body_col_rect) = rt.widget_rect(body_col_key) else {
+        panic!("body readable column must exist inside content_transition_host");
+    };
+
+    // 1. 静态 Header 严格位于 content_transition_host 上方外部，且阅读列左缘像素对齐。
+    assert!(
+        header_wrap_rect.origin.y + header_wrap_rect.size.y <= host_rect.origin.y + 0.5,
+        "static header ({header_wrap_rect:?}) must sit above transition host ({host_rect:?})"
+    );
+    assert!(
+        (header_col_rect.origin.x - body_col_rect.origin.x).abs() < 1.0,
+        "header column left ({}) must align with body column left ({})",
+        header_col_rect.origin.x,
+        body_col_rect.origin.x
+    );
+
+    // 2. 切换模块触发默认 SingleEnter 入场动画，期间静态 Header 位置不变并最终收敛至静止零脏标。
+    rt.state_mut().1.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Motion);
+    let _ = rt.resize(Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert_ne!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
+    let _ = rt.frame(1.0 / 60.0);
+    let Some(header_during) = rt.widget_rect(header_wrap_key) else {
+        panic!("static header must remain mounted during module switch");
+    };
+    assert!(
+        (header_during.origin.y - header_wrap_rect.origin.y).abs() < 0.5,
+        "static header origin.y must remain stationary during transition"
+    );
+
+    let mut settled = false;
+    for _ in 0..80 {
+        let d = rt.tick(0.05);
+        let _ = rt.frame(0.05);
+        if d == DirtyFlags::NONE {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "settings content transition must settle to idle");
+}

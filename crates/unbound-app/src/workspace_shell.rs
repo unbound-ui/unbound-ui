@@ -282,7 +282,7 @@ pub struct WorkspaceShellConfig {
     pub tab_drag_threshold_dp: f32,
     /// 标签页内容区默认边距档位（默认 [`TabContentInset::Standard`]；代理可按页覆写为 `Flush`）。
     pub default_content_inset: TabContentInset,
-    /// 标签页内容切换默认转场模式（默认 [`TransitionMode::DualSlide`]）。
+    /// 标签页内容切换默认转场模式（默认 [`TransitionMode::SingleEnter`]）。
     pub content_transition_mode: TransitionMode,
     /// 标签页内容默认挂载与作用域冻结保活策略（默认 `LazyKeepAlive { max_cached: None }`）。
     pub content_mount_policy: MountPolicy,
@@ -304,7 +304,7 @@ impl Default for WorkspaceShellConfig {
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
             default_content_inset: TabContentInset::Standard,
-            content_transition_mode: TransitionMode::DualSlide,
+            content_transition_mode: TransitionMode::SingleEnter,
             content_mount_policy: MountPolicy::default(),
         }
     }

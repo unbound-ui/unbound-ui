@@ -89,13 +89,17 @@ fn dual_slide_single_enter_and_cross_fade_transition_modes() {
     assert_eq!(mid_degrade.effective_mode(), TransitionMode::SingleEnter);
     assert_eq!(mid_degrade.current_frame().outgoing_route_id, None);
 
-    // 4. SingleEnter：仅构建入场页且无退场槽位。
-    let mut single = PageTransitionState::new(40).with_mode(TransitionMode::SingleEnter);
+    // 4. 默认 SingleEnter：无需显式指定模式，仅构建入场页、无退场槽位且垂直位移收紧为 20dp。
+    assert_eq!(TransitionMode::default(), TransitionMode::SingleEnter);
+    let mut single = PageTransitionState::new(40);
+    assert_eq!(single.mode(), TransitionMode::SingleEnter);
     single.navigate(41, NavigationTransitionInfo::SlideFromBottom);
     assert_eq!(single.effective_mode(), TransitionMode::SingleEnter);
     let single_frame = single.current_frame();
+    assert_eq!(single_frame.effective_mode, TransitionMode::SingleEnter);
     assert_eq!(single_frame.outgoing_route_id, None);
-    assert!(single_frame.incoming.offset_y > 0.0);
+    assert_eq!(single_frame.outgoing, None);
+    assert!((single_frame.incoming.offset_y - 20.0).abs() < 1e-4);
 
     // 5. CrossFade：原地淡入淡出，无空间位移。
     let mut fade = PageTransitionState::new(50).with_mode(TransitionMode::CrossFade);

@@ -1,8 +1,8 @@
 //! 声明式内容切换宿主、`ScopedFreeze` + `MountPolicy` 与 `LoadingGateState` 端到端集成测试。
 //!
 //! 覆盖工单 `#1424`、`#1426` 与 `#1427` 的跨层运行时契约：
-//! 1. `ViewBuilder::content_transition_host` 的 `DualSlide` 双页叠放、`NodeFlags::CLIP` 裁剪、
-//!    退场防回收与收敛后静止零脏标记（`DirtyFlags::NONE`）；
+//! 1. `ViewBuilder::content_transition_host` 默认 `SingleEnter` 单页无叠影入场与显式 `DualSlide` 双页叠放、
+//!    `NodeFlags::CLIP` 裁剪、退场防回收与收敛后静止零脏标记（`DirtyFlags::NONE`）；
 //! 2. `ScopedFreeze` + `MountPolicy`：首次懒挂载、切离冻结保活不触发 `LifecycleEvent::Unmounted`、
 //!    有界 `max_cached` LRU 淘汰与 `LazyUnmount` 立即回收；
 //! 3. `SingleEnter` 单页覆写与不可渲染页自动降级；
@@ -471,5 +471,301 @@ fn reduced_motion_snaps_instantly_with_zero_animation_frames() {
 
     // 减弱动效模式下 0ms 瞬切：仅渲染新页 2，无退场叠放，后续 tick 立即返回 DirtyFlags::NONE。
     assert_eq!(*rt.state().rendered_pages.borrow(), vec![2]);
+    assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
+}
+
+#[test]
+fn default_single_enter_and_static_header_scaffolds_keep_header_stationary() {
+    use unbound_app::mix_key;
+    use unbound_widgets::NavigationViewPaneDisplayMode;
+
+    const SCAFFOLD_KEY: u64 = 0x57A7_1000;
+    const HEADER_BODY_KEY: u64 = 0x57A7_2000;
+    const SETTINGS_SCAFFOLD_KEY: u64 = 0x57A7_3000;
+    const SETTINGS_HEADER_ITEM_KEY: u64 = 0x57A7_4000;
+    const SETTINGS_BODY_COL_KEY: u64 = 0x57A7_5000;
+
+    struct StaticHeaderApp {
+        active_page: u64,
+        rendered_pages: RefCell<Vec<u64>>,
+    }
+
+    impl Application for StaticHeaderApp {
+        type State = Self;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self {
+                active_page: 1,
+                rendered_pages: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let dirty = match event {
+                AppEvent::Resize { .. } => DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT),
+                _ => DirtyFlags::NONE,
+            };
+            EventOutcome::new(dirty)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            state.rendered_pages.borrow_mut().clear();
+            let desc = ContentTransitionHostDesc::navigation(
+                vec![ContentPageSpec::new(1), ContentPageSpec::new(2)],
+                state.active_page,
+                NavigationViewPaneDisplayMode::Left,
+            );
+            assert_eq!(desc.transition_mode, TransitionMode::SingleEnter);
+            view.navigation_scaffold_with_static_header(
+                SCAFFOLD_KEY,
+                900.0,
+                220.0,
+                false,
+                0x57A7_0001,
+                0x57A7_0002,
+                desc,
+                |sb| {
+                    let sb_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(40.0));
+                    sb.container(0x57A7_0010, sb_desc, |_| {});
+                },
+                |hdr| {
+                    let hdr_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(56.0));
+                    hdr.container(HEADER_BODY_KEY, hdr_desc, |_| {});
+                },
+                |page_ui, page_id| {
+                    state.rendered_pages.borrow_mut().push(page_id);
+                    let body = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(200.0));
+                    page_ui.container(0x57A7_9000 + page_id, body, |_| {});
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        StaticHeaderApp {
+            active_page: 1,
+            rendered_pages: RefCell::new(Vec::new()),
+        },
+        Vec2::new(1200.0, 800.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    let Some(header_rect_before) = rt.widget_rect(HEADER_BODY_KEY) else {
+        panic!("static header must have a layout rect");
+    };
+    let pane_key = mix_key(SCAFFOLD_KEY, 0x57a7_4ead);
+    let host_key = mix_key(pane_key, 0xc017_72a5);
+    let Some(host_rect) = rt.widget_rect(host_key) else {
+        panic!("content_transition_host must have a layout rect");
+    };
+    assert!(
+        header_rect_before.origin.y + header_rect_before.size.y <= host_rect.origin.y + 0.5,
+        "static header must sit strictly above content_transition_host"
+    );
+
+    // 切页后默认采用 SingleEnter：仅渲染目标页 2，无旧页叠影，且静态 Header 坐标完全不动。
+    rt.state_mut().active_page = 2;
+    let _ = rt.resize(Vec2::new(1200.0, 800.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(*rt.state().rendered_pages.borrow(), vec![2]);
+    let Some(header_rect_during) = rt.widget_rect(HEADER_BODY_KEY) else {
+        panic!("static header must remain present during transition");
+    };
+    assert_eq!(header_rect_before, header_rect_during);
+
+    // 验证 settings_page_scaffold_with_header 的 Header 阅读列左缘与下方内容阅读列对齐。
+    struct SettingsHeaderScaffoldApp;
+    impl Application for SettingsHeaderScaffoldApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.settings_page_scaffold_with_header(
+                SETTINGS_SCAFFOLD_KEY,
+                260.0,
+                false,
+                0x57A7_0003,
+                0x57A7_0004,
+                1000.0,
+                |sb| {
+                    let sb_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(40.0));
+                    sb.container(0x57A7_0020, sb_desc, |_| {});
+                },
+                |hdr| {
+                    let h = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(48.0));
+                    hdr.container(SETTINGS_HEADER_ITEM_KEY, h, |_| {});
+                },
+                |body| {
+                    let mut center_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .align(unbound_abi::Align::Center)
+                        .padding(unbound_abi::Edges::ltrb(
+                            unbound_theme::typography::geometry::SETTINGS_PAGE_PADDING_WIDE,
+                            4.0,
+                            unbound_theme::typography::geometry::SETTINGS_PAGE_PADDING_WIDE,
+                            32.0,
+                        ));
+                    center_desc.flex_grow = 1.0;
+                    body.container(0x57A7_4100, center_desc, |center| {
+                        center.readable_column_with_max_width(
+                            SETTINGS_BODY_COL_KEY,
+                            1000.0,
+                            12.0,
+                            |col| {
+                                let item = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(60.0));
+                                col.container(0x57A7_5100, item, |_| {});
+                            },
+                        );
+                    });
+                },
+            );
+        }
+    }
+
+    let mut rt_settings = AppRuntime::new(SettingsHeaderScaffoldApp, Vec2::new(1400.0, 900.0));
+    let _ = rt_settings.frame(0.0);
+    let Some(hdr_r) = rt_settings.widget_rect(SETTINGS_HEADER_ITEM_KEY) else {
+        panic!("settings static header item must exist");
+    };
+    let Some(body_r) = rt_settings.widget_rect(SETTINGS_BODY_COL_KEY) else {
+        panic!("settings body readable column must exist");
+    };
+    assert!(
+        (hdr_r.origin.x - body_r.origin.x).abs() < 1.0,
+        "settings static header left edge ({}) must align with body readable column ({})",
+        hdr_r.origin.x,
+        body_r.origin.x
+    );
+    assert!(
+        hdr_r.origin.y + hdr_r.size.y <= body_r.origin.y + 0.5,
+        "settings static header must sit strictly above body"
+    );
+}
+
+#[test]
+fn frame_pacer_has_active_animations_tracks_content_host_and_tabs_spring() {
+    use unbound_widgets::tabs::TabsDesc;
+
+    const TABS_KEY: u64 = 0x7AB5_0001;
+
+    struct TabsAndHostState {
+        active_tab: usize,
+    }
+
+    struct TabsAndHostApp;
+
+    impl Application for TabsAndHostApp {
+        type State = TabsAndHostState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            TabsAndHostState { active_tab: 0 }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let dirty = match event {
+                AppEvent::Resize { .. } => DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT),
+                _ => DirtyFlags::NONE,
+            };
+            EventOutcome::new(dirty)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let tabs = TabsDesc::new(
+                Rect::new(0.0, 0.0, 480.0, 36.0),
+                &["Overview", "Inspector", "Settings"],
+            );
+            {
+                let mut tabs_state = view.use_state::<unbound_widgets::TabsState>(TABS_KEY);
+                tabs_state.active = state.active_tab;
+            }
+            let mut tabs_layout = RawNodeDesc::container()
+                .width(Dim::px(480.0))
+                .height(Dim::px(36.0));
+            tabs_layout.flex_shrink = 0.0;
+            view.add_with_layout(TABS_KEY, tabs_layout, tabs);
+
+            let pages = vec![
+                ContentPageSpec::new(1),
+                ContentPageSpec::new(2),
+                ContentPageSpec::new(3),
+            ];
+            let desc = ContentTransitionHostDesc::tabs(pages, state.active_tab as u64 + 1);
+            view.content_transition_host(HOST_KEY, desc, |page_ui, page_id| {
+                let body = RawNodeDesc::container()
+                    .width(Dim::px(320.0))
+                    .height(Dim::px(160.0));
+                page_ui.container(0x7AB5_1000 + page_id, body, |_| {});
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(TabsAndHostApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+    // 初始静止态无活跃动画，FramePacer 可直接进入 0-FPS 休眠。
+    assert!(!rt.has_active_animations());
+
+    // 切换标签：同时触发 Tabs 指示条弹簧与 content_transition_host 入场动画。
+    rt.state_mut().active_tab = 2;
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_animations(),
+        "has_active_animations must be true immediately after tab/content switch"
+    );
+
+    // 单步推进后动画仍在进行，has_active_animations 必须保持 true 维持 Pacer 唤醒。
+    let first_dirty = rt.tick(1.0 / 60.0);
+    assert_ne!(first_dirty, DirtyFlags::NONE);
+    assert!(
+        rt.has_active_animations(),
+        "has_active_animations must remain true while content/tab animations are running"
+    );
+
+    // 推进直至全部收敛，静止态必须恢复 false 以保证 0-FPS 休眠。
+    let mut settled = false;
+    for _ in 0..120 {
+        let _ = rt.tick(1.0 / 60.0);
+        let _ = rt.frame(1.0 / 60.0);
+        if !rt.has_active_animations() {
+            settled = true;
+            break;
+        }
+    }
+    assert!(
+        settled,
+        "has_active_animations must return to false once content host and tabs spring settle"
+    );
     assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
 }
