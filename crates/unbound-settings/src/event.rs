@@ -4,7 +4,7 @@
 //! - 所有 [`ScrollableArea`] 均显式声明 `ScrollPersistence::Persist(PersistKey)`；
 //! - 所有文件选择、网络探针与更新下载/重启操作仅发射意图事件，框架核心零磁盘 I/O 与零阻塞对话框。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_anim::MotionPolicy;
 use unbound_math::Rect;
@@ -15,7 +15,7 @@ use unbound_theme::{
 };
 use unbound_widgets::{
     NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, PersistKey,
-    ScrollPersistence, ScrollableArea, TransitionMode,
+    ReorderableListController, ScrollPersistence, ScrollableArea, TransitionMode,
 };
 
 use unbound_app::prompt_decisions::PromptSuppressionScope;
@@ -24,8 +24,9 @@ use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, NetworkProfileMode,
-    NetworkSettingsState, SettingsState, UpdateChannel, sanitize_backdrop_strength,
+    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, MirrorRuleView,
+    NetworkProfileMode, NetworkSettingsState, SettingsState, UpdateChannel,
+    sanitize_backdrop_strength,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -282,6 +283,16 @@ pub struct SettingsViewState {
     pub corner_custom_n_input: f32,
     /// 窗口后景效果强度滑块的最新瞬态值缓冲。
     pub backdrop_strength_input: f32,
+    /// URL 镜像重写规则列表的正交可重排控制器（ADR-0122）。
+    pub mirror_reorder: ReorderableListController,
+    /// 各镜像规则匹配域名输入框的原始文本缓冲（按 `rule.id` 索引，避免输入逗号时被提前标准化覆盖）。
+    pub mirror_hosts_inputs: BTreeMap<String, String>,
+    /// 最近一次删除的镜像规则快照（原始索引 + 规则本体），用于单步撤销恢复。
+    pub last_deleted_mirror_rule: Option<(usize, MirrorRuleView)>,
+    /// 新建镜像规则后待下一帧自动聚焦的目标输入框节点键。
+    pub pending_mirror_focus_key: Option<u64>,
+    /// 保存拦截或表单校验失败时的最近一次错误摘要（纯内存瞬态）。
+    pub network_save_error: Option<String>,
 }
 
 impl Default for SettingsViewState {
@@ -338,6 +349,11 @@ impl Default for SettingsViewState {
             nav_drawer_open: false,
             corner_custom_n_input: CORNER_N_ROUND,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
+            mirror_reorder: ReorderableListController::new(),
+            mirror_hosts_inputs: BTreeMap::new(),
+            last_deleted_mirror_rule: None,
+            pending_mirror_focus_key: None,
+            network_save_error: None,
         }
     }
 }
