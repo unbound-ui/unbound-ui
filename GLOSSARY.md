@@ -1086,7 +1086,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079 与 ADR-0113。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
+定义于 ADR-0079 与 ADR-0114。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
 - **设置模块注册表（SettingsRegistry）**：默认平铺装配 8 大内置模块（外观与颜色 `Appearance`、背景与材质 `Background`、显示与字体 `Display`、语言与区域 `Language`、动效与辅助 `Motion`、网络与代理 `Network`、软件更新 `Updates`、提示与行为 `PromptsAndBehavior`）并开启全语种全局设置搜索（`SettingsSearchIndex`，配合标准 `InputDropdown` 浮层与可选全页搜索视图）；支持侧栏轻量分组头、置底固定布局（`SettingsModulePlacement::PinnedBottom`）、模块徽标（`SettingsBadge`）、自由裁剪内置模块、注册自定义业务模块与复合模块。

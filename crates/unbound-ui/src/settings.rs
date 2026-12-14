@@ -1,6 +1,6 @@
 //! `unbound-ui` 门面层统一设置中心导出与可选 JSON 持久化适配器。
 //!
-//! 严格遵循 ADR-0062 与 ADR-0113 分层红线：
+//! 严格遵循 ADR-0062 与 ADR-0114 分层红线：
 //! - 核心引擎与唯一声明式设置中心入口（[`render_settings_view`] / [`SettingsViewBuilderExt`]）
 //!   保持纯内存、零磁盘 I/O；
 //! - 本模块在门面层提供完全可选的 [`JsonSettingsStore`] 文件持久化适配器（原子临时文件替换，
