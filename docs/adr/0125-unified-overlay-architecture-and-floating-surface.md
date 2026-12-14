@@ -1,8 +1,8 @@
-# ADR 0123：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
+# ADR 0125：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
 
 - **Status**: accepted
 - **关联议题**：#1732（主 Spec）、#1733、#1734、#1735、#1736、#1737
-- **演进关系**：承接并整合 `ADR-0060`（五段式 `ZBand` 硬分区与统一浮层通道）、`ADR-0062`（零框架侧磁盘 I/O）、`ADR-0069`（应用内亚克力两 Pass 合成）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0087`（无障碍同源投影与模态裁剪）、`ADR-0100`（`AvoidanceSession` 分层避让与 `IdleAutoHideController`）、`ADR-0106`（非流式单帧自适应高度与防溢出定位）、`ADR-0109`（浮层键盘会话、`EscapePolicy` 与 `DefaultActionPolicy`）、`ADR-0112`（后景强度与材质降级）、`ADR-0113`（焦点装饰层与 `BringIntoView`）及 `ADR-0118`（`ResizableSpec` 与四级 `UiStateScope`）；动效契约与 `#1630` 四分类动效策略解耦对齐。
+- **演进关系**：承接并整合 `ADR-0060`（五段式 `ZBand` 硬分区与统一浮层通道）、`ADR-0062`（零框架侧磁盘 I/O）、`ADR-0069`（应用内亚克力两 Pass 合成）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0087`（无障碍同源投影与模态裁剪）、`ADR-0100`（`AvoidanceSession` 分层避让与 `IdleAutoHideController`）、`ADR-0106`（非流式单帧自适应高度与防溢出定位）、`ADR-0109`（浮层键盘会话、`EscapePolicy` 与 `DefaultActionPolicy`）、`ADR-0112`（后景强度与材质降级）、`ADR-0113`（焦点装饰层与 `BringIntoView`）及 `ADR-0118`（`ResizableSpec` 与四级 `UiStateScope`）；动效契约与 `ADR-0123`（`#1630` 四分类动效策略）解耦对齐。
 
 ## Context
 
@@ -65,7 +65,7 @@
 
 ### 6. 双设计技能治理与静态防回退门禁闭环
 
-- **双技能单一真源升级**：在 `unbound-ui-design-guide` 下新增浮层专项参考分片 `references/overlays-and-floating-chrome.md` 并刷新总路由 `SKILL.md` 与 `references/control-selection.md`；在 `fluent-control-design` 阶段 B/C 写入覆盖 ADR-0060/0069/0085/0100/0106/0109/0118/0123 的浮层制造硬门禁，彻底清除过时的静态 `Token::OVERLAY_BG` 浮层写法。
+- **双技能单一真源升级**：在 `unbound-ui-design-guide` 下新增浮层专项参考分片 `references/overlays-and-floating-chrome.md` 并刷新总路由 `SKILL.md` 与 `references/control-selection.md`；在 `fluent-control-design` 阶段 B/C 写入覆盖 ADR-0060/0069/0085/0100/0106/0109/0118/0125 的浮层制造硬门禁，彻底清除过时的静态 `Token::OVERLAY_BG` 浮层写法。
 - **零编译静态防回退门禁**：新增 `scripts/check_overlay_hygiene.py`（支持 `--self-test` 正反例自检），与 `scripts/check_popup_adaptive_height.py` 及 `scripts/check_design_guide_sync.py` 协同接入 `justfile`（`check-overlay-hygiene` 与 `gate-check`），静态拦截：
   1. 全仓范围内任何遗留非 Portal Z 序常量 `FLOATING_ACRYLIC_Z_BASE` 回流；
   2. 核心已收口运行态浮层模块中手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest::new` / `BackdropRequest::acrylic` 调用。

@@ -264,7 +264,7 @@ check-integration-test-layout:
 check-popup-adaptive-height:
     @python3 scripts/check_popup_adaptive_height.py
 
-# 校验核心浮层材质通道与遗留 Z 序常量静态防回退门禁（零编译门禁，ADR-0123）
+# 校验核心浮层材质通道与遗留 Z 序常量静态防回退门禁（零编译门禁，ADR-0125）
 check-overlay-hygiene:
     @python3 scripts/check_overlay_hygiene.py --self-test
     @python3 scripts/check_overlay_hygiene.py

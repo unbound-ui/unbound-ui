@@ -49,7 +49,7 @@
 | `InfoBar` / `Callout` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载页面/面板级通知与 1 个修复动作；`Callout` 为**页内**强调说明横幅 | 将 `Callout` 误当作锚定浮层弹窗使用，或频繁弹层覆盖内容 |
 | `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误 |
 | **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、媒体播控条、窗口级常驻悬浮卡（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条 |
-| **Toast** / **ToastHost**（`ViewBuilder::toast()`） / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **Toast** / **ToastHost** 承载瞬时异步结果吐司；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；**`Growl` 已弃用**（改用 **Toast** / **ToastHost**）；`NotificationCenter` / `StackedNotificationsBehavior` 仅用于持久化收件箱边界 |
+| **Toast** / **ToastHost**（`ViewBuilder::toast_host()`） / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **Toast** / **ToastHost** 承载瞬时异步结果吐司；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；**`Growl` 已弃用**（改用 **Toast** / **ToastHost**）；`NotificationCenter` / `StackedNotificationsBehavior` 仅用于持久化收件箱边界 |
 | `TeachingTip` / `Tour` | 中打断（提示与引导） | `TeachingTip` 锚定具体控件旁的上下文气泡引导；`Tour` 接入浮层管理器 OverlayManager 执行分步功能导览 | 当作破坏性删除确认框 |
 | `Flyout` | 中打断（瞬态轻关闭弹层） | 临时设置面板、筛选器、快速预览卡片（点外部即关，支持三档 `OverlayPaddingPreset::*` 与可调尺寸配置 ResizableSpec） | 复杂多步向导或不可丢弃的表单；**`Popup` 已弃用**（瞬态改用 `Flyout`，常驻改用 **FloatingSurface**） |
 | `Popconfirm` | 中打断（锚点二次确认） | 列表行内轻量删除/重置的就地二次确认 | 高危不可逆全局操作（应用 `ContentDialog`） |
@@ -103,7 +103,7 @@
   - 瞬态轻关闭：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`Popconfirm`（`Popup` 已弃用）
   - 模态与停靠抽屉：`ContentDialog`、`Overlay`、**Drawer**（`ViewBuilder::drawer_left()` / `ViewBuilder::drawer_right()`）
   - 常驻/半常驻悬浮面：**FloatingSurface**（`ViewBuilder::floating_surface()`）、**WindowContentOverlay**（`ViewBuilder::window_content_overlay()`）、`CanvasToolbar`
-  - 顶层状态与反馈：**Toast** / **ToastHost**（`ViewBuilder::toast()`）、**ScaleOsd**、`TaskHud`、`NotificationCenter`、`StackedNotificationsBehavior`（`Growl` 已弃用）
+  - 顶层状态与反馈：**Toast** / **ToastHost**（`ViewBuilder::toast_host()`）、**ScaleOsd**、`TaskHud`、`NotificationCenter`、`StackedNotificationsBehavior`（`Growl` 已弃用）
   - 提示、引导与页内横幅：`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`；页内非浮层横幅：`InfoBar`、`Callout`、`Banner`、`InfoBadge`
 - **状态、媒体与滚动（Status, Media & Scrolling）**：
   - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形解析矢量等待，兼作无预设默认回退）、`Shimmer`（结构化 `SkeletonPreset::*` 骨架占位，配合 `LoadingGateState::new()` 防闪烁门控）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`

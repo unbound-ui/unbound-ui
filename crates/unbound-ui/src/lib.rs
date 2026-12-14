@@ -249,6 +249,9 @@ pub use unbound_app::idle_auto_hide::{
     IdleAutoHideSuppressors,
 };
 pub use unbound_app::{
+    ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
+};
+pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
     DEFAULT_RESIZE_EDGE_THICKNESS_DP, LinearOrderNode, LinearOrderOverlay,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedReorderLayout,
@@ -276,6 +279,18 @@ mod reexport_tests {
         HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
         ManagedExternalTextureDesc, RectAnchor, TextureAddressMode,
     };
+
+    #[test]
+    fn facade_reexports_overlay_host_descriptors_and_key_helpers() {
+        use super::{
+            ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
+        };
+        let host = ToastHostDesc::new();
+        assert!(host.width > 0.0);
+        assert_ne!(toast_host_item_key(10, 1), toast_host_item_key(10, 2));
+        assert_ne!(command_palette_input_key(10), 10);
+        assert_ne!(tour_widget_key(10), 10);
+    }
 
     #[test]
     fn facade_and_widgets_reexport_rect_anchor() {

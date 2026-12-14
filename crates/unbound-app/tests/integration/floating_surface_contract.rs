@@ -1,8 +1,8 @@
 //! 常驻/半常驻非阻断悬浮面（[`FloatingSurfaceDesc`] / [`ViewBuilder::floating_surface`]）、
-//! 三档语义内边距（[`OverlayPaddingPreset`]）与动效契约挂点（[`OverlayMotionKind`]）集成契约测试（ADR-0123）。
+//! 三档语义内边距（[`OverlayPaddingPreset`]）与动效契约挂点（[`OverlayMotionKind`]）集成契约测试（ADR-0125）。
 
 use unbound_app::flyout::{FlyoutAvoidanceConfig, FlyoutDesc, FlyoutExtent, FlyoutPadding};
-use unbound_app::idle_auto_hide::{IdleAutoHideConfig, IdleAutoHideController};
+use unbound_app::idle_auto_hide::{IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase};
 use unbound_app::prelude::*;
 use unbound_app::{AppKey, Edges, FocusId, ModalSizePreset, StandardModal, collect_backdrops};
 use unbound_input::PointerButton;
@@ -393,6 +393,54 @@ fn floating_surface_composes_surface_chrome_avoidance_and_idle_auto_hide() {
     rt.frame(1.0 / 60.0);
     assert!(rt.overlays().stack().contains(ISLAND_KEY));
     assert!(rt.widget_rect(ISLAND_BTN).is_some());
+}
+
+#[test]
+fn floating_surface_applies_idle_opacity_during_fade_out() {
+    let mut rt = AppRuntime::new(CompositionApp, Vec2::new(800.0, 600.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Solid);
+    rt.state_mut().avoid_exclusion = false;
+    rt.state_mut().idle = IdleAutoHideController::new(IdleAutoHideConfig {
+        enabled: true,
+        idle_delay_ms: 100,
+        fade_out_ms: 200,
+        ..Default::default()
+    });
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    // 进入 FadingOut 中间帧（0.0 < opacity < 1.0）
+    let policy = unbound_anim::MotionPolicy::default();
+    let _ = rt.state_mut().idle.tick(0.15, policy);
+    let _ = rt.state_mut().idle.tick(0.10, policy);
+    assert_eq!(rt.state().idle.phase(), IdleAutoHidePhase::FadingOut);
+    let mid_opacity = rt.state().idle.opacity();
+    assert!(
+        mid_opacity > 0.05 && mid_opacity < 0.95,
+        "expected mid-fade opacity in (0.05, 0.95), got {mid_opacity}"
+    );
+
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let overlay_node = rt
+        .world()
+        .find_key(ISLAND_KEY)
+        .expect("fading FloatingSurface must remain mounted");
+    let node_opacity = rt.world().get(overlay_node).expect("node").desc.opacity;
+    assert!(
+        (node_opacity - mid_opacity).abs() < 0.02,
+        "container_desc opacity ({node_opacity}) must track idle_opacity ({mid_opacity})"
+    );
+    let has_faded_surface = rt
+        .scene()
+        .primitives
+        .iter()
+        .any(|p| (p.opacity() - mid_opacity).abs() < 0.05);
+    assert!(
+        has_faded_surface,
+        "SurfaceChrome::overlay and child primitives must reflect mid-fade opacity ({mid_opacity})"
+    );
 }
 
 #[test]

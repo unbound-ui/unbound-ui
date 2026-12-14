@@ -1,5 +1,5 @@
 //! 左右抽屉收敛（`drawer_left` / `drawer_right` -> `StandardModal` 停靠变体）与
-//! 托管浮层宿主入口（`ToastHost`、`CommandPalette`、`Tour`）集成契约测试（#1734 / ADR-0123）。
+//! 托管浮层宿主入口（`ToastHost`、`CommandPalette`、`Tour`）集成契约测试（#1734 / ADR-0125）。
 
 use unbound_app::prelude::*;
 use unbound_app::{Edges, ModalSizePreset, StandardModal, collect_backdrops};

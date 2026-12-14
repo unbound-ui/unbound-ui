@@ -1,6 +1,6 @@
 //! 声明式常驻/半常驻非阻断悬浮面原语（[`FloatingSurfaceDesc`] 与 [`ViewBuilder::floating_surface`]）。
 //!
-//! 面向画布浮岛、悬浮工具条、媒体播控条与常驻状态 HUD，统一收敛以下能力（ADR-0123）：
+//! 面向画布浮岛、悬浮工具条、媒体播控条与常驻状态 HUD，统一收敛以下能力（ADR-0125）：
 //! 1. **非阻断浮层通道（[`OverlayKind::FloatingChrome`]）**：显式注册至 [`crate::OverlayManager`]，
 //!    保证不抑制宿主窗口及浮岛内部控件的托管 Tooltip、不抢占焦点、不触发外部点击轻关闭、
 //!    不消费默认 `Escape`，亦不拦截兄弟或底层常规滚动区滚轮；
@@ -309,6 +309,7 @@ impl ViewBuilder<'_> {
             (self.ctx.viewport.y - margin * 2.0).max(1.0),
         );
 
+        let opacity = desc.idle_opacity.clamp(0.0, 1.0);
         let mut container_desc = RawNodeDesc::container()
             .absolute()
             .radius(desc.radius)
@@ -316,6 +317,7 @@ impl ViewBuilder<'_> {
             .gap(desc.gap.max(0.0))
             .align(desc.align)
             .justify(desc.justify)
+            .opacity(opacity)
             .flags(NodeFlags::CLIP)
             .z_index(i32::from(initial_z))
             .portal_root();
@@ -362,6 +364,7 @@ impl ViewBuilder<'_> {
             .with_node(effective_key)
             .with_radius(desc.radius)
             .with_shadow(desc.elevation_shadow)
+            .with_opacity(opacity)
             .with_override_opt(initial_override);
         self.pending.push(PendingWidget {
             key: effective_key,
@@ -371,7 +374,24 @@ impl ViewBuilder<'_> {
         });
 
         self.parent = overlay_node;
+        let apply_child_opacity = opacity < 0.9999;
+        if apply_child_opacity {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node: overlay_node,
+                spec: WidgetSpec::OpacityScopeBegin { opacity },
+                z_base: initial_z,
+            });
+        }
         build(self);
+        if apply_child_opacity {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node: overlay_node,
+                spec: WidgetSpec::OpacityScopeEnd,
+                z_base: initial_z,
+            });
+        }
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;

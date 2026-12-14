@@ -224,8 +224,9 @@ pub fn emit_teaching_tip(
         chrome = chrome.with_border_token(Token::FOCUS_RING);
     }
     // 2. 尖角底板同步经由 `SurfaceChrome::overlay` 解析，避免手写静态 `Token::OVERLAY_BG`。
+    let tail_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x7A11;
     let mut tail_chrome = SurfaceChrome::overlay(desc.tail_rect(), z + 1)
-        .with_node(node)
+        .with_node(tail_node)
         .with_radius(2.0)
         .with_shadow(0.0)
         .with_border_width(0.0);

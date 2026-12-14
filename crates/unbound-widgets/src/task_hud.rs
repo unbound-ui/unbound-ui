@@ -1373,37 +1373,7 @@ pub fn emit_task_hud_overlay(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    if desc.tasks.is_empty() && desc.total_task_count == 0 {
-        return WidgetOutput::default();
-    }
-    let floating_rect = desc.resolved_floating_rect(viewport);
-    if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
-        return WidgetOutput::default();
-    }
-    let mut positioned = desc.clone();
-    positioned.rect = floating_rect;
-    positioned.z = 0;
-    let mut inner = emit_task_hud(node, &positioned, control, glyphs);
-    let chrome = inner.surfaces.pop();
-    let mut surface = OverlaySurface::from_widget_output(
-        node,
-        crate::overlay::OverlayKind::WindowOverlay,
-        floating_rect,
-        inner,
-    );
-    if let Some(chrome) = chrome {
-        for prim in &mut surface.primitives {
-            let shifted = prim.depth_u16().saturating_add(1);
-            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(shifted, prim.opacity());
-        }
-        for cmd in &mut surface.icons {
-            cmd.options.z = cmd.options.z.saturating_add(1);
-        }
-        surface = surface.with_surface_chrome(chrome.with_node(node));
-    }
-    let mut out = WidgetOutput::default();
-    out.overlays.push(surface);
-    out
+    build_task_hud_overlay_avoiding(node, viewport, desc, control, glyphs, &[])
 }
 
 /// 将 `TaskHud` 挂载为独立 [`OverlaySurface`] 并接入视口级分层避让求解（避开给定排除矩形）。
@@ -1419,14 +1389,28 @@ pub fn build_task_hud_overlay_avoiding(
     if desc.tasks.is_empty() && desc.total_task_count == 0 {
         return WidgetOutput::default();
     }
+    let base_rect = desc.resolved_floating_rect(viewport);
     let floating_rect = desc.resolved_floating_rect_avoiding(node, viewport, exclusions);
     if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
         return WidgetOutput::default();
     }
+    let delta = floating_rect.origin - base_rect.origin;
+    let shifted_glyphs: Vec<GlyphQuad> = if delta.x == 0.0 && delta.y == 0.0 {
+        glyphs.to_vec()
+    } else {
+        glyphs
+            .iter()
+            .copied()
+            .map(|mut q| {
+                q.rect.origin += delta;
+                q
+            })
+            .collect()
+    };
     let mut positioned = desc.clone();
     positioned.rect = floating_rect;
     positioned.z = 0;
-    let mut inner = emit_task_hud(node, &positioned, control, glyphs);
+    let mut inner = emit_task_hud(node, &positioned, control, &shifted_glyphs);
     let chrome = inner.surfaces.pop();
     let mut surface = OverlaySurface::from_widget_output(
         node,

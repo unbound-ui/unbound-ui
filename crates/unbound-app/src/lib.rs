@@ -11143,7 +11143,7 @@ impl<'a> ViewBuilder<'a> {
         let entry =
             unbound_widgets::overlay::OverlayEntry::modal(effective_key, desc.rect, scope_id)
                 .with_escape_policy(unbound_input::EscapePolicy::Dismiss);
-        let cp_key = command_palette_input_key(effective_key);
+        let cp_key = command_palette_input_key(key);
         let state_snapshot = state.clone();
         let overlay_node = self.overlay_layer(key, entry, |ov| {
             let cp_node_desc = RawNodeDesc::container().absolute().bounds(
