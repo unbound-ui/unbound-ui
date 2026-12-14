@@ -16370,7 +16370,7 @@ pub struct AppRuntime<A: Application> {
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
     spinner_phase: f32,
     scroll_persistence: ScrollPersistenceManager,
-    /// 共享弹窗拖拽缩放会话引擎（ADR-0116：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
+    /// 共享弹窗拖拽缩放会话引擎（ADR-0118：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
     popup_resize_session: PopupResizeSession,
     /// 本帧声明的可缩放标准模态框元数据表（每帧重建前清空）。
     registered_resizable_modals: Vec<dialogs::RegisteredResizableModal>,
