@@ -1331,7 +1331,7 @@ fn emit_case(
             let size = desc.intrinsic_size(text_ctx);
             push(
                 scene,
-                desc.emit_laid_out(NODE, rect, control, &(), text_ctx),
+                desc.emit_laid_out(NODE, rect, control, &unbound_widgets::SpinnerState::new(), text_ctx),
             );
             size
         }
@@ -1532,7 +1532,7 @@ fn emit_case(
             }
             push(
                 scene,
-                desc.emit_laid_out(NODE, rect, control, &(), text_ctx),
+                desc.emit_laid_out(NODE, rect, control, &unbound_widgets::SpinnerState::new(), text_ctx),
             );
             let size = unbound_widgets::button::BUTTON_FONT_SIZE;
             // XAML 的 TextBlock 先按 `UseLayoutRounding` 把文本框左缘舍入到整像素

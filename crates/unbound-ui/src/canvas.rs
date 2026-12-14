@@ -4,8 +4,13 @@
 //! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use unbound_app::prelude::CursorKind;
+use unbound_app::{
+    LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SKELETON_PERIOD,
+    SkeletonDesc, SkeletonState,
+};
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
@@ -61,7 +66,11 @@ pub struct UiCanvas<'a> {
     high_contrast: bool,
     corner_context: CornerContext,
     animation_requested: bool,
+    discrete_wake_in: Option<Duration>,
     elapsed_secs: f64,
+    shimmer_phase: f32,
+    spinner_phase: f32,
+    motion_policy: MotionPolicy,
     reduced_motion: bool,
     text: &'a mut TextSystem,
     icon_atlas: &'a mut IconAtlas,
@@ -96,7 +105,11 @@ impl<'a> UiCanvas<'a> {
             high_contrast: false,
             corner_context: CornerContext::default(),
             animation_requested: false,
+            discrete_wake_in: None,
             elapsed_secs: 0.0,
+            shimmer_phase: 0.0,
+            spinner_phase: 0.0,
+            motion_policy: MotionPolicy::normal(),
             reduced_motion: false,
             text,
             icon_atlas,
@@ -133,12 +146,62 @@ impl<'a> UiCanvas<'a> {
         self.corner_context
     }
 
-    /// 注入帧动画时钟与系统减弱动画策略（供自驱动画控件推进相位并自动保活，ADR-0107）。
+    /// 注入帧动画时钟与系统减弱动画策略（同步计算窗口级同相 `shimmer_phase` / `spinner_phase`，ADR-0107 / ADR-0113）。
     #[must_use]
-    pub const fn with_animation_context(mut self, elapsed_secs: f64, reduced_motion: bool) -> Self {
-        self.elapsed_secs = elapsed_secs;
+    pub fn with_animation_context(mut self, elapsed_secs: f64, reduced_motion: bool) -> Self {
+        self.elapsed_secs = if elapsed_secs.is_finite() && elapsed_secs >= 0.0 {
+            elapsed_secs
+        } else {
+            0.0
+        };
         self.reduced_motion = reduced_motion;
+        self.motion_policy = if reduced_motion {
+            MotionPolicy::reduced()
+        } else {
+            MotionPolicy::normal()
+        };
+        self.recompute_global_phases();
         self
+    }
+
+    /// 注入完整 [`MotionPolicy`]（同时同步 `reduced_motion` 与全局扫光/旋转相位）。
+    #[must_use]
+    pub fn with_motion_policy(mut self, policy: MotionPolicy) -> Self {
+        self.motion_policy = policy;
+        self.reduced_motion = policy.reduced_motion;
+        self.recompute_global_phases();
+        self
+    }
+
+    fn recompute_global_phases(&mut self) {
+        if self.motion_policy.reduced_motion {
+            self.shimmer_phase = 0.0;
+            self.spinner_phase = 0.0;
+        } else {
+            let scaled = self.elapsed_secs * f64::from(self.motion_policy.speed_scale.max(0.0));
+            self.shimmer_phase =
+                ((scaled.rem_euclid(f64::from(SKELETON_PERIOD))) / f64::from(SKELETON_PERIOD))
+                    as f32;
+            self.spinner_phase = ((scaled.rem_euclid(1.2)) / 1.2) as f32;
+        }
+    }
+
+    /// 读取当前帧窗口级统一骨架扫光相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub const fn shimmer_phase(&self) -> f32 {
+        self.shimmer_phase
+    }
+
+    /// 读取当前帧窗口级统一加载环旋转相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub const fn spinner_phase(&self) -> f32 {
+        self.spinner_phase
+    }
+
+    /// 读取当前画布生效的全局 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
     }
 
     /// 显式声明本帧绘制包含活跃连续动画，驱动 `FramePacer` 节拍续帧。
@@ -146,10 +209,25 @@ impl<'a> UiCanvas<'a> {
         self.animation_requested = true;
     }
 
+    /// 登记一次离散定时唤醒需求（用于 `PendingDelay` 等 0-FPS 静默等待期，不置位连续动画保活）。
+    pub fn request_discrete_wake_after(&mut self, delay: Duration) {
+        let clamped = delay.max(Duration::from_millis(1));
+        self.discrete_wake_in = Some(
+            self.discrete_wake_in
+                .map_or(clamped, |prev| prev.min(clamped)),
+        );
+    }
+
     /// 返回本帧绘制期间是否产生了连续动画保活需求。
     #[must_use]
     pub const fn animation_requested(&self) -> bool {
         self.animation_requested
+    }
+
+    /// 返回本帧绘制期间登记的最近一次离散单次唤醒延迟。
+    #[must_use]
+    pub const fn discrete_wake_in(&self) -> Option<Duration> {
+        self.discrete_wake_in
     }
 
     fn apply_corner_to_prim(&self, prim: &mut GpuPrimitiveInstance) {
@@ -878,7 +956,7 @@ impl<'a> UiCanvas<'a> {
         self.widget(output);
     }
 
-    /// 便捷发射加载环（`SpinnerDesc::spinning()` 自动推进相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
+    /// 便捷发射加载环（`SpinnerDesc::spinning()` 自动消费全局同相 `spinner_phase` 并保活，`reduced_motion` 下切静态帧，ADR-0107）。
     pub fn spinner(&mut self, desc: &unbound_widgets::SpinnerDesc, control: ControlState) {
         if desc.is_spinning() {
             let mut resolved = desc.clone();
@@ -886,12 +964,56 @@ impl<'a> UiCanvas<'a> {
                 resolved.phase = 0.0;
             } else {
                 self.animation_requested = true;
-                resolved.phase = ((self.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32;
+                resolved.phase = self.spinner_phase;
             }
             self.widget(unbound_widgets::emit_spinner(&resolved, control));
         } else {
             self.widget(unbound_widgets::emit_spinner(desc, control));
         }
+    }
+
+    /// 便捷发射单块柔和流光骨架屏（自动消费窗口级同相 `shimmer_phase` 并在动画期自动保活，`reduced_motion` 自动静态帧）。
+    pub fn skeleton(&mut self, rect: Rect, desc: SkeletonDesc) {
+        let mut resolved = desc;
+        resolved.rect = rect;
+        if resolved.animated && !self.motion_policy.reduced_motion {
+            if resolved.shared_phase.is_none() {
+                resolved = resolved.with_shared_phase(Some(self.shimmer_phase));
+            }
+            self.animation_requested = true;
+        }
+        let output = resolved.render_with_policy(&SkeletonState::new(), self.motion_policy);
+        self.widget(output);
+    }
+
+    /// 便捷发射由 [`LoadingTierPolicy`] 与 [`LoadingGateState`] 驱动的分级加载占位视图。
+    ///
+    /// - `PendingDelay` 静默期不绘制占位图元、不置位连续动画保活，仅登记精确离散唤醒延迟；
+    /// - `Visible` / `Revealing` 阶段自动注入全局同相 `shimmer_phase` 并按 `needs_continuous_animation` 自动保活；
+    /// - `reduced_motion == true` 自动切为静态帧且不触发连续保活。
+    pub fn loading_placeholder(
+        &mut self,
+        rect: Rect,
+        placeholder: LoadingPlaceholder,
+        tier_policy: &LoadingTierPolicy,
+        gate: &LoadingGateState,
+    ) {
+        if let Some(ms) = gate.next_discrete_wake_ms() {
+            self.request_discrete_wake_after(Duration::from_millis(u64::from(ms.max(1))));
+        }
+        if !gate.show_placeholder() {
+            return;
+        }
+        if gate.needs_continuous_animation(self.motion_policy) {
+            self.animation_requested = true;
+        }
+        let mut resolved = placeholder;
+        resolved.rect = rect;
+        if resolved.shared_phase.is_none() && !self.motion_policy.reduced_motion {
+            resolved = resolved.with_shared_phase(Some(self.shimmer_phase));
+        }
+        let output = resolved.render_for_tier_policy(tier_policy, gate, self.motion_policy);
+        self.widget(output);
     }
 
     /// 便捷发射进度指示器（不确定态自动推进扫描相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
@@ -1330,5 +1452,52 @@ mod animation_keepalive_tests {
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         app.draw(&ctx, &mut canvas);
         assert!(ctx.is_animation_requested());
+    }
+
+    #[test]
+    fn canvas_skeleton_and_loading_placeholder_share_global_phase_and_respect_reduced_motion() {
+        use std::time::Duration;
+        use unbound_app::{
+            LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SkeletonDesc,
+        };
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(0.0, 0.0, 240.0, 120.0);
+
+        // 1. 正常动效下：skeleton 自动消费全局同相 shimmer_phase 并自动保活。
+        let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.4, false);
+        assert!((c1.shimmer_phase() - 0.25).abs() < 1e-4);
+        c1.skeleton(rect, SkeletonDesc::new(Rect::ZERO).animated());
+        assert!(c1.animation_requested());
+        assert_eq!(c1.primitives.len(), 1);
+        assert_eq!(c1.payloads.len(), 1);
+
+        // 2. reduced_motion 下：skeleton 回退为静态单图元且不请求连续保活。
+        let mut c2 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.4, true);
+        assert_eq!(c2.shimmer_phase(), 0.0);
+        c2.skeleton(rect, SkeletonDesc::new(Rect::ZERO).animated());
+        assert!(!c2.animation_requested());
+        assert_eq!(c2.primitives.len(), 1);
+        assert!(c2.payloads.is_empty());
+
+        // 3. loading_placeholder：PendingDelay 阶段 0-FPS（无连续保活，仅记录离散唤醒）。
+        let policy = LoadingTierPolicy::tiered_spinner_to_skeleton(
+            200,
+            600,
+            unbound_widgets::SkeletonPreset::list(3),
+        );
+        let mut gate = LoadingGateState::loading_with_tier_policy(&policy);
+        let mut c3 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.1, false);
+        c3.loading_placeholder(rect, LoadingPlaceholder::new(Rect::ZERO), &policy, &gate);
+        assert!(!c3.animation_requested());
+        assert_eq!(c3.discrete_wake_in(), Some(Duration::from_millis(200)));
+        assert!(c3.primitives.is_empty());
+
+        // 4. 越过 T1 后进入 Visible 阶段：自动保活并输出 Spinner 图元。
+        let _ = gate.tick(0.25, MotionPolicy::normal());
+        let mut c4 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.25, false);
+        c4.loading_placeholder(rect, LoadingPlaceholder::new(Rect::ZERO), &policy, &gate);
+        assert!(c4.animation_requested());
+        assert!(!c4.primitives.is_empty());
     }
 }

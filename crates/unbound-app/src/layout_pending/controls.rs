@@ -184,10 +184,9 @@ impl<A: Application> AppRuntime<A> {
                 tabs_state.set_motion_policy(self.ctx.motion_policy);
                 tabs_state.sync(&resolved);
                 if tabs_state.is_animating() {
-                    self.active_content_animations
-                        .borrow_mut()
-                        .tabs
-                        .push(entry.key);
+                    let mut anims = self.active_content_animations.borrow_mut();
+                    anims.tabs.push(entry.key);
+                    anims.has_continuous = true;
                 }
             }
         } else if let Some(nav_desc) = widget
@@ -202,10 +201,9 @@ impl<A: Application> AppRuntime<A> {
             {
                 nav_state.set_motion_policy(self.ctx.motion_policy, &resolved);
                 if nav_state.is_animating() {
-                    self.active_content_animations
-                        .borrow_mut()
-                        .nav_views
-                        .push((entry.key, resolved));
+                    let mut anims = self.active_content_animations.borrow_mut();
+                    anims.nav_views.push((entry.key, resolved));
+                    anims.has_continuous = true;
                 }
             }
         }

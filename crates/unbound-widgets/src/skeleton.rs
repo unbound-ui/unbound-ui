@@ -1406,28 +1406,24 @@ impl LoadingGateState {
     #[must_use]
     pub fn next_discrete_wake_ms(&self) -> Option<u32> {
         const EPS_SECS: f32 = 1e-6;
+        let to_wake_ms = |rem: f32| -> Option<u32> {
+            (rem > EPS_SECS).then(|| ((rem * 1000.0) - 1e-3).ceil().max(1.0) as u32)
+        };
         match self.phase {
             LoadingGatePhase::Ready | LoadingGatePhase::Revealing => None,
             LoadingGatePhase::PendingDelay => {
-                let rem = self.config.delay_secs() - self.delay_elapsed;
-                if rem > EPS_SECS {
-                    Some((rem * 1000.0).ceil().max(1.0) as u32)
-                } else {
-                    None
-                }
+                to_wake_ms(self.config.delay_secs() - self.delay_elapsed)
             }
             LoadingGatePhase::Visible => {
                 let esc_rem = if self.tier == LoadingTier::Initial {
-                    self.config.escalate_secs().and_then(|esc_secs| {
-                        let rem = esc_secs - self.visible_elapsed;
-                        (rem > EPS_SECS).then(|| (rem * 1000.0).ceil().max(1.0) as u32)
-                    })
+                    self.config
+                        .escalate_secs()
+                        .and_then(|esc_secs| to_wake_ms(esc_secs - self.visible_elapsed))
                 } else {
                     None
                 };
                 let min_rem = if !self.loading {
-                    let rem = self.config.min_visible_secs() - self.visible_elapsed;
-                    (rem > EPS_SECS).then(|| (rem * 1000.0).ceil().max(1.0) as u32)
+                    to_wake_ms(self.config.min_visible_secs() - self.visible_elapsed)
                 } else {
                     None
                 };
@@ -1467,12 +1463,13 @@ impl LoadingGateState {
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let clean_dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
 
+        const THRESHOLD_EPS_SECS: f32 = 1e-6;
         match self.phase {
             LoadingGatePhase::Ready => false,
             LoadingGatePhase::PendingDelay => {
                 self.delay_elapsed += clean_dt;
                 let delay_secs = self.config.delay_secs();
-                if self.delay_elapsed >= delay_secs {
+                if self.delay_elapsed + THRESHOLD_EPS_SECS >= delay_secs {
                     let overflow = (self.delay_elapsed - delay_secs).max(0.0);
                     self.phase = LoadingGatePhase::Visible;
                     self.tier = LoadingTier::Initial;
@@ -1480,7 +1477,10 @@ impl LoadingGateState {
                     self.reveal_tween = Tween::settled(0.0, self.config.reveal_mode.motion_token());
                     self.update_escalation();
                     self.advance_placeholder_anim(overflow, policy);
-                    if !self.loading && self.visible_elapsed >= self.config.min_visible_secs() {
+                    if !self.loading
+                        && self.visible_elapsed + THRESHOLD_EPS_SECS
+                            >= self.config.min_visible_secs()
+                    {
                         self.begin_reveal(policy);
                     }
                 }
@@ -1491,7 +1491,7 @@ impl LoadingGateState {
                 self.update_escalation();
                 self.advance_placeholder_anim(clean_dt, policy);
                 let min_visible_secs = self.config.min_visible_secs();
-                if !self.loading && self.visible_elapsed >= min_visible_secs {
+                if !self.loading && self.visible_elapsed + THRESHOLD_EPS_SECS >= min_visible_secs {
                     let overflow = (self.visible_elapsed - min_visible_secs).max(0.0);
                     self.begin_reveal(policy);
                     if self.phase == LoadingGatePhase::Revealing
@@ -1519,11 +1519,12 @@ impl LoadingGateState {
     }
 
     fn update_escalation(&mut self) {
+        const THRESHOLD_EPS_SECS: f32 = 1e-6;
         if self.tier == LoadingTier::Initial
             && self
                 .config
                 .escalate_secs()
-                .is_some_and(|esc_secs| self.visible_elapsed >= esc_secs)
+                .is_some_and(|esc_secs| self.visible_elapsed + THRESHOLD_EPS_SECS >= esc_secs)
         {
             self.tier = LoadingTier::Escalated;
         }
