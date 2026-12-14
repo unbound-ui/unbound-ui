@@ -254,9 +254,9 @@ pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
     MAX_CRASH_BREADCRUMBS, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind,
-    RuntimeFaultReport, RuntimeMetadata, clear_breadcrumbs, install_panic_hook,
-    install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs, record_breadcrumb,
-    report_runtime_fault, runtime_metadata, set_runtime_metadata,
+    RuntimeFaultReport, RuntimeMetadata, build_gpu_runtime_metadata, clear_breadcrumbs,
+    install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs,
+    record_breadcrumb, report_runtime_fault, runtime_metadata, set_runtime_metadata,
 };
 pub use floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, FloatingHost, FloatingHostState,
@@ -17822,10 +17822,16 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(prim) = self.collector.primitives.get_mut(prim_idx) {
                     prim.size = [0.0; 2];
                 }
-                let _ = renderer.unbind_vram_preview();
+                let _ = renderer.wait_all_in_flight_and_unbind_preview();
             }
         }
         false
+    }
+
+    /// 返回当前窗口运行时已完成的 UI 帧序号（供崩溃面包屑与 GPU 恢复诊断记录真实帧号）。
+    #[must_use]
+    pub const fn frame_count(&self) -> u64 {
+        self.frame_count
     }
 
     /// 独立窗口模式下解析当前帧 VRAM 预览绑定目标的宿主 `vk::ImageView` 与代次校验。

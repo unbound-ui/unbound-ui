@@ -4714,6 +4714,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 Gpu::new(gpu_config.clone())
             })
             .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+            record_gpu_runtime_metadata(gpu.device_name(), detect_rtss_vulkan_layer_loaded());
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
@@ -4823,7 +4824,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 返回清理前后的 `Arc::strong_count(&shared_gpu)` 快照，供诊断日志与零叠建准入判定使用。
     pub(crate) fn cleanup_all_shared_gpu_holders(&mut self) -> (usize, usize) {
         let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
-        eprintln!(
+        log::warn!(
             "[unbound-app] Shared GPU recovery cleanup starting (strong_count_before={strong_before})."
         );
 
@@ -4889,7 +4890,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
 
         let strong_after = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
-        eprintln!(
+        log::warn!(
             "[unbound-app] Shared GPU recovery cleanup finished (strong_count_before={strong_before}, strong_count_after={strong_after})."
         );
         (strong_before, strong_after)
@@ -4901,10 +4902,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
+        origin: DeviceLostOrigin,
     ) -> Result<(), SharedGpuRecoveryError> {
         let _heartbeat_guard =
             unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+        log::error!(
+            "[unbound-app] Initiating shared GPU recovery ({}).",
+            origin.format_origin()
+        );
+        crate::crash::record_breadcrumb(
+            origin.frame,
+            "gpu_recovery",
+            origin.breadcrumb_detail("multi_window_device_lost"),
+        );
 
         // 无论是否存在活跃视频表面，共享设备恢复后一律强制降级视频零拷贝上传为异步 staging。
         self.video_zero_copy_demoted = true;
@@ -4912,10 +4922,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let (strong_before, strong_after) = self.cleanup_all_shared_gpu_holders();
         let rtss_loaded = detect_rtss_vulkan_layer_loaded();
         if rtss_loaded {
-            eprintln!(
-                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery (strong_count_before={strong_before}, strong_count_after={strong_after}); aborting vkCreateDevice."
+            log::error!(
+                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery ({}, strong_count_before={strong_before}, strong_count_after={strong_after}); aborting vkCreateDevice.",
+                origin.format_origin()
             );
-            crate::crash::record_breadcrumb(0, "gpu_recovery", "abort_rtss_layer_conflict");
+            crate::crash::record_breadcrumb(
+                origin.frame,
+                "gpu_recovery",
+                origin.breadcrumb_detail("abort_rtss_layer_conflict"),
+            );
         }
 
         let old_gpu = self.shared_gpu.take();
@@ -4929,17 +4944,31 @@ impl<A: Application> MultiWindowCoordinator<A> {
             || self.reattach_window_gpu_resources(state, window),
         );
 
-        match &result {
+        match result {
             Ok(()) => {
-                crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
+                crate::crash::record_breadcrumb(
+                    origin.frame,
+                    "gpu_recovery",
+                    origin.breadcrumb_detail("multi_window_recovered"),
+                );
+                Ok(())
             }
-            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. }) => {
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
                 self.gpu_recovery_aborted = true;
-                crate::crash::record_breadcrumb(0, "gpu_recovery", "circuit_breaker_aborted");
+                crate::crash::record_breadcrumb(
+                    origin.frame,
+                    "gpu_recovery",
+                    origin.breadcrumb_detail("circuit_breaker_aborted"),
+                );
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                    summary,
+                    detail: origin.fault_detail(&detail),
+                })
             }
-            Err(SharedGpuRecoveryError::RecoverableFailed(_)) => {}
+            Err(SharedGpuRecoveryError::RecoverableFailed(err)) => Err(
+                SharedGpuRecoveryError::RecoverableFailed(origin.fault_detail(&err)),
+            ),
         }
-        result
     }
 
     fn attach_window_gpu(
@@ -5015,6 +5044,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             };
             match created {
                 Ok(gpu) => {
+                    record_gpu_runtime_metadata(
+                        gpu.device_name(),
+                        detect_rtss_vulkan_layer_loaded(),
+                    );
                     self.startup_trace
                         .set_pipeline_cache_hit(gpu.pipeline_cache_hit());
                     self.startup_trace
@@ -6127,6 +6160,118 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
 /// Windows 上已知会与 NVIDIA 驱动在二次 `vkCreateDevice` 时产生死锁的隐式层模块名。
 pub(crate) const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
 
+/// 多窗帧循环中最初捕获到 `VK_ERROR_DEVICE_LOST` 的渲染阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeviceLostStage {
+    /// 帧初等待上一在飞帧围栏。
+    WaitForPreviousFrame,
+    /// 非托管外部纹理操作。
+    ExternalTextureOps,
+    /// 托管外部纹理操作。
+    ManagedExternalTextureOps,
+    /// 视频表面上传与生命周期操作。
+    VideoSurfaceOps,
+    /// 自定义 3D 视口同步。
+    SyncCustomViewports,
+    /// 字形/图标图集批量上传。
+    AtlasUploads,
+    /// 交换链图像获取。
+    Acquire,
+    /// 主渲染提交。
+    Render,
+    /// 交换链呈现。
+    Present,
+}
+
+impl DeviceLostStage {
+    /// 返回稳定的蛇形阶段名称（用于面包屑、日志与故障报告）。
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::WaitForPreviousFrame => "wait_for_previous_frame",
+            Self::ExternalTextureOps => "external_texture_ops",
+            Self::ManagedExternalTextureOps => "managed_external_texture_ops",
+            Self::VideoSurfaceOps => "video_surface_ops",
+            Self::SyncCustomViewports => "sync_custom_viewports",
+            Self::AtlasUploads => "atlas_uploads",
+            Self::Acquire => "acquire",
+            Self::Render => "render",
+            Self::Present => "present",
+        }
+    }
+}
+
+/// 捕获到 `VK_ERROR_DEVICE_LOST` 时的结构化触发源上下文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeviceLostOrigin {
+    /// 最初捕获设备丢失的渲染阶段。
+    pub(crate) stage: DeviceLostStage,
+    /// 触发窗口标识。
+    pub(crate) window_id: WindowId,
+    /// 触发窗口当前帧计数。
+    pub(crate) frame: u64,
+}
+
+impl DeviceLostOrigin {
+    /// 格式化触发阶段、窗口标识与帧号摘要。
+    #[must_use]
+    pub(crate) fn format_origin(self) -> String {
+        format!(
+            "stage={} window={:?} frame={}",
+            self.stage.as_str(),
+            self.window_id,
+            self.frame
+        )
+    }
+
+    /// 构造写入 `gpu_recovery` 面包屑的详情文本。
+    #[must_use]
+    pub(crate) fn breadcrumb_detail(self, event: &str) -> String {
+        format!("{event} ({})", self.format_origin())
+    }
+
+    /// 将触发源上下文拼接至运行期故障报告 `detail` 字段。
+    #[must_use]
+    pub(crate) fn fault_detail(self, base_detail: &str) -> String {
+        format!("{base_detail} | origin: {}", self.format_origin())
+    }
+}
+
+/// 在 GPU 初始化或重建后写入运行期元数据，并在检测到 RTSS Vulkan 隐式层时输出启动告警。
+pub(crate) fn record_gpu_runtime_metadata(
+    adapter_name: impl Into<String>,
+    rtss_layer_loaded: bool,
+) {
+    let adapter = adapter_name.into();
+    if rtss_layer_loaded {
+        log::warn!(
+            "[unbound-app] Detected RivaTuner Statistics Server (RTSS) Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}) during GPU initialization (adapter={adapter}); hot recovery after VK_ERROR_DEVICE_LOST is disabled to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None)."
+        );
+    }
+    crate::crash::set_runtime_metadata(crate::crash::build_gpu_runtime_metadata(
+        "Vulkan",
+        adapter,
+        rtss_layer_loaded,
+    ));
+}
+
+/// 构造命中 RTSS 隐式层冲突硬熔断时的故障摘要与技术细节（含排除列表操作指引）。
+#[must_use]
+pub(crate) fn rtss_recovery_abort_messages(
+    remaining_strong_count: Option<usize>,
+) -> (String, String) {
+    let summary = format!(
+        "Unrecoverable GPU device lost: RivaTuner Statistics Server (RTSS) overlay ({RTSS_VULKAN_LAYER_MODULE}) prevents hot Vulkan recovery; refusing vkCreateDevice. Add this application to the RTSS exclusion list (Application Detection Level = None)."
+    );
+    let strong_ctx = remaining_strong_count
+        .map(|count| format!(" (strong_count={count})"))
+        .unwrap_or_default();
+    let detail = format!(
+        "Detected RivaTuner Statistics Server (RTSS) Vulkan layer {RTSS_VULKAN_LAYER_MODULE} during VK_ERROR_DEVICE_LOST recovery{strong_ctx}; aborting rebuild to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None) to enable hot GPU recovery."
+    );
+    (summary, detail)
+}
+
 /// 共享 GPU 设备丢失后的恢复准入决策。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GpuRecoveryAdmission {
@@ -6267,14 +6412,8 @@ where
             {
                 destroy_old(owned);
             }
-            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
-                summary: format!(
-                    "Unrecoverable GPU device lost with {RTSS_VULKAN_LAYER_MODULE} loaded; refusing vkCreateDevice."
-                ),
-                detail: format!(
-                    "Detected {RTSS_VULKAN_LAYER_MODULE} during VK_ERROR_DEVICE_LOST recovery (strong_count={remaining_strong_count}); aborting rebuild to prevent driver deadlock."
-                ),
-            });
+            let (summary, detail) = rtss_recovery_abort_messages(Some(remaining_strong_count));
+            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail });
         }
         GpuRecoveryAdmission::AbortResidualStrongRefs {
             remaining_strong_count,
@@ -7800,19 +7939,30 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         };
 
-        let mut device_lost = false;
+        let frame_number = ctx.runtime.frame_count();
+        let mut device_lost_origin: Option<DeviceLostOrigin> = None;
         let mut wait_failed = false;
         if let Some(renderer) = &mut ctx.renderer {
             if let Err(error) = renderer.wait_for_previous_frame() {
-                eprintln!("[unbound-app] Waiting for previous frame failed: {error:?}");
                 ctx.frame_dropped = true;
                 wait_failed = true;
                 if is_device_lost(&error) {
-                    device_lost = true;
+                    log::error!(
+                        "[unbound-app] Waiting for previous frame failed with DeviceLost on {id:?} (frame={frame_number}): {error:?}"
+                    );
+                    device_lost_origin = Some(DeviceLostOrigin {
+                        stage: DeviceLostStage::WaitForPreviousFrame,
+                        window_id: id,
+                        frame: frame_number,
+                    });
+                } else {
+                    log::warn!(
+                        "[unbound-app] Waiting for previous frame failed on {id:?} (frame={frame_number}): {error:?}"
+                    );
                 }
             }
         }
-        if device_lost {
+        if let Some(origin) = device_lost_origin {
             if self.gpu_recovery_breaker.record_failure(Instant::now()) {
                 let failures = self.gpu_recovery_breaker.consecutive_failures();
                 let _ = crate::crash::report_runtime_fault(
@@ -7822,14 +7972,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     format!(
                         "Shared GPU device lost {failures} consecutive times; halting recovery."
                     ),
-                    "VK_ERROR_DEVICE_LOST",
+                    origin.fault_detail("VK_ERROR_DEVICE_LOST"),
                 );
                 return Flow::Exit;
             }
-            match self.recover_shared_gpu(state, window) {
+            match self.recover_shared_gpu(state, window, origin) {
                 Ok(()) => {}
                 Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
-                    eprintln!("[unbound-app] {summary} ({detail})");
+                    log::error!("[unbound-app] {summary} ({detail})");
                     let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
@@ -7841,7 +7991,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     return Flow::Exit;
                 }
                 Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
-                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    log::error!("[unbound-app] Shared GPU recovery failed: {err}");
                     if self.gpu_recovery_breaker.record_failure(Instant::now()) {
                         let failures = self.gpu_recovery_breaker.consecutive_failures();
                         let _ = crate::crash::report_runtime_fault(
@@ -7901,25 +8051,43 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         if ctx.process_external_texture_ops(report.external_texture_ops, window) {
             ctx.frame_dropped = true;
-            device_lost = true;
+            device_lost_origin = Some(DeviceLostOrigin {
+                stage: DeviceLostStage::ExternalTextureOps,
+                window_id: id,
+                frame: frame_number,
+            });
         }
-        if !device_lost
+        if device_lost_origin.is_none()
             && ctx.process_managed_external_texture_ops(report.managed_external_texture_ops, window)
         {
             ctx.frame_dropped = true;
-            device_lost = true;
+            device_lost_origin = Some(DeviceLostOrigin {
+                stage: DeviceLostStage::ManagedExternalTextureOps,
+                window_id: id,
+                frame: frame_number,
+            });
         }
-        if !device_lost && ctx.process_video_surface_ops(report.video_surface_ops, window) {
+        if device_lost_origin.is_none()
+            && ctx.process_video_surface_ops(report.video_surface_ops, window)
+        {
             ctx.frame_dropped = true;
-            device_lost = true;
+            device_lost_origin = Some(DeviceLostOrigin {
+                stage: DeviceLostStage::VideoSurfaceOps,
+                window_id: id,
+                frame: frame_number,
+            });
         }
-        let blur_backfilled = if !device_lost {
+        let blur_backfilled = if device_lost_origin.is_none() {
             let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
             if ctx.sync_custom_viewports(&report.custom_viewports, window) {
                 ctx.frame_dropped = true;
-                device_lost = true;
+                device_lost_origin = Some(DeviceLostOrigin {
+                    stage: DeviceLostStage::SyncCustomViewports,
+                    window_id: id,
+                    frame: frame_number,
+                });
             }
-            if !device_lost {
+            if device_lost_origin.is_none() {
                 ctx.process_bc7_ops(report.bc7_ops, window);
                 ctx.process_tile_atlas_ops(report.tile_atlas_ops, window);
             }
@@ -7932,7 +8100,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut should_focus_revealed = false;
         let mut frame_presented = false;
         let mut splash_keep_animating = false;
-        if !device_lost && !report.atlas_uploads.is_empty() {
+        if device_lost_origin.is_none() && !report.atlas_uploads.is_empty() {
             let upload_result = ctx.renderer.as_ref().and_then(|renderer| {
                 renderer
                     .atlases()
@@ -7941,11 +8109,20 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             match upload_result {
                 Some(Ok(())) => {}
                 Some(Err(error)) => {
-                    eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
                     ctx.frame_dropped = true;
                     if is_device_lost(&error) {
-                        device_lost = true;
+                        log::error!(
+                            "[unbound-app] Could not upload window atlas glyphs (DeviceLost on {id:?}, frame={frame_number}): {error:?}"
+                        );
+                        device_lost_origin = Some(DeviceLostOrigin {
+                            stage: DeviceLostStage::AtlasUploads,
+                            window_id: id,
+                            frame: frame_number,
+                        });
                     } else {
+                        log::warn!(
+                            "[unbound-app] Could not upload window atlas glyphs on {id:?} (frame={frame_number}): {error:?}"
+                        );
                         // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
                         ctx.runtime.clear_icon_atlas();
                         ctx.runtime.request_full_rebuild();
@@ -7960,7 +8137,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         }
-        if let Some(renderer) = (!device_lost).then_some(()).and(ctx.renderer.as_mut()) {
+        if let Some(renderer) = device_lost_origin
+            .is_none()
+            .then_some(())
+            .and(ctx.renderer.as_mut())
+        {
             if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -8225,12 +8406,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Err(ref err) => {
                                 ctx.frame_dropped = true;
                                 if is_device_lost(err) {
-                                    eprintln!(
-                                        "[unbound-app] Shared GPU device lost during render on {id:?}"
+                                    log::error!(
+                                        "[unbound-app] Shared GPU device lost during render on {id:?} (frame={frame_number}): {err:?}"
                                     );
-                                    device_lost = true;
+                                    device_lost_origin = Some(DeviceLostOrigin {
+                                        stage: DeviceLostStage::Render,
+                                        window_id: id,
+                                        frame: frame_number,
+                                    });
                                 } else {
-                                    eprintln!("[unbound-app] multi-window render failed: {err:?}");
+                                    log::warn!(
+                                        "[unbound-app] multi-window render failed on {id:?}: {err:?}"
+                                    );
                                     // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
                                     // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
                                     ctx.swapchain_dirty = true;
@@ -8264,7 +8451,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 true
                             }
                         };
-                        if render_ok && !device_lost {
+                        if render_ok && device_lost_origin.is_none() {
                             let present_ok = match swapchain.present_outcome_with_damage(
                                 &renderer.gpu,
                                 image.index,
@@ -8283,18 +8470,22 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                                 Err(ref err) => {
                                     if is_device_lost(err) {
-                                        eprintln!(
-                                            "[unbound-app] Shared GPU device lost during present on {id:?}"
+                                        log::error!(
+                                            "[unbound-app] Shared GPU device lost during present on {id:?} (frame={frame_number}): {err:?}"
                                         );
                                         ctx.frame_dropped = true;
-                                        device_lost = true;
+                                        device_lost_origin = Some(DeviceLostOrigin {
+                                            stage: DeviceLostStage::Present,
+                                            window_id: id,
+                                            frame: frame_number,
+                                        });
                                     } else {
                                         ctx.swapchain_dirty = true;
                                     }
                                     false
                                 }
                             };
-                            if !device_lost {
+                            if device_lost_origin.is_none() {
                                 let was_first_present = present_ok && !ctx.first_frame_presented;
                                 if present_ok {
                                     if ctx.deferred_show_on_first_frame
@@ -8406,9 +8597,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         window.request_redraw();
                     }
                     Err(ref err) if is_device_lost(err) => {
-                        eprintln!("[unbound-app] Shared GPU device lost during acquire on {id:?}");
+                        log::error!(
+                            "[unbound-app] Shared GPU device lost during acquire on {id:?} (frame={frame_number}): {err:?}"
+                        );
                         ctx.frame_dropped = true;
-                        device_lost = true;
+                        device_lost_origin = Some(DeviceLostOrigin {
+                            stage: DeviceLostStage::Acquire,
+                            window_id: id,
+                            frame: frame_number,
+                        });
                     }
                     _ => {
                         ctx.frame_dropped = true;
@@ -8434,7 +8631,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let hid_deferred_window = ctx.deferred_hide.is_pending()
             && ctx.finish_deferred_hide_on_window(state, window, !frame_presented);
 
-        if device_lost {
+        if let Some(origin) = device_lost_origin {
             if revealed_deferred_window {
                 self.registry.set_visible(id, true);
                 if should_focus_revealed && self.focused_window_id.is_none() {
@@ -8461,14 +8658,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     format!(
                         "Shared GPU device lost {failures} consecutive times; halting recovery."
                     ),
-                    "VK_ERROR_DEVICE_LOST",
+                    origin.fault_detail("VK_ERROR_DEVICE_LOST"),
                 );
                 return Flow::Exit;
             }
-            match self.recover_shared_gpu(state, window) {
+            match self.recover_shared_gpu(state, window, origin) {
                 Ok(()) => {}
                 Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
-                    eprintln!("[unbound-app] {summary} ({detail})");
+                    log::error!("[unbound-app] {summary} ({detail})");
                     let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
@@ -8480,7 +8677,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     return Flow::Exit;
                 }
                 Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
-                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    log::error!("[unbound-app] Shared GPU recovery failed: {err}");
                     if self.gpu_recovery_breaker.record_failure(Instant::now()) {
                         let failures = self.gpu_recovery_breaker.consecutive_failures();
                         let _ = crate::crash::report_runtime_fault(
@@ -12809,5 +13006,90 @@ mod tests {
         assert!(!coord.tray_menu_shown);
         assert!(!coord.tray_menu_dirty);
         assert!(coord.pending_devtools_creations.is_empty());
+    }
+
+    #[test]
+    fn device_lost_origin_formats_all_stages_window_and_frame_for_breadcrumbs_and_fault_detail() {
+        let cases = [
+            (
+                DeviceLostStage::WaitForPreviousFrame,
+                "wait_for_previous_frame",
+            ),
+            (DeviceLostStage::ExternalTextureOps, "external_texture_ops"),
+            (
+                DeviceLostStage::ManagedExternalTextureOps,
+                "managed_external_texture_ops",
+            ),
+            (DeviceLostStage::VideoSurfaceOps, "video_surface_ops"),
+            (
+                DeviceLostStage::SyncCustomViewports,
+                "sync_custom_viewports",
+            ),
+            (DeviceLostStage::AtlasUploads, "atlas_uploads"),
+            (DeviceLostStage::Acquire, "acquire"),
+            (DeviceLostStage::Render, "render"),
+            (DeviceLostStage::Present, "present"),
+        ];
+        for (stage, expected_name) in cases {
+            assert_eq!(stage.as_str(), expected_name);
+            let origin = DeviceLostOrigin {
+                stage,
+                window_id: WindowId(7),
+                frame: 14_470,
+            };
+            let crumb = origin.breadcrumb_detail("multi_window_device_lost");
+            assert!(crumb.contains("multi_window_device_lost"));
+            assert!(crumb.contains(expected_name));
+            assert!(crumb.contains("WindowId(7)"));
+            assert!(crumb.contains("14470"));
+
+            let fault = origin.fault_detail("VK_ERROR_DEVICE_LOST");
+            assert!(fault.contains("VK_ERROR_DEVICE_LOST"));
+            assert!(fault.contains(expected_name));
+            assert!(fault.contains("WindowId(7)"));
+            assert!(fault.contains("14470"));
+        }
+    }
+
+    #[test]
+    fn rtss_recovery_abort_report_includes_exclusion_guidance_and_preserves_zero_rebuild() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rebuilds = AtomicUsize::new(0);
+        let res = run_gpu_recovery_gate(
+            Some(Arc::new(1_u32)),
+            true,
+            |_| {},
+            || -> Result<(), String> {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        match res {
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                assert!(summary.contains(RTSS_VULKAN_LAYER_MODULE));
+                assert!(summary.contains("RivaTuner Statistics Server"));
+                assert!(summary.contains("Application Detection Level = None"));
+                assert!(detail.contains(RTSS_VULKAN_LAYER_MODULE));
+                assert!(detail.contains("Application Detection Level = None"));
+            }
+            other => panic!("expected RTSS circuit breaker error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_gpu_runtime_metadata_updates_crash_metadata_with_rtss_state() {
+        record_gpu_runtime_metadata("NVIDIA GeForce RTX 5070", true);
+        let meta = crate::crash::runtime_metadata();
+        assert_eq!(meta.gpu_backend.as_deref(), Some("Vulkan"));
+        assert_eq!(meta.gpu_adapter.as_deref(), Some("NVIDIA GeForce RTX 5070"));
+        assert_eq!(meta.extra.as_deref(), Some("rtss_layer_loaded=true"));
+
+        record_gpu_runtime_metadata("AMD Radeon RX 7900", false);
+        let clean = crate::crash::runtime_metadata();
+        assert_eq!(clean.gpu_backend.as_deref(), Some("Vulkan"));
+        assert_eq!(clean.gpu_adapter.as_deref(), Some("AMD Radeon RX 7900"));
+        assert_eq!(clean.extra.as_deref(), Some("rtss_layer_loaded=false"));
     }
 }
