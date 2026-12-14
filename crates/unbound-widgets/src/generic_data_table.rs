@@ -1191,6 +1191,12 @@ pub fn emit_generic_data_table(
         focus_visual,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+    }
     out.scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
             node,

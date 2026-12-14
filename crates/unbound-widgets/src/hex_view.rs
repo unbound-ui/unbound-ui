@@ -8,7 +8,7 @@ use std::sync::Arc;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_input::{CursorKind, HitRegion, KeyName};
+use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -1001,7 +1001,7 @@ pub fn emit_hex_view(
         }
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -1009,7 +1009,14 @@ pub fn emit_hex_view(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
+    out
 }
 
 fn push_hex_token_quads(
@@ -1103,21 +1110,22 @@ impl UiWidget for HexViewDesc {
                     }
                     (state.scroll_y - prev_y).abs() > 1e-4
                 }
-                WidgetInputEvent::KeyDown(chord) => {
+                WidgetInputEvent::Command { id, .. } => {
+                    use unbound_input::commands::builtin_commands as bc;
                     if total_len == 0 {
                         return WidgetReduceOutcome::ignored();
                     }
                     let cur = state.selected_byte.unwrap_or(0).min(total_len - 1);
-                    let next = match chord.key {
-                        KeyName::Named("ArrowLeft") => cur.saturating_sub(1),
-                        KeyName::Named("ArrowRight") => (cur + 1).min(total_len - 1),
-                        KeyName::Named("ArrowUp") => cur.saturating_sub(HEX_VIEW_BYTES_PER_ROW),
-                        KeyName::Named("ArrowDown") => {
+                    let next = match id.as_str() {
+                        bc::NAV_LEFT => cur.saturating_sub(1),
+                        bc::NAV_RIGHT => (cur + 1).min(total_len - 1),
+                        bc::NAV_UP => cur.saturating_sub(HEX_VIEW_BYTES_PER_ROW),
+                        bc::NAV_DOWN => {
                             cur.saturating_add(HEX_VIEW_BYTES_PER_ROW).min(total_len - 1)
                         }
-                        KeyName::Named("Home") => 0,
-                        KeyName::Named("End") => total_len - 1,
-                        KeyName::Named("PageUp") => {
+                        bc::NAV_HOME => 0,
+                        bc::NAV_END => total_len - 1,
+                        bc::NAV_PAGE_UP => {
                             let line_h = state.effective_line_height(rect.height());
                             let pad_y = state.effective_padding_y();
                             let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
@@ -1125,7 +1133,7 @@ impl UiWidget for HexViewDesc {
                                 .max(1.0) as usize;
                             cur.saturating_sub(page_rows * HEX_VIEW_BYTES_PER_ROW)
                         }
-                        KeyName::Named("PageDown") => {
+                        bc::NAV_PAGE_DOWN => {
                             let line_h = state.effective_line_height(rect.height());
                             let pad_y = state.effective_padding_y();
                             let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)

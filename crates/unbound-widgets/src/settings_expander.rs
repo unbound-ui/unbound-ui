@@ -211,6 +211,7 @@ impl SettingsExpanderState {
         if disabled {
             return false;
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         match key {
             KeyName::Named("Enter") | KeyName::Char(' ') => {
                 self.toggle();
@@ -225,6 +226,29 @@ impl SettingsExpanderState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// 处理已解析的命令事件（导航确认、左右展开折叠、取消折叠）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId, disabled: bool) -> bool {
+        if disabled {
+            return false;
+        }
+        let cmd = id.as_str();
+        if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.toggle();
+            true
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT && !self.expanded {
+            self.expand();
+            true
+        } else if (cmd == unbound_input::commands::builtin_commands::NAV_LEFT
+            || cmd == unbound_input::commands::builtin_commands::NAV_CANCEL)
+            && self.expanded
+        {
+            self.collapse();
+            true
+        } else {
+            false
         }
     }
 }
@@ -974,10 +998,18 @@ pub fn shape_and_emit_settings_expander(
         out = out.with_surface(chrome);
     }
     if !disabled {
-        out.push_focus_node(
-            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_activation(unbound_input::ActivationPolicy::Custom),
-        );
+        let focus_node = unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+            .with_activation(unbound_input::ActivationPolicy::Custom)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+        if desc.expanded {
+            let scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL);
+            out.with_focus_scope(scope, |o| {
+                o.push_focus_node(focus_node);
+            });
+        } else {
+            out.push_focus_node(focus_node);
+        }
     }
     out
 }
@@ -1047,6 +1079,14 @@ impl UiWidget for SettingsExpanderDesc {
                 state.toggle();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
             }
+            WidgetInputEvent::Command { id, .. } => {
+                if state.handle_command(id, false) {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
             WidgetInputEvent::KeyDown(chord) => {
                 if ctx.is_key_repeat
                     || chord.ctrl
@@ -1056,7 +1096,9 @@ impl UiWidget for SettingsExpanderDesc {
                 {
                     return WidgetReduceOutcome::ignored();
                 }
-                if state.handle_key(chord.key, false) {
+                // shortcut-gate: allow: Space 无对应 CommandId，保持与原生按钮一致的空格切换
+                if chord.key == KeyName::Char(' ') {
+                    state.toggle();
                     WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
                 } else {
                     WidgetReduceOutcome::ignored()

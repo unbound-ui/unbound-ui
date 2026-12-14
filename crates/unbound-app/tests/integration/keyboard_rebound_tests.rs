@@ -508,3 +508,131 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     press(&mut rt, AppKey::Escape, Modifiers::default());
     assert!(!rt.exploded_view_mut().is_active());
 }
+
+#[test]
+fn b_class_widgets_respect_dynamic_keymap_rebind_and_reset() {
+    use unbound_widgets::media_transport_controls::{
+        MediaTransportControlsDesc, MediaTransportControlsState,
+    };
+    use unbound_widgets::settings_expander::{SettingsExpanderDesc, SettingsExpanderState};
+    use unbound_widgets::slider::SliderDesc;
+    use unbound_widgets::tabs::{TabsDesc, TabsState};
+
+    const SLIDER_KEY: u64 = 72_001;
+    const TABS_KEY: u64 = 72_002;
+    const MEDIA_KEY: u64 = 72_003;
+    const EXPANDER_KEY: u64 = 72_004;
+
+    struct BClassReboundApp;
+
+    impl Application for BClassReboundApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.add(
+                SLIDER_KEY,
+                SliderDesc::new(
+                    Rect::new(20.0, 20.0, 220.0, 32.0),
+                    "Volume",
+                    50.0,
+                    0.0,
+                    100.0,
+                )
+                .with_step(5.0),
+            );
+            ui.add(
+                TABS_KEY,
+                TabsDesc::new(Rect::new(20.0, 70.0, 360.0, 40.0), &["One", "Two", "Three"]),
+            );
+            ui.add(
+                MEDIA_KEY,
+                MediaTransportControlsDesc::new(Rect::new(20.0, 130.0, 360.0, 48.0)),
+            );
+            ui.add(
+                EXPANDER_KEY,
+                SettingsExpanderDesc::new(Rect::new(20.0, 200.0, 360.0, 64.0), "Advanced"),
+            );
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+    }
+
+    let mut rt = AppRuntime::new(BClassReboundApp, Vec2::new(800.0, 600.0));
+    rt.register_builtin_commands();
+    let _ = rt.frame(0.016);
+
+    // 1. SliderDesc（步进控件）：默认 ArrowRight 步进 +5，重绑定 NAV_RIGHT -> 'l' 后旧 ArrowRight 失效、'l' 生效。
+    rt.focus_node(Some(SLIDER_KEY));
+    rt.key(AppKey::Right, true, Modifiers::default());
+    let slider_val = rt.with_state::<f32, _>(SLIDER_KEY, |s| *s);
+    assert!((slider_val - 55.0).abs() < f32::EPSILON);
+
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::NAV_RIGHT),
+        InputSequence::single(InputChord::character('l')),
+        TriggerPhase::Press,
+        Some(builtin_contexts::LIST.to_owned()),
+    ));
+    rt.key(AppKey::Right, true, Modifiers::default());
+    let slider_after_old = rt.with_state::<f32, _>(SLIDER_KEY, |s| *s);
+    assert!((slider_after_old - 55.0).abs() < f32::EPSILON);
+
+    rt.key(AppKey::Character('l'), true, Modifiers::default());
+    let slider_after_new = rt.with_state::<f32, _>(SLIDER_KEY, |s| *s);
+    assert!((slider_after_new - 60.0).abs() < f32::EPSILON);
+    rt.reset_keymap_override(&CommandId::new(builtin_commands::NAV_RIGHT));
+
+    // 2. SettingsExpanderDesc（展开折叠控件）：默认 Enter 切换展开，重绑定 NAV_CONFIRM -> 'o' 后旧 Enter 失效、'o' 生效。
+    rt.focus_node(Some(EXPANDER_KEY));
+    rt.key(AppKey::Enter, true, Modifiers::default());
+    assert!(rt.with_state::<SettingsExpanderState, _>(EXPANDER_KEY, |s| s.expanded));
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::NAV_CONFIRM),
+        InputSequence::single(InputChord::character('o')),
+        TriggerPhase::Press,
+        Some(builtin_contexts::LIST.to_owned()),
+    ));
+    rt.key(AppKey::Enter, true, Modifiers::default());
+    assert!(rt.with_state::<SettingsExpanderState, _>(EXPANDER_KEY, |s| s.expanded));
+    rt.key(AppKey::Character('o'), true, Modifiers::default());
+    assert!(!rt.with_state::<SettingsExpanderState, _>(EXPANDER_KEY, |s| s.expanded));
+    rt.reset_keymap_override(&CommandId::new(builtin_commands::NAV_CONFIRM));
+
+    // 3. MediaTransportControlsDesc（媒体播放控件）：默认 Space 切换播放，重绑定 MEDIA_PLAY_PAUSE -> 'k' 后旧 Space 失效、'k' 生效。
+    rt.focus_node(Some(MEDIA_KEY));
+    rt.key(AppKey::Space, true, Modifiers::default());
+    assert!(rt.with_state::<MediaTransportControlsState, _>(MEDIA_KEY, |s| s.playing));
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::MEDIA_PLAY_PAUSE),
+        InputSequence::single(InputChord::character('k')),
+        TriggerPhase::Press,
+        Some(builtin_contexts::MEDIA_TRANSPORT.to_owned()),
+    ));
+    rt.key(AppKey::Space, true, Modifiers::default());
+    assert!(rt.with_state::<MediaTransportControlsState, _>(MEDIA_KEY, |s| s.playing));
+    rt.key(AppKey::Character('k'), true, Modifiers::default());
+    assert!(!rt.with_state::<MediaTransportControlsState, _>(MEDIA_KEY, |s| s.playing));
+    rt.reset_keymap_override(&CommandId::new(builtin_commands::MEDIA_PLAY_PAUSE));
+
+    // 4. TabsDesc（标签页控件）：重绑定 TAB_NEXT -> 'n' 后新键切换至下一标签页。
+    let tab0 = unbound_widgets::tabs::tab_item_node(TABS_KEY, 0);
+    rt.focus_node(Some(tab0));
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::TAB_NEXT),
+        InputSequence::single(InputChord::character('n')),
+        TriggerPhase::Press,
+        Some(builtin_contexts::TAB_VIEW.to_owned()),
+    ));
+    rt.key(AppKey::Character('n'), true, Modifiers::default());
+    assert_eq!(rt.with_state::<TabsState, _>(TABS_KEY, |s| s.active), 1);
+    rt.reset_keymap_override(&CommandId::new(builtin_commands::TAB_NEXT));
+}

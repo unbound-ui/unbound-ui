@@ -45,6 +45,7 @@ impl CollapsibleState {
         if chord.ctrl || chord.alt || chord.meta {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("Enter" | "Space")
             | unbound_input::KeyName::Char(' ') => {
@@ -54,6 +55,22 @@ impl CollapsibleState {
                 )
             }
             _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    /// 处理已解析的命令事件（确认切换展开态）。
+    #[must_use]
+    pub fn handle_command(
+        &mut self,
+        id: &unbound_input::CommandId,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.toggle();
+            crate::ergonomics::WidgetReduceOutcome::with_intent(
+                crate::ergonomics::WidgetIntent::Expanded(self.open),
+            )
+        } else {
+            crate::ergonomics::WidgetReduceOutcome::ignored()
         }
     }
 
@@ -250,7 +267,8 @@ pub fn emit_collapsible(
     if !state.disabled {
         out.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_activation(unbound_input::ActivationPolicy::Button),
+                .with_activation(unbound_input::ActivationPolicy::Button)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         );
     }
     out

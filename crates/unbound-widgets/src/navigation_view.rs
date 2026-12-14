@@ -1501,12 +1501,129 @@ impl NavigationViewState {
     }
 
     /// 处理键盘事件（完整覆盖 Left / Top / Flyout 方向键、Space/Enter、Esc）。
+    /// 处理已解析的命令事件（导航上下左右、确认激活、取消关闭浮层）。
+    pub fn handle_command(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        id: &CommandId,
+    ) -> bool {
+        let cmd = id.as_str();
+        if self.search_focused {
+            if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
+                if self.search_box.is_composing() {
+                    return self.reduce_search_text(TextInputEvent::ImeCancel).changed;
+                }
+                if !self.search_box.query().is_empty() {
+                    self.set_search_query("");
+                    self.events.push(NavigationViewEvent::SearchRequested {
+                        query: String::new(),
+                    });
+                    return true;
+                }
+                self.search_focused = false;
+                self.search_box.focused = false;
+                return true;
+            }
+            return false;
+        }
+
+        if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
+            if let Some(parent_id) = self.open_flyout_parent_id.take() {
+                self.focused_item_id = Some(parent_id);
+                return true;
+            }
+            if self.overflow_menu_open {
+                self.overflow_menu_open = false;
+                self.focused_item_id = Some(NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
+                return true;
+            }
+            if self.is_overlay_open(desc) {
+                self.set_pane_open(false, desc);
+                return true;
+            }
+            return false;
+        }
+
+        let active_rows: &[NavigationViewRow] = if layout.flyout_rect.is_some() {
+            &layout.flyout_rows
+        } else if layout.overflow_popup_rect.is_some() {
+            &layout.overflow_rows
+        } else {
+            &layout.rows
+        };
+
+        let focusable_ids: Vec<u64> = active_rows
+            .iter()
+            .filter(|row| row.is_enabled())
+            .filter_map(NavigationViewRow::item_id)
+            .collect();
+        if focusable_ids.is_empty() {
+            return false;
+        }
+
+        let in_flyout = layout.flyout_rect.is_some() || layout.overflow_popup_rect.is_some();
+        let is_top_bar = layout.is_top && !in_flyout;
+
+        let step: Option<isize> = if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            Some(-1)
+        } else if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            Some(1)
+        } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+            Some(-1)
+        } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+            Some(1)
+        } else {
+            None
+        };
+
+        if let Some(delta) = step {
+            let current_idx = self
+                .focused_item_id
+                .or(self.selected_item_id)
+                .and_then(|id| focusable_ids.iter().position(|&cand| cand == id));
+            let next_idx = match current_idx {
+                Some(idx) => {
+                    let len = focusable_ids.len() as isize;
+                    ((idx as isize + delta).rem_euclid(len)) as usize
+                }
+                None => 0,
+            };
+            self.focused_item_id = Some(focusable_ids[next_idx]);
+            return true;
+        }
+
+        if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            let target = self
+                .focused_item_id
+                .filter(|id| focusable_ids.contains(id))
+                .or_else(|| focusable_ids.first().copied());
+            if let Some(id) = target {
+                let invoked = self.invoke_item(desc, id);
+                if is_top_bar && self.open_flyout_parent_id == Some(id) {
+                    if let Some(first_child) = desc.find_item(id).and_then(|parent| {
+                        parent.children.iter().find_map(|c| match c {
+                            NavigationViewMenuItem::Item(it) if it.is_enabled => Some(it.id),
+                            _ => None,
+                        })
+                    }) {
+                        self.focused_item_id = Some(first_child);
+                    }
+                }
+                return invoked;
+            }
+        }
+
+        false
+    }
+
     pub fn handle_key_down(
         &mut self,
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         chord: KeyChord,
     ) -> bool {
+        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         let KeyName::Named(name) = chord.key else {
             return false;
         };
@@ -3526,6 +3643,9 @@ pub fn emit_navigation_view(
     } else {
         unbound_input::RovingOrientation::Vertical
     };
+    let has_modal_overlay = state.open_flyout_parent_id.is_some()
+        || state.overflow_menu_open
+        || state.is_overlay_open(desc);
     let nav_scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
         .with_roving(
@@ -3534,7 +3654,12 @@ pub fn emit_navigation_view(
         )
         .with_self_focusable(true)
         .with_landmark(true)
-        .with_enabled(!disabled);
+        .with_enabled(!disabled)
+        .with_shortcut_context(if has_modal_overlay {
+            unbound_input::commands::builtin_contexts::MODAL
+        } else {
+            unbound_input::commands::builtin_contexts::LIST
+        });
     // 清理行级与搜索框 with_sub_control 预先写入根层的重复 FocusNode，确保它们唯一归属于 nav_scope 作用域。
     let emit_search_focus_node = layout.search_rect.is_some() || state.search_focused;
     let search_focus_key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
@@ -3565,7 +3690,8 @@ pub fn emit_navigation_view(
                 o.push_focus_node(
                     unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
                         .with_enabled(!disabled && row.is_enabled())
-                        .with_activation(unbound_input::ActivationPolicy::Button),
+                        .with_activation(unbound_input::ActivationPolicy::Button)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 );
             }
         }
@@ -4124,7 +4250,54 @@ impl UiWidget for NavigationViewDesc {
                 }
                 WidgetInputEvent::PointerUp { pos, .. } => state.handle_pointer_up(*pos),
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
-                WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
+                WidgetInputEvent::Command { id, .. } => {
+                    state.handle_command(&laid, &layout, id)
+                }
+                // shortcut-gate: allow: L0 搜索框文本编辑与 Space 导航激活
+                WidgetInputEvent::KeyDown(chord) => {
+                    if state.search_focused {
+                        // shortcut-gate: allow: L0 搜索框文本编辑与 IME 取消
+                        match chord.key {
+                            KeyName::Named("Backspace") => {
+                                let ev = if chord.ctrl {
+                                    TextInputEvent::DeleteWordBack
+                                } else {
+                                    TextInputEvent::Backspace
+                                };
+                                state.reduce_search_text(ev).changed
+                            }
+                            KeyName::Named("Delete") => {
+                                let ev = if chord.ctrl {
+                                    TextInputEvent::DeleteWordForward
+                                } else {
+                                    TextInputEvent::Delete
+                                };
+                                state.reduce_search_text(ev).changed
+                            }
+                            KeyName::Named("Escape") => {
+                                if state.search_box.is_composing() {
+                                    state.reduce_search_text(TextInputEvent::ImeCancel).changed
+                                } else if !state.search_box.query().is_empty() {
+                                    state.set_search_query("");
+                                    state.events.push(NavigationViewEvent::SearchRequested {
+                                        query: String::new(),
+                                    });
+                                    true
+                                } else {
+                                    state.search_focused = false;
+                                    state.search_box.focused = false;
+                                    true
+                                }
+                            }
+                            _ => false,
+                        }
+                    // shortcut-gate: allow: Space 无对应 CommandId，保持导航项空格激活
+                    } else if chord.key == KeyName::Named("Space") {
+                        state.handle_key_down(&laid, &layout, *chord)
+                    } else {
+                        false
+                    }
+                }
                 WidgetInputEvent::TextInput(text) if state.search_focused => {
                     state
                         .reduce_search_text(TextInputEvent::Insert(text.clone()))

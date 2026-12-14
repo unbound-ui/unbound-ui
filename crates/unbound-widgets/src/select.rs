@@ -706,7 +706,7 @@ pub fn emit_select_with_glyphs(
     a11y.actions.insert(unbound_a11y::A11yAction::Expand);
     a11y.actions.insert(unbound_a11y::A11yAction::Collapse);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -714,7 +714,32 @@ pub fn emit_select_with_glyphs(
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        if state.open {
+            out.begin_focus_scope(
+                unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                    node ^ 0x5345_4C4D_4F44,
+                ))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+            );
+        }
+        out.begin_focus_scope(
+            unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                node ^ 0x5345_4C44_5250,
+            ))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+        out.end_focus_scope();
+        if state.open {
+            out.end_focus_scope();
+        }
     }
+    out
 }
 
 #[cfg(test)]

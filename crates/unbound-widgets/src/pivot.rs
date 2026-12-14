@@ -13,7 +13,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
+use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -282,7 +282,7 @@ pub fn emit_pivot_item(
         .disabled(disabled);
     a11y.selected = active;
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -290,7 +290,14 @@ pub fn emit_pivot_item(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
+    out
 }
 
 impl UiWidget for PivotDesc {
@@ -345,20 +352,17 @@ impl UiWidget for PivotDesc {
                 }
                 WidgetReduceOutcome::ignored()
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if self.items.is_empty()
-                    || chord.ctrl
-                    || chord.alt
-                    || chord.meta
-                {
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                if self.items.is_empty() {
                     return WidgetReduceOutcome::ignored();
                 }
                 let last = self.items.len().saturating_sub(1);
-                let next = match chord.key {
-                    KeyName::Named("ArrowLeft" | "ArrowUp") => state.selected.saturating_sub(1),
-                    KeyName::Named("ArrowRight" | "ArrowDown") => (state.selected + 1).min(last),
-                    KeyName::Named("Home") => 0,
-                    KeyName::Named("End") => last,
+                let next = match id.as_str() {
+                    bc::NAV_LEFT | bc::NAV_UP => state.selected.saturating_sub(1),
+                    bc::NAV_RIGHT | bc::NAV_DOWN => (state.selected + 1).min(last),
+                    bc::NAV_HOME => 0,
+                    bc::NAV_END => last,
                     _ => return WidgetReduceOutcome::ignored(),
                 };
                 if next != state.selected {
@@ -503,16 +507,24 @@ mod tests {
             }, &crate::WidgetReduceCtx::default()
         ).consumed);
         assert_eq!(state.selected, 2);
+        let home_cmd = WidgetInputEvent::Command {
+            id: unbound_input::commands::CommandId::new(
+                unbound_input::commands::builtin_commands::NAV_HOME,
+            ),
+            phase: unbound_input::TriggerPhase::Press,
+        };
         assert!(desc.reduce(
             &mut state,
             desc.rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home")), &crate::WidgetReduceCtx::default()
+            &home_cmd,
+            &crate::WidgetReduceCtx::default()
         ).consumed);
         assert_eq!(state.selected, 0);
         assert!(!desc.reduce(
             &mut state,
             desc.rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Home")), &crate::WidgetReduceCtx::default()
+            &home_cmd,
+            &crate::WidgetReduceCtx::default()
         ).consumed);
 
         // 描述符矩形为空时，reduce 必须使用布局后的 rect 判定命中。

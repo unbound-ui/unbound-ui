@@ -314,6 +314,7 @@ impl BreadcrumbState {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         let max_focusable = desc.crumbs.len().saturating_sub(2);
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("ArrowLeft") => {
                 *focused_index = focused_index.saturating_sub(1);
@@ -351,12 +352,58 @@ impl BreadcrumbState {
             _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
         }
     }
+
+    /// 归约面包屑命令事件（左右导航、首末项、确认激活与取消关闭溢出）。
+    #[must_use]
+    pub fn handle_command(
+        &mut self,
+        desc: &BreadcrumbDesc,
+        focused_index: &mut usize,
+        id: &unbound_input::CommandId,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if desc.crumbs.is_empty() {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        let max_focusable = desc.crumbs.len().saturating_sub(2);
+        let cmd = id.as_str();
+        if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+            *focused_index = focused_index.saturating_sub(1);
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+            *focused_index = (*focused_index + 1).min(max_focusable);
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            *focused_index = 0;
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            *focused_index = max_focusable;
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            let idx = (*focused_index).min(max_focusable);
+            if idx + 1 < desc.crumbs.len() {
+                let sub_key = desc.crumbs[idx].id;
+                crate::ergonomics::WidgetReduceOutcome::with_intent(
+                    crate::ergonomics::WidgetIntent::Activate {
+                        sub_key: Some(sub_key),
+                    },
+                )
+            } else {
+                crate::ergonomics::WidgetReduceOutcome::ignored()
+            }
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL && self.overflow_open {
+            self.close();
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else {
+            crate::ergonomics::WidgetReduceOutcome::ignored()
+        }
+    }
 }
 
 /// 构造面包屑导航栏的声明式 [`unbound_input::FocusScope`]（水平 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn breadcrumb_focus_scope(node: u64) -> unbound_input::FocusScope {
     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST)
         .with_navigation(unbound_input::TabNavigationMode::Once)
         .with_roving(
             unbound_input::RovingPolicy::linear(
@@ -545,7 +592,8 @@ pub fn emit_crumb(
     if !disabled && !current {
         out.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(crumb.id))
-                .with_activation(unbound_input::ActivationPolicy::Link),
+                .with_activation(unbound_input::ActivationPolicy::Link)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         );
     }
     out

@@ -1026,8 +1026,28 @@ impl CalendarState {
         }
     }
 
+    /// 处理统一命令系统的日历导航与确认/取消命令，若状态发生变更则返回 `true`。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
+        use unbound_input::commands::builtin_commands as bc;
+        match id.as_str() {
+            bc::NAV_LEFT => self.handle_key(&KeyChord::named("ArrowLeft")),
+            bc::NAV_RIGHT => self.handle_key(&KeyChord::named("ArrowRight")),
+            bc::NAV_UP => self.handle_key(&KeyChord::named("ArrowUp")),
+            bc::NAV_DOWN => self.handle_key(&KeyChord::named("ArrowDown")),
+            bc::NAV_HOME => self.handle_key(&KeyChord::named("Home")),
+            bc::NAV_END => self.handle_key(&KeyChord::named("End")),
+            bc::NAV_PAGE_UP => self.handle_key(&KeyChord::named("PageUp")),
+            bc::NAV_PAGE_DOWN => self.handle_key(&KeyChord::named("PageDown")),
+            bc::NAV_CONFIRM => self.handle_key(&KeyChord::named("Enter")),
+            bc::NAV_CANCEL => self.handle_key(&KeyChord::named("Escape")),
+            _ => false,
+        }
+    }
+
     /// 处理键盘导航与选择按键，状态发生变化时返回 `true`。
+    // shortcut-gate: allow: 保留公开单元测试与弹出日历内部委托入口，UiWidget::reduce 走 handle_command
     pub fn handle_key(&mut self, key: &KeyChord) -> bool {
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match self.display_mode {
             CalendarDisplayMode::Month => self.handle_month_key(key),
             CalendarDisplayMode::Year => match key.key {
@@ -1107,6 +1127,7 @@ impl CalendarState {
                     self.view.first()
                 }
             });
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match key.key {
             KeyName::Named("ArrowLeft") => self.move_focus_by_days(anchor, -1),
             KeyName::Named("ArrowRight") => self.move_focus_by_days(anchor, 1),
@@ -1481,7 +1502,12 @@ impl UiWidget for DatePickerDesc {
                 WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
                 WidgetInputEvent::PointerDrag { pos } => state.handle_hover(&desc, *pos),
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(delta.y),
-                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                WidgetInputEvent::Command { id, .. } => state.handle_command(id),
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                WidgetInputEvent::KeyDown(chord) => {
+                    matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
+                        && state.handle_key(chord)
+                }
                 _ => false,
             }
         };
@@ -1758,6 +1784,23 @@ pub fn emit_calendar_view(
     a11y.value = calendar_a11y_value(state);
     out.a11y = Some(a11y);
     out.focusable = !disabled;
+    if !disabled {
+        if state.display_mode != CalendarDisplayMode::Month {
+            out.begin_focus_scope(
+                unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                    node ^ 0x4341_4C4D_4F44,
+                ))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+            );
+        }
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+        if state.display_mode != CalendarDisplayMode::Month {
+            out.end_focus_scope();
+        }
+    }
     out
 }
 
@@ -2356,6 +2399,12 @@ pub fn emit_calendar(
     a11y.value = calendar_a11y_value(state);
     out.a11y = Some(a11y);
     out.focusable = !disabled;
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+    }
     out
 }
 

@@ -392,8 +392,36 @@ impl DatePickerWheelState {
         self.advance(self.active_column, delta);
     }
 
+    /// 处理统一命令系统的滚轮日期选择器导航与展开命令，若状态发生变更则返回 `true`。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
+        use unbound_input::commands::builtin_commands as bc;
+        match id.as_str() {
+            bc::DROPDOWN_OPEN if !self.open => {
+                self.open = true;
+                true
+            }
+            bc::DROPDOWN_CLOSE if self.open => {
+                self.open = false;
+                true
+            }
+            bc::NAV_LEFT => self.handle_key(&KeyChord::named("ArrowLeft")),
+            bc::NAV_RIGHT => self.handle_key(&KeyChord::named("ArrowRight")),
+            bc::NAV_UP => self.handle_key(&KeyChord::named("ArrowUp")),
+            bc::NAV_DOWN => self.handle_key(&KeyChord::named("ArrowDown")),
+            bc::NAV_PAGE_UP => self.handle_key(&KeyChord::named("PageUp")),
+            bc::NAV_PAGE_DOWN => self.handle_key(&KeyChord::named("PageDown")),
+            bc::NAV_HOME => self.handle_key(&KeyChord::named("Home")),
+            bc::NAV_END => self.handle_key(&KeyChord::named("End")),
+            bc::NAV_CONFIRM => self.handle_key(&KeyChord::named("Enter")),
+            bc::NAV_CANCEL => self.handle_key(&KeyChord::named("Escape")),
+            _ => false,
+        }
+    }
+
     /// 处理键盘按键输入，若状态发生改变则返回 `true`。
+    // shortcut-gate: allow: 保留公开单元测试入口，UiWidget::reduce 走 handle_command
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             KeyName::Named("ArrowLeft") => {
                 self.select_prev_column();
@@ -694,6 +722,28 @@ pub fn emit_date_picker_wheel(
     };
 
     if !disabled {
+        if state.open {
+            out.begin_focus_scope(
+                unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                    node ^ 0x4450_574D_4F44,
+                ))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+            );
+        }
+        out.begin_focus_scope(
+            unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                node ^ 0x4450_5744_5250,
+            ))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+        out.end_focus_scope();
+        if state.open {
+            out.end_focus_scope();
+        }
         for column in WheelColumn::ALL {
             let key = node ^ (0x57_0000 + column.index() as u64);
             let hit_rect = if state.open {
@@ -764,7 +814,12 @@ impl UiWidget for DatePickerWheelDesc {
                         false
                     }
                 }
-                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                WidgetInputEvent::Command { id, .. } => state.handle_command(id),
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                WidgetInputEvent::KeyDown(chord) => {
+                    matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
+                        && state.handle_key(chord)
+                }
                 WidgetInputEvent::Wheel { delta } => {
                     let step = if delta.y > 0.0 { 1 } else { -1 };
                     state.advance(state.active_column, step);

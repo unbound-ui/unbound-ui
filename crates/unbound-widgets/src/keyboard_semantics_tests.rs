@@ -1,6 +1,9 @@
 //! P1 控件键盘语义、受控意图流与浮层状态机的无渲染单元测试。
 
-use unbound_input::{ActivationPolicy, KeyChord, KeyName, RovingActivation, TextInputMode};
+use unbound_input::commands::{CommandId, builtin_commands};
+use unbound_input::{
+    ActivationPolicy, KeyChord, KeyName, RovingActivation, TextInputMode, TriggerPhase,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_world::virtualize::TreeRow;
 
@@ -26,6 +29,13 @@ fn ctrl_named_chord(name: &'static str) -> KeyChord {
     let mut chord = KeyChord::new(KeyName::Named(name));
     chord.ctrl = true;
     chord
+}
+
+fn cmd_event(id: &'static str) -> WidgetInputEvent {
+    WidgetInputEvent::Command {
+        id: CommandId::new(id),
+        phase: TriggerPhase::Press,
+    }
 }
 
 #[test]
@@ -127,17 +137,17 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
         is_key_repeat: false,
     };
 
-    // 方向键产出受控 SelectIndex 意图
+    // 方向键命令产出受控 SelectIndex 意图
     let right = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("ArrowRight")),
+        &cmd_event(builtin_commands::NAV_RIGHT),
         &ctx,
     );
     assert_eq!(right.intent, Some(WidgetIntent::SelectIndex(1)));
     assert_eq!(state.selected, 1);
 
-    // 带 Ctrl 修饰键时忽略，不劫持全局快捷键
+    // 带 Ctrl 修饰键的原始按键忽略，不劫持全局快捷键
     let ignored = desc.reduce(
         &mut state,
         rect,
@@ -150,7 +160,7 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
     let enter = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert_eq!(enter.intent, Some(WidgetIntent::SelectIndex(2)));
@@ -206,7 +216,7 @@ fn tabs_manual_activate_and_sub_key_enter_emits_select_index() {
     let enter = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert_eq!(enter.intent, Some(WidgetIntent::SelectIndex(2)));
@@ -215,7 +225,7 @@ fn tabs_manual_activate_and_sub_key_enter_emits_select_index() {
     let home = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Home")),
+        &cmd_event(builtin_commands::NAV_HOME),
         &ctx,
     );
     assert_eq!(home.intent, Some(WidgetIntent::SelectIndex(0)));
@@ -330,7 +340,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     let end = select_desc.reduce(
         &mut select_state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("End")),
+        &cmd_event(builtin_commands::NAV_END),
         &ctx,
     );
     assert!(end.consumed);
@@ -338,7 +348,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     let commit = select_desc.reduce(
         &mut select_state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert_eq!(commit.intent, Some(WidgetIntent::SelectIndex(2)));
@@ -358,7 +368,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     let combo_end = combo_desc.reduce(
         &mut combo_state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("End")),
+        &cmd_event(builtin_commands::NAV_END),
         &ctx,
     );
     assert!(combo_end.consumed);
@@ -366,7 +376,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
     let combo_commit = combo_desc.reduce(
         &mut combo_state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert_eq!(combo_commit.intent, Some(WidgetIntent::SelectIndex(2)));
@@ -402,11 +412,11 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
     );
     assert!(!ignored_repeat.consumed);
 
-    // 正常 Enter 切换并产出 Expanded(true)
+    // 正常 Enter 命令切换并产出 Expanded(true)
     let toggle = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert_eq!(toggle.intent, Some(WidgetIntent::Expanded(true)));
@@ -428,20 +438,15 @@ fn number_input_isolates_text_input_mode_and_steps_with_value_changed() {
         matches!(emit, FocusEmit::Node(node) if node.activation == ActivationPolicy::Custom)
     }));
 
-    // ArrowUp 步进并产出 ValueChanged(15.0)
-    let up = desc.reduce(
-        &mut state,
-        rect,
-        &WidgetInputEvent::KeyDown(named_chord("ArrowUp")),
-        &ctx,
-    );
+    // ArrowUp 命令步进并产出 ValueChanged(15.0)
+    let up = desc.reduce(&mut state, rect, &cmd_event(builtin_commands::NAV_UP), &ctx);
     assert_eq!(up.intent, Some(WidgetIntent::ValueChanged(15.0)));
 
-    // Enter 进入编辑态后 TextInputMode 切换为 Active
+    // Enter 命令进入编辑态后 TextInputMode 切换为 Active
     let enter_edit = desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::KeyDown(named_chord("Enter")),
+        &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
     assert!(enter_edit.consumed);

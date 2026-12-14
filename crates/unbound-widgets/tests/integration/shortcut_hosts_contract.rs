@@ -2,8 +2,8 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_input::{
-    CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord, InputSequence, KeyChord,
-    KeyDisplayDialect, KeyName, KeymapOverrides, MouseButton, TriggerPhase, WheelDirection,
+    CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord, InputSequence,
+    KeyDisplayDialect, KeymapOverrides, MouseButton, TriggerPhase, WheelDirection,
     parse_shortcut_str,
 };
 use unbound_math::Rect;
@@ -965,15 +965,17 @@ fn issue_553_shortcut_bar_overlays_and_esc_close() {
             "overflow drawer must be emitted via WidgetOutput::overlays (ADR-0060)"
         );
 
-        let esc = KeyChord {
-            key: KeyName::Named("Escape"),
-            ctrl: false,
-            shift: false,
-            alt: false,
-            meta: false,
-        };
-        let esc_handled =
-            state.reduce(&desc, desc.rect, &WidgetInputEvent::KeyDown(esc), Some(ctx));
+        let esc_handled = state.reduce(
+            &desc,
+            desc.rect,
+            &WidgetInputEvent::Command {
+                id: unbound_input::commands::CommandId::new(
+                    unbound_input::commands::builtin_commands::NAV_CANCEL,
+                ),
+                phase: unbound_input::TriggerPhase::Press,
+            },
+            Some(ctx),
+        );
         assert!(esc_handled);
         assert!(!state.overflow_open, "Esc must close overflow drawer");
 

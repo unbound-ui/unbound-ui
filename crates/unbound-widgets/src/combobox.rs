@@ -706,19 +706,39 @@ pub fn emit_combobox_trigger(
             .then(|| crate::FocusVisualSpec::standard(rect, COMBO_RADIUS)),
         ..Default::default()
     };
+    if !effective_disabled && state.open {
+        out.begin_focus_scope(
+            FocusScope::new(ScopeId::from_raw(node ^ 0x434F_4D4D_4F44))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+        );
+    }
+    if !effective_disabled {
+        out.begin_focus_scope(
+            FocusScope::new(ScopeId::from_raw(node ^ 0x434F_4D44_5250))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+    }
     out.with_focus_scope(
         FocusScope::new(ScopeId::from_raw(node))
             .with_self_focusable(true)
-            .with_enabled(!effective_disabled),
+            .with_enabled(!effective_disabled)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         |o| {
             if !effective_disabled && state.open {
                 o.push_focus_node(
                     FocusNode::new(FocusId::new(combobox_input_node(node)))
-                        .with_text_input(edit_mode),
+                        .with_text_input(edit_mode)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 );
             }
         },
     );
+    if !effective_disabled {
+        out.end_focus_scope();
+    }
+    if !effective_disabled && state.open {
+        out.end_focus_scope();
+    }
     out
 }
 

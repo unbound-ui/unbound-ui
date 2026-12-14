@@ -643,7 +643,8 @@ pub fn emit_number_input(
                     FocusNode::new(FocusId::new(node))
                         .with_enabled(true)
                         .with_text_input(text_input_mode)
-                        .with_activation(ActivationPolicy::Custom),
+                        .with_activation(ActivationPolicy::Custom)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 )
             })
             .into_iter()

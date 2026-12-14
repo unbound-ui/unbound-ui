@@ -260,6 +260,13 @@ pub fn emit_autocomplete_with_suggestions(
         text_input_mode,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+    }
 
     if desc.open && !state.disabled {
         let count = desc.suggestions.len().min(6);

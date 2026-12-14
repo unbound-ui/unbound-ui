@@ -600,14 +600,16 @@ fn emit_segmented_focus_scope(
     desc: &SegmentedDesc,
     disabled: bool,
 ) {
-    let scope = segmented_focus_scope(node, !disabled);
+    let scope = segmented_focus_scope(node, !disabled)
+        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
     out.with_focus_scope(scope, |o| {
         for index in 0..desc.count() {
             let slot_disabled = disabled || desc.is_disabled(index);
             o.push_focus_node(
                 FocusNode::new(FocusId::new(segmented_slot_node(node, index)))
                     .with_enabled(!slot_disabled)
-                    .with_activation(ActivationPolicy::Button),
+                    .with_activation(ActivationPolicy::Button)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
             );
         }
     });

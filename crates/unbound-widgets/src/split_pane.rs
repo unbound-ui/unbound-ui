@@ -13,7 +13,7 @@ use std::sync::Arc;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, KeyName};
+use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -791,7 +791,7 @@ fn draw_split_pane_with_gutter(
     }
     a11y.value = format!("{percent:.0}%");
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads: Vec::<GpuPayload>::new(),
         hit,
@@ -799,7 +799,14 @@ fn draw_split_pane_with_gutter(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
+    out
 }
 
 /// 小型圆形抓手圆点。
@@ -1173,14 +1180,13 @@ impl UiWidget for SplitPane {
                         committed = state.commit_drag(&desc);
                     }
                 }
-                WidgetInputEvent::KeyDown(chord)
-                    if self.keyboard_resize && !chord.ctrl && !chord.alt && !chord.meta =>
-                {
-                    let split_key = match (desc.is_horizontal(), chord.key) {
-                        (true, KeyName::Named("ArrowLeft")) => Some(SplitKey::Back),
-                        (true, KeyName::Named("ArrowRight")) => Some(SplitKey::Forward),
-                        (false, KeyName::Named("ArrowUp")) => Some(SplitKey::Back),
-                        (false, KeyName::Named("ArrowDown")) => Some(SplitKey::Forward),
+                WidgetInputEvent::Command { id, .. } if self.keyboard_resize => {
+                    use unbound_input::commands::builtin_commands as bc;
+                    let split_key = match (desc.is_horizontal(), id.as_str()) {
+                        (true, bc::NAV_LEFT) => Some(SplitKey::Back),
+                        (true, bc::NAV_RIGHT) => Some(SplitKey::Forward),
+                        (false, bc::NAV_UP) => Some(SplitKey::Back),
+                        (false, bc::NAV_DOWN) => Some(SplitKey::Forward),
                         _ => None,
                     };
                     if let Some(k) = split_key {
@@ -1648,12 +1654,17 @@ mod tests {
     #[test]
     fn keyboard_resize_guard_blocks_arrow_keys_when_disabled() {
         let rect = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let chord = unbound_input::KeyChord::named("ArrowRight");
+        let cmd = WidgetInputEvent::Command {
+            id: unbound_input::commands::CommandId::new(
+                unbound_input::commands::builtin_commands::NAV_RIGHT,
+            ),
+            phase: unbound_input::TriggerPhase::Press,
+        };
 
         let enabled = SplitPane::horizontal().with_ratio(0.5);
         assert!(enabled.keyboard_resize);
         let mut enabled_state = enabled.initial_state();
-        assert!(enabled.reduce(&mut enabled_state, rect, &WidgetInputEvent::KeyDown(chord), &crate::WidgetReduceCtx::default()).consumed);
+        assert!(enabled.reduce(&mut enabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).consumed);
         assert!(enabled_state.ratio > 0.5);
 
         let disabled = SplitPane::horizontal()
@@ -1661,7 +1672,7 @@ mod tests {
             .with_keyboard_resize(false);
         assert!(!disabled.keyboard_resize);
         let mut disabled_state = disabled.initial_state();
-        assert!(!disabled.reduce(&mut disabled_state, rect, &WidgetInputEvent::KeyDown(chord), &crate::WidgetReduceCtx::default()).consumed);
+        assert!(!disabled.reduce(&mut disabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).consumed);
         assert!((disabled_state.ratio - 0.5).abs() < 1e-6);
     }
 }

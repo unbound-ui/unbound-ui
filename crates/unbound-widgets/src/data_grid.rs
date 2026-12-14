@@ -595,6 +595,13 @@ pub fn emit_data_grid(
         focus_visual,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+    }
 
     if !state.disabled {
         for r in 0..rows {

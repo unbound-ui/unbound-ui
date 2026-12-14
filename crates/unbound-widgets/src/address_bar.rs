@@ -6162,7 +6162,7 @@ mod tests {
         // ADDRESS_BAR_FOCUS 切入编辑态，输入新路径后按 Enter 提交
         assert!(state.handle_command(
             &desc,
-            &unbound_input::CommandId::new(unbound_input::builtin_commands::ADDRESS_BAR_FOCUS),
+            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS),
         ).handled);
         assert!(state.editing);
         state.handle_text_event(&desc, &TextInputEvent::Insert("D:/Projects".to_owned()));
@@ -6953,7 +6953,7 @@ mod tests {
         // 进入编辑态自动展示历史浮层，并支持直接点击条目提交
         assert!(state.handle_command(
             &desc,
-            &unbound_input::CommandId::new(unbound_input::builtin_commands::ADDRESS_BAR_FOCUS),
+            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS),
         ).handled);
         assert!(state.editing);
         assert!(state.dropdown_open);
@@ -7388,7 +7388,7 @@ mod tests {
         assert_eq!(state.dropdown_highlighted, Some(1));
         assert!(state.handle_command(
             &desc,
-            &unbound_input::CommandId::new(unbound_input::builtin_commands::ADDRESS_BAR_DELETE_HISTORY),
+            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_DELETE_HISTORY),
         ).handled);
         assert_eq!(
             state.drain_events(),
@@ -7806,10 +7806,10 @@ mod tests {
         let mut state = AddressBarState::new();
         state.begin_edit("C:/Docs/Report");
 
-        let cmd_select_all = unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_SELECT_ALL);
-        let cmd_copy = unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_COPY);
-        let cmd_cut = unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_CUT);
-        let cmd_paste = unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_PASTE);
+        let cmd_select_all = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_SELECT_ALL);
+        let cmd_copy = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY);
+        let cmd_cut = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_CUT);
+        let cmd_paste = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_PASTE);
 
         let out_a = state.handle_command(&desc, &cmd_select_all);
         assert!(out_a.handled);

@@ -301,6 +301,7 @@ impl CalendarDatePickerState {
 
     /// 处理基础键盘导航与确认取消输入，若状态改变则返回 `true`。
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
+        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         if self.open {
             return match chord.key {
                 KeyName::Named("Escape") => {
@@ -320,6 +321,7 @@ impl CalendarDatePickerState {
                 }
             };
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已收编至 CommandId
         match chord.key {
             KeyName::Named("Enter") | KeyName::Named("Space") => {
                 self.expand();
@@ -403,7 +405,13 @@ impl UiWidget for CalendarDatePickerDesc {
                 }
                 WidgetInputEvent::Command { id, .. } => state.handle_command(id),
                 WidgetInputEvent::Wheel { delta } if state.open => state.calendar.handle_wheel(delta.y),
-                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                // shortcut-gate: allow: Space 无对应 CommandId，保持空格展开日历
+                WidgetInputEvent::KeyDown(chord)
+                    if !state.open
+                        && matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' ')) =>
+                {
+                    state.handle_key(chord)
+                }
                 _ => false,
             }
         };

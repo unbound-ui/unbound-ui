@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(state.text, "123");
 
         assert!(state.handle_command(&unbound_input::CommandId::new(
-            unbound_input::builtin_commands::PASSWORD_TOGGLE_REVEAL,
+            unbound_input::commands::builtin_commands::PASSWORD_TOGGLE_REVEAL,
         )));
         assert!(state.reveal);
 

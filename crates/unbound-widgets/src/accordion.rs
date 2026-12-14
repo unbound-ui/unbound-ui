@@ -231,6 +231,7 @@ impl AccordionState {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         let last = desc.sections.len() - 1;
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("ArrowUp") => {
                 *focused_index = focused_index.saturating_sub(1);
@@ -260,6 +261,45 @@ impl AccordionState {
                 }
             }
             _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    /// 处理已解析的命令事件（手风琴导航与确认切换）。
+    #[must_use]
+    pub fn handle_command(
+        &mut self,
+        desc: &AccordionDesc,
+        focused_index: &mut usize,
+        id: &unbound_input::CommandId,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if desc.sections.is_empty() {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        let last = desc.sections.len() - 1;
+        let cmd = id.as_str();
+        if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            *focused_index = focused_index.saturating_sub(1);
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            *focused_index = (*focused_index + 1).min(last);
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            *focused_index = 0;
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            *focused_index = last;
+            crate::ergonomics::WidgetReduceOutcome::consumed()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            let idx = (*focused_index).min(last);
+            if self.toggle(desc, idx) {
+                crate::ergonomics::WidgetReduceOutcome::with_intent(
+                    crate::ergonomics::WidgetIntent::Expanded(self.is_open(idx)),
+                )
+            } else {
+                crate::ergonomics::WidgetReduceOutcome::ignored()
+            }
+        } else {
+            crate::ergonomics::WidgetReduceOutcome::ignored()
         }
     }
 
@@ -452,7 +492,8 @@ pub fn emit_accordion_header(
     if !disabled {
         out.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(section.id))
-                .with_activation(unbound_input::ActivationPolicy::Button),
+                .with_activation(unbound_input::ActivationPolicy::Button)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         );
     }
     out
