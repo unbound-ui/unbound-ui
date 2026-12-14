@@ -1701,3 +1701,17 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **同心圆角推导（Concentric Radius）**：
 外扩选中框或焦点环根据内层元素圆角半径与外扩间距自动计算外框圆角（`内层圆角 + 外扩间距`，且内层为 `0.0` 或直角模式时强制归 `0.0`）并继承 `CornerContext` 超椭圆曲率 `n` 的几何规则。
 *避免使用*：为外扩选框手写固定圆角常量，导致大圆角或直角模式下内外曲率/圆角错位
+
+## 通用排序覆盖层与无损调和（ADR-0121 / Spec #1697）
+
+**布局覆盖层（`ReorderLayoutOverlay`）**：
+面向 `NavigationView`、`unbound-settings` 侧边栏等层级/分组控件的纯数据用户布局模型，由有序的 `ReorderNode::{ItemRef, UserSeparator, UserGroup}` 构成，叠加于开发者声明的默认业务项之上；用户自定义节点隔离在 `user_sep:{n}` 与 `user_grp:{n}` 单调命名空间中，随 `PersistedUiStateSnapshot::reorder_layouts` 跨重启持久化。
+*避免使用*：按数组下标持久化菜单顺序、将用户自定义分组直接回写污染开发者默认注册表
+
+**一维排序覆盖层（`LinearOrderOverlay`）**：
+面向 `ColumnHeaderBar`、`ListBox`、`Toolbar` 等一维线性控件的轻量纯数据排序覆盖层，承载稳定键 `LinearOrderNode::ItemRef` 与可选 `LinearOrderNode::UserSeparator`，与层级覆盖层统一通过 `PersistedReorderLayout` 联合体落入 `PersistedUiStateSnapshot::reorder_layouts`。
+*避免使用*：为每个一维控件分别发明私有持久化顺序格式
+
+**无损调和（Layout Reconcile）**：
+由 `unbound-widgets::reorder` 提供的纯函数投影与清洗引擎（`reconcile_hierarchical` / `reconcile_linear`），在开发者当前声明的业务项与用户旧覆盖层之间严格守卫四条不变量：新增业务项自动追加不丢失、已卸载业务项在渲染投影静默跳过但导出快照原样保留孤立引用、重复业务 ID 仅保留首次出现、渲染投影自动折叠首尾及连续孤儿分隔线；同时在水合期静默清洗超限分组深度、环形引用、超额用户节点与非法控制字符且不置脏标。
+*避免使用*：遇到快照与当前代码不一致时直接丢弃整份用户布局、在渲染阶段直接删掉已卸载插件的持久化键

@@ -88,3 +88,52 @@ pub struct PersistedUiStateSnapshot {
 ```
 
 反序列化时自动无损迁移为：`enabled = false`、`animation_speed = 1.0`、`categories.scrolling.enabled = false`；重新序列化后仅输出新结构，不再重复写出顶级 `smooth_scrolling`。
+
+## 8. `PersistedUiStateSnapshot::reorder_layouts` 通用排序布局协议与门面落盘（ADR-0121）
+
+### 8.1 快照结构与确定性默认 `PersistKey`
+
+`PersistedUiStateSnapshot` 在维持 `schema_version = 1` 向后兼容的前提下，新增一级强类型字段 `reorder_layouts`：
+
+```rust
+pub struct PersistedUiStateSnapshot {
+    pub schema_version: u32,
+    pub scroll_offsets: BTreeMap<PersistKey, PersistedScrollEntry>,
+    pub logical_scroll_ratios: BTreeMap<PersistKey, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reorder_layouts: BTreeMap<PersistKey, PersistedReorderLayout>,
+    pub extensions: BTreeMap<String, serde_json::Value>,
+}
+```
+
+- **单一真源**：主导航视图、设置中心侧边栏、列头栏、工具栏与列表框的排序及自定义分组/分隔线状态统一落入 `reorder_layouts`，**绝不写入 `SettingsState`**。
+- **确定性默认键规范**：
+  - `NavigationView` 默认开启排序，内置确定性默认键 `"nav/main/layout"`（支持命名空间前缀与显式覆写）；
+  - `SettingsView` 侧边栏默认开启排序，内置确定性默认键 `"settings/sidebar/layout"`；
+  - `ColumnHeaderBar` 与 `Toolbar` 默认使用 `UiStateScope::Session`，显式传入 `UiStateScope::Persistent(PersistKey)` 即自动参与跨重启快照持久化；
+  - 需要关闭或降级作用域时，可使用 `.with_allow_reorder(false)` 或切换至 `UiStateScope::{Ephemeral, Scoped, Session}`。
+
+### 8.2 脏标三件套、水合清洗与孤立键保留
+
+`WidgetStateStore` 与 `AppRuntime` 通过内置 `ReorderLayoutStore` 按四级 `UiStateScope` 托管排序布局，并暴露脏标三件套：
+
+- `is_persisted_reorder_dirty() -> bool`：查询自上次消费以来是否发生过 `Persistent` 排序布局提交或恢复默认；
+- `take_persisted_reorder_dirty() -> bool`：原子消费并返回脏标（适合驱动宿主防抖落盘）；
+- `persisted_reorder_revision() -> u64`：单调递增版本号（仅实际提交或复位导致 `Persistent` 值变更时递增）。
+
+**核心不变量**：
+
+1. **Preview vs Commit 隔离**：`set_reorder_layout_preview` 与 `cancel_reorder_layout_preview`（如拖拽中按 `Esc`）仅操作瞬态 Preview，绝不写入作用域存储、不置脏标、不递增 `revision`；仅 `commit_reorder_layout*` 或 `reset_reorder_layout` 作用于 `UiStateScope::Persistent` 且值实际变化时置脏并递增 `revision`。
+2. **水合自动清洗且零脏标**：`AppRuntime::hydrate_persisted_ui_state(snapshot)` 自动调用 `sanitize_persisted_reorder_layout` 清洗超限嵌套分组（平铺提级不丢业务项）、打断环形引用、截断超过 `128` 个的用户自定义节点、剥离控制字符并回退空白标题；水合本身**不置脏标、不递增 `revision`**。
+3. **孤立键零丢失与作用域隔离**：`export_persisted_ui_state()` 仅导出 `UiStateScope::Persistent` 条目，完整保留已水合但当前会话未挂载的孤立 `PersistKey`（如已卸载插件的侧栏布局），且 `Ephemeral`、`Scoped`、`Session` 与 `Preview` 绝不泄漏进快照。
+4. **`Scoped` 级联 GC**：调用 `AppRuntime::release_scope(scope_id)` / `WidgetStateStore::release_scope(scope_id)` 时同步以 O(1) 清理关联的 `UiStateScope::Scoped` 排序布局。
+
+### 8.3 门面层可选 `JsonUiStateStore` 原子落盘适配器
+
+核心层（`unbound-widgets` / `unbound-app` / `unbound-settings`）严格保持零磁盘 I/O（ADR-0062）。使用 `unbound-ui` 门面层的桌面宿主可直接复用可选的 `unbound_ui::JsonUiStateStore`（对齐 `JsonSettingsStore` 风格）：
+
+- `JsonUiStateStore::load_or_default()`：冷启动文件缺失或 JSON 损坏时安全回退 `PersistedUiStateSnapshot::default()`，绝不 panic；
+- `JsonUiStateStore::try_load()`：需区分 I/O 错误与解析错误时使用；
+- `JsonUiStateStore::save(&snapshot)`：自动创建父目录，写入同目录临时文件后原子 `rename` 覆盖目标文件，避免进程异常退出造成半写损坏。

@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ui_state_scope::PopupSizeStore;
+use crate::ui_state_scope::{PopupSizeStore, ReorderLayoutStore};
 
 /// 窗口级不透明覆盖层（`WindowContentOverlay`）遮蔽底层工作区时使用的保留冻结作用域 ID。
 pub const WINDOW_OCCLUSION_FREEZE_SCOPE_ID: u64 = u64::MAX;
@@ -509,6 +509,8 @@ pub struct WidgetStateStore {
     touch_capture_depth: u32,
     /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0118，与 `release_scope` 级联联动）。
     popup_sizes: PopupSizeStore,
+    /// 按四级 `UiStateScope` 分层托管的控件排序布局覆盖层存储（ADR-0121，与 `release_scope` 级联联动）。
+    reorder_layouts: ReorderLayoutStore,
 }
 
 impl core::fmt::Debug for WidgetStateStore {
@@ -524,6 +526,14 @@ impl core::fmt::Debug for WidgetStateStore {
             .field("occluding_last_frame", &self.occluding_last_frame)
             .field("popup_sizes_persistent", &self.popup_sizes.persistent_len())
             .field("popup_sizes_session", &self.popup_sizes.session_len())
+            .field(
+                "reorder_layouts_persistent",
+                &self.reorder_layouts.persistent_len(),
+            )
+            .field(
+                "reorder_layouts_session",
+                &self.reorder_layouts.session_len(),
+            )
             .finish()
     }
 }
@@ -658,6 +668,7 @@ impl WidgetStateStore {
         self.scope_keys.remove(&scope_id);
         self.scope_visited.remove(&scope_id);
         let _ = self.popup_sizes.release_scope(scope_id);
+        let _ = self.reorder_layouts.release_scope(scope_id);
         self.scoped_freezes
             .remove(&scope_id)
             .map_or(0, |freeze| freeze.len())
@@ -672,6 +683,35 @@ impl WidgetStateStore {
     /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的弹窗期望尺寸存储。
     pub const fn popup_sizes_mut(&mut self) -> &mut PopupSizeStore {
         &mut self.popup_sizes
+    }
+
+    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0121）。
+    #[must_use]
+    pub const fn reorder_layouts(&self) -> &ReorderLayoutStore {
+        &self.reorder_layouts
+    }
+
+    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0121）。
+    pub const fn reorder_layouts_mut(&mut self) -> &mut ReorderLayoutStore {
+        &mut self.reorder_layouts
+    }
+
+    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0121）。
+    #[must_use]
+    pub const fn is_persisted_reorder_dirty(&self) -> bool {
+        self.reorder_layouts.is_persistent_dirty()
+    }
+
+    /// 消费并返回持久化排序布局脏标（读取后重置为 `false`，ADR-0121）。
+    #[must_use]
+    pub fn take_persisted_reorder_dirty(&mut self) -> bool {
+        self.reorder_layouts.take_persistent_dirty()
+    }
+
+    /// 返回持久化排序布局单调递增版本号（ADR-0121）。
+    #[must_use]
+    pub const fn persisted_reorder_revision(&self) -> u64 {
+        self.reorder_layouts.persistent_revision()
     }
 
     /// 判断指定作用域当前是否处于激活冻结态。
@@ -884,6 +924,7 @@ impl WidgetStateStore {
                 .retain(|(key, _), _| unmounted.binary_search(key).is_err());
             for &key in &unmounted {
                 let _ = self.popup_sizes.clear_ephemeral(key);
+                let _ = self.reorder_layouts.clear_ephemeral(key);
             }
         }
 
@@ -902,6 +943,7 @@ impl WidgetStateStore {
     pub fn remove(&mut self, key: u64) {
         self.entries.retain(|(entry_key, _), _| *entry_key != key);
         let _ = self.popup_sizes.clear_ephemeral(key);
+        let _ = self.reorder_layouts.clear_ephemeral(key);
         self.visited.remove(&key);
         self.mounted_last_frame.remove(&key);
         for keys in self.scope_visited.values_mut() {

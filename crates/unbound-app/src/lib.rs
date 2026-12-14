@@ -324,7 +324,7 @@ pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedScrollEntry,
     PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
-    clamp_popup_size_to_bounds,
+    clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use render_capture_store::{
     ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
@@ -397,7 +397,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
-pub use ui_state_scope::{PopupSizeStore, UiStateScope};
+pub use ui_state_scope::{PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
@@ -428,6 +428,10 @@ pub use unbound_widgets::{
     PerfStatusLabels, PerfStatusNoisePolicy, PerformanceChartMetric, PerformanceFrameSample,
     PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+};
+pub use unbound_widgets::{
+    LinearOrderNode, LinearOrderOverlay, PersistedReorderLayout, ReorderLayoutOverlay, ReorderNode,
+    SanitizeConfig, UserGroupKind,
 };
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
@@ -25415,23 +25419,31 @@ impl<A: Application> AppRuntime<A> {
         &self.logical_viewports
     }
 
-    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域与 `UiStateScope::Persistent`
-    /// 弹窗尺寸的纯数据持久化快照（零磁盘 I/O）。
+    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域、`UiStateScope::Persistent`
+    /// 弹窗尺寸与排序布局的纯数据持久化快照（零磁盘 I/O）。
     #[must_use]
     pub fn export_persisted_ui_state(&self) -> PersistedUiStateSnapshot {
         let mut snapshot = self.scroll_persistence.export();
-        snapshot.popup_sizes = self.widget_state.borrow().popup_sizes().export_persisted();
+        let store = self.widget_state.borrow();
+        snapshot.popup_sizes = store.popup_sizes().export_persisted();
+        snapshot.reorder_layouts = store.reorder_layouts().export_persisted();
         snapshot
     }
 
-    /// 将持久化快照水合至运行时：同步恢复持久化弹窗期望尺寸（过滤非法浮点与非正值），
+    /// 将持久化快照水合至运行时：同步恢复持久化弹窗期望尺寸（过滤非法浮点与非正值）
+    /// 与排序布局覆盖层（自动执行安全清洗、零脏标且不递增版本号，保留未挂载孤立键），
     /// 并为每个滚动语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
     pub fn hydrate_persisted_ui_state(&mut self, snapshot: PersistedUiStateSnapshot) {
         let now_ms = self.now_ms();
-        self.widget_state
-            .borrow_mut()
-            .popup_sizes_mut()
-            .hydrate_persisted(&snapshot.popup_sizes);
+        {
+            let mut store = self.widget_state.borrow_mut();
+            store
+                .popup_sizes_mut()
+                .hydrate_persisted(&snapshot.popup_sizes);
+            store
+                .reorder_layouts_mut()
+                .hydrate_persisted(&snapshot.reorder_layouts);
+        }
         self.scroll_persistence.hydrate(snapshot, now_ms);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -25580,6 +25592,139 @@ impl<A: Application> AppRuntime<A> {
             .borrow()
             .popup_sizes()
             .persistent_revision()
+    }
+
+    /// 解析指定控件当帧应渲染的排序布局（拖拽 Preview 期间优先返回瞬态预览，否则返回已提交状态）。
+    #[must_use]
+    pub fn resolve_reorder_layout(
+        &self,
+        widget_key: u64,
+        scope: &UiStateScope,
+    ) -> Option<PersistedReorderLayout> {
+        self.widget_state
+            .borrow()
+            .reorder_layouts()
+            .resolve(widget_key, scope)
+            .cloned()
+    }
+
+    /// 更新指定控件的拖拽 Preview 排序布局（仅更新瞬态预览，不写作用域存储、不置脏标、不递增版本号）。
+    pub fn set_reorder_layout_preview(&mut self, widget_key: u64, layout: PersistedReorderLayout) {
+        self.widget_state
+            .borrow_mut()
+            .reorder_layouts_mut()
+            .set_preview(widget_key, layout);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 取消指定控件当前进行中的拖拽 Preview 排序布局（例如按 `Esc` 中止拖拽，不置脏标、不递增版本号）。
+    pub fn cancel_reorder_layout_preview(&mut self, widget_key: u64) -> bool {
+        let canceled = self
+            .widget_state
+            .borrow_mut()
+            .reorder_layouts_mut()
+            .cancel_preview(widget_key);
+        if canceled {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        canceled
+    }
+
+    /// 将指定控件的拖拽 Preview 排序布局以默认清洗配置一次性提交至目标 `UiStateScope`。
+    pub fn commit_reorder_layout_preview(&mut self, widget_key: u64, scope: &UiStateScope) -> bool {
+        self.commit_reorder_layout_preview_with_config(
+            widget_key,
+            scope,
+            &SanitizeConfig::default(),
+        )
+    }
+
+    /// 将指定控件的拖拽 Preview 排序布局按指定 [`SanitizeConfig`] 一次性提交至目标 `UiStateScope`。
+    pub fn commit_reorder_layout_preview_with_config(
+        &mut self,
+        widget_key: u64,
+        scope: &UiStateScope,
+        config: &SanitizeConfig,
+    ) -> bool {
+        let changed = self
+            .widget_state
+            .borrow_mut()
+            .reorder_layouts_mut()
+            .commit_preview_with_config(widget_key, scope, config);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        changed
+    }
+
+    /// 以默认清洗配置直接提交排序布局（适用于键盘重排与右键菜单分组/分隔线 CRUD）。
+    pub fn commit_reorder_layout(
+        &mut self,
+        widget_key: u64,
+        scope: &UiStateScope,
+        layout: PersistedReorderLayout,
+    ) -> bool {
+        self.commit_reorder_layout_with_config(
+            widget_key,
+            scope,
+            layout,
+            &SanitizeConfig::default(),
+        )
+    }
+
+    /// 按指定 [`SanitizeConfig`] 直接提交排序布局至目标 `UiStateScope`。
+    pub fn commit_reorder_layout_with_config(
+        &mut self,
+        widget_key: u64,
+        scope: &UiStateScope,
+        layout: PersistedReorderLayout,
+        config: &SanitizeConfig,
+    ) -> bool {
+        let changed = self
+            .widget_state
+            .borrow_mut()
+            .reorder_layouts_mut()
+            .set_with_config(widget_key, scope, layout, config);
+        if changed {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        changed
+    }
+
+    /// 恢复指定控件的默认排序布局（移除目标作用域中的覆盖层；仅 `Persistent` 实际移除时置脏标并递增版本号）。
+    pub fn reset_reorder_layout(&mut self, widget_key: u64, scope: &UiStateScope) -> bool {
+        let removed = self
+            .widget_state
+            .borrow_mut()
+            .reorder_layouts_mut()
+            .remove(widget_key, scope);
+        if removed {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        removed
+    }
+
+    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0121）。
+    #[must_use]
+    pub fn is_persisted_reorder_dirty(&self) -> bool {
+        self.widget_state.borrow().is_persisted_reorder_dirty()
+    }
+
+    /// 消费并返回持久化排序布局脏标（供宿主触发防抖落盘与跨窗同步，ADR-0121）。
+    #[must_use]
+    pub fn take_persisted_reorder_dirty(&mut self) -> bool {
+        self.widget_state
+            .borrow_mut()
+            .take_persisted_reorder_dirty()
+    }
+
+    /// 返回持久化排序布局单调递增版本号（ADR-0121）。
+    #[must_use]
+    pub fn persisted_reorder_revision(&self) -> u64 {
+        self.widget_state.borrow().persisted_reorder_revision()
     }
 
     /// 显式标记指定持久化滚动区异步内容已就绪，允许票据在下一帧立即落位。

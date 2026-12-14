@@ -14,6 +14,7 @@
 
 pub mod app;
 pub mod canvas;
+pub mod json_ui_state_store;
 pub mod layout;
 pub mod navigation;
 pub mod settings;
@@ -230,6 +231,7 @@ pub use unbound_world::NodeDebugMeta;
 #[cfg(feature = "updater")]
 pub use unbound_updater;
 
+pub use json_ui_state_store::JsonUiStateStore;
 pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
@@ -242,10 +244,12 @@ pub use unbound_app::flyout::{
 };
 pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, LinearOrderNode, LinearOrderOverlay,
+    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedReorderLayout,
     PersistedUiStateSnapshot, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    PopupSizeStore, ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, UiStateScope,
-    clamp_popup_size_to_bounds,
+    PopupSizeStore, ReorderLayoutOverlay, ReorderLayoutStore, ReorderNode, ResizableSpec,
+    ResizeBehaviorMode, ResizeEdges, ResizeHandle, SanitizeConfig, UiStateScope, UserGroupKind,
+    clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use unbound_app::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
@@ -419,6 +423,22 @@ mod reexport_tests {
         let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
         assert!(geom.mount_first);
         assert!(geom.transitioning);
+    }
+
+    #[test]
+    fn facade_reexports_reorder_persistence_and_json_ui_state_store() {
+        let store = super::JsonUiStateStore::new("demo_ui_state.json");
+        assert_eq!(store.path(), std::path::Path::new("demo_ui_state.json"));
+        let mut layout_store = super::ReorderLayoutStore::new();
+        let scope = super::UiStateScope::persistent("nav/main/layout");
+        let overlay = super::ReorderLayoutOverlay::from_item_ids(["item:home", "item:settings"]);
+        assert!(layout_store.set(
+            1,
+            &scope,
+            super::PersistedReorderLayout::Hierarchical(overlay),
+        ));
+        assert!(layout_store.is_persistent_dirty());
+        assert_eq!(layout_store.persistent_revision(), 1);
     }
 }
 

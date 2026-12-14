@@ -322,7 +322,7 @@ pub use unbound_text::{SpanColor, TextSpan};
 
 pub use crate::persistence::{
     PersistedPopupSize, PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket,
-    clamp_popup_size_to_bounds,
+    clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use crate::resizable_popup::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
@@ -330,13 +330,17 @@ pub use crate::resizable_popup::{
     ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
     compute_resized_size,
 };
-pub use crate::ui_state_scope::{PopupSizeStore, UiStateScope};
+pub use crate::ui_state_scope::{PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_widgets::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOverflowPolicy, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole,
     AvoidanceShrinkAxes, AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
     DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, DragBarrierPolicy, DragConstraintResult,
     ExclusionZone, LayeredAvoidanceSolver, MAX_DEGRADED_VARIANTS, solve_drag_constraint,
+};
+pub use unbound_widgets::{
+    LinearOrderNode, LinearOrderOverlay, PersistedReorderLayout, ReorderLayoutOverlay, ReorderNode,
+    SanitizeConfig, UserGroupKind,
 };
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
 

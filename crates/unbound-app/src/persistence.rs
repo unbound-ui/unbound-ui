@@ -11,7 +11,8 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use unbound_math::Vec2;
 use unbound_widgets::{
-    PersistKey, ScrollAxis, ScrollPersistence, ScrollState, ScrollViewDesc, ScrollableArea,
+    PersistKey, PersistedReorderLayout, SanitizeConfig, ScrollAxis, ScrollPersistence, ScrollState,
+    ScrollViewDesc, ScrollableArea, sanitize_linear_overlay, sanitize_reorder_overlay,
 };
 
 /// 当前 UI 控件持久化快照协议版本号。
@@ -191,6 +192,22 @@ pub fn clamp_popup_size_to_bounds(
     ))
 }
 
+/// 对持久化排序布局载荷执行水合安全清洗（纯函数，不置脏标、不递增版本号）。
+#[must_use]
+pub fn sanitize_persisted_reorder_layout(
+    layout: &PersistedReorderLayout,
+    config: &SanitizeConfig,
+) -> PersistedReorderLayout {
+    match layout {
+        PersistedReorderLayout::Hierarchical(overlay) => {
+            PersistedReorderLayout::Hierarchical(sanitize_reorder_overlay(overlay, config))
+        }
+        PersistedReorderLayout::Linear(overlay) => {
+            PersistedReorderLayout::Linear(sanitize_linear_overlay(overlay, config.max_user_nodes))
+        }
+    }
+}
+
 /// 清洗持久化 `f64` 归一化滚动比例至 `[0.0, 1.0]`。
 fn sanitize_persisted_ratio(ratio: f64) -> f64 {
     if ratio.is_nan() {
@@ -218,6 +235,9 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的弹窗逻辑像素期望尺寸表（ADR-0118）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
+    /// 按稳定语义键索引的控件排序与自定义分组/分隔线布局覆盖层表（ADR-0121）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reorder_layouts: BTreeMap<PersistKey, PersistedReorderLayout>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
@@ -230,6 +250,7 @@ impl Default for PersistedUiStateSnapshot {
             scroll_offsets: BTreeMap::new(),
             logical_scroll_ratios: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
+            reorder_layouts: BTreeMap::new(),
             extensions: BTreeMap::new(),
         }
     }
@@ -393,6 +414,7 @@ impl ScrollPersistenceManager {
             scroll_offsets: offsets,
             logical_scroll_ratios: logical_ratios,
             popup_sizes: BTreeMap::new(),
+            reorder_layouts: BTreeMap::new(),
             extensions: self.extensions.clone(),
         }
     }
