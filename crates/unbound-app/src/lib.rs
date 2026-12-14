@@ -3474,11 +3474,15 @@ impl AppContext {
         self.motion_policy.reduced_motion = reduced_motion;
     }
 
-    /// 显式覆写全局默认动画速率倍率（钳制至 `0.05..=2.0`）。
+    /// 显式覆写全局默认动画速率倍率并同步更新四分类速率（钳制至 `0.05..=2.0`）。
     pub fn set_motion_speed_scale(&mut self, speed_scale: f32) {
-        self.motion_policy.speed_scale =
+        let clamped =
             unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale)
                 .speed_scale;
+        self.motion_policy.speed_scale = clamped;
+        for category in &mut self.motion_policy.categories {
+            category.speed_scale = clamped;
+        }
     }
 
     /// 返回最近一帧汇总的只读性能快照（ADR-0071）。
@@ -12909,8 +12913,9 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        let shared_phase = (!policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false))
-            .then_some(self.ctx.shimmer_phase);
+        let shared_phase = (!policy
+            .should_snap_for(unbound_anim::MotionCategory::Decorative, false))
+        .then_some(self.ctx.shimmer_phase);
         let mut layout = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -13004,7 +13009,7 @@ impl<'a> ViewBuilder<'a> {
                 let mut desc = unbound_widgets::SkeletonDesc::new(Rect::new(0.0, 0.0, 0.0, lh))
                     .with_radius(radius)
                     .animated();
-                if !policy.reduced_motion {
+                if policy.effective_enabled(unbound_anim::MotionCategory::Decorative) {
                     desc = desc.with_shared_phase(Some(col.ctx.shimmer_phase));
                 }
                 let layout = RawNodeDesc::container()
@@ -13028,7 +13033,9 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.spinner_phase);
+        let shared_phase = policy
+            .effective_enabled(unbound_anim::MotionCategory::Decorative)
+            .then_some(self.ctx.spinner_phase);
         if desc.is_spinning() {
             return self.add(raw_key, desc);
         }
@@ -13061,8 +13068,9 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let policy = self.ctx.motion_policy;
-        let shared_phase = (!policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false))
-            .then_some(self.ctx.spinner_phase);
+        let shared_phase = (!policy
+            .should_snap_for(unbound_anim::MotionCategory::Decorative, false))
+        .then_some(self.ctx.spinner_phase);
         let layout = RawNodeDesc::container()
             .absolute()
             .inset(unbound_abi::Edges::all(0.0))
@@ -22963,8 +22971,15 @@ impl<A: Application> AppRuntime<A> {
         if step > 0.0 {
             self.last_tick_keep_animating = false;
             self.pending_avoidance_dt_sec = (self.pending_avoidance_dt_sec + step).min(0.25);
-            if !self.ctx.motion_policy.reduced_motion {
-                let eff_dt = self.ctx.motion_policy.effective_dt(step);
+            if self
+                .ctx
+                .motion_policy
+                .effective_enabled(unbound_anim::MotionCategory::Decorative)
+            {
+                let eff_dt = self
+                    .ctx
+                    .motion_policy
+                    .effective_dt_for(unbound_anim::MotionCategory::Decorative, step);
                 if eff_dt > 0.0 {
                     self.shimmer_phase =
                         (self.shimmer_phase + eff_dt / SKELETON_PERIOD).rem_euclid(1.0);

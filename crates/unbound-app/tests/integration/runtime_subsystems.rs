@@ -384,6 +384,58 @@ fn app_context_and_runtime_apply_motion_settings_single_loop() {
 }
 
 #[test]
+fn set_motion_speed_scale_updates_all_categories_and_decorative_shared_phase() {
+    let mut ctx = AppContext::new(Vec2::new(400.0, 300.0));
+    ctx.set_motion_speed_scale(1.5);
+    for cat in unbound_anim::MotionCategory::ALL {
+        assert!(
+            (ctx.motion_policy.effective_speed_for(cat) - 1.5).abs() < 1e-6,
+            "category {cat:?} should reflect updated speed scale"
+        );
+    }
+
+    // 仅关闭 Decorative 时，共享 shimmer/spinner 相位停止推进；独立调速 2.0x 时按分类倍速推进。
+    let mut rt = runtime();
+    let base_shimmer = rt.shimmer_phase();
+    let base_spinner = rt.spinner_phase();
+
+    let mut dec_off = unbound_theme::MotionSettings {
+        reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    dec_off.categories.decorative.enabled = false;
+    rt.apply_motion_settings(&dec_off);
+    rt.advance(0.1);
+    assert!((rt.shimmer_phase() - base_shimmer).abs() < 1e-6);
+    assert!((rt.spinner_phase() - base_spinner).abs() < 1e-6);
+
+    let mut dec_fast = unbound_theme::MotionSettings {
+        reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    dec_fast.categories.decorative.speed_scale = Some(2.0);
+    rt.apply_motion_settings(&dec_fast);
+    rt.advance(0.1);
+    let fast_shimmer_delta = rt.shimmer_phase() - base_shimmer;
+    let fast_spinner_delta = rt.spinner_phase() - base_spinner;
+
+    let mut rt_normal = runtime();
+    let normal_base_shimmer = rt_normal.shimmer_phase();
+    let normal_base_spinner = rt_normal.spinner_phase();
+    let dec_normal = unbound_theme::MotionSettings {
+        reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,
+        ..Default::default()
+    };
+    rt_normal.apply_motion_settings(&dec_normal);
+    rt_normal.advance(0.1);
+    let normal_shimmer_delta = rt_normal.shimmer_phase() - normal_base_shimmer;
+    let normal_spinner_delta = rt_normal.spinner_phase() - normal_base_spinner;
+
+    assert!((fast_shimmer_delta - 2.0 * normal_shimmer_delta).abs() < 1e-5);
+    assert!((fast_spinner_delta - 2.0 * normal_spinner_delta).abs() < 1e-5);
+}
+
+#[test]
 fn scrolling_category_replaces_smooth_scrolling_in_app_context_and_scroll_state() {
     let mut settings = unbound_theme::MotionSettings {
         reduced_motion: unbound_theme::ReducedMotionMode::AlwaysOff,

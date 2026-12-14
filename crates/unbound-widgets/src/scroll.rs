@@ -1990,7 +1990,7 @@ impl ScrollState {
         self.tick_scrollbar_with_policy(dt, hovering, MotionPolicy::normal())
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进滚动条淡出动画（按 `MotionCategory::SurfaceFade` 控制不透明度淡出）。
+    /// 在给定 [`MotionPolicy`] 下推进滚动条淡出动画（按 `MotionCategory::Scrolling` 控制不透明度淡出）。
     pub fn tick_scrollbar_with_policy(
         &mut self,
         dt: f32,
@@ -2004,10 +2004,10 @@ impl ScrollState {
         } else {
             self.idle += dt.max(0.0);
             if self.idle > SCROLLBAR_HOLD {
-                if policy.should_snap_for(MotionCategory::SurfaceFade, false) {
+                if policy.should_snap_for(MotionCategory::Scrolling, false) {
                     self.bar_opacity = 0.0;
                 } else {
-                    let fade_dt = policy.effective_dt_for(MotionCategory::SurfaceFade, dt);
+                    let fade_dt = policy.effective_dt_for(MotionCategory::Scrolling, dt);
                     self.bar_opacity = (self.bar_opacity - fade_dt / SCROLLBAR_FADE).max(0.0);
                 }
             }
