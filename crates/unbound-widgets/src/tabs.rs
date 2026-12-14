@@ -990,14 +990,14 @@ impl TabsState {
         }
         let len = tab_ids.len();
         match id.as_str() {
-            unbound_input::builtin_commands::TAB_NEXT => {
+            unbound_input::commands::builtin_commands::TAB_NEXT => {
                 self.active = (self.active + 1) % len;
                 Some(TabViewEvent::Selected {
                     id: tab_ids[self.active],
                     index: self.active,
                 })
             }
-            unbound_input::builtin_commands::TAB_PREV => {
+            unbound_input::commands::builtin_commands::TAB_PREV => {
                 self.active = if self.active == 0 {
                     len - 1
                 } else {
@@ -1008,7 +1008,7 @@ impl TabsState {
                     index: self.active,
                 })
             }
-            unbound_input::builtin_commands::TAB_CLOSE => {
+            unbound_input::commands::builtin_commands::TAB_CLOSE => {
                 let idx = self.active.min(len - 1);
                 Some(TabViewEvent::CloseRequested {
                     id: tab_ids[idx],
@@ -1976,7 +1976,10 @@ pub fn emit_tabs_with_split_add_control_states(
             strip_a11y.active_descendant = Some(active_key);
         }
     }
-    out.begin_focus_scope(tabs_focus_scope(node));
+    out.begin_focus_scope(
+        tabs_focus_scope(node)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::TAB_VIEW),
+    );
     let align_x = match desc.style {
         TabViewStyle::Standard => crate::ergonomics::AlignX::Center,
         TabViewStyle::ShellChrome => crate::ergonomics::AlignX::Left,
@@ -2016,7 +2019,8 @@ pub fn emit_tabs_with_split_add_control_states(
             if tab_out.focusable {
                 out.push_focus_node(
                     unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
-                        .with_activation(unbound_input::ActivationPolicy::Button),
+                        .with_activation(unbound_input::ActivationPolicy::Button)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 );
             }
         }

@@ -1089,14 +1089,14 @@ mod tests {
         let mut state = desc.initial_state();
 
         let cmd_select_all = WidgetInputEvent::Command {
-            id: unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_SELECT_ALL),
+            id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_SELECT_ALL),
             phase: unbound_input::TriggerPhase::Press,
         };
         assert!(desc.reduce(&mut state, rect, &cmd_select_all, &crate::WidgetReduceCtx::default()).consumed);
         assert_eq!(state.selected_text(), Some("Sync complete"));
 
         let cmd_copy = WidgetInputEvent::Command {
-            id: unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_COPY),
+            id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY),
             phase: unbound_input::TriggerPhase::Press,
         };
         assert!(desc.reduce(&mut state, rect, &cmd_copy, &crate::WidgetReduceCtx::default()).consumed);

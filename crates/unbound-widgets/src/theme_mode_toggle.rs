@@ -336,7 +336,8 @@ pub fn emit_theme_mode_toggle(
     if !state.disabled {
         out.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_activation(unbound_input::ActivationPolicy::Button),
+                .with_activation(unbound_input::ActivationPolicy::Button)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         );
     }
     out
@@ -386,12 +387,21 @@ impl UiWidget for ThemeModeToggleDesc {
                 *state = state.cycle_three_state();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
+            WidgetInputEvent::Command { id, .. }
+                if !ctx.is_key_repeat
+                    && id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM =>
+            {
+                *state = state.cycle_three_state();
+                WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
+            }
+            // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
             WidgetInputEvent::KeyDown(chord) => {
                 if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 match chord.key {
-                    KeyName::Named("Enter") | KeyName::Named("Space") | KeyName::Char(' ') => {
+                    KeyName::Named("Space") | KeyName::Char(' ') => {
                         *state = state.cycle_three_state();
                         WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
                     }

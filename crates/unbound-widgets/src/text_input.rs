@@ -162,14 +162,14 @@ impl TextInputEvent {
     #[must_use]
     pub fn from_command(id: &unbound_input::CommandId, clipboard: Option<&str>) -> Option<Self> {
         match id.as_str() {
-            unbound_input::builtin_commands::TEXT_COPY => Some(Self::Copy),
-            unbound_input::builtin_commands::TEXT_CUT => Some(Self::Cut),
-            unbound_input::builtin_commands::TEXT_PASTE => {
+            unbound_input::commands::builtin_commands::TEXT_COPY => Some(Self::Copy),
+            unbound_input::commands::builtin_commands::TEXT_CUT => Some(Self::Cut),
+            unbound_input::commands::builtin_commands::TEXT_PASTE => {
                 Some(Self::Paste(clipboard.unwrap_or_default().to_owned()))
             }
-            unbound_input::builtin_commands::TEXT_SELECT_ALL => Some(Self::SelectAll),
-            unbound_input::builtin_commands::TEXT_UNDO => Some(Self::Undo),
-            unbound_input::builtin_commands::TEXT_REDO => Some(Self::Redo),
+            unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => Some(Self::SelectAll),
+            unbound_input::commands::builtin_commands::TEXT_UNDO => Some(Self::Undo),
+            unbound_input::commands::builtin_commands::TEXT_REDO => Some(Self::Redo),
             _ => None,
         }
     }

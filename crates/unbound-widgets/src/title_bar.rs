@@ -466,9 +466,15 @@ impl UiWidget for WindowCaptionButton {
             match event {
                 // 消费 PointerDown 以阻止按压控制按钮时事件继续冒泡到标题栏根容器触发窗口拖拽。
                 WidgetInputEvent::PointerDown { .. } => true,
-                // 键盘聚焦态按下裸 Enter / Space 时消费并激活（不拦截带 Alt 修饰的 Alt+Space）。
+                WidgetInputEvent::Command { id, .. }
+                    if id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM =>
+                {
+                    true
+                }
+                // 键盘聚焦态按下裸 Space 时消费并激活（不拦截带 Alt 修饰的 Alt+Space）。
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
-                    matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+                    matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
                 }
                 _ => false,
             }
@@ -662,6 +668,10 @@ impl UiWidget for WindowCaptionButton {
         ));
         output.a11y = Some(A11yNode::new(Role::Button, label, rect).clickable());
         output.focusable = true;
+        output.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
         output
     }
 }
@@ -2026,7 +2036,12 @@ mod tests {
                 .reduce(
                     &mut state,
                     rect,
-                    &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")),
+                    &WidgetInputEvent::Command {
+                        id: unbound_input::commands::CommandId::new(
+                            unbound_input::commands::builtin_commands::NAV_CONFIRM,
+                        ),
+                        phase: unbound_input::TriggerPhase::Press,
+                    },
                     &crate::WidgetReduceCtx::default()
                 )
                 .consumed

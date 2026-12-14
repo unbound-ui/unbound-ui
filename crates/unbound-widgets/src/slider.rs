@@ -675,7 +675,7 @@ pub fn emit_slider(
     a11y.actions.insert(A11yAction::Decrement);
     a11y.actions.insert(A11yAction::SetValue);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -684,7 +684,14 @@ pub fn emit_slider(
         focus_visual: (state.focus_visible && !state.disabled)
             .then(|| crate::FocusVisualSpec::slider(desc.rect, 4.0)),
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
+    out
 }
 
 /// 已填充轨道绘制所用的颜色槽位。
@@ -955,25 +962,26 @@ mod tests {
         // 4. 键盘导航：Up/Down/Home/End 通过 `UiWidget::reduce` 更新状态。
         let stepped = SliderDesc::vertical(50.0, 0.0, 100.0).with_step(5.0);
         let mut kstate = 50.0_f32;
-        let send_key = |state: &mut f32, name: &'static str| {
+        let send_cmd = |state: &mut f32, cmd_id: &'static str| {
             crate::UiWidget::reduce(
                 &stepped,
                 state,
                 rect,
-                &crate::WidgetInputEvent::KeyDown(unbound_input::KeyChord::new(
-                    unbound_input::KeyName::Named(name),
-                )),
+                &crate::WidgetInputEvent::Command {
+                    id: unbound_input::commands::CommandId::new(cmd_id),
+                    phase: unbound_input::TriggerPhase::Press,
+                },
                 &reduce_ctx,
             )
             .consumed
         };
-        assert!(send_key(&mut kstate, "ArrowUp"));
+        assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_UP));
         assert_eq!(kstate, 55.0);
-        assert!(send_key(&mut kstate, "ArrowDown"));
+        assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_DOWN));
         assert_eq!(kstate, 50.0);
-        assert!(send_key(&mut kstate, "Home"));
+        assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_HOME));
         assert_eq!(kstate, 0.0);
-        assert!(send_key(&mut kstate, "End"));
+        assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_END));
         assert_eq!(kstate, 100.0);
     }
 }

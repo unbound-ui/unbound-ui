@@ -283,6 +283,7 @@ pub fn reduce_list_box_key(
     let page = (desc.rect.height() / desc.row_height.max(1.0))
         .floor()
         .max(1.0) as usize;
+    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_list_box_command
     match chord.key {
         KeyName::Named("ArrowUp") => {
             let next = match *selected {
@@ -329,6 +330,62 @@ pub fn reduce_list_box_key(
             })
         }
         _ => WidgetReduceOutcome::ignored(),
+    }
+}
+
+/// 归约列表框命令事件（上下导航、首末项、翻页与确认激活）。
+pub fn reduce_list_box_command(
+    desc: &ListBoxDesc,
+    selected: &mut Option<usize>,
+    id: &unbound_input::CommandId,
+) -> WidgetReduceOutcome {
+    if desc.disabled || desc.items.is_empty() {
+        return WidgetReduceOutcome::ignored();
+    }
+    let len = desc.items.len();
+    let page = (desc.rect.height() / desc.row_height.max(1.0))
+        .floor()
+        .max(1.0) as usize;
+    let cmd = id.as_str();
+    if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+        let next = match *selected {
+            Some(cur) => cur.saturating_sub(1),
+            None => len.saturating_sub(1),
+        };
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+        let next = match *selected {
+            Some(cur) => (cur + 1).min(len - 1),
+            None => 0,
+        };
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+        *selected = Some(0);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+        let last = len - 1;
+        *selected = Some(last);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+        let cur = selected.unwrap_or(0);
+        let next = cur.saturating_sub(page);
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+        let cur = selected.unwrap_or(0);
+        let next = (cur + page).min(len - 1);
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+        let active = selected.unwrap_or(0).min(len - 1);
+        *selected = Some(active);
+        WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+            sub_key: Some(active as u64),
+        })
+    } else {
+        WidgetReduceOutcome::ignored()
     }
 }
 
@@ -529,7 +586,8 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 FocusEmit::Node(
                     FocusNode::new(FocusId::new(node))
                         .with_enabled(true)
-                        .with_activation(ActivationPolicy::Custom),
+                        .with_activation(ActivationPolicy::Custom)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 )
             })
             .into_iter()

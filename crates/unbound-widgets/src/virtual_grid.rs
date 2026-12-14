@@ -435,6 +435,56 @@ impl VirtualGridState {
         true
     }
 
+    /// 处理已解析的命令事件（二维网格导航与确认激活）。
+    pub fn handle_command(
+        &mut self,
+        id: &unbound_input::CommandId,
+        desc: &VirtualGridDesc,
+    ) -> bool {
+        if desc.item_count == 0 {
+            return false;
+        }
+        let (cols, _) = desc.layout_columns();
+        let last = desc.item_count - 1;
+        let current = self
+            .focused_index
+            .or(self.selected_index)
+            .unwrap_or(0)
+            .min(last);
+        let page_rows = ((desc.rect.height() / desc.row_stride()).floor() as usize).max(1);
+        let page_items = page_rows.saturating_mul(cols);
+        let cmd = id.as_str();
+
+        let next = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+            current.saturating_sub(1)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+            (current + 1).min(last)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            current.saturating_sub(cols)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            (current + cols).min(last)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            0
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            last
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+            current.saturating_sub(page_items)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+            (current + page_items).min(last)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.selected_index = Some(current);
+            self.focused_index = Some(current);
+            return true;
+        } else {
+            return false;
+        };
+
+        self.focused_index = Some(next);
+        self.selected_index = Some(next);
+        self.ensure_visible(next, desc);
+        true
+    }
+
     /// 更新垂直叠加滚动条热区悬停状态。
     pub fn set_scrollbar_hovered(&mut self, hovered: bool) {
         self.scrollbar_hovered = hovered;
@@ -656,6 +706,13 @@ pub fn emit_virtual_grid(
         focus_visual,
         ..Default::default()
     };
+    if !control.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Custom)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+    }
     out.scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
             node,

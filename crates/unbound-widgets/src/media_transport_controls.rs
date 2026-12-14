@@ -1055,7 +1055,17 @@ pub fn emit_media_progress_bar(
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
         text_input_mode: unbound_input::TextInputMode::None,
-        focus_emits: smallvec::SmallVec::new(),
+        focus_emits: (!control.disabled)
+            .then(|| {
+                crate::FocusEmit::Node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                        .with_shortcut_context(
+                            unbound_input::commands::builtin_contexts::MEDIA_TRANSPORT,
+                        ),
+                )
+            })
+            .into_iter()
+            .collect(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
@@ -1901,7 +1911,17 @@ pub fn emit_media_transport_controls(
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
         text_input_mode: unbound_input::TextInputMode::None,
-        focus_emits: smallvec::SmallVec::new(),
+        focus_emits: (!control.disabled)
+            .then(|| {
+                crate::FocusEmit::Node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                        .with_shortcut_context(
+                            unbound_input::commands::builtin_contexts::MEDIA_TRANSPORT,
+                        ),
+                )
+            })
+            .into_iter()
+            .collect(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),

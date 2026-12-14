@@ -1368,6 +1368,43 @@ impl TreeViewState {
     }
 
     /// 统一处理树形视图键盘导航与激活（`Up`/`Down`/`Home`/`End`/`Right`/`Left`/`Enter`/`Space`）。
+    /// 处理已解析的命令事件（树形导航、展开折叠、首末项、确认激活）。
+    pub fn handle_command<F>(
+        &mut self,
+        id: &unbound_input::CommandId,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> bool
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if self.renaming.is_some() {
+            return false;
+        }
+        let cmd = id.as_str();
+        if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            self.focus_step(1)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            self.focus_step(-1)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            self.focus_first()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            self.focus_last()
+        } else if cmd == unbound_input::commands::builtin_commands::TREE_EXPAND
+            || cmd == unbound_input::commands::builtin_commands::NAV_RIGHT
+        {
+            self.expand_or_first_child(roots, children_of)
+        } else if cmd == unbound_input::commands::builtin_commands::TREE_COLLAPSE
+            || cmd == unbound_input::commands::builtin_commands::NAV_LEFT
+        {
+            self.focus_parent_or_collapse(roots, children_of)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.focused.is_some_and(|row_id| self.activate(row_id))
+        } else {
+            false
+        }
+    }
+
     pub fn handle_key<F>(
         &mut self,
         chord: &unbound_input::KeyChord,
@@ -1380,6 +1417,7 @@ impl TreeViewState {
         if self.renaming.is_some() || chord.ctrl || chord.alt || chord.meta {
             return false;
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
             unbound_input::KeyName::Named("ArrowDown") => self.focus_step(1),
             unbound_input::KeyName::Named("ArrowUp") => self.focus_step(-1),
@@ -2434,6 +2472,15 @@ pub fn emit_tree_background_with_hit(
     ));
     out.a11y = Some(A11yNode::new(Role::Tree, "Tree view", desc.rect).with_focusable(true));
     out.focusable = true;
+    let scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+    out.with_focus_scope(scope, |o| {
+        o.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Custom)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TREE_VIEW),
+        );
+    });
     out
 }
 
@@ -2462,7 +2509,7 @@ pub fn emit_tree_background_with_state(
     }
     out.a11y = Some(tree_a11y);
     out.focusable = !disabled;
-    out.text_input_mode = if !disabled && state.rename_editor().is_some() {
+    let text_input_mode = if !disabled && state.rename_editor().is_some() {
         unbound_input::TextInputMode::active_with_cursor_area(
             true,
             [
@@ -2475,6 +2522,20 @@ pub fn emit_tree_background_with_state(
     } else {
         unbound_input::TextInputMode::None
     };
+    out.focus_emits.clear();
+    if !disabled {
+        let scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+        out.with_focus_scope(scope, |o| {
+            o.push_focus_node(
+                unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                    .with_activation(unbound_input::ActivationPolicy::Custom)
+                    .with_text_input(text_input_mode)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::TREE_VIEW),
+            );
+        });
+    }
+    out.text_input_mode = text_input_mode;
     out
 }
 

@@ -723,16 +723,36 @@ pub fn render_toggle_split_button_with_part_states(
     arrow_a11y.actions.insert(A11yAction::Expand);
     arrow_a11y.actions.insert(A11yAction::Collapse);
     out.sub_a11y.push((arrow_node, arrow_a11y));
+    if state.menu_open {
+        out.begin_focus_scope(
+            unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                node ^ 0x5453_424D_4F44,
+            ))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+        );
+    }
+    out.begin_focus_scope(
+        unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+            node ^ 0x5453_4244_5250,
+        ))
+        .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+    );
     out.push_focus_node(
         unbound_input::FocusNode::new(unbound_input::FocusId::new(main_node))
             .with_enabled(!disabled)
-            .with_activation(unbound_input::ActivationPolicy::Button),
+            .with_activation(unbound_input::ActivationPolicy::Button)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
     );
     out.push_focus_node(
         unbound_input::FocusNode::new(unbound_input::FocusId::new(arrow_node))
             .with_enabled(!disabled)
-            .with_activation(unbound_input::ActivationPolicy::Button),
+            .with_activation(unbound_input::ActivationPolicy::Button)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
     );
+    out.end_focus_scope();
+    if state.menu_open {
+        out.end_focus_scope();
+    }
     out.focusable = !disabled;
     out
 }
@@ -783,18 +803,44 @@ impl UiWidget for ToggleSplitButtonDesc {
                     WidgetReduceOutcome::ignored()
                 }
             }
+            WidgetInputEvent::Command { id, .. } if !ctx.is_key_repeat => {
+                use unbound_input::commands::builtin_commands as bc;
+                let key = match id.as_str() {
+                    bc::NAV_CONFIRM => Some(ToggleSplitKey::Enter),
+                    bc::DROPDOWN_OPEN | bc::NAV_DOWN => Some(ToggleSplitKey::ArrowDown),
+                    bc::DROPDOWN_CLOSE | bc::NAV_CANCEL => Some(ToggleSplitKey::Escape),
+                    _ => None,
+                };
+                let Some(k) = key else {
+                    return WidgetReduceOutcome::ignored();
+                };
+                let part = if ctx.active_sub_key == Some(toggle_split_dropdown_node(ctx.host_key)) {
+                    ToggleSplitPart::Secondary
+                } else {
+                    ToggleSplitPart::Primary
+                };
+                let prev_checked = state.checked;
+                let prev_open = state.menu_open;
+                if !state.handle_key(part, k) {
+                    return WidgetReduceOutcome::ignored();
+                }
+                if state.checked != prev_checked {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(state.checked))
+                } else if state.menu_open != prev_open {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.menu_open))
+                } else {
+                    WidgetReduceOutcome::consumed()
+                }
+            }
+            // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
             WidgetInputEvent::KeyDown(chord) => {
                 if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
-                let key = match chord.key {
-                    KeyName::Named("Enter") => Some(ToggleSplitKey::Enter),
-                    KeyName::Named("Space") | KeyName::Char(' ') => Some(ToggleSplitKey::Space),
-                    KeyName::Named("ArrowDown") => Some(ToggleSplitKey::ArrowDown),
-                    KeyName::Named("Escape") => Some(ToggleSplitKey::Escape),
-                    _ => None,
-                };
-                let Some(k) = key else {
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                let Some(k) = matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
+                    .then_some(ToggleSplitKey::Space)
+                else {
                     return WidgetReduceOutcome::ignored();
                 };
                 let part = if ctx.active_sub_key == Some(toggle_split_dropdown_node(ctx.host_key)) {
@@ -884,7 +930,13 @@ mod tests {
         assert!(out.sub_hits[0].bounds.max().x <= out.sub_hits[1].bounds.origin.x + 0.5);
         assert_eq!(out.sub_hits[0].node, toggle_split_main_node(1));
         assert_eq!(out.sub_hits[1].node, toggle_split_dropdown_node(1));
-        assert_eq!(out.focus_emits.len(), 2);
+        assert_eq!(
+            out.focus_emits
+                .iter()
+                .filter(|emit| matches!(emit, crate::FocusEmit::Node(_)))
+                .count(),
+            2
+        );
     }
 
     #[test]

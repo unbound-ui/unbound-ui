@@ -264,12 +264,18 @@ check-integration-test-layout:
 check-popup-adaptive-height:
     @python3 scripts/check_popup_adaptive_height.py
 
-# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边、集成测试单二进制布局与弹窗自适应高度门禁
+# 校验组件与宿主是否存在绕过 CommandId 的物理按键硬编码反模式（零编译门禁，ADR-0119）
+check-no-hardcoded-shortcuts:
+    @python3 scripts/check_no_hardcoded_shortcuts.py --self-test
+    @python3 scripts/check_no_hardcoded_shortcuts.py
+
+# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边、集成测试单二进制布局、弹窗自适应高度与快捷键静态防回潮门禁
 gate-check:
     @pengj-templates-cli gate check
     @just check-no-dot-stamping
     @just check-integration-test-layout
     @just check-popup-adaptive-height
+    @just check-no-hardcoded-shortcuts
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

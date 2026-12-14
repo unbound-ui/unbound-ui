@@ -125,6 +125,7 @@ pub fn reduce_grid_view_key(
     }
     let cols = desc.columns.max(1);
     let page = cols.saturating_mul(desc.rows.clamp(1, 4));
+    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_grid_view_command
     match chord.key {
         KeyName::Named("ArrowLeft") => {
             let next = selected.map_or(0, |cur| cur.saturating_sub(1));
@@ -173,6 +174,61 @@ pub fn reduce_grid_view_key(
             })
         }
         _ => WidgetReduceOutcome::ignored(),
+    }
+}
+
+/// 归约网格集合视图命令事件（方向导航、首末项、翻页与确认激活）。
+pub fn reduce_grid_view_command(
+    desc: &GridViewDesc,
+    selected: &mut Option<usize>,
+    id: &unbound_input::CommandId,
+) -> WidgetReduceOutcome {
+    let total = desc.cell_count();
+    if desc.disabled || total == 0 {
+        return WidgetReduceOutcome::ignored();
+    }
+    let cols = desc.columns.max(1);
+    let page = cols.saturating_mul(desc.rows.clamp(1, 4));
+    let cmd = id.as_str();
+    if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+        let next = selected.map_or(0, |cur| cur.saturating_sub(1));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+        let next = selected.map_or(0, |cur| (cur + 1).min(total - 1));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+        let next = selected.map_or(0, |cur| cur.saturating_sub(cols));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+        let next = selected.map_or(0, |cur| (cur + cols).min(total - 1));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+        *selected = Some(0);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+        let last = total - 1;
+        *selected = Some(last);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+        let next = selected.map_or(0, |cur| cur.saturating_sub(page));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+        let next = selected.map_or(0, |cur| (cur + page).min(total - 1));
+        *selected = Some(next);
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+        let active = selected.unwrap_or(0).min(total - 1);
+        *selected = Some(active);
+        WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+            sub_key: Some(active as u64),
+        })
+    } else {
+        WidgetReduceOutcome::ignored()
     }
 }
 
@@ -298,7 +354,8 @@ pub fn emit_grid_view(
                 FocusEmit::Node(
                     FocusNode::new(FocusId::new(node))
                         .with_enabled(true)
-                        .with_activation(ActivationPolicy::Custom),
+                        .with_activation(ActivationPolicy::Custom)
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
                 )
             })
             .into_iter()

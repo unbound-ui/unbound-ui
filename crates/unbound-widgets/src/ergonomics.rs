@@ -1672,19 +1672,16 @@ impl UiWidget for SliderDesc {
                 *state = value_from_pointer(*pos, &desc);
                 WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(*state))
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if chord.ctrl || chord.alt || chord.meta {
-                    return WidgetReduceOutcome::ignored();
-                }
-                let key = match chord.key {
-                    KeyName::Named("ArrowLeft") => SliderKey::Left,
-                    KeyName::Named("ArrowRight") => SliderKey::Right,
-                    KeyName::Named("ArrowUp") => SliderKey::Up,
-                    KeyName::Named("ArrowDown") => SliderKey::Down,
-                    KeyName::Named("PageUp") => SliderKey::PageUp,
-                    KeyName::Named("PageDown") => SliderKey::PageDown,
-                    KeyName::Named("Home") => SliderKey::Home,
-                    KeyName::Named("End") => SliderKey::End,
+            WidgetInputEvent::Command { id, .. } => {
+                let key = match id.as_str() {
+                    unbound_input::commands::builtin_commands::NAV_LEFT => SliderKey::Left,
+                    unbound_input::commands::builtin_commands::NAV_RIGHT => SliderKey::Right,
+                    unbound_input::commands::builtin_commands::NAV_UP => SliderKey::Up,
+                    unbound_input::commands::builtin_commands::NAV_DOWN => SliderKey::Down,
+                    unbound_input::commands::builtin_commands::NAV_PAGE_UP => SliderKey::PageUp,
+                    unbound_input::commands::builtin_commands::NAV_PAGE_DOWN => SliderKey::PageDown,
+                    unbound_input::commands::builtin_commands::NAV_HOME => SliderKey::Home,
+                    unbound_input::commands::builtin_commands::NAV_END => SliderKey::End,
                     _ => return WidgetReduceOutcome::ignored(),
                 };
                 let mut desc = self.clone();
@@ -1967,6 +1964,7 @@ impl UiWidget for TextInputDesc {
                     }
                     false
                 }
+                // shortcut-gate: allow: L0 原生文本编辑与光标退格
                 WidgetInputEvent::KeyDown(chord) => {
                     let ev = match chord.key {
                         KeyName::Named("Backspace") => {
@@ -2205,21 +2203,23 @@ impl UiWidget for SelectDesc {
                 state.toggle();
                 WidgetReduceOutcome::consumed()
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if chord.ctrl || chord.alt || chord.meta {
-                    return WidgetReduceOutcome::ignored();
-                }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
                 if state.open {
-                    match chord.key {
-                        KeyName::Named("ArrowDown") => {
+                    match id.as_str() {
+                        bc::DROPDOWN_CLOSE | bc::NAV_CANCEL => {
+                            state.close();
+                            WidgetReduceOutcome::consumed()
+                        }
+                        bc::NAV_DOWN => {
                             state.step(self, true);
                             WidgetReduceOutcome::consumed()
                         }
-                        KeyName::Named("ArrowUp") => {
+                        bc::NAV_UP => {
                             state.step(self, false);
                             WidgetReduceOutcome::consumed()
                         }
-                        KeyName::Named("Home") => {
+                        bc::NAV_HOME => {
                             if let Some(idx) =
                                 (0..self.options.len()).find(|&i| !self.option_disabled(i))
                             {
@@ -2227,7 +2227,7 @@ impl UiWidget for SelectDesc {
                             }
                             WidgetReduceOutcome::consumed()
                         }
-                        KeyName::Named("End") => {
+                        bc::NAV_END => {
                             if let Some(idx) = (0..self.options.len())
                                 .rev()
                                 .find(|&i| !self.option_disabled(i))
@@ -2236,7 +2236,7 @@ impl UiWidget for SelectDesc {
                             }
                             WidgetReduceOutcome::consumed()
                         }
-                        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+                        bc::NAV_CONFIRM => {
                             if let Some(idx) = state.commit() {
                                 WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
                             } else {
@@ -2244,15 +2244,15 @@ impl UiWidget for SelectDesc {
                                 WidgetReduceOutcome::consumed()
                             }
                         }
-                        KeyName::Named("Escape") => {
-                            state.close();
-                            WidgetReduceOutcome::consumed()
-                        }
                         _ => WidgetReduceOutcome::ignored(),
                     }
                 } else {
-                    match chord.key {
-                        KeyName::Named("ArrowDown") | KeyName::Named("ArrowRight") => {
+                    match id.as_str() {
+                        bc::DROPDOWN_OPEN | bc::NAV_CONFIRM => {
+                            state.open();
+                            WidgetReduceOutcome::consumed()
+                        }
+                        bc::NAV_DOWN | bc::NAV_RIGHT => {
                             self.step_selection(state, true);
                             state
                                 .selected
@@ -2260,7 +2260,7 @@ impl UiWidget for SelectDesc {
                                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
                                 })
                         }
-                        KeyName::Named("ArrowUp") | KeyName::Named("ArrowLeft") => {
+                        bc::NAV_UP | bc::NAV_LEFT => {
                             self.step_selection(state, false);
                             state
                                 .selected
@@ -2268,7 +2268,7 @@ impl UiWidget for SelectDesc {
                                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
                                 })
                         }
-                        KeyName::Named("Home") => {
+                        bc::NAV_HOME => {
                             if let Some(idx) =
                                 (0..self.options.len()).find(|&i| !self.option_disabled(i))
                             {
@@ -2279,7 +2279,7 @@ impl UiWidget for SelectDesc {
                                 WidgetReduceOutcome::consumed()
                             }
                         }
-                        KeyName::Named("End") => {
+                        bc::NAV_END => {
                             if let Some(idx) = (0..self.options.len())
                                 .rev()
                                 .find(|&i| !self.option_disabled(i))
@@ -2291,12 +2291,31 @@ impl UiWidget for SelectDesc {
                                 WidgetReduceOutcome::consumed()
                             }
                         }
-                        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+                        _ => WidgetReduceOutcome::ignored(),
+                    }
+                }
+            }
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+            WidgetInputEvent::KeyDown(chord) => {
+                if chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                match chord.key {
+                    KeyName::Named("Space") | KeyName::Char(' ') => {
+                        if state.open {
+                            if let Some(idx) = state.commit() {
+                                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                            } else {
+                                state.close();
+                                WidgetReduceOutcome::consumed()
+                            }
+                        } else {
                             state.open();
                             WidgetReduceOutcome::consumed()
                         }
-                        _ => WidgetReduceOutcome::ignored(),
                     }
+                    _ => WidgetReduceOutcome::ignored(),
                 }
             }
             _ => WidgetReduceOutcome::ignored(),
@@ -2351,12 +2370,6 @@ impl UiWidget for TableDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let WidgetInputEvent::KeyDown(chord) = event else {
-            return WidgetReduceOutcome::ignored();
-        };
-        if chord.ctrl || chord.alt || chord.meta {
-            return WidgetReduceOutcome::ignored();
-        }
         let mut desc = self.clone();
         desc.rect = rect;
         let total_rows = state.row_count().max(desc.visible_row_count());
@@ -2365,42 +2378,65 @@ impl UiWidget for TableDesc {
         }
         let current = state.selected().iter().copied().min();
         let page = desc.visible_row_count().max(1);
-        match chord.key {
-            KeyName::Named("ArrowUp") => {
-                let next = current.map_or(0, |cur| cur.saturating_sub(1));
-                state.select_row(next);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::NAV_UP => {
+                        let next = current.map_or(0, |cur| cur.saturating_sub(1));
+                        state.select_row(next);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                    }
+                    bc::NAV_DOWN => {
+                        let next = current.map_or(0, |cur| (cur + 1).min(total_rows - 1));
+                        state.select_row(next);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                    }
+                    bc::NAV_HOME => {
+                        state.select_row(0);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+                    }
+                    bc::NAV_END => {
+                        let last = total_rows - 1;
+                        state.select_row(last);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+                    }
+                    bc::NAV_PAGE_UP => {
+                        let next = current.map_or(0, |cur| cur.saturating_sub(page));
+                        state.select_row(next);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                    }
+                    bc::NAV_PAGE_DOWN => {
+                        let next = current.map_or(0, |cur| (cur + page).min(total_rows - 1));
+                        state.select_row(next);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                    }
+                    bc::NAV_CONFIRM => {
+                        let active = current.unwrap_or(0).min(total_rows - 1);
+                        state.select_row(active);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                            sub_key: Some(active as u64),
+                        })
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
             }
-            KeyName::Named("ArrowDown") => {
-                let next = current.map_or(0, |cur| (cur + 1).min(total_rows - 1));
-                state.select_row(next);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-            }
-            KeyName::Named("Home") => {
-                state.select_row(0);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
-            }
-            KeyName::Named("End") => {
-                let last = total_rows - 1;
-                state.select_row(last);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
-            }
-            KeyName::Named("PageUp") => {
-                let next = current.map_or(0, |cur| cur.saturating_sub(page));
-                state.select_row(next);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-            }
-            KeyName::Named("PageDown") => {
-                let next = current.map_or(0, |cur| (cur + page).min(total_rows - 1));
-                state.select_row(next);
-                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-            }
-            KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
-                let active = current.unwrap_or(0).min(total_rows - 1);
-                state.select_row(active);
-                WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
-                    sub_key: Some(active as u64),
-                })
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+            WidgetInputEvent::KeyDown(chord) => {
+                if chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                match chord.key {
+                    KeyName::Named("Space") | KeyName::Char(' ') => {
+                        let active = current.unwrap_or(0).min(total_rows - 1);
+                        state.select_row(active);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                            sub_key: Some(active as u64),
+                        })
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
             }
             _ => WidgetReduceOutcome::ignored(),
         }
@@ -2970,46 +3006,65 @@ impl UiWidget for DataGridDesc {
                     }
                     false
                 }
+                WidgetInputEvent::Command { id, .. } => {
+                    use unbound_input::commands::builtin_commands as bc;
+                    let rows = self.visible_rows().max(1);
+                    let cols = self.visible_cols().max(1);
+                    match id.as_str() {
+                        bc::NAV_UP => {
+                            state.move_cell(-1, 0, rows, cols);
+                            true
+                        }
+                        bc::NAV_DOWN => {
+                            state.move_cell(1, 0, rows, cols);
+                            true
+                        }
+                        bc::NAV_LEFT => {
+                            state.move_cell(0, -1, rows, cols);
+                            true
+                        }
+                        bc::NAV_RIGHT => {
+                            state.move_cell(0, 1, rows, cols);
+                            true
+                        }
+                        bc::NAV_HOME => {
+                            state.select_cell(state.active_cell.0, 0);
+                            true
+                        }
+                        bc::NAV_END => {
+                            state.select_cell(state.active_cell.0, cols - 1);
+                            true
+                        }
+                        bc::NAV_PAGE_UP => {
+                            state.move_cell(-(rows as isize), 0, rows, cols);
+                            true
+                        }
+                        bc::NAV_PAGE_DOWN => {
+                            state.move_cell(rows as isize, 0, rows, cols);
+                            true
+                        }
+                        bc::NAV_CONFIRM => {
+                            let linear = state
+                                .active_cell
+                                .0
+                                .saturating_mul(cols)
+                                .saturating_add(state.active_cell.1);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                                sub_key: Some(linear as u64),
+                            });
+                        }
+                        _ => false,
+                    }
+                }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 WidgetInputEvent::KeyDown(chord) => {
                     if chord.ctrl || chord.alt || chord.meta {
                         return WidgetReduceOutcome::ignored();
                     }
-                    let rows = self.visible_rows().max(1);
                     let cols = self.visible_cols().max(1);
+                    // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                     match chord.key {
-                        KeyName::Named("ArrowUp") => {
-                            state.move_cell(-1, 0, rows, cols);
-                            true
-                        }
-                        KeyName::Named("ArrowDown") => {
-                            state.move_cell(1, 0, rows, cols);
-                            true
-                        }
-                        KeyName::Named("ArrowLeft") => {
-                            state.move_cell(0, -1, rows, cols);
-                            true
-                        }
-                        KeyName::Named("ArrowRight") => {
-                            state.move_cell(0, 1, rows, cols);
-                            true
-                        }
-                        KeyName::Named("Home") => {
-                            state.select_cell(state.active_cell.0, 0);
-                            true
-                        }
-                        KeyName::Named("End") => {
-                            state.select_cell(state.active_cell.0, cols - 1);
-                            true
-                        }
-                        KeyName::Named("PageUp") => {
-                            state.move_cell(-(rows as isize), 0, rows, cols);
-                            true
-                        }
-                        KeyName::Named("PageDown") => {
-                            state.move_cell(rows as isize, 0, rows, cols);
-                            true
-                        }
-                        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+                        KeyName::Named("Space") | KeyName::Char(' ') => {
                             let linear = state
                                 .active_cell
                                 .0
@@ -3965,6 +4020,7 @@ impl UiWidget for CodeEditorDesc {
                         _ => false,
                     }
                 }
+                // shortcut-gate: allow: L0 代码编辑器原生文本编辑与光标移动
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
                         state.move_left(chord.shift);
@@ -5001,6 +5057,25 @@ impl UiWidget for TreeTableDesc {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(180.0))
     }
 
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                WidgetReduceOutcome::from_consumed(state.handle_command(id, &self.rows))
+            }
+            // shortcut-gate: allow: Space 无对应 CommandId，保持树表空格切换展开态
+            WidgetInputEvent::KeyDown(chord) if chord.key == KeyName::Char(' ') => {
+                WidgetReduceOutcome::from_consumed(state.handle_key("Space", &self.rows))
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
     fn emit_laid_out(
         &self,
         node: u64,
@@ -5524,6 +5599,7 @@ impl UiWidget for TerminalViewDesc {
                         _ => false,
                     }
                 }
+                // shortcut-gate: allow: L0 终端视图历史滚动与键盘交互
                 WidgetInputEvent::KeyDown(chord) => {
                     if row_count == 0 {
                         return WidgetReduceOutcome::ignored();
@@ -5937,6 +6013,7 @@ impl UiWidget for AddressBarDesc {
                     }
                     out.handled
                 }
+                // shortcut-gate: allow: L0 地址栏原生文本编辑与控制键
                 WidgetInputEvent::KeyDown(chord) => {
                     // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
                     // `KeyDown` 仅处理导航与基础编辑控制键，避免 `KeyChord` 归一化小写。
@@ -6758,8 +6835,8 @@ impl UiWidget for GenericDataTableDesc {
                     }
                     false
                 }
-                WidgetInputEvent::KeyDown(chord) => match chord.key {
-                    KeyName::Named("ArrowUp") => {
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::NAV_UP => {
                         state.move_focus(visible_len, -1);
                         if let Some(focused) = state.focused_row {
                             let first = state.first_row_index(
@@ -6773,7 +6850,7 @@ impl UiWidget for GenericDataTableDesc {
                         }
                         true
                     }
-                    KeyName::Named("ArrowDown") => {
+                    unbound_input::commands::builtin_commands::NAV_DOWN => {
                         state.move_focus(visible_len, 1);
                         if let Some(focused) = state.focused_row {
                             let first = state.first_row_index(
@@ -7043,6 +7120,7 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
                     state.recording = !state.recording;
                     true
                 }
+                // shortcut-gate: allow: HotkeyInput 快捷键录制器需捕获原始物理按键
                 WidgetInputEvent::KeyDown(chord) if state.recording => {
                     let _ = state.handle_key(*chord, &[]);
                     true
@@ -7516,120 +7594,118 @@ impl UiWidget for crate::number_input::NumberInputDesc {
                 );
                 WidgetReduceOutcome::consumed()
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if state.is_editing() {
-                    if chord.ctrl || chord.alt || chord.meta {
-                        return WidgetReduceOutcome::ignored();
+            WidgetInputEvent::Command { id, .. } if !state.is_editing() => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::NAV_UP => {
+                        let _ = state.step_by(1, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
                     }
-                    match chord.key {
-                        KeyName::Named("Enter") => {
-                            if let Some(committed) = state.commit_edit(&desc) {
-                                WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                    committed as f32,
-                                ))
-                            } else {
-                                WidgetReduceOutcome::consumed()
-                            }
-                        }
-                        KeyName::Named("Escape") => {
-                            state.cancel_edit();
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("Backspace") => {
-                            let _ = state
-                                .edit_event(&desc, &crate::text_input::TextInputEvent::Backspace);
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("Delete") => {
-                            let _ =
-                                state.edit_event(&desc, &crate::text_input::TextInputEvent::Delete);
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("ArrowLeft") => {
-                            let _ = state.edit_event(
-                                &desc,
-                                &crate::text_input::TextInputEvent::MoveLeft {
-                                    extend: chord.shift,
-                                },
-                            );
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("ArrowRight") => {
-                            let _ = state.edit_event(
-                                &desc,
-                                &crate::text_input::TextInputEvent::MoveRight {
-                                    extend: chord.shift,
-                                },
-                            );
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("Home") => {
-                            let _ = state.edit_event(
-                                &desc,
-                                &crate::text_input::TextInputEvent::Home {
-                                    extend: chord.shift,
-                                },
-                            );
-                            WidgetReduceOutcome::consumed()
-                        }
-                        KeyName::Named("End") => {
-                            let _ = state.edit_event(
-                                &desc,
-                                &crate::text_input::TextInputEvent::End {
-                                    extend: chord.shift,
-                                },
-                            );
-                            WidgetReduceOutcome::consumed()
-                        }
-                        _ => WidgetReduceOutcome::ignored(),
+                    bc::NAV_DOWN => {
+                        let _ = state.step_by(-1, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
                     }
-                } else {
-                    if chord.ctrl || chord.alt || chord.meta {
-                        return WidgetReduceOutcome::ignored();
+                    bc::NAV_PAGE_UP => {
+                        let _ = state.step_by(10, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
                     }
-                    match chord.key {
-                        KeyName::Named("ArrowUp") => {
-                            let _ = state.step_by(1, &desc);
+                    bc::NAV_PAGE_DOWN => {
+                        let _ = state.step_by(-10, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_HOME => {
+                        let _ = state.set_value(desc.min, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_END => {
+                        let _ = state.set_value(desc.max, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_CONFIRM => {
+                        state.begin_edit(&desc);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            // shortcut-gate: allow: L0 数字输入框文本编辑态按键
+            WidgetInputEvent::KeyDown(chord) if state.is_editing() => {
+                if chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: L0 数值文本编辑态本地字符光标与提交逃生
+                match chord.key {
+                    KeyName::Named("Enter") => {
+                        if let Some(committed) = state.commit_edit(&desc) {
                             WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
+                                committed as f32,
                             ))
-                        }
-                        KeyName::Named("ArrowDown") => {
-                            let _ = state.step_by(-1, &desc);
-                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
-                            ))
-                        }
-                        KeyName::Named("PageUp") => {
-                            let _ = state.step_by(10, &desc);
-                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
-                            ))
-                        }
-                        KeyName::Named("PageDown") => {
-                            let _ = state.step_by(-10, &desc);
-                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
-                            ))
-                        }
-                        KeyName::Named("Home") => {
-                            let _ = state.set_value(desc.min, &desc);
-                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
-                            ))
-                        }
-                        KeyName::Named("End") => {
-                            let _ = state.set_value(desc.max, &desc);
-                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                                state.value() as f32,
-                            ))
-                        }
-                        KeyName::Named("Enter") => {
-                            state.begin_edit(&desc);
+                        } else {
                             WidgetReduceOutcome::consumed()
                         }
-                        _ => WidgetReduceOutcome::ignored(),
                     }
+                    KeyName::Named("Escape") => {
+                        state.cancel_edit();
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Backspace") => {
+                        let _ =
+                            state.edit_event(&desc, &crate::text_input::TextInputEvent::Backspace);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Delete") => {
+                        let _ = state.edit_event(&desc, &crate::text_input::TextInputEvent::Delete);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("ArrowLeft") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::MoveLeft {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::MoveRight {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Home") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::Home {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("End") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::End {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
                 }
             }
             _ => WidgetReduceOutcome::ignored(),
@@ -7696,24 +7772,34 @@ impl UiWidget for crate::combobox::ComboboxDesc {
                 }
                 WidgetReduceOutcome::consumed()
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if chord.ctrl || chord.alt || chord.meta {
-                    return WidgetReduceOutcome::ignored();
-                }
-                let key = match chord.key {
-                    KeyName::Named("ArrowDown") => crate::combobox::ComboboxKey::Down,
-                    KeyName::Named("ArrowUp") => crate::combobox::ComboboxKey::Up,
-                    KeyName::Named("Home") => crate::combobox::ComboboxKey::Home,
-                    KeyName::Named("End") => crate::combobox::ComboboxKey::End,
-                    KeyName::Named("Enter") => crate::combobox::ComboboxKey::Enter,
-                    KeyName::Named("Escape") => crate::combobox::ComboboxKey::Escape,
-                    _ => return WidgetReduceOutcome::ignored(),
-                };
-                let outcome = state.key(self, key);
-                if let Some(idx) = outcome.committed {
-                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
-                } else {
-                    WidgetReduceOutcome::from_consumed(outcome.handled)
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::DROPDOWN_OPEN if !state.is_open() => {
+                        state.open(self);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    bc::DROPDOWN_CLOSE if state.is_open() => {
+                        state.close();
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => {
+                        let key = match id.as_str() {
+                            bc::NAV_DOWN => crate::combobox::ComboboxKey::Down,
+                            bc::NAV_UP => crate::combobox::ComboboxKey::Up,
+                            bc::NAV_HOME => crate::combobox::ComboboxKey::Home,
+                            bc::NAV_END => crate::combobox::ComboboxKey::End,
+                            bc::NAV_CONFIRM => crate::combobox::ComboboxKey::Enter,
+                            bc::NAV_CANCEL => crate::combobox::ComboboxKey::Escape,
+                            _ => return WidgetReduceOutcome::ignored(),
+                        };
+                        let outcome = state.key(self, key);
+                        if let Some(idx) = outcome.committed {
+                            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                        } else {
+                            WidgetReduceOutcome::from_consumed(outcome.handled)
+                        }
+                    }
                 }
             }
             _ => WidgetReduceOutcome::ignored(),
@@ -7830,6 +7916,18 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
                     state.open = true;
                     true
                 }
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::DROPDOWN_OPEN if !state.open => {
+                        state.open = true;
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::DROPDOWN_CLOSE if state.open => {
+                        state.open = false;
+                        true
+                    }
+                    _ => false,
+                },
+                // shortcut-gate: allow: L0 文本编辑态自动补全退格与候选导航
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("Backspace") => {
                         state.query.pop();
@@ -7985,17 +8083,43 @@ impl UiWidget for crate::tabs::TabsDesc {
                 }
                 WidgetReduceOutcome::ignored()
             }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                let count = desc.count();
+                if count == 0 {
+                    return WidgetReduceOutcome::ignored();
+                }
+                let next = match id.as_str() {
+                    bc::NAV_LEFT | bc::TAB_PREV => Some((state.active + count - 1) % count),
+                    bc::NAV_RIGHT | bc::TAB_NEXT => Some((state.active + 1) % count),
+                    bc::NAV_HOME => Some(0),
+                    bc::NAV_END => Some(count - 1),
+                    bc::NAV_CONFIRM => ctx
+                        .active_sub_key
+                        .and_then(|sub| {
+                            (0..count)
+                                .find(|&idx| crate::tabs::tab_item_node(ctx.host_key, idx) == sub)
+                        })
+                        .or(Some(state.active.min(count - 1))),
+                    _ => None,
+                };
+                if let Some(idx) = next {
+                    state.activate(&desc, idx);
+                    state.snap(&desc);
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
             WidgetInputEvent::KeyDown(chord) => {
                 let count = desc.count();
                 if count == 0 || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 let next = match chord.key {
-                    KeyName::Named("ArrowLeft") => Some((state.active + count - 1) % count),
-                    KeyName::Named("ArrowRight") => Some((state.active + 1) % count),
-                    KeyName::Named("Home") => Some(0),
-                    KeyName::Named("End") => Some(count - 1),
-                    KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => ctx
+                    KeyName::Named("Space") | KeyName::Char(' ') => ctx
                         .active_sub_key
                         .and_then(|sub| {
                             (0..count)
@@ -8293,24 +8417,24 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
                         false
                     }
                 }
-                WidgetInputEvent::KeyDown(chord) => match chord.key {
-                    KeyName::Named("ArrowLeft") => {
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_BACKWARD => {
                         state.step_seconds(
                             -crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
                         );
                         true
                     }
-                    KeyName::Named("ArrowRight") => {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_FORWARD => {
                         state.step_seconds(
                             crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
                         );
                         true
                     }
-                    KeyName::Named("Home") => {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_START => {
                         state.seek_to_ratio(0.0);
                         true
                     }
-                    KeyName::Named("End") => {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_END => {
                         state.seek_to_ratio(1.0);
                         true
                     }
@@ -8477,17 +8601,25 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
                     }
                     changed
                 }
-                WidgetInputEvent::KeyDown(chord) => match chord.key {
-                    KeyName::Named("Space") => {
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::MEDIA_PLAY_PAUSE => {
                         state.toggle_play_pause();
                         true
                     }
-                    KeyName::Named("ArrowLeft") => {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_BACKWARD => {
                         state.step_backward();
                         true
                     }
-                    KeyName::Named("ArrowRight") => {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_FORWARD => {
                         state.step_forward();
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_START => {
+                        state.progress.seek_to_ratio(0.0);
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_END => {
+                        state.progress.seek_to_ratio(1.0);
                         true
                     }
                     _ => false,
@@ -8619,28 +8751,50 @@ impl UiWidget for SegmentedDesc {
             WidgetInputEvent::PointerUp { .. } => {
                 WidgetReduceOutcome::from_consumed(state.pressed_slot.take().is_some())
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                if chord.ctrl || chord.alt || chord.meta {
-                    return WidgetReduceOutcome::ignored();
-                }
-                let next = match chord.key {
-                    KeyName::Named("ArrowLeft") => {
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                let next = match id.as_str() {
+                    bc::NAV_LEFT => {
                         let candidate =
                             reduce_segmented_key(&desc, state.selected, SegmentedKey::ArrowLeft);
                         (candidate != state.selected && !desc.is_disabled(candidate))
                             .then_some(candidate)
                     }
-                    KeyName::Named("ArrowRight") => {
+                    bc::NAV_RIGHT => {
                         let candidate =
                             reduce_segmented_key(&desc, state.selected, SegmentedKey::ArrowRight);
                         (candidate != state.selected && !desc.is_disabled(candidate))
                             .then_some(candidate)
                     }
-                    KeyName::Named("Home") => (0..desc.count()).find(|&idx| !desc.is_disabled(idx)),
-                    KeyName::Named("End") => {
-                        (0..desc.count()).rev().find(|&idx| !desc.is_disabled(idx))
-                    }
-                    KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => ctx
+                    bc::NAV_HOME => (0..desc.count()).find(|&idx| !desc.is_disabled(idx)),
+                    bc::NAV_END => (0..desc.count()).rev().find(|&idx| !desc.is_disabled(idx)),
+                    bc::NAV_CONFIRM => ctx
+                        .active_sub_key
+                        .and_then(|sub| {
+                            (0..desc.count()).find(|&idx| {
+                                !desc.is_disabled(idx)
+                                    && crate::segmented::segmented_slot_node(ctx.host_key, idx)
+                                        == sub
+                            })
+                        })
+                        .or_else(|| (!desc.is_disabled(state.selected)).then_some(state.selected)),
+                    _ => return WidgetReduceOutcome::ignored(),
+                };
+                if let Some(idx) = next {
+                    state.selected = idx;
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+            WidgetInputEvent::KeyDown(chord) => {
+                if chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                let next = match chord.key {
+                    KeyName::Named("Space") | KeyName::Char(' ') => ctx
                         .active_sub_key
                         .and_then(|sub| {
                             (0..desc.count()).find(|&idx| {
@@ -9299,6 +9453,7 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     }
                     false
                 }
+                // shortcut-gate: allow: L0 搜索框原生文本编辑与建议导航
                 WidgetInputEvent::KeyDown(chord) => {
                     // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
                     let nav_key = match chord.key {
@@ -9807,6 +9962,7 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                     }
                     _ => false,
                 },
+                // shortcut-gate: allow: L0 只读文本选择光标移动
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
                         let ev = if chord.ctrl {

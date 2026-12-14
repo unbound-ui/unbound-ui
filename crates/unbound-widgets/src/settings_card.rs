@@ -481,6 +481,7 @@ impl SettingsCardState {
             return false;
         }
         match key {
+            // shortcut-gate: allow: 兼容旧版直接按键调用，UiWidget::reduce 已走 ActivationPolicy::Button
             KeyName::Named("Enter") | KeyName::Char(' ') => {
                 self.activate();
                 true
@@ -962,7 +963,8 @@ pub fn emit_settings_card(
     if desc.is_click_enabled && !disabled {
         out.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_activation(unbound_input::ActivationPolicy::Button),
+                .with_activation(unbound_input::ActivationPolicy::Button)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
         );
     }
     out

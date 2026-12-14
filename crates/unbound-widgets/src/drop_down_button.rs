@@ -334,7 +334,7 @@ pub fn emit_drop_down_button(
     a11y.actions.insert(A11yAction::Expand);
     a11y.actions.insert(A11yAction::Collapse);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -343,7 +343,32 @@ pub fn emit_drop_down_button(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        if state.open {
+            out.begin_focus_scope(
+                unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                    node ^ 0x4444_424D_4F44,
+                ))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+            );
+        }
+        out.begin_focus_scope(
+            unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                node ^ 0x4444_4244_5250,
+            ))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+        out.end_focus_scope();
+        if state.open {
+            out.end_focus_scope();
+        }
     }
+    out
 }
 
 impl UiWidget for DropDownButtonDesc {
@@ -376,15 +401,21 @@ impl UiWidget for DropDownButtonDesc {
                     state.toggle();
                     true
                 }
-                WidgetInputEvent::KeyDown(chord) => {
-                    let key = match chord.key {
-                        KeyName::Named("Enter") => Some(DropDownButtonKey::Enter),
-                        KeyName::Named("Space") => Some(DropDownButtonKey::Space),
-                        KeyName::Named("ArrowDown") => Some(DropDownButtonKey::ArrowDown),
-                        KeyName::Named("Escape") => Some(DropDownButtonKey::Escape),
+                WidgetInputEvent::Command { id, .. } => {
+                    use unbound_input::commands::builtin_commands as bc;
+                    let key = match id.as_str() {
+                        bc::NAV_CONFIRM => Some(DropDownButtonKey::Enter),
+                        bc::DROPDOWN_OPEN | bc::NAV_DOWN => Some(DropDownButtonKey::ArrowDown),
+                        bc::DROPDOWN_CLOSE | bc::NAV_CANCEL => Some(DropDownButtonKey::Escape),
                         _ => None,
                     };
                     key.is_some_and(|k| state.handle_key(k))
+                }
+                // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
+                WidgetInputEvent::KeyDown(chord) => {
+                    // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                    matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '))
+                        && state.handle_key(DropDownButtonKey::Space)
                 }
                 _ => false,
             }

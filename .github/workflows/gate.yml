@@ -155,6 +155,12 @@ jobs:
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_integration_test_layout.py
 
+      - name: 校验禁止绕过 CommandId 硬编码快捷键门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_no_hardcoded_shortcuts.py --self-test
+          python3 scripts/check_no_hardcoded_shortcuts.py
+
       - name: 校验弹窗自适应高度防回退门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_popup_adaptive_height.py

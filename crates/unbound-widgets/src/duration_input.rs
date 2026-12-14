@@ -315,6 +315,23 @@ impl DurationInputState {
             _ => false,
         }
     }
+
+    /// 处理已解析的命令事件（步进、提交、取消）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId, shift: bool) -> bool {
+        let cmd = id.as_str();
+        if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            self.step(1, shift)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            self.step(-1, shift)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.commit().is_ok()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
+            self.cancel();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// 时长输入框描述符。
@@ -596,6 +613,13 @@ pub fn emit_duration_input(
         text_input_mode,
         ..Default::default()
     };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
+    }
 
     if !state.disabled {
         let up_id = duration_spin_up_node(node);

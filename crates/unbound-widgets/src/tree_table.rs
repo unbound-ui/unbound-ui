@@ -337,6 +337,80 @@ impl TreeTableState {
     /// - `ArrowLeft`：若当前行已展开则折叠，否则回跳至最近的父行；
     /// - `Home` / `End`：跳至首行/末行；
     /// - `Enter` / `Space`：切换当前有子节点行的展开态。
+    ///
+    /// 处理已解析的命令事件（树表导航、展开折叠、首末行、确认切换）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId, rows: &[TreeTableRow]) -> bool {
+        if rows.is_empty() {
+            return false;
+        }
+        let current_idx = self
+            .selected
+            .and_then(|row_id| rows.iter().position(|r| r.id == row_id))
+            .unwrap_or(0);
+        let current = &rows[current_idx];
+        let cmd = id.as_str();
+
+        if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            let next = (current_idx + 1).min(rows.len() - 1);
+            self.selected = Some(rows[next].id);
+            true
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            let prev = current_idx.saturating_sub(1);
+            self.selected = Some(rows[prev].id);
+            true
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            self.selected = Some(rows[0].id);
+            true
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            self.selected = Some(rows[rows.len() - 1].id);
+            true
+        } else if cmd == unbound_input::commands::builtin_commands::TREE_EXPAND
+            || cmd == unbound_input::commands::builtin_commands::NAV_RIGHT
+        {
+            self.selected = Some(current.id);
+            if current.has_children && !self.is_expanded(current.id) {
+                self.expand(current.id);
+                true
+            } else if let Some(next_row) = rows.get(current_idx + 1) {
+                if next_row.depth > current.depth {
+                    self.selected = Some(next_row.id);
+                    return true;
+                }
+                false
+            } else {
+                false
+            }
+        } else if cmd == unbound_input::commands::builtin_commands::TREE_COLLAPSE
+            || cmd == unbound_input::commands::builtin_commands::NAV_LEFT
+        {
+            self.selected = Some(current.id);
+            if current.has_children && self.is_expanded(current.id) {
+                self.collapse(current.id);
+                true
+            } else if current.depth > 0 {
+                for idx in (0..current_idx).rev() {
+                    if rows[idx].depth < current.depth {
+                        self.selected = Some(rows[idx].id);
+                        return true;
+                    }
+                }
+                false
+            } else {
+                false
+            }
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            self.selected = Some(current.id);
+            if current.has_children {
+                self.toggle_expand(current.id);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
     pub fn handle_key(&mut self, key: &str, rows: &[TreeTableRow]) -> bool {
         if rows.is_empty() {
             return false;
@@ -650,6 +724,17 @@ pub fn emit_tree_table_with_glyphs(
     }
     out.a11y = Some(a11y);
     out.focusable = !control.disabled;
+    if !control.disabled {
+        let scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+        out.with_focus_scope(scope, |o| {
+            o.push_focus_node(
+                unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                    .with_activation(unbound_input::ActivationPolicy::Custom)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::TREE_VIEW),
+            );
+        });
+    }
     out
 }
 

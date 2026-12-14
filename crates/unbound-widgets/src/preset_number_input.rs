@@ -678,7 +678,7 @@ mod tests {
 
         // DROPDOWN_OPEN 打开菜单并同步到 OverlayStack。
         assert!(st.handle_command(
-            &unbound_input::CommandId::new(unbound_input::builtin_commands::DROPDOWN_OPEN),
+            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::DROPDOWN_OPEN),
             &desc,
         ));
         assert!(st.popup_open);

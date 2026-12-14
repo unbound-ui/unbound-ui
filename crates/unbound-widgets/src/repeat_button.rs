@@ -295,7 +295,7 @@ pub fn emit_repeat_button(
             .with_cursor(CursorKind::Pointer)
     });
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -307,7 +307,14 @@ pub fn emit_repeat_button(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
+    out
 }
 
 impl UiWidget for RepeatButtonDesc {
@@ -337,10 +344,16 @@ impl UiWidget for RepeatButtonDesc {
                     state.end();
                     true
                 }
+                WidgetInputEvent::Command { id, .. }
+                    if id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM =>
+                {
+                    state.handle_key_down(true)
+                }
+                // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
                 WidgetInputEvent::KeyDown(chord) => {
-                    let is_space_or_enter =
-                        matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"));
-                    state.handle_key_down(is_space_or_enter)
+                    // shortcut-gate: allow: WAI-ARIA Space 按住连发无对应内置 CommandId
+                    let is_space = matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' '));
+                    state.handle_key_down(is_space)
                 }
                 _ => false,
             }

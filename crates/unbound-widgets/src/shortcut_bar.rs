@@ -13,7 +13,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, EffectiveBinding, HitRegion, KeyDisplayDialect,
-    KeyName, KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec,
+    KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -908,16 +908,15 @@ impl ShortcutBarState {
         };
 
         match event {
-            WidgetInputEvent::KeyDown(chord) => {
-                if chord.key == KeyName::Named("Escape") {
-                    let changed = self.overflow_open || self.focused_entry.is_some();
-                    self.overflow_open = false;
-                    self.focused_entry = None;
-                    self.drawer_hovered = None;
-                    self.drawer_scroll_y = 0.0;
-                    return changed;
-                }
-                false
+            WidgetInputEvent::Command { id, .. }
+                if id.as_str() == unbound_input::commands::builtin_commands::NAV_CANCEL =>
+            {
+                let changed = self.overflow_open || self.focused_entry.is_some();
+                self.overflow_open = false;
+                self.focused_entry = None;
+                self.drawer_hovered = None;
+                self.drawer_scroll_y = 0.0;
+                changed
             }
             WidgetInputEvent::PointerMove { pos } => {
                 let next_overflow_hover =
@@ -1407,7 +1406,7 @@ fn emit_shortcut_bar_inner(
         }
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -1420,7 +1419,14 @@ fn emit_shortcut_bar_inner(
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !control.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
+        );
     }
+    out
 }
 
 struct DrawerRowLayout {
@@ -1785,7 +1791,7 @@ const fn overflow_sub_node(node: u64) -> u64 {
 mod tests {
     use super::*;
     use unbound_headless::{FrameBuilder, Harness, NodeKind};
-    use unbound_input::{CommandMeta, DefaultBinding, InputChord, KeyChord};
+    use unbound_input::{CommandMeta, DefaultBinding, InputChord};
 
     #[test]
     fn keybinding_manager_context_origin_filter_override_and_reset() {
@@ -2043,7 +2049,10 @@ mod tests {
         assert!(state.reduce(
             &desc,
             rect,
-            &WidgetInputEvent::KeyDown(KeyChord::named("Escape")),
+            &WidgetInputEvent::Command {
+                id: CommandId::new(unbound_input::commands::builtin_commands::NAV_CANCEL),
+                phase: unbound_input::TriggerPhase::Press,
+            },
             None,
         ));
         assert!(!state.overflow_open);
@@ -2078,7 +2087,10 @@ mod tests {
         assert!(state.reduce(
             &desc,
             rect,
-            &WidgetInputEvent::KeyDown(KeyChord::named("Escape")),
+            &WidgetInputEvent::Command {
+                id: CommandId::new(unbound_input::commands::builtin_commands::NAV_CANCEL),
+                phase: unbound_input::TriggerPhase::Press,
+            },
             None,
         ));
         assert_eq!(state.focused_entry, None);

@@ -518,8 +518,10 @@ mod tests {
         assert_eq!(filter.active_match(), Some(3));
         assert_eq!(filter.active_match_position(), Some((1, 2)));
 
-        let find_next = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_NEXT);
-        let find_prev = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_PREV);
+        let find_next =
+            unbound_input::CommandId::new(unbound_input::commands::builtin_commands::FIND_NEXT);
+        let find_prev =
+            unbound_input::CommandId::new(unbound_input::commands::builtin_commands::FIND_PREV);
         assert_eq!(filter.handle_command(&find_next), Some(4));
         assert_eq!(filter.active_match_position(), Some((2, 2)));
         assert_eq!(filter.handle_command(&find_next), Some(3));

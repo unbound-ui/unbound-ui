@@ -325,13 +325,15 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
             RovingPolicy::linear(RovingOrientation::Both, true)
                 .with_activation(RovingActivation::FollowFocus),
         )
-        .with_enabled(!disabled);
+        .with_enabled(!disabled)
+        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
     out.with_focus_scope(scope, |o| {
         for idx in 0..desc.items.len() {
             o.push_focus_node(
                 FocusNode::new(FocusId::new(radio_button_item_node(node, idx)))
                     .with_enabled(!disabled)
-                    .with_activation(ActivationPolicy::Button),
+                    .with_activation(ActivationPolicy::Button)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
             );
         }
     });
@@ -359,6 +361,7 @@ pub fn reduce_radio_buttons_key(
     }
     let count = desc.items.len();
     let current = (*selected).min(count - 1);
+    // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_radio_buttons_command
     let next = match chord.key {
         KeyName::Named("ArrowDown" | "ArrowRight") => (current + 1) % count,
         KeyName::Named("ArrowUp" | "ArrowLeft") => (current + count - 1) % count,
@@ -366,6 +369,40 @@ pub fn reduce_radio_buttons_key(
         KeyName::Named("End") => count - 1,
         KeyName::Named("Space") | KeyName::Char(' ') => current,
         _ => return crate::ergonomics::WidgetReduceOutcome::ignored(),
+    };
+    *selected = next;
+    crate::ergonomics::WidgetReduceOutcome::with_intent(
+        crate::ergonomics::WidgetIntent::SelectIndex(next),
+    )
+}
+
+/// 归约单选组命令事件（上下左右、首末项导航）。
+#[must_use]
+pub fn reduce_radio_buttons_command(
+    desc: &RadioButtonsDesc,
+    selected: &mut usize,
+    id: &unbound_input::CommandId,
+) -> crate::ergonomics::WidgetReduceOutcome {
+    if desc.items.is_empty() {
+        return crate::ergonomics::WidgetReduceOutcome::ignored();
+    }
+    let count = desc.items.len();
+    let current = (*selected).min(count - 1);
+    let cmd = id.as_str();
+    let next = if cmd == unbound_input::commands::builtin_commands::NAV_DOWN
+        || cmd == unbound_input::commands::builtin_commands::NAV_RIGHT
+    {
+        (current + 1) % count
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_UP
+        || cmd == unbound_input::commands::builtin_commands::NAV_LEFT
+    {
+        (current + count - 1) % count
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+        0
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+        count - 1
+    } else {
+        return crate::ergonomics::WidgetReduceOutcome::ignored();
     };
     *selected = next;
     crate::ergonomics::WidgetReduceOutcome::with_intent(
