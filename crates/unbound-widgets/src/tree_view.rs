@@ -1097,6 +1097,24 @@ impl TreeViewState {
         true
     }
 
+    /// 由外部状态模型同步单个节点的展开/折叠态，并在节点已可见时启动箭头旋转过渡。
+    ///
+    /// - 若当前展开态与 `expanded` 一致，直接返回 `false`，绝不打断或重置正在进行的箭头补间；
+    /// - 仅当写入前该节点已存在于当前扁平化行列表中时才启动 `chevron_animations`，避免冷初始化
+    ///   或新展开揭示的子节点触发误动画；
+    /// - 不发射 [`TreeViewEvent`]，也不调用 [`Self::rebuild`]，便于调用方批量同步后统一重建。
+    pub fn sync_expanded_animated(&mut self, occurrence_key: u64, expanded: bool) -> bool {
+        if self.tree.is_expanded(occurrence_key) == expanded {
+            return false;
+        }
+        let existed = self.row(occurrence_key).is_some();
+        self.tree.set_expanded(occurrence_key, expanded);
+        if existed {
+            self.start_chevron_animation(occurrence_key, expanded);
+        }
+        true
+    }
+
     /// 为指定节点启动或中途反相展开/折叠箭头旋转过渡（仅记录活跃过渡节点）。
     fn start_chevron_animation(&mut self, occurrence_key: u64, expanded: bool) {
         let target = if expanded {
@@ -4462,5 +4480,176 @@ mod tests {
         assert!((st.chevron_angle_deg(2) - 0.0).abs() < f32::EPSILON);
         // 后续步进返回 false，保证静息 0 空转。
         assert!(!st.step_chevron_animations(0.016, MotionPolicy::normal()));
+    }
+
+    #[test]
+    fn sync_expanded_animated_skips_animation_for_cold_or_unseen_rows() {
+        let normal = MotionPolicy::normal();
+
+        // 冷初始化场景：尚未 rebuild（行列表为空）时同步展开态，应写入状态返回 true，但不启动箭头动画。
+        let mut cold = TreeViewState::new(TREE_ROW);
+        assert!(cold.sync_expanded_animated(1, true));
+        assert!(cold.tree.is_expanded(1));
+        assert_eq!(cold.active_chevron_animation_count(), 0);
+        assert!(!cold.has_active_chevron_animations());
+        assert!((cold.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(cold.drain_events().is_empty());
+        assert!(!cold.step_chevron_animations(0.016, normal));
+
+        // 相同展开态再次同步返回 false，且保持静息。
+        assert!(!cold.sync_expanded_animated(1, true));
+        assert_eq!(cold.active_chevron_animation_count(), 0);
+
+        // 已构建树但目标节点尚未出现在当前扁平化行列表中（如未展开的子节点 11 或未知节点 999）。
+        let mut st = state();
+        let _ = st.drain_events();
+        assert!(st.row(11).is_none());
+        assert!(st.sync_expanded_animated(11, true));
+        assert!(st.tree.is_expanded(11));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!(!st.has_active_chevron_animations());
+        assert!(st.drain_events().is_empty());
+
+        // 未存在节点同步为默认折叠态（无变化）返回 false，不启动动画。
+        assert!(!st.sync_expanded_animated(999, false));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+    }
+
+    #[test]
+    fn sync_expanded_animated_animates_existing_row_without_emitting_events() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 已存在行从未展开同步为展开：返回 true，启动 0°→90° 动画，且不发射 TreeViewEvent。
+        assert!(st.row(1).is_some());
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+
+        // 中间 tick 角度严格落在 (0°, 90°) 之间。
+        assert!(st.step_chevron_animations(0.09, normal));
+        let expand_mid = st.chevron_angle_deg(1);
+        assert!(
+            expand_mid > 0.0 && expand_mid < 90.0,
+            "expected mid-flight expand angle in (0, 90), got {expand_mid}"
+        );
+        assert!(st.has_active_chevron_animations());
+
+        // 步进收敛后立即清理活跃表，后续 step 返回 false（静息零唤醒）。
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+
+        // 反向同步折叠：返回 true，启动 90°→0° 动画，同样不产生 TreeViewEvent。
+        assert!(st.sync_expanded_animated(1, false));
+        assert!(!st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+
+        assert!(st.step_chevron_animations(0.09, normal));
+        let collapse_mid = st.chevron_angle_deg(1);
+        assert!(
+            collapse_mid > 0.0 && collapse_mid < 90.0,
+            "expected mid-flight collapse angle in (0, 90), got {collapse_mid}"
+        );
+
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn sync_expanded_animated_same_state_mid_flight_preserves_ongoing_tween() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 启动展开动画并推进至中途。
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.step_chevron_animations(0.045, normal));
+        let angle_before = st.chevron_angle_deg(1);
+        assert!(
+            angle_before > 0.0 && angle_before < 90.0,
+            "expected mid-flight angle in (0, 90), got {angle_before}"
+        );
+
+        // 模拟异步子节点加载完成后的二次相同状态同步：返回 false 且不重置/不清空进行中的补间。
+        assert!(!st.sync_expanded_animated(1, true));
+        assert!(st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(
+            (st.chevron_angle_deg(1) - angle_before).abs() < f32::EPSILON,
+            "redundant same-state sync must preserve current angle {angle_before}, got {}",
+            st.chevron_angle_deg(1)
+        );
+        assert!(st.drain_events().is_empty());
+
+        // 后续步进继续从原进度单调推进并正常收敛。
+        assert!(st.step_chevron_animations(0.045, normal));
+        let angle_after = st.chevron_angle_deg(1);
+        assert!(
+            angle_after > angle_before && angle_after < 90.0,
+            "expected continued angle progress beyond {angle_before}, got {angle_after}"
+        );
+
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn sync_expanded_animated_reverses_mid_flight_with_proportional_duration() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 启动展开动画并推进至 1/4 基准时长。
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.step_chevron_animations(0.045, normal));
+        let mid = st.chevron_angle_deg(1);
+        assert!(
+            mid > 0.0 && mid < 90.0,
+            "expected partial expand angle in (0, 90), got {mid}"
+        );
+
+        // 中途反向同步折叠：起始角度连续承接当前中间角，且不发射事件。
+        assert!(st.sync_expanded_animated(1, false));
+        assert!(!st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(
+            (st.chevron_angle_deg(1) - mid).abs() < 1e-4,
+            "mid-flight reversal must keep angle continuity at {mid}, got {}",
+            st.chevron_angle_deg(1)
+        );
+
+        // 剩余行程对应时长应严格短于完整基准时长，并在等比缩放时长内收敛至 0°。
+        let full_duration = TREE_CHEVRON_MOTION.duration().secs();
+        let scaled_duration = full_duration * (mid / 90.0);
+        assert!(scaled_duration < full_duration);
+
+        assert!(st.step_chevron_animations(scaled_duration * 0.5, normal));
+        let reverse_mid = st.chevron_angle_deg(1);
+        assert!(
+            reverse_mid > 0.0 && reverse_mid < mid,
+            "expected reverse progress in (0, {mid}), got {reverse_mid}"
+        );
+        assert!(st.has_active_chevron_animations());
+
+        assert!(st.step_chevron_animations(scaled_duration * 0.5 + 0.001, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
     }
 }

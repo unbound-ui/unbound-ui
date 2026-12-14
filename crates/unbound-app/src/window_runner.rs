@@ -38,9 +38,9 @@ use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, Tra
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
     WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
-    register_viewport_pass_factory, resolve_composite_alpha, resolve_initial_backdrop_extension,
-    sync_os_scale, translate_modifiers, translate_pointer_button, translate_tray_context_key,
-    window_instance_extensions,
+    register_viewport_pass_factory, resolve_composite_alpha, resolve_frame_anim_dt,
+    resolve_initial_backdrop_extension, sync_os_scale, translate_modifiers,
+    translate_pointer_button, translate_tray_context_key, window_instance_extensions,
 };
 use crate::{
     AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
@@ -3477,7 +3477,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let os_scale = self.sync_os_scale(window);
         let now = Instant::now();
         let raw_dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
-        let dt = raw_dt.min(0.1);
+        let dt = resolve_frame_anim_dt(raw_dt, state.pacer.animating());
         self.last_frame = now;
 
         // 1. 在构建场景与求解布局*之前*先检查并重建交换链（对齐 `Showcase::frame_impl`）：
