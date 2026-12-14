@@ -2154,6 +2154,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 state,
+                updater,
                 &layout,
                 &resolved_nav_layout,
                 Some(&page_layout),
@@ -2172,6 +2173,7 @@ impl GalleryApp {
             draw_top_bar_tooltip(
                 &mut canvas,
                 state,
+                updater,
                 &layout,
                 &resolved_nav_layout,
                 Some(&page_layout),
@@ -2286,6 +2288,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 &self.state,
+                &self.updater,
                 &self.layout,
                 &self.nav_layout,
                 self.page_layout.as_ref(),
@@ -2345,6 +2348,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 &self.state,
+                &self.updater,
                 &self.layout,
                 &self.nav_layout,
                 self.page_layout.as_ref(),
@@ -6385,6 +6389,7 @@ struct ShellTooltipTarget {
 /// 解析当前悬停节点对应的壳层 Tooltip 锚点、双语文案、快捷键徽章与放置方向。
 fn tooltip_target_of(
     state: &GalleryState,
+    updater: &crate::updater::ShowcaseUpdater,
     layout: &ShellLayout,
     nav_layout: &NavigationViewLayout,
     page_layout: Option<&PageLayout>,
@@ -6597,7 +6602,7 @@ fn tooltip_target_of(
         }
         Target::ShellUpdateBadge => ShellTooltipTarget {
             anchor: shell_update_badge_rect(layout, nav_layout),
-            text: shell_update_badge_tooltip_text(state),
+            text: shell_update_badge_tooltip_text(updater, state),
             shortcut: &[],
             placement: Placement::Top,
         },
@@ -6613,6 +6618,7 @@ fn tooltip_target_of(
 fn draw_top_bar_tooltip(
     canvas: &mut Canvas<'_>,
     state: &GalleryState,
+    updater: &crate::updater::ShowcaseUpdater,
     layout: &ShellLayout,
     nav_layout: &NavigationViewLayout,
     page_layout: Option<&PageLayout>,
@@ -6624,6 +6630,7 @@ fn draw_top_bar_tooltip(
     };
     let Some(target) = tooltip_target_of(
         state,
+        updater,
         layout,
         nav_layout,
         page_layout,
@@ -7404,8 +7411,11 @@ fn draw_shell_update_banner(
     canvas.control_output(node, &out);
 }
 
-/// 更新提示徽标的紧凑尺寸（逻辑像素）。
-const SHELL_UPDATE_BADGE_SIZE: f32 = 14.0;
+/// 更新提示徽标的命中槽位尺寸（逻辑像素）。
+///
+/// 槽位放大到 20dp 既给悬停光环留出每侧 3dp 的外扩空间，也把纯视图命中区从
+/// 14dp 抬到更易命中的尺寸（ADR-0121）。
+const SHELL_UPDATE_BADGE_SIZE: f32 = 20.0;
 
 /// 计算主壳层全局更新提示徽标的绘制矩形：优先贴在侧边栏 Settings 页脚右内侧，
 /// 页脚在当前导航布局中不可见（折叠 / 极窄）时回退到顶栏品牌徽标右侧。
@@ -7433,18 +7443,15 @@ fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayo
         })
 }
 
-/// 构造更新提示徽标的悬停 Tooltip 文案：优先带出目标版本号，让用户在看不清小圆点含义
-/// 时也能一眼知道「有多少新东西」；非可用阶段回退为通用提示。
-fn shell_update_badge_tooltip_text(state: &GalleryState) -> String {
-    match &state.settings_state.updates.phase {
-        unbound_settings::UpdatePhaseState::Available { target_version, .. } => {
-            format!(
-                "v{target_version} · {}",
-                state.t("tooltip.update_available")
-            )
-        }
-        _ => state.t("tooltip.update_badge").to_owned(),
-    }
+/// 构造更新提示徽标的悬停 Tooltip 文案：版本标签与徽标状态同源头（更新运行时快照），
+/// 避免「圆点已亮但 Tooltip 还是通用文案」的时序窗口。
+fn shell_update_badge_tooltip_text(updater: &crate::updater::ShowcaseUpdater, state: &GalleryState) -> String {
+    let version_tag = updater.available_version_tag();
+    crate::updater::update_hint_tooltip_text(
+        version_tag.as_deref(),
+        state.t("tooltip.update_available"),
+        state.t("tooltip.update_badge"),
+    )
 }
 
 /// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽标旁）绘制主壳层全局真实更新状态徽标。

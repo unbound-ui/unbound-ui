@@ -31,7 +31,7 @@ pub enum UpdateStatusBadgeState {
     /// 无更新提示，隐藏不绘制。
     #[default]
     Hidden,
-    /// 发现可用更新：导航/状态栏提醒红点。
+    /// 发现可用更新：导航/状态栏克制式强调色圆点（禁止错误色，ADR-0121）。
     AvailableDot,
     /// 正在下载更新：解析圆弧进度徽标。
     Downloading {
@@ -53,7 +53,7 @@ pub struct UpdateStatusBadgeDesc {
     pub rect: Rect,
     /// 当前徽标状态。
     pub state: UpdateStatusBadgeState,
-    /// 是否以紧凑角标红点形态绘制（适用于导航图标右上角）。
+    /// 是否以紧凑圆点形态绘制（适用于导航图标旁的小声量提示，ADR-0121）。
     pub compact_dot: bool,
     /// 绘制层级 z-index。
     pub z: u16,
@@ -71,7 +71,7 @@ impl UpdateStatusBadgeDesc {
         }
     }
 
-    /// 切换紧凑角标红点模式。
+    /// 切换紧凑圆点模式。
     #[must_use]
     pub const fn with_compact_dot(mut self, compact_dot: bool) -> Self {
         self.compact_dot = compact_dot;
@@ -129,16 +129,17 @@ pub fn emit_update_status_badge(
         UpdateStatusBadgeState::Hidden => {}
         UpdateStatusBadgeState::AvailableDot => {
             // 可用更新属于被动提示（ADR-0121）：强调色小圆点 + 半透明强调色光环，
-            // 不使用 ERROR 红、不做周期动画；悬停/按下仅让光环外扩 3dp 作为轻微邀请，
+            // 不使用 ERROR 红、不做周期动画；悬停/按下只让光环每侧外扩 3dp 作为轻微邀请，
             // 从而把「细小的不一致」控制在既能被注意到、又不会打断注意力的范围。
             let hovered = matches!(state.phase, PointerPhase::Hovered | PointerPhase::Pressed);
             let dot_size = if desc.compact_dot {
-                (min_side * 0.50).clamp(6.0, 8.0)
+                (min_side * 0.35).clamp(6.0, 8.0)
             } else {
                 (min_side * 0.60).clamp(7.0, 10.0)
             }
             .min(min_side);
-            let halo_size = (dot_size + if hovered { 6.0 } else { 4.0 })
+            // 静止态光环每侧 2dp，悬停态每侧 5dp，差值恒为 3dp；超出槽位时按槽位夹紧。
+            let halo_size = (dot_size + if hovered { 10.0 } else { 4.0 })
                 .min(min_side)
                 .max(dot_size);
             let halo_r = Rect::new(

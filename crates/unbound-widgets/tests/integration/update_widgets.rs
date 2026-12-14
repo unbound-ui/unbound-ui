@@ -224,16 +224,17 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
         "available dot must never use error tokens, got {fills:?}"
     );
 
-    // 悬停只让光环外扩，不改变图元数量与命中区域，保持「安静但可发现」的克制提示
+    // 悬停只让光环每侧外扩 3dp，不改变图元数量与命中区域，保持「安静但可发现」的克制提示
     let hovered = ControlState {
         phase: PointerPhase::Hovered,
         ..ControlState::default()
     };
     let out_hover = emit_update_status_badge(201, &dot, hovered, &[]);
     assert_eq!(out_hover.primitives.len(), out_dot.primitives.len());
+    let halo_growth = out_hover.primitives[0].size[0] - out_dot.primitives[0].size[0];
     assert!(
-        out_hover.primitives[0].size[0] > out_dot.primitives[0].size[0],
-        "hovering must only inflate the halo ring"
+        (halo_growth - 6.0).abs() < 1e-4,
+        "hover must inflate the halo by exactly 3dp per side, got {halo_growth}"
     );
     assert!(out_hover.primitives[0].size[0] <= rect.width() + 1e-4);
     assert!(out_hover.hit.is_some());

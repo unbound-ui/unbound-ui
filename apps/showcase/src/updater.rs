@@ -225,14 +225,17 @@ impl ShowcaseUpdater {
         badge_snapshot_to_widget_state(&self.bridge.badge_snapshot(), anim_phase)
     }
 
-    /// 返回当前可用更新提示的目标版本号（非「可用更新」阶段返回 `None`）。
+    /// 返回当前可用更新提示的版本标签（非「可用更新」阶段返回 `None`）。
     ///
-    /// 供顶栏/侧边栏 `UpdateStatusBadge` 的悬停 Tooltip 展示具体版本，避免用户在
-    /// 只看到一枚小圆点时无从判断这条提示到底意味着什么。
+    /// 供侧边栏 `UpdateStatusBadge` 的悬停 Tooltip 展示具体版本，避免用户在只看到
+    /// 一枚小圆点时无从判断这条提示到底意味着什么。返回值复用 [`format_version_tag`]，
+    /// 与横幅保持同一种 `vX.Y.Z` 写法，禁止在调用方二次拼接前缀。
     #[must_use]
-    pub fn available_target_version(&self) -> Option<String> {
+    pub fn available_version_tag(&self) -> Option<String> {
         match self.bridge.banner_snapshot() {
-            UpdateBannerSnapshot::Available { target_version, .. } => Some(target_version),
+            UpdateBannerSnapshot::Available { target_version, .. } => {
+                Some(format_version_tag(&target_version))
+            }
             _ => None,
         }
     }
@@ -468,6 +471,22 @@ fn format_version_tag(version: &str) -> String {
     } else {
         format!("v{trimmed}")
     }
+}
+
+/// 构造更新提示徽标的悬停 Tooltip 文案。
+///
+/// 可用更新阶段带出已格式化的版本标签，让用户在看不清小圆点含义时也能一眼知道
+/// 「有什么新东西」；其它阶段回退为通用提示文案（ADR-0121）。
+#[must_use]
+pub fn update_hint_tooltip_text(
+    version_tag: Option<&str>,
+    available_label: &str,
+    idle_label: &str,
+) -> String {
+    version_tag.map_or_else(
+        || idle_label.to_owned(),
+        |tag| format!("{tag} · {available_label}"),
+    )
 }
 
 fn format_compact_bytes(bytes: u64) -> String {

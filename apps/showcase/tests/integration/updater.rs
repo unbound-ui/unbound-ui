@@ -21,6 +21,7 @@ use showcase::target::{self, Target};
 use showcase::tray::build_showcase_icon_source;
 use showcase::updater::{
     SHOWCASE_APP_NAME, SHOWCASE_EXTERNAL_UPDATER_BIN, SHOWCASE_RELEASE_REPO, ShowcaseUpdater,
+    update_hint_tooltip_text,
 };
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
@@ -326,8 +327,22 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         "Available phase must not raise the full-width banner"
     );
     assert_eq!(
-        app.updater.available_target_version().as_deref(),
-        Some("9.9.0")
+        app.updater.available_version_tag().as_deref(),
+        Some("v9.9.0"),
+        "tooltip version tag must reuse the banner version formatting"
+    );
+    assert_eq!(
+        update_hint_tooltip_text(
+            app.updater.available_version_tag().as_deref(),
+            "update available",
+            "update status",
+        ),
+        "v9.9.0 · update available"
+    );
+    assert_eq!(
+        update_hint_tooltip_text(None, "update available", "update status"),
+        "update status",
+        "non-available phases must fall back to the generic tooltip"
     );
     assert_eq!(
         app.updater.active_badge_state(0.0),
@@ -375,7 +390,7 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         UpdateStatusBadgeState::ReadyToRestart
     );
     assert!(
-        app.updater.available_target_version().is_none(),
+        app.updater.available_version_tag().is_none(),
         "quiet hint version must clear once the phase leaves Available"
     );
 
