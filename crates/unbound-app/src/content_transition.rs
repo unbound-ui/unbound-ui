@@ -148,7 +148,7 @@ pub struct ContentTransitionHostDesc {
     pub active_page_id: u64,
     /// 导航主轴方向（决定索引差自动推导左右、上下或微升方向）。
     pub axis: NavigationAxis,
-    /// 容器默认转场模式（默认 [`TransitionMode::DualSlide`]）。
+    /// 容器默认转场模式（默认 [`TransitionMode::SingleEnter`]）。
     pub transition_mode: TransitionMode,
     /// 可选显式转场方向覆写；为 `None` 时按 `axis` 与新旧索引差自动推导。
     pub transition_override: Option<NavigationTransitionInfo>,
@@ -167,14 +167,14 @@ pub struct ContentTransitionHostDesc {
 }
 
 impl ContentTransitionHostDesc {
-    /// 创建默认配置的内容切换宿主描述符（水平方向 + `DualSlide` + `LazyKeepAlive`）。
+    /// 创建默认配置的内容切换宿主描述符（水平方向 + `SingleEnter` + `LazyKeepAlive`）。
     #[must_use]
     pub fn new(pages: Vec<ContentPageSpec>, active_page_id: u64) -> Self {
         Self {
             pages,
             active_page_id,
             axis: NavigationAxis::Horizontal,
-            transition_mode: TransitionMode::DualSlide,
+            transition_mode: TransitionMode::SingleEnter,
             transition_override: None,
             default_mount_policy: MountPolicy::default(),
             loading: false,
@@ -848,7 +848,7 @@ mod tests {
         let mut state = ContentTransitionHostState::new(1, MountPolicy::lazy_keep_alive(None));
         let policy = MotionPolicy::normal();
 
-        // 第 1 帧：激活第 1 页并写入作用域内控件状态。
+        // 第 1 帧：显式启用 DualSlide，激活第 1 页并写入作用域内控件状态。
         let desc1 = ContentTransitionHostDesc::tabs(
             vec![
                 ContentPageSpec::new(1),
@@ -856,7 +856,8 @@ mod tests {
                 ContentPageSpec::new(3),
             ],
             1,
-        );
+        )
+        .with_transition_mode(TransitionMode::DualSlide);
         store.begin_frame();
         let sync1 = state.sync(&desc1, policy, &mut store);
         assert_eq!(sync1.mount_outcome.render_scopes, vec![1]);
@@ -866,7 +867,8 @@ mod tests {
         let _ = store.end_frame();
 
         // 第 2 帧：切至第 2 页，DualSlide 期间第 1 页仍受保护且未被冻结。
-        let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2);
+        let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2)
+            .with_transition_mode(TransitionMode::DualSlide);
         store.begin_frame();
         let sync2 = state.sync(&desc2, policy, &mut store);
         assert_eq!(sync2.frame.effective_mode, TransitionMode::DualSlide);
@@ -907,7 +909,8 @@ mod tests {
         assert_eq!(store.get::<u32>(101), Some(&42));
 
         // 切至第 3 页并待转场结束：第 2 页覆写为 LazyUnmount，过渡结束后即刻卸载。
-        let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3);
+        let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3)
+            .with_transition_mode(TransitionMode::DualSlide);
         store.begin_frame();
         let sync4 = state.sync(&desc3, policy, &mut store);
         assert_eq!(sync4.frame.outgoing_route_id, Some(2));
@@ -934,11 +937,13 @@ mod tests {
                 ContentPageSpec::new(3).with_transition_mode(TransitionMode::SingleEnter),
             ],
             1,
-        );
+        )
+        .with_transition_mode(TransitionMode::DualSlide);
         let _ = state.sync(&desc1, policy, &mut store);
 
         // 从不可渲染的第 1 页切到第 2 页：自动降级为 SingleEnter，无退场槽位。
-        let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2);
+        let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2)
+            .with_transition_mode(TransitionMode::DualSlide);
         let sync2 = state.sync(&desc2, policy, &mut store);
         assert_eq!(sync2.frame.effective_mode, TransitionMode::SingleEnter);
         assert_eq!(sync2.frame.outgoing_route_id, None);
@@ -946,10 +951,53 @@ mod tests {
 
         // 从第 2 页切到显式指定 SingleEnter 的第 3 页：同样走 SingleEnter。
         while state.tick(0.05, policy) {}
-        let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3);
+        let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3)
+            .with_transition_mode(TransitionMode::DualSlide);
         let sync3 = state.sync(&desc3, policy, &mut store);
         assert_eq!(sync3.frame.effective_mode, TransitionMode::SingleEnter);
         assert_eq!(sync3.frame.outgoing_route_id, None);
+    }
+
+    #[test]
+    fn default_single_enter_has_no_outgoing_overlay_across_frames() {
+        let mut store = WidgetStateStore::new();
+        let mut state = ContentTransitionHostState::new(1, MountPolicy::default());
+        let policy = MotionPolicy::normal();
+
+        let pages = vec![ContentPageSpec::new(1), ContentPageSpec::new(2)];
+        let desc1 = ContentTransitionHostDesc::navigation(
+            pages.clone(),
+            1,
+            NavigationViewPaneDisplayMode::Left,
+        );
+        assert_eq!(desc1.transition_mode, TransitionMode::SingleEnter);
+
+        store.begin_frame();
+        let _ = state.sync(&desc1, policy, &mut store);
+        let _ = store.end_frame();
+
+        // 默认切换至第 2 页：任意动画帧均只渲染目标新页，无退场页叠影。
+        let desc2 =
+            ContentTransitionHostDesc::navigation(pages, 2, NavigationViewPaneDisplayMode::Left);
+        store.begin_frame();
+        let sync2 = state.sync(&desc2, policy, &mut store);
+        assert_eq!(sync2.frame.effective_mode, TransitionMode::SingleEnter);
+        assert_eq!(sync2.frame.incoming_route_id, 2);
+        assert_eq!(sync2.frame.outgoing_route_id, None);
+        assert_eq!(sync2.frame.outgoing, None);
+        assert_eq!(sync2.mount_outcome.render_scopes, vec![2]);
+        assert!(sync2.needs_animation);
+        let _ = store.end_frame();
+
+        let mut steps = 0;
+        while state.tick(0.03, policy) {
+            steps += 1;
+            assert!(steps < 60);
+            let frame = state.transition().current_frame();
+            assert_eq!(frame.effective_mode, TransitionMode::SingleEnter);
+            assert_eq!(frame.outgoing_route_id, None);
+            assert_eq!(frame.outgoing, None);
+        }
     }
 
     #[test]
@@ -1129,7 +1177,7 @@ mod tests {
             assert!(has_clip);
         }
 
-        // 切至第 2 页触发 DualSlide 转场，tick 必须返回非空 DirtyFlags 并最终收敛为 NONE。
+        // 切至第 2 页触发默认 SingleEnter 转场，tick 必须返回非空 DirtyFlags 并最终收敛为 NONE。
         let _ = rt.dispatch(AppEvent::Custom {
             id: 1,
             payload: String::new(),

@@ -9,7 +9,7 @@ use accesskit::Role;
 use unbound_anim::{CubicBezier, MotionPolicy};
 use unbound_app::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState, MountPolicy,
-    PageTransitionTransform, TransitionMode, WidgetStateStore,
+    PageTransitionTransform, WidgetStateStore,
 };
 use unbound_backdrop::{BackdropCombination, BackdropPlan, BackdropSource, MaterialKind};
 use unbound_headless::{Frame, FrameBuilder, NodeKind};
@@ -7273,24 +7273,16 @@ fn draw_shell_update_badge(
     canvas.control_output(node, &out);
 }
 
-/// 为展厅顶层导航构造方向自适应内容切换宿主描述符（重型视口页自动降级为 `SingleEnter`）。
+/// 为展厅顶层导航构造方向自适应内容切换宿主描述符（默认采用 `SingleEnter` 单页入场）。
 fn build_shell_content_host_desc(
     state: &GalleryState,
     pane_mode: NavigationViewPaneDisplayMode,
 ) -> ContentTransitionHostDesc {
     let pages: Vec<ContentPageSpec> = PageId::ALL
         .iter()
-        .map(|&page| {
-            let mut spec = ContentPageSpec::new(page.index() as u64 + 1);
-            if matches!(page, PageId::Viewport | PageId::Parity) {
-                // 重型视口与对照检视页显式采用单页入场，守住帧预算。
-                spec = spec.with_transition_mode(TransitionMode::SingleEnter);
-            }
-            spec
-        })
+        .map(|&page| ContentPageSpec::new(page.index() as u64 + 1))
         .collect();
     ContentTransitionHostDesc::navigation(pages, state.active_page.index() as u64 + 1, pane_mode)
-        .with_transition_mode(TransitionMode::DualSlide)
         .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(8)))
 }
 

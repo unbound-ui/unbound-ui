@@ -6481,6 +6481,14 @@ impl ActiveContentAnimations {
         self.spinners.clear();
         self.ready_scroll_keys.clear();
     }
+
+    pub(crate) fn has_active(&self) -> bool {
+        !self.content_hosts.is_empty()
+            || !self.tabs.is_empty()
+            || !self.nav_views.is_empty()
+            || !self.skeletons.is_empty()
+            || !self.spinners.is_empty()
+    }
 }
 
 pub struct ViewBuilder<'a> {
@@ -12389,6 +12397,45 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 在右侧内容列内组合顶部外置固定静态 Header 锚点槽位（`flex_shrink = 0`）与下方
+    /// [`Self::content_transition_host`]（`flex_grow = 1, min_height = 0`）。
+    ///
+    /// Header 严格位于转场容器与滚动容器外部，切页时无动画、滚动时不偏移，
+    /// 保持稳定的页面视觉注意力锚点。
+    #[track_caller]
+    pub fn navigation_content_host_with_header(
+        &mut self,
+        key: impl KeyDiscriminator,
+        content_desc: ContentTransitionHostDesc,
+        build_header: impl FnOnce(&mut Self),
+        render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let header_key = mix_key(raw_key, 0x4ead_57a7);
+        let host_key = mix_key(raw_key, 0xc017_72a5);
+
+        let mut col_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .gap(0.0);
+        col_desc.flex_grow = 1.0;
+        col_desc.min_width = Dim::px(0.0);
+        col_desc.min_height = Dim::px(0.0);
+
+        self.container(raw_key, col_desc, |col| {
+            let mut header_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .gap(0.0);
+            header_desc.flex_shrink = 0.0;
+            header_desc.min_width = Dim::px(0.0);
+            col.container(header_key, header_desc, build_header);
+
+            col.content_transition_host(host_key, content_desc, render_page);
+        })
+    }
+
     /// 响应式导航脚手架 + 内置方向自适应内容切换宿主的一体化快捷入口。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
@@ -12415,6 +12462,46 @@ impl<'a> ViewBuilder<'a> {
             build_sidebar,
             |content_ui| {
                 content_ui.content_transition_host(host_key, content_desc, render_page);
+            },
+        )
+    }
+
+    /// 响应式导航脚手架 + 外置固定静态 Header 锚点槽位 + 内容切换宿主的一体化快捷入口。
+    ///
+    /// 在右侧内容列内以垂直列放置静态 Header 槽位（`flex_shrink = 0`，严格位于转场容器外部）
+    /// 与下方 [`Self::content_transition_host`]（`flex_grow = 1, min_height = 0`），
+    /// 确保切页无动画、滚动不偏移。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn navigation_scaffold_with_static_header(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        content_desc: ContentTransitionHostDesc,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_header: impl FnOnce(&mut Self),
+        render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        let pane_key = mix_key(key, 0x57a7_4ead);
+        self.navigation_scaffold(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            build_sidebar,
+            |content_ui| {
+                content_ui.navigation_content_host_with_header(
+                    pane_key,
+                    content_desc,
+                    build_header,
+                    render_page,
+                );
             },
         )
     }
@@ -17802,6 +17889,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn has_active_animations(&self) -> bool {
         self.animation_demand.borrow().has_continuous()
             || !self.active_tick_widgets.is_empty()
+            || self.active_content_animations.borrow().has_active()
             || self.last_tick_keep_animating
             || self.last_tick_app_animating
             || self.ctx.is_scale_osd_animating()
@@ -21736,6 +21824,7 @@ impl<A: Application> AppRuntime<A> {
             };
             let mut paint_changed = false;
             let mut layout_changed = false;
+            let mut content_still_animating = false;
             if !content_hosts.is_empty()
                 || !tabs_keys.is_empty()
                 || !nav_views.is_empty()
@@ -21750,6 +21839,9 @@ impl<A: Application> AppRuntime<A> {
                         if was_anim || still_anim {
                             paint_changed = true;
                         }
+                        if still_anim {
+                            content_still_animating = true;
+                        }
                     }
                 }
                 for key in tabs_keys {
@@ -21758,6 +21850,9 @@ impl<A: Application> AppRuntime<A> {
                         let still_anim = st.advance_with_policy(step, policy);
                         if was_anim || still_anim {
                             paint_changed = true;
+                        }
+                        if still_anim {
+                            content_still_animating = true;
                         }
                     }
                 }
@@ -21769,6 +21864,9 @@ impl<A: Application> AppRuntime<A> {
                             layout_changed = true;
                             paint_changed = true;
                         }
+                        if still_anim {
+                            content_still_animating = true;
+                        }
                     }
                 }
                 for key in skeleton_keys {
@@ -21776,6 +21874,7 @@ impl<A: Application> AppRuntime<A> {
                         && st.tick_with_policy(step, true, policy)
                     {
                         paint_changed = true;
+                        content_still_animating = true;
                     }
                 }
                 for key in spinner_keys {
@@ -21783,8 +21882,12 @@ impl<A: Application> AppRuntime<A> {
                         && st.tick_with_policy(step, true, policy)
                     {
                         paint_changed = true;
+                        content_still_animating = true;
                     }
                 }
+            }
+            if content_still_animating {
+                self.last_tick_keep_animating = true;
             }
             if layout_changed {
                 let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
