@@ -9,6 +9,8 @@ pub mod discovery;
 pub mod ipc;
 pub mod mcp_provider;
 pub mod protocol;
+pub(crate) mod render_handlers;
+pub mod render_protocol;
 pub mod server;
 pub mod signal;
 
@@ -33,9 +35,9 @@ pub use crate::control_plane_types::{
 };
 
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost, ScopedHostHooks,
-    ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name, encode_rgba_png, filter_nodes,
-    settle_runtime, snapshot_cursor, snapshot_tree,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost, ReadbackPixels,
+    ScopedHostHooks, ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name,
+    encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor, snapshot_tree,
 };
 pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
@@ -52,8 +54,8 @@ pub use protocol::{
     DesktopScreenshotResult, DevToolsNavigateRequest, DevToolsNavigateResponse,
     DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec,
     DndPayloadSpec, GestureOutcome, GestureRequest, HoverOutcome, HoverRequest, InspectDiagnostic,
-    InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse,
-    PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
+    InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, PerfDiffAction,
+    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
     PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfBucket,
     PerfTlsfSummary, PerfVramBudgetDto, PerfVramCategorySummaryDto, PerfVramResourceDto,
     PerfVramResourcesQuery, PerfVramResourcesResponse, PerfVramStagingBreakdownDto,
@@ -61,6 +63,24 @@ pub use protocol::{
     ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
     TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,
     decode_base64, encode_base64,
+};
+pub use render_protocol::{
+    ERR_CODE_CAPTURE_ABORTED_DEVICE_LOST, ERR_CODE_CAPTURE_ABORTED_RESIZE,
+    ERR_CODE_CAPTURE_EXPIRED, ERR_CODE_CAPTURE_TIMEOUT, ERR_CODE_CAPTURE_WINDOW_MISMATCH,
+    ERR_CODE_EVENT_NOT_FOUND, ERR_CODE_INCLUDE_DEVTOOLS_FORBIDDEN, ERR_CODE_PIXEL_OUT_OF_BOUNDS,
+    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, ERR_CODE_WINDOW_NOT_RENDERABLE,
+    RENDER_CAPTURE_SUMMARY_MAX_BYTES, RENDER_INSPECT_PRIMITIVES_MAX_LIMIT,
+    RENDER_LIST_EVENTS_MAX_LIMIT, RENDER_PIXEL_HISTORY_MAX_ENTRIES, RENDER_READBACK_INLINE_MAX_DIM,
+    RenderCaptureApiRequest, RenderCaptureEntryDto, RenderCaptureModeTarget,
+    RenderCaptureSummaryResponse, RenderDiagnosticModeTarget, RenderDiffCapturesRequest,
+    RenderDiffCapturesResponse, RenderEpochDto, RenderErrorPayload, RenderEventPipelineDto,
+    RenderEventSummaryDto, RenderExternalResourceDto, RenderIndirectCommandDto,
+    RenderInspectEventRequest, RenderInspectEventResponse, RenderListCapturesResponse,
+    RenderListEventsRequest, RenderListEventsResponse, RenderPassBriefDto, RenderPassDiffDto,
+    RenderPixelHistoryEntryDto, RenderPixelHistoryRequest, RenderPixelHistoryResponse,
+    RenderPrimitiveDto, RenderPrimitivePageDto, RenderReadbackFormat, RenderReadbackStatsDto,
+    RenderReadbackTargetRequest, RenderReadbackTargetResponse, RenderRtSnapshotDto,
+    RenderSetDiagnosticModeRequest, RenderSetDiagnosticModeResponse,
 };
 pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
@@ -450,6 +470,10 @@ impl ControlPlaneGateway {
             mcp_registry: Arc::clone(&mcp_registry),
             mcp_policy,
             mcp_dispatcher,
+            capture_window_index: Mutex::new(HashMap::new()),
+            undocked_devtools_hosts: Mutex::new(HashMap::new()),
+            last_focused_window: Mutex::new(None),
+            cross_device_http: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
         mcp_registry
@@ -588,6 +612,34 @@ impl ControlPlaneGateway {
         self.state.mcp_policy.update(|policy| {
             *policy = next_policy;
         });
+        self.state.cross_device_http.store(
+            matches!(
+                settings.transport,
+                crate::mcp_settings::McpTransportMode::CrossDeviceHttp
+            ),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// 显式切换跨设备 HTTP 暴露状态（供测试与多端传输适配器联动 `png_path` 隐私防线）。
+    pub fn set_cross_device_http(&self, enabled: bool) {
+        self.state
+            .cross_device_http
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    /// 绑定独立（Undocked）DevTools 窗口与其所属宿主窗口，确保 `window: "focused"` 自动回退到宿主窗。
+    pub fn bind_undocked_devtools_host(&self, devtools_window_id: u64, host_window_id: u64) {
+        if let Ok(mut guard) = self.state.undocked_devtools_hosts.lock() {
+            guard.insert(devtools_window_id, host_window_id);
+        }
+    }
+
+    /// 解除独立（Undocked）DevTools 窗口与宿主窗口的绑定关系。
+    pub fn unbind_undocked_devtools_host(&self, devtools_window_id: u64) {
+        if let Ok(mut guard) = self.state.undocked_devtools_hosts.lock() {
+            guard.remove(&devtools_window_id);
+        }
     }
 
     /// 注册唤醒回调函数，收到控制面请求时立即唤醒 UI 事件循环。
@@ -673,6 +725,9 @@ impl ControlPlaneGateway {
 
     /// 标记指定窗口获得焦点（同时清除其余窗口的焦点标记）。
     pub fn set_focused_window(&self, window_id: u64) {
+        if let Ok(mut guard) = self.state.last_focused_window.lock() {
+            *guard = Some(window_id);
+        }
         let changed = {
             let mut guard = self.state.windows.lock().expect("windows lock poisoned");
             let mut updated = false;
@@ -696,6 +751,10 @@ impl ControlPlaneGateway {
             let mut guard = self.state.windows.lock().expect("windows lock poisoned");
             guard.remove(&window_id).is_some()
         };
+        self.state.forget_window_captures(window_id);
+        if let Ok(mut guard) = self.state.undocked_devtools_hosts.lock() {
+            guard.retain(|&dt_id, &mut host_id| dt_id != window_id && host_id != window_id);
+        }
         if removed {
             let _ = self.sync_manifest();
         }
@@ -1642,3 +1701,6 @@ fn refresh_virtual_desktop_frames<A: Application>(
         }
     }
 }
+
+#[cfg(test)]
+mod render_mcp_1502_tests;

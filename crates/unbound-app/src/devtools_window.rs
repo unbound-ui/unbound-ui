@@ -76,8 +76,8 @@ pub struct DevToolsWindowSurface {
     title: String,
     scene_generation: u64,
     swapchain_dirty: bool,
-    /// 当前独立窗口预留槽位所绑定的宿主纹理目标与代次（用于防 UAF 同步解绑）。
-    bound_preview_target: Option<VramPreviewTargetKey>,
+    /// 当前独立窗口双预览槽位所绑定的宿主纹理目标与代次（用于防 UAF 同步解绑）。
+    bound_preview_slots: [Option<PreviewSlotTargetKey>; 2],
     /// 最近一次同步至独立 DevTools 窗口的平台 IME 开关状态。
     ime_allowed: Option<bool>,
     /// 最近一次同步至独立 DevTools 窗口的平台 IME 光标物理像素区域。
@@ -99,6 +99,31 @@ pub struct VramPreviewTargetKey {
     pub slot_or_layer: u32,
     /// 宿主侧资源代次。
     pub generation: u64,
+}
+
+/// 独立 DevTools 窗口双预览槽位通用目标键（统一覆盖 VRAM 资源、截存锚点 RT 与离屏重放缓存）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PreviewSlotTargetKey {
+    /// 来自 VRAM 检查器的宿主外部纹理或图集页。
+    Vram(VramPreviewTargetKey),
+    /// 来自 `RenderCaptureStore` 截存的锚点 RT 快照。
+    CapturedRt {
+        /// 抓帧 ID。
+        capture_id: u64,
+        /// 快照下标。
+        snapshot_index: usize,
+        /// 图像视图原始句柄（防回收复用碰撞）。
+        view_raw: u64,
+    },
+    /// 来自冻结帧离屏重放缓存的输出纹理。
+    ReplayedTarget {
+        /// 抓帧 ID。
+        capture_id: u64,
+        /// 事件 ID。
+        event_id: u32,
+        /// 图像视图原始句柄。
+        view_raw: u64,
+    },
 }
 
 impl DevToolsWindowSurface {
@@ -174,7 +199,7 @@ impl DevToolsWindowSurface {
             title,
             scene_generation: 0,
             swapchain_dirty: false,
-            bound_preview_target: None,
+            bound_preview_slots: [None, None],
             ime_allowed: None,
             ime_cursor_area: None,
             last_host_sync_at: None,
@@ -188,40 +213,77 @@ impl DevToolsWindowSurface {
         self.window_id
     }
 
-    /// 返回当前独立窗口零拷贝预览绑定的宿主纹理目标（若未绑定则为空）。
+    /// 返回当前独立窗口零拷贝预览槽位 0 绑定的 VRAM 宿主纹理目标（兼容旧调用方）。
     #[must_use]
     pub const fn bound_preview_target(&self) -> Option<VramPreviewTargetKey> {
-        self.bound_preview_target
+        match self.bound_preview_slots[0] {
+            Some(PreviewSlotTargetKey::Vram(key)) => Some(key),
+            _ => None,
+        }
     }
 
-    /// 等待独立窗口自身全部在飞帧围栏完成后，将瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
+    /// 返回当前独立窗口双预览槽位绑定的宿主纹理目标快照。
+    #[must_use]
+    pub const fn bound_preview_slots(&self) -> [Option<PreviewSlotTargetKey>; 2] {
+        self.bound_preview_slots
+    }
+
+    /// 判断独立窗口是否存在任一已绑定的零拷贝预览槽位。
+    #[must_use]
+    pub const fn has_any_bound_preview(&self) -> bool {
+        self.bound_preview_slots[0].is_some() || self.bound_preview_slots[1].is_some()
+    }
+
+    /// 等待独立窗口自身全部在飞帧围栏完成后，将全部瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
     pub fn wait_all_in_flight_and_unbind_preview(&mut self) {
         let _ = self.renderer.wait_all_in_flight_and_unbind_preview();
-        self.bound_preview_target = None;
+        self.bound_preview_slots = [None, None];
     }
 
-    /// 同步独立窗口瞬态 `u_atlas_rgba` 外部槽位绑定：目标变化时绑定新视图，失活时等待在飞帧后解绑。
+    /// 同步独立窗口双预览槽位 `[0..2]` 的外部纹理绑定：
+    /// 任一旧槽位失活或目标变更时先经 `wait_all_in_flight_and_unbind_preview` 安全解绑（严禁 `vkDeviceWaitIdle`），
+    /// 再绑定全部新目标，确保双槽卷帘对比与 VRAM 预览零 UAF。
+    pub fn sync_preview_slot_bindings(
+        &mut self,
+        targets: [Option<(PreviewSlotTargetKey, unbound_gpu::vk::ImageView)>; 2],
+    ) -> [Option<u32>; 2] {
+        let desired_keys = [targets[0].map(|(k, _)| k), targets[1].map(|(k, _)| k)];
+        if desired_keys == self.bound_preview_slots {
+            return [self.renderer.preview_slot(0), self.renderer.preview_slot(1)];
+        }
+        let needs_unbind = self
+            .bound_preview_slots
+            .iter()
+            .zip(desired_keys.iter())
+            .any(|(cur, next)| cur.is_some() && cur != next);
+        if needs_unbind {
+            self.wait_all_in_flight_and_unbind_preview();
+        }
+        let mut bound = [None; 2];
+        for (idx, target) in targets.into_iter().enumerate() {
+            if let Some((key, view)) = target {
+                if self.bound_preview_slots[idx] != Some(key) {
+                    if let Ok(slot) = self.renderer.bind_preview_slot(idx, view) {
+                        self.bound_preview_slots[idx] = Some(key);
+                        bound[idx] = Some(slot);
+                    }
+                } else {
+                    bound[idx] = self.renderer.preview_slot(idx);
+                }
+            }
+        }
+        bound
+    }
+
+    /// 同步独立窗口瞬态 `u_atlas_rgba` 外部槽位 0 绑定（委托双槽实现保持向后兼容）。
     pub fn sync_vram_preview_binding(
         &mut self,
         target: Option<(VramPreviewTargetKey, unbound_gpu::vk::ImageView)>,
     ) -> Option<u32> {
-        match target {
-            Some((key, view)) => {
-                if self.bound_preview_target != Some(key) {
-                    let slot = self.renderer.bind_vram_preview_view(view).ok()?;
-                    self.bound_preview_target = Some(key);
-                    Some(slot)
-                } else {
-                    self.renderer.vram_preview_slot()
-                }
-            }
-            None => {
-                if self.bound_preview_target.is_some() {
-                    self.wait_all_in_flight_and_unbind_preview();
-                }
-                None
-            }
-        }
+        self.sync_preview_slot_bindings([
+            target.map(|(k, v)| (PreviewSlotTargetKey::Vram(k), v)),
+            None,
+        ])[0]
     }
 
     /// 返回独立 DevTools 窗口当前逻辑视口尺寸。
@@ -381,6 +443,12 @@ impl DevToolsWindowSurface {
         }
 
         let _ = self.renderer.write_theme_lut(theme_lut);
+        if frame.inspector_params.is_empty() {
+            self.renderer.clear_inspector_params();
+        } else {
+            self.renderer
+                .write_inspector_params(&frame.inspector_params);
+        }
         if !frame.atlas_uploads.is_empty() {
             self.atlases
                 .upload_batch(&self.renderer.gpu, &frame.atlas_uploads)

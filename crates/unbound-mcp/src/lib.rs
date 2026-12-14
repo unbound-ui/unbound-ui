@@ -22,8 +22,9 @@ pub use auth::{
 };
 pub use dispatcher::McpDispatcher;
 pub use http::{
-    DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_CONCURRENT_CONNECTIONS, DEFAULT_MAX_HEADER_BYTES,
-    DEFAULT_MAX_HEADERS, DEFAULT_READ_TIMEOUT, McpHttpConfig, McpHttpServer,
+    CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE, DEFAULT_MAX_BODY_BYTES,
+    DEFAULT_MAX_CONCURRENT_CONNECTIONS, DEFAULT_MAX_HEADER_BYTES, DEFAULT_MAX_HEADERS,
+    DEFAULT_READ_TIMEOUT, McpHttpConfig, McpHttpServer, is_cross_device_blocked_readback,
 };
 pub use policy::{McpCapabilityTier, McpPolicy, McpPolicyStore, ToolCallGuard};
 pub use protocol::{

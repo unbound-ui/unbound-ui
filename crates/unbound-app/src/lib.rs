@@ -108,7 +108,6 @@ pub mod exploded_view;
 pub mod floating_host;
 pub mod flyout;
 pub mod form;
-pub mod frame_capture;
 pub mod gesture;
 pub mod gesture_session;
 pub mod guest_bridge;
@@ -131,6 +130,7 @@ pub mod multi_window;
 pub mod multi_window_workspace_host;
 pub mod overlay_manager;
 pub mod path_picker_dialog;
+pub mod render_capture_store;
 pub use i18n::path_picker_labels;
 pub use path_picker_dialog::PathPickerDialogOptions;
 
@@ -261,12 +261,6 @@ pub use floating_host::{
     FloatingWindowSpec, compute_drag_proxy_rect, effective_policy,
 };
 pub use form::{FormBindingStore, FormMutator, WidgetValue};
-pub use frame_capture::{
-    CapturedPass, CapturedPrimitive, CapturedResourcePreview, DEFAULT_MAX_CAPTURED_PRIMITIVES,
-    DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS, FrameCaptureInput,
-    FrameCaptureSnapshot, OverdrawSummary, capture_frame_snapshot, classify_primitive_layer,
-    compute_overdraw_summary, prim_type_name,
-};
 pub use gesture::{
     DEFAULT_GESTURE_LEASE_TIMEOUT_MS, DockCandidateSnapshot, DragDiagnosticsSnapshot,
     DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot, GestureCancelReason,
@@ -321,6 +315,14 @@ pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry, PersistedUiStateSnapshot,
     ScrollPersistenceManager, ScrollRestoreTicket,
+};
+pub use render_capture_store::{
+    ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
+    DEFAULT_CAPTURE_TIMEOUT_MS, DEFAULT_TTL_SECS, MAX_BYTES as RENDER_CAPTURE_MAX_BYTES,
+    MAX_CAPTURE_TIMEOUT_MS, MAX_CAPTURES as RENDER_CAPTURE_MAX_CAPTURES, READBACK_POLL_INTERVAL_MS,
+    RenderCaptureError, RenderCaptureRequest, RenderCaptureStore, StoredRenderCapture,
+    WindowRenderability, default_private_capture_dir, default_private_vram_export_dir,
+    is_include_devtools_allowed,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
@@ -16069,6 +16071,12 @@ pub struct DevToolsUndockedFrame {
     pub vram_preview_binding: Option<unbound_devtools::VramPreviewBinding>,
     /// 预览纹理图元在 `primitives` 中的索引（供独立窗口回填瞬态 `u_atlas_rgba` 槽位）。
     pub vram_preview_primitive_index: Option<usize>,
+    /// 面板发射的 64B `GpuInspectorParams` 扩展参数表（供深度重映射与 HDR ToneMap 对称透传）。
+    pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
+    /// 双预览槽位逻辑绑定（`[0]` 主槽/左槽，`[1]` 对比副槽/右槽；供 `Frame` 与 `Vram` 共用）。
+    pub preview_slots: [Option<unbound_gpu::PreviewSlotBinding>; 2],
+    /// 双预览槽位 `PrimType::Image` 图元在 `primitives` 中的索引（供独立窗口回填真实 Bindless 槽位）。
+    pub preview_primitive_indices: [Option<usize>; 2],
 }
 
 /// 帧内零拷贝模糊图元回填目标：`(primitive_index, blur_source_key, optional_full_uv_p0_p1)`。
@@ -16239,6 +16247,16 @@ pub struct AppRuntime<A: Application> {
     devtools_pending_target_switch: Option<u64>,
     /// 停靠模式下本帧发射的 VRAM 预览图元回填目标：`(collector_primitive_idx, binding)`。
     pending_docked_vram_preview: Option<(usize, unbound_devtools::VramPreviewBinding)>,
+    /// 停靠模式下本帧发射的双预览槽位回填目标（`[0]` 主槽、`[1]` 副槽）。
+    pending_docked_preview_slots: [Option<(usize, unbound_gpu::PreviewSlotBinding)>; 2],
+    /// 最近一次在宿主侧成功绑定的双预览槽位 Bindless 槽号（供 `DevToolsSnapshot::frame_preview_slots` 回显）。
+    last_bound_frame_preview_slots: [Option<u32>; 2],
+    /// 当前选中像素的确定性 Pixel History 缓存（按 `(capture_id, [px, py])` 键入）。
+    frame_pixel_history_cache: Option<(u64, [u32; 2], Vec<unbound_gpu::PixelHistoryEntry>)>,
+    /// 待在下一 GPU 帧执行的 Pixel History 查询请求 `(capture_id, [px, py])`。
+    pending_frame_pixel_history: Option<(u64, [u32; 2])>,
+    /// `Frame` 面板画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
+    frame_last_canvas_click_ms: Option<u64>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
     pending_vram_export: Option<u64>,
     /// 进行中的 GPU 异步 Blit 纹理读回任务。
@@ -16252,8 +16270,14 @@ pub struct AppRuntime<A: Application> {
     /// VRAM 预览画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     vram_last_canvas_click_ms: Option<u64>,
     performance: PerformanceCollector,
+    /// 每窗独占写的渲染捕获仓库（完全独立于 `PerformanceCollector` 与 `TelemetryMode::Off`）。
+    render_captures: RenderCaptureStore,
+    /// 由控制面 `render_set_diagnostic_mode` 显式激活的主视口实时诊断模式覆盖（`None` 时回退 F12 面板状态）。
+    mcp_live_diagnostic_mode: Option<unbound_gpu::DiagnosticViewMode>,
     /// 本帧冻结的纯宿主图元数量（不含 F9 浮层、DevTools 高亮/面板等诊断覆盖层）。
     host_primitive_count: usize,
+    /// 本帧冻结的纯宿主毛玻璃后景数量（不含 F9 浮层与 DevTools 叠层）。
+    host_backdrop_count: usize,
     /// 本帧冻结的纯宿主字形实例数量（不含诊断覆盖层）。
     host_glyph_count: u32,
     /// 本帧已应用到宿主图元坐标的停靠偏移量（左侧停靠时非零，供单帧解剖归约回宿主内容坐标系）。
@@ -16589,6 +16613,11 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
             pending_docked_vram_preview: None,
+            pending_docked_preview_slots: [None, None],
+            last_bound_frame_preview_slots: [None, None],
+            frame_pixel_history_cache: None,
+            pending_frame_pixel_history: None,
+            frame_last_canvas_click_ms: None,
             pending_vram_export: None,
             active_vram_readback: None,
             active_vram_encode_rx: None,
@@ -16596,7 +16625,10 @@ impl<A: Application> AppRuntime<A> {
             vram_pan_last_pos: None,
             vram_last_canvas_click_ms: None,
             performance: PerformanceCollector::new(),
+            render_captures: RenderCaptureStore::new(),
+            mcp_live_diagnostic_mode: None,
             host_primitive_count: 0,
+            host_backdrop_count: 0,
             host_glyph_count: 0,
             last_host_offset: Vec2::ZERO,
             last_frame_cpu_timing: CpuStageTiming::default(),
@@ -17087,10 +17119,33 @@ impl<A: Application> AppRuntime<A> {
         self.allocator_stats_provider = provider;
     }
 
+    /// 只读访问本窗口独占的 [`RenderCaptureStore`]（完全独立于 `TelemetryMode::Off`）。
+    #[must_use]
+    pub const fn render_captures(&self) -> &RenderCaptureStore {
+        &self.render_captures
+    }
+
+    /// 可变访问本窗口独占的 [`RenderCaptureStore`]。
+    pub fn render_captures_mut(&mut self) -> &mut RenderCaptureStore {
+        &mut self.render_captures
+    }
+
     /// 返回本帧冻结的纯宿主图元数量（已排除 F9 浮层、DevTools 高亮与停靠面板）。
     #[must_use]
     pub const fn host_primitive_count(&self) -> usize {
         self.host_primitive_count
+    }
+
+    /// 返回本帧冻结的纯宿主毛玻璃后景数量（已排除 F9 浮层与 DevTools 叠层）。
+    #[must_use]
+    pub const fn host_backdrop_count(&self) -> usize {
+        self.host_backdrop_count
+    }
+
+    /// 返回最近一帧宿主内容区偏移（左侧停靠 DevTools 时非零，供像素历史扣除偏移）。
+    #[must_use]
+    pub const fn last_host_offset(&self) -> Vec2 {
+        self.last_host_offset
     }
 
     /// 返回本帧冻结的纯宿主图元切片（已排除诊断覆盖层，供单帧渲染解剖与隔离统计消费）。
@@ -17160,50 +17215,6 @@ impl<A: Application> AppRuntime<A> {
     pub fn collect_ram_ledger(&self) -> RamLedger {
         let provider = self.allocator_stats_provider.as_deref();
         collect_ram_ledger(self.framework_ram_breakdown(), provider)
-    }
-
-    /// 基于本帧冻结的纯宿主图元切片构建确定性单帧渲染解剖快照（零 GPU 读回）。
-    #[must_use]
-    pub fn capture_current_frame(
-        &self,
-        gpu_stats: unbound_gpu::FrameStats,
-        gpu_timing: Option<unbound_gpu::FrameTiming>,
-        incremental_upload: bool,
-        memory_ledger: unbound_gpu::GpuMemoryLedger,
-    ) -> FrameCaptureSnapshot {
-        let raw_primitives = self.host_primitives();
-        let offset = self.last_host_offset;
-        let normalized_primitives;
-        let primitives = if offset.x.abs() > 1e-4 || offset.y.abs() > 1e-4 {
-            // 左侧停靠下 `collector.primitives` 已平移 `+host_offset`，先归约回宿主内容坐标系
-            // `[0..ctx.viewport.x, 0..ctx.viewport.y]` 再执行剔除与 Overdraw 统计，避免后续高亮双重平移。
-            normalized_primitives = raw_primitives
-                .iter()
-                .map(|prim| {
-                    let mut adjusted = *prim;
-                    adjusted.local_pos[0] -= offset.x;
-                    adjusted.local_pos[1] -= offset.y;
-                    adjusted
-                })
-                .collect::<Vec<_>>();
-            normalized_primitives.as_slice()
-        } else {
-            raw_primitives
-        };
-        capture_frame_snapshot(FrameCaptureInput {
-            frame_id: self.frame_count,
-            viewport: [self.ctx.viewport.x, self.ctx.viewport.y],
-            primitives,
-            canvas_primitive_count: self.collector.canvas_primitive_count as usize,
-            node_spans: &self.collector.node_spans,
-            world: &self.world,
-            cpu_total_ms: self.last_frame_cpu_timing.total_ms(),
-            gpu_timing,
-            gpu_stats,
-            incremental_upload,
-            memory_ledger,
-            max_primitives: DEFAULT_MAX_CAPTURED_PRIMITIVES,
-        })
     }
 
     /// 将单帧真实遥测数据记录到采集器并同步至 [`AppContext`] 只读快照。
@@ -17276,7 +17287,6 @@ impl<A: Application> AppRuntime<A> {
             glyph_atlas_bytes,
         });
 
-        let mut cached_ledger: Option<unbound_gpu::GpuMemoryLedger> = None;
         // 仅在录制会话进行中，或 DevTools 打开并停留在需要内存/显存账本的面板时才执行 OS/驱动查询，
         // 避免空闲或常规浏览期间每 250ms 同步阻塞主线程。
         let devtools_open = self.inspector.enabled();
@@ -17300,7 +17310,6 @@ impl<A: Application> AppRuntime<A> {
                     .query_vram_telemetry(ledger.total_tracked_bytes());
                 self.performance
                     .update_vram_ledger(VramLedgerSnapshot::from_gpu(ledger, vram));
-                cached_ledger = Some(ledger);
             }
             self.performance.mark_memory_sampled(now_ms);
         }
@@ -17310,14 +17319,6 @@ impl<A: Application> AppRuntime<A> {
             renderer.export_tlsf_topology(&mut topology);
             self.performance.store_tlsf_topology(topology);
         }
-
-        if self.performance.take_frame_capture_request() {
-            let ledger =
-                cached_ledger.unwrap_or_else(|| renderer.memory_ledger(swapchain_vram_bytes));
-            let capture =
-                self.capture_current_frame(gpu_stats, gpu_timing, incremental_upload, ledger);
-            self.performance.store_frame_capture(capture);
-        }
     }
 
     /// 设置 VRAM PNG 导出目标目录（测试或宿主配置使用）。
@@ -17325,12 +17326,12 @@ impl<A: Application> AppRuntime<A> {
         self.vram_export_dir = dir;
     }
 
-    /// 返回当前生效的 VRAM PNG 导出目录（默认回退至系统临时目录 `unbound-ui-vram-exports`）。
+    /// 返回当前生效的 VRAM PNG 导出目录（默认收归用户私有目录 `<runtime_base>/render-captures/<pid>/vram-exports/`）。
     #[must_use]
     pub fn vram_export_dir_or_default(&self) -> std::path::PathBuf {
         self.vram_export_dir
             .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("unbound-ui-vram-exports"))
+            .unwrap_or_else(|| self.render_captures.default_vram_export_dir())
     }
 
     /// 查询当前是否存在排队或进行中的异步 VRAM PNG 导出任务。
@@ -17937,9 +17938,11 @@ impl<A: Application> AppRuntime<A> {
             })()
             .and_then(|bytes| {
                 if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    crate::render_capture_store::ensure_private_dir(parent)
+                        .map_err(|e| e.to_string())?;
                 }
-                std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+                crate::render_capture_store::write_private_file(&out_path, &bytes)
+                    .map_err(|e| e.to_string())?;
                 Ok(out_path)
             });
             let _ = tx.send(res);
@@ -18211,6 +18214,10 @@ impl<A: Application> AppRuntime<A> {
         let resize_settle_wake = self
             .resize_settle_deadline_ms
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
+        let render_capture_wake = self
+            .render_captures
+            .next_poll_deadline()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let discrete_anim_wake = self.animation_demand.borrow().discrete_wake_in();
         let loading_discrete_wake = self
             .active_content_animations
@@ -18223,6 +18230,7 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_wake,
             avoidance_anim_wake,
             resize_settle_wake,
+            render_capture_wake,
             discrete_anim_wake,
             loading_discrete_wake,
         ]
@@ -19187,6 +19195,11 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn scene(&self) -> &SceneCollector {
         &self.collector
+    }
+
+    /// 拆借只读场景收集器与可变渲染捕获仓库，供渲染主循环在零拷贝构造 `SceneUpload` 的同时驱动状态机。
+    pub fn scene_and_render_captures_mut(&mut self) -> (&SceneCollector, &mut RenderCaptureStore) {
+        (&self.collector, &mut self.render_captures)
     }
 
     /// 可变访问最近一帧的场景。
@@ -23046,6 +23059,7 @@ impl<A: Application> AppRuntime<A> {
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
         let host_ui_primitive_count = self.collector.primitives.len();
+        self.host_backdrop_count = self.collector.backdrops.len();
         let host_glyph_count_usize = self
             .collector
             .primitives
@@ -23348,7 +23362,7 @@ impl<A: Application> AppRuntime<A> {
                 let needs_element_tree = {
                     let dt = self.inspector.devtools();
                     self.debug_sanitizers
-                        || dt.pick_mode
+                        || dt.pick_mode.is_active()
                         || dt.show_layout_bounds
                         || dt.show_hit_regions
                         || matches!(
@@ -23372,6 +23386,7 @@ impl<A: Application> AppRuntime<A> {
                         needs_element_tree,
                     )
                 };
+                self.populate_frame_snapshot(&mut snapshot);
                 // 补充本帧已移出的宿主热区矩形（排除 DEBUG_LAYER 与 DevTools 自身键）；
                 // 未构建元素树时仅统计热区数量而不分配矩形向量。
                 let hit_region_count = if needs_element_tree {
@@ -23582,8 +23597,26 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
 
-                // 1. 发射画布高亮层：爆炸视图激活时拆分 3D 盒模型（尾部注入 3D 段）与 2D 投影标签（留 2D 叠加段）。
-                if exploded_active {
+                // 1. 发射 Z 65_000..=65_199 严格互斥零热区高亮叠层：
+                //    - Frame / PickMode::Pixel 抑制盒模型并在 65_016..=65_019 绘 Draw/Scissor 框、65_024..=65_029 绘物理像素十字准星与标牌；
+                //    - 爆炸视图激活时拆分 3D 盒模型（尾部注入 3D 段）与 2D 投影标签（留 2D 叠加段）；
+                //    - 常规 2D Elements / PickMode::Element 绘四层盒模型。
+                if self.inspector.is_frame_highlight_exclusive() {
+                    let highlight_out =
+                        self.inspector
+                            .emit_frame_highlight_overlay(&snapshot, host_offset, scale);
+                    let hl_payload_base = self.collector.payloads.len() as u32;
+                    self.collector.payloads.extend(highlight_out.payloads);
+                    for mut prim in highlight_out.primitives {
+                        if hl_payload_base != 0
+                            && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                        {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(hl_payload_base);
+                        }
+                        self.collector.primitives.push(prim);
+                    }
+                } else if exploded_active {
                     let projection = unbound_devtools::ExplodedHighlightProjection {
                         view_proj: self
                             .exploded_view
@@ -23666,6 +23699,7 @@ impl<A: Application> AppRuntime<A> {
                 // 2. 仅在停靠模式下于宿主窗口发射可交互 DevTools 面板（Z 65_200..=65_535）；
                 //    `Undocked` 独立窗口模式下宿主窗口仅渲染高亮叠层，面板由独立原生窗口负责渲染。
                 self.pending_docked_vram_preview = None;
+                self.pending_docked_preview_slots = [None, None];
                 if docked {
                     let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
                         &snapshot,
@@ -23685,8 +23719,17 @@ impl<A: Application> AppRuntime<A> {
                         &mut self.collector.payloads,
                         &mut self.collector.clips,
                         &mut regions,
+                        &mut self.collector.inspector_params,
                         &mut self.collector.focus_tree,
                         &mut self.focus,
+                    );
+                    crate::devtools_host::attach_frame_preview_inspector_params(
+                        self.inspector.devtools(),
+                        &merged.preview_slots,
+                        &merged.preview_primitive_indices,
+                        &self.collector.primitives,
+                        &mut self.collector.payloads,
+                        &mut self.collector.inspector_params,
                     );
                     self.devtools_docked_focused_rect = merged.focused_rect;
                     self.sync_focus_context();
@@ -23697,12 +23740,25 @@ impl<A: Application> AppRuntime<A> {
                     ) {
                         self.pending_docked_vram_preview = Some((abs_idx, binding));
                     }
+                    for slot_idx in 0..2 {
+                        if let (Some(abs_idx), Some(binding)) = (
+                            merged.preview_primitive_indices[slot_idx],
+                            merged.preview_slots[slot_idx].clone(),
+                        ) {
+                            self.pending_docked_preview_slots[slot_idx] = Some((abs_idx, binding));
+                        }
+                    }
 
                     self.inspector.set_last_frame_state(
                         snapshot,
                         merged.layout,
                         merged.tree_content_height,
                         merged.detail_content_height,
+                    );
+                    self.inspector.set_last_frame_metrics(
+                        merged.frame_layout,
+                        merged.frame_events_content_height,
+                        merged.frame_inspector_content_height,
                     );
                     self.inspector.set_last_scroll_areas(merged.scroll_areas);
                     self.inspector.sync_emitted_panel_state(
@@ -29324,7 +29380,7 @@ impl<A: Application> AppRuntime<A> {
                     return;
                 }
             }
-            if self.inspector.devtools().pick_mode {
+            if self.inspector.devtools().pick_mode.is_active() {
                 self.ctx.hovered = None;
                 self.ctx.hovered_ancestors.clear();
                 self.ctx.pressed = None;

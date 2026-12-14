@@ -2,7 +2,7 @@
 
 ## 状态
 
-已采纳（2026-12-07）
+已采纳（2026-12-07）；决策 1、5、6 已由 ADR-0116 修订升级（2026-12-14）
 
 ## 背景
 
@@ -17,10 +17,10 @@
 
 ## 决策
 
-### 1. DevTools 顶层多 Tab 注册表与 F9 轻浮层共存
+### 1. DevTools 顶层多 Tab 注册表与 F9 轻浮层共存（ADR-0116 修订）
 
-- 将 DevTools 顶层扩展为可扩展的一级面板体系（`DevToolsPanel::Elements` | `DevToolsPanel::Performance`），并在 `Performance` 面板内提供三大二级子视图：`Timeline`、`MemoryVram` 与 `FrameCapture`。
-- `F9` 独立轻量性能浮层（`PerformanceMonitor`）与 `F12` / `Ctrl+Shift+I` DevTools 保持热键与生命周期完全正交：二者共享同一份运行时采集数据，但互不抢占显隐状态；仅打开 DevTools 的 `Elements` 面板时绝不激活性能采集。
+- DevTools 顶层一级面板体系已演进为 5 Tab 注册表（`DevToolsPanel::ALL = [Elements, Console, Performance, Frame, Vram]`，详见 ADR-0116）：原寄生于 `Performance` 下的 `PerformanceSubView::FrameCapture` 已正式删除并升格为独立顶层 `Frame`（中文 `帧调试`）面板，`Performance` 面板保留 `Timeline`、`MemoryVram` 二级子视图及「Capture Frame →」快捷跳转按钮。
+- `F9` 独立轻量性能浮层（`PerformanceMonitor`）与 `F12` / `Ctrl+Shift+I` DevTools 保持热键与生命周期完全正交：二者共享同一份运行时采集数据，但互不抢占显隐状态；仅打开 DevTools 的 `Elements`、`Console`、`Frame` 或 `Vram` 面板时绝不激活 `TelemetryConsumer::DevToolsPerf` 持续性能采集。
 
 ### 2. 三档按需采集契约（`Off` / `Live` / `Recording`）与多消费者位掩码解耦
 
@@ -40,14 +40,14 @@
 - 跨平台 RAM 账本（`RamLedger` + `sample_process_ram()`）严守零重依赖与无全局分配器侵入红线：Windows 经 `GetProcessMemoryInfo`（`PROCESS_MEMORY_COUNTERS_EX`）、Linux 经 `/proc/self/status`（严禁读取高开销 `smaps`）采样；框架不声明 `#[global_allocator]`，仅通过可选 `AllocatorStatsProvider` trait 允许宿主按需注入堆分配器统计。
 - 所有驱动或平台相关指标统一使用 `MetricAvailability::{Available, Unavailable { reason }}` 显式表达可用性：无头环境、CPU 软光栅（Lavapipe / SwiftShader）、缺少 `VK_EXT_memory_budget` 扩展或未注入分配器时，必须显式返回 `Unavailable { reason }`，绝不将不可用静默伪造为 `0` 或 `Available`。
 
-### 5. 语义级单帧渲染解剖而非底层 Vulkan API 拦截
+### 5. GPU 真实观测内核与语义穿透混合架构（ADR-0116 取代原纯 CPU 估算）
 
-- `FrameCaptureSnapshot` 采用**纯 CPU 语义级快照**路线（零 GPU 读回、零 Vulkan Layer / API 拦截）：直接消费冻结后的宿主图元切片、Pass 图层边界、`UiWorld` 节点源码位置与 `GpuMemoryLedger`，生成 Pass 摘要、有界截断的图元明细、CPU 瓦片网格 Overdraw 热力图（默认 `32×18`）与显存资源分类预览。
-- 该设计保证在 L2 无头环境、L3 离屏环境与真机桌面环境下均具备 100% 确定性与零驱动阻塞，且支持从单帧图元一键反查源码位置或跳转至 DevTools `Elements` 对应节点。
+- 原基于纯 CPU 图元占比线性估算的 `FrameCaptureSnapshot`（`frame_capture.rs`）已由 **ADR-0116** 正式取代并清退：不再伪造 GPU Pass 耗时与 DrawCall，而是在引擎原生渲染管线内落地 `DynamicTimestampPool` + RAII `PassScope`、Indirect 256B 实发数异步回读、混合 RT 截存（硬顶 1080p `<= 64 MiB` / 4K `<= 96 MiB`）、冻结 `SceneUpload` 离屏按需重放、偶对齐 `2×2` Scissor 像素历史与 6 种懒加载诊断视图，同时保留从 Draw/Pixel 语义穿透反查 `UiWorld` 节点源码位置与跨面板跳转的能力。
+- 在无 GPU 的 L2 无头环境或不支持时间戳硬件上，GPU 耗时等硬件字段继续严守决策 4 诚实返回 `MetricAvailability::Unavailable` / `None`，绝不回退为 CPU 线性估算伪造值。
 
 ### 6. Control Plane 纯值非阻塞两段式录制、基线 Diff 与 DevTools 双向联动
 
-- Control Plane（HTTP / MCP / `ctl` CLI）暴露 7 组纯值协议能力：`PerfSnapshot`、`PerfMemory`、`PerfRecordStart`、`PerfRecordStop`、`PerfCaptureFrame`、`PerfDiff` 与 `DevToolsNavigate`。
+- Control Plane（HTTP / MCP / `ctl` CLI）保留 `PerfSnapshot`、`PerfMemory`、`PerfRecordStart`、`PerfRecordStop`、`PerfDiff` 与 `DevToolsNavigate`；原 `PerfCaptureFrame` 三端入口已由 ADR-0116 整删并升级为 8 个一等公民 `render_*` 两阶段下钻工具，同时 `DevToolsNavigate` 升级支持 `panel: "frame"` 及 `captureId`/`eventId`/`pixel` 联动定位。
 - 只读查询（`PerfSnapshot` / `PerfMemory`）严禁调用 `settle_runtime` 以防打破按需重绘静止态；性能录制采用非阻塞两段式（`start` -> 异步运行业务负载 -> `stop` 汇总），避免长阻塞 HTTP 请求卡死 UI 主线程。
 - `PerfDiff` 支持保存命名性能基线并执行确定性全量指标增量对比；`DevToolsNavigate` 直接同步 `DevToolsState` 的显隐、顶层面板、性能子视图与节点/图元高亮，打通 Agent 诊断与人工可视化审阅的双向闭环。
 

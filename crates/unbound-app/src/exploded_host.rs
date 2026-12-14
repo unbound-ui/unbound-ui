@@ -356,8 +356,12 @@ impl<A: Application> AppRuntime<A> {
                     self.exploded_view
                         .apply_hud_control(control, selected_layer, reduced);
                 if outcome.toggle_pick_mode && !self.devtools_policy.is_disabled() {
-                    let next_pick = !self.inspector.devtools().pick_mode;
-                    self.inspector.devtools_mut().pick_mode = next_pick;
+                    let next_pick = !self.inspector.devtools().pick_mode.is_element();
+                    self.inspector.devtools_mut().pick_mode = if next_pick {
+                        unbound_devtools::DevToolsPickMode::Element
+                    } else {
+                        unbound_devtools::DevToolsPickMode::Off
+                    };
                     if next_pick {
                         if !self.inspector.enabled() {
                             self.inspector.set_enabled(true);
@@ -554,7 +558,8 @@ impl<A: Application> AppRuntime<A> {
                 Some(DirtyFlags::PAINT)
             }
             PointerButton::Left
-                if self.current_modifiers.alt && !self.inspector.devtools().pick_mode =>
+                if self.current_modifiers.alt
+                    && !self.inspector.devtools().pick_mode.is_active() =>
             {
                 // Alt+左键：> 3px 轨道旋转，<= 3px 快捷拾取并展开 Elements 树而不点击宿主。
                 self.exploded_view.gesture = ExplodedCameraGesture::PendingAltLeft { start: pos };
@@ -683,7 +688,8 @@ impl<A: Application> AppRuntime<A> {
                     let _ = self.inspect_at(pos);
                     return Some(DirtyFlags::PAINT);
                 }
-                if self.exploded_view.is_frozen() || self.inspector.devtools().pick_mode {
+                if self.exploded_view.is_frozen() || self.inspector.devtools().pick_mode.is_active()
+                {
                     return Some(DirtyFlags::PAINT);
                 }
                 // 位移 <= 3px 的常规右键点击：以 3D 射线重放给宿主。
@@ -809,7 +815,8 @@ impl<A: Application> AppRuntime<A> {
         if !self.exploded_view.is_active() {
             return false;
         }
-        let picked = self.pick_exploded_inspector_node(pos, self.inspector.devtools().pick_mode);
+        let picked = self
+            .pick_exploded_inspector_node(pos, self.inspector.devtools().pick_mode.is_element());
         let next_key = picked.map(|(k, _)| k);
         let next_layer = picked.map(|(_, l)| l);
         if self.exploded_view.hovered_3d_node_key != next_key
@@ -1001,8 +1008,8 @@ impl<A: Application> AppRuntime<A> {
             if host_has_overlay {
                 return None;
             }
-            if self.inspector.devtools().pick_mode {
-                self.inspector.devtools_mut().pick_mode = false;
+            if self.inspector.devtools().pick_mode.is_active() {
+                self.inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Off;
                 let _ = self.inspector.clear_pick();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
@@ -1025,7 +1032,7 @@ impl<A: Application> AppRuntime<A> {
         if !self.exploded_view.is_active() {
             return;
         }
-        let pick_mode = self.inspector.devtools().pick_mode;
+        let pick_mode = self.inspector.devtools().pick_mode.is_element();
         self.exploded_view.sync_hud_state(pick_mode);
         let mut text_ctx = TextCtx {
             engine: &mut self.text_engine,

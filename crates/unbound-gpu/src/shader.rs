@@ -90,6 +90,28 @@ embedded!(
     "indirect_single.comp"
 );
 
+// 4 个独立懒编译诊断视图片元着色器（物理隔离，不并入常规 `all()` 19 项列表）。
+embedded!(
+    diag_overdraw_frag,
+    "diag_overdraw.frag",
+    "diag_overdraw.frag"
+);
+embedded!(
+    diag_wireframe_frag,
+    "diag_wireframe.frag",
+    "diag_wireframe.frag"
+);
+embedded!(
+    diag_clip_bounds_frag,
+    "diag_clip_bounds.frag",
+    "diag_clip_bounds.frag"
+);
+embedded!(
+    diag_opaque_core_frag,
+    "diag_opaque_core.frag",
+    "diag_opaque_core.frag"
+);
+
 /// 视频 YUV/HDR 转 RGBA8（sRGB 编码）计算着色器常量模块。
 pub const VIDEO_CONVERT_COMP: ShaderModule = ShaderModule {
     name: "video_convert.comp",
@@ -114,7 +136,7 @@ pub fn tile_atlas_blit() -> ShaderModule {
     TILE_ATLAS_BLIT_COMP
 }
 
-/// 所有着色器模块列表，用于校验与诊断。
+/// 所有常规着色器模块列表，用于校验与诊断（诊断视图片元着色器由 [`diagnostic_all`] 独立管理）。
 #[must_use]
 pub fn all() -> [ShaderModule; 24] {
     [
@@ -145,13 +167,24 @@ pub fn all() -> [ShaderModule; 24] {
     ]
 }
 
+/// 4 个独立诊断视图片元着色器列表（仅在诊断管线懒编译时使用）。
+#[must_use]
+pub fn diagnostic_all() -> [ShaderModule; 4] {
+    [
+        diag_overdraw_frag(),
+        diag_wireframe_frag(),
+        diag_clip_bounds_frag(),
+        diag_opaque_core_frag(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_module_has_a_valid_spirv_header() {
-        for m in all() {
+        for m in all().into_iter().chain(diagnostic_all()) {
             assert!(m.magic_ok(), "{} is not valid SPIR-V", m.name);
             assert!(
                 m.spirv.len() > 64,
@@ -164,7 +197,7 @@ mod tests {
 
     #[test]
     fn every_module_decodes_to_words() {
-        for m in all() {
+        for m in all().into_iter().chain(diagnostic_all()) {
             let words = m.words().unwrap_or_else(|e| panic!("{}: {e}", m.name));
             assert!(words.len() > 16, "{}", m.name);
             assert_eq!(words[0], 0x0723_0203, "{}", m.name);
@@ -178,6 +211,8 @@ mod tests {
         assert_ne!(cull().spirv, scatter().spirv);
         assert_ne!(sort_hist().spirv, sort_scatter().spirv);
         assert_ne!(blur_down().spirv, VIDEO_CONVERT_COMP.spirv);
+        assert_ne!(diag_overdraw_frag().spirv, diag_wireframe_frag().spirv);
+        assert_ne!(diag_clip_bounds_frag().spirv, diag_opaque_core_frag().spirv);
     }
 
     #[test]

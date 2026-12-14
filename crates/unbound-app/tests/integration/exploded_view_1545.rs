@@ -792,7 +792,7 @@ fn exploded_hud_z_slider_drag_not_swallowed_by_pick_mode() {
     rt.set_exploded_view_enabled(true);
     let _ = rt.frame(0.016);
 
-    rt.inspector_mut().devtools_mut().pick_mode = true;
+    rt.inspector_mut().devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
     let _ = rt.frame(0.016);
 
     let track = rt.exploded_view().last_hud_layout.z_slider_track_rect;
@@ -895,7 +895,7 @@ fn exploded_3d_pick_mode_hud_auto_open_and_no_uiworld_hitregion_fallback() {
     let _ = rt.pointer_down(pick_btn_center, PointerButton::Left);
     let _ = rt.pointer_up(pick_btn_center, PointerButton::Left);
     let _ = rt.frame(0.016);
-    assert!(rt.devtools_state().pick_mode);
+    assert!(rt.devtools_state().pick_mode.is_element());
     assert!(rt.inspector().enabled());
 
     // 在 3D 视角下悬停到 Popup HitRegion（第 3 层）：必须走 3D 射线并命中 DIRECT_POPUP_KEY
@@ -923,7 +923,7 @@ fn exploded_3d_pick_mode_hud_auto_open_and_no_uiworld_hitregion_fallback() {
     let _ = rt.pointer_down(popup_screen, PointerButton::Left);
     let _ = rt.pointer_up(popup_screen, PointerButton::Left);
     assert_eq!(rt.devtools_state().selected_key, Some(DIRECT_POPUP_KEY));
-    assert!(!rt.devtools_state().pick_mode);
+    assert!(!rt.devtools_state().pick_mode.is_active());
     assert!(rt.inspector().enabled());
 
     let _ = rt.frame(0.016);

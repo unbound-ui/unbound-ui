@@ -1,16 +1,48 @@
-//! GPU 时间戳查询。
+//! GPU 时间戳查询与动态时间戳池（ADR-0116）。
 //!
-//! 设计文档中的验收表规定了 GPU 耗时预算——10 万个带阴影圆角画布节点 1.5 ms、
-//! 1 万条 Bézier 连接线 0.8 ms。未经过测量的预算只是空谈，因此渲染器通过时间戳
-//! 包围各阶段工作并报告真实耗时。
-//!
-//! 机制采用标准方式：`u64` 时间戳查询池、在目标区间前后调用 `vkCmdWriteTimestamp`，
-//! 再通过 `vkGetQueryPoolResults` 读回宿主可见内存。原始值为 GPU 时钟滴答数，
-//! 通过设备的 `timestampPeriod` 换算为纳秒。
+//! 机制采用按 `frames_in_flight` 隔离的 [`DynamicTimestampPool`]（单帧硬上限
+//! `MAX_QUERIES_PER_FRAME = 128`）：
+//! - 每帧精确记录实际写入的 `used_marks`，重置与无 `WAIT` 标志的 64 位读回仅覆盖
+//!   `0..used_marks`，彻底规避 Lavapipe 固定 128 槽的线性读回劣化；
+//! - 结合图形队列族 `timestamp_valid_bits` 执行位宽掩码与回绕差值换算；
+//! - 超出 128 槽时严禁 panic 或越界写入，安全截断剩余 GPU 时间戳并置
+//!   `timestamps_truncated = true`，同时完整保留逻辑事件树骨架；
+//! - 从同一棵 [`PassEventNode`] 真实事件树同源派生 F9 [`FrameTiming`]。
 
 use ash::vk;
 
+use crate::capture::{PassEventKind, PassEventNode, derive_frame_timing_from_events};
 use crate::device::{Gpu, GpuError};
+
+/// 单个在飞帧槽位允许写入的最大 GPU 时间戳标记数（`frames_in_flight = 2` 时总池 256 槽）。
+pub const MAX_QUERIES_PER_FRAME: u32 = 128;
+
+/// 计算带队列族有效位宽（`timestamp_valid_bits`）掩码与回绕保护的原始滴答差值。
+///
+/// - `valid_bits == 0`：硬件不支持时间戳，返回 `None`；
+/// - `valid_bits >= 64`：64 位计数器不会在常规帧间隔回绕，若 `end < start` 视为倒退异常返回 `None`；
+/// - `1..64`：按 `(1 << valid_bits) - 1` 掩码计算无符号回绕差值。
+#[must_use]
+pub const fn timestamp_tick_delta(start: u64, end: u64, valid_bits: u32) -> Option<u64> {
+    if valid_bits == 0 {
+        return None;
+    }
+    if valid_bits >= 64 {
+        return end.checked_sub(start);
+    }
+    let mask = (1u64 << valid_bits) - 1;
+    Some((end & mask).wrapping_sub(start & mask) & mask)
+}
+
+/// 将两个原始时间戳滴答值换算为毫秒耗时。
+#[must_use]
+pub fn timestamp_elapsed_ms(start: u64, end: u64, valid_bits: u32, period_ns: f32) -> Option<f32> {
+    if period_ns <= 0.0 || !period_ns.is_finite() {
+        return None;
+    }
+    let delta = timestamp_tick_delta(start, end, valid_bits)?;
+    Some((delta as f64 * f64::from(period_ns) / 1_000_000.0) as f32)
+}
 
 /// 单帧按阶段拆分的 GPU 耗时。
 ///
@@ -72,34 +104,115 @@ impl FrameTiming {
     }
 }
 
-/// 按在飞帧槽位轮转的纯状态跟踪器，用于零阻塞退役槽位时间戳管理与单元测试。
-#[derive(Clone, Debug)]
-pub struct TimestampSlotTracker {
-    slot_count: usize,
-    enabled: bool,
-    recorded: Vec<bool>,
-    last_timing: Option<FrameTiming>,
+/// 退役帧槽位读回结果：同时携带解析后的真实事件树、截断状态与同源派生的 [`FrameTiming`]。
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetiredTimingFrame {
+    /// 本帧实际写入并读回的时间戳槽位数（`0..=128`）。
+    pub used_marks: u32,
+    /// 本帧是否因超 `128` 槽安全截断了部分 GPU 时间戳。
+    pub timestamps_truncated: bool,
+    /// 硬件是否支持时间戳查询。
+    pub timestamp_supported: bool,
+    /// 原始 64 位时间戳数组（长度等于实际读回的 `used_marks`）。
+    pub raw_ticks: Vec<u64>,
+    /// 已回填 `gpu_ms` 的真实 `PassScope` 事件树。
+    pub events: Vec<PassEventNode>,
+    /// 由 `events` 100% 同源派生的 F9 `FrameTiming`。
+    pub frame_timing: Option<FrameTiming>,
 }
 
-impl TimestampSlotTracker {
-    /// 创建拥有 `slot_count` 个在飞帧槽位的状态跟踪器（默认关闭）。
-    #[must_use]
-    pub fn new(slot_count: usize) -> Self {
+/// 单个在飞帧槽位的纯状态记录（同时用于无 GPU 单元测试与真实池管理）。
+#[derive(Clone, Debug, Default)]
+struct DynamicSlotState {
+    /// 上一次在该槽位实际写入的时间戳数（用于下一轮按需精准重置 `0..prev_used_marks`）。
+    dirty_marks: u32,
+    /// 本帧当前已写入的时间戳数（`0..=MAX_QUERIES_PER_FRAME`）。
+    used_marks: u32,
+    /// 是否发生过超 `MAX_QUERIES_PER_FRAME` 的安全截断。
+    truncated: bool,
+    /// 是否已完成至少一次全槽初始化重置（仅不支持 `hostQueryReset` 的回退路径需要）。
+    initialized: bool,
+    /// 是否存在已录制且尚未读回的退役查询。
+    pending_readback: bool,
+    /// 本帧录制的逻辑 `PassScope` 事件树骨架。
+    events: Vec<PassEventNode>,
+}
+
+/// 按 `frames_in_flight` 隔离的动态时间戳查询池（彻底取代固定 6 槽 `TimestampRing`）。
+#[derive(Debug)]
+pub struct DynamicTimestampPool {
+    pool: vk::QueryPool,
+    max_queries_per_frame: u32,
+    period_ns: f32,
+    valid_bits: u32,
+    timestamp_supported: bool,
+    enabled: bool,
+    slots: Vec<DynamicSlotState>,
+    last_timing: Option<FrameTiming>,
+    last_retired: Option<RetiredTimingFrame>,
+}
+
+impl DynamicTimestampPool {
+    /// 创建按 `slot_count` 隔离、单帧上限 `MAX_QUERIES_PER_FRAME`（128）的动态时间戳池。
+    ///
+    /// 当设备支持 `hostQueryReset` 时，构造期一次性重置全池，此后每帧仅按 `0..prev_used_marks`
+    /// 动态重置已脏槽位，避免无谓的 128 槽全量重置开销。
+    ///
+    /// # Errors
+    /// 当底层 Vulkan 查询池创建失败时返回 [`GpuError::Vulkan`]。
+    pub fn new(gpu: &Gpu, slot_count: usize) -> Result<Self, GpuError> {
         let count = slot_count.max(1);
-        Self {
-            slot_count: count,
-            enabled: false,
-            recorded: vec![false; count],
-            last_timing: None,
+        let max_queries_per_frame = MAX_QUERIES_PER_FRAME;
+        let total = (count as u32).saturating_mul(max_queries_per_frame);
+        let timestamp_supported = gpu.timestamp_supported();
+        let pool = if timestamp_supported {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(total);
+            let created =
+                unsafe { gpu.device.create_query_pool(&info, None) }.map_err(GpuError::Vulkan)?;
+            if gpu.features.host_query_reset {
+                // SAFETY: 查询池刚创建且未被任何命令缓冲区引用，一次性清零所有槽位。
+                unsafe {
+                    gpu.device.reset_query_pool(created, 0, total);
+                }
+            }
+            created
+        } else {
+            vk::QueryPool::null()
+        };
+
+        let mut slots = vec![DynamicSlotState::default(); count];
+        if gpu.features.host_query_reset {
+            for s in &mut slots {
+                s.initialized = true;
+            }
         }
+
+        Ok(Self {
+            pool,
+            max_queries_per_frame,
+            period_ns: gpu.properties.limits.timestamp_period,
+            valid_bits: gpu.families.timestamp_valid_bits,
+            timestamp_supported,
+            enabled: false,
+            slots,
+            last_timing: None,
+            last_retired: None,
+        })
     }
 
-    /// 切换按需计时开关；关闭时立即清空已录制标记与缓存耗时，保证零残留与零查询开销。
+    /// 启停动态时间戳与事件树采集；关闭时清空缓存并确保零查询/零重置。
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
-            self.recorded.fill(false);
+            for s in &mut self.slots {
+                s.pending_readback = false;
+                s.events.clear();
+                s.truncated = false;
+            }
             self.last_timing = None;
+            self.last_retired = None;
         }
     }
 
@@ -109,227 +222,301 @@ impl TimestampSlotTracker {
     }
 
     #[must_use]
-    pub const fn last_timing(&self) -> Option<FrameTiming> {
-        self.last_timing
-    }
-
-    /// 槽位 `slot` 是否存在已录制且尚未读回的退役查询。
-    #[must_use]
-    pub fn has_pending_readback(&self, slot: usize) -> bool {
-        self.enabled && self.recorded.get(slot).copied().unwrap_or(false)
-    }
-
-    /// 标记槽位 `slot` 已在本帧录制时间戳。
-    pub fn mark_recorded(&mut self, slot: usize) {
-        if self.enabled {
-            if let Some(flag) = self.recorded.get_mut(slot) {
-                *flag = true;
-            }
-        }
-    }
-
-    /// 消费槽位 `slot` 的退役读回结果；返回最新有效 [`FrameTiming`]。
-    pub fn finish_readback(
-        &mut self,
-        slot: usize,
-        timing: Option<FrameTiming>,
-    ) -> Option<FrameTiming> {
-        if let Some(flag) = self.recorded.get_mut(slot) {
-            *flag = false;
-        }
-        if let Some(t) = timing {
-            self.last_timing = Some(t);
-        }
-        self.last_timing
-    }
-
-    /// 返回槽位总数。
-    #[must_use]
-    pub const fn slot_count(&self) -> usize {
-        self.slot_count
-    }
-}
-
-/// 按 `frames_in_flight` 槽位隔离的按需非阻塞 GPU 时间戳查询环（ADR-0071）。
-#[derive(Debug)]
-pub struct TimestampRing {
-    pool: vk::QueryPool,
-    marks_per_slot: u32,
-    period: f32,
-    tracker: TimestampSlotTracker,
-    last_raw: Vec<u64>,
-}
-
-impl TimestampRing {
-    /// 创建可容纳 `slot_count` 个在飞帧、每帧 `marks_per_slot` 个标记的查询环。
-    ///
-    /// # Errors
-    /// 查询池创建失败时返回 [`GpuError::Vulkan`]。
-    pub fn new(gpu: &Gpu, slot_count: usize, marks_per_slot: u32) -> Result<Self, GpuError> {
-        let slots = slot_count.max(1);
-        let marks = marks_per_slot.max(1);
-        let total = (slots as u32).saturating_mul(marks);
-        let info = vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(total);
-        let pool =
-            unsafe { gpu.device.create_query_pool(&info, None) }.map_err(GpuError::Vulkan)?;
-        Ok(Self {
-            pool,
-            marks_per_slot: marks,
-            period: gpu.properties.limits.timestamp_period,
-            tracker: TimestampSlotTracker::new(slots),
-            last_raw: Vec::new(),
-        })
-    }
-
-    /// 启停按需 GPU 时间戳采集。关闭时不再录制任何查询并清空缓存结果。
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.tracker.set_enabled(enabled);
-        if !enabled {
-            self.last_raw.clear();
-        }
+    pub const fn is_timestamp_supported(&self) -> bool {
+        self.timestamp_supported
     }
 
     #[must_use]
-    pub const fn is_enabled(&self) -> bool {
-        self.tracker.is_enabled()
+    pub const fn max_queries_per_frame(&self) -> u32 {
+        self.max_queries_per_frame
+    }
+
+    #[must_use]
+    pub const fn valid_bits(&self) -> u32 {
+        self.valid_bits
     }
 
     #[must_use]
     pub const fn last_timing(&self) -> Option<FrameTiming> {
-        self.tracker.last_timing()
+        self.last_timing
     }
 
-    /// 在目标槽位围栏已完成（帧已退役）的前提下，零阻塞读回该槽位时间戳。
-    ///
-    /// 仅当监测已开启且该槽位曾录制过查询时才访问 Vulkan；若驱动返回 `VK_NOT_READY`
-    /// 则直接沿用上一帧缓存值，绝不阻塞热路径。
-    pub fn try_read_retired(&mut self, gpu: &Gpu, slot: usize) -> Option<FrameTiming> {
-        if !self.tracker.has_pending_readback(slot) {
-            return self.tracker.last_timing();
-        }
-        let first = (slot as u32).saturating_mul(self.marks_per_slot);
-        let mut raw = vec![0u64; self.marks_per_slot as usize];
-        let result = unsafe {
-            gpu.device.get_query_pool_results(
-                self.pool,
-                first,
-                &mut raw,
-                vk::QueryResultFlags::TYPE_64,
-            )
-        };
-        match result {
-            Ok(()) => {
-                let timing = FrameTiming::from_ticks(&raw, self.period);
-                self.last_raw = raw;
-                self.tracker.finish_readback(slot, timing)
-            }
-            Err(vk::Result::NOT_READY) => self.tracker.last_timing(),
-            Err(_) => self.tracker.finish_readback(slot, None),
-        }
+    #[must_use]
+    pub fn last_retired(&self) -> Option<&RetiredTimingFrame> {
+        self.last_retired.as_ref()
     }
 
-    /// 重置指定槽位并写入起始标记（仅在启用时执行）。
+    /// 开始录制目标帧槽位：仅对上一轮实际写脏的 `0..dirty_marks` 执行按需重置。
     ///
     /// # Safety
-    /// 调用方须保证 `cmd` 处于录制状态、属于 `gpu`，且 `slot` 对应前序帧已退役。
+    /// 调用方须保证 `cmd` 处于录制状态、属于 `gpu`，且 `slot` 对应前序帧围栏已退役。
     pub unsafe fn begin_slot(
         &mut self,
         gpu: &Gpu,
         cmd: vk::CommandBuffer,
         slot: usize,
     ) -> Result<(), GpuError> {
-        if !self.tracker.is_enabled() {
+        if !self.enabled {
             return Ok(());
         }
-        let first = (slot as u32).saturating_mul(self.marks_per_slot);
-        if gpu.features.host_query_reset {
-            unsafe {
-                gpu.device
-                    .reset_query_pool(self.pool, first, self.marks_per_slot)
+        let slot_idx = slot % self.slots.len();
+        let state = &mut self.slots[slot_idx];
+        let first = (slot_idx as u32).saturating_mul(self.max_queries_per_frame);
+
+        if self.timestamp_supported && self.pool != vk::QueryPool::null() {
+            let reset_count = if !state.initialized {
+                state.initialized = true;
+                self.max_queries_per_frame
+            } else {
+                state.dirty_marks
             };
-        } else {
-            unsafe {
-                gpu.device
-                    .cmd_reset_query_pool(cmd, self.pool, first, self.marks_per_slot);
+            if reset_count > 0 {
+                if gpu.features.host_query_reset {
+                    // SAFETY: 目标槽位前序帧已退役，仅重置上一轮实际写入的 `0..reset_count` 槽位。
+                    unsafe {
+                        gpu.device.reset_query_pool(self.pool, first, reset_count);
+                    }
+                } else {
+                    // SAFETY: 命令缓冲区处于录制状态且在后续时间戳写入之前执行重置。
+                    unsafe {
+                        gpu.device
+                            .cmd_reset_query_pool(cmd, self.pool, first, reset_count);
+                    }
+                }
             }
         }
-        unsafe {
-            gpu.device.cmd_write_timestamp(
-                cmd,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                self.pool,
-                first,
-            );
-        }
-        self.tracker.mark_recorded(slot);
+
+        state.dirty_marks = 0;
+        state.used_marks = 0;
+        state.truncated = false;
+        state.pending_readback = true;
+        state.events.clear();
         Ok(())
     }
 
-    /// 向指定槽位写入阶段时间戳标记（关闭时为空操作）。
+    /// 尝试向当前槽位写入一个 GPU 时间戳标记；若已达 `MAX_QUERIES_PER_FRAME`（128）则安全截断。
+    ///
+    /// 返回槽位内局部标记索引（`0..128`）；关闭、硬件不支持或超限时返回 `None`，严禁 panic。
     ///
     /// # Safety
     /// 调用方须保证 `cmd` 处于录制状态且属于 `gpu`。
-    pub unsafe fn write_at(
-        &self,
+    pub unsafe fn write_mark(
+        &mut self,
         gpu: &Gpu,
         cmd: vk::CommandBuffer,
         slot: usize,
-        mark_index: u32,
         stage: vk::PipelineStageFlags,
-    ) {
-        if !self.tracker.is_enabled() || mark_index >= self.marks_per_slot {
-            return;
+    ) -> Option<u32> {
+        if !self.enabled || !self.timestamp_supported || self.pool == vk::QueryPool::null() {
+            return None;
         }
-        let query = (slot as u32)
-            .saturating_mul(self.marks_per_slot)
-            .saturating_add(mark_index);
+        let slot_idx = slot % self.slots.len();
+        let state = &mut self.slots[slot_idx];
+        if state.used_marks >= self.max_queries_per_frame {
+            state.truncated = true;
+            return None;
+        }
+        let local_mark = state.used_marks;
+        state.used_marks += 1;
+        state.dirty_marks = state.dirty_marks.max(state.used_marks);
+        let query = (slot_idx as u32)
+            .saturating_mul(self.max_queries_per_frame)
+            .saturating_add(local_mark);
+        // SAFETY: `query` 严格在 `[first, first + max_queries_per_frame)` 范围内且已重置。
         unsafe {
             gpu.device.cmd_write_timestamp(cmd, stage, self.pool, query);
         }
+        Some(local_mark)
     }
 
-    /// 阻塞读回指定槽位（供离屏基准测试 `read_gpu_ms` / `read_frame_timing` 复用）。
+    /// 向指定帧槽位的逻辑事件树追加节点（即使时间戳已超 128 槽截断，仍完整保留事件树骨架）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Vulkan command recording and capture context forward multiple borrowed handles and metadata"
+    )]
+    pub(crate) fn push_event(
+        &mut self,
+        slot: usize,
+        parent_id: Option<u32>,
+        name: String,
+        kind: PassEventKind,
+        start_mark: Option<u32>,
+        primitive_start: u32,
+        primitive_count: u32,
+    ) -> u32 {
+        let slot_idx = slot % self.slots.len();
+        let state = &mut self.slots[slot_idx];
+        let event_id = state.events.len() as u32;
+        state.events.push(PassEventNode {
+            event_id,
+            parent_id,
+            name,
+            kind,
+            start_mark,
+            end_mark: None,
+            gpu_ms: None,
+            primitive_start,
+            primitive_count,
+            indirect: None,
+            rt_snapshot_indices: Vec::new(),
+        });
+        event_id
+    }
+
+    /// 为已入栈事件补填结束时间戳槽位。
+    pub(crate) fn finish_event(&mut self, slot: usize, event_id: u32, end_mark: Option<u32>) {
+        let slot_idx = slot % self.slots.len();
+        if let Some(ev) = self.slots[slot_idx].events.get_mut(event_id as usize) {
+            ev.end_mark = end_mark;
+        }
+    }
+
+    /// 将截存锚点 RT 索引关联至指定事件节点。
+    pub(crate) fn attach_rt_snapshot(&mut self, slot: usize, event_id: u32, snapshot_index: usize) {
+        let slot_idx = slot % self.slots.len();
+        if let Some(ev) = self.slots[slot_idx].events.get_mut(event_id as usize) {
+            ev.rt_snapshot_indices.push(snapshot_index);
+        }
+    }
+
+    /// 查询指定槽位当前已写入的 `used_marks` 数量。
+    #[must_use]
+    pub fn slot_used_marks(&self, slot: usize) -> u32 {
+        self.slots
+            .get(slot % self.slots.len())
+            .map_or(0, |s| s.used_marks)
+    }
+
+    /// 查询指定槽位是否发生过超限截断。
+    #[must_use]
+    pub fn slot_truncated(&self, slot: usize) -> bool {
+        self.slots
+            .get(slot % self.slots.len())
+            .is_some_and(|s| s.truncated)
+    }
+
+    /// 在目标槽位围栏已完成（帧已退役）的前提下，零阻塞按 `0..used_marks` 读回时间戳与事件树。
+    ///
+    /// 严格不传入 `VK_QUERY_RESULT_WAIT_BIT`；若驱动返回 `VK_NOT_READY` 则保持缓存值不阻塞。
+    pub fn try_read_retired(&mut self, gpu: &Gpu, slot: usize) -> Option<RetiredTimingFrame> {
+        self.read_slot_internal(gpu, slot, false).ok().flatten()
+    }
+
+    /// 阻塞按 `0..used_marks` 读回指定槽位（供离屏测试与 `read_frame_timing` / `read_gpu_ms` 复用）。
     ///
     /// # Errors
-    /// 读取查询池失败时返回 [`GpuError::Vulkan`]。
-    pub fn read_slot_blocking(&mut self, gpu: &Gpu, slot: usize) -> Result<FrameTiming, GpuError> {
-        let first = (slot as u32).saturating_mul(self.marks_per_slot);
-        let mut raw = vec![0u64; self.marks_per_slot as usize];
-        unsafe {
-            gpu.device.get_query_pool_results(
-                self.pool,
-                first,
-                &mut raw,
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-            )
-        }
-        .map_err(GpuError::Vulkan)?;
-        let timing = FrameTiming::from_ticks(&raw, self.period).unwrap_or_default();
-        self.last_raw = raw;
-        self.tracker.finish_readback(slot, Some(timing));
-        Ok(timing)
+    /// 当底层 Vulkan 查询池读取失败时返回 [`GpuError::Vulkan`]。
+    pub fn read_slot_blocking(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+    ) -> Result<Option<RetiredTimingFrame>, GpuError> {
+        self.read_slot_internal(gpu, slot, true)
     }
 
-    /// 读回最近一次原始时间戳中任意两点的差值（毫秒）。
-    #[must_use]
-    pub fn last_elapsed_ms(&self, from: usize, to: usize) -> Option<f32> {
-        let start = self.last_raw.get(from).copied()?;
-        let end = self.last_raw.get(to).copied()?;
-        if end < start {
-            return None;
+    fn read_slot_internal(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        blocking: bool,
+    ) -> Result<Option<RetiredTimingFrame>, GpuError> {
+        if !self.enabled {
+            return Ok(None);
         }
-        Some((end - start) as f32 * self.period / 1_000_000.0)
+        let slot_idx = slot % self.slots.len();
+        if !self.slots[slot_idx].pending_readback {
+            return Ok(self.last_retired.clone());
+        }
+
+        let used_marks = self.slots[slot_idx].used_marks;
+        let truncated = self.slots[slot_idx].truncated;
+        let first = (slot_idx as u32).saturating_mul(self.max_queries_per_frame);
+
+        let raw_ticks =
+            if self.timestamp_supported && self.pool != vk::QueryPool::null() && used_marks > 0 {
+                let mut raw = vec![0u64; used_marks as usize];
+                let flags = if blocking {
+                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT
+                } else {
+                    vk::QueryResultFlags::TYPE_64
+                };
+                // SAFETY: 仅请求实际写入的 `0..used_marks`，规避固定 128 槽线性读回开销。
+                let res = unsafe {
+                    gpu.device
+                        .get_query_pool_results(self.pool, first, &mut raw, flags)
+                };
+                match res {
+                    Ok(()) => raw,
+                    Err(vk::Result::NOT_READY) if !blocking => {
+                        return Ok(self.last_retired.clone());
+                    }
+                    Err(err) if blocking => {
+                        self.slots[slot_idx].pending_readback = false;
+                        return Err(GpuError::Vulkan(err));
+                    }
+                    Err(_) => {
+                        self.slots[slot_idx].pending_readback = false;
+                        return Ok(self.last_retired.clone());
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+
+        let mut events = self.slots[slot_idx].events.clone();
+        resolve_event_gpu_ms(&mut events, &raw_ticks, self.valid_bits, self.period_ns);
+        let frame_timing = derive_frame_timing_from_events(&events);
+
+        self.slots[slot_idx].pending_readback = false;
+        if let Some(t) = frame_timing {
+            self.last_timing = Some(t);
+        }
+        let retired = RetiredTimingFrame {
+            used_marks,
+            timestamps_truncated: truncated,
+            timestamp_supported: self.timestamp_supported,
+            raw_ticks,
+            events,
+            frame_timing,
+        };
+        self.last_retired = Some(retired.clone());
+        Ok(Some(retired))
     }
 
     /// 销毁底层查询池。
     pub fn destroy(&self, gpu: &Gpu) {
-        unsafe { gpu.device.destroy_query_pool(self.pool, None) };
+        if self.pool != vk::QueryPool::null() {
+            // SAFETY: 调用方保证设备已无在飞命令缓冲区引用该查询池。
+            unsafe { gpu.device.destroy_query_pool(self.pool, None) };
+        }
     }
 }
 
-/// GPU 时间戳查询池。
+/// 根据读回的原始 64 位时间戳切片，为事件树中每个节点的 `gpu_ms` 回填实测毫秒数。
+pub fn resolve_event_gpu_ms(
+    events: &mut [PassEventNode],
+    raw_ticks: &[u64],
+    valid_bits: u32,
+    period_ns: f32,
+) {
+    for ev in events {
+        ev.gpu_ms = match (ev.start_mark, ev.end_mark) {
+            (Some(s), Some(e)) => {
+                let start = raw_ticks.get(s as usize).copied();
+                let end = raw_ticks.get(e as usize).copied();
+                match (start, end) {
+                    (Some(sv), Some(ev_tick)) => {
+                        timestamp_elapsed_ms(sv, ev_tick, valid_bits, period_ns)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+    }
+}
+
+/// 轻量级单次 GPU 时间戳作用域（供独立基准工具与 SDF 管线测试复用）。
 #[derive(Debug)]
 pub struct TimestampScope {
     pool: vk::QueryPool,
@@ -338,9 +525,6 @@ pub struct TimestampScope {
     /// 每个时间戳滴答对应的纳秒数。
     period: f32,
     /// 最近一次读回的原始 GPU 滴答值。
-    ///
-    /// 原始值以 `u64` 保留：它们是 10^18 量级的绝对时间戳，若先转为 `f32` 毫秒
-    /// 会把本模块旨在测量的微小时间差完全舍入丢失。
     raw: Vec<u64>,
 }
 
@@ -372,12 +556,6 @@ impl TimestampScope {
 
     /// 重置查询池中的所有时间戳。
     ///
-    /// 当 `hostQueryReset` 可用时在宿主端执行重置：录制在命令缓冲区内的重置
-    /// 可能与随后的写入发生竞态，驱动有权对两者重排序。
-    ///
-    /// 若设备不支持该特性，则必须将重置命令录制到命令缓冲区中以保证顺序先于
-    /// 后续时间戳写入，此时请调用 [`Self::reset_in_command_buffer`]。
-    ///
     /// # Errors
     /// 当宿主端无法重置查询池时返回 [`GpuError::UnsupportedFeatures`]。
     pub fn reset(&self, gpu: &Gpu) -> Result<(), GpuError> {
@@ -392,9 +570,6 @@ impl TimestampScope {
 
     /// 在命令缓冲区内录制查询池重置命令。
     ///
-    /// 这是不支持 `hostQueryReset` 设备上的回退方案：重置必须先于后续时间戳写入，
-    /// 唯有录制进命令缓冲区才能保证该顺序。
-    ///
     /// # Safety
     /// 命令缓冲区必须处于录制状态、属于 `gpu`，且尚未包含针对本查询池的时间戳。
     pub unsafe fn reset_in_command_buffer(&self, gpu: &Gpu, cmd: vk::CommandBuffer) {
@@ -406,9 +581,6 @@ impl TimestampScope {
     }
 
     /// 向命令缓冲区写入一个时间戳。
-    ///
-    /// 管线阶段决定时间戳的采样时机。此处刻意避免使用 `ALL_COMMANDS`：
-    /// 它会强制排空整条命令缓冲区，使标记失去定位慢速阶段的作用。
     ///
     /// # Safety
     /// 命令缓冲区必须处于录制状态且属于 `gpu`。
@@ -444,8 +616,6 @@ impl TimestampScope {
 
     /// 读回所有时间戳。
     ///
-    /// 返回以任意零点为基准的毫秒时间戳。
-    ///
     /// # Errors
     /// 当无法获取查询结果时返回 [`GpuError::Vulkan`]。
     pub fn read(&mut self, gpu: &Gpu) -> Result<Vec<f32>, GpuError> {
@@ -464,10 +634,6 @@ impl TimestampScope {
     }
 
     /// 计算两个时间戳之间经过的毫秒数。
-    ///
-    /// 差值在原始 64 位滴答上完成，仅将*差值*转换为浮点数。
-    ///
-    /// 若该对时间戳未测量或结果不可用则返回 `None`。
     #[must_use]
     pub fn elapsed_ms(&self, from: usize, to: usize) -> Option<f32> {
         let start = self.raw.get(from).copied()?;
@@ -499,8 +665,6 @@ impl TimestampScope {
     }
 
     /// 最近一次读回的时间戳值（毫秒）。
-    ///
-    /// 该值为绝对值且数值很大，仅作调试参考；测量时间段请使用 [`Self::elapsed_ms`]。
     #[must_use]
     pub fn values(&self) -> Vec<f32> {
         self.raw
@@ -548,7 +712,6 @@ mod tests {
 
     #[test]
     fn a_large_absolute_timestamp_does_not_swallow_the_difference() {
-        // 绝对 GPU 时间戳约为 10^18 滴答；直接用 `f32` 会把 2 毫秒的差值完全舍入掉。
         let base = 1_794_370_484_994_390_592u64;
         let scope = scope(vec![base, base + 2_000_000, base + 4_000_000]);
         assert_eq!(scope.elapsed_ms(0, 1), Some(2.0));
@@ -573,30 +736,62 @@ mod tests {
     }
 
     #[test]
-    fn slot_tracker_respects_on_demand_enable_and_retired_readback() {
-        let mut tracker = TimestampSlotTracker::new(2);
-        assert!(!tracker.is_enabled());
-        assert_eq!(tracker.last_timing(), None);
-        tracker.mark_recorded(0);
-        assert!(!tracker.has_pending_readback(0));
+    fn timestamp_tick_delta_masks_and_wraps_for_sub_64bit_counters() {
+        // valid_bits == 0 表示硬件不支持时间戳。
+        assert_eq!(timestamp_tick_delta(10, 20, 0), None);
+        // 32 位计数器回绕：从 0xFFFF_FF00 走到 0x0000_0100 应为 0x200 滴答。
+        assert_eq!(
+            timestamp_tick_delta(0xFFFF_FF00, 0x0000_0100, 32),
+            Some(0x200)
+        );
+        // 高位噪声被 valid_bits 掩码剥离。
+        assert_eq!(
+            timestamp_tick_delta(0xDEAD_0000_0000_0010, 0xBEEF_0000_0000_0030, 36),
+            Some(0x20)
+        );
+        // 64 位倒退应安全返回 None。
+        assert_eq!(timestamp_tick_delta(100, 90, 64), None);
+        assert_eq!(timestamp_elapsed_ms(1000, 3_001_000, 64, 1.0), Some(3.0));
+        assert_eq!(timestamp_elapsed_ms(1000, 3_001_000, 64, 0.0), None);
+    }
 
-        tracker.set_enabled(true);
-        assert!(tracker.is_enabled());
-        tracker.mark_recorded(0);
-        assert!(tracker.has_pending_readback(0));
-        assert!(!tracker.has_pending_readback(1));
-
-        let sample = FrameTiming {
-            total_ms: 3.2,
-            graphics_ms: 3.2,
-            ..FrameTiming::default()
-        };
-        assert_eq!(tracker.finish_readback(0, Some(sample)), Some(sample));
-        assert!(!tracker.has_pending_readback(0));
-        assert_eq!(tracker.last_timing(), Some(sample));
-
-        tracker.set_enabled(false);
-        assert!(!tracker.is_enabled());
-        assert_eq!(tracker.last_timing(), None);
+    #[test]
+    fn resolve_event_gpu_ms_handles_truncated_marks_without_dropping_skeleton() {
+        let mut events = vec![
+            PassEventNode {
+                event_id: 0,
+                parent_id: None,
+                name: "FrameRoot".to_string(),
+                kind: PassEventKind::FrameRoot,
+                start_mark: Some(0),
+                end_mark: Some(1),
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 10,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+            PassEventNode {
+                event_id: 1,
+                parent_id: Some(0),
+                name: "TruncatedPass".to_string(),
+                kind: PassEventKind::UiPass {
+                    pass_index: 0,
+                    min_z: 0,
+                    max_z: 0,
+                },
+                start_mark: Some(127),
+                end_mark: None,
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 10,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+        ];
+        let raw = vec![100u64, 2_100_100u64];
+        resolve_event_gpu_ms(&mut events, &raw, 64, 1.0);
+        assert!((events[0].gpu_ms.expect("root ms") - 2.1).abs() < 1e-4);
+        assert_eq!(events[1].gpu_ms, None);
     }
 }

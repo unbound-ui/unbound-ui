@@ -624,7 +624,10 @@ impl BlurTargets {
                 desc.width,
                 desc.height,
                 vk_format,
-                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+                // ADR-0083 限定修订：引擎内部瞬态 BlurTargets 追加 TRANSFER_SRC，供 Inspect 按需截存。
+                vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::TRANSFER_SRC,
                 false,
             )?
         };

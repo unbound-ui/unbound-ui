@@ -2,7 +2,7 @@
 
 ## 状态
 
-已采纳（2026-12-08）
+已采纳（2026-12-08）；决策 3 由 ADR-0116 追加内部瞬态 RT 限定注记（2026-12-14）
 
 ## 背景
 
@@ -41,7 +41,8 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
 - **零拷贝预览与非阻塞读回分离**：
   - DevTools UI 纹理缩略图直接复用现有 Bindless 纹理槽与 UV 矩形进行零拷贝 GPU 采样渲染，不产生额外读回缓冲。
   - 当用户主动请求导出 PNG 或像素吸管读回时，`Renderer::submit_texture_readback` 通过轻量离屏采样 Blit（复用 `Pipelines::graphics_for_format(..., vk::Format::R8G8B8A8_UNORM)`，支持整页或裁切区域、`ImageChannelMask`、`IMAGE_FLAG_DISABLE_ALPHA`、`IMAGE_FLAG_LINEAR_SOURCE` 与 `IMAGE_FLAG_ROTATE_CCW90`）绘制到临时 `RGBA8_UNORM`（`COLOR_ATTACHMENT | TRANSFER_SRC`）目标，随后执行 `cmd_copy_image_to_buffer` 拷贝至临时 host-visible staging buffer，提交独立围栏并立即返回 `TextureReadbackJob`；调用方通过非阻塞 `Renderer::poll_texture_readback`（`vkGetFenceStatus`）轮询回收像素与临时 GPU 资源。
-  - 全程**零改动**运行时纹理的 `ImageUsageFlags`，且对于不可直接采样的资源（如 `Depth`、`Swapchain`、Linear Staging Buffer）在 L1 快照中诚实标注 `previewable = false` 与 `VramUnsampleableReason`。
+  - 全程**零改动**运行时业务纹理、图集页与外部/视频纹理的 `ImageUsageFlags`，且对于不可直接采样的资源（如 `Depth`、`Swapchain`、Linear Staging Buffer）在 L1 快照中诚实标注 `previewable = false` 与 `VramUnsampleableReason`。
+  - **ADR-0116 显式限定注记**：为支撑内置渲染管线帧调试器在 `Inspect` 单帧精确截存深度与模糊中间目标，显式限定允许仅对引擎内部 3 类瞬态渲染目标（`DepthAttachment`、`CustomViewport` 深度图、`BlurTargets`）追加 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，且仅在 `Inspect` 单帧对应 Pass `end_rendering` 后即时执行截存拷贝；业务纹理与全部图集（`GlyphAtlas`/`IconAtlas`/`TileAtlasPool`/`Bc7AssetPool`）及外部/视频纹理继续严守零改动 `ImageUsageFlags` 红线，平台 Swapchain 缺少 `TRANSFER_SRC` 时改由 `Inspect` 单帧临时离屏 Color 镜像 + `cmd_blit_image` 兜底。
 
 ## 备选方案对比
 

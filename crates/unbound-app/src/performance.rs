@@ -4,7 +4,7 @@
 //! - **三档按需采集态（[`TelemetryMode`]）**：
 //!   - `Off`：无任何活跃消费者且未录制 -> `is_active() == false`、关闭 GPU 时间戳、跳过每帧深拷贝与 OS 探测；
 //!   - `Live`：任一消费者活跃（`F9_HUD` / `DEVTOOLS_PERF` / `CONTROL_PLANE`）-> 非阻塞 GPU 时间戳 + CPU 五阶段计时 + `>= 250ms` 节流 RAM/VRAM 水位探测；
-//!   - `Recording`：显式 `start_recording()` 激活 -> 记录录制区间样本、掉帧尖峰、按需导出 [`TlsfTopologySnapshot`] 与 [`FrameCaptureSnapshot`]；
+//!   - `Recording`：显式 `start_recording()` 激活 -> 记录录制区间样本、掉帧尖峰与按需导出 [`TlsfTopologySnapshot`]；
 //! - 区分「单帧实际工作耗时（`work_ms`）」与「呈现间隔（`interval_ms`）」，过滤超过 [`IDLE_WAKE_THRESHOLD_MS`]（`250 ms`）的按需重绘休眠唤醒；
 //! - 维护 120 帧滑动窗口与 [`DISPLAY_THROTTLE_MS`]（`150 ms`）数字读数防抖，同时保证曲线逐帧记录；
 //! - 提供命名基线保存与确定性增量对比（[`compute_performance_diff`]）；
@@ -22,9 +22,8 @@ use unbound_widgets::{
 };
 
 pub use unbound_widgets::{
-    DroppedFrameSpike, FrameCaptureSnapshot, PerformanceBaselineSample, PerformanceDiffReport,
-    PerformanceMetricDelta, PerformanceRecordingSummary, RamLedger, TelemetryMode,
-    VramLedgerSnapshot,
+    DroppedFrameSpike, PerformanceBaselineSample, PerformanceDiffReport, PerformanceMetricDelta,
+    PerformanceRecordingSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
 };
 
 /// 超过该呈现间隔（毫秒）即判定为按需重绘空闲休眠唤醒，不计入卡顿尖峰与 1% Low。
@@ -394,8 +393,6 @@ pub struct PerformanceCollector {
     snapshot: PerformanceSnapshot,
     recording: Option<RecordingSession>,
     last_recording_summary: Option<PerformanceRecordingSummary>,
-    frame_capture_requested: bool,
-    latest_frame_capture: Option<FrameCaptureSnapshot>,
     tlsf_topology_requested: bool,
     latest_tlsf_topology: Option<TlsfTopologySnapshot>,
     latest_ram_ledger: RamLedger,
@@ -437,8 +434,6 @@ impl PerformanceCollector {
             snapshot: PerformanceSnapshot::default(),
             recording: None,
             last_recording_summary: None,
-            frame_capture_requested: false,
-            latest_frame_capture: None,
             tlsf_topology_requested: false,
             latest_tlsf_topology: None,
             latest_ram_ledger: RamLedger::default(),
@@ -503,24 +498,19 @@ impl PerformanceCollector {
 
     /// 开启一次性能录制会话并立即切入 [`TelemetryMode::Recording`] 态。
     ///
-    /// 同时自动登记一次按需单帧渲染解剖与 TLSF 拓扑导出请求。
+    /// 同时自动登记一次按需 TLSF 拓扑导出请求。
     pub fn start_recording(&mut self, label: Option<String>, now_ms: f64) {
         let mut session = RecordingSession::new(label, now_ms, self.budget_ms);
         session.note_ram_bytes(self.latest_ram_ledger.working_set_bytes);
         session.note_vram_bytes(self.latest_vram_ledger.tracked_total_bytes());
         self.recording = Some(session);
-        self.frame_capture_requested = true;
         self.tlsf_topology_requested = true;
     }
 
     /// 停止当前性能录制会话并返回结构化摘要；若当前未在录制则返回 `None`。
     pub fn stop_recording(&mut self, now_ms: f64) -> Option<PerformanceRecordingSummary> {
         let session = self.recording.take()?;
-        let summary = session.finish(
-            now_ms,
-            self.latest_frame_capture.is_some(),
-            self.latest_tlsf_topology.is_some(),
-        );
+        let summary = session.finish(now_ms, false, self.latest_tlsf_topology.is_some());
         self.last_recording_summary = Some(summary.clone());
         Some(summary)
     }
@@ -535,27 +525,6 @@ impl PerformanceCollector {
     #[must_use]
     pub const fn last_recording_summary(&self) -> Option<&PerformanceRecordingSummary> {
         self.last_recording_summary.as_ref()
-    }
-
-    /// 登记一次按需单帧渲染解剖采集请求（由渲染主循环在下一帧消费）。
-    pub fn request_frame_capture(&mut self) {
-        self.frame_capture_requested = true;
-    }
-
-    /// 取出并重置挂起的单帧渲染解剖采集请求。
-    pub fn take_frame_capture_request(&mut self) -> bool {
-        core::mem::take(&mut self.frame_capture_requested)
-    }
-
-    /// 写回最近一次单帧渲染解剖快照。
-    pub fn store_frame_capture(&mut self, capture: FrameCaptureSnapshot) {
-        self.latest_frame_capture = Some(capture);
-    }
-
-    /// 只读访问最近一次单帧渲染解剖快照。
-    #[must_use]
-    pub const fn latest_frame_capture(&self) -> Option<&FrameCaptureSnapshot> {
-        self.latest_frame_capture.as_ref()
     }
 
     /// 登记一次按需 TLSF 持久池拓扑快照导出请求。
@@ -976,7 +945,6 @@ mod tests {
         collector.start_recording(Some("scroll_test".to_owned()), 200.0);
         assert_eq!(collector.mode(), TelemetryMode::Recording);
         assert!(collector.is_recording());
-        assert!(collector.take_frame_capture_request());
         assert!(collector.take_tlsf_topology_request());
         collector.set_consumer_active(TelemetryConsumer::ControlPlane, false);
         assert_eq!(collector.mode(), TelemetryMode::Recording);

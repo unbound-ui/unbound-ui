@@ -264,7 +264,7 @@ fn devtools_pick_mode_selects_without_passthrough_or_self_pick() {
     harness.key_tap(AppKey::Character('c'), ctrl_shift());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
-    assert!(harness.runtime().devtools_state().pick_mode);
+    assert!(harness.runtime().devtools_state().pick_mode.is_active());
 
     // 1. 鼠标悬停到页面左侧按钮：inspector().picked() 必须命中该按钮。
     let _ = harness.runtime_mut().pointer_move(btn_center);
@@ -305,7 +305,7 @@ fn devtools_pick_mode_selects_without_passthrough_or_self_pick() {
         harness.runtime().devtools_state().selected_key,
         Some(TARGET_BTN_KEY)
     );
-    assert!(!harness.runtime().devtools_state().pick_mode);
+    assert!(!harness.runtime().devtools_state().pick_mode.is_active());
     assert_eq!(
         harness.runtime().state().left_clicks,
         0,
@@ -919,7 +919,7 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
     rt.pointer_down(pick_btn, PointerButton::Left);
     rt.pointer_up(pick_btn, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
-    assert!(rt.devtools_state().pick_mode);
+    assert!(rt.devtools_state().pick_mode.is_active());
 
     rt.pointer_move(btn_center);
     assert_eq!(rt.cursor(), CursorKind::Crosshair);

@@ -5,10 +5,7 @@
 
 use std::cmp::Ordering;
 
-use unbound_gpu::data::{
-    BlendMode, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, IMAGE_FLAG_LINEAR_SOURCE,
-    PrimFlags, PrimType, SubElement,
-};
+use unbound_gpu::data::{ExternalTextureFilter, GpuPrimitiveInstance};
 use unbound_gpu::device::VramBudgetAvailability;
 use unbound_gpu::{
     GpuVramInventorySnapshot, VramCategory, VramResourceKind, VramResourceSummary, VramSubItem,
@@ -30,6 +27,10 @@ use super::emit::{
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::{emit_tlsf_block_map, format_bytes};
+use super::texture_inspector::{
+    TextureInspectorCaps, TextureInspectorKeys, TextureInspectorSource, TextureInspectorState,
+    emit_texture_inspector,
+};
 use super::widget_adapter::ellipsize_text_line;
 use super::{
     DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsDockSide, DevToolsSpanSection,
@@ -53,7 +54,7 @@ use unbound_widgets::alert::Severity;
 use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
-use unbound_widgets::primitive::{instance, outlined, surface};
+use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc,
@@ -94,7 +95,6 @@ const VRAM_OVERVIEW_HEIGHT_WIDE: f32 = 56.0;
 const VRAM_OVERVIEW_HEIGHT_NARROW: f32 = 72.0;
 const VRAM_CONTROLS_HEIGHT_WIDE: f32 = 32.0;
 const VRAM_CONTROLS_HEIGHT_NARROW: f32 = 64.0;
-const VRAM_PREVIEW_CTRL_HEIGHT: f32 = 28.0;
 const VRAM_PROPS_HEIGHT_WIDE: f32 = 168.0;
 const VRAM_PROPS_HEIGHT_NARROW: f32 = 128.0;
 const VRAM_LIST_HEADER_HEIGHT: f32 = 24.0;
@@ -107,8 +107,6 @@ const SUBITEM_SELECTED_BOX_RGBA: [u8; 4] = [245, 158, 11, 255];
 const BUDGET_WARN_RGBA: [u8; 4] = [245, 158, 11, 235];
 const BUDGET_CRIT_RGBA: [u8; 4] = [239, 68, 68, 235];
 const BUDGET_OK_RGBA: [u8; 4] = [34, 197, 94, 235];
-const CHECKER_A_RGBA: [u8; 4] = [44, 46, 52, 255];
-const CHECKER_B_RGBA: [u8; 4] = [60, 63, 70, 255];
 
 /// VRAM 预览画布向宿主传递的零拷贝纹理绑定逻辑描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1512,6 +1510,24 @@ pub(super) fn emit_vram_panel(
 
     let _ = build_visible_rows;
 
+    let preview_slot_0 = preview_binding.as_ref().map(|b| {
+        let res_meta = snapshot
+            .vram_inventory
+            .as_ref()
+            .and_then(|inv| inv.resources.iter().find(|r| r.id == b.resource_id));
+        unbound_gpu::PreviewSlotBinding {
+            slot_index: 0,
+            source: unbound_gpu::PreviewSlotSource::VramResource {
+                resource_id: b.resource_id,
+            },
+            bindless_slot: res_meta.and_then(|r| r.bindless_slot.or(r.layer_index)),
+            extent: res_meta.map_or((0, 0), |r| (r.width, r.height)),
+            is_depth: false,
+            uv_min: b.uv_min,
+            uv_max: b.uv_max,
+        }
+    });
+
     let focus_payload =
         super::emit::finalize_devtools_focus_payload(layout, state, &out, emitter.focus_payload);
     DevToolsPanelOutput {
@@ -1528,6 +1544,11 @@ pub(super) fn emit_vram_panel(
         context_menu_item_rects: Vec::new(),
         vram_preview_binding: preview_binding,
         vram_preview_primitive_index: preview_prim_idx,
+        preview_slots: [preview_slot_0, None],
+        preview_primitive_indices: [preview_prim_idx, None],
+        frame_events_content_height: 0.0,
+        frame_inspector_content_height: 0.0,
+        frame_layout: None,
         focus_payload,
     }
 }
@@ -3019,87 +3040,91 @@ fn emit_vram_preview_area(
     emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Rect, Option<VramPreviewBinding>, Option<usize>) {
-    let ctrl_h = VRAM_PREVIEW_CTRL_HEIGHT.min(area.size.y);
-    let ctrl_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, ctrl_h);
-    let canvas_rect = Rect::new(
-        area.origin.x,
-        area.origin.y + ctrl_h,
-        area.size.x,
-        (area.size.y - ctrl_h).max(0.0),
-    );
-
-    // 计算当前缩放系数（Fit 模式自动适配画布）。
     let tex_w = (res.width.max(1)) as f32;
     let tex_h = (res.height.max(1)) as f32;
-    let fit_zoom = if canvas_rect.size.x > 8.0 && canvas_rect.size.y > 8.0 {
-        let zx = (canvas_rect.size.x - 16.0) / tex_w;
-        let zy = (canvas_rect.size.y - 16.0) / tex_h;
-        zx.min(zy).clamp(0.1, 32.0)
-    } else {
-        1.0
-    };
-    let effective_zoom = if state.vram.fit_mode {
-        fit_zoom
-    } else {
-        state.vram.zoom.clamp(0.1, 32.0)
-    };
-    let use_nearest = effective_zoom >= 2.0;
+    let linear_source = vram_format_needs_linear_source(&res.format);
 
-    let ch_btn_rect = emit_vram_preview_controls(
-        ctrl_rect,
-        res,
-        effective_zoom,
-        use_nearest,
-        state,
+    let mut tex_state = TextureInspectorState::new();
+    tex_state.zoom = state.vram.zoom;
+    tex_state.fit_mode = state.vram.fit_mode;
+    tex_state.pan = state.vram.pan;
+    tex_state.channel = state.vram.channel;
+    tex_state.channel_dropdown_open = state.vram.channel_dropdown_open;
+    tex_state.checkerboard = state.vram.checkerboard;
+    tex_state.overlay_bounds = state.vram.overlay_bounds;
+    tex_state.export_state = state.vram.export_state.clone();
+
+    let source = TextureInspectorSource::VramResource {
+        resource_id: res.id,
+        bindless_slot: res.bindless_slot.or(res.layer_index),
+        extent: (res.width.max(1), res.height.max(1)),
+        is_linear: linear_source,
+        is_single_channel_r8: vram_format_is_single_channel_r8(&res.format),
+        uv_min: [0.0, 0.0],
+        uv_max: [1.0, 1.0],
+    };
+    let tex_keys = TextureInspectorKeys {
+        canvas: devtools_vram_preview_canvas_key(),
+        zoom_fit: devtools_vram_preview_fit_key(),
+        zoom_one_to_one: devtools_vram_preview_one_to_one_key(),
+        channel_key: devtools_vram_channel_key,
+        channel_dropdown: devtools_vram_channel_dropdown_key(),
+        checkerboard: devtools_vram_checkerboard_key(),
+        export_png: devtools_vram_export_png_key(),
+        overlay_bounds: Some(devtools_vram_overlay_bounds_key()),
+        depth_remap: None,
+        hdr_tonemap: None,
+        compare_toggle: None,
+        compare_handle: None,
+        diagnostic_mode: None,
+        diagnostic_surface: None,
+        crosshair_toggle: None,
+    };
+
+    let tex_res = emit_texture_inspector(
+        area,
+        TextureInspectorCaps::VRAM,
+        &tex_state,
+        Some(&source),
+        None,
+        &tex_keys,
+        state.hovered_key,
         strings,
         z_chrome,
+        z_content,
         z_chrome_text,
         out,
         emitter,
         tooltips,
     );
-
-    if canvas_rect.size.x <= 4.0 || canvas_rect.size.y <= 4.0 {
+    let ch_btn_rect = tex_res.channel_dropdown_btn_rect;
+    let canvas_rect = tex_res.canvas_rect;
+    let Some(preview_prim_idx) = tex_res.preview_primitive_indices[0] else {
         return (ch_btn_rect, canvas_rect, None, None);
-    }
+    };
 
-    out.primitives.push(outlined(
-        canvas_rect,
-        0.0,
-        Token::SURFACE_SUNKEN,
-        Token::DIVIDER,
-        1.0,
-        0.0,
-        z_content,
-    ));
-    out.sub_hits.push(
-        HitRegion::new(
-            devtools_vram_preview_canvas_key(),
-            DEBUG_LAYER,
-            u32::from(z_content + 1),
-            canvas_rect,
-        )
-        .with_cursor(CursorKind::Move),
-    );
-
+    let effective_zoom =
+        tex_state.effective_zoom(canvas_rect, (res.width.max(1), res.height.max(1)));
+    let filter = if effective_zoom >= 2.0 {
+        ExternalTextureFilter::Nearest
+    } else {
+        ExternalTextureFilter::Bilinear
+    };
     let draw_w = tex_w * effective_zoom;
     let draw_h = tex_h * effective_zoom;
     let cx = canvas_rect.origin.x + canvas_rect.size.x * 0.5 + state.vram.pan.x;
     let cy = canvas_rect.origin.y + canvas_rect.size.y * 0.5 + state.vram.pan.y;
     let full_tex_rect = Rect::new(cx - draw_w * 0.5, cy - draw_h * 0.5, draw_w, draw_h);
-
-    // 裁剪至画布视口。
     let clip_x0 = full_tex_rect.origin.x.max(canvas_rect.origin.x);
     let clip_y0 = full_tex_rect.origin.y.max(canvas_rect.origin.y);
     let clip_x1 = full_tex_rect.max().x.min(canvas_rect.max().x);
     let clip_y1 = full_tex_rect.max().y.min(canvas_rect.max().y);
-    let vis_w = (clip_x1 - clip_x0).max(0.0);
-    let vis_h = (clip_y1 - clip_y0).max(0.0);
-    if vis_w <= 1.0 || vis_h <= 1.0 {
-        return (ch_btn_rect, canvas_rect, None, None);
-    }
-    let vis_rect = Rect::new(clip_x0, clip_y0, vis_w, vis_h);
-
+    let vis_rect = Rect::new(
+        clip_x0,
+        clip_y0,
+        (clip_x1 - clip_x0).max(0.0),
+        (clip_y1 - clip_y0).max(0.0),
+    );
     let uv_min = [
         ((clip_x0 - full_tex_rect.origin.x) / draw_w).clamp(0.0, 1.0),
         ((clip_y0 - full_tex_rect.origin.y) / draw_h).clamp(0.0, 1.0),
@@ -3108,65 +3133,6 @@ fn emit_vram_preview_area(
         ((clip_x1 - full_tex_rect.origin.x) / draw_w).clamp(0.0, 1.0),
         ((clip_y1 - full_tex_rect.origin.y) / draw_h).clamp(0.0, 1.0),
     ];
-
-    if state.vram.checkerboard {
-        let cb_payload_idx = out.payloads.len() as u32;
-        out.payloads.push(GpuPayload::checkerboard(
-            [vis_rect.origin.x, vis_rect.origin.y],
-            8.0,
-            CHECKER_A_RGBA,
-            CHECKER_B_RGBA,
-        ));
-        let mut cb_prim = instance(
-            vis_rect,
-            [0.0; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Background,
-            z_content + 2,
-        );
-        cb_prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-            PrimType::RoundedRect,
-            BlendMode::Normal,
-            PrimFlags::with_sub(SubElement::Background, PrimFlags::CHECKERBOARD).bits(),
-        );
-        cb_prim.extra_payload_idx = cb_payload_idx;
-        out.primitives.push(cb_prim);
-    }
-
-    let (channel_mask, enable_alpha) = state.vram.channel.to_shader_params();
-    let filter = if use_nearest {
-        ExternalTextureFilter::Nearest
-    } else {
-        ExternalTextureFilter::Bilinear
-    };
-    let linear_source = vram_format_needs_linear_source(&res.format);
-    let mut img_payload =
-        GpuPayload::image_sampled(uv_min, uv_max, channel_mask, enable_alpha, filter, false);
-    if linear_source {
-        img_payload.flags |= IMAGE_FLAG_LINEAR_SOURCE;
-    }
-    let img_payload_idx = out.payloads.len() as u32;
-    out.payloads.push(img_payload);
-
-    let mut img_prim = instance(
-        vis_rect,
-        [0.0; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Image,
-        SubElement::Content,
-        z_content + 3,
-    );
-    img_prim.border_token_or_tex = res.bindless_slot.or(res.layer_index).unwrap_or(0);
-    img_prim.extra_payload_idx = img_payload_idx;
-    let preview_prim_idx = out.primitives.len();
-    out.primitives.push(img_prim);
 
     // 图集子项框线叠加（按可见 UV 裁剪 + 512 硬上限）。
     if state.vram.overlay_bounds
@@ -3277,334 +3243,6 @@ fn emit_vram_preview_area(
         Some(binding),
         Some(preview_prim_idx),
     )
-}
-
-#[expect(clippy::too_many_arguments)]
-fn emit_vram_preview_controls(
-    rect: Rect,
-    res: &VramResourceSummary,
-    zoom: f32,
-    use_nearest: bool,
-    state: &DevToolsState,
-    strings: &DevToolsStrings,
-    z_chrome: u16,
-    z_text: u16,
-    out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_, '_>,
-    tooltips: &mut Vec<(u64, Rect, &'static str)>,
-) -> Rect {
-    if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
-        return Rect::ZERO;
-    }
-    out.primitives.push(outlined(
-        rect,
-        0.0,
-        Token::SURFACE,
-        Token::DIVIDER,
-        1.0,
-        0.0,
-        z_chrome,
-    ));
-
-    let y = rect.origin.y + 3.0;
-    let h = 22.0;
-    let mut x = rect.origin.x + 6.0;
-
-    // Fit 与 1:1 原生切换按钮。
-    for (key, label, active) in [
-        (
-            devtools_vram_preview_fit_key(),
-            strings.vram_preview_fit,
-            state.vram.fit_mode,
-        ),
-        (
-            devtools_vram_preview_one_to_one_key(),
-            strings.vram_preview_one_to_one,
-            !state.vram.fit_mode && (zoom - 1.0).abs() < 0.01,
-        ),
-    ] {
-        let bw = (emitter.measure_width(label, 9.5, 600) + 14.0)
-            .ceil()
-            .clamp(32.0, 64.0);
-        let br = Rect::new(x, y, bw, h);
-        let mut toggle_desc = ToggleButtonDesc::new(br, label, active);
-        toggle_desc.radius = 3.0;
-        emit_native_toggle_button(
-            out,
-            emitter,
-            key,
-            &toggle_desc,
-            active,
-            ControlState {
-                phase: if state.hovered_key == Some(key) {
-                    PointerPhase::Hovered
-                } else {
-                    PointerPhase::Idle
-                },
-                ..ControlState::default()
-            },
-            label,
-            9.5,
-            600,
-            z_chrome + 1,
-            None,
-        );
-        x += bw + 4.0;
-    }
-
-    let zoom_txt = if use_nearest {
-        format!("{:.0}% NN", zoom * 100.0)
-    } else {
-        format!("{:.0}%", zoom * 100.0)
-    };
-    let zw = (emitter.measure_width(&zoom_txt, 9.5, 500) + 8.0)
-        .ceil()
-        .clamp(40.0, 68.0);
-    emitter.push_plain(
-        out,
-        &zoom_txt,
-        Rect::new(x, y, zw, h),
-        9.5,
-        500,
-        AlignX::Left,
-        AlignY::Middle,
-        Token::TEXT_SECONDARY,
-        z_text,
-    );
-    x += zw + 4.0;
-
-    // 先计算右侧原生操作组所需宽度，保证左侧通道组绝不与右侧按钮重叠。
-    let mut rx = rect.max().x - 6.0;
-    let exporting = matches!(
-        state.vram.export_state,
-        VramExportState::InProgress { resource_id } if resource_id == res.id
-    );
-    let exp_label = if exporting {
-        strings.vram_preview_exporting
-    } else {
-        strings.vram_preview_export_png
-    };
-    let exp_w = (emitter.measure_width(exp_label, 9.5, 500) + 18.0)
-        .ceil()
-        .clamp(64.0, 108.0);
-    rx -= exp_w;
-    if rx >= rect.origin.x + 120.0 {
-        let exp_rect = Rect::new(rx, y, exp_w, h);
-        let exp_key = devtools_vram_export_png_key();
-        let exp_desc = ButtonDesc::new(exp_rect, exp_label)
-            .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
-        emit_native_button(
-            out,
-            emitter,
-            exp_key,
-            &exp_desc,
-            ControlState {
-                phase: if !exporting && state.hovered_key == Some(exp_key) {
-                    PointerPhase::Hovered
-                } else {
-                    PointerPhase::Idle
-                },
-                disabled: exporting,
-                ..ControlState::default()
-            },
-            exp_label,
-            9.5,
-            500,
-            z_chrome + 1,
-            None,
-        );
-        rx -= 4.0;
-    }
-
-    if res.sub_item_count > 0 {
-        let ov_w = (emitter.measure_width(strings.vram_preview_bounds, 9.5, 500) + 16.0)
-            .ceil()
-            .clamp(48.0, 80.0);
-        rx -= ov_w;
-        if rx >= rect.origin.x + 100.0 {
-            let ov_rect = Rect::new(rx, y, ov_w, h);
-            let ov_key = devtools_vram_overlay_bounds_key();
-            let mut ov_desc = ToggleButtonDesc::new(
-                ov_rect,
-                strings.vram_preview_bounds,
-                state.vram.overlay_bounds,
-            );
-            ov_desc.radius = 3.0;
-            emit_native_toggle_button(
-                out,
-                emitter,
-                ov_key,
-                &ov_desc,
-                state.vram.overlay_bounds,
-                ControlState {
-                    phase: if state.hovered_key == Some(ov_key) {
-                        PointerPhase::Hovered
-                    } else {
-                        PointerPhase::Idle
-                    },
-                    ..ControlState::default()
-                },
-                strings.vram_preview_bounds,
-                9.5,
-                500,
-                z_chrome + 1,
-                None,
-            );
-            rx -= 4.0;
-        }
-    }
-
-    rx -= 24.0;
-    if rx >= rect.origin.x + 90.0 {
-        let cb_rect = Rect::new(rx, y, 22.0, h);
-        let cb_key = devtools_vram_checkerboard_key();
-        let cb_desc = ButtonDesc::new(cb_rect, "")
-            .with_variant(ButtonVariant::Secondary)
-            .with_shell_icon(FluentIcon::Grid)
-            .with_icon_size(11.0)
-            .with_radius(3.0);
-        let cb_ctrl = ControlState {
-            phase: if state.hovered_key == Some(cb_key) {
-                PointerPhase::Hovered
-            } else {
-                PointerPhase::Idle
-            },
-            ..ControlState::default()
-        };
-        if state.vram.checkerboard {
-            let mut tokens = soft_primary_button_tokens();
-            tokens.border = Token::PRIMARY;
-            emit_native_button_with_tokens(
-                out,
-                emitter,
-                cb_key,
-                &cb_desc,
-                cb_ctrl,
-                tokens,
-                "",
-                9.5,
-                500,
-                z_chrome + 1,
-                None,
-            );
-        } else {
-            emit_native_button(
-                out,
-                emitter,
-                cb_key,
-                &cb_desc,
-                cb_ctrl,
-                "",
-                9.5,
-                500,
-                z_chrome + 1,
-                None,
-            );
-        }
-        tooltips.push((cb_key, cb_rect, strings.vram_preview_checkerboard_tooltip));
-        rx -= 4.0;
-    }
-
-    // 7 态通道切换（消费 T1 单一真源 vram_format_is_single_channel_r8；宽屏展开 / < 420px 折叠为下拉）。
-    let is_r8 = vram_format_is_single_channel_r8(&res.format);
-    let mut ch_btn_rect = Rect::ZERO;
-    let ch_right_limit = rx.max(x);
-    if rect.size.x >= 420.0 {
-        for ch in VramChannelFilter::ALL {
-            let disabled = is_r8
-                && matches!(
-                    ch,
-                    VramChannelFilter::Green | VramChannelFilter::Blue | VramChannelFilter::Alpha
-                );
-            let active = state.vram.channel == ch;
-            let label = ch.label();
-            let bw = (emitter.measure_width(label, 9.5, 600) + 12.0)
-                .ceil()
-                .clamp(22.0, 48.0);
-            if x + bw > ch_right_limit {
-                break;
-            }
-            let br = Rect::new(x, y, bw, h);
-            let ch_key = devtools_vram_channel_key(ch);
-            let mut ch_desc = ToggleButtonDesc::new(br, label, active).disabled(disabled);
-            ch_desc.radius = 3.0;
-            emit_native_toggle_button(
-                out,
-                emitter,
-                ch_key,
-                &ch_desc,
-                active,
-                ControlState {
-                    phase: if !disabled && state.hovered_key == Some(ch_key) {
-                        PointerPhase::Hovered
-                    } else {
-                        PointerPhase::Idle
-                    },
-                    disabled,
-                    ..ControlState::default()
-                },
-                label,
-                9.5,
-                if active { 600 } else { 500 },
-                z_chrome + 1,
-                None,
-            );
-            x += bw + 2.0;
-        }
-    } else {
-        let ch_label = state.vram.channel.label();
-        let bw = (emitter.measure_width(ch_label, 9.5, 600) + 24.0)
-            .ceil()
-            .clamp(52.0, 72.0);
-        if x + bw <= ch_right_limit + 12.0 {
-            ch_btn_rect = Rect::new(x, y, bw, h);
-            let ch_dd_key = devtools_vram_channel_dropdown_key();
-            let ch_dd_desc = ButtonDesc::new(ch_btn_rect, ch_label)
-                .with_variant(ButtonVariant::Secondary)
-                .with_radius(3.0);
-            emit_native_button(
-                out,
-                emitter,
-                ch_dd_key,
-                &ch_dd_desc,
-                ControlState {
-                    phase: if state.hovered_key == Some(ch_dd_key) {
-                        PointerPhase::Hovered
-                    } else {
-                        PointerPhase::Idle
-                    },
-                    ..ControlState::default()
-                },
-                "",
-                9.5,
-                600,
-                z_chrome + 1,
-                None,
-            );
-            emitter.push_plain(
-                out,
-                ch_label,
-                Rect::new(x + 6.0, y, (bw - 20.0).max(0.0), h),
-                9.5,
-                600,
-                AlignX::Left,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text + 1,
-            );
-            push_fluent_icon(
-                out,
-                FluentIcon::ChevronDown,
-                Rect::new(ch_btn_rect.max().x - 15.0, y + 3.0, 12.0, 16.0),
-                10.0,
-                Token::TEXT_SECONDARY,
-                z_text + 1,
-            );
-        }
-    }
-
-    ch_btn_rect
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -4584,6 +4222,7 @@ mod tests {
             state.apply_action(
                 DevToolsAction::OpenVramInspector {
                     focus_category: Some(VramCategory::ImageAtlas),
+                    focus_resource_id: None,
                 },
                 snapshot.viewport,
             );

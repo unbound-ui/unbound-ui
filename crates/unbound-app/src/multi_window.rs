@@ -903,6 +903,7 @@ impl<A: Application> WindowContext<A> {
         // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
         // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
+        let _ = self.runtime.render_captures_mut().on_device_lost(None);
         self.runtime.clear_icon_atlas();
         self.runtime.request_full_rebuild();
     }
@@ -987,6 +988,18 @@ impl<A: Application> WindowContext<A> {
 
     /// 严格按“先停用交换链与表面、再释放窗口级 `Renderer`”的顺序回收本窗口 GPU 资源。
     pub fn destroy_vulkan(&mut self) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.wait_all_in_flight_and_unbind_preview();
+            self.runtime.clear_bound_frame_preview_slots();
+            let gpu = renderer.shared_gpu();
+            let _ = self
+                .runtime
+                .render_captures_mut()
+                .on_window_closed(Some(&gpu));
+        } else {
+            self.runtime.clear_bound_frame_preview_slots();
+            let _ = self.runtime.render_captures_mut().on_window_closed(None);
+        }
         self.release_drag_proxy_snapshot_slot();
         let mut swapchain = self.swapchain.take();
         let mut surface = self.surface.take();
@@ -3830,6 +3843,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     existing.wait_all_in_flight_and_unbind_preview();
                     let existing_dt_id = existing.window_id();
                     self.devtools_window_to_target.remove(&existing_dt_id);
+                    #[cfg(feature = "control-plane")]
+                    if let Some(ref gw) = self.control_gateway {
+                        gw.unbind_undocked_devtools_host(existing_dt_id.0);
+                    }
                     existing.destroy();
                     self.pending_window_close_requests.push(existing_dt_id);
                 }
@@ -3846,6 +3863,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 surf.mark_dirty();
                 self.devtools_windows.insert(new_host, surf);
                 self.devtools_window_to_target.insert(dt_wid, new_host);
+                #[cfg(feature = "control-plane")]
+                if let Some(ref gw) = self.control_gateway {
+                    gw.bind_undocked_devtools_host(dt_wid.0, new_host.0);
+                }
             }
         }
 
@@ -3865,6 +3886,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 surf.wait_all_in_flight_and_unbind_preview();
                 let dt_wid = surf.window_id();
                 self.devtools_window_to_target.remove(&dt_wid);
+                #[cfg(feature = "control-plane")]
+                if let Some(ref gw) = self.control_gateway {
+                    gw.unbind_undocked_devtools_host(dt_wid.0);
+                }
                 surf.destroy();
                 self.pending_window_close_requests.push(dt_wid);
             }
@@ -3881,6 +3906,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             devtools_surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = devtools_surf.window_id();
             self.devtools_window_to_target.remove(&dt_wid);
+            #[cfg(feature = "control-plane")]
+            if let Some(ref gw) = self.control_gateway {
+                gw.unbind_undocked_devtools_host(dt_wid.0);
+            }
             devtools_surf.destroy();
             self.pending_window_close_requests.push(dt_wid);
         }
@@ -3939,6 +3968,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     devtools_surf.wait_all_in_flight_and_unbind_preview();
                     let dt_wid = devtools_surf.window_id();
                     self.devtools_window_to_target.remove(&dt_wid);
+                    #[cfg(feature = "control-plane")]
+                    if let Some(ref gw) = self.control_gateway {
+                        gw.unbind_undocked_devtools_host(dt_wid.0);
+                    }
                     devtools_surf.destroy();
                     self.pending_window_close_requests.push(dt_wid);
                 }
@@ -4795,6 +4828,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         for (_, mut surf) in self.devtools_windows.drain() {
             surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = surf.window_id();
+            #[cfg(feature = "control-plane")]
+            if let Some(ref gw) = self.control_gateway {
+                gw.unbind_undocked_devtools_host(dt_wid.0);
+            }
             surf.destroy();
             self.pending_window_close_requests.push(dt_wid);
         }
@@ -6063,7 +6100,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
         self.devtools_window_to_target.clear();
-        for (_, surf) in self.devtools_windows.drain() {
+        for (_, mut surf) in self.devtools_windows.drain() {
+            surf.wait_all_in_flight_and_unbind_preview();
+            #[cfg(feature = "control-plane")]
+            if let Some(ref gw) = self.control_gateway {
+                gw.unbind_undocked_devtools_host(surf.window_id().0);
+            }
             surf.destroy();
         }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -6508,6 +6550,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let dt_wid = devtools_surface.window_id();
                             self.devtools_windows.insert(host_id, devtools_surface);
                             self.devtools_window_to_target.insert(dt_wid, host_id);
+                            #[cfg(feature = "control-plane")]
+                            if let Some(ref gw) = self.control_gateway {
+                                gw.bind_undocked_devtools_host(dt_wid.0, host_id.0);
+                            }
                             window.request_redraw();
                         }
                         Err(err) => {
@@ -6580,6 +6626,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
                 surf.wait_all_in_flight_and_unbind_preview();
                 surf.destroy();
+            }
+            #[cfg(feature = "control-plane")]
+            if let Some(ref gw) = self.control_gateway {
+                gw.unbind_undocked_devtools_host(id.0);
             }
             if let Some(host_ctx) = self.registry.get_mut(host_id) {
                 if host_ctx.runtime.devtools_wants_undocked_window() {
@@ -6704,6 +6754,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 .devtools_undocked_ime_cursor_area(surf.scale());
                             surf.sync_ime_cursor_area(window, area);
                         }
+                        host_ctx.pacer.note_activity(Instant::now());
+                    }
+                    #[cfg(feature = "control-plane")]
+                    if *focused && let Some(ref gw) = self.control_gateway {
+                        gw.set_focused_window(id.0);
                     }
                     needs_redraw = true;
                 }
@@ -7271,13 +7326,25 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             _ => {}
         }
 
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            let _ = crate::render_capture_store::poll_gpu_capture_readback(
+                ctx.runtime.render_captures_mut(),
+                renderer,
+                Instant::now(),
+            );
+        }
         let console_updated = ctx.runtime.poll_console_updates();
         if console_updated {
             if let Some(surf) = self.devtools_windows.get_mut(&id) {
                 surf.mark_dirty();
             }
         }
-        let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
+        let capture_one_shot_redraw = !ctx.pacer.is_suspended()
+            && ctx
+                .runtime
+                .render_captures_mut()
+                .take_pending_redraw_request();
+        let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE || capture_one_shot_redraw;
         if let Some(theme_changed) = tray_appearance_sync {
             self.sync_open_tray_menu_appearance(id, theme_changed);
         }
@@ -7286,6 +7353,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 if focused {
                     self.focused_window_id = Some(id);
                     self.record_window_activated(id);
+                    #[cfg(feature = "control-plane")]
+                    if let Some(ref gw) = self.control_gateway {
+                        gw.set_focused_window(id.0);
+                    }
                 } else if self.focused_window_id == Some(id) {
                     self.focused_window_id = None;
                 }
@@ -7407,19 +7478,41 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             icon_atlas,
                         )
                     };
-                    let target = host_ctx.renderer.as_ref().and_then(|r| {
-                        host_ctx
-                            .runtime
-                            .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
-                    });
-                    let bound_slot = surf.sync_vram_preview_binding(target);
-                    if let Some(prim_idx) = frame.vram_preview_primitive_index {
-                        if let Some(slot) = bound_slot {
-                            if let Some(prim) = frame.primitives.get_mut(prim_idx) {
-                                prim.border_token_or_tex = slot;
+                    let has_dual_slots =
+                        frame.preview_slots[0].is_some() || frame.preview_slots[1].is_some();
+                    if has_dual_slots {
+                        let targets = host_ctx.renderer.as_mut().map_or([None, None], |r| {
+                            host_ctx
+                                .runtime
+                                .resolve_undocked_preview_slots(r, &frame.preview_slots)
+                        });
+                        let bound_slots = surf.sync_preview_slot_bindings(targets);
+                        for slot_idx in 0..2 {
+                            if let Some(prim_idx) = frame.preview_primitive_indices[slot_idx] {
+                                if let Some(slot) = bound_slots[slot_idx] {
+                                    if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                        prim.border_token_or_tex = slot;
+                                    }
+                                } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                    prim.size = [0.0; 2];
+                                }
                             }
-                        } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
-                            prim.size = [0.0; 2];
+                        }
+                    } else {
+                        let target = host_ctx.renderer.as_ref().and_then(|r| {
+                            host_ctx
+                                .runtime
+                                .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
+                        });
+                        let bound_slot = surf.sync_vram_preview_binding(target);
+                        if let Some(prim_idx) = frame.vram_preview_primitive_index {
+                            if let Some(slot) = bound_slot {
+                                if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                    prim.border_token_or_tex = slot;
+                                }
+                            } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                prim.size = [0.0; 2];
+                            }
                         }
                     }
                     if let Err(err) = surf.render(&frame, &theme_lut) {
@@ -7623,6 +7716,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ctx.committed_request = (width, height);
                     ctx.swapchain_dirty = false;
                 }
+                let _ = ctx.runtime.render_captures_mut().on_surface_resized();
+                renderer.set_capture_epoch(ctx.runtime.render_captures().epoch());
                 let _ = renderer.ensure_depth_size(actual_w, actual_h);
             }
         }
@@ -7994,15 +8089,54 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     .flush_active_vram_readback_before_reclaim(renderer);
                             }
                             if let Some(surf) = self.devtools_windows.get_mut(&id)
-                                && surf.bound_preview_target().is_some()
+                                && surf.has_any_bound_preview()
                             {
                                 surf.wait_all_in_flight_and_unbind_preview();
                                 surf.mark_dirty();
                             }
                         }
+                        if ctx.runtime.render_captures().has_pending_gpu_destroy() {
+                            let _ = renderer.wait_all_in_flight_and_unbind_preview();
+                            ctx.runtime.clear_bound_frame_preview_slots();
+                            if let Some(surf) = self.devtools_windows.get_mut(&id) {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
+                            let gpu = renderer.shared_gpu();
+                            let _ = ctx
+                                .runtime
+                                .render_captures_mut()
+                                .flush_pending_gpu_destroy(&gpu);
+                        }
                         ctx.runtime.prepare_docked_vram_preview(renderer);
+                        let _ = ctx.runtime.prepare_docked_preview_slots(renderer);
+                        let _ = ctx.runtime.poll_pending_frame_pixel_history(renderer);
+                        renderer
+                            .set_live_diagnostic_mode(ctx.runtime.desired_live_diagnostic_mode());
                         let render_started = Instant::now();
-                        let scene_data = ctx.runtime.scene();
+                        let perf_active = ctx.runtime.is_performance_monitor_active();
+                        let host_primitive_count = ctx.runtime.host_primitive_count();
+                        let host_backdrop_count = ctx.runtime.host_backdrop_count();
+                        let host_offset = ctx.runtime.last_host_offset();
+                        let capture_armed = ctx.runtime.render_captures().is_armed();
+                        let capture_custom_viewports = if capture_armed {
+                            crate::render_capture_store::snapshot_custom_viewports(
+                                ctx.runtime.last_custom_viewports(),
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        ctx.runtime.sync_renderer_exploded_view(renderer);
+                        let (scene_data, render_captures) =
+                            ctx.runtime.scene_and_render_captures_mut();
+                        let capture_node_spans = if capture_armed {
+                            crate::render_capture_store::snapshot_node_spans(
+                                &scene_data.node_spans,
+                                host_primitive_count.min(scene_data.primitives.len()),
+                            )
+                        } else {
+                            Vec::new()
+                        };
                         let render_result = if let Some((
                             (s_prims, s_transforms, s_clips, s_payloads),
                             s_phase,
@@ -8040,10 +8174,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 renderer.set_exploded_view(None);
                             } else {
                                 crate::sync_scene_inspector_params(renderer, scene_data);
-                                ctx.runtime.sync_renderer_exploded_view(renderer);
                             }
-                            let _ = renderer
-                                .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
+                            let _ = renderer.set_timing_enabled(perf_active);
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             renderer.render_into_swapchain_ring(
                                 &splash_scene,
@@ -8062,20 +8194,26 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 report.aux_changed,
                             );
                             crate::sync_scene_inspector_params(renderer, scene_data);
-                            ctx.runtime.sync_renderer_exploded_view(renderer);
-                            let _ = renderer
-                                .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
+                            let _ = renderer.set_timing_enabled(perf_active);
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             let frame_damage = if ctx.frame_dropped || blur_backfilled {
                                 None
                             } else {
                                 report.damage_rect
                             };
-                            renderer.render_into_swapchain_ring(
+                            crate::render_capture_store::render_frame_with_capture_isolation(
+                                render_captures,
+                                renderer,
                                 &scene,
                                 swapchain,
                                 &image,
                                 frame_damage,
+                                host_primitive_count,
+                                host_backdrop_count,
+                                [host_offset.x, host_offset.y],
+                                capture_node_spans,
+                                capture_custom_viewports,
+                                render_started,
                             )
                         };
                         let mut present_damage = None;

@@ -40,6 +40,7 @@ use unbound_widgets::{
 use super::console_emit::{
     console_sub_toolbar_height, emit_console_sub_toolbar, emit_console_workspace,
 };
+use super::frame_emit::{FramePanelLayout, compute_frame_shell_layout, emit_frame_panel};
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
 use super::widget_adapter::{
@@ -50,14 +51,14 @@ use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
     DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
-    DevToolsTab, DevToolsTextSelection, ExplodedZBand, PerformanceSubView, PseudoStateKind,
-    StylePropertyGroup, ancestor_chain_indices, devtools_breadcrumb_node_key,
-    devtools_clear_overrides_key, devtools_close_button_key, devtools_console_scroll_key,
-    devtools_context_menu_item_key, devtools_context_menu_key, devtools_copy_source_key,
-    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_menu_key,
-    devtools_dock_option_key, devtools_dock_toggle_key, devtools_event_filter_key,
-    devtools_event_jump_key, devtools_event_row_key, devtools_events_clear_key,
-    devtools_events_pause_key, devtools_exploded_view_button_key, devtools_force_state_toggle_key,
+    DevToolsTab, DevToolsTextSelection, ExplodedZBand, PseudoStateKind, StylePropertyGroup,
+    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
+    devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_item_key,
+    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+    devtools_exploded_view_button_key, devtools_force_state_toggle_key,
     devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
     devtools_perf_scroll_key, devtools_pick_button_key, devtools_resize_handle_key,
     devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
@@ -208,6 +209,16 @@ pub struct DevToolsPanelOutput {
     pub vram_preview_binding: Option<VramPreviewBinding>,
     /// VRAM 面板预览 `PrimType::Image` 图元在 `output.primitives` 中的下标（供宿主回填瞬态槽位）。
     pub vram_preview_primitive_index: Option<usize>,
+    /// 双预览槽位逻辑绑定（`[0]` 主槽/左槽，`[1]` 对比副槽/右槽；供 `Frame` 与 `Vram` 共用）。
+    pub preview_slots: [Option<unbound_gpu::PreviewSlotBinding>; 2],
+    /// 双预览槽位 `PrimType::Image` 图元在 `output.primitives` 中的索引（供宿主回填真实 Bindless 槽位）。
+    pub preview_primitive_indices: [Option<usize>; 2],
+    /// `Frame` 面板事件树总内容高度（供 `frame_events_scroll` 钳制）。
+    pub frame_events_content_height: f32,
+    /// `Frame` 面板检查器总内容高度（供 `frame_inspector_scroll` 钳制）。
+    pub frame_inspector_content_height: f32,
+    /// `Frame` 面板三档响应式布局几何矩形（仅 `active_panel == DevToolsPanel::Frame` 时为 `Some`）。
+    pub frame_layout: Option<FramePanelLayout>,
     /// 本帧当前激活面板动态发射的无头焦点树指令与焦点环视觉规格（编译期 `#[must_use]` 防丢弃）。
     pub focus_payload: FocusPayload,
 }
@@ -310,6 +321,15 @@ pub(super) fn finalize_devtools_focus_payload(
                 None,
             );
         }
+        DevToolsPanel::Frame => {
+            let frame_search_rect = find_hit_rect(super::devtools_frame_search_box_key());
+            push_search_node(
+                &mut payload,
+                super::DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
+                frame_search_rect,
+                None,
+            );
+        }
         DevToolsPanel::Performance => {
             // Performance 面板无专属搜索框，严禁发射其他隐藏面板的搜索框节点。
         }
@@ -387,6 +407,9 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
         0.52
     };
 
+    if state.active_panel == DevToolsPanel::Frame {
+        return compute_frame_shell_layout(viewport, state);
+    }
     if state.active_panel == DevToolsPanel::Vram {
         return compute_vram_panel_layout(state, viewport);
     }
@@ -807,8 +830,17 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            preview_slots: [None, None],
+            preview_primitive_indices: [None, None],
+            frame_events_content_height: 0.0,
+            frame_inspector_content_height: 0.0,
+            frame_layout: None,
             focus_payload: FocusPayload::new(),
         };
+    }
+
+    if state.active_panel == DevToolsPanel::Frame {
+        return emit_frame_panel(snapshot, state, emitter, DEVTOOLS_PANEL_Z_BASE);
     }
 
     let z_bg = DEVTOOLS_PANEL_Z_BASE;
@@ -974,6 +1006,11 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects,
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            preview_slots: [None, None],
+            preview_primitive_indices: [None, None],
+            frame_events_content_height: 0.0,
+            frame_inspector_content_height: 0.0,
+            frame_layout: None,
             focus_payload,
         };
     }
@@ -1100,6 +1137,11 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            preview_slots: [None, None],
+            preview_primitive_indices: [None, None],
+            frame_events_content_height: 0.0,
+            frame_inspector_content_height: 0.0,
+            frame_layout: None,
             focus_payload,
         };
     }
@@ -1291,6 +1333,11 @@ fn emit_devtools_panel_inner(
         context_menu_item_rects,
         vram_preview_binding: None,
         vram_preview_primitive_index: None,
+        preview_slots: [None, None],
+        preview_primitive_indices: [None, None],
+        frame_events_content_height: 0.0,
+        frame_inspector_content_height: 0.0,
+        frame_layout: None,
         focus_payload,
     }
 }
@@ -1407,9 +1454,7 @@ fn emit_devtools_highlight_overlay_inner(
     }
 
     // 4. Frame Capture 选中图元包围盒高亮（位于 Performance -> Frame Capture 子视图时生效）。
-    if state.active_panel == DevToolsPanel::Performance
-        && state.active_perf_view == PerformanceSubView::FrameCapture
-    {
+    if state.active_panel == DevToolsPanel::Frame {
         if let Some(prim_idx) = state.selected_capture_primitive {
             if let Some(prim) = snapshot
                 .frame_capture
@@ -2782,6 +2827,30 @@ fn emit_toolbar_icon_button(
 /// 发射 Fluent 2 风格顶部工具栏（左侧 Pick + 顶层面板 Tab，右侧 Subtle 工具图标组 + Close）。
 ///
 /// 返回 `(dock_btn_rect, target_btn_rect)` 供后续在顶层定位下拉菜单。
+/// 供 `frame_emit.rs` 等独立面板复用的统一 5-Tab 顶部工具栏发射入口。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_top_panel_toolbar(
+    toolbar_rect: Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    z_bg: u16,
+    z_text: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
+) -> (Rect, Rect) {
+    emit_toolbar(
+        &toolbar_rect,
+        snapshot,
+        state,
+        z_bg,
+        z_text,
+        out,
+        emitter,
+        tooltip_targets,
+    )
+}
+
 #[expect(clippy::too_many_arguments)]
 fn emit_toolbar(
     toolbar_rect: &Rect,
@@ -3073,7 +3142,7 @@ fn emit_toolbar(
         pick_rect,
         FluentIcon::Inspect,
         15.0,
-        state.pick_mode,
+        state.pick_mode.is_element(),
         false,
         is_hovered(pick_key),
         strings.tooltip_pick,
@@ -3121,7 +3190,7 @@ fn emit_toolbar(
 
     // 3. 原生组件化顶层面板 Tab（经由 DevToolsWidgetAdapter + Button/Badge/Tabs 发射，
     //    真实 TextCtx 测宽并为 Console 未读角标预留独立间距，彻底杜绝遮挡「台」字）。
-    let show_tab_icons = toolbar_rect.size.x >= 360.0;
+    let show_tab_icons = toolbar_rect.size.x >= 440.0;
     let tab_gap = 2.0;
     let avail_tabs = (left_limit - cur_x).max(0.0);
     let tab_count = DevToolsPanel::ALL.len();
@@ -3253,6 +3322,7 @@ fn emit_toolbar(
             DevToolsPanel::Elements => FluentIcon::Code,
             DevToolsPanel::Console => FluentIcon::Terminal,
             DevToolsPanel::Performance => FluentIcon::Pulse,
+            DevToolsPanel::Frame => FluentIcon::Layers,
             DevToolsPanel::Vram => FluentIcon::GpuChip,
         };
 
@@ -7332,18 +7402,6 @@ mod tests {
                     emitted.detail_primitive_range.len()
                 );
             }
-            if view == PerformanceSubView::FrameCapture {
-                assert!(emitted.output.sub_hits.iter().any(|h| {
-                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::CapturePassRow(0))
-                }));
-                assert!(emitted.output.sub_hits.iter().any(|h| {
-                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::CapturePrimitiveRow(0))
-                }));
-                assert!(emitted.output.sub_hits.iter().any(|h| {
-                    decode_devtools_key(h.node)
-                        == Some(DevToolsHitTarget::CapturePrimitiveJumpButton(0))
-                }));
-            }
         }
 
         // 2. 窄停靠栏（Right 380px）堆叠流式布局与 48 格紧凑 TLSF 色带。
@@ -7354,8 +7412,8 @@ mod tests {
         assert!(narrow_mem.detail_primitive_range.len() >= 48);
         assert!(narrow_mem.detail_content_height > 200.0);
 
-        // 3. Frame Capture 选中图元时，画布高亮覆盖层必须绘制其 bounds 包围盒。
-        state.active_perf_view = PerformanceSubView::FrameCapture;
+        // 3. Frame 面板选中图元时，画布高亮覆盖层必须绘制其 bounds 包围盒。
+        state.active_panel = DevToolsPanel::Frame;
         state.selected_capture_primitive = Some(0);
         state.show_box_model = false;
         state.show_violations = false;
@@ -7500,6 +7558,9 @@ mod tests {
                     assert!(emitted_icons.contains(&FluentIcon::Image));
                     assert!(emitted_icons.contains(&FluentIcon::Refresh));
                 }
+                DevToolsPanel::Frame => {
+                    assert!(emitted_icons.contains(&FluentIcon::Layers));
+                }
                 DevToolsPanel::Vram => {
                     assert!(emitted_icons.contains(&FluentIcon::GpuChip));
                     assert!(emitted_icons.contains(&FluentIcon::Search));
@@ -7577,7 +7638,7 @@ mod tests {
         state.open = true;
         state.dock = DevToolsDockSide::Right;
         state.panel_size = 420.0;
-        state.pick_mode = true;
+        state.pick_mode = crate::DevToolsPickMode::Element;
         state.exploded_view_active = true;
         state.show_box_model = true;
         state.show_violations = true;

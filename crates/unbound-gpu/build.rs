@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 着色器源文件列表，按报告顺序排列。
+/// 常规 19 个着色器源文件列表，按报告顺序排列（严禁改动）。
 const SHADERS: &[&str] = &[
     "uber.vert",
     "uber.frag",
@@ -34,6 +34,14 @@ const SHADERS: &[&str] = &[
     "exploded_uber.frag",
     "cull_exploded.comp",
     "indirect_single.comp",
+];
+
+/// 独立懒编译诊断视图使用的 4 个片元着色器（与常规 19 个着色器物理隔离）。
+const DIAGNOSTIC_SHADERS: &[&str] = &[
+    "diag_overdraw.frag",
+    "diag_wireframe.frag",
+    "diag_clip_bounds.frag",
+    "diag_opaque_core.frag",
 ];
 
 fn exe(name: &str) -> String {
@@ -65,7 +73,8 @@ fn main() {
     // 仅注册文件级 rerun-if-changed，避免目录级指令在 Cargo content 指纹模式下回退检查目录 mtime。
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
-    for s in SHADERS {
+    let all_shaders = SHADERS.iter().chain(DIAGNOSTIC_SHADERS.iter());
+    for s in all_shaders.clone() {
         println!("cargo:rerun-if-changed=shaders/{s}");
         println!("cargo:rerun-if-changed=shaders/spv/{s}.spv");
     }
@@ -79,7 +88,7 @@ fn main() {
     let Some(glslc) = glslc else {
         // 回退使用仓库中已签入的 SPIR-V 二进制文件。
         let prebuilt = Path::new("shaders/spv");
-        for s in SHADERS {
+        for s in all_shaders {
             let src = prebuilt.join(format!("{s}.spv"));
             let dst = spv_dir.join(format!("{s}.spv"));
             if !src.is_file() {
@@ -95,7 +104,7 @@ fn main() {
         return;
     };
 
-    for s in SHADERS {
+    for s in all_shaders.clone() {
         let src = Path::new("shaders").join(s);
         let dst = spv_dir.join(format!("{s}.spv"));
         let stage = if s.ends_with(".vert") {
@@ -132,7 +141,7 @@ fn main() {
     // 若校验器可用则验证每个模块：在构建期捕获格式异常但可链接的模块，
     // 比留到驱动层再排查代价低得多。
     if let Some(validator) = find_tool("spirv-val") {
-        for s in SHADERS {
+        for s in all_shaders {
             let dst = spv_dir.join(format!("{s}.spv"));
             let output = Command::new(&validator)
                 .arg("--target-env")

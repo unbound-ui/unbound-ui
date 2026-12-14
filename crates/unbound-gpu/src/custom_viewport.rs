@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use ash::vk;
 
+use crate::capture::{CaptureSink, PassEventKind, PassScope, RtAnchorKind};
 use crate::custom_pass::{
     CustomViewportPass, RenderTargetMode, ViewportDepthMode, ViewportDeviceContext,
     ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext, ViewportPrePassContext,
@@ -54,7 +55,6 @@ fn resolve_viewport_msaa(gpu: &Gpu, requested: ViewportMsaa) -> ViewportMsaa {
 ///
 /// # Safety
 /// 调用方须确保 `gpu` 持有有效的 Vulkan 逻辑设备句柄。
-#[allow(clippy::too_many_arguments)]
 unsafe fn create_viewport_image(
     gpu: &Gpu,
     width: u32,
@@ -232,7 +232,13 @@ impl ViewportAttachments {
                 height,
                 DEPTH_FORMAT,
                 sample_count.vk_sample_count(),
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                // ADR-0083 限定修订：内部 CustomViewport 深度附件在 MSAA 1x 下追加 TRANSFER_SRC 供 Inspect 截存。
+                if sample_count == ViewportMsaa::X1 {
+                    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                } else {
+                    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                },
                 true,
             ) {
                 Ok(depth) => depth,
@@ -796,6 +802,10 @@ impl CustomViewportManager {
     }
 
     /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Vulkan command recording and capture context forward multiple borrowed handles and metadata"
+    )]
     pub(crate) fn record_passes(
         &mut self,
         gpu: &Gpu,
@@ -804,6 +814,7 @@ impl CustomViewportManager {
         frame_slot: usize,
         bindless_set: vk::DescriptorSet,
         bindless_set_layout: vk::DescriptorSetLayout,
+        mut capture_sink: Option<&mut CaptureSink<'_>>,
     ) {
         if self.passes.is_empty() {
             return;
@@ -830,8 +841,35 @@ impl CustomViewportManager {
                 continue;
             };
 
+            let vp_label = entry
+                .pass
+                .debug_label()
+                .map_or_else(|| format!("CustomViewport({})", id.0), str::to_owned);
+            let vp_parent_token = capture_sink.as_deref_mut().map(|sink| {
+                sink.begin_scope(
+                    vp_label.clone(),
+                    PassEventKind::CustomViewport {
+                        viewport_id: id,
+                        debug_label: vp_label.clone(),
+                    },
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    0,
+                    0,
+                )
+            });
+
             // 阶段 1：在宿主开启主离屏 Dynamic Rendering Pass 之前执行前置多 Pass / Compute 钩子。
             {
+                let _pre_scope = PassScope::enter(
+                    capture_sink.as_deref_mut(),
+                    format!("CustomViewport({}).pre_render", id.0),
+                    PassEventKind::CustomViewportPreRender { viewport_id: id },
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    0,
+                    0,
+                );
                 let pre_ctx = ViewportPrePassContext {
                     device,
                     cmd,
@@ -909,6 +947,18 @@ impl CustomViewportManager {
                     &vk::DependencyInfo::default().image_memory_barriers(&pre_barriers),
                 );
             }
+
+            let inspect_active = capture_sink.as_deref().is_some_and(CaptureSink::is_inspect);
+            let record_scope_token = capture_sink.as_deref_mut().map(|sink| {
+                sink.begin_scope(
+                    format!("CustomViewport({}).record_pass", id.0),
+                    PassEventKind::CustomViewportRecordPass { viewport_id: id },
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    0,
+                    0,
+                )
+            });
 
             if is_external_graph {
                 let (msaa_color_image, msaa_color_view) = att
@@ -992,7 +1042,11 @@ impl CustomViewportManager {
                     .image_view(att.depth_view)
                     .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .store_op(if inspect_active && att.sample_count == ViewportMsaa::X1 {
+                        vk::AttachmentStoreOp::STORE
+                    } else {
+                        vk::AttachmentStoreOp::DONT_CARE
+                    })
                     .clear_value(clear_depth);
 
                 let render_area = vk::Rect2D {
@@ -1071,6 +1125,45 @@ impl CustomViewportManager {
             att.resolve_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
             entry.has_rendered = true;
             self.pass_dispatches = self.pass_dispatches.saturating_add(1);
+
+            if let (Some(sink), Some(tok)) = (capture_sink.as_deref_mut(), record_scope_token) {
+                sink.end_scope(tok);
+            }
+            if let (Some(sink), Some(parent_tok)) = (capture_sink.as_deref_mut(), vp_parent_token) {
+                if sink.is_inspect() {
+                    let _ = sink.capture_rt_anchor(
+                        RtAnchorKind::CustomViewportColor {
+                            viewport_id: id,
+                            debug_label: vp_label.clone(),
+                        },
+                        parent_tok.event_id,
+                        att.resolve_image,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        att.width,
+                        att.height,
+                        VIEWPORT_COLOR_FORMAT,
+                        false,
+                    );
+                    if att.sample_count == ViewportMsaa::X1 {
+                        let _ = sink.capture_rt_anchor(
+                            RtAnchorKind::CustomViewportDepth {
+                                viewport_id: id,
+                                debug_label: vp_label.clone(),
+                            },
+                            parent_tok.event_id,
+                            att.depth_image,
+                            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                            att.width,
+                            att.height,
+                            DEPTH_FORMAT,
+                            true,
+                        );
+                    }
+                }
+                sink.end_scope(parent_tok);
+            }
         }
     }
 

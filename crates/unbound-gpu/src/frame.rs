@@ -105,7 +105,17 @@ fn compute_grown_ring_total_bytes(
     u32::try_from(total).ok()
 }
 
-const STAGE_MARKS: u32 = 6;
+/// 单帧槽位挂起的捕获上下文（等待对应围栏退役后拼装 `FrameCaptureResult`）。
+#[derive(Debug)]
+struct PendingSlotCapture {
+    mode: crate::capture::CaptureMode,
+    frame_index: u64,
+    epoch: crate::capture::DualLayerEpoch,
+    viewport_extent: (u32, u32),
+    used_swapchain_mirror: bool,
+    rt_collector: crate::capture::FrameRtCollector,
+    frozen_scene: Option<crate::capture::FrozenSceneData>,
+}
 
 /// 离屏渲染目标（颜色 + 深度）。
 #[derive(Debug)]
@@ -334,7 +344,10 @@ impl DepthAttachment {
                 alloc_w,
                 alloc_h,
                 DEPTH_FORMAT,
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST,
+                // ADR-0083 限定修订：内部瞬态 DepthAttachment 追加 TRANSFER_SRC，供 Inspect 帧末精确截存 D32_SFLOAT。
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                    | vk::ImageUsageFlags::TRANSFER_DST
+                    | vk::ImageUsageFlags::TRANSFER_SRC,
                 true,
             )?
         };
@@ -693,6 +706,34 @@ pub struct Renderer {
     inspector_params_generation: u64,
     /// 各在飞帧槽位已刷入的扩展检视参数代次。
     inspector_params_slot_generations: Vec<u64>,
+    /// 按 `frames_in_flight` 隔离的 128 槽动态 GPU 时间戳查询池（ADR-0116）。
+    timing: Option<crate::timing::DynamicTimestampPool>,
+    /// 常驻观测模式（`Off` / `TimingOnly` / `Inspect`）。
+    capture_mode: crate::capture::CaptureMode,
+    /// 单帧一次性武装的抓帧模式（消费一帧后自动回归 `capture_mode`）。
+    one_shot_capture_mode: Option<crate::capture::CaptureMode>,
+    /// 当前帧实际生效的观测模式（仅在 `render` / `record_frame` 期间有效）。
+    active_frame_capture_mode: crate::capture::CaptureMode,
+    /// 当前窗口对应的双层 `(device_epoch, surface_epoch)` 令牌。
+    capture_epoch: crate::capture::DualLayerEpoch,
+    /// 懒分配的 4 KiB/槽位 `HostVisible` Indirect 256B 异步回读缓冲（`Off` 态零分配）。
+    indirect_readback_buffer: Option<Buffer>,
+    /// 单个在飞帧槽位在 `indirect_readback_buffer` 中的字节步长。
+    indirect_readback_slot_stride: u64,
+    /// 各在飞帧槽位挂起的捕获上下文。
+    slot_captures: Vec<Option<PendingSlotCapture>>,
+    /// 最近一次已完成退役并装配好的单帧捕获交付物。
+    completed_capture: Option<crate::capture::FrameCaptureResult>,
+    /// 实时主视口热切的诊断视图模式（默认 `Normal`，零开销）。
+    live_diagnostic_mode: crate::capture::DiagnosticViewMode,
+    /// 离屏重放期间临时覆盖的诊断视图模式（重放结束后恢复为 `None`，不影响实时视口）。
+    replay_diagnostic_override: Option<crate::capture::DiagnosticViewMode>,
+    /// 当前帧已按需解析的 4 条诊断管线句柄（`Normal`/`PassIsolation` 为 `None`）。
+    active_diagnostic_pipelines: Option<crate::diagnostic_pipelines::DiagnosticPipelineSet>,
+    /// 冻结帧离屏重放结果有界 LRU 缓存。
+    replay_cache: crate::replay::ReplayCache,
+    /// 当前外部颜色目标是否支持 `TRANSFER_SRC`（离屏 `self.target` 默认为 `true`）。
+    external_supports_transfer_src: bool,
     /// 可选爆炸视图 3D 渲染配置；为 `None` 时 100% 走既有 2D 零开销热路径。
     exploded_view: Option<crate::exploded::ExplodedViewConfig>,
     /// 爆炸视图 3D 参数块按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配，关闭时释放）。
@@ -713,8 +754,6 @@ pub struct Renderer {
     exploded_synthetic_scene_uploaded: bool,
     /// 当前正在录制的帧的爆炸视图计划。
     exploded_active_plan: Option<ExplodedFramePlan>,
-    /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0071）。
-    timing: Option<crate::timing::TimestampRing>,
     /// 当前正在录制的在飞帧槽位下标。
     current_frame_slot: usize,
     /// 最近一次退役槽位零阻塞读回的 GPU 可见图元数与间接绘制调用数。
@@ -771,8 +810,8 @@ pub struct Renderer {
     atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 供调用方注册外部纹理的 Bindless 槽位（`48..304`）簿记器。
     external_slots: ExternalTextureSlots,
-    /// DevTools VRAM 检查器零拷贝预览复用的瞬态 `u_atlas_rgba` 外部槽位。
-    vram_preview_slot: Option<u32>,
+    /// DevTools 双槽零拷贝预览复用的瞬态 `u_atlas_rgba` 外部槽位（槽 0 主/左，槽 1 副/右）。
+    preview_slots: [Option<u32>; crate::capture::PREVIEW_SLOT_COUNT],
     /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
     external_textures: ExternalTextureManager,
     /// 按可选通用 `heap_cache_key` 复用的外部共享显存引用计数缓存。
@@ -1185,7 +1224,7 @@ impl Renderer {
             frame_slices.total_commands(),
             // `vkCmdDrawIndirectCount` 要求命令缓冲区与计数缓冲区除计算阶段所需的
             // BDA/STORAGE 用途外，还必须具备 `INDIRECT_BUFFER` 用途。
-            bda_usage | vk::BufferUsageFlags::INDIRECT_BUFFER,
+            bda_usage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
             MemoryKind::DeviceLocal,
             "indirect",
         )?;
@@ -1241,6 +1280,12 @@ impl Renderer {
         let tile_atlas = TileAtlasManager::new(TileAtlasConfig::default(), frames.len());
 
         let frame_pass_counts = vec![0; frames.len()];
+        let indirect_readback_slot_stride = align_up(
+            (MAX_PASSES_PER_FRAME as u64)
+                .saturating_mul(crate::capture::INDIRECT_READBACK_BYTES_PER_PASS)
+                .max(4096),
+            gpu.properties.limits.non_coherent_atom_size.max(1),
+        );
         let external_textures = ExternalTextureManager::new_with_frames(frames.len());
         let mut renderer = Self {
             gpu,
@@ -1275,6 +1320,19 @@ impl Renderer {
             exploded_synthetic_scene_uploaded: false,
             exploded_active_plan: None,
             timing: None,
+            capture_mode: crate::capture::CaptureMode::Off,
+            one_shot_capture_mode: None,
+            active_frame_capture_mode: crate::capture::CaptureMode::Off,
+            capture_epoch: crate::capture::DualLayerEpoch::default(),
+            indirect_readback_buffer: None,
+            indirect_readback_slot_stride,
+            slot_captures: (0..lut_slot_count).map(|_| None).collect(),
+            completed_capture: None,
+            live_diagnostic_mode: crate::capture::DiagnosticViewMode::Normal,
+            replay_diagnostic_override: None,
+            active_diagnostic_pipelines: None,
+            replay_cache: crate::replay::ReplayCache::default(),
+            external_supports_transfer_src: true,
             current_frame_slot: 0,
             retired_visible: 0,
             retired_draw_calls: 0,
@@ -1312,7 +1370,7 @@ impl Renderer {
             staging_patches: Vec::new(),
             atlases: None,
             external_slots: ExternalTextureSlots::default(),
-            vram_preview_slot: None,
+            preview_slots: [None; crate::capture::PREVIEW_SLOT_COUNT],
             external_textures,
             external_heap_cache: ExternalHeapCache::new(),
             deferred_evicted_heaps: DeferredDestroyQueue::new(),
@@ -2483,14 +2541,12 @@ impl Renderer {
         self.current_frame_slot = frame_slot;
         // 复用命令缓冲区前，上次使用该槽位的帧必须已退役。
         self.wait_for_previous_frame()?;
-        // 本槽位前序帧已退役，零阻塞聚合读回其跨 Pass GPU 计数器与按需时间戳。
+        // 本槽位前序帧已退役，零阻塞聚合读回其跨 Pass GPU 计数器、动态时间戳与挂起捕获。
         if self.frame_index >= u64::from(frame_count) {
             let (visible, runs) = self.read_frame_counters(frame_slot);
             self.retired_visible = visible;
             self.retired_draw_calls = runs;
-            if let Some(ring) = &mut self.timing {
-                let _ = ring.try_read_retired(&self.gpu, frame_slot);
-            }
+            self.finalize_retired_slot_capture(frame_slot, false);
         }
         // 围栏等待完成后，至少 `frames_in_flight` 帧前解绑的托管外部纹理已不再被 GPU 引用。
         let completed_generation = self.frame_index.saturating_add(1);
@@ -2597,7 +2653,14 @@ impl Renderer {
         self.stats.bytes_uploaded = upload.bytes;
 
         let guards = crate::damage::PartialRedrawGuards {
-            scene_diff_whole: upload.full_upload || self.exploded_active_plan.is_some(),
+            scene_diff_whole: upload.full_upload
+                || self.exploded_active_plan.is_some()
+                || self
+                    .replay_diagnostic_override
+                    .unwrap_or(self.live_diagnostic_mode)
+                    != crate::capture::DiagnosticViewMode::Normal
+                || self.one_shot_capture_mode.is_some()
+                || self.capture_mode != crate::capture::CaptureMode::Off,
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
@@ -2647,15 +2710,49 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-        // 首个时间戳标记整帧在 GPU 上的起始时刻（仅在按需监测开启时录制）。
-        if let Some(ring) = &mut self.timing {
-            // SAFETY: 刚开启的自有命令缓冲区，且当前槽位前序帧已退役。
-            unsafe {
-                ring.begin_slot(&self.gpu, cmd, frame_slot)?;
+        // 解析本帧生效的三态观测模式（支持一次性单帧武装后自动退回常驻模式）。
+        let active_mode = self
+            .one_shot_capture_mode
+            .take()
+            .unwrap_or(self.capture_mode);
+        self.active_frame_capture_mode = active_mode;
+        if active_mode.records_timing() {
+            self.ensure_capture_resources()?;
+            if let Some(pool) = &mut self.timing {
+                pool.set_enabled(true);
+                // SAFETY: 刚开启的自有命令缓冲区，且当前槽位前序帧已退役。
+                unsafe {
+                    pool.begin_slot(&self.gpu, cmd, frame_slot)?;
+                }
             }
+            let (vp_w, vp_h) = self
+                .external_color
+                .map_or(self.target_extent, |(_, _, w, h)| (w, h));
+            let used_swapchain_mirror = active_mode.captures_rt()
+                && self.external_color.is_some()
+                && !self.external_supports_transfer_src;
+            let frozen_scene = active_mode
+                .captures_rt()
+                .then(|| self.snapshot_frozen_scene(scene, (vp_w, vp_h)));
+            if let Some(old_pending) = self.slot_captures[frame_slot].take() {
+                for tex in old_pending.rt_collector.textures {
+                    // SAFETY: 目标槽位前序帧围栏已退役，不再被 GPU 引用。
+                    unsafe { tex.destroy(&self.gpu) };
+                }
+            }
+            self.slot_captures[frame_slot] = Some(PendingSlotCapture {
+                mode: active_mode,
+                frame_index: self.frame_index,
+                epoch: self.capture_epoch,
+                viewport_extent: (vp_w, vp_h),
+                used_swapchain_mirror,
+                rt_collector: crate::capture::FrameRtCollector::new(vp_w, vp_h),
+                frozen_scene,
+            });
         }
-        // `record_frame` 内部的阶段标记负责闭合时间戳区间。
+        // `record_frame` 内部的 `PassScope` 负责完整事件树、时间戳、Indirect 回读与混合 RT 截存。
         self.record_frame(cmd, scene, &upload, frame_slot)?;
+        self.active_frame_capture_mode = crate::capture::CaptureMode::Off;
 
         {
             let gpu = &self.gpu;
@@ -2795,6 +2892,20 @@ impl Renderer {
                 scratch_bda4: exploded_params_bda,
                 ..Default::default()
             };
+            let _ = emit_marks;
+            let cull_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                Some(0),
+                format!("CullExploded(pass={pass_index})"),
+                crate::capture::PassEventKind::Cull {
+                    pass_index: pass_index as u32,
+                },
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                prim_start,
+                n,
+            );
             self.dispatch_raw_compute(
                 cmd,
                 exploded_pipes.cull_exploded,
@@ -2803,10 +2914,7 @@ impl Renderer {
                 frame_slot,
             );
             self.stats.compute_dispatches += 1;
-
-            if emit_marks {
-                self.mark(cmd, 2, vk::PipelineStageFlags::COMPUTE_SHADER);
-            }
+            self.end_capture_scope(cmd, frame_slot, cull_scope);
 
             let sort_barrier = [vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -2821,6 +2929,19 @@ impl Renderer {
                 );
             }
 
+            let sort_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                Some(0),
+                format!("SortExploded(pass={pass_index})"),
+                crate::capture::PassEventKind::Sort {
+                    pass_index: pass_index as u32,
+                },
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                prim_start,
+                n,
+            );
             let blocks = n.div_ceil(RADIX_BLOCK);
             for pass in 0..RADIX_PASSES {
                 let (src_keys, dst_keys, src_idx, dst_idx) = if pass % 2 == 0 {
@@ -2885,14 +3006,24 @@ impl Renderer {
                 self.stats.compute_dispatches += 3;
                 self.pipeline_barrier(cmd);
             }
-        } else if emit_marks {
-            self.mark(cmd, 2, vk::PipelineStageFlags::COMPUTE_SHADER);
+            self.end_capture_scope(cmd, frame_slot, sort_scope);
+        } else {
+            let _ = emit_marks;
         }
 
-        if emit_marks {
-            self.mark(cmd, 3, vk::PipelineStageFlags::COMPUTE_SHADER);
-        }
-
+        let indirect_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            Some(0),
+            format!("IndirectExploded(pass={pass_index})"),
+            crate::capture::PassEventKind::Indirect {
+                pass_index: pass_index as u32,
+            },
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            prim_start,
+            n,
+        );
         let ind_pc = PushConstants {
             prim_count: n,
             aux: 1,
@@ -2903,6 +3034,7 @@ impl Renderer {
         };
         self.dispatch_raw_compute(cmd, exploded_pipes.indirect_single, &ind_pc, 1, frame_slot);
         self.stats.compute_dispatches += 1;
+        self.end_capture_scope(cmd, frame_slot, indirect_scope);
 
         let draw_barrier = [vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -2921,9 +3053,6 @@ impl Renderer {
             );
         }
 
-        if emit_marks {
-            self.mark(cmd, 4, vk::PipelineStageFlags::COMPUTE_SHADER);
-        }
         Ok(pass_index)
     }
 
@@ -2981,6 +3110,20 @@ impl Renderer {
                 &vk::DependencyInfo::default().memory_barriers(&barriers),
             );
         }
+        let _ = emit_marks;
+        let cull_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            Some(0),
+            format!("Cull(pass={pass_index})"),
+            crate::capture::PassEventKind::Cull {
+                pass_index: pass_index as u32,
+            },
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            prim_start,
+            n,
+        );
         let mut pc = PushConstants {
             frame: self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             prim_count: n,
@@ -3004,12 +3147,22 @@ impl Renderer {
             frame_slot,
         );
         self.stats.compute_dispatches += 1;
-
-        if emit_marks {
-            self.mark(cmd, 2, vk::PipelineStageFlags::COMPUTE_SHADER);
-        }
+        self.end_capture_scope(cmd, frame_slot, cull_scope);
 
         // ---- 4. 基数排序 -----------------------------------------------------
+        let sort_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            Some(0),
+            format!("Sort(pass={pass_index})"),
+            crate::capture::PassEventKind::Sort {
+                pass_index: pass_index as u32,
+            },
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            prim_start,
+            n,
+        );
         if n > 0 {
             let barrier = vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -3091,11 +3244,22 @@ impl Renderer {
             }
         }
 
-        if emit_marks {
-            self.mark(cmd, 3, vk::PipelineStageFlags::COMPUTE_SHADER);
-        }
+        self.end_capture_scope(cmd, frame_slot, sort_scope);
 
         // ---- 5. 间接命令压缩 -------------------------------------------------
+        let indirect_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            Some(0),
+            format!("Indirect(pass={pass_index})"),
+            crate::capture::PassEventKind::Indirect {
+                pass_index: pass_index as u32,
+            },
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::DRAW_INDIRECT,
+            prim_start,
+            n,
+        );
         let mut pc = PushConstants {
             prim_count: n,
             aux: MAX_DRAW_RUNS,
@@ -3114,17 +3278,24 @@ impl Renderer {
         self.stats.compute_dispatches += 1;
 
         // 计算阶段写入了绘制命令与批次数；必须通过屏障显式对 `DRAW_INDIRECT` 阶段可见，
-        // 仅用 COMPUTE→COMPUTE 屏障会导致绘制零个实例。
+        // 观测态同时合并 `TRANSFER_READ` 屏障以便紧随其后异步拷出 256B `indirect.comp` 命令。
+        let record_indirect_copy = self.active_frame_capture_mode.records_timing()
+            && pass_index < MAX_PASSES_PER_FRAME
+            && self.indirect_readback_buffer.is_some();
         {
+            let mut dst_stage =
+                vk::PipelineStageFlags2::DRAW_INDIRECT | vk::PipelineStageFlags2::VERTEX_SHADER;
+            let mut dst_access =
+                vk::AccessFlags2::INDIRECT_COMMAND_READ | vk::AccessFlags2::SHADER_READ;
+            if record_indirect_copy {
+                dst_stage |= vk::PipelineStageFlags2::TRANSFER;
+                dst_access |= vk::AccessFlags2::TRANSFER_READ;
+            }
             let barrier = vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                 .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-                .dst_stage_mask(
-                    vk::PipelineStageFlags2::DRAW_INDIRECT | vk::PipelineStageFlags2::VERTEX_SHADER,
-                )
-                .dst_access_mask(
-                    vk::AccessFlags2::INDIRECT_COMMAND_READ | vk::AccessFlags2::SHADER_READ,
-                );
+                .dst_stage_mask(dst_stage)
+                .dst_access_mask(dst_access);
             let barriers = [barrier];
             // SAFETY: 向自有命令缓冲区录制命令。
             unsafe {
@@ -3134,10 +3305,25 @@ impl Renderer {
                 );
             }
         }
-
-        if emit_marks {
-            self.mark(cmd, 4, vk::PipelineStageFlags::DRAW_INDIRECT);
+        if record_indirect_copy && let Some(rb_buf) = &self.indirect_readback_buffer {
+            let dst_offset = (frame_slot as u64)
+                .saturating_mul(self.indirect_readback_slot_stride)
+                .saturating_add(
+                    (pass_index as u64)
+                        .saturating_mul(crate::capture::INDIRECT_READBACK_BYTES_PER_PASS),
+                );
+            let region = [vk::BufferCopy::default()
+                .src_offset(commands_offset)
+                .dst_offset(dst_offset)
+                .size(crate::capture::INDIRECT_READBACK_BYTES_PER_PASS)];
+            // SAFETY: `self.commands` 具备 `TRANSFER_SRC` 且已通过上方屏障，拷贝 256B 至本槽位专属回读区。
+            unsafe {
+                self.gpu
+                    .device
+                    .cmd_copy_buffer(cmd, self.commands.raw, rb_buf.raw, &region);
+            }
         }
+        self.end_capture_scope(cmd, frame_slot, indirect_scope);
         Ok(pass_index)
     }
 
@@ -3152,15 +3338,43 @@ impl Renderer {
             *slot_passes = 0;
         }
         let frames_in_flight = self.frames.len() as u32;
+        let inspect_needs_mirror = self.active_frame_capture_mode.captures_rt()
+            && self.external_color.is_some()
+            && !self.external_supports_transfer_src;
         self.backdrop_blur.begin_frame(
             &self.gpu,
             self.external_color,
             self.external_color_format,
-            !scene.backdrops.is_empty(),
+            !scene.backdrops.is_empty() || inspect_needs_mirror,
             self.frame_index,
             frames_in_flight,
         )?;
+
+        let root_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            None,
+            "FrameRoot".to_string(),
+            crate::capture::PassEventKind::FrameRoot,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+            0,
+            scene.primitives.len() as u32,
+        );
+        let root_event_id = root_scope.map(|(id, _)| id);
+
         // ---- 0. 非阻塞外部纹理布局过渡、异步外部纹理/图集/BC7/瓦片批量上传与帧内纹理模糊 ---
+        let upload_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            root_event_id,
+            "Upload".to_string(),
+            crate::capture::PassEventKind::Upload,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::TRANSFER,
+            0,
+            0,
+        );
         self.external_textures
             .record_pending_transitions(&self.gpu, cmd);
         self.external_textures.record_pending_uploads(
@@ -3205,11 +3419,23 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
+        self.end_capture_scope(cmd, frame_slot, upload_scope);
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
 
         // ---- 1/2. 增量散布更新 -----------------------------------------------
         if upload.patch_count > 0 {
+            let scatter_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                root_event_id,
+                "Scatter".to_string(),
+                crate::capture::PassEventKind::Scatter,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                0,
+                upload.patch_count,
+            );
             let mut pc = PushConstants {
                 prim_count: upload.patch_count,
                 scratch_bda: self.patches.address + patches_offset,
@@ -3242,9 +3468,8 @@ impl Renderer {
                     &vk::DependencyInfo::default().memory_barriers(&barriers),
                 );
             }
+            self.end_capture_scope(cmd, frame_slot, scatter_scope);
         }
-
-        self.mark(cmd, 1, vk::PipelineStageFlags::COMPUTE_SHADER);
 
         let active_format = if self.external_color.is_some() {
             self.external_color_format
@@ -3267,11 +3492,13 @@ impl Renderer {
                     frame_slot,
                     self.pipelines.sets[frame_slot],
                     self.pipelines.set_layout,
+                    None,
                 );
             }
 
-            let mut color_cleared =
-                self.external_color.is_some() && !self.external_clear_color_attachment;
+            let mut color_cleared = self.external_color.is_some()
+                && !self.external_clear_color_attachment
+                && !self.backdrop_blur.is_using_scratch();
 
             // 可选语义舞台暗场底板（2D 平面，硬件 Scissor 严格约束在 `host_content_vp` 内）。
             if plan.stage_count > 0 {
@@ -3359,7 +3586,53 @@ impl Renderer {
                 self.end_rendering(cmd);
             }
 
-            if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color) {
+            // 帧末最终颜色目标截存（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
+            self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
+
+            if self.backdrop_blur.is_using_scratch() {
+                let blit_scope = self.begin_capture_scope(
+                    cmd,
+                    frame_slot,
+                    root_event_id,
+                    "PresentBlit".to_string(),
+                    crate::capture::PassEventKind::PresentBlit,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    0,
+                    0,
+                );
+                self.backdrop_blur.finish_frame_scratch_copy(
+                    &self.gpu,
+                    cmd,
+                    self.external_color,
+                    self.external_present,
+                );
+                self.end_capture_scope(cmd, frame_slot, blit_scope);
+                if !self.external_present
+                    && let (true, Some((image, _, _, _))) =
+                        (self.external_shader_read_only, self.external_color)
+                {
+                    let to_read = [image_barrier(
+                        image,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                        vk::AccessFlags2::SHADER_SAMPLED_READ,
+                        false,
+                    )];
+                    // SAFETY: 同上。
+                    unsafe {
+                        self.gpu.device.cmd_pipeline_barrier2(
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                        );
+                    }
+                }
+            } else if let (true, Some((image, _, _, _))) =
+                (self.external_present, self.external_color)
+            {
                 let to_present = [image_barrier(
                     image,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -3380,7 +3653,8 @@ impl Renderer {
             } else if let Some((image, _, ext_w, ext_h)) = self.external_color {
                 self.record_external_snapshot_finalize(cmd, image, ext_w, ext_h);
             }
-            self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
+            self.backdrop_blur.release_frame_pool_handles();
+            self.end_capture_scope(cmd, frame_slot, root_scope);
             return Ok(());
         }
 
@@ -3391,16 +3665,56 @@ impl Renderer {
             self.pipelines
                 .graphics_tier0_for_format(&self.gpu, active_format)?
         };
+        let effective_diag = self
+            .replay_diagnostic_override
+            .unwrap_or(self.live_diagnostic_mode);
+        self.active_diagnostic_pipelines =
+            if crate::diagnostic_pipelines::mode_requires_diagnostic_pipelines(effective_diag) {
+                Some(
+                    self.pipelines
+                        .ensure_diagnostic_pipelines(&self.gpu, active_format)?,
+                )
+            } else {
+                None
+            };
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        self.custom_viewport.record_passes(
-            &self.gpu,
-            cmd,
-            self.frame_index,
-            frame_slot,
-            self.pipelines.sets[frame_slot],
-            self.pipelines.set_layout,
-        );
+        // 关闭态传 `None` 零分配；开启态经 `CaptureSink` 自动录制 `pre_render`/`record_pass` 与按需截存。
+        if self.active_frame_capture_mode.records_timing()
+            && let (Some(pool), Some(pending)) = (
+                self.timing.as_mut(),
+                self.slot_captures[frame_slot].as_mut(),
+            )
+        {
+            let mut sink = crate::capture::CaptureSink::new(
+                &self.gpu,
+                cmd,
+                frame_slot,
+                self.active_frame_capture_mode,
+                pool,
+                &mut pending.rt_collector,
+                root_event_id,
+            );
+            self.custom_viewport.record_passes(
+                &self.gpu,
+                cmd,
+                self.frame_index,
+                frame_slot,
+                self.pipelines.sets[frame_slot],
+                self.pipelines.set_layout,
+                Some(&mut sink),
+            );
+        } else {
+            self.custom_viewport.record_passes(
+                &self.gpu,
+                cmd,
+                self.frame_index,
+                frame_slot,
+                self.pipelines.sets[frame_slot],
+                self.pipelines.set_layout,
+                None,
+            );
+        }
 
         let total_prims = scene.primitives.len() as u32;
         let canvas_count = scene.canvas_primitive_count.min(total_prims);
@@ -3408,6 +3722,8 @@ impl Renderer {
         let ui_count = total_prims.saturating_sub(canvas_count);
         let mut color_cleared =
             self.external_color.is_some() && !self.external_clear_color_attachment;
+
+        let mut last_graphics_event_id: Option<u32> = None;
 
         if canvas_count > 0 {
             let canvas_camera = scene.canvas_camera.unwrap_or(scene.camera);
@@ -3424,6 +3740,19 @@ impl Renderer {
                 0,
                 true,
             )?;
+            let canvas_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                root_event_id,
+                format!("CanvasPass(pass={pass_index})"),
+                crate::capture::PassEventKind::CanvasPass {
+                    pass_index: pass_index as u32,
+                },
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                0,
+                canvas_count,
+            );
             self.begin_rendering(cmd, frame_slot, true)?;
             self.record_graphics(
                 cmd,
@@ -3435,8 +3764,13 @@ impl Renderer {
                 0,
             );
             self.end_rendering(cmd);
+            self.end_capture_scope(cmd, frame_slot, canvas_scope);
+            last_graphics_event_id = canvas_scope.map(|(id, _)| id);
             color_cleared = true;
 
+            if ui_count == 0 {
+                self.capture_final_depth_if_inspect(cmd, frame_slot, last_graphics_event_id)?;
+            }
             if ui_count > 0 || !scene.backdrops.is_empty() {
                 self.record_pass_reuse_barrier(cmd);
             }
@@ -3465,6 +3799,21 @@ impl Renderer {
                         u32::from(tier_z),
                         emit_marks && is_first,
                     )?;
+                    let ui_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        format!("UiPass(pass={pass_index},z={prev_z}..{tier_z})"),
+                        crate::capture::PassEventKind::UiPass {
+                            pass_index: pass_index as u32,
+                            min_z: prev_z,
+                            max_z: u32::from(tier_z),
+                        },
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        ui_start,
+                        ui_count,
+                    );
                     self.begin_rendering(cmd, frame_slot, clear_first && is_first)?;
                     self.record_graphics(
                         cmd,
@@ -3476,7 +3825,26 @@ impl Renderer {
                         ui_start,
                     );
                     self.end_rendering(cmd);
+                    self.end_capture_scope(cmd, frame_slot, ui_scope);
+                    last_graphics_event_id = ui_scope.map(|(id, _)| id);
 
+                    self.capture_backdrop_pre_anchor_if_inspect(
+                        cmd,
+                        frame_slot,
+                        tier_z,
+                        last_graphics_event_id,
+                    )?;
+                    let bd_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        format!("BackdropComposite(split_z={tier_z})"),
+                        crate::capture::PassEventKind::BackdropComposite { split_z: tier_z },
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        0,
+                        0,
+                    );
                     self.record_backdrop_for_tier(
                         cmd,
                         scene,
@@ -3485,6 +3853,7 @@ impl Renderer {
                         tier_z,
                         is_last_tier,
                     )?;
+                    self.end_capture_scope(cmd, frame_slot, bd_scope);
                     self.record_pass_reuse_barrier(cmd);
                     prev_z = u32::from(tier_z);
                 }
@@ -3502,6 +3871,21 @@ impl Renderer {
                     0,
                     false,
                 )?;
+                let top_scope = self.begin_capture_scope(
+                    cmd,
+                    frame_slot,
+                    root_event_id,
+                    format!("UiPass(pass={pass_index},z={prev_z}..inf)"),
+                    crate::capture::PassEventKind::UiPass {
+                        pass_index: pass_index as u32,
+                        min_z: prev_z,
+                        max_z: 0,
+                    },
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    ui_start,
+                    ui_count,
+                );
                 self.begin_rendering(cmd, frame_slot, false)?;
                 self.record_graphics(
                     cmd,
@@ -3513,9 +3897,31 @@ impl Renderer {
                     ui_start,
                 );
                 self.end_rendering(cmd);
+                self.end_capture_scope(cmd, frame_slot, top_scope);
+                last_graphics_event_id = top_scope.map(|(id, _)| id);
+
+                // 末段图形 Pass 刚结束，立刻截存 D32_SFLOAT 深度以防后续清除覆写。
+                self.capture_final_depth_if_inspect(cmd, frame_slot, last_graphics_event_id)?;
 
                 // 兼容同帧混有 `split_z == 0` 的全场景后景请求。
                 if scene.backdrops.iter().any(|b| b.split_z == 0) {
+                    self.capture_backdrop_pre_anchor_if_inspect(
+                        cmd,
+                        frame_slot,
+                        0,
+                        last_graphics_event_id,
+                    )?;
+                    let bd0_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        "BackdropComposite(split_z=0)".to_string(),
+                        crate::capture::PassEventKind::BackdropComposite { split_z: 0 },
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        0,
+                        0,
+                    );
                     self.record_backdrop_for_tier(
                         cmd,
                         scene,
@@ -3524,6 +3930,7 @@ impl Renderer {
                         0,
                         false,
                     )?;
+                    self.end_capture_scope(cmd, frame_slot, bd0_scope);
                 }
             } else {
                 // 无浮层切分请求：单 Pass 绘制全部 UI 图元，再按需执行全场景毛玻璃虚化。
@@ -3539,6 +3946,21 @@ impl Renderer {
                     0,
                     emit_marks,
                 )?;
+                let ui_scope = self.begin_capture_scope(
+                    cmd,
+                    frame_slot,
+                    root_event_id,
+                    format!("UiPass(pass={pass_index})"),
+                    crate::capture::PassEventKind::UiPass {
+                        pass_index: pass_index as u32,
+                        min_z: 0,
+                        max_z: 0,
+                    },
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    ui_start,
+                    ui_count,
+                );
                 self.begin_rendering(cmd, frame_slot, clear_first)?;
                 self.record_graphics(
                     cmd,
@@ -3550,29 +3972,88 @@ impl Renderer {
                     ui_start,
                 );
                 self.end_rendering(cmd);
-                self.record_backdrop(
-                    cmd,
-                    scene,
-                    (active_graphics.backdrop_erase, active_graphics.backdrop),
-                    frame_slot,
-                )?;
+                self.end_capture_scope(cmd, frame_slot, ui_scope);
+                last_graphics_event_id = ui_scope.map(|(id, _)| id);
+
+                // 末段图形 Pass 刚结束，立刻截存 D32_SFLOAT 深度。
+                self.capture_final_depth_if_inspect(cmd, frame_slot, last_graphics_event_id)?;
+
+                if !scene.backdrops.is_empty() {
+                    self.capture_backdrop_pre_anchor_if_inspect(
+                        cmd,
+                        frame_slot,
+                        0,
+                        last_graphics_event_id,
+                    )?;
+                    let bd_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        "BackdropComposite(split_z=0)".to_string(),
+                        crate::capture::PassEventKind::BackdropComposite { split_z: 0 },
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        0,
+                        0,
+                    );
+                    self.record_backdrop(
+                        cmd,
+                        scene,
+                        (active_graphics.backdrop_erase, active_graphics.backdrop),
+                        frame_slot,
+                    )?;
+                    self.end_capture_scope(cmd, frame_slot, bd_scope);
+                }
             }
         } else if !scene.backdrops.is_empty() {
+            self.capture_backdrop_pre_anchor_if_inspect(
+                cmd,
+                frame_slot,
+                0,
+                last_graphics_event_id,
+            )?;
+            let bd_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                root_event_id,
+                "BackdropComposite(split_z=0)".to_string(),
+                crate::capture::PassEventKind::BackdropComposite { split_z: 0 },
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                0,
+                0,
+            );
             self.record_backdrop(
                 cmd,
                 scene,
                 (active_graphics.backdrop_erase, active_graphics.backdrop),
                 frame_slot,
             )?;
+            self.end_capture_scope(cmd, frame_slot, bd_scope);
         }
 
+        // 帧末最终颜色目标截存（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
+        self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
+
         if self.backdrop_blur.is_using_scratch() {
+            let blit_scope = self.begin_capture_scope(
+                cmd,
+                frame_slot,
+                root_event_id,
+                "PresentBlit".to_string(),
+                crate::capture::PassEventKind::PresentBlit,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::TRANSFER,
+                0,
+                0,
+            );
             self.backdrop_blur.finish_frame_scratch_copy(
                 &self.gpu,
                 cmd,
                 self.external_color,
                 self.external_present,
             );
+            self.end_capture_scope(cmd, frame_slot, blit_scope);
         } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
         {
             // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
@@ -3599,7 +4080,7 @@ impl Renderer {
 
         self.backdrop_blur.release_frame_pool_handles();
 
-        self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
+        self.end_capture_scope(cmd, frame_slot, root_scope);
 
         Ok(())
     }
@@ -5633,16 +6114,30 @@ impl Renderer {
     ///
     /// # Errors
     /// 当外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
-    pub fn bind_vram_preview_view(&mut self, view: vk::ImageView) -> Result<u32, GpuError> {
-        let slot = if let Some(existing) = self.vram_preview_slot {
+    /// 绑定指定预览槽位（`0` 主槽 / `1` 副槽）至目标 `vk::ImageView`（双槽卷帘对比底座）。
+    ///
+    /// # Errors
+    /// 当槽位下标越界、外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
+    pub fn bind_preview_slot(
+        &mut self,
+        slot_index: usize,
+        view: vk::ImageView,
+    ) -> Result<u32, GpuError> {
+        if slot_index >= crate::capture::PREVIEW_SLOT_COUNT {
+            return Err(GpuError::InvalidArgument(format!(
+                "preview slot index {slot_index} out of range (max {})",
+                crate::capture::PREVIEW_SLOT_COUNT
+            )));
+        }
+        let slot = if let Some(existing) = self.preview_slots[slot_index] {
             existing
         } else {
             let allocated = self.external_slots.allocate().ok_or_else(|| {
                 GpuError::InvalidArgument(
-                    "no external bindless slot available for VRAM preview".to_string(),
+                    "no external bindless slot available for preview".to_string(),
                 )
             })?;
-            self.vram_preview_slot = Some(allocated);
+            self.preview_slots[slot_index] = Some(allocated);
             allocated
         };
         let sampler = self.pipelines.sampler;
@@ -5651,30 +6146,73 @@ impl Renderer {
         Ok(slot)
     }
 
-    /// 将预留的瞬态 VRAM 预览槽位重绑为 `dummy_rgba`（不释放槽位保留号，防止复用碰撞）。
+    /// 将指定预览槽位（`0` 或 `1`）重绑为 `dummy_rgba`。
     ///
     /// # Errors
-    /// 当描述符更新失败时返回 [`GpuError`]。
-    pub fn unbind_vram_preview(&mut self) -> Result<(), GpuError> {
-        if let Some(slot) = self.vram_preview_slot {
+    /// 当槽位下标越界或描述符更新失败时返回 [`GpuError`]。
+    pub fn unbind_preview_slot(&mut self, slot_index: usize) -> Result<(), GpuError> {
+        if slot_index >= crate::capture::PREVIEW_SLOT_COUNT {
+            return Err(GpuError::InvalidArgument(format!(
+                "preview slot index {slot_index} out of range (max {})",
+                crate::capture::PREVIEW_SLOT_COUNT
+            )));
+        }
+        if let Some(slot) = self.preview_slots[slot_index] {
             self.pipelines.unbind_external_texture(&self.gpu, slot)?;
         }
         Ok(())
     }
 
-    /// 返回当前预留的瞬态 VRAM 预览槽位（若已分配）。
-    #[must_use]
-    pub const fn vram_preview_slot(&self) -> Option<u32> {
-        self.vram_preview_slot
+    /// 将全部预览槽位（槽 0 与槽 1）重绑为 `dummy_rgba`。
+    ///
+    /// # Errors
+    /// 当描述符更新失败时返回 [`GpuError`]。
+    pub fn unbind_all_preview_slots(&mut self) -> Result<(), GpuError> {
+        for idx in 0..crate::capture::PREVIEW_SLOT_COUNT {
+            self.unbind_preview_slot(idx)?;
+        }
+        Ok(())
     }
 
-    /// 等待当前渲染器自身全部在飞帧围栏完成后，将瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
+    /// 返回指定预览槽位已分配的 Bindless 槽位号。
+    #[must_use]
+    pub const fn preview_slot(&self, slot_index: usize) -> Option<u32> {
+        if slot_index < crate::capture::PREVIEW_SLOT_COUNT {
+            self.preview_slots[slot_index]
+        } else {
+            None
+        }
+    }
+
+    /// 借用或复用预留的瞬态 `u_atlas_rgba` 外部槽位 0，将指定 `vk::ImageView` 绑定用于零拷贝预览。
+    ///
+    /// # Errors
+    /// 当外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
+    pub fn bind_vram_preview_view(&mut self, view: vk::ImageView) -> Result<u32, GpuError> {
+        self.bind_preview_slot(0, view)
+    }
+
+    /// 将预留的瞬态 VRAM 预览槽位 0 重绑为 `dummy_rgba`（不释放槽位保留号，防止复用碰撞）。
+    ///
+    /// # Errors
+    /// 当描述符更新失败时返回 [`GpuError`]。
+    pub fn unbind_vram_preview(&mut self) -> Result<(), GpuError> {
+        self.unbind_preview_slot(0)
+    }
+
+    /// 返回当前预留的瞬态 VRAM 预览槽位 0（若已分配）。
+    #[must_use]
+    pub const fn vram_preview_slot(&self) -> Option<u32> {
+        self.preview_slots[0]
+    }
+
+    /// 等待当前渲染器自身全部在飞帧围栏完成后，将全部瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
     ///
     /// # Errors
     /// 当描述符更新失败时返回 [`GpuError`]。
     pub fn wait_all_in_flight_and_unbind_preview(&mut self) -> Result<(), GpuError> {
         self.wait_all_in_flight_fences();
-        self.unbind_vram_preview()
+        self.unbind_all_preview_slots()
     }
 
     /// 查询当前渲染器是否持有待在 `reap_retired` 中释放的延迟退役资源。
@@ -6378,6 +6916,40 @@ impl Renderer {
     ///
     /// # Errors
     /// 透传 Vulkan 调用错误。
+    /// 将单帧渲染到外部颜色附件，并显式声明该目标是否支持 `TRANSFER_SRC`（便于测试无 `TRANSFER_SRC` 交换链镜像兜底）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "渲染视图切换与捕获作用域录制需透传多组借用参数"
+    )]
+    pub fn render_to_view_with_transfer_src(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        color_image: vk::Image,
+        color_view: vk::ImageView,
+        width: u32,
+        height: u32,
+        image_available: vk::Semaphore,
+        supports_transfer_src: bool,
+    ) -> Result<FrameStats, GpuError> {
+        self.external_supports_transfer_src = supports_transfer_src;
+        let res = self.render_external(
+            scene,
+            color_image,
+            color_view,
+            COLOR_FORMAT,
+            width,
+            height,
+            image_available,
+            vk::Semaphore::null(),
+            false,
+        );
+        self.external_supports_transfer_src = true;
+        res
+    }
+
     pub fn render_into_swapchain(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -6385,7 +6957,8 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<FrameStats, GpuError> {
-        self.render_external(
+        self.external_supports_transfer_src = acquired.supports_transfer_src;
+        let res = self.render_external(
             scene,
             acquired.image,
             acquired.view,
@@ -6395,7 +6968,9 @@ impl Renderer {
             acquired.available,
             acquired.render_finished,
             true,
-        )
+        );
+        self.external_supports_transfer_src = true;
+        res
     }
 
     /// 将单帧渲染到已获取的交换链图像，支持基于物理像素脏区的局部重绘（ADR-0107）。
@@ -6451,7 +7026,14 @@ impl Renderer {
         let (width, height) = swapchain.extent();
         let was_rendered = swapchain.damage_ring().is_image_rendered(acquired.index);
         let pre_guards = crate::damage::PartialRedrawGuards {
-            scene_diff_whole: self.generation.needs_full(scene.generation),
+            scene_diff_whole: self.generation.needs_full(scene.generation)
+                || self.exploded_view.is_some()
+                || self
+                    .replay_diagnostic_override
+                    .unwrap_or(self.live_diagnostic_mode)
+                    != crate::capture::DiagnosticViewMode::Normal
+                || self.one_shot_capture_mode.is_some()
+                || self.capture_mode != crate::capture::CaptureMode::Off,
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
@@ -6836,24 +7418,133 @@ impl Renderer {
     /// 首次分配查询池失败时返回 [`GpuError::Vulkan`]。
     pub fn set_timing_enabled(&mut self, enabled: bool) -> Result<bool, GpuError> {
         if !enabled {
-            if let Some(ring) = &mut self.timing {
-                ring.set_enabled(false);
+            if self.capture_mode == crate::capture::CaptureMode::TimingOnly {
+                self.capture_mode = crate::capture::CaptureMode::Off;
+            }
+            if self.capture_mode == crate::capture::CaptureMode::Off
+                && let Some(pool) = &mut self.timing
+            {
+                pool.set_enabled(false);
             }
             return Ok(false);
         }
-        if self.gpu.properties.limits.timestamp_period <= 0.0 {
+        if !self.gpu.timestamp_supported() {
             return Ok(false);
         }
-        if self.timing.is_none() {
-            let ring =
-                crate::timing::TimestampRing::new(&self.gpu, self.frames.len(), STAGE_MARKS)?;
-            self.timing = Some(ring);
+        if self.capture_mode == crate::capture::CaptureMode::Off {
+            self.capture_mode = crate::capture::CaptureMode::TimingOnly;
         }
-        if let Some(ring) = &mut self.timing {
-            ring.set_enabled(true);
-            return Ok(ring.is_enabled());
+        self.ensure_capture_resources()?;
+        if let Some(pool) = &mut self.timing {
+            pool.set_enabled(true);
+            return Ok(pool.is_enabled() && pool.is_timestamp_supported());
         }
         Ok(false)
+    }
+
+    /// 切换常驻 GPU 观测与捕获模式（`Off` / `TimingOnly` / `Inspect`）。
+    ///
+    /// # Errors
+    /// 懒分配动态时间戳池或 Indirect 回读缓冲失败时返回 [`GpuError`]。
+    pub fn set_capture_mode(&mut self, mode: crate::capture::CaptureMode) -> Result<(), GpuError> {
+        self.capture_mode = mode;
+        if mode.records_timing() {
+            self.ensure_capture_resources()?;
+            if let Some(pool) = &mut self.timing {
+                pool.set_enabled(true);
+            }
+        } else if self.one_shot_capture_mode.is_none()
+            && let Some(pool) = &mut self.timing
+        {
+            pool.set_enabled(false);
+        }
+        Ok(())
+    }
+
+    /// 返回当前常驻观测模式。
+    #[must_use]
+    pub const fn capture_mode(&self) -> crate::capture::CaptureMode {
+        self.capture_mode
+    }
+
+    /// 武装一次性单帧捕获模式（下一帧按 `mode` 录制，随后自动回退至常驻模式）。
+    ///
+    /// # Errors
+    /// 懒分配观测资源失败时返回 [`GpuError`]。
+    pub fn arm_one_shot_capture(
+        &mut self,
+        mode: crate::capture::CaptureMode,
+    ) -> Result<(), GpuError> {
+        if mode.records_timing() {
+            self.ensure_capture_resources()?;
+        }
+        self.one_shot_capture_mode = Some(mode);
+        Ok(())
+    }
+
+    /// 更新当前窗口关联的双层 `(device_epoch, surface_epoch)` 令牌。
+    pub fn set_capture_epoch(&mut self, epoch: crate::capture::DualLayerEpoch) {
+        self.capture_epoch = epoch;
+    }
+
+    /// 返回当前双层代次令牌。
+    #[must_use]
+    pub const fn capture_epoch(&self) -> crate::capture::DualLayerEpoch {
+        self.capture_epoch
+    }
+
+    /// 取出最近一次已退役并装配完成的非阻塞捕获结果（消费后置空）。
+    pub fn take_completed_capture(&mut self) -> Option<crate::capture::FrameCaptureResult> {
+        self.completed_capture.take()
+    }
+
+    /// 零阻塞尝试取出已完成的单帧捕获结果：若缓存为空则检查各在飞槽位围栏状态，
+    /// 仅对已触发的围栏执行非阻塞收口装配，绝不调用 `wait_for_fences(..., u64::MAX)`。
+    pub fn try_take_completed_capture(&mut self) -> Option<crate::capture::FrameCaptureResult> {
+        if let Some(cap) = self.completed_capture.take() {
+            return Some(cap);
+        }
+        let slot_count = self.slot_captures.len().min(self.frames.len());
+        for slot in 0..slot_count {
+            if self.slot_captures[slot].is_none() {
+                continue;
+            }
+            let fence = self.frames[slot].in_flight;
+            // SAFETY: 查询自有围栏完成状态，完全非阻塞。
+            let signaled = unsafe { self.gpu.device.get_fence_status(fence) }.unwrap_or(false);
+            if signaled {
+                self.refresh_counters();
+                self.finalize_retired_slot_capture(slot, false);
+                if let Some(cap) = self.completed_capture.take() {
+                    return Some(cap);
+                }
+            }
+        }
+        None
+    }
+
+    /// 等待上一帧围栏退役并阻塞读回完整 [`crate::capture::FrameCaptureResult`]（供离屏集成测试与同步检查使用）。
+    ///
+    /// # Errors
+    /// 等待围栏或读回时间戳失败时返回 [`GpuError`]。
+    pub fn read_last_capture_blocking(
+        &mut self,
+    ) -> Result<Option<crate::capture::FrameCaptureResult>, GpuError> {
+        if self.frame_index == 0 {
+            return Ok(None);
+        }
+        let frame_count = self.frames.len() as u32;
+        let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
+        {
+            let fence = self.frames[frame_slot].in_flight;
+            // SAFETY: 等待自有围栏不会死锁。
+            unsafe {
+                self.gpu.device.wait_for_fences(&[fence], true, u64::MAX)?;
+            }
+        }
+        self.refresh_counters();
+        self.finalize_retired_slot_capture(frame_slot, true);
+        Ok(self.completed_capture.take())
     }
 
     /// 当前是否已启用按需 GPU 时间戳采集。
@@ -6861,7 +7552,7 @@ impl Renderer {
     pub fn timing_enabled(&self) -> bool {
         self.timing
             .as_ref()
-            .is_some_and(crate::timing::TimestampRing::is_enabled)
+            .is_some_and(crate::timing::DynamicTimestampPool::is_enabled)
     }
 
     /// 获取最近一次已退役槽位零阻塞读回的 GPU 阶段耗时；未启用或首轮未退役时返回 `None`。
@@ -6869,7 +7560,16 @@ impl Renderer {
     pub fn last_retired_gpu_timing(&self) -> Option<crate::timing::FrameTiming> {
         self.timing
             .as_ref()
-            .and_then(crate::timing::TimestampRing::last_timing)
+            .and_then(crate::timing::DynamicTimestampPool::last_timing)
+    }
+
+    /// 返回当前 `DynamicTimestampPool` 最近一次写入的 `used_marks`（调试与测试辅助）。
+    #[must_use]
+    pub fn last_retired_used_marks(&self) -> u32 {
+        self.timing
+            .as_ref()
+            .and_then(crate::timing::DynamicTimestampPool::last_retired)
+            .map_or(0, |r| r.used_marks)
     }
 
     /// 获取最近一次已退役槽位零阻塞读回的 `(visible_primitives, draw_calls)`。
@@ -6899,12 +7599,420 @@ impl Renderer {
         Ok(())
     }
 
-    /// 向命令缓冲区写入阶段时间戳标记。
-    fn mark(&self, cmd: vk::CommandBuffer, index: u32, stage: vk::PipelineStageFlags) {
-        if let Some(ring) = &self.timing {
-            // SAFETY: 属于本渲染器的命令缓冲区。
-            unsafe { ring.write_at(&self.gpu, cmd, self.current_frame_slot, index, stage) };
+    fn ensure_capture_resources(&mut self) -> Result<(), GpuError> {
+        if self.timing.is_none() {
+            let pool = crate::timing::DynamicTimestampPool::new(&self.gpu, self.frames.len())?;
+            self.timing = Some(pool);
         }
+        if self.indirect_readback_buffer.is_none() {
+            let total_bytes = self
+                .indirect_readback_slot_stride
+                .saturating_mul(self.frames.len().max(1) as u64);
+            let buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::TRANSFER_DST,
+                MemoryKind::HostVisible,
+                "indirect-readback",
+            )?;
+            self.indirect_readback_buffer = Some(buf);
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "渲染视图切换与捕获作用域录制需透传多组借用参数"
+    )]
+    fn begin_capture_scope(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        parent_id: Option<u32>,
+        name: String,
+        kind: crate::capture::PassEventKind,
+        start_stage: vk::PipelineStageFlags,
+        end_stage: vk::PipelineStageFlags,
+        primitive_start: u32,
+        primitive_count: u32,
+    ) -> Option<(u32, vk::PipelineStageFlags)> {
+        if !self.active_frame_capture_mode.records_timing() {
+            return None;
+        }
+        let pool = self.timing.as_mut()?;
+        // SAFETY: 属于本渲染器的命令缓冲区，且当前槽位已重置。
+        let start_mark = unsafe { pool.write_mark(&self.gpu, cmd, frame_slot, start_stage) };
+        let event_id = pool.push_event(
+            frame_slot,
+            parent_id,
+            name,
+            kind,
+            start_mark,
+            primitive_start,
+            primitive_count,
+        );
+        Some((event_id, end_stage))
+    }
+
+    fn end_capture_scope(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        token: Option<(u32, vk::PipelineStageFlags)>,
+    ) {
+        let Some((event_id, end_stage)) = token else {
+            return;
+        };
+        let Some(pool) = self.timing.as_mut() else {
+            return;
+        };
+        // SAFETY: 属于本渲染器的命令缓冲区。
+        let end_mark = unsafe { pool.write_mark(&self.gpu, cmd, frame_slot, end_stage) };
+        pool.finish_event(frame_slot, event_id, end_mark);
+    }
+
+    fn active_color_target_info(&self) -> (vk::Image, u32, u32, vk::Format, vk::ImageLayout) {
+        if let Some((img, _, w, h, layout)) = self.backdrop_blur.active_scratch_info() {
+            return (img, w, h, self.external_color_format, layout);
+        }
+        if let Some((img, _, w, h)) = self.external_color {
+            return (
+                img,
+                w,
+                h,
+                self.external_color_format,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            );
+        }
+        let target = self
+            .target
+            .as_ref()
+            .expect("offscreen RenderTarget must be allocated before capture");
+        (
+            target.color,
+            target.width,
+            target.height,
+            COLOR_FORMAT,
+            target.layout,
+        )
+    }
+
+    fn capture_final_depth_if_inspect(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        event_id: Option<u32>,
+    ) -> Result<(), GpuError> {
+        if !self.active_frame_capture_mode.captures_rt() {
+            return Ok(());
+        }
+        let depth_slot = &self.frame_depths[frame_slot % self.frame_depths.len()];
+        let (vp_w, vp_h) = self
+            .external_color
+            .map_or(self.target_extent, |(_, _, w, h)| (w, h));
+        let copy_w = vp_w.min(depth_slot.alloc.0);
+        let copy_h = vp_h.min(depth_slot.alloc.1);
+        let ev_id = event_id.unwrap_or(0);
+        if let Some(pending) = self.slot_captures[frame_slot].as_mut() {
+            // SAFETY: 末段图形 Pass 刚结束，深度附件处于 `DEPTH_ATTACHMENT_OPTIMAL` 且具备 `TRANSFER_SRC`。
+            let idx = unsafe {
+                pending.rt_collector.record_copy_anchor(
+                    &self.gpu,
+                    cmd,
+                    crate::capture::RtAnchorKind::FinalDepth,
+                    ev_id,
+                    depth_slot.image,
+                    vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                    copy_w,
+                    copy_h,
+                    DEPTH_FORMAT,
+                    true,
+                )?
+            };
+            if let (Some(snapshot_idx), Some(pool)) = (idx, self.timing.as_mut()) {
+                pool.attach_rt_snapshot(frame_slot, ev_id, snapshot_idx);
+            }
+        }
+        Ok(())
+    }
+
+    fn capture_backdrop_pre_anchor_if_inspect(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        split_z: u16,
+        event_id: Option<u32>,
+    ) -> Result<(), GpuError> {
+        if !self.active_frame_capture_mode.captures_rt() {
+            return Ok(());
+        }
+        let (img, w, h, fmt, layout) = self.active_color_target_info();
+        let ev_id = event_id.unwrap_or(0);
+        if let Some(pending) = self.slot_captures[frame_slot].as_mut() {
+            // SAFETY: 目标颜色图像刚完成上一段绘制并具备 `TRANSFER_SRC`（或经由 `backdrop_scratch`）。
+            let idx = unsafe {
+                pending.rt_collector.record_copy_anchor(
+                    &self.gpu,
+                    cmd,
+                    crate::capture::RtAnchorKind::BackdropPreComposite { split_z },
+                    ev_id,
+                    img,
+                    layout,
+                    layout,
+                    w,
+                    h,
+                    fmt,
+                    false,
+                )?
+            };
+            if let (Some(snapshot_idx), Some(pool)) = (idx, self.timing.as_mut()) {
+                pool.attach_rt_snapshot(frame_slot, ev_id, snapshot_idx);
+            }
+        }
+        Ok(())
+    }
+
+    fn capture_final_color_if_inspect(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        event_id: Option<u32>,
+    ) -> Result<(), GpuError> {
+        if !self.active_frame_capture_mode.captures_rt() {
+            return Ok(());
+        }
+        let (img, w, h, fmt, layout) = self.active_color_target_info();
+        let ev_id = event_id.unwrap_or(0);
+        if let Some(pending) = self.slot_captures[frame_slot].as_mut() {
+            // SAFETY: 所有图形与背板 Pass 均已完成；无 `TRANSFER_SRC` 外部目标已路由至 `backdrop_scratch`。
+            let idx = unsafe {
+                pending.rt_collector.record_copy_anchor(
+                    &self.gpu,
+                    cmd,
+                    crate::capture::RtAnchorKind::FinalColor,
+                    ev_id,
+                    img,
+                    layout,
+                    layout,
+                    w,
+                    h,
+                    fmt,
+                    false,
+                )?
+            };
+            if let (Some(snapshot_idx), Some(pool)) = (idx, self.timing.as_mut()) {
+                pool.attach_rt_snapshot(frame_slot, ev_id, snapshot_idx);
+            }
+        }
+        Ok(())
+    }
+
+    /// 采集当前外部纹理、视频表面与 R8/RGBA8 图集的弱代次快照（零深拷贝）。
+    fn collect_current_external_resources(&self) -> Vec<crate::capture::FrozenExternalResourceRef> {
+        let mut resources = Vec::new();
+        for info in self.external_textures.entry_infos().0 {
+            let generation = self
+                .external_textures
+                .slot_generation(info.slot)
+                .unwrap_or(0);
+            let label = info
+                .debug_label
+                .unwrap_or_else(|| format!("external-slot-{}", info.slot));
+            resources.push(crate::capture::FrozenExternalResourceRef {
+                slot: info.slot,
+                label,
+                generation,
+                content_generation: generation,
+            });
+        }
+        for info in self.video.surface_infos().0 {
+            let generation = self
+                .video
+                .slot_generation(info.bindless_slot)
+                .unwrap_or(info.content_generation);
+            let label = format!("video-slot-{}", info.bindless_slot);
+            resources.push(crate::capture::FrozenExternalResourceRef {
+                slot: info.bindless_slot,
+                label,
+                generation,
+                content_generation: info.content_generation,
+            });
+        }
+        if let Some(atlases) = &self.pipelines.atlases {
+            let r8_gen = atlases.r8.binding_generation();
+            resources.push(crate::capture::FrozenExternalResourceRef {
+                slot: crate::replay::ATLAS_R8_SENTINEL_SLOT,
+                label: "atlas-r8".to_string(),
+                generation: r8_gen,
+                content_generation: r8_gen,
+            });
+            let rgba_gen = atlases.rgba.binding_generation();
+            resources.push(crate::capture::FrozenExternalResourceRef {
+                slot: crate::replay::ATLAS_RGBA_SENTINEL_SLOT,
+                label: "atlas-rgba".to_string(),
+                generation: rgba_gen,
+                content_generation: rgba_gen,
+            });
+        }
+        resources
+    }
+
+    fn snapshot_frozen_scene(
+        &self,
+        scene: &SceneUpload<'_>,
+        viewport_extent: (u32, u32),
+    ) -> crate::capture::FrozenSceneData {
+        let external_resources = self.collect_current_external_resources();
+        crate::capture::FrozenSceneData {
+            primitives: scene.primitives.to_vec(),
+            transforms: scene.transforms.to_vec(),
+            clips: scene.clips.to_vec(),
+            payloads: scene.payloads.to_vec(),
+            backdrops: scene.backdrops.to_vec(),
+            camera: scene.camera,
+            canvas_camera: scene.canvas_camera,
+            canvas_primitive_count: scene.canvas_primitive_count,
+            key_prefix: scene.key_prefix,
+            viewport_extent,
+            external_resources,
+        }
+    }
+
+    /// 从已退役槽位零阻塞直读每个 Pass 的 256B `indirect.comp` 命令与计数器。
+    fn read_slot_indirect_readbacks(
+        &self,
+        frame_slot: usize,
+    ) -> Vec<crate::capture::IndirectDrawReadback> {
+        let pass_count = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
+        let passes = pass_count.min(MAX_PASSES_PER_FRAME);
+        let mut out = Vec::with_capacity(passes);
+        for pass_idx in 0..passes {
+            let counter_offset = self.frame_slices.counters_pass_offset(frame_slot, pass_idx);
+            let (draw_count, visible_primitives) =
+                self.counters
+                    .host_ptr(counter_offset)
+                    .map_or((0, 0), |ptr| {
+                        // SAFETY: 目标槽位围栏已退役，`counters` 持久映射且每 Pass 至少 64 字节。
+                        let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
+                        (counters[1], counters[2])
+                    });
+            let mut commands = Vec::new();
+            if let Some(rb_buf) = &self.indirect_readback_buffer {
+                let offset = (frame_slot as u64)
+                    .saturating_mul(self.indirect_readback_slot_stride)
+                    .saturating_add(
+                        (pass_idx as u64)
+                            .saturating_mul(crate::capture::INDIRECT_READBACK_BYTES_PER_PASS),
+                    );
+                if let Some(ptr) = rb_buf.host_ptr(offset) {
+                    let count =
+                        (draw_count as usize).min(crate::capture::MAX_INDIRECT_READBACK_COMMANDS);
+                    // SAFETY: 目标槽位围栏已退役，`rb_buf` 持久映射且每 Pass 预留 256B（16 条 16B 命令）。
+                    let slice = unsafe {
+                        core::slice::from_raw_parts(
+                            ptr.cast::<crate::data::DrawIndirectCommand>(),
+                            count,
+                        )
+                    };
+                    commands.extend_from_slice(slice);
+                }
+            }
+            out.push(crate::capture::IndirectDrawReadback {
+                pass_index: pass_idx as u32,
+                draw_count,
+                visible_primitives,
+                commands,
+            });
+        }
+        out
+    }
+
+    fn finalize_retired_slot_capture(&mut self, frame_slot: usize, blocking: bool) {
+        let retired_timing = if let Some(pool) = &mut self.timing {
+            if blocking {
+                pool.read_slot_blocking(&self.gpu, frame_slot)
+                    .ok()
+                    .flatten()
+            } else {
+                pool.try_read_retired(&self.gpu, frame_slot)
+            }
+        } else {
+            None
+        };
+        let Some(pending) = self.slot_captures[frame_slot].take() else {
+            return;
+        };
+        let indirects = self.read_slot_indirect_readbacks(frame_slot);
+        let (used_marks, truncated, timestamp_supported, mut events, frame_timing) =
+            match retired_timing {
+                Some(r) => (
+                    r.used_marks,
+                    r.timestamps_truncated,
+                    r.timestamp_supported,
+                    r.events,
+                    r.frame_timing,
+                ),
+                None => (0, false, false, Vec::new(), None),
+            };
+        for ev in &mut events {
+            let pass_opt = match ev.kind {
+                crate::capture::PassEventKind::Indirect { pass_index }
+                | crate::capture::PassEventKind::CanvasPass { pass_index }
+                | crate::capture::PassEventKind::UiPass { pass_index, .. } => {
+                    Some(pass_index as usize)
+                }
+                _ => None,
+            };
+            if let Some(pidx) = pass_opt
+                && let Some(ind) = indirects.get(pidx)
+            {
+                ev.indirect = Some(ind.clone());
+            }
+        }
+
+        let rt_textures = pending.rt_collector.textures;
+        let rt_snapshots: Vec<crate::capture::RtSnapshotMeta> =
+            rt_textures.iter().map(|t| t.meta.clone()).collect();
+        let rt_snapshot_bytes = rt_snapshots
+            .iter()
+            .fold(0u64, |acc, m| acc.saturating_add(m.allocation_bytes));
+        let total_gpu_ms = frame_timing.map(|t| t.total_ms);
+        let gpu_timing_availability = if timestamp_supported && frame_timing.is_some() {
+            crate::capture::GpuMetricAvailability::Available
+        } else {
+            crate::capture::GpuMetricAvailability::Unavailable
+        };
+
+        let capture = crate::capture::RenderFrameCapture {
+            schema_version: crate::capture::CAPTURE_SCHEMA_VERSION,
+            trigger: crate::capture::CaptureTrigger::Manual,
+            mode: pending.mode,
+            frame_index: pending.frame_index,
+            epoch: pending.epoch,
+            viewport_extent: pending.viewport_extent,
+            gpu_timing_availability,
+            timestamps_truncated: truncated,
+            used_timestamp_marks: used_marks,
+            viewport_resized_since_capture: false,
+            stale_resources: Vec::new(),
+            frame_timing,
+            total_gpu_ms,
+            events,
+            rt_snapshots,
+            rt_snapshot_bytes,
+            rt_budget_truncated: pending.rt_collector.budget.is_truncated(),
+            used_swapchain_mirror: pending.used_swapchain_mirror,
+            frozen_scene: pending.frozen_scene,
+        };
+
+        if let Some(mut old) = self.completed_capture.take() {
+            // SAFETY: 旧捕获属于已退役的前序帧，且未被外部消费。
+            unsafe { old.destroy_textures(&self.gpu) };
+        }
+        self.completed_capture = Some(crate::capture::FrameCaptureResult {
+            capture,
+            rt_textures,
+        });
     }
 
     /// 获取上一帧的 GPU 总耗时（毫秒）。会等待帧退役，勿在渲染循环热路径调用。
@@ -6912,24 +8020,10 @@ impl Renderer {
     /// # Errors
     /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
     pub fn read_gpu_ms(&mut self) -> Result<Option<f32>, GpuError> {
-        if !self.timing_enabled() || self.frame_index == 0 {
-            return Ok(None);
-        }
-        let frame_count = self.frames.len() as u32;
-        let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
-        {
-            let fence = self.frames[frame_slot].in_flight;
-            // SAFETY: 等待自有围栏不会死锁。
-            unsafe {
-                self.gpu.device.wait_for_fences(&[fence], true, u64::MAX)?;
-            }
-        }
-        let ring = self.timing.as_mut().expect("the timing ring exists");
-        ring.read_slot_blocking(&self.gpu, frame_slot)?;
-        Ok(ring.last_elapsed_ms(0, 5))
+        Ok(self.read_frame_timing()?.map(|t| t.total_ms))
     }
 
-    /// 获取上一帧按阶段拆分的 GPU 耗时。会等待帧退役，勿在渲染循环热路径调用。
+    /// 获取上一帧按阶段拆分的 GPU 耗时（与 `PassScope` 真实事件树 100% 同源）。会等待帧退役，勿在渲染循环热路径调用。
     ///
     /// # Errors
     /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
@@ -6948,9 +8042,11 @@ impl Renderer {
         }
         // 帧已退役，计数器亦已最终落盘。
         self.refresh_counters();
-        let ring = self.timing.as_mut().expect("the timing ring exists");
-        let timing = ring.read_slot_blocking(&self.gpu, frame_slot)?;
-        Ok(Some(timing))
+        let Some(pool) = self.timing.as_mut() else {
+            return Ok(None);
+        };
+        let retired = pool.read_slot_blocking(&self.gpu, frame_slot)?;
+        Ok(retired.and_then(|r| r.frame_timing))
     }
 
     /// 上一帧的统计信息（须在帧退役并调用 [`Self::read_frame_timing`] 或 [`Self::read_pixels`] 后读取）。
@@ -7536,19 +8632,64 @@ impl Renderer {
                 );
             };
 
+            let effective_diag = self
+                .replay_diagnostic_override
+                .unwrap_or(self.live_diagnostic_mode);
+            if let crate::capture::DiagnosticViewMode::PassIsolation {
+                pass_index: target_pass,
+            } = effective_diag
+            {
+                if pass_index as u32 != target_pass {
+                    return;
+                }
+            }
+
             if self.external_alpha_erase {
                 draw(graphics.uber_alpha_erase);
                 self.stats.draw_calls += 1;
                 self.stats.recorded_draw_calls += 1;
             } else {
-                // Pass A：不透明核心预 Pass，纯深度写入；配合 `GREATER_OR_EQUAL` 让最近核心占领深度缓冲以触发 Early-Z 剔除。
-                draw(graphics.opaque_core);
+                match effective_diag {
+                    crate::capture::DiagnosticViewMode::Normal
+                    | crate::capture::DiagnosticViewMode::PassIsolation { .. } => {
+                        // Pass A：不透明核心预 Pass，纯深度写入；配合 `GREATER_OR_EQUAL` 让最近核心占领深度缓冲以触发 Early-Z 剔除。
+                        draw(graphics.opaque_core);
 
-                // Pass B：单次带混合的 uber 绘制。
-                draw(graphics.uber_normal);
+                        // Pass B：单次带混合的 uber 绘制。
+                        draw(graphics.uber_normal);
 
-                self.stats.draw_calls += 2;
-                self.stats.recorded_draw_calls += 2;
+                        self.stats.draw_calls += 2;
+                        self.stats.recorded_draw_calls += 2;
+                    }
+                    crate::capture::DiagnosticViewMode::Overdraw => {
+                        if let Some(diag) = self.active_diagnostic_pipelines {
+                            draw(diag.overdraw);
+                            self.stats.draw_calls += 1;
+                            self.stats.recorded_draw_calls += 1;
+                        }
+                    }
+                    crate::capture::DiagnosticViewMode::Wireframe => {
+                        if let Some(diag) = self.active_diagnostic_pipelines {
+                            draw(diag.wireframe);
+                            self.stats.draw_calls += 1;
+                            self.stats.recorded_draw_calls += 1;
+                        }
+                    }
+                    crate::capture::DiagnosticViewMode::ClipBounds => {
+                        if let Some(diag) = self.active_diagnostic_pipelines {
+                            draw(diag.clip_bounds);
+                            self.stats.draw_calls += 1;
+                            self.stats.recorded_draw_calls += 1;
+                        }
+                    }
+                    crate::capture::DiagnosticViewMode::OpaqueCore => {
+                        if let Some(diag) = self.active_diagnostic_pipelines {
+                            draw(diag.opaque_core);
+                            self.stats.draw_calls += 1;
+                            self.stats.recorded_draw_calls += 1;
+                        }
+                    }
+                }
             }
         }
     }
@@ -7854,6 +8995,925 @@ impl Renderer {
         }
     }
 
+    /// 热切实时主视口的诊断视图模式（`Normal` 恢复零开销常规渲染）。
+    pub fn set_live_diagnostic_mode(&mut self, mode: crate::capture::DiagnosticViewMode) {
+        self.live_diagnostic_mode = mode;
+    }
+
+    /// 读取当前实时主视口的诊断视图模式。
+    #[must_use]
+    pub const fn live_diagnostic_mode(&self) -> crate::capture::DiagnosticViewMode {
+        self.live_diagnostic_mode
+    }
+
+    /// 检查 4 条独立诊断管线是否已触发过懒编译（常态启动与 `Normal` 模式应始终为 `false`）。
+    #[must_use]
+    pub fn is_diagnostic_pipelines_compiled(&self) -> bool {
+        self.pipelines.is_diagnostic_compiled()
+    }
+
+    /// 对冻结场景中的外部纹理、视频表面与 R8/RGBA8 图集执行弱代次对账，返回漂移告警列表。
+    #[must_use]
+    pub fn reconcile_frozen_resources(
+        &self,
+        frozen: &crate::capture::FrozenSceneData,
+    ) -> Vec<crate::capture::StaleResourceWarning> {
+        let current = self.collect_current_external_resources();
+        crate::replay::reconcile_external_resources(&frozen.external_resources, &current)
+    }
+
+    /// 清空并销毁离屏重放 LRU 缓存中的所有 GPU 纹理。
+    pub fn clear_replay_cache(&mut self) {
+        self.wait_all_in_flight_fences();
+        // SAFETY: 在飞帧围栏均已等待完成，缓存纹理不再被 GPU 引用。
+        unsafe { self.replay_cache.clear(&self.gpu) };
+    }
+
+    /// 基于冻结的 `SceneUpload` 四数组离屏按需重放指定粒度与诊断视图，返回独立 RT 纹理与弱代次告警。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 纹理创建或离屏渲染错误。
+    pub fn replay_frozen_scene(
+        &mut self,
+        frozen: &crate::capture::FrozenSceneData,
+        req: crate::replay::ReplayRequest,
+    ) -> Result<crate::replay::ReplayOutput, GpuError> {
+        let stale_resources = self.reconcile_frozen_resources(frozen);
+        let (base_w, base_h) = req.extent_override.unwrap_or(frozen.viewport_extent);
+        let (out_w, out_h) = match req.target {
+            crate::replay::ReplayTarget::BackdropPyramidLevel { level, .. } => {
+                let shift = level.min(4);
+                ((base_w >> shift).max(1), (base_h >> shift).max(1))
+            }
+            _ => (base_w.max(1), base_h.max(1)),
+        };
+
+        let texture =
+            crate::replay::create_offscreen_replay_texture(&self.gpu, out_w, out_h, COLOR_FORMAT)?;
+
+        let (selected_prims, selected_backdrops, canvas_count): (
+            Vec<GpuPrimitiveInstance>,
+            Vec<BackdropRequest>,
+            u32,
+        ) = match req.target {
+            crate::replay::ReplayTarget::FullFrame => (
+                frozen.primitives.clone(),
+                frozen.backdrops.clone(),
+                frozen.canvas_primitive_count,
+            ),
+            crate::replay::ReplayTarget::UiSegment { min_z, max_z } => (
+                crate::replay::select_segment_primitives(
+                    &frozen.primitives,
+                    crate::replay::ReplayTarget::UiSegment { min_z, max_z },
+                ),
+                Vec::new(),
+                0,
+            ),
+            crate::replay::ReplayTarget::PrimitiveStep { up_to_index } => {
+                let sub = crate::replay::select_segment_primitives(
+                    &frozen.primitives,
+                    crate::replay::ReplayTarget::PrimitiveStep { up_to_index },
+                );
+                let c = frozen.canvas_primitive_count.min(sub.len() as u32);
+                (sub, Vec::new(), c)
+            }
+            crate::replay::ReplayTarget::BackdropPyramidLevel { backdrop_index, .. } => {
+                let bd = frozen
+                    .backdrops
+                    .get(backdrop_index as usize)
+                    .cloned()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                let split_z = bd.first().map_or(u16::MAX, |b| b.split_z);
+                let sub = if split_z == 0 {
+                    frozen.primitives.clone()
+                } else {
+                    crate::replay::select_segment_primitives(
+                        &frozen.primitives,
+                        crate::replay::ReplayTarget::UiSegment {
+                            min_z: 0,
+                            max_z: split_z.saturating_sub(1),
+                        },
+                    )
+                };
+                (sub, bd, 0)
+            }
+        };
+
+        let mut texture = texture;
+        let drawn_primitives = selected_prims.len() as u32;
+        let replay_gen = self.frame_index.wrapping_add(0x4000_0000);
+        let replay_scene = SceneUpload {
+            primitives: &selected_prims,
+            transforms: &frozen.transforms,
+            clips: &frozen.clips,
+            payloads: &frozen.payloads,
+            generation: replay_gen,
+            camera: frozen.camera,
+            key_prefix: frozen.key_prefix,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &selected_backdrops,
+            canvas_camera: frozen.canvas_camera,
+            canvas_primitive_count: canvas_count,
+        };
+
+        // 暂停常驻抓帧与单次抓帧武装，避免离屏重放污染实时抓帧状态；
+        // 同时将离屏结果直接过渡至 `SHADER_READ_ONLY_OPTIMAL` 供零拷贝采样与回读。
+        let saved_capture_mode = self.capture_mode;
+        let saved_one_shot = self.one_shot_capture_mode.take();
+        let saved_override = self.replay_diagnostic_override;
+        let saved_shader_read_only = self.external_shader_read_only;
+        self.capture_mode = crate::capture::CaptureMode::Off;
+        self.replay_diagnostic_override = Some(req.diagnostic_mode);
+        self.external_shader_read_only = true;
+        // 强制本次离屏重放执行全量上传，避免沿用主视口或上一次重放的场景池。
+        self.generation.invalidate();
+
+        let render_res = self.render_to_view(
+            &replay_scene,
+            texture.image,
+            texture.view,
+            out_w,
+            out_h,
+            vk::Semaphore::null(),
+        );
+        self.wait_all_in_flight_fences();
+
+        self.external_shader_read_only = saved_shader_read_only;
+        self.replay_diagnostic_override = saved_override;
+        self.capture_mode = saved_capture_mode;
+        self.one_shot_capture_mode = saved_one_shot;
+        // 使主视口下一帧强制重新上传真实场景，避免被离屏重放污染。
+        self.generation.invalidate();
+
+        if let Err(err) = render_res {
+            // SAFETY: 已等待在飞围栏，安全释放失败的重放纹理。
+            unsafe { texture.destroy(&self.gpu) };
+            return Err(err);
+        }
+        texture.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+
+        Ok(crate::replay::ReplayOutput {
+            texture,
+            stale_resources,
+            drawn_primitives,
+            diagnostic_mode: req.diagnostic_mode,
+        })
+    }
+
+    /// 只读查询离屏重放 LRU 缓存条目（不推进 LRU 顺序，便于与 `&self.gpu` 共享借用）。
+    #[must_use]
+    pub fn peek_replay_cache(
+        &self,
+        key: &crate::replay::ReplayCacheKey,
+    ) -> Option<&crate::replay::CachedReplayEntry> {
+        self.replay_cache.peek(key)
+    }
+
+    /// 带 LRU 缓存的冻结场景离屏重放：命中直接返回缓存纹理引用，未命中则执行重放并写入缓存。
+    ///
+    /// # Errors
+    /// 透传离屏重放错误。
+    pub fn replay_frozen_scene_cached(
+        &mut self,
+        frame_index: u64,
+        frozen: &crate::capture::FrozenSceneData,
+        req: crate::replay::ReplayRequest,
+    ) -> Result<&crate::replay::CachedReplayEntry, GpuError> {
+        let (base_w, base_h) = req.extent_override.unwrap_or(frozen.viewport_extent);
+        let extent = match req.target {
+            crate::replay::ReplayTarget::BackdropPyramidLevel { level, .. } => {
+                let shift = level.min(4);
+                ((base_w >> shift).max(1), (base_h >> shift).max(1))
+            }
+            _ => (base_w.max(1), base_h.max(1)),
+        };
+        let key = crate::replay::ReplayCacheKey {
+            frame_index,
+            target: req.target,
+            diagnostic_mode: req.diagnostic_mode,
+            extent,
+        };
+        if self.replay_cache.get(&key).is_some() {
+            if let Some(entry) = self.replay_cache.get(&key) {
+                return Ok(entry);
+            }
+        }
+        let output = self.replay_frozen_scene(frozen, req)?;
+        let entry = crate::replay::CachedReplayEntry {
+            key,
+            texture: output.texture,
+            stale_resources: output.stale_resources,
+            drawn_primitives: output.drawn_primitives,
+        };
+        self.wait_all_in_flight_fences();
+        // SAFETY: 已等待在飞围栏，淘汰旧纹理安全。
+        Ok(unsafe { self.replay_cache.insert(&self.gpu, entry) })
+    }
+
+    /// 对已捕获的 [`crate::capture::FrameCaptureResult`] 执行像素历史查询。
+    ///
+    /// # Errors
+    /// 当捕获不包含冻结场景或 GPU 2×2 Scissor 重放/回读失败时返回错误。
+    pub fn query_pixel_history(
+        &mut self,
+        capture: &crate::capture::FrameCaptureResult,
+        query: &crate::pixel_history::PixelHistoryQuery,
+    ) -> Result<crate::pixel_history::PixelHistoryResult, GpuError> {
+        let Some(frozen) = capture.capture.frozen_scene.as_ref() else {
+            return Err(GpuError::InvalidArgument(
+                "capture does not contain a frozen scene snapshot".to_string(),
+            ));
+        };
+        let rt_refs: Vec<(
+            crate::capture::RtAnchorKind,
+            &crate::capture::CapturedRtTexture,
+        )> = capture
+            .capture
+            .rt_snapshots
+            .iter()
+            .zip(capture.rt_textures.iter())
+            .map(|(meta, tex)| (meta.anchor.clone(), tex))
+            .collect();
+        self.query_pixel_history_from_scene(frozen, query, &rt_refs)
+    }
+
+    /// 直接针对冻结场景与可选锚点 RT 列表执行统一三类确定性像素历史查询：
+    /// `CustomViewportOpaque` + `UiPrimitive`（单 CB 偶对齐 `2×2` Scissor）+ `BackdropComposite`。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 缓冲区创建、单 CB 重放或像素回读错误。
+    pub fn query_pixel_history_from_scene(
+        &mut self,
+        frozen: &crate::capture::FrozenSceneData,
+        query: &crate::pixel_history::PixelHistoryQuery,
+        captured_rts: &[(
+            crate::capture::RtAnchorKind,
+            &crate::capture::CapturedRtTexture,
+        )],
+    ) -> Result<crate::pixel_history::PixelHistoryResult, GpuError> {
+        let stale_resources = self.reconcile_frozen_resources(frozen);
+        let extent = (
+            frozen.viewport_extent.0.max(1),
+            frozen.viewport_extent.1.max(1),
+        );
+        let scissor = crate::pixel_history::even_aligned_2x2_scissor(query.x, query.y, extent);
+        let px = query.x as f32 + 0.5;
+        let py = query.y as f32 + 0.5;
+
+        let mut entries = Vec::new();
+
+        // 1. CustomViewportOpaque：采样自定义 3D 视口 resolve_image，黑盒止步不穿透内部 3D DrawCall。
+        for vp in &query.custom_viewports {
+            let [rx, ry, rw, rh] = vp.screen_rect;
+            if rw <= 0.0 || rh <= 0.0 || px < rx || px > rx + rw || py < ry || py > ry + rh {
+                continue;
+            }
+            let u = ((px - rx) / rw).clamp(0.0, 1.0);
+            let v = ((py - ry) / rh).clamp(0.0, 1.0);
+            let after_rgba = captured_rts
+                .iter()
+                .find(|(anchor, _)| {
+                    matches!(
+                        anchor,
+                        crate::capture::RtAnchorKind::CustomViewportColor { viewport_id, .. }
+                            if *viewport_id == vp.viewport_id
+                    )
+                })
+                .map(|(_, tex)| {
+                    let sx = ((u * tex.meta.width as f32).floor() as u32)
+                        .min(tex.meta.width.saturating_sub(1));
+                    let sy = ((v * tex.meta.height as f32).floor() as u32)
+                        .min(tex.meta.height.saturating_sub(1));
+                    crate::pixel_history::readback_single_pixel_rgba(&self.gpu, tex, sx, sy)
+                })
+                .transpose()?
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            entries.push(crate::capture::PixelHistoryEntry {
+                event_id: vp.event_id,
+                kind: crate::capture::PixelHistoryKind::CustomViewportOpaque {
+                    viewport_id: vp.viewport_id,
+                    debug_label: vp.debug_label.clone(),
+                    uv: [u, v],
+                },
+                before_rgba: [0.0, 0.0, 0.0, 1.0],
+                after_rgba,
+            });
+        }
+
+        // 2. UiPrimitive：CPU 粗筛 + 单 CB 偶对齐 2×2 Scissor 复用 uber_normal 精确读回每步前后 RGBA。
+        let candidates = crate::pixel_history::filter_candidates_at_pixel(
+            &frozen.primitives,
+            &frozen.transforms,
+            &frozen.clips,
+            &frozen.camera,
+            frozen.canvas_camera.as_ref(),
+            frozen.canvas_primitive_count,
+            extent,
+            &query.node_spans,
+            query.x,
+            query.y,
+        );
+        let mut last_ui_rgba = [
+            self.surface_color[0],
+            self.surface_color[1],
+            self.surface_color[2],
+            self.surface_color[3],
+        ];
+        if !candidates.is_empty() {
+            let steps = self.run_pixel_history_2x2_single_cb(
+                frozen,
+                &candidates,
+                query.x,
+                query.y,
+                scissor,
+            )?;
+            for (cand, (before_rgba, after_rgba)) in candidates.iter().zip(steps) {
+                last_ui_rgba = after_rgba;
+                entries.push(crate::pixel_history::build_ui_primitive_entry(
+                    1,
+                    cand,
+                    before_rgba,
+                    after_rgba,
+                ));
+            }
+        }
+
+        // 3. BackdropComposite：命中毛玻璃矩形时采样 BackdropPreComposite 与 FinalColor 产出前后 RGBA。
+        let final_color_tex = captured_rts
+            .iter()
+            .find(|(anchor, _)| *anchor == crate::capture::RtAnchorKind::FinalColor)
+            .map(|(_, tex)| *tex);
+        for (bd_idx, bd) in frozen.backdrops.iter().enumerate() {
+            let [rx, ry, rw, rh] = bd.rect;
+            if px < rx || px > rx + rw || py < ry || py > ry + rh {
+                continue;
+            }
+            let pre_tex = captured_rts
+                .iter()
+                .find(|(anchor, _)| {
+                    *anchor
+                        == crate::capture::RtAnchorKind::BackdropPreComposite {
+                            split_z: bd.split_z,
+                        }
+                })
+                .map(|(_, tex)| *tex);
+            let before_rgba = match pre_tex {
+                Some(tex) => crate::pixel_history::readback_single_pixel_rgba(
+                    &self.gpu, tex, query.x, query.y,
+                )?,
+                None => last_ui_rgba,
+            };
+            let after_rgba = match final_color_tex {
+                Some(tex) => crate::pixel_history::readback_single_pixel_rgba(
+                    &self.gpu, tex, query.x, query.y,
+                )?,
+                None => before_rgba,
+            };
+            entries.push(crate::capture::PixelHistoryEntry {
+                event_id: 2,
+                kind: crate::capture::PixelHistoryKind::BackdropComposite {
+                    split_z: bd.split_z,
+                    backdrop_index: bd_idx as u32,
+                },
+                before_rgba,
+                after_rgba,
+            });
+        }
+
+        Ok(crate::pixel_history::PixelHistoryResult {
+            pixel: (query.x, query.y),
+            scissor_rect: (
+                scissor.offset.x,
+                scissor.offset.y,
+                scissor.extent.width,
+                scissor.extent.height,
+            ),
+            entries,
+            stale_resources,
+        })
+    }
+
+    /// 在单个离屏 Command Buffer 内执行偶对齐 `2×2` Scissor 重放，复用 `uber_normal` 逐候选图元绘制并
+    /// 连续拷贝单像素到 `HostVisible` 暂存缓冲，单次提交完成所有候选的前后 RGBA 读回。
+    fn run_pixel_history_2x2_single_cb(
+        &mut self,
+        frozen: &crate::capture::FrozenSceneData,
+        candidates: &[crate::pixel_history::CpuPixelCandidate],
+        target_x: u32,
+        target_y: u32,
+        scissor: vk::Rect2D,
+    ) -> Result<Vec<crate::pixel_history::PixelStepRgba>, GpuError> {
+        let (w, h) = (
+            frozen.viewport_extent.0.max(1),
+            frozen.viewport_extent.1.max(1),
+        );
+        let px_x = target_x.min(w - 1);
+        let px_y = target_y.min(h - 1);
+
+        // 等待在飞帧，确保共享主描述符集 slot 0 与主题 LUT 处于稳定可读状态。
+        self.wait_all_in_flight_fences();
+
+        /// 局部 RAII 守卫：确保 `run_pixel_history_2x2_single_cb` 任意 `?` 提前返回时
+        /// 100% 释放已创建的临时 Vulkan 图像、显存与缓冲区，杜绝句柄与 VRAM 泄漏。
+        struct PixelHistoryScratchGuard {
+            gpu: Arc<Gpu>,
+            temp_color: Option<crate::capture::CapturedRtTexture>,
+            temp_depth_image: Option<vk::Image>,
+            temp_depth_mem: Option<vk::DeviceMemory>,
+            temp_depth_view: Option<vk::ImageView>,
+            prim_buf: Option<Buffer>,
+            tf_buf: Option<Buffer>,
+            clip_buf: Option<Buffer>,
+            payload_buf: Option<Buffer>,
+            sorted_buf: Option<Buffer>,
+            readback_buf: Option<Buffer>,
+        }
+
+        impl Drop for PixelHistoryScratchGuard {
+            fn drop(&mut self) {
+                // SAFETY: 全部临时 Vulkan 句柄均归本守卫独占；若单次命令缓冲已提交，
+                // `end_single_time` 已同步等待其执行完毕。
+                unsafe {
+                    if let Some(view) = self.temp_depth_view.take() {
+                        self.gpu.device.destroy_image_view(view, None);
+                    }
+                    if let Some(img) = self.temp_depth_image.take() {
+                        self.gpu.device.destroy_image(img, None);
+                    }
+                    if let Some(mem) = self.temp_depth_mem.take() {
+                        self.gpu.device.free_memory(mem, None);
+                    }
+                    if let Some(color) = self.temp_color.take() {
+                        color.destroy(&self.gpu);
+                    }
+                    for buf in [
+                        self.readback_buf.take(),
+                        self.sorted_buf.take(),
+                        self.payload_buf.take(),
+                        self.clip_buf.take(),
+                        self.tf_buf.take(),
+                        self.prim_buf.take(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        self.gpu.destroy_buffer(&buf);
+                    }
+                }
+            }
+        }
+
+        let mut scratch = PixelHistoryScratchGuard {
+            gpu: self.shared_gpu(),
+            temp_color: None,
+            temp_depth_image: None,
+            temp_depth_mem: None,
+            temp_depth_view: None,
+            prim_buf: None,
+            tf_buf: None,
+            clip_buf: None,
+            payload_buf: None,
+            sorted_buf: None,
+            readback_buf: None,
+        };
+
+        let graphics = self
+            .pipelines
+            .graphics_tier0_for_format(&self.gpu, COLOR_FORMAT)?;
+        scratch.temp_color = Some(crate::replay::create_offscreen_replay_texture(
+            &self.gpu,
+            w,
+            h,
+            COLOR_FORMAT,
+        )?);
+        {
+            let d_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(crate::pipeline::DEPTH_FORMAT)
+                .extent(vk::Extent3D {
+                    width: w,
+                    height: h,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            let d_img =
+                unsafe { self.gpu.device.create_image(&d_info, None) }.map_err(GpuError::from)?;
+            scratch.temp_depth_image = Some(d_img);
+            let d_req = unsafe { self.gpu.device.get_image_memory_requirements(d_img) };
+            let d_mem_type = self
+                .gpu
+                .memory_type_index_for_bits(d_req.memory_type_bits, MemoryKind::DeviceLocal)
+                .ok_or_else(|| GpuError::Allocation("no device-local memory".into()))?;
+            let d_alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(d_req.size)
+                .memory_type_index(d_mem_type);
+            let d_mem = unsafe { self.gpu.device.allocate_memory(&d_alloc, None) }
+                .map_err(GpuError::from)?;
+            scratch.temp_depth_mem = Some(d_mem);
+            unsafe { self.gpu.device.bind_image_memory(d_img, d_mem, 0) }
+                .map_err(GpuError::from)?;
+            let d_view = unsafe {
+                self.gpu.device.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(d_img)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(crate::pipeline::DEPTH_FORMAT)
+                        .subresource_range(vk::ImageSubresourceRange {
+                            aspect_mask: vk::ImageAspectFlags::DEPTH,
+                            base_mip_level: 0,
+                            level_count: 1,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        }),
+                    None,
+                )
+            }
+            .map_err(GpuError::from)?;
+            scratch.temp_depth_view = Some(d_view);
+        }
+
+        // 构造临时 HostVisible BDA 缓冲区，避免干扰主池/主环状态。
+        let prim_bytes: &[u8] = bytemuck::cast_slice(&frozen.primitives);
+        let prim_buf_size = (prim_bytes.len() as u64).max(64);
+        let prim_buf_val = self.gpu.create_buffer(
+            prim_buf_size,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "pixel-history-prims",
+        )?;
+        if !prim_bytes.is_empty() {
+            // SAFETY: 临时独占宿主可见缓冲，`prim_bytes` 不超出分配尺寸。
+            unsafe {
+                self.gpu.write_host(&prim_buf_val, 0, prim_bytes);
+            }
+        }
+        scratch.prim_buf = Some(prim_buf_val);
+
+        let tf_fallback = [GpuTransform::default()];
+        let tf_slice = if frozen.transforms.is_empty() {
+            &tf_fallback[..]
+        } else {
+            &frozen.transforms[..]
+        };
+        let tf_bytes: &[u8] = bytemuck::cast_slice(tf_slice);
+        let tf_buf_val = self.gpu.create_buffer(
+            (tf_bytes.len() as u64).max(32),
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "pixel-history-transforms",
+        )?;
+        // SAFETY: 临时独占宿主可见缓冲，`tf_bytes` 不超出分配尺寸。
+        unsafe {
+            self.gpu.write_host(&tf_buf_val, 0, tf_bytes);
+        }
+        scratch.tf_buf = Some(tf_buf_val);
+
+        let clip_fallback = [GpuClipNode::default()];
+        let clip_slice = if frozen.clips.is_empty() {
+            &clip_fallback[..]
+        } else {
+            &frozen.clips[..]
+        };
+        let clip_bytes: &[u8] = bytemuck::cast_slice(clip_slice);
+        let clip_buf_val = self.gpu.create_buffer(
+            (clip_bytes.len() as u64).max(80),
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "pixel-history-clips",
+        )?;
+        // SAFETY: 临时独占宿主可见缓冲，`clip_bytes` 不超出分配尺寸。
+        unsafe {
+            self.gpu.write_host(&clip_buf_val, 0, clip_bytes);
+        }
+        scratch.clip_buf = Some(clip_buf_val);
+
+        let payload_fallback = [GpuPayload::default()];
+        let payload_slice = if frozen.payloads.is_empty() {
+            &payload_fallback[..]
+        } else {
+            &frozen.payloads[..]
+        };
+        let payload_bytes: &[u8] = bytemuck::cast_slice(payload_slice);
+        let payload_buf_val = self.gpu.create_buffer(
+            (payload_bytes.len() as u64).max(48),
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "pixel-history-payloads",
+        )?;
+        // SAFETY: 临时独占宿主可见缓冲，`payload_bytes` 不超出分配尺寸。
+        unsafe {
+            self.gpu.write_host(&payload_buf_val, 0, payload_bytes);
+        }
+        scratch.payload_buf = Some(payload_buf_val);
+
+        let sorted_indices: Vec<u32> = candidates.iter().map(|c| c.primitive_index).collect();
+        let sorted_bytes: &[u8] = bytemuck::cast_slice(&sorted_indices);
+        let sorted_buf_val = self.gpu.create_buffer(
+            (sorted_bytes.len() as u64).max(16),
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryKind::HostVisible,
+            "pixel-history-sorted-indices",
+        )?;
+        // SAFETY: 临时独占宿主可见缓冲，`sorted_bytes` 不超出分配尺寸。
+        unsafe {
+            self.gpu.write_host(&sorted_buf_val, 0, sorted_bytes);
+        }
+        scratch.sorted_buf = Some(sorted_buf_val);
+
+        // 每步拷贝 4 字节（初始清屏 + N 个候选图元绘制后）。
+        let sample_count = candidates.len() + 1;
+        let readback_buf_val = self.gpu.create_buffer(
+            (sample_count as u64) * 4,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryKind::HostVisible,
+            "pixel-history-readback",
+        )?;
+        scratch.readback_buf = Some(readback_buf_val);
+
+        let temp_color = scratch.temp_color.as_ref().expect("temp_color allocated");
+        let temp_depth = (
+            scratch
+                .temp_depth_image
+                .expect("temp_depth_image allocated"),
+            scratch.temp_depth_mem.expect("temp_depth_mem allocated"),
+            scratch.temp_depth_view.expect("temp_depth_view allocated"),
+        );
+        let prim_buf = scratch.prim_buf.as_ref().expect("prim_buf allocated");
+        let tf_buf = scratch.tf_buf.as_ref().expect("tf_buf allocated");
+        let clip_buf = scratch.clip_buf.as_ref().expect("clip_buf allocated");
+        let payload_buf = scratch.payload_buf.as_ref().expect("payload_buf allocated");
+        let sorted_buf = scratch.sorted_buf.as_ref().expect("sorted_buf allocated");
+        let readback_buf = scratch
+            .readback_buf
+            .as_ref()
+            .expect("readback_buf allocated");
+
+        let slot = 0usize;
+        let prev_sorted_offset = self.frame_slices.idx_offset(slot);
+        let prev_sorted_range = self.frame_slices.idx_stride;
+
+        let record_result: Result<(), GpuError> = (|| {
+            // SAFETY: 所有在飞围栏已完成，临时将 slot 0 binding 2 指向 `sorted_buf`，执行完毕后立即恢复。
+            unsafe {
+                self.pipelines.bind_sorted_indices_range(
+                    &self.gpu,
+                    slot,
+                    sorted_buf,
+                    0,
+                    vk::WHOLE_SIZE,
+                );
+            }
+
+            let device = &self.gpu.device;
+            let cmd = self.gpu.begin_single_time()?;
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: w as f32,
+                height: h as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+
+            let copy_pixel_at = |cmd: vk::CommandBuffer, sample_idx: usize| unsafe {
+                let to_src = [image_barrier(
+                    temp_color.image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::COPY,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                )];
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_src),
+                );
+                device.cmd_copy_image_to_buffer(
+                    cmd,
+                    temp_color.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    readback_buf.raw,
+                    &[vk::BufferImageCopy::default()
+                        .buffer_offset((sample_idx as u64) * 4)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: 0,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .image_offset(vk::Offset3D {
+                            x: px_x as i32,
+                            y: px_y as i32,
+                            z: 0,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        })],
+                );
+                let to_color = [image_barrier(
+                    temp_color.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::COPY,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                )];
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_color),
+                );
+            };
+
+            // SAFETY: 全部句柄存活，单 CB 内完成初始清屏 + N 步 2×2 Scissor 绘制与单像素拷贝。
+            unsafe {
+                let init_barrier = [
+                    image_barrier(
+                        temp_color.image,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::TOP_OF_PIPE,
+                        vk::AccessFlags2::NONE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    ),
+                    image_barrier(
+                        temp_depth.0,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::TOP_OF_PIPE,
+                        vk::AccessFlags2::NONE,
+                        vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                        vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                        true,
+                    ),
+                ];
+                device.cmd_pipeline_barrier2(
+                    *cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&init_barrier),
+                );
+
+                // Step 0：按当前 surface_color 清屏并初始化反向 Z 深度为 0.0，随后采样初始像素。
+                let clear_att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(temp_color.view)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: self.surface_color,
+                        },
+                    })];
+                let clear_depth = vk::RenderingAttachmentInfo::default()
+                    .image_view(temp_depth.2)
+                    .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 0.0,
+                            stencil: 0,
+                        },
+                    });
+                let clear_info = vk::RenderingInfo::default()
+                    .render_area(scissor)
+                    .layer_count(1)
+                    .color_attachments(&clear_att)
+                    .depth_attachment(&clear_depth);
+                device.cmd_begin_rendering(*cmd, &clear_info);
+                device.cmd_end_rendering(*cmd);
+                copy_pixel_at(*cmd, 0);
+
+                // Step 1..=N：复用 uber_normal + 偶对齐 2×2 Scissor 逐候选图元绘制并读回。
+                for (idx, cand) in candidates.iter().enumerate() {
+                    let active_cam = if cand.primitive_index < frozen.canvas_primitive_count {
+                        frozen.canvas_camera.unwrap_or(frozen.camera)
+                    } else {
+                        frozen.camera
+                    };
+                    let pc = PushConstants::from_frame_with_inspector(
+                        FramePushConstants {
+                            primitives_bda: prim_buf.address,
+                            transforms_bda: tf_buf.address,
+                            clips_bda: clip_buf.address,
+                            theme_lut_bda: self.theme_lut_address_for_slot(slot),
+                            payloads_bda: payload_buf.address,
+                            camera_chunk: active_cam.chunk,
+                            camera_local: active_cam.local,
+                            viewport_size: [w as f32, h as f32],
+                            camera_zoom: active_cam.zoom,
+                            dpi_scale: active_cam.dpi_scale,
+                        },
+                        self.inspector_params_address_for_slot(slot),
+                    );
+
+                    let load_att = [vk::RenderingAttachmentInfo::default()
+                        .image_view(temp_color.view)
+                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::LOAD)
+                        .store_op(vk::AttachmentStoreOp::STORE)];
+                    let load_depth = vk::RenderingAttachmentInfo::default()
+                        .image_view(temp_depth.2)
+                        .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::LOAD)
+                        .store_op(vk::AttachmentStoreOp::STORE);
+                    let render_info = vk::RenderingInfo::default()
+                        .render_area(scissor)
+                        .layer_count(1)
+                        .color_attachments(&load_att)
+                        .depth_attachment(&load_depth);
+                    device.cmd_begin_rendering(*cmd, &render_info);
+                    device.cmd_set_viewport(*cmd, 0, &[viewport]);
+                    device.cmd_set_scissor(*cmd, 0, &[scissor]);
+                    device.cmd_bind_descriptor_sets(
+                        *cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipelines.graphics_layout,
+                        0,
+                        &[self.pipelines.set_for_frame(slot)],
+                        &[],
+                    );
+                    device.cmd_push_constants(
+                        *cmd,
+                        self.pipelines.graphics_layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&pc),
+                    );
+                    device.cmd_bind_pipeline(
+                        *cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        graphics.uber_normal,
+                    );
+                    // uber.vert 使用 TRIANGLE_STRIP（4 顶点）与 gl_InstanceIndex 读取 u_sorted.indices[idx]。
+                    device.cmd_draw(*cmd, 4, 1, 0, idx as u32);
+                    device.cmd_end_rendering(*cmd);
+
+                    copy_pixel_at(*cmd, idx + 1);
+                }
+            }
+
+            self.gpu.end_single_time(cmd)?;
+            Ok(())
+        })();
+
+        // 恢复主描述符集 slot 0 binding 2 并销毁临时缓冲与纹理。
+        // SAFETY: `end_single_time` 已同步等待命令完成，全部临时资源均可安全释放。
+        unsafe {
+            self.pipelines.bind_sorted_indices_range(
+                &self.gpu,
+                slot,
+                &self.idx_a,
+                prev_sorted_offset,
+                prev_sorted_range,
+            );
+        }
+
+        let mut samples = Vec::with_capacity(sample_count);
+        if record_result.is_ok() {
+            if let Some(ptr) = readback_buf.host_ptr(0) {
+                // SAFETY: `readback_buf` 持久映射且至少包含 `sample_count * 4` 字节。
+                let bytes = unsafe { core::slice::from_raw_parts(ptr, sample_count * 4) };
+                for i in 0..sample_count {
+                    let off = i * 4;
+                    samples.push(crate::pixel_history::decode_pixel_rgba_f32(
+                        COLOR_FORMAT,
+                        [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]],
+                    ));
+                }
+            }
+        }
+
+        // GPU 单次命令缓冲已执行完毕，显式释放 RAII 守卫回收全部临时 Vulkan 资源。
+        drop(scratch);
+
+        record_result?;
+
+        let mut pairs = Vec::with_capacity(candidates.len());
+        for i in 0..candidates.len() {
+            let before = samples.get(i).copied().unwrap_or([0.0; 4]);
+            let after = samples.get(i + 1).copied().unwrap_or(before);
+            pairs.push((before, after));
+        }
+        Ok(pairs)
+    }
+
     /// 释放全部 GPU 资源并消费渲染器实例。
     pub fn destroy(self) {
         // 仅等待当前渲染器在途帧围栏，避免共享逻辑设备上阻塞其他存活窗口的呈现队列。
@@ -7868,8 +9928,22 @@ impl Renderer {
             scope.destroy(&self.gpu);
         }
         let mut this = self;
-        if let Some(slot) = this.vram_preview_slot.take() {
-            let _ = this.external_slots.release(slot);
+        for slot_opt in &mut this.preview_slots {
+            if let Some(slot) = slot_opt.take() {
+                let _ = this.external_slots.release(slot);
+            }
+        }
+        // SAFETY: 所有在飞帧围栏均已等待完成。
+        unsafe { this.replay_cache.clear(&this.gpu) };
+        if let Some(mut cap) = this.completed_capture.take() {
+            // SAFETY: 所有在飞帧围栏均已等待完成。
+            unsafe { cap.destroy_textures(&this.gpu) };
+        }
+        for pending in this.slot_captures.drain(..).flatten() {
+            for tex in pending.rt_collector.textures {
+                // SAFETY: 所有在飞帧围栏均已等待完成。
+                unsafe { tex.destroy(&this.gpu) };
+            }
         }
         // 在管线布局销毁前确定性触发全部自定义 3D 视口 Pass 的 `on_detach`，
         // 确保外部持有的 Vulkan 管线/缓冲在有效 `bindless_set_layout` 下安全释放。
@@ -7936,6 +10010,9 @@ impl Renderer {
             }
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
             if let Some(buf) = &this.inspector_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
+            if let Some(buf) = &this.indirect_readback_buffer {
                 this.gpu.destroy_buffer(buf);
             }
             if let Some(buf) = &this.exploded_params_buffer {

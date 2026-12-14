@@ -142,9 +142,25 @@ pub struct Inspector {
     last_scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
     /// 当前正在拖拽的 DevTools 滚动条滑块会话（停靠与独立窗口共享）。
     scrollbar_drag: Option<DevToolsScrollbarDrag>,
+    /// 主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标 `[px, py]`。
+    hovered_pick_pixel: Option<[u32; 2]>,
+    /// 最近一帧 `Frame` 面板事件树总内容高度（供 `frame_events_scroll` 钳制）。
+    last_frame_events_content_height: f32,
+    /// 最近一帧 `Frame` 面板检查器总内容高度（供 `frame_inspector_scroll` 钳制）。
+    last_frame_inspector_content_height: f32,
+    /// 最近一帧 `Frame` 面板三档响应式布局几何缓存（供画布点选、滚轮与分隔条拖拽复用）。
+    last_frame_layout: Option<unbound_devtools::FramePanelLayout>,
+    /// `Frame` 面板宽屏左栏分隔条拖拽起点与初始比例。
+    frame_left_splitter_drag: Option<(Vec2, f32)>,
+    /// `Frame` 面板宽屏/中屏右栏分隔条拖拽起点与初始比例。
+    frame_right_splitter_drag: Option<(Vec2, f32)>,
+    /// `Frame` 面板双槽卷帘对比分割线是否处于拖拽态。
+    frame_wipe_dragging: bool,
+    /// `Frame` 面板共享纹理画布左键拖拽平移的上一指针坐标。
+    frame_pan_last_pos: Option<Vec2>,
 }
 
-/// DevTools 面板 6 个可滚动区域的原生滑块拖拽会话（停靠与独立窗口共享）。
+/// DevTools 面板 8 个可滚动区域的原生滑块拖拽会话（停靠与独立窗口共享）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsScrollbarDrag {
     /// 对应可滚动区域的所有者键（`devtools_*_scroll_key()`）。
@@ -284,7 +300,7 @@ impl Inspector {
     fn sync_devtools_open(&mut self) {
         self.devtools.open = self.enabled;
         if !self.enabled {
-            self.devtools.pick_mode = false;
+            self.devtools.pick_mode = unbound_devtools::DevToolsPickMode::Off;
             self.devtools.search_focused = false;
             self.devtools.style_filter_focused = false;
             self.devtools.resizing = false;
@@ -294,9 +310,23 @@ impl Inspector {
             self.devtools.clear_text_selection();
             self.devtools.panel_has_focus = false;
             self.devtools.close_context_menu();
+            self.devtools.frame.search_focused = false;
+            self.devtools.frame.history_dropdown_open = false;
+            self.devtools.frame.texture.channel_dropdown_open = false;
+            self.devtools.frame.texture.compare_dragging = false;
+            self.devtools.frame.texture.panning = false;
+            self.devtools.frame.texture.diagnostic_mode = unbound_gpu::DiagnosticViewMode::Normal;
+            self.devtools.frame.texture.diagnostic_surface =
+                unbound_gpu::DiagnosticSurface::FrozenCanvas;
             self.resize_drag_origin = None;
             self.splitter_drag_origin = None;
             self.scrollbar_drag = None;
+            self.hovered_pick_pixel = None;
+            self.frame_left_splitter_drag = None;
+            self.frame_right_splitter_drag = None;
+            self.frame_wipe_dragging = false;
+            self.frame_pan_last_pos = None;
+            self.last_frame_layout = None;
             self.last_scroll_areas.clear();
         }
     }
@@ -513,12 +543,296 @@ impl Inspector {
         self.scrollbar_drag.is_some()
     }
 
-    /// 取消面板边缘缩放、分隔条与滚动条滑块拖拽状态。
+    /// 取消面板边缘缩放、分隔条、滚动条与 Frame 画布/卷帘拖拽状态。
     pub fn cancel_drags(&mut self) {
         self.devtools.resizing = false;
+        self.devtools.frame.texture.compare_dragging = false;
+        self.devtools.frame.texture.panning = false;
         self.resize_drag_origin = None;
         self.splitter_drag_origin = None;
         self.scrollbar_drag = None;
+        self.frame_left_splitter_drag = None;
+        self.frame_right_splitter_drag = None;
+        self.frame_wipe_dragging = false;
+        self.frame_pan_last_pos = None;
+    }
+
+    /// 判断当前是否正在拖拽任意 `Frame` 面板交互控件（左右分隔条、卷帘手柄或画布平移）。
+    #[must_use]
+    pub const fn is_dragging_frame_control(&self) -> bool {
+        self.frame_left_splitter_drag.is_some()
+            || self.frame_right_splitter_drag.is_some()
+            || self.frame_wipe_dragging
+            || self.frame_pan_last_pos.is_some()
+    }
+
+    /// 返回主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标。
+    #[must_use]
+    pub const fn hovered_pick_pixel(&self) -> Option<[u32; 2]> {
+        self.hovered_pick_pixel
+    }
+
+    /// 设置主视口 `PickMode::Pixel` 当前悬停的宿主物理像素坐标，返回是否变化。
+    pub fn set_hovered_pick_pixel(&mut self, pixel: Option<[u32; 2]>) -> bool {
+        let changed = self.hovered_pick_pixel != pixel;
+        self.hovered_pick_pixel = pixel;
+        changed
+    }
+
+    /// 缓存最近一帧 `Frame` 面板响应式布局与双滚动区内容高度。
+    pub fn set_last_frame_metrics(
+        &mut self,
+        layout: Option<unbound_devtools::FramePanelLayout>,
+        events_content_height: f32,
+        inspector_content_height: f32,
+    ) {
+        self.last_frame_layout = layout;
+        self.last_frame_events_content_height = events_content_height;
+        self.last_frame_inspector_content_height = inspector_content_height;
+    }
+
+    /// 只读访问最近一帧 `Frame` 面板三档响应式布局。
+    #[must_use]
+    pub const fn last_frame_layout(&self) -> Option<&unbound_devtools::FramePanelLayout> {
+        self.last_frame_layout.as_ref()
+    }
+
+    /// 返回最近一帧 `Frame` 面板事件树内容高度。
+    #[must_use]
+    pub const fn last_frame_events_content_height(&self) -> f32 {
+        self.last_frame_events_content_height
+    }
+
+    /// 返回最近一帧 `Frame` 面板检查器内容高度。
+    #[must_use]
+    pub const fn last_frame_inspector_content_height(&self) -> f32 {
+        self.last_frame_inspector_content_height
+    }
+
+    /// 返回 `Frame` 面板左栏分隔条拖拽起点与初始比例。
+    #[must_use]
+    pub const fn frame_left_splitter_drag(&self) -> Option<(Vec2, f32)> {
+        self.frame_left_splitter_drag
+    }
+
+    /// 设置 `Frame` 面板左栏分隔条拖拽起点与初始比例。
+    pub fn set_frame_left_splitter_drag(&mut self, drag: Option<(Vec2, f32)>) {
+        self.frame_left_splitter_drag = drag;
+    }
+
+    /// 返回 `Frame` 面板右栏分隔条拖拽起点与初始比例。
+    #[must_use]
+    pub const fn frame_right_splitter_drag(&self) -> Option<(Vec2, f32)> {
+        self.frame_right_splitter_drag
+    }
+
+    /// 设置 `Frame` 面板右栏分隔条拖拽起点与初始比例。
+    pub fn set_frame_right_splitter_drag(&mut self, drag: Option<(Vec2, f32)>) {
+        self.frame_right_splitter_drag = drag;
+    }
+
+    /// 返回 `Frame` 面板双槽卷帘分割线是否处于拖拽态。
+    #[must_use]
+    pub const fn is_frame_wipe_dragging(&self) -> bool {
+        self.frame_wipe_dragging
+    }
+
+    /// 设置 `Frame` 面板双槽卷帘分割线拖拽态。
+    pub fn set_frame_wipe_dragging(&mut self, dragging: bool) {
+        self.frame_wipe_dragging = dragging;
+        self.devtools.frame.texture.compare_dragging = dragging;
+    }
+
+    /// 返回 `Frame` 面板画布拖拽平移的上一指针坐标。
+    #[must_use]
+    pub const fn frame_pan_last_pos(&self) -> Option<Vec2> {
+        self.frame_pan_last_pos
+    }
+
+    /// 设置 `Frame` 面板画布拖拽平移的上一指针坐标。
+    pub fn set_frame_pan_last_pos(&mut self, pos: Option<Vec2>) {
+        self.frame_pan_last_pos = pos;
+        self.devtools.frame.texture.panning = pos.is_some();
+    }
+
+    /// 判断当前是否处于 `Frame` 或 `PickMode::Pixel` 互斥高亮态（需要抑制 Elements 四层盒模型）。
+    #[must_use]
+    pub fn is_frame_highlight_exclusive(&self) -> bool {
+        self.devtools.pick_mode.is_pixel()
+            || (self.devtools.active_panel == DevToolsPanel::Frame
+                && !self.devtools.pick_mode.is_element())
+    }
+
+    /// 发射 `Frame` 与 `PickMode::Pixel` 专属的零热区主视口高亮叠层（Z `65_016..=65_019` 与 `65_024..=65_029`）。
+    ///
+    /// * Z `65_016..=65_019`：选中 Draw/Pass 事件对应的宿主图元包围盒 / 裁剪框与标牌；
+    /// * Z `65_024..=65_029`：物理像素十字准星与坐标标牌（主视口 `PickMode::Pixel` 悬停或 `Frame` 已锁定像素）。
+    #[must_use]
+    pub fn emit_frame_highlight_overlay(
+        &self,
+        snapshot: &DevToolsSnapshot,
+        host_offset: Vec2,
+        scale: f32,
+    ) -> unbound_widgets::WidgetOutput {
+        let mut out = unbound_widgets::WidgetOutput::default();
+        if !self.enabled || !self.is_frame_highlight_exclusive() {
+            return out;
+        }
+        let safe_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let vp = snapshot.viewport;
+        if vp.x <= 1.0 || vp.y <= 1.0 {
+            return out;
+        }
+
+        // 1. Z 65_016..=65_019：选中事件的 Draw / Scissor 包围盒高亮。
+        if self.devtools.active_panel == DevToolsPanel::Frame
+            && let Some(event_id) = self.devtools.frame.selected_event_id
+            && let Some(capture) = snapshot.active_frame_capture.as_ref()
+            && let Some(ev) = capture.events.iter().find(|e| e.event_id == event_id)
+            && let Some(frozen) = capture.frozen_scene.as_ref()
+        {
+            let start = ev.primitive_start as usize;
+            let end = start
+                .saturating_add(ev.primitive_count as usize)
+                .min(frozen.primitives.len());
+            if start < end {
+                let mut min_x = f32::INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for prim in &frozen.primitives[start..end] {
+                    if prim.size[0] <= 0.0 || prim.size[1] <= 0.0 {
+                        continue;
+                    }
+                    let px = (prim.chunk_id[0] as f32) * 4096.0 + prim.local_pos[0];
+                    let py = (prim.chunk_id[1] as f32) * 4096.0 + prim.local_pos[1];
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px + prim.size[0]);
+                    max_y = max_y.max(py + prim.size[1]);
+                }
+                if min_x.is_finite() && max_x > min_x && max_y > min_y {
+                    let draw_rect = Rect::new(
+                        host_offset.x + min_x,
+                        host_offset.y + min_y,
+                        max_x - min_x,
+                        max_y - min_y,
+                    );
+                    out.primitives.push(zone(
+                        draw_rect,
+                        Token::PRIMARY,
+                        unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 16,
+                        0.12,
+                    ));
+                    push_ring(
+                        &mut out.primitives,
+                        draw_rect,
+                        draw_rect,
+                        2.0,
+                        Token::PRIMARY,
+                        unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 17,
+                        0.92,
+                    );
+                    // 若该事件对应首个图元带有非全屏裁剪节点，同步在 Z 65_018 绘出 Scissor 框。
+                    if let Some(first_prim) = frozen.primitives.get(start)
+                        && first_prim.clip_idx != unbound_gpu::data::CLIP_NONE
+                        && let Some(clip) = frozen.clips.get(first_prim.clip_idx as usize)
+                    {
+                        let clip_w = (clip.aabb_clip[2] - clip.aabb_clip[0]).max(0.0);
+                        let clip_h = (clip.aabb_clip[3] - clip.aabb_clip[1]).max(0.0);
+                        if clip_w > 0.5 && clip_h > 0.5 {
+                            let scissor_rect = Rect::new(
+                                host_offset.x + clip.aabb_clip[0],
+                                host_offset.y + clip.aabb_clip[1],
+                                clip_w,
+                                clip_h,
+                            );
+                            push_ring(
+                                &mut out.primitives,
+                                scissor_rect,
+                                scissor_rect,
+                                1.0,
+                                Token::WARNING,
+                                unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 18,
+                                0.85,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Z 65_024..=65_029：物理像素十字准星与坐标标牌。
+        let active_pixel = if self.devtools.pick_mode.is_pixel() {
+            self.hovered_pick_pixel
+                .or(self.devtools.frame.selected_pixel)
+        } else {
+            self.devtools.frame.selected_pixel
+        };
+        if let Some([px, py]) = active_pixel {
+            let lx = host_offset.x + (px as f32 + 0.5) / safe_scale;
+            let ly = host_offset.y + (py as f32 + 0.5) / safe_scale;
+            if lx >= 0.0 && lx <= vp.x && ly >= 0.0 && ly <= vp.y {
+                let h_line = Rect::new(0.0, ly - 0.5, vp.x, 1.0);
+                let v_line = Rect::new(lx - 0.5, 0.0, 1.0, vp.y);
+                out.primitives.push(zone(
+                    h_line,
+                    Token::ACCENT,
+                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 24,
+                    0.85,
+                ));
+                out.primitives.push(zone(
+                    v_line,
+                    Token::ACCENT,
+                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 25,
+                    0.85,
+                ));
+                let px_step = (1.0 / safe_scale).max(2.0);
+                let pixel_box = Rect::new(lx - px_step * 0.5, ly - px_step * 0.5, px_step, px_step)
+                    .inflate(2.0);
+                push_ring(
+                    &mut out.primitives,
+                    pixel_box,
+                    pixel_box,
+                    1.5,
+                    Token::ACCENT,
+                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 26,
+                    0.95,
+                );
+                let badge_w = 88.0f32;
+                let badge_h = 20.0f32;
+                let badge_x = (lx + 8.0).min((vp.x - badge_w - 4.0).max(4.0));
+                let badge_y = if ly >= badge_h + 10.0 {
+                    ly - badge_h - 6.0
+                } else {
+                    (ly + 8.0).min((vp.y - badge_h - 4.0).max(4.0))
+                };
+                let badge_rect = Rect::new(badge_x, badge_y, badge_w, badge_h);
+                out.primitives.push(zone(
+                    badge_rect,
+                    Token::SURFACE_RAISED,
+                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 27,
+                    0.92,
+                ));
+                push_ring(
+                    &mut out.primitives,
+                    badge_rect,
+                    badge_rect,
+                    1.0,
+                    Token::ACCENT,
+                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 28,
+                    0.9,
+                );
+            }
+        }
+
+        out.hit = None;
+        out.sub_hits.clear();
+        out
     }
 
     /// 清空当前页面悬停拾取节点；若原先存在拾取目标则返回 `true`。
@@ -955,6 +1269,7 @@ impl Inspector {
         let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
             self.devtools
                 .pick_mode
+                .is_active()
                 .then(|| self.pick.as_ref().map(|p| p.key))
                 .flatten()
         });
@@ -997,7 +1312,7 @@ impl Inspector {
                     Some(collector.latest_ram_ledger().clone()),
                     Some(collector.latest_vram_ledger().clone()),
                     collector.latest_tlsf_topology().cloned(),
-                    collector.latest_frame_capture().cloned(),
+                    None,
                     collector.last_recording_summary().cloned(),
                 )
             } else {
@@ -1055,6 +1370,7 @@ impl Inspector {
             } else {
                 FxHashMap::default()
             },
+            ..DevToolsSnapshot::default()
         }
     }
 
@@ -2300,7 +2616,7 @@ mod tests {
 
         assert!(inspector.toggle());
         assert!(inspector.devtools().open);
-        inspector.devtools_mut().pick_mode = true;
+        inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
         inspector.devtools_mut().search_focused = true;
         inspector.devtools_mut().resizing = true;
         inspector.devtools_mut().hovered_tree_key = Some(42);
@@ -2308,7 +2624,7 @@ mod tests {
         inspector.set_enabled(false);
         assert!(!inspector.enabled());
         assert!(!inspector.devtools().open);
-        assert!(!inspector.devtools().pick_mode);
+        assert!(!inspector.devtools().pick_mode.is_active());
         assert!(!inspector.devtools().search_focused);
         assert!(!inspector.devtools().resizing);
         assert_eq!(inspector.devtools().hovered_tree_key, None);
@@ -2599,7 +2915,7 @@ mod tests {
         assert!(snap_locked.nodes.iter().any(|n| n.key == picked_key));
 
         // 开启 Pick 模式后，hovered_node_key 必须精确匹配快照中该无键节点的合成键。
-        inspector.devtools_mut().pick_mode = true;
+        inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
         let snap_pick = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -2641,14 +2957,6 @@ mod tests {
             largest_free_bytes: 768 * 1024,
             ..unbound_gpu::TlsfTopologySnapshot::default()
         });
-        perf_collector.store_frame_capture(unbound_widgets::FrameCaptureSnapshot {
-            frame_id: 42,
-            total_primitives: 12,
-            visible_primitives: 10,
-            culled_primitives: 2,
-            ..unbound_widgets::FrameCaptureSnapshot::default()
-        });
-
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         // Elements 面板默认保持重型性能快照字段为 None，避免每帧深拷贝。
@@ -2690,7 +2998,7 @@ mod tests {
         assert!(snap.ram_ledger.is_some());
         assert!(snap.vram_ledger.is_some());
         assert_eq!(snap.tlsf_topology.as_ref().map(|t| t.generation), Some(7));
-        assert_eq!(snap.frame_capture.as_ref().map(|c| c.frame_id), Some(42));
+        assert!(snap.frame_capture.is_none());
     }
 
     #[test]

@@ -1052,6 +1052,8 @@ pub struct QueueFamilies {
     pub transfer: u32,
     /// 当传输队列属于独立队列族（真实 DMA 引擎）时为 true。
     pub dedicated_transfer: bool,
+    /// 图形队列族支持的 GPU 时间戳有效位宽（0 表示该队列族不支持时间戳查询）。
+    pub timestamp_valid_bits: u32,
 }
 
 /// 完整设备集合：实例、物理设备、逻辑设备、队列与逐帧同步原语。
@@ -2021,10 +2023,14 @@ impl Gpu {
         };
         let dedicated = transfer.is_some();
         let transfer = transfer.unwrap_or(graphics);
+        let timestamp_valid_bits = families_props
+            .get(graphics as usize)
+            .map_or(0, |p| p.timestamp_valid_bits);
         let families = QueueFamilies {
             graphics,
             transfer,
             dedicated_transfer: dedicated,
+            timestamp_valid_bits,
         };
 
         // ---- 逻辑设备创建 ---------------------------------------------------
@@ -2382,6 +2388,13 @@ impl Gpu {
     #[must_use]
     pub fn is_software_rasterizer(&self) -> bool {
         self.properties.device_type == vk::PhysicalDeviceType::CPU
+    }
+
+    /// 设备图形队列是否支持有效的 GPU 时间戳查询（需同时满足 `timestampPeriod > 0` 且 `timestampValidBits > 0`）。
+    #[must_use]
+    pub fn timestamp_supported(&self) -> bool {
+        let period = self.properties.limits.timestamp_period;
+        period > 0.0 && period.is_finite() && self.families.timestamp_valid_bits > 0
     }
 
     #[must_use]

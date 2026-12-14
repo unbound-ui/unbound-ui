@@ -1452,6 +1452,52 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 磁盘持久化 `VkPipelineCache` 头部绑定的五个正交失效维度：`vendor_id`、`device_id`、`driver_version`、`pipeline_cache_uuid` 与编译期全部内嵌 SPIR-V 着色器的聚合 `spirv_sha256` 指纹；任一维度变化、文件截断或载荷校验失败均触发静默丢弃与安全重建。
 *避免使用*：仅按驱动版本或文件名缓存管线、向驱动直接喂入未经校验的磁盘字节流
 
+## 渲染管线帧调试器与 Agent 渲染观测（ADR-0116）
+
+**动态时间戳池（`DynamicTimestampPool`）**：
+按 `frames_in_flight` 隔离、单帧硬上限 `MAX_QUERIES_PER_FRAME = 128` 的 Vulkan GPU 时间戳查询池；每帧严格追踪实际写入的 `used_marks`，仅对 `0..used_marks` 执行重置与无 `WAIT` 标志的 `VK_QUERY_RESULT_64_BIT` 读回并补齐 `timestamp_valid_bits` 回绕掩码，超限时安全截断时间戳并置 `timestamps_truncated = true` 而不丢弃逻辑事件树。它取代旧固定 6 槽 `TimestampRing` 并与 F9 `FrameTiming` 同源。
+*避免使用*：固定 6 槽 `TimestampRing`、每帧固定按 128 槽读回
+
+**RAII 通道作用域（`PassScope`）**：
+在 `record_frame` 各渲染与计算阶段自动成对写入起止 GPU 时间戳并挂载逻辑事件树节点的 RAII 守卫对象；在 `Off` 态单分支零开销短路，在开启态产出人类 F12 与 Agent MCP 共享的真实 Pass 层级事件骨架。
+*避免使用*：手写散落的起止时间戳槽位索引、按 CPU 图元占比估算 Pass 耗时
+
+**混合 RT 截存（`Hybrid RT Capture`）**：
+`Inspect` 抓帧单帧仅截存不可重放或高价值锚点渲染目标（活跃 `CustomViewport` 离屏结果、最终 Color + 末段 `D32_SFLOAT` Depth、存在 `Backdrop` 时的关键合成前锚点，严守 1080p `<= 64 MiB` / 4K `<= 96 MiB`），而将中间 `split_z` 分段、模糊金字塔中间层与 Pass 内第 `k` 图元单步交由冻结 `SceneUpload` 离屏按需重放的捕获策略。它不是抓帧期全阶段拷图，也禁止在热路径做 4K 半分辨率 Blit 或深拷贝外部图集。
+*避免使用*：全阶段 RT 全量截存、抓帧热路径 4K 半分辨率 Blit
+
+**像素历史（`Pixel History`）**：
+针对宿主内容物理像素 `(px, py)` 确定性回溯覆盖该像素的全部渲染贡献及其混合前后 RGBA 与剔除原因的诊断机制，统一输出 `UiPrimitive`（CPU 粗筛 + 单 CB 偶对齐 `2×2` Scissor 重放）、`BackdropComposite` 与 `CustomViewportOpaque`（不穿透外部 3D 内部 DrawCall）三类记录。
+*避免使用*：修改常规着色器插入像素探针分支、纯 CPU 猜测像素混合结果
+
+**双层代次令牌（`Dual-Layer Epoch Token`）**：
+由 `(device_epoch, surface_epoch)` 组成的两级 GPU 生命周期失效护栏：`device_epoch` 变更（ADR-0102 `DeviceLost` 恢复）或关窗时强作废并清空全部预览与抓帧仓库（返回 `CAPTURE_ABORTED_DEVICE_LOST`）；`surface_epoch` 变更（Resize / Swapchain 重建）仅取消在飞任务（返回 `CAPTURE_ABORTED_RESIZE`）而保留已落库历史离屏快照并标注 `viewport_resized_since_capture: true`。
+*避免使用*：单层全局版本号、Resize 时直接清空全部历史抓帧
+
+**帧调试顶层面板（`Frame Panel`）**：
+F12 DevTools 第 5 个顶层一级页签（`DevToolsPanel::Frame`，双语 `"Frame"` / `"帧调试"`），取代原寄生于 `Performance` 下的 `PerformanceSubView::FrameCapture`；提供 `>=960` / `640..960` / `<640` 三档响应式工作台、事件树步进、共享 `TextureInspector` 双槽卷帘对比、像素历史与 6 种诊断视图，并经独立 `frame_panel_active` 守卫确保切入时不激活空闲持续采样。
+*避免使用*：`PerformanceSubView::FrameCapture`、寄生在 Performance 下的单帧子页签
+
+**共享纹理检视器（`TextureInspector`）**：
+从 `Vram` 面板抽取并按 `TextureInspectorCaps` 能力位裁剪复用的统一零拷贝 GPU 纹理检视组件，支持 7 通道过滤、锚定缩放平移、棋盘格、PNG 导出、`D32_SFLOAT` 深度值域重映射、HDR ToneMap、双槽卷帘对比（Wipe Compare）与像素十字准星，并在 Docked 与 Undocked 双路径对称透传 `GpuInspectorParams` 与双预览槽。
+*避免使用*：在 `Vram` 与 `Frame` 面板中维护两套独立纹理预览代码
+
+**全局互斥拾取模式（`DevToolsPickMode`）**：
+DevTools 统一管理的全局互斥主视口拾取状态枚举（`Off` / `Element` / `Pixel`），与 `65_000..=65_199` 高亮层严格互斥；开启 `Pixel` 模式时可在主视口原位点选宿主内容像素并直接联动 `Frame` 面板像素历史，杜绝元素拾取与像素拾取热区串扰。
+*避免使用*：相互独立的 `element_pick_mode` 与 `pixel_pick_mode` 双布尔开关
+
+**每窗帧捕获仓库（`RenderCaptureStore`）**：
+位于每窗口 `AppRuntime` 内部、独占写且独立于 `TelemetryMode::Off` 的有界单帧捕获缓存仓库（硬顶 `MAX_CAPTURES = 4`、`MAX_BYTES = 128 MiB`、`TTL = 300s`），由 F12 `Frame` 面板与 Agent MCP 共享同一只读事实源；F12 选中态 `pin` 仅豁免 300s TTL 而不豁免 128 MiB 硬顶，按“先最旧非选中、次最旧”驱逐。
+*避免使用*：进程级跨窗全局捕获池、旧 `PerformanceCollector` 单槽抓帧缓存
+
+**两阶段渲染下钻协议（`Two-Phase Render Drill-Down Protocol`）**：
+面向 AI Coding Agent Token 预算设计的 8 工具三端（MCP / REST / CLI）渲染观测协议：阶段一调用 `render_capture` 仅返回 `<= 8 KiB` 摘要、`captureId` 与顶层告警（禁内联全量树/图元/Base64）；阶段二按需通过 `render_list_events`、`render_inspect_event`、`render_pixel_history`、`render_readback_target`、`render_diff_captures` 等工具分页或定向取证。
+*避免使用*：单次调用返回全量事件树与 Base64 整帧大图的旧 `perf_capture_frame`
+
+**宿主叠层硬隔离（`Host-Overlay Hard Isolation`）**：
+默认 `includeDevtools = false` 时通过透传 `host_primitive_count` 在渲染管线层实施的硬边界隔离：宿主业务图元绘制完毕即刻封口 `CaptureSink` 与 Color RT，随后再向 Swapchain 渲染 DevTools 高亮、停靠面板与 F9 性能浮层，同时 `render_pixel_history` 严格按扣除 `last_host_offset` 的宿主内容物理像素坐标系寻址，确保调试 UI 自身零污染宿主抓帧结果。
+*避免使用*：抓帧后手工过滤调试图元、把停靠 DevTools 面板混入宿主帧快照
+
 ## 声明式动画保活与局部重绘（ADR-0107）
 
 **`AnimationDemand`（帧级动画驱动需求）**：

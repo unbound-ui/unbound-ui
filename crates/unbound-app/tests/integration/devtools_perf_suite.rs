@@ -15,9 +15,7 @@ use unbound_app::{
     sample_process_ram,
 };
 use unbound_devtools::{DevToolsPanel, devtools_panel_tab_key};
-use unbound_gpu::{
-    FrameStats, GpuMemoryLedger, TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot,
-};
+use unbound_gpu::{FrameStats, TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
 use unbound_math::Vec2;
 use unbound_widgets::{ButtonDesc, ButtonVariant, MetricAvailability};
 
@@ -37,10 +35,9 @@ use unbound_app::FrameTelemetryInput;
 #[cfg(feature = "control-plane")]
 use unbound_app::control_plane::{
     ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, DevToolsNavigateRequest,
-    DevToolsNavigateResponse, DevToolsPanelTarget, PerfCaptureFrameResponse, PerfDiffAction,
-    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
-    PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse,
-    PerformanceSubViewTarget, WindowSummary,
+    DevToolsNavigateResponse, DevToolsPanelTarget, PerfDiffAction, PerfDiffRequest,
+    PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerformanceSubViewTarget, WindowSummary,
 };
 #[cfg(feature = "control-plane")]
 use unbound_devtools::PerformanceSubView;
@@ -276,15 +273,10 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
         "without overlays total primitives must match host_primitive_count"
     );
 
-    let baseline_capture = harness.runtime().capture_current_frame(
-        FrameStats::default(),
-        None,
-        false,
-        GpuMemoryLedger::default(),
-    );
     assert_eq!(
-        baseline_capture.total_primitives as usize, baseline_host,
-        "baseline capture must match host_primitive_count"
+        harness.runtime().host_primitives().len(),
+        baseline_host,
+        "baseline host_primitives slice must match host_primitive_count"
     );
 
     // 2. 同时开启停靠 DevTools（Performance 面板）与 F9 浮层。
@@ -318,20 +310,10 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
         "DevTools and F9 overlays must not pollute host_primitive_count"
     );
 
-    let overlay_capture = harness.runtime().capture_current_frame(
-        FrameStats::default(),
-        None,
-        false,
-        GpuMemoryLedger::default(),
-    );
     assert_eq!(
-        overlay_capture.total_primitives, baseline_capture.total_primitives,
-        "FrameCaptureSnapshot::total_primitives must stay isolated from overlays"
-    );
-    assert_eq!(
-        overlay_capture.primitives.len(),
-        baseline_capture.primitives.len(),
-        "captured primitive list length must stay isolated from overlays"
+        harness.runtime().host_primitives().len(),
+        baseline_host,
+        "host_primitives slice must stay isolated from DevTools and F9 overlays"
     );
 }
 
@@ -442,55 +424,86 @@ fn tlsf_bucket_projection_and_cross_platform_ram_vram_degradation() {
 }
 
 #[test]
-fn frame_capture_passes_primitives_and_overdraw_consistency() {
+fn render_capture_store_works_in_telemetry_off_l2_and_migrates_private_vram_export_dir() {
+    use std::time::Instant;
+    use unbound_app::{
+        CaptureStatePhase, RenderCaptureRequest, WindowRenderability, default_private_capture_dir,
+    };
+    use unbound_gpu::capture::{CaptureMode, GpuMetricAvailability};
+
     let mut harness = HeadlessTestHarness::new(PerfSuiteApp, 1280, 800);
     harness.step_frames(1, 1.0 / 60.0);
 
-    let capture = harness.runtime().capture_current_frame(
-        FrameStats::default(),
-        None,
-        false,
-        GpuMemoryLedger::default(),
-    );
-
-    assert!(capture.total_primitives > 0);
-    assert_eq!(
-        capture.total_primitives as usize,
-        harness.runtime().host_primitive_count()
+    // 1. TelemetryMode::Off 状态下触发单帧捕获：绝不改变 TelemetryMode，不置位空闲空转。
+    assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
+    let now = Instant::now();
+    let arm = harness
+        .runtime_mut()
+        .render_captures_mut()
+        .request_capture(
+            RenderCaptureRequest {
+                mode: CaptureMode::Inspect,
+                include_devtools: false,
+                timeout_ms: 8_000,
+            },
+            WindowRenderability::renderable(1280, 800),
+            false,
+            now,
+            None,
+        )
+        .expect("capture request in TelemetryMode::Off must succeed");
+    assert!(arm.needs_redraw);
+    assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
+    assert!(
+        harness
+            .runtime_mut()
+            .render_captures_mut()
+            .take_pending_redraw_request(),
+        "must emit exactly one redraw request"
     );
     assert!(
-        !capture.passes.is_empty(),
-        "captured passes must not be empty"
+        !harness
+            .runtime_mut()
+            .render_captures_mut()
+            .take_pending_redraw_request(),
+        "must not emit duplicate redraw requests"
+    );
+
+    // 2. L2 无 GPU 环境诚实返回 GpuMetricAvailability::Unavailable，完成后回归 Idle 零唤醒。
+    let host_prims = harness.runtime().host_primitive_count();
+    let capture_id = harness
+        .runtime_mut()
+        .render_captures_mut()
+        .complete_unavailable_capture(1, (1280, 800), host_prims, [0.0, 0.0], now)
+        .expect("L2 unavailable capture must complete");
+    assert_eq!(
+        harness.runtime().render_captures().phase(),
+        CaptureStatePhase::Idle
     );
     assert!(
-        !capture.primitives.is_empty(),
-        "captured primitives must not be empty"
+        harness
+            .runtime()
+            .render_captures()
+            .next_poll_deadline()
+            .is_none()
     );
-
-    // 所有 Pass 的图元数之和必须与总宿主图元数一致。
-    let pass_prim_sum: u32 = capture.passes.iter().map(|p| p.primitive_count).sum();
-    assert_eq!(pass_prim_sum, capture.total_primitives);
+    let entry = harness
+        .runtime()
+        .render_captures()
+        .peek(capture_id)
+        .expect("capture entry must exist");
     assert_eq!(
-        capture
-            .visible_primitives
-            .saturating_add(capture.culled_primitives),
-        capture.total_primitives
+        entry.result.capture.gpu_timing_availability,
+        GpuMetricAvailability::Unavailable
     );
-    assert!(capture.visible_primitives > 0);
+    assert_eq!(entry.host_primitive_count, host_prims);
+    assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
 
-    // 校验纯 CPU 过度绘制（Overdraw）瓦片网格尺寸、均值与峰值热点坐标一致性。
-    let expected_cells =
-        (capture.overdraw.grid_cols as usize).saturating_mul(capture.overdraw.grid_rows as usize);
-    assert_eq!(capture.overdraw.cells.len(), expected_cells);
-    assert!(capture.overdraw.max_overdraw >= 1);
-    assert!(capture.overdraw.avg_overdraw > 0.0);
-
-    let [hx, hy] = capture.overdraw.hotspot_cell;
-    let hotspot_idx =
-        (hy as usize).saturating_mul(capture.overdraw.grid_cols as usize) + (hx as usize);
-    assert_eq!(
-        u32::from(capture.overdraw.cells[hotspot_idx]),
-        capture.overdraw.max_overdraw
+    // 3. vram_export_dir 默认已迁移至用户私有目录 <runtime_base>/render-captures/<pid>/vram-exports/。
+    let vram_dir = harness.runtime().vram_export_dir_or_default();
+    assert!(
+        vram_dir.starts_with(default_private_capture_dir()),
+        "default vram_export_dir must live inside private render-captures/<pid> dir: {vram_dir:?}"
     );
 }
 
@@ -696,8 +709,8 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(stopped_snap.telemetry_mode, TelemetryMode::Off);
     assert!(!stopped_snap.is_recording);
 
-    // 4. PerfCaptureFrame：通过控制面触发单帧渲染解剖并校验 Pass / 图元 / Overdraw 一致性。
-    let (status, body) = raw_http_request(
+    // 4. 旧 POST /perf/capture-frame 已由 #1502 零兼容债彻底删除，必须返回 HTTP 404。
+    let (status, _body) = raw_http_request(
         &addr,
         "POST",
         "/perf/capture-frame",
@@ -705,16 +718,10 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         &auth,
         Some("{}"),
     );
-    assert_eq!(status, 200, "POST /perf/capture-frame failed: {body}");
-    let capture_resp: PerfCaptureFrameResponse =
-        serde_json::from_str(&body).expect("deserialize PerfCaptureFrameResponse");
-    let capture = capture_resp
-        .capture
-        .expect("PerfCaptureFrame must return FrameCaptureSnapshot");
-    assert!(capture.total_primitives > 0);
-    assert!(!capture.passes.is_empty());
-    assert!(!capture.primitives.is_empty());
-    assert!(capture.overdraw.max_overdraw >= 1);
+    assert_eq!(
+        status, 404,
+        "legacy POST /perf/capture-frame must return 404"
+    );
 
     // 5. PerfDiff：先保存命名基线，再对比增量 Diff。
     let save_req = serde_json::to_string(&PerfDiffRequest {
@@ -762,6 +769,7 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         perf_view: Some(PerformanceSubViewTarget::MemoryVram),
         highlight_node_key: None,
         highlight_primitive: Some(0),
+        ..DevToolsNavigateRequest::default()
     })
     .expect("serialize DevToolsNavigateRequest");
     let (status, body) = raw_http_request(

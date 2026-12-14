@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 use unbound_gpu::{TlsfBlockState, TlsfTopologySnapshot};
 use unbound_widgets::{
-    FrameCaptureSnapshot, MetricAvailability, PerformanceDiffReport, PerformanceRecordingSummary,
-    RamLedger, TelemetryMode, VramLedgerSnapshot,
+    MetricAvailability, PerformanceDiffReport, PerformanceRecordingSummary, RamLedger,
+    TelemetryMode, VramLedgerSnapshot,
 };
 
 use crate::clock::ClockMode;
@@ -1017,14 +1017,6 @@ pub struct PerfRecordStopResponse {
     pub summary: Option<PerformanceRecordingSummary>,
 }
 
-/// 单帧渲染解剖捕获响应（`POST /perf/capture-frame` 与 MCP `perf_capture_frame`）。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PerfCaptureFrameResponse {
-    /// 捕获到的纯 CPU 单帧渲染解剖快照；若尚未完成任何宿主渲染帧则为 `None`。
-    pub capture: Option<FrameCaptureSnapshot>,
-}
-
 /// 性能基线管理与增量对比显式动作。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -1075,8 +1067,10 @@ pub enum DevToolsPanelTarget {
     Elements,
     /// 实时控制台日志流面板。
     Console,
-    /// 性能剖析、显存与单帧解剖面板。
+    /// 性能剖析与显存统计面板。
     Performance,
+    /// 渲染管线帧调试器顶层工作台（ADR-0116）。
+    Frame,
     /// 显存资源检视器面板。
     Vram,
 }
@@ -1091,9 +1085,6 @@ pub enum PerformanceSubViewTarget {
     /// RAM / VRAM 分类账与 TLSF 拓扑视图。
     #[serde(alias = "memory_vram", alias = "memory-vram")]
     MemoryVram,
-    /// 单帧渲染解剖与过度绘制热力图视图。
-    #[serde(alias = "frame_capture", alias = "frame-capture")]
-    FrameCapture,
 }
 
 /// DevTools 面板显隐与视图导航请求（`POST /devtools/navigate` 与 MCP `devtools_navigate`）。
@@ -1103,18 +1094,27 @@ pub struct DevToolsNavigateRequest {
     /// 可选显式设置 DevTools 面板开关状态。
     #[serde(default)]
     pub open: Option<bool>,
-    /// 可选切换顶层一级面板（`elements` / `performance` / `vram`）。
+    /// 可选切换顶层一级面板（`elements` / `console` / `performance` / `frame` / `vram`）。
     #[serde(default)]
     pub panel: Option<DevToolsPanelTarget>,
-    /// 可选切换性能面板子视图（`timeline` / `memoryVram` / `frameCapture`）。
+    /// 可选切换性能面板子视图（`timeline` / `memoryVram`）。
     #[serde(default)]
     pub perf_view: Option<PerformanceSubViewTarget>,
     /// 可选在 Elements 面板高亮并展开指定控件节点键。
     #[serde(default)]
     pub highlight_node_key: Option<u64>,
-    /// 可选在单帧解剖视图高亮指定宿主图元索引。
+    /// 可选在帧调试视图高亮指定宿主图元索引。
     #[serde(default)]
     pub highlight_primitive: Option<u32>,
+    /// 可选在 Frame 面板聚焦指定的 `captureId`（与 `RenderCaptureStore` 共享单一事实源）。
+    #[serde(default)]
+    pub capture_id: Option<u64>,
+    /// 可选在 Frame 面板聚焦指定的渲染事件 `eventId`。
+    #[serde(default)]
+    pub event_id: Option<u32>,
+    /// 可选在 Frame 面板锁定并定位指定宿主物理像素坐标 `[x, y]`。
+    #[serde(default)]
+    pub pixel: Option<[u32; 2]>,
 }
 
 /// DevTools 面板显隐与视图导航响应（`POST /devtools/navigate` 与 MCP `devtools_navigate`）。
@@ -1127,6 +1127,18 @@ pub struct DevToolsNavigateResponse {
     pub panel: DevToolsPanelTarget,
     /// 当前生效的性能面板子视图。
     pub perf_view: PerformanceSubViewTarget,
+    /// 可选当前宿主窗口 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    /// 当前在 Frame 面板聚焦的抓帧 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_id: Option<u64>,
+    /// 当前在 Frame 面板聚焦的事件 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<u32>,
+    /// 当前在 Frame 面板锁定的宿主物理像素坐标 `[x, y]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel: Option<[u32; 2]>,
 }
 
 /// 控制面控制台日志单条 JSON 载荷（`GET /console` 与 MCP `console_read`）。
@@ -1403,17 +1415,16 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
-        PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
-        PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
-        PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerfVramBudgetDto,
-        PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
+        DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget, PerfDiffAction,
+        PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
+        PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary,
+        PerfVramBudgetDto, PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
         PerfVramResourcesResponse, PerfVramStagingBreakdownDto, PerfVramSubItemDto,
         PerformanceSubViewTarget,
     };
     use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
     use unbound_widgets::{
-        FrameCaptureSnapshot, MetricAvailability, PerformanceDiffReport, PerformanceMetricDelta,
+        MetricAvailability, PerformanceDiffReport, PerformanceMetricDelta,
         PerformanceRecordingSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
     };
 
@@ -1524,22 +1535,6 @@ mod tests {
         .expect("deserialize PerfRecordStopResponse");
         assert_eq!(stop_resp_rt, stop_resp);
 
-        let capture_resp = PerfCaptureFrameResponse {
-            capture: Some(FrameCaptureSnapshot {
-                frame_id: 42,
-                viewport: [1280.0, 720.0],
-                total_primitives: 100,
-                visible_primitives: 88,
-                culled_primitives: 12,
-                ..FrameCaptureSnapshot::default()
-            }),
-        };
-        let capture_resp_rt: PerfCaptureFrameResponse = serde_json::from_str(
-            &serde_json::to_string(&capture_resp).expect("serialize PerfCaptureFrameResponse"),
-        )
-        .expect("deserialize PerfCaptureFrameResponse");
-        assert_eq!(capture_resp_rt, capture_resp);
-
         let diff_req = PerfDiffRequest {
             baseline_name: "before-opt".to_owned(),
             save_current_as: Some("after-opt".to_owned()),
@@ -1569,10 +1564,13 @@ mod tests {
 
         let nav_req = DevToolsNavigateRequest {
             open: Some(true),
-            panel: Some(DevToolsPanelTarget::Performance),
+            panel: Some(DevToolsPanelTarget::Frame),
             perf_view: Some(PerformanceSubViewTarget::MemoryVram),
             highlight_node_key: Some(99),
             highlight_primitive: Some(7),
+            capture_id: Some(12),
+            event_id: Some(3),
+            pixel: Some([64, 48]),
         };
         let nav_req_rt: DevToolsNavigateRequest = serde_json::from_str(
             &serde_json::to_string(&nav_req).expect("serialize DevToolsNavigateRequest"),
@@ -1582,8 +1580,12 @@ mod tests {
 
         let nav_resp = DevToolsNavigateResponse {
             open: true,
-            panel: DevToolsPanelTarget::Performance,
-            perf_view: PerformanceSubViewTarget::FrameCapture,
+            panel: DevToolsPanelTarget::Frame,
+            perf_view: PerformanceSubViewTarget::Timeline,
+            window_id: Some(1),
+            capture_id: Some(12),
+            event_id: Some(3),
+            pixel: Some([64, 48]),
         };
         let nav_resp_rt: DevToolsNavigateResponse = serde_json::from_str(
             &serde_json::to_string(&nav_resp).expect("serialize DevToolsNavigateResponse"),
@@ -1594,9 +1596,7 @@ mod tests {
         let nav_vram = DevToolsNavigateRequest {
             open: Some(true),
             panel: Some(DevToolsPanelTarget::Vram),
-            perf_view: None,
-            highlight_node_key: None,
-            highlight_primitive: None,
+            ..DevToolsNavigateRequest::default()
         };
         let nav_vram_json =
             serde_json::to_string(&nav_vram).expect("serialize DevToolsNavigateRequest vram");

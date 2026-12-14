@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 use unbound_a11y::{A11yNode, Semantics};
-use unbound_gpu::FrameStats;
 use unbound_input::{CommandId, CursorKind, TriggerPhase};
 use unbound_math::Vec2;
 use unbound_platform::{
@@ -41,13 +40,27 @@ use super::protocol::{
     CursorSnapshot, DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
     DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
     GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome,
-    KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
-    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
-    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerfVramBudgetDto,
-    PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
-    PerfVramResourcesResponse, PerfVramStagingBreakdownDto, PerfVramSubItemDto,
-    PerformanceSubViewTarget, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult,
-    SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
+    KeyRequest, NodeQuerySpec, NodeSnapshot, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
+    PerfMemoryResponse, PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse,
+    PerfTlsfSummary, PerfVramBudgetDto, PerfVramCategorySummaryDto, PerfVramResourceDto,
+    PerfVramResourcesQuery, PerfVramResourcesResponse, PerfVramStagingBreakdownDto,
+    PerfVramSubItemDto, PerformanceSubViewTarget, ReproStep, ResizeOutcome, ResizeRequest,
+    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
+};
+
+use super::render_handlers::{
+    execute_render_capture, execute_render_capture_summary, execute_render_diff_captures,
+    execute_render_has_capture, execute_render_inspect_event, execute_render_list_captures,
+    execute_render_list_events, execute_render_pixel_history, execute_render_readback_target,
+    execute_render_set_diagnostic_mode,
+};
+use super::render_protocol::{
+    RenderCaptureApiRequest, RenderCaptureSummaryResponse, RenderDiffCapturesRequest,
+    RenderDiffCapturesResponse, RenderErrorPayload, RenderInspectEventRequest,
+    RenderInspectEventResponse, RenderListCapturesResponse, RenderListEventsRequest,
+    RenderListEventsResponse, RenderPixelHistoryRequest, RenderPixelHistoryResponse,
+    RenderReadbackTargetRequest, RenderReadbackTargetResponse, RenderSetDiagnosticModeRequest,
+    RenderSetDiagnosticModeResponse,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -120,12 +133,34 @@ pub(crate) enum BridgeCommand {
     PerfRecordStart { label: Option<String> },
     /// 结束当前两段式性能录制并返回结构化汇总报告。
     PerfRecordStop,
-    /// 立即基于当前冻结宿主场景或按需请求捕获单帧渲染解剖快照。
-    PerfCaptureFrame,
     /// 保存命名性能基线或与已保存基线计算增量 Diff 报告。
     PerfDiff(PerfDiffRequest),
-    /// 控制 DevTools 显隐、面板页签切换与节点/图元高亮导航。
+    /// 控制 DevTools 显隐、面板页签切换与节点/图元/帧调试联动导航。
     DevToolsNavigate(DevToolsNavigateRequest),
+    /// 阶段一：触发单帧 GPU 渲染管线捕获（ADR-0103 非阻塞提交）。
+    RenderCapture {
+        request: RenderCaptureApiRequest,
+        test_injectors_enabled: bool,
+        offscreen: bool,
+    },
+    /// 阶段二：在捕获完成后读取 ≤ 8 KiB 摘要载荷。
+    RenderCaptureSummary { capture_id: u64 },
+    /// 查询本窗口 `RenderCaptureStore` 是否持有指定 `capture_id`（用于多窗路由校验）。
+    RenderHasCapture { capture_id: u64 },
+    /// 列举本窗口存活的抓帧快照清单。
+    RenderListCaptures,
+    /// 分页查询指定抓帧的 Pass / Event 列表。
+    RenderListEvents(RenderListEventsRequest),
+    /// 查询单个 Pass / Event 的管线、绑定、资源与可选图元分页明细。
+    RenderInspectEvent(RenderInspectEventRequest),
+    /// 查询宿主物理坐标 `(x, y)` 处的像素历史贡献链路。
+    RenderPixelHistory(RenderPixelHistoryRequest),
+    /// 回读指定抓帧目标的统计信息并按需导出私有目录 PNG 或受限内联缩略图。
+    RenderReadbackTarget(RenderReadbackTargetRequest),
+    /// 对比同一窗口两次抓帧的 Pass/耗时/图元/Indirect 差异。
+    RenderDiffCaptures(RenderDiffCapturesRequest),
+    /// 切换实时视口或冻结画布的渲染诊断可视化模式。
+    RenderSetDiagnosticMode(RenderSetDiagnosticModeRequest),
 }
 
 /// 内部控制面回执。
@@ -160,9 +195,23 @@ pub(crate) enum BridgeResponse {
     PerfVramResources(Box<PerfVramResourcesResponse>),
     PerfRecordStart(PerfRecordStartResponse),
     PerfRecordStop(Box<PerfRecordStopResponse>),
-    PerfCaptureFrame(Box<PerfCaptureFrameResponse>),
     PerfDiff(Box<PerfDiffResponse>),
     DevToolsNavigate(DevToolsNavigateResponse),
+    RenderCapturePending {
+        rx: Receiver<Result<u64, crate::render_capture_store::RenderCaptureError>>,
+        window_id: u64,
+        timeout_ms: u64,
+    },
+    RenderCaptureSummary(Box<RenderCaptureSummaryResponse>),
+    RenderHasCapture(bool),
+    RenderListCaptures(Box<RenderListCapturesResponse>),
+    RenderListEvents(Box<RenderListEventsResponse>),
+    RenderInspectEvent(Box<RenderInspectEventResponse>),
+    RenderPixelHistory(Box<RenderPixelHistoryResponse>),
+    RenderReadbackTarget(Box<RenderReadbackTargetResponse>),
+    RenderDiffCaptures(Box<RenderDiffCapturesResponse>),
+    RenderSetDiagnosticMode(Box<RenderSetDiagnosticModeResponse>),
+    RenderError(RenderErrorPayload),
     Error(String),
 }
 
@@ -267,6 +316,65 @@ pub trait ScopedHostHooks<A: Application> {
         let _ = runtime;
         None
     }
+
+    /// 指示宿主窗口是否绑定了活跃 GPU 渲染器（决定 `render_capture` 走非阻塞 GPU 捕获还是 L2 降级快照）。
+    fn has_live_gpu_renderer(&self) -> bool {
+        false
+    }
+
+    /// 返回窗口当前可渲染状态（最小化、挂起、物理尺寸、离屏标志）。
+    fn window_renderability(
+        &self,
+        runtime: &AppRuntime<A>,
+    ) -> Option<crate::render_capture_store::WindowRenderability> {
+        let _ = runtime;
+        None
+    }
+
+    /// 在活跃 GPU 上执行指定抓帧像素历史查询（返回 `None` 时由 CPU 图元链表降级回退）。
+    fn query_pixel_history(
+        &mut self,
+        capture: &unbound_gpu::capture::FrameCaptureResult,
+        scene_x: u32,
+        scene_y: u32,
+        node_spans: &[unbound_gpu::NodePrimitiveSpan],
+        custom_viewports: &[unbound_gpu::CustomViewportPlacement],
+    ) -> Option<Result<Vec<unbound_gpu::capture::PixelHistoryEntry>, String>> {
+        let _ = (capture, scene_x, scene_y, node_spans, custom_viewports);
+        None
+    }
+
+    /// 在活跃 GPU 上回读指定抓帧已捕获的 RT 快照像素（返回 `None` 时回退零填充占位）。
+    fn readback_captured_rt(
+        &mut self,
+        capture: &unbound_gpu::capture::FrameCaptureResult,
+        snapshot_index: usize,
+    ) -> Option<Result<ReadbackPixels, String>> {
+        let _ = (capture, snapshot_index);
+        None
+    }
+
+    /// 将诊断可视化模式同步应用到实时视口渲染器。
+    fn set_live_diagnostic_mode(&mut self, mode: unbound_gpu::capture::DiagnosticViewMode) {
+        let _ = mode;
+    }
+}
+
+/// GPU / CPU 渲染目标回读像素缓冲。
+#[derive(Clone, Debug)]
+pub enum ReadbackPixels {
+    /// 8-bit 线性/sRGB RGBA 颜色像素缓冲。
+    Rgba8 {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// 32-bit 浮点深度缓冲（`D32_SFLOAT`）。
+    DepthF32 {
+        width: u32,
+        height: u32,
+        depths: Vec<f32>,
+    },
 }
 
 struct ScreenshotHooksAdapter<'a, 's, A: Application> {
@@ -1280,9 +1388,10 @@ fn execute_bridge_command<'h, A: Application>(
                     .count(),
             )
             .unwrap_or(u32::MAX);
-            let indirect_draw_runs = perf
-                .latest_frame_capture()
-                .map_or(0, |capture| capture.indirect_draw_runs);
+            let indirect_draw_runs = runtime
+                .render_captures()
+                .latest_indirect_draw_count()
+                .unwrap_or(0);
             BridgeResponse::PerfSnapshot(PerfSnapshotResponse {
                 telemetry_mode: perf.mode(),
                 is_recording: perf.is_recording(),
@@ -1366,38 +1475,7 @@ fn execute_bridge_command<'h, A: Application>(
             let summary = runtime.performance_mut().stop_recording(now_ms);
             BridgeResponse::PerfRecordStop(Box::new(PerfRecordStopResponse { summary }))
         }
-        BridgeCommand::PerfCaptureFrame => {
-            let capture = if runtime.host_primitive_count() > 0 {
-                let perf = runtime.performance();
-                let snap = perf.snapshot();
-                let ledger = perf.latest_vram_ledger().ledger;
-                let submitted = u32::try_from(runtime.host_primitive_count()).unwrap_or(u32::MAX);
-                let gpu_stats = FrameStats {
-                    submitted,
-                    visible: snap.visible_primitives,
-                    draw_calls: snap.draw_calls,
-                    recorded_draw_calls: snap.draw_calls,
-                    indirect_draw_runs: perf
-                        .latest_frame_capture()
-                        .map_or(0, |c| c.indirect_draw_runs),
-                    bytes_uploaded: snap.upload_bytes,
-                    ..FrameStats::default()
-                };
-                let captured =
-                    runtime.capture_current_frame(gpu_stats, None, snap.incremental_upload, ledger);
-                runtime
-                    .performance_mut()
-                    .store_frame_capture(captured.clone());
-                Some(captured)
-            } else {
-                let existing = runtime.performance().latest_frame_capture().cloned();
-                if existing.is_none() {
-                    runtime.performance_mut().request_frame_capture();
-                }
-                existing
-            };
-            BridgeResponse::PerfCaptureFrame(Box::new(PerfCaptureFrameResponse { capture }))
-        }
+
         BridgeCommand::PerfDiff(request) => {
             let mut saved_baseline = None;
             let mut report = None;
@@ -1452,6 +1530,15 @@ fn execute_bridge_command<'h, A: Application>(
             }))
         }
         BridgeCommand::DevToolsNavigate(request) => {
+            if let Some(cid) = request.capture_id
+                && runtime.render_captures().peek(cid).is_none()
+            {
+                return BridgeResponse::RenderError(RenderErrorPayload::capture_expired(
+                    Some(window_id),
+                    cid,
+                    runtime.render_captures().active_capture_ids(),
+                ));
+            }
             if let Some(want_open) = request.open
                 && runtime.inspector().is_open() != want_open
             {
@@ -1464,28 +1551,82 @@ fn execute_bridge_command<'h, A: Application>(
                     .select_node_and_expand(node_key, viewport);
                 runtime.invalidate_paint();
             }
-            let (panel, perf_view) = apply_devtools_navigate_targets(
+            let (panel, perf_view, capture_id, event_id, pixel) = apply_devtools_navigate_targets(
                 runtime,
                 request.panel,
                 request.perf_view,
                 request.highlight_primitive,
+                request.capture_id,
+                request.event_id,
+                request.pixel,
             );
             BridgeResponse::DevToolsNavigate(DevToolsNavigateResponse {
+                window_id: Some(window_id),
                 open: runtime.inspector().is_open(),
                 panel,
                 perf_view,
+                capture_id,
+                event_id,
+                pixel,
             })
+        }
+        BridgeCommand::RenderCapture {
+            request,
+            test_injectors_enabled,
+            offscreen,
+        } => execute_render_capture(
+            runtime,
+            window_id,
+            request,
+            test_injectors_enabled,
+            offscreen,
+            hooks,
+        ),
+        BridgeCommand::RenderCaptureSummary { capture_id } => {
+            execute_render_capture_summary(runtime, window_id, capture_id)
+        }
+        BridgeCommand::RenderHasCapture { capture_id } => {
+            execute_render_has_capture(runtime, capture_id)
+        }
+        BridgeCommand::RenderListCaptures => execute_render_list_captures(runtime, window_id),
+        BridgeCommand::RenderListEvents(request) => {
+            execute_render_list_events(runtime, window_id, request)
+        }
+        BridgeCommand::RenderInspectEvent(request) => {
+            execute_render_inspect_event(runtime, window_id, request)
+        }
+        BridgeCommand::RenderPixelHistory(request) => {
+            execute_render_pixel_history(runtime, window_id, request, hooks)
+        }
+        BridgeCommand::RenderReadbackTarget(request) => {
+            execute_render_readback_target(runtime, window_id, request, hooks)
+        }
+        BridgeCommand::RenderDiffCaptures(request) => {
+            execute_render_diff_captures(runtime, window_id, request)
+        }
+        BridgeCommand::RenderSetDiagnosticMode(request) => {
+            execute_render_set_diagnostic_mode(runtime, window_id, request, hooks)
         }
     }
 }
 
-/// 将控制面导航请求中的顶层面板页签、性能子视图与图元高亮目标同步至 DevTools 状态。
+/// 将控制面导航请求中的顶层面板页签、性能子视图、图元高亮与 Frame 联动目标同步至 DevTools 状态。
 fn apply_devtools_navigate_targets<A: Application>(
     runtime: &mut AppRuntime<A>,
     panel: Option<DevToolsPanelTarget>,
     perf_view: Option<PerformanceSubViewTarget>,
     highlight_primitive: Option<u32>,
-) -> (DevToolsPanelTarget, PerformanceSubViewTarget) {
+    capture_id: Option<u64>,
+    event_id: Option<u32>,
+    pixel: Option<[u32; 2]>,
+) -> (
+    DevToolsPanelTarget,
+    PerformanceSubViewTarget,
+    Option<u64>,
+    Option<u32>,
+    Option<[u32; 2]>,
+) {
+    let mut frame_changed = false;
     {
         let state = runtime.devtools_state_mut();
         if let Some(target_panel) = panel {
@@ -1493,6 +1634,7 @@ fn apply_devtools_navigate_targets<A: Application>(
                 DevToolsPanelTarget::Elements => unbound_devtools::DevToolsPanel::Elements,
                 DevToolsPanelTarget::Console => unbound_devtools::DevToolsPanel::Console,
                 DevToolsPanelTarget::Performance => unbound_devtools::DevToolsPanel::Performance,
+                DevToolsPanelTarget::Frame => unbound_devtools::DevToolsPanel::Frame,
                 DevToolsPanelTarget::Vram => unbound_devtools::DevToolsPanel::Vram,
             };
         }
@@ -1504,21 +1646,40 @@ fn apply_devtools_navigate_targets<A: Application>(
                 PerformanceSubViewTarget::MemoryVram => {
                     unbound_devtools::PerformanceSubView::MemoryVram
                 }
-                PerformanceSubViewTarget::FrameCapture => {
-                    unbound_devtools::PerformanceSubView::FrameCapture
-                }
             };
         }
         if let Some(prim_idx) = highlight_primitive {
             state.selected_capture_primitive = Some(prim_idx);
         }
+        if let Some(cid) = capture_id {
+            state.frame.selected_capture_id = Some(cid);
+            frame_changed = true;
+        }
+        if let Some(eid) = event_id {
+            state.frame.selected_event_id = Some(eid);
+            frame_changed = true;
+        }
+        if let Some(px) = pixel {
+            state.frame.selected_pixel = Some(px);
+            frame_changed = true;
+        }
     }
-    let (resolved_panel, resolved_perf_view) = {
+    if frame_changed {
+        runtime.invalidate_paint();
+    }
+    let (
+        resolved_panel,
+        resolved_perf_view,
+        resolved_capture_id,
+        resolved_event_id,
+        resolved_pixel,
+    ) = {
         let state = runtime.devtools_state();
         let panel_out = match state.active_panel {
             unbound_devtools::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
             unbound_devtools::DevToolsPanel::Console => DevToolsPanelTarget::Console,
             unbound_devtools::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
+            unbound_devtools::DevToolsPanel::Frame => DevToolsPanelTarget::Frame,
             unbound_devtools::DevToolsPanel::Vram => DevToolsPanelTarget::Vram,
         };
         let view_out = match state.active_perf_view {
@@ -1526,11 +1687,14 @@ fn apply_devtools_navigate_targets<A: Application>(
             unbound_devtools::PerformanceSubView::MemoryVram => {
                 PerformanceSubViewTarget::MemoryVram
             }
-            unbound_devtools::PerformanceSubView::FrameCapture => {
-                PerformanceSubViewTarget::FrameCapture
-            }
         };
-        (panel_out, view_out)
+        (
+            panel_out,
+            view_out,
+            state.frame.selected_capture_id,
+            state.frame.selected_event_id,
+            state.frame.selected_pixel,
+        )
     };
     let perf_active =
         runtime.inspector().is_open() && matches!(resolved_panel, DevToolsPanelTarget::Performance);
@@ -1542,7 +1706,13 @@ fn apply_devtools_navigate_targets<A: Application>(
         runtime.inspector_mut().request_vram_refresh();
     }
     runtime.invalidate_paint();
-    (resolved_panel, resolved_perf_view)
+    (
+        resolved_panel,
+        resolved_perf_view,
+        resolved_capture_id,
+        resolved_event_id,
+        resolved_pixel,
+    )
 }
 
 fn execute_perf_vram_resources<'h, A: Application>(

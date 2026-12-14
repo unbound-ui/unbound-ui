@@ -33,6 +33,12 @@ use super::protocol::{
     ReproStep, ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
     TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
+use super::render_protocol::{
+    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, RenderCaptureApiRequest, RenderDiffCapturesRequest,
+    RenderErrorPayload, RenderInspectEventRequest, RenderListEventsRequest,
+    RenderPixelHistoryRequest, RenderReadbackFormat, RenderReadbackTargetRequest,
+    RenderSetDiagnosticModeRequest,
+};
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
 pub type DesktopScreenshotCallback =
@@ -84,6 +90,14 @@ pub(crate) struct GatewayState {
     pub(crate) mcp_registry: Arc<McpToolRegistry>,
     pub(crate) mcp_policy: McpPolicyStore,
     pub(crate) mcp_dispatcher: Arc<McpDispatcher>,
+    /// 轻量级 `capture_id -> window_id` 索引（多窗自动路由与误传窗口 `CAPTURE_WINDOW_MISMATCH` 校验）。
+    pub(crate) capture_window_index: Mutex<HashMap<u64, u64>>,
+    /// Undocked DevTools 窗口到所属宿主窗口的映射（`devtools_window_id -> host_window_id`）。
+    pub(crate) undocked_devtools_hosts: Mutex<HashMap<u64, u64>>,
+    /// 最近聚焦的窗口 ID（包含未作为宿主窗注册的 Undocked DevTools 窗口）。
+    pub(crate) last_focused_window: Mutex<Option<u64>>,
+    /// 当前是否处于跨设备 HTTP 暴露模式（禁用 `png_path` 暴露本机绝对路径）。
+    pub(crate) cross_device_http: AtomicBool,
     pub(crate) shutdown: AtomicBool,
 }
 
@@ -146,6 +160,249 @@ impl GatewayState {
                 .or_else(|| guard.values().next())
                 .cloned()
                 .ok_or_else(|| "no main window available".to_owned()),
+        }
+    }
+
+    /// 返回当前是否处于跨设备 HTTP 暴露模式。
+    pub(crate) fn is_cross_device_http(&self) -> bool {
+        self.cross_device_http.load(Ordering::Relaxed)
+    }
+
+    /// 记录 `capture_id -> window_id` 归属索引。
+    pub(crate) fn record_capture_window(&self, capture_id: u64, window_id: u64) {
+        if let Ok(mut guard) = self.capture_window_index.lock() {
+            guard.insert(capture_id, window_id);
+        }
+    }
+
+    /// 窗口注销时清理其全部 `capture_id` 归属记录。
+    pub(crate) fn forget_window_captures(&self, window_id: u64) {
+        if let Ok(mut guard) = self.capture_window_index.lock() {
+            guard.retain(|_, &mut owner| owner != window_id);
+        }
+    }
+
+    /// 解析渲染调试目标窗口：当 Undocked DevTools 独立窗口聚焦时，`window: "focused"` 自动回退到其关联宿主窗口。
+    pub(crate) fn resolve_render_window(
+        &self,
+        target: &WindowTarget,
+    ) -> Result<GatewayWindowEntry, String> {
+        if matches!(target, WindowTarget::Focused) {
+            let focused_id = self
+                .last_focused_window
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .or_else(|| {
+                    self.windows.lock().ok().and_then(|g| {
+                        g.values()
+                            .find(|w| w.summary.is_focused)
+                            .map(|w| w.summary.id)
+                    })
+                });
+            if let Some(fid) = focused_id {
+                let host_id = self
+                    .undocked_devtools_hosts
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&fid).copied());
+                if let Some(hid) = host_id {
+                    return self.resolve_window(&WindowTarget::Id(hid));
+                }
+            }
+        }
+        self.resolve_window(target)
+    }
+
+    /// 查询 `capture_id` 所属窗口 ID：优先查轻量索引，未命中时向各活跃窗口探询一次（兼容 F12 UI 直接抓帧）。
+    pub(crate) fn lookup_capture_owner(&self, capture_id: u64) -> Option<u64> {
+        if let Ok(guard) = self.capture_window_index.lock()
+            && let Some(&owner) = guard.get(&capture_id)
+        {
+            return Some(owner);
+        }
+        let entries: Vec<GatewayWindowEntry> = self
+            .windows
+            .lock()
+            .ok()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        for entry in entries {
+            self.wake();
+            if let Ok(BridgeResponse::RenderHasCapture(true)) = entry.bridge.send_and_wait(
+                BridgeCommand::RenderHasCapture { capture_id },
+                DEFAULT_BRIDGE_TIMEOUT,
+            ) {
+                self.record_capture_window(capture_id, entry.summary.id);
+                return Some(entry.summary.id);
+            }
+        }
+        None
+    }
+
+    /// 解析带 `capture_id` 的目标窗口：
+    /// - 省略 `window` 时自动路由到 `capture_id` 归属窗口；
+    /// - 显式传入 `window` 但与归属窗口不符时返回确定性 `CAPTURE_WINDOW_MISMATCH`。
+    pub(crate) fn resolve_capture_window(
+        &self,
+        explicit_window: Option<&WindowTarget>,
+        capture_id: u64,
+    ) -> Result<GatewayWindowEntry, Box<RenderErrorPayload>> {
+        let owner = self.lookup_capture_owner(capture_id);
+        match explicit_window {
+            Some(target) => {
+                let requested = self
+                    .resolve_render_window(target)
+                    .map_err(|err| Box::new(RenderErrorPayload::new("WINDOW_NOT_FOUND", err)))?;
+                if let Some(owner_id) = owner
+                    && owner_id != requested.summary.id
+                {
+                    return Err(Box::new(RenderErrorPayload::capture_window_mismatch(
+                        capture_id,
+                        owner_id,
+                        requested.summary.id,
+                    )));
+                }
+                Ok(requested)
+            }
+            None => {
+                if let Some(owner_id) = owner {
+                    self.resolve_window(&WindowTarget::Id(owner_id))
+                        .map_err(|_| {
+                            Box::new(RenderErrorPayload::capture_expired(
+                                Some(owner_id),
+                                capture_id,
+                                Vec::new(),
+                            ))
+                        })
+                } else {
+                    self.resolve_render_window(&WindowTarget::Focused)
+                        .map_err(|err| Box::new(RenderErrorPayload::new("WINDOW_NOT_FOUND", err)))
+                }
+            }
+        }
+    }
+
+    /// 解析 `render_diff_captures(a, b)` 的目标窗口，确保两次抓帧归属同一窗口。
+    pub(crate) fn resolve_diff_window(
+        &self,
+        explicit_window: Option<&WindowTarget>,
+        capture_a: u64,
+        capture_b: u64,
+    ) -> Result<GatewayWindowEntry, Box<RenderErrorPayload>> {
+        let entry = self.resolve_capture_window(explicit_window, capture_a)?;
+        if let Some(owner_b) = self.lookup_capture_owner(capture_b)
+            && owner_b != entry.summary.id
+        {
+            return Err(Box::new(RenderErrorPayload::capture_window_mismatch(
+                capture_b,
+                owner_b,
+                entry.summary.id,
+            )));
+        }
+        Ok(entry)
+    }
+
+    /// 向指定窗口派发一等公民 `render_*` 命令并处理两阶段非阻塞 `RenderCapturePending` 等待。
+    pub(crate) fn execute_render_command(
+        &self,
+        entry: &GatewayWindowEntry,
+        command: BridgeCommand,
+    ) -> Result<Value, Box<RenderErrorPayload>> {
+        self.wake();
+        let reply = entry
+            .bridge
+            .send_and_wait(command, DEFAULT_BRIDGE_TIMEOUT)
+            .map_err(|err| Box::new(RenderErrorPayload::new("BRIDGE_ERROR", err)))?;
+        match reply {
+            BridgeResponse::RenderCapturePending {
+                rx,
+                window_id,
+                timeout_ms,
+            } => {
+                let cap_id = match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+                    Ok(Ok(id)) => id,
+                    Ok(Err(err)) => {
+                        return Err(Box::new(RenderErrorPayload::from_store_error(
+                            Some(window_id),
+                            &err,
+                        )));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        return Err(Box::new(RenderErrorPayload::new(
+                            super::render_protocol::ERR_CODE_CAPTURE_TIMEOUT,
+                            format!("render capture timed out after {timeout_ms}ms"),
+                        )));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(Box::new(RenderErrorPayload::new(
+                            super::render_protocol::ERR_CODE_CAPTURE_ABORTED_DEVICE_LOST,
+                            "render capture channel disconnected before completion",
+                        )));
+                    }
+                };
+                self.record_capture_window(cap_id, window_id);
+                self.wake();
+                let summary_reply = entry
+                    .bridge
+                    .send_and_wait(
+                        BridgeCommand::RenderCaptureSummary { capture_id: cap_id },
+                        DEFAULT_BRIDGE_TIMEOUT,
+                    )
+                    .map_err(|err| Box::new(RenderErrorPayload::new("BRIDGE_ERROR", err)))?;
+                match summary_reply {
+                    BridgeResponse::RenderCaptureSummary(summary) => {
+                        Ok(serde_json::to_value(*summary).unwrap_or(Value::Null))
+                    }
+                    BridgeResponse::RenderError(err) => Err(Box::new(err)),
+                    BridgeResponse::Error(err) => {
+                        Err(Box::new(RenderErrorPayload::new("RENDER_ERROR", err)))
+                    }
+                    _ => Err(Box::new(RenderErrorPayload::new(
+                        "RENDER_ERROR",
+                        "unexpected bridge response while fetching capture summary",
+                    ))),
+                }
+            }
+            BridgeResponse::RenderCaptureSummary(summary) => {
+                self.record_capture_window(summary.capture_id, summary.window_id);
+                Ok(serde_json::to_value(*summary).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderListCaptures(list) => {
+                for item in &list.captures {
+                    self.record_capture_window(item.capture_id, list.window_id);
+                }
+                Ok(serde_json::to_value(*list).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderListEvents(ev) => {
+                Ok(serde_json::to_value(*ev).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderInspectEvent(insp) => {
+                Ok(serde_json::to_value(*insp).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderPixelHistory(hist) => {
+                Ok(serde_json::to_value(*hist).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderReadbackTarget(rb) => {
+                Ok(serde_json::to_value(*rb).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderDiffCaptures(diff) => {
+                Ok(serde_json::to_value(*diff).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderSetDiagnosticMode(diag) => {
+                Ok(serde_json::to_value(*diag).unwrap_or(Value::Null))
+            }
+            BridgeResponse::DevToolsNavigate(nav) => {
+                Ok(serde_json::to_value(nav).unwrap_or(Value::Null))
+            }
+            BridgeResponse::RenderError(err) => Err(Box::new(err)),
+            BridgeResponse::Error(err) => {
+                Err(Box::new(RenderErrorPayload::new("RENDER_ERROR", err)))
+            }
+            _ => Err(Box::new(RenderErrorPayload::new(
+                "RENDER_ERROR",
+                "unexpected bridge response for render command",
+            ))),
         }
     }
 }
@@ -1214,23 +1471,6 @@ fn handle_connection<S: Read + Write>(
             };
             dispatch_window_json(&mut stream, state, &target, BridgeCommand::PerfRecordStop);
         }
-        ("POST", "/perf/capture-frame") => {
-            let body: Value = match parse_json_body(&req.body) {
-                Ok(v) => v,
-                Err(err) => {
-                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
-                    return Ok(());
-                }
-            };
-            let target = match extract_window_target(&body, query_window.as_deref()) {
-                Ok(t) => t,
-                Err(err) => {
-                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
-                    return Ok(());
-                }
-            };
-            dispatch_window_json(&mut stream, state, &target, BridgeCommand::PerfCaptureFrame);
-        }
         ("POST", "/perf/diff") => {
             let body: Value = match parse_json_body(&req.body) {
                 Ok(v) => v,
@@ -1317,13 +1557,14 @@ fn handle_connection<S: Read + Write>(
                     return Ok(());
                 }
             };
-            let target = match extract_window_target(&body, query_window.as_deref()) {
-                Ok(t) => t,
-                Err(err) => {
-                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
-                    return Ok(());
-                }
-            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
             let request: DevToolsNavigateRequest = match serde_json::from_value(body) {
                 Ok(r) => r,
                 Err(err) => {
@@ -1336,12 +1577,472 @@ fn handle_connection<S: Read + Write>(
                     return Ok(());
                 }
             };
-            dispatch_window_json(
-                &mut stream,
-                state,
-                &target,
-                BridgeCommand::DevToolsNavigate(request),
+            let entry = if let Some(cid) = request.capture_id {
+                match state.resolve_capture_window(explicit_window.as_ref(), cid) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_render_error(&mut stream, &err);
+                        return Ok(());
+                    }
+                }
+            } else {
+                let target = explicit_window.unwrap_or(WindowTarget::Main);
+                match state.resolve_render_window(&target) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                }
+            };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::DevToolsNavigate(request));
+            write_render_result(&mut stream, res);
+        }
+        ("POST", "/render/capture") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_optional_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t.unwrap_or(WindowTarget::Focused),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: RenderCaptureApiRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid render capture request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            let entry = match state.resolve_render_window(&target) {
+                Ok(e) => e,
+                Err(err) => {
+                    write_json(&mut stream, 404, "Not Found", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let res = state.execute_render_command(
+                &entry,
+                BridgeCommand::RenderCapture {
+                    request,
+                    test_injectors_enabled: state.test_injectors_enabled(),
+                    offscreen: state.offscreen,
+                },
             );
+            write_render_result(&mut stream, res);
+        }
+        ("GET", "/render/captures") => {
+            let target = match query_window.as_deref() {
+                Some(raw) => match WindowTarget::parse(raw) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                },
+                None => WindowTarget::Focused,
+            };
+            let entry = match state.resolve_render_window(&target) {
+                Ok(e) => e,
+                Err(err) => {
+                    write_json(&mut stream, 404, "Not Found", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let res = state.execute_render_command(&entry, BridgeCommand::RenderListCaptures);
+            write_render_result(&mut stream, res);
+        }
+        ("GET", "/render/events") | ("POST", "/render/events") => {
+            let body: Value = if req.method == "POST" {
+                match parse_json_body(&req.body) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                }
+            } else {
+                json!({})
+            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
+            let request: RenderListEventsRequest = if req.method == "POST" {
+                match serde_json::from_value(body) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid render events request: {err}") }),
+                        );
+                        return Ok(());
+                    }
+                }
+            } else {
+                let capture_id = match parse_query_param(query_str, "capture_id")
+                    .or_else(|| parse_query_param(query_str, "captureId"))
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    Some(id) => id,
+                    None => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": "missing required query parameter `captureId`" }),
+                        );
+                        return Ok(());
+                    }
+                };
+                RenderListEventsRequest {
+                    capture_id,
+                    kind: parse_query_param(query_str, "kind")
+                        .or_else(|| parse_query_param(query_str, "pass_kind"))
+                        .or_else(|| parse_query_param(query_str, "passKind")),
+                    parent_id: parse_query_param(query_str, "parent_id")
+                        .or_else(|| parse_query_param(query_str, "parentId"))
+                        .and_then(|v| v.parse::<u32>().ok()),
+                    offset: parse_query_param(query_str, "offset")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0),
+                    limit: parse_query_param(query_str, "limit")
+                        .and_then(|v| v.parse::<usize>().ok()),
+                }
+            };
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_render_error(&mut stream, &err);
+                        return Ok(());
+                    }
+                };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::RenderListEvents(request));
+            write_render_result(&mut stream, res);
+        }
+        ("GET", "/render/event") | ("POST", "/render/event") => {
+            let body: Value = if req.method == "POST" {
+                match parse_json_body(&req.body) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                }
+            } else {
+                json!({})
+            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
+            let request: RenderInspectEventRequest = if req.method == "POST" {
+                match serde_json::from_value(body) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid render inspect event request: {err}") }),
+                        );
+                        return Ok(());
+                    }
+                }
+            } else {
+                let Some(capture_id) = parse_query_param(query_str, "capture_id")
+                    .or_else(|| parse_query_param(query_str, "captureId"))
+                    .and_then(|v| v.parse::<u64>().ok())
+                else {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "missing required query parameter `captureId`" }),
+                    );
+                    return Ok(());
+                };
+                let Some(event_id) = parse_query_param(query_str, "event_id")
+                    .or_else(|| parse_query_param(query_str, "eventId"))
+                    .and_then(|v| v.parse::<u32>().ok())
+                else {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "missing required query parameter `eventId`" }),
+                    );
+                    return Ok(());
+                };
+                RenderInspectEventRequest {
+                    capture_id,
+                    event_id,
+                    include_primitives: parse_query_param(query_str, "include_primitives")
+                        .or_else(|| parse_query_param(query_str, "includePrimitives"))
+                        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+                    primitive_offset: parse_query_param(query_str, "primitive_offset")
+                        .or_else(|| parse_query_param(query_str, "primitiveOffset"))
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0),
+                    primitive_limit: parse_query_param(query_str, "primitive_limit")
+                        .or_else(|| parse_query_param(query_str, "primitiveLimit"))
+                        .and_then(|v| v.parse::<usize>().ok()),
+                }
+            };
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_render_error(&mut stream, &err);
+                        return Ok(());
+                    }
+                };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::RenderInspectEvent(request));
+            write_render_result(&mut stream, res);
+        }
+        ("GET", "/render/pixel-history") | ("POST", "/render/pixel-history") => {
+            let body: Value = if req.method == "POST" {
+                match parse_json_body(&req.body) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                }
+            } else {
+                json!({})
+            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
+            let request: RenderPixelHistoryRequest = if req.method == "POST" {
+                match serde_json::from_value(body) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid render pixel history request: {err}") }),
+                        );
+                        return Ok(());
+                    }
+                }
+            } else {
+                let Some(capture_id) = parse_query_param(query_str, "capture_id")
+                    .or_else(|| parse_query_param(query_str, "captureId"))
+                    .and_then(|v| v.parse::<u64>().ok())
+                else {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "missing required query parameter `captureId`" }),
+                    );
+                    return Ok(());
+                };
+                let Some(x) = parse_query_param(query_str, "x").and_then(|v| v.parse::<u32>().ok())
+                else {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "missing required query parameter `x`" }),
+                    );
+                    return Ok(());
+                };
+                let Some(y) = parse_query_param(query_str, "y").and_then(|v| v.parse::<u32>().ok())
+                else {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "missing required query parameter `y`" }),
+                    );
+                    return Ok(());
+                };
+                RenderPixelHistoryRequest {
+                    capture_id,
+                    x,
+                    y,
+                    limit: parse_query_param(query_str, "limit")
+                        .or_else(|| parse_query_param(query_str, "max_entries"))
+                        .or_else(|| parse_query_param(query_str, "maxEntries"))
+                        .and_then(|v| v.parse::<usize>().ok()),
+                }
+            };
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_render_error(&mut stream, &err);
+                        return Ok(());
+                    }
+                };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::RenderPixelHistory(request));
+            write_render_result(&mut stream, res);
+        }
+        ("POST", "/render/readback-target") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
+            let request: RenderReadbackTargetRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid render readback target request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            if state.is_cross_device_http() && request.format == RenderReadbackFormat::PngPath {
+                write_render_error(
+                    &mut stream,
+                    &RenderErrorPayload::new(
+                        ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE,
+                        "render_readback_target format `png_path` is disabled in CrossDeviceHttp mode; use `stats_only` or `inline_png`",
+                    ),
+                );
+                return Ok(());
+            }
+            let entry =
+                match state.resolve_capture_window(explicit_window.as_ref(), request.capture_id) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        write_render_error(&mut stream, &err);
+                        return Ok(());
+                    }
+                };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::RenderReadbackTarget(request));
+            write_render_result(&mut stream, res);
+        }
+        ("POST", "/render/diff") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let explicit_window =
+                match extract_optional_window_target(&body, query_window.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                        return Ok(());
+                    }
+                };
+            let request: RenderDiffCapturesRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid render diff request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            let entry = match state.resolve_diff_window(
+                explicit_window.as_ref(),
+                request.base_capture_id,
+                request.target_capture_id,
+            ) {
+                Ok(e) => e,
+                Err(err) => {
+                    write_render_error(&mut stream, &err);
+                    return Ok(());
+                }
+            };
+            let res =
+                state.execute_render_command(&entry, BridgeCommand::RenderDiffCaptures(request));
+            write_render_result(&mut stream, res);
+        }
+        ("POST", "/render/diagnostic-mode") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_optional_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t.unwrap_or(WindowTarget::Focused),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: RenderSetDiagnosticModeRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid render diagnostic mode request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            let entry = match state.resolve_render_window(&target) {
+                Ok(e) => e,
+                Err(err) => {
+                    write_json(&mut stream, 404, "Not Found", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let res = state
+                .execute_render_command(&entry, BridgeCommand::RenderSetDiagnosticMode(request));
+            write_render_result(&mut stream, res);
         }
         _ => write_json(
             &mut stream,
@@ -1479,10 +2180,54 @@ pub(crate) fn execute_on_window(
         BridgeResponse::PerfVramResources(v) => Ok(serde_json::to_value(*v).unwrap_or(Value::Null)),
         BridgeResponse::PerfRecordStart(r) => Ok(serde_json::to_value(r).unwrap_or(Value::Null)),
         BridgeResponse::PerfRecordStop(r) => Ok(serde_json::to_value(*r).unwrap_or(Value::Null)),
-        BridgeResponse::PerfCaptureFrame(c) => Ok(serde_json::to_value(*c).unwrap_or(Value::Null)),
         BridgeResponse::PerfDiff(d) => Ok(serde_json::to_value(*d).unwrap_or(Value::Null)),
         BridgeResponse::DevToolsNavigate(n) => Ok(serde_json::to_value(n).unwrap_or(Value::Null)),
+        BridgeResponse::RenderCaptureSummary(c) => {
+            Ok(serde_json::to_value(*c).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderHasCapture(has) => Ok(json!({ "hasCapture": has })),
+        BridgeResponse::RenderListCaptures(l) => {
+            Ok(serde_json::to_value(*l).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderListEvents(e) => Ok(serde_json::to_value(*e).unwrap_or(Value::Null)),
+        BridgeResponse::RenderInspectEvent(i) => {
+            Ok(serde_json::to_value(*i).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderPixelHistory(h) => {
+            Ok(serde_json::to_value(*h).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderReadbackTarget(r) => {
+            Ok(serde_json::to_value(*r).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderDiffCaptures(d) => {
+            Ok(serde_json::to_value(*d).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderSetDiagnosticMode(m) => {
+            Ok(serde_json::to_value(*m).unwrap_or(Value::Null))
+        }
+        BridgeResponse::RenderCapturePending { .. } => Err(
+            "render_capture must be dispatched via GatewayState::execute_render_command".to_owned(),
+        ),
+        BridgeResponse::RenderError(err) => Err(format!("{}: {}", err.code, err.error)),
         BridgeResponse::Error(err) => Err(err),
+    }
+}
+
+fn write_render_error<W: Write>(stream: &mut W, err: &RenderErrorPayload) {
+    let (status, reason) = err.http_status();
+    write_json(
+        stream,
+        status,
+        reason,
+        &serde_json::to_value(err)
+            .unwrap_or_else(|_| json!({ "code": err.code, "error": err.error })),
+    );
+}
+
+fn write_render_result<W: Write>(stream: &mut W, result: Result<Value, Box<RenderErrorPayload>>) {
+    match result {
+        Ok(val) => write_json(stream, 200, "OK", &val),
+        Err(err) => write_render_error(stream, &err),
     }
 }
 
@@ -1550,6 +2295,28 @@ pub(crate) fn extract_window_target(
         }
     }
     Ok(WindowTarget::Main)
+}
+
+/// 仅当请求查询参数或 JSON 正文中显式提供 `window` 字段时才返回 `Some(WindowTarget)`。
+pub(crate) fn extract_optional_window_target(
+    body: &Value,
+    query_window: Option<&str>,
+) -> Result<Option<WindowTarget>, String> {
+    if let Some(raw) = query_window {
+        return WindowTarget::parse(raw).map(Some);
+    }
+    if let Some(val) = body.get("window") {
+        if val.is_null() {
+            return Ok(None);
+        }
+        if let Some(s) = val.as_str() {
+            return WindowTarget::parse(s).map(Some);
+        }
+        if let Some(id) = val.as_u64() {
+            return Ok(Some(WindowTarget::Id(id)));
+        }
+    }
+    Ok(None)
 }
 
 fn parse_query_bool(raw: &str) -> Result<bool, String> {
@@ -1697,6 +2464,10 @@ mod tests {
             mcp_registry: Arc::clone(&mcp_registry),
             mcp_policy,
             mcp_dispatcher,
+            capture_window_index: Mutex::new(HashMap::new()),
+            undocked_devtools_hosts: Mutex::new(HashMap::new()),
+            last_focused_window: Mutex::new(None),
+            cross_device_http: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
         mcp_registry
@@ -1722,10 +2493,24 @@ mod tests {
             ("perf_vram_resources", true),
             ("perf_record_start", false),
             ("perf_record_stop", false),
-            ("perf_capture_frame", false),
             ("perf_diff", false),
             ("devtools_navigate", false),
+            ("render_capture", false),
+            ("render_list_captures", true),
+            ("render_list_events", true),
+            ("render_inspect_event", true),
+            ("render_pixel_history", true),
+            ("render_readback_target", false),
+            ("render_diff_captures", true),
+            ("render_set_diagnostic_mode", false),
         ];
+        assert!(
+            arr.iter().all(
+                |entry| entry.get("name").and_then(serde_json::Value::as_str)
+                    != Some("perf_capture_frame")
+            ),
+            "legacy perf_capture_frame must be completely deleted from tools/list"
+        );
 
         for (name, expect_read_only) in expected {
             let tool = arr
