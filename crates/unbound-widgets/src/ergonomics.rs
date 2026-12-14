@@ -9136,31 +9136,47 @@ impl UiWidget for crate::toast::ToastEntry {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            let offset_y = self.y_spring.value + self.layout_y_spring.value;
-            let shifted = Rect::new(
-                rect.origin.x,
-                rect.origin.y + offset_y,
-                rect.width(),
-                rect.height(),
-            );
-            if let WidgetInputEvent::PointerDown { pos, .. } = event
-                && self
-                    .copy_rect(shifted)
-                    .is_some_and(|r| r.contains_point(*pos))
-            {
-                let _ = state.queue_copy(self.copy_text());
-                return WidgetReduceOutcome::consumed();
+        let offset_y = self.y_spring.value + self.layout_y_spring.value;
+        let shifted = Rect::new(
+            rect.origin.x,
+            rect.origin.y + offset_y,
+            rect.width(),
+            rect.height(),
+        );
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && self
+                .copy_rect(shifted)
+                .is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(self.copy_text());
+            return WidgetReduceOutcome::consumed();
+        }
+        let max_scroll = self.max_body_scroll(shifted);
+        // 展开态正文可内滚时必须吞掉滚轮：既驱动内部偏移，也阻止穿透到宿主滚动区。
+        if let WidgetInputEvent::Wheel { delta } = event
+            && self.expanded
+            && max_scroll > 0.5
+            && delta.y.abs() > f32::EPSILON
+        {
+            let step = -delta.y * crate::toast::TOAST_WHEEL_STEP;
+            let _ = state.scroll_notice_body_by(step, self.body_scroll_y, max_scroll);
+            return WidgetReduceOutcome::consumed();
+        }
+        let scroll = self.effective_body_scroll(state.notice_body_scroll_y(), shifted);
+        let (full_text, mut lines) = self.wrapped_selectable_lines(shifted, scroll);
+        if scroll > 0.0 {
+            // 命中测试使用滚动后的行盒，与 [`crate::toast::emit_toast`] 的绘制位移保持一致。
+            let body_top = self.body_rect(shifted).origin.y;
+            for line in &mut lines {
+                if line.rect.origin.y >= body_top - 0.5 {
+                    line.rect.origin.y -= scroll;
+                }
             }
-            let title = self.display_title();
-            let full_text = crate::copy_button::format_copyable_notice_text(&title, &self.message);
-            let content_r = self.content_rect(shifted);
-            let lines = dual_line_notice_lines(&title, &self.message, shifted, content_r);
-            crate::selectable_text::reduce_notice_selection(
-                state, &full_text, &lines, content_r, event,
-            )
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
+        }
+        let content_r = self.content_rect(shifted);
+        WidgetReduceOutcome::from_consumed(crate::selectable_text::reduce_notice_selection(
+            state, &full_text, &lines, content_r, event,
+        ))
     }
 
     fn emit_laid_out(
@@ -9173,10 +9189,10 @@ impl UiWidget for crate::toast::ToastEntry {
     ) -> WidgetOutput {
         let mut entry = self.clone();
         entry.copied = self.copied || state.is_copied();
-        let title = entry.display_title();
-        let content_r = entry.content_rect(rect);
-        let lines = dual_line_notice_lines(&title, &entry.message, rect, content_r);
-        let full_text = crate::copy_button::format_copyable_notice_text(&title, &entry.message);
+        // 状态侧滚轮偏移优先于描述符自带偏移，并夹紧到当前可滚上限。
+        let scroll = entry.effective_body_scroll(state.notice_body_scroll_y(), rect);
+        entry.body_scroll_y = scroll;
+        let (full_text, lines) = entry.wrapped_selectable_lines(rect, scroll);
         let mut glyphs = Vec::new();
         for line in &lines {
             glyphs.extend(text_ctx.shape_line(
@@ -9188,13 +9204,18 @@ impl UiWidget for crate::toast::ToastEntry {
                 AlignY::Middle,
             ));
         }
+        let body_top = entry.body_rect(rect).origin.y;
+        let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
         let mut out = crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output;
         out.focusable = !control.disabled;
-        let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
         let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
             .into_iter()
             .map(|mut l| {
-                l.rect.origin.y += offset_y;
+                l.rect.origin.y += if l.rect.origin.y >= body_top - 0.5 {
+                    offset_y - scroll
+                } else {
+                    offset_y
+                };
                 l
             })
             .collect();
