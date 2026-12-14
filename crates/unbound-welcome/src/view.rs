@@ -236,8 +236,17 @@ pub fn render_welcome_view(
                 .width(Dim::percent(100.0))
                 .padding(Edges::ltrb(pad_x, pad_y, pad_x, pad_y));
             scroll_desc.flex_grow = 1.0;
+            scroll_desc.flex_shrink = 1.0;
             scroll_desc.min_width = Dim::px(0.0);
             scroll_desc.min_height = Dim::px(0.0);
+
+            let wizard_step_info = if is_wizard {
+                let total_steps = model.steps.len();
+                let step_idx = view_state.current_step.min(total_steps.saturating_sub(1));
+                Some((step_idx, total_steps))
+            } else {
+                None
+            };
 
             root.scroll_view_with_persistence(
                 view_state.content_scroll.id,
@@ -251,7 +260,9 @@ pub fn render_welcome_view(
                         .align(Align::Center);
                     if view_state.layout_mode == WelcomeLayoutMode::StandaloneCentered {
                         center_desc = center_desc.justify(Justify::Center);
-                        center_desc.min_height = Dim::px((viewport.size.y - pad_y * 2.0).max(0.0));
+                        let footer_reserve = if is_wizard { 72.0 } else { 0.0 };
+                        center_desc.min_height =
+                            Dim::px((viewport.size.y - pad_y * 2.0 - footer_reserve).max(0.0));
                     }
                     center_desc.flex_shrink = 0.0;
 
@@ -275,18 +286,19 @@ pub fn render_welcome_view(
                         }
 
                         center.container(content_key, surface_desc, |col| {
-                            render_hero(col, key, model, &strings, is_narrow, hooks);
-                            if is_wizard {
-                                let total_steps = model.steps.len();
-                                let step_idx =
-                                    view_state.current_step.min(total_steps.saturating_sub(1));
+                            if let Some((step_idx, _)) = wizard_step_info {
                                 let step = &model.steps[step_idx];
+                                // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
+                                if step_idx == 0 {
+                                    render_hero(col, key, model, &strings, is_narrow, hooks);
+                                }
                                 render_wizard_step_header(col, key, step_idx, step, is_narrow);
                                 render_wizard_highlights(col, key, step_idx, &step.highlights);
                                 render_sections_slice(
                                     col,
                                     key,
                                     &step.sections,
+                                    Some(step.title.as_str()),
                                     view_state,
                                     &strings,
                                     1,
@@ -305,21 +317,13 @@ pub fn render_welcome_view(
                                     qa_columns,
                                 );
                                 render_wizard_step_note(col, key, step_idx, step);
-                                render_wizard_footer(
-                                    col,
-                                    key,
-                                    model,
-                                    step_idx,
-                                    total_steps,
-                                    &strings,
-                                    is_narrow,
-                                    hooks,
-                                );
                             } else {
+                                render_hero(col, key, model, &strings, is_narrow, hooks);
                                 render_sections_slice(
                                     col,
                                     key,
                                     &model.sections,
+                                    None,
                                     view_state,
                                     &strings,
                                     columns,
@@ -340,6 +344,22 @@ pub fn render_welcome_view(
                     });
                 },
             );
+
+            if let Some((step_idx, total_steps)) = wizard_step_info {
+                render_wizard_sticky_footer(
+                    root,
+                    key,
+                    model,
+                    step_idx,
+                    total_steps,
+                    &strings,
+                    max_width,
+                    pad_x,
+                    viewport.size.x,
+                    is_narrow,
+                    hooks,
+                );
+            }
         });
     });
     root_node
@@ -454,6 +474,7 @@ fn render_sections_slice(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     sections: &[WelcomeSection],
+    wizard_step_title: Option<&str>,
     view_state: &WelcomeViewState,
     strings: &WelcomeStrings,
     columns: usize,
@@ -485,6 +506,7 @@ fn render_sections_slice(
                     root_key,
                     section_idx,
                     section,
+                    wizard_step_title,
                     view_state,
                     strings,
                     columns,
@@ -505,6 +527,7 @@ fn render_section(
     root_key: u64,
     section_idx: usize,
     section: &WelcomeSection,
+    wizard_step_title: Option<&str>,
     view_state: &WelcomeViewState,
     strings: &WelcomeStrings,
     columns: usize,
@@ -512,6 +535,10 @@ fn render_section(
 ) {
     let sec_key = mix_key(root_key, 0x5745_2100 + section_idx as u64);
     let expanded = !section.collapsible || view_state.is_section_expanded(&section.id);
+    let skip_header = !section.collapsible
+        && (section.title.trim().is_empty()
+            || wizard_step_title
+                .is_some_and(|step_title| section.title.trim() == step_title.trim()));
 
     let mut sec_desc = RawNodeDesc::container()
         .column()
@@ -521,41 +548,43 @@ fn render_section(
     sec_desc.min_width = Dim::px(0.0);
 
     list.container(sec_key, sec_desc, |sec| {
-        // 分组标题行（可折叠分组渲染为可键盘激活按钮，普通分组渲染静态标题）。
-        if section.collapsible {
-            let toggle_key = WelcomeActionDecoder::section_toggle_key(section_idx);
-            let indicator = if expanded { "▾" } else { "▸" };
-            let label = format!("{indicator} {}", section.title);
-            let hint = if expanded {
-                strings.collapse_section_label.as_ref()
+        if !skip_header {
+            // 分组标题行（可折叠分组渲染为可键盘激活按钮，普通分组渲染静态标题）。
+            if section.collapsible {
+                let toggle_key = WelcomeActionDecoder::section_toggle_key(section_idx);
+                let indicator = if expanded { "▾" } else { "▸" };
+                let label = format!("{indicator} {}", section.title);
+                let hint = if expanded {
+                    strings.collapse_section_label.as_ref()
+                } else {
+                    strings.expand_section_label.as_ref()
+                };
+                sec.unscoped(|ui| {
+                    ui.button(
+                        toggle_key,
+                        ButtonDesc::new(Rect::ZERO, label)
+                            .with_variant(ButtonVariant::Subtle)
+                            .left_align()
+                            .with_accessible_name(format!("{}: {hint}", section.title)),
+                    );
+                });
             } else {
-                strings.expand_section_label.as_ref()
-            };
-            sec.unscoped(|ui| {
-                ui.button(
-                    toggle_key,
-                    ButtonDesc::new(Rect::ZERO, label)
-                        .with_variant(ButtonVariant::Subtle)
-                        .left_align()
-                        .with_accessible_name(format!("{}: {hint}", section.title)),
+                sec.text_primary(
+                    mix_key(sec_key, 0x01),
+                    &section.title,
+                    typography::font_size::TITLE,
+                    typography::weight::SEMIBOLD,
                 );
-            });
-        } else {
-            sec.text_primary(
-                mix_key(sec_key, 0x01),
-                &section.title,
-                typography::font_size::TITLE,
-                typography::weight::SEMIBOLD,
-            );
-        }
+            }
 
-        if let Some(desc) = &section.description {
-            if !desc.is_empty() {
-                sec.text_muted_wrap(
-                    mix_key(sec_key, 0x02),
-                    desc,
-                    TextStyle::sized(typography::font_size::CAPTION),
-                );
+            if let Some(desc) = &section.description {
+                if !desc.is_empty() {
+                    sec.text_muted_wrap(
+                        mix_key(sec_key, 0x02),
+                        desc,
+                        TextStyle::sized(typography::font_size::CAPTION),
+                    );
+                }
             }
         }
 
@@ -954,6 +983,77 @@ fn render_wizard_step_note(
     });
 }
 
+/// 渲染固定于视口底部的向导底栏容器（带 `1px` 顶部分隔线与居中限宽 `700px` 内容区）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sticky wizard footer wrapper passes layout bounds, step indices, and hooks explicitly"
+)]
+fn render_wizard_sticky_footer(
+    root: &mut ViewBuilder<'_>,
+    root_key: u64,
+    model: &WelcomePageModel,
+    step_idx: usize,
+    total_steps: usize,
+    strings: &WelcomeStrings,
+    max_width: f32,
+    pad_x: f32,
+    viewport_width: f32,
+    is_narrow: bool,
+    hooks: &mut dyn WelcomeRenderHooks,
+) {
+    let footer_key = mix_key(root_key, 0x5745_5000);
+    let sticky_key = mix_key(root_key, 0x5745_5100);
+    let mut sticky_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .gap(0.0);
+    sticky_desc.flex_shrink = 0.0;
+    sticky_desc.min_width = Dim::px(0.0);
+
+    root.container(sticky_key, sticky_desc, |sticky| {
+        let mut divider_desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(1.0))
+            .fill_token(u32::from(Token::DIVIDER.raw()));
+        divider_desc.flex_shrink = 0.0;
+        sticky.container(mix_key(footer_key, 0x01), divider_desc, |_| {});
+
+        let mut bar_pad_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .align(Align::Center)
+            .padding(Edges::ltrb(
+                pad_x,
+                if is_narrow { 12.0 } else { 14.0 },
+                pad_x,
+                if is_narrow { 12.0 } else { 16.0 },
+            ));
+        bar_pad_desc.flex_shrink = 0.0;
+        bar_pad_desc.min_width = Dim::px(0.0);
+
+        sticky.container(mix_key(footer_key, 0x02), bar_pad_desc, |bar| {
+            let mut inner_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
+            inner_desc.max_width = Dim::px(max_width);
+            inner_desc.min_width = Dim::px(0.0);
+            inner_desc.flex_shrink = 0.0;
+
+            let stack_footer = viewport_width.is_finite() && viewport_width < 560.0;
+            bar.container(mix_key(footer_key, 0x03), inner_desc, |inner| {
+                render_wizard_footer(
+                    inner,
+                    root_key,
+                    model,
+                    step_idx,
+                    total_steps,
+                    strings,
+                    stack_footer,
+                    hooks,
+                );
+            });
+        });
+    });
+}
+
 /// 渲染统一向导底栏：左侧「跳过引导」（末步隐藏）+ 居中 `PipsPager` 圆点与 `1 / N` + 右侧「上一步 / 下一步 / 开始使用」。
 #[expect(
     clippy::too_many_arguments,
@@ -966,21 +1066,14 @@ fn render_wizard_footer(
     step_idx: usize,
     total_steps: usize,
     strings: &WelcomeStrings,
-    is_narrow: bool,
+    stack_footer: bool,
     hooks: &mut dyn WelcomeRenderHooks,
 ) {
     let footer_key = mix_key(root_key, 0x5745_5000);
-    let mut divider_desc = RawNodeDesc::container()
-        .width(Dim::percent(100.0))
-        .height(Dim::px(1.0))
-        .fill_token(u32::from(Token::DIVIDER.raw()));
-    divider_desc.flex_shrink = 0.0;
-    col.container(mix_key(footer_key, 0x01), divider_desc, |_| {});
-
     let is_first = step_idx == 0;
     let is_last = step_idx + 1 >= total_steps;
 
-    let mut footer_desc = if is_narrow {
+    let mut footer_desc = if stack_footer {
         RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))

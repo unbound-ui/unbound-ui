@@ -918,3 +918,225 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     assert!(rt.widget_rect(WELCOME_WIZARD_PREV_KEY).is_some());
     assert!(rt.widget_rect(WELCOME_WIZARD_FINISH_KEY).is_some());
 }
+
+#[test]
+fn headless_wizard_hero_gating_dedup_header_and_sticky_footer_in_800x600() {
+    use super::{
+        DEFAULT_WELCOME_MAX_WIDTH_WIZARD, NoopWelcomeHooks, WELCOME_SECONDARY_ACTION_KEY,
+        WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY, WELCOME_WIZARD_PREV_KEY,
+        WelcomeViewConfig, render_welcome_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5745_9901;
+
+    fn tall_wizard_model() -> WelcomePageModel {
+        WelcomePageModel::new(
+            WelcomeHero::new("Studio Onboarding", "Set up your creative workspace")
+                .with_badge("v2.0")
+                .with_icon(FluentIcon::Home),
+        )
+        .with_step(
+            WelcomeStep::new("step.welcome", "Welcome")
+                .with_subtitle("Get oriented in a few quick steps.")
+                .with_section(
+                    WelcomeSection::new("welcome.highlights", "")
+                        .with_card(WelcomeCardItem::informational(
+                            "hl.1",
+                            "Native Rust Performance",
+                            "Zero-copy rendering pipeline.",
+                        ))
+                        .with_card(WelcomeCardItem::informational(
+                            "hl.2",
+                            "3D Explorer",
+                            "Inspect directories in 3D.",
+                        ))
+                        .with_card(WelcomeCardItem::informational(
+                            "hl.3",
+                            "Safe Integration",
+                            "Reversible HKCU settings.",
+                        )),
+                )
+                .with_quick_action(WelcomeQuickAction::new("qa.1", "New Project"))
+                .with_quick_action(WelcomeQuickAction::new("qa.2", "Open Workspace")),
+        )
+        .with_step(
+            WelcomeStep::new("step.system", "System Integration")
+                .with_subtitle("Configure desktop integration.")
+                .with_section(
+                    WelcomeSection::new("sys.sec", "System Integration")
+                        .with_description("Configure desktop integration.")
+                        .with_card(WelcomeCardItem::toggle(
+                            "sys.1",
+                            "Win + E Shortcut",
+                            "Replace default Explorer shortcut.",
+                            true,
+                        ))
+                        .with_card(WelcomeCardItem::toggle(
+                            "sys.2",
+                            "Context Menu",
+                            "Add open-with entry.",
+                            true,
+                        ))
+                        .with_card(WelcomeCardItem::toggle(
+                            "sys.3",
+                            "Startup Launch",
+                            "Start minimized in tray.",
+                            false,
+                        ))
+                        .with_card(WelcomeCardItem::toggle(
+                            "sys.4",
+                            "Telemetry",
+                            "Local diagnostics only.",
+                            false,
+                        )),
+                ),
+        )
+        .with_step(
+            WelcomeStep::new("step.ready", "All set")
+                .with_subtitle("Everything is ready.")
+                .with_highlight("Press Get started to begin."),
+        )
+    }
+
+    struct NarrowWizardApp;
+    impl Application for NarrowWizardApp {
+        type State = (WelcomePageModel, WelcomeViewState);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let model = tall_wizard_model();
+            let state = WelcomeViewState::from_model(&model)
+                .with_layout_mode(WelcomeLayoutMode::WorkspaceTab);
+            (model, state)
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let Some(ev) =
+                WelcomeActionDecoder::decode_app_event(&event, ctx, &state.0, &state.1)
+            {
+                apply_welcome_event(&mut state.0, &mut state.1, &ev);
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(NarrowWizardApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    let hero_key = mix_key(ROOT_KEY, 0x5745_1000);
+    let sec0_key = mix_key(ROOT_KEY, 0x5745_2100);
+    let footer_inner_key = mix_key(mix_key(ROOT_KEY, 0x5745_5000), 0x03);
+
+    // Step 0: Hero 必须渲染；空标题分组不渲染标题节点；底栏固定在 800x600 视口底部（bottom <= 600.0）。
+    assert!(
+        rt.widget_rect(hero_key).is_some(),
+        "step 0 must render Hero card"
+    );
+    assert!(
+        rt.widget_rect(mix_key(sec0_key, 0x01)).is_none(),
+        "empty section title must not render heading node"
+    );
+    assert!(
+        rt.widget_rect(mix_key(ROOT_KEY, 0x5745_3000)).is_some(),
+        "cards inside empty-title section must still render"
+    );
+
+    let footer_rect_0 = rt
+        .widget_rect(footer_inner_key)
+        .expect("sticky footer inner container on step 0");
+    assert!(
+        footer_rect_0.size.x <= DEFAULT_WELCOME_MAX_WIDTH_WIZARD + 1.0,
+        "sticky footer width {} must be <= {}",
+        footer_rect_0.size.x,
+        DEFAULT_WELCOME_MAX_WIDTH_WIZARD
+    );
+    let next_0 = rt
+        .widget_rect(WELCOME_WIZARD_NEXT_KEY)
+        .expect("next button on step 0");
+    let skip_0 = rt
+        .widget_rect(WELCOME_SECONDARY_ACTION_KEY)
+        .expect("skip button on step 0");
+    assert!(
+        next_0.origin.y >= 0.0 && next_0.max().y <= 600.0,
+        "step 0 next button must stay within 800x600 viewport: {next_0:?}"
+    );
+    assert!(
+        skip_0.origin.y >= 0.0 && skip_0.max().y <= 600.0,
+        "step 0 skip button must stay within 800x600 viewport: {skip_0:?}"
+    );
+
+    // 点击「下一步」切换至 Step 1：不渲染 Hero；与 step.title 同名的分组标题和副标题不重复渲染；底栏仍在 600px 视口内。
+    let next0_center = Vec2::new(next_0.center().x, next_0.center().y);
+    let _ = rt.pointer_move(next0_center);
+    let _ = rt.pointer_down(next0_center, unbound_input::PointerButton::Left);
+    let _ = rt.pointer_up(next0_center, unbound_input::PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().1.current_step, 1);
+
+    assert!(
+        rt.widget_rect(hero_key).is_none(),
+        "step 1+ must NOT render Hero card"
+    );
+    assert!(
+        rt.widget_rect(mix_key(sec0_key, 0x01)).is_none(),
+        "duplicate section title matching step.title must be skipped"
+    );
+    assert!(
+        rt.widget_rect(mix_key(sec0_key, 0x02)).is_none(),
+        "duplicate section description must be skipped when section header is skipped"
+    );
+    assert!(
+        rt.widget_rect(mix_key(ROOT_KEY, 0x5745_3000)).is_some(),
+        "step 1 cards must still render"
+    );
+
+    let prev_1 = rt
+        .widget_rect(WELCOME_WIZARD_PREV_KEY)
+        .expect("prev button on step 1");
+    let next_1 = rt
+        .widget_rect(WELCOME_WIZARD_NEXT_KEY)
+        .expect("next button on step 1");
+    assert!(
+        prev_1.origin.y >= 0.0 && prev_1.max().y <= 600.0,
+        "step 1 prev button must stay within 800x600 viewport: {prev_1:?}"
+    );
+    assert!(
+        next_1.origin.y >= 0.0 && next_1.max().y <= 600.0,
+        "step 1 next button must stay within 800x600 viewport: {next_1:?}"
+    );
+
+    // 点击「下一步」切换至末步 Step 2：无 Hero，完成按钮仍在 800x600 视口内。
+    let next1_center = Vec2::new(next_1.center().x, next_1.center().y);
+    let _ = rt.pointer_move(next1_center);
+    let _ = rt.pointer_down(next1_center, unbound_input::PointerButton::Left);
+    let _ = rt.pointer_up(next1_center, unbound_input::PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().1.current_step, 2);
+    assert!(
+        rt.widget_rect(hero_key).is_none(),
+        "last step must NOT render Hero card"
+    );
+    let finish_2 = rt
+        .widget_rect(WELCOME_WIZARD_FINISH_KEY)
+        .expect("finish button on last step");
+    assert!(
+        finish_2.origin.y >= 0.0 && finish_2.max().y <= 600.0,
+        "last step finish button must stay within 800x600 viewport: {finish_2:?}"
+    );
+}
