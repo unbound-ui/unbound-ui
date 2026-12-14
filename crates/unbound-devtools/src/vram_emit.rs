@@ -507,7 +507,7 @@ pub fn format_vram_selected_props_summary(
                 bytes
             )
         }
-        Some(VramSelection::Resource(res_id)) => {
+        Some(VramSelection::Resource(res_id) | VramSelection::UncapPage(res_id)) => {
             let Some(res) = snapshot.resources.iter().find(|r| r.id == res_id) else {
                 return String::new();
             };
@@ -2684,11 +2684,31 @@ fn emit_vram_list_pane(
                 );
             }
             VramVisibleRow::SubItemShowAll {
+                resource_id,
                 shown,
                 total,
                 depth,
-                ..
             } => {
+                let selected = state
+                    .vram
+                    .is_selected(VramSelection::UncapPage(resource_id));
+                if selected {
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        row_rect,
+                        SELECTED_ROW_BG_RGBA,
+                        0.0,
+                        z_content,
+                    );
+                } else if hovered {
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        row_rect,
+                        HOVERED_ROW_BG_RGBA,
+                        0.0,
+                        z_content,
+                    );
+                }
                 let indent = (depth as f32) * 16.0 + 18.0;
                 let info_str = format!("{} {shown} / {total}", strings.vram_showing_word);
                 let btn_w = 78.0_f32.min((row_rect.size.x * 0.35).max(48.0));
@@ -3131,7 +3151,9 @@ fn find_selected_resource<'a>(
     let inv = snapshot.vram_inventory.as_ref()?;
     match state.vram.selection? {
         VramSelection::Category(_) => None,
-        VramSelection::Resource(id) => inv.resources.iter().find(|r| r.id == id),
+        VramSelection::Resource(id) | VramSelection::UncapPage(id) => {
+            inv.resources.iter().find(|r| r.id == id)
+        }
         VramSelection::SubItem { resource_id, .. } => {
             inv.resources.iter().find(|r| r.id == resource_id)
         }

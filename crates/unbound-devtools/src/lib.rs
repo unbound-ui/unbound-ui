@@ -1349,6 +1349,8 @@ pub enum VramSelection {
         /// 子项在 `vram_sub_items` 中的下标。
         sub_item_index: u32,
     },
+    /// 选中图集页子项软上限之后的“显示全部”展开行（支持键盘焦点停靠与 `Enter`/`Space` 激活）。
+    UncapPage(u64),
 }
 
 /// 异步 PNG 导出状态。
@@ -1552,7 +1554,8 @@ impl VramInspectorState {
                     resource_id,
                     sub_item_index,
                 }),
-                VramVisibleRowKind::UncapPage(_) | VramVisibleRowKind::EmptyCategory => None,
+                VramVisibleRowKind::UncapPage(id) => Some(VramSelection::UncapPage(id)),
+                VramVisibleRowKind::EmptyCategory => None,
             }
         };
         let Some(&target_kind) = rows.get(target_idx) else {
@@ -1576,7 +1579,9 @@ impl VramInspectorState {
         };
         self.multi_selection.clear();
         for &kind in &rows[lo..=hi] {
-            if let Some(sel) = row_to_sel(kind) {
+            if let Some(sel) = row_to_sel(kind)
+                && !matches!(sel, VramSelection::UncapPage(_))
+            {
                 self.multi_selection.insert(sel);
             }
         }
@@ -6254,6 +6259,12 @@ impl DevToolsState {
             }
             DevToolsAction::VramUncapPageSubItems(resource_id) => {
                 self.vram.uncapped_pages.insert(resource_id);
+                if self.vram.selection == Some(VramSelection::UncapPage(resource_id)) {
+                    self.vram.select_single(VramSelection::SubItem {
+                        resource_id,
+                        sub_item_index: VRAM_PAGE_SOFT_CAP as u32,
+                    });
+                }
             }
             DevToolsAction::VramSelectCategory(cat) => {
                 self.vram.select_single(VramSelection::Category(cat));

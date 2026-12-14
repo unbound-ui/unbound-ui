@@ -16670,6 +16670,8 @@ pub struct AppRuntime<A: Application> {
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
     devtools_undocked_modifiers: Modifiers,
+    /// 独立 DevTools 窗口最近一次布局或事件视口尺寸（供键盘菜单锚点与滚动换算）。
+    devtools_undocked_viewport: Option<Vec2>,
     /// 独立 DevTools 窗口最近一次目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     devtools_pending_target_switch: Option<u64>,
     /// 停靠模式下本帧发射的 VRAM 预览图元回填目标：`(collector_primitive_idx, binding)`。
@@ -17068,6 +17070,7 @@ impl<A: Application> AppRuntime<A> {
             perf_monitor_return_focus: None,
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
+            devtools_undocked_viewport: None,
             devtools_pending_target_switch: None,
             pending_docked_vram_preview: None,
             pending_docked_preview_slots: [None, None],
@@ -18166,7 +18169,8 @@ impl<A: Application> AppRuntime<A> {
                 unbound_devtools::VramSelection::Resource(id)
                 | unbound_devtools::VramSelection::SubItem {
                     resource_id: id, ..
-                } => Some(id),
+                }
+                | unbound_devtools::VramSelection::UncapPage(id) => Some(id),
                 unbound_devtools::VramSelection::Category(_) => None,
             };
             if let Some(id) = sel_id

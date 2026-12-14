@@ -40,6 +40,7 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.devtools_undocked_focus.set_window_active(focused);
         if !focused {
             self.devtools_undocked_modifiers = Modifiers::default();
+            self.devtools_undocked_viewport = None;
         }
         self.sync_devtools_focus_mirrors();
     }
@@ -3883,6 +3884,9 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_undocked_router.set_regions(Vec::new());
             return DevToolsUndockedFrame::default();
         }
+        if devtools_viewport.x > 1.0 && devtools_viewport.y > 1.0 {
+            self.devtools_undocked_viewport = Some(devtools_viewport);
+        }
         let safe_scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -4192,6 +4196,9 @@ impl<A: Application> AppRuntime<A> {
     ) -> bool {
         if !self.inspector.enabled() {
             return false;
+        }
+        if devtools_viewport.x > 1.0 && devtools_viewport.y > 1.0 {
+            self.devtools_undocked_viewport = Some(devtools_viewport);
         }
         let layout =
             unbound_devtools::compute_panel_layout(self.inspector.devtools(), devtools_viewport);

@@ -19,9 +19,10 @@ use unbound_app::{
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_VRAM_LIST_FOCUS_ID, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
     DEVTOOLS_VRAM_PROPS_FOCUS_ID, DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID, DevToolsContextTarget,
-    DevToolsPanel, DevToolsVramCategory, VramChannelFilter, VramSelection, VramViewMode,
-    compute_panel_layout, devtools_vram_row_key, devtools_vram_view_mode_key,
-    resolve_vram_visible_rows, vram_props_area_rect,
+    DevToolsPanel, DevToolsVramCategory, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT, VramChannelFilter,
+    VramSelection, VramViewMode, VramVisibleRowKind, compute_panel_layout,
+    devtools_vram_preview_canvas_key, devtools_vram_row_key, devtools_vram_view_mode_key,
+    emit_devtools_panel, resolve_vram_visible_rows, vram_props_area_rect,
 };
 use unbound_gpu::vram_inventory::{
     GpuVramInventorySnapshot, TransientRingInventoryInfo, VramBudgetSummary, VramResourceKind,
@@ -262,6 +263,97 @@ fn send_pointer_click_on_devtools(
     }
 }
 
+fn send_pointer_click_with_modifiers_on_devtools(
+    h: &mut KeyboardA11yHarness<VramGateApp>,
+    mode: DevToolsHarnessMode,
+    pos: Vec2,
+    button: PointerButton,
+    modifiers: Modifiers,
+) {
+    match mode {
+        DevToolsHarnessMode::Docked => {
+            h.runtime_mut().set_modifiers(modifiers);
+            let _ = h.runtime_mut().pointer_move(pos);
+            let _ = h.runtime_mut().pointer_down(pos, button);
+            let _ = h.runtime_mut().pointer_up(pos, button);
+            h.runtime_mut().set_modifiers(Modifiers::default());
+        }
+        DevToolsHarnessMode::Undocked => {
+            let mods_evt =
+                unbound_platform::PlatformEvent::ModifiersChanged(unbound_platform::Modifiers {
+                    shift: modifiers.shift,
+                    control: modifiers.ctrl,
+                    alt: modifiers.alt,
+                    meta: modifiers.meta,
+                });
+            let clear_mods_evt = unbound_platform::PlatformEvent::ModifiersChanged(
+                unbound_platform::Modifiers::default(),
+            );
+            let _ = h
+                .runtime_mut()
+                .handle_undocked_devtools_window_event(&mods_evt, UNDOCKED_VP);
+            send_pointer_click_on_devtools(h, mode, pos, button);
+            let _ = h
+                .runtime_mut()
+                .handle_undocked_devtools_window_event(&clear_mods_evt, UNDOCKED_VP);
+        }
+    }
+}
+
+fn send_pointer_wheel_on_devtools(
+    h: &mut KeyboardA11yHarness<VramGateApp>,
+    mode: DevToolsHarnessMode,
+    pos: Vec2,
+    delta: Vec2,
+) {
+    match mode {
+        DevToolsHarnessMode::Docked => {
+            let _ = h.runtime_mut().pointer_move(pos);
+            let _ = h.runtime_mut().wheel(pos, delta);
+        }
+        DevToolsHarnessMode::Undocked => {
+            let mv = unbound_platform::PlatformEvent::CursorMoved {
+                x: pos.x as f64,
+                y: pos.y as f64,
+            };
+            let wheel = unbound_platform::PlatformEvent::MouseWheel {
+                delta_x: delta.x as f64,
+                delta_y: delta.y as f64,
+            };
+            let _ = h
+                .runtime_mut()
+                .handle_undocked_devtools_window_event(&mv, UNDOCKED_VP);
+            let _ = h
+                .runtime_mut()
+                .handle_undocked_devtools_window_event(&wheel, UNDOCKED_VP);
+        }
+    }
+}
+
+fn resolve_preview_canvas_rect(
+    h: &KeyboardA11yHarness<VramGateApp>,
+    mode: DevToolsHarnessMode,
+) -> unbound_math::Rect {
+    let vp = match mode {
+        DevToolsHarnessMode::Docked => Vec2::new(1280.0, 800.0),
+        DevToolsHarnessMode::Undocked => UNDOCKED_VP,
+    };
+    let mut snap = h
+        .runtime()
+        .inspector()
+        .last_snapshot()
+        .cloned()
+        .expect("DevTools snapshot must exist");
+    snap.viewport = vp;
+    let out = emit_devtools_panel(&snap, h.runtime().devtools_state());
+    out.output
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == devtools_vram_preview_canvas_key())
+        .map(|hit| hit.bounds)
+        .expect("VRAM preview canvas HitRegion must be emitted")
+}
+
 fn send_pointer_drag_on_devtools(
     h: &mut KeyboardA11yHarness<VramGateApp>,
     mode: DevToolsHarnessMode,
@@ -450,10 +542,34 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             .iter()
             .find(|p| (p.z_and_opacity >> 16) as u16 == DEVTOOLS_PANEL_Z_MAX.saturating_sub(1))
             .expect("inner focus ring must exist");
+        let preview_canvas_rect = resolve_preview_canvas_rect(&h, mode);
+        assert!(
+            preview_canvas_rect.size.x > 4.0 && preview_canvas_rect.size.y > 4.0,
+            "{mode:?}: preview_canvas_rect must be non-empty, got {preview_canvas_rect:?}"
+        );
         assert!(
             outer.size[0] > inner.size[0] && outer.size[1] > inner.size[1],
             "{mode:?}: outward FocusVisualMargin must expand outer ring beyond inner ring: outer={:?} inner={:?}",
             outer.size,
+            inner.size
+        );
+        // 校验外扩焦点环相对实际 preview_canvas_rect 严格向外包络，且内层 1px 衬边内沿不侵入纹理像素区。
+        assert!(
+            outer.local_pos[0] < preview_canvas_rect.origin.x
+                && outer.local_pos[1] < preview_canvas_rect.origin.y
+                && outer.local_pos[0] + outer.size[0] > preview_canvas_rect.max().x
+                && outer.local_pos[1] + outer.size[1] > preview_canvas_rect.max().y,
+            "{mode:?}: outer focus ring must strictly enclose preview_canvas_rect: outer=({:?}, {:?}) canvas={preview_canvas_rect:?}",
+            outer.local_pos,
+            outer.size
+        );
+        assert!(
+            inner.local_pos[0] + 1.0 <= preview_canvas_rect.origin.x + 1e-3
+                && inner.local_pos[1] + 1.0 <= preview_canvas_rect.origin.y + 1e-3
+                && inner.local_pos[0] + inner.size[0] - 1.0 >= preview_canvas_rect.max().x - 1e-3
+                && inner.local_pos[1] + inner.size[1] - 1.0 >= preview_canvas_rect.max().y - 1e-3,
+            "{mode:?}: inner focus ring stroke must stay outside preview_canvas_rect pixels: inner=({:?}, {:?}) canvas={preview_canvas_rect:?}",
+            inner.local_pos,
             inner.size
         );
         assert_eq!(
@@ -633,6 +749,76 @@ fn vram_list_single_focus_node_active_descendant_navigation_expand_and_multi_sel
             h.runtime().devtools_state().vram.multi_selection.len(),
             count_before_toggle,
             "{mode:?}: PrimaryMod+Space must toggle discrete multi-selection"
+        );
+
+        // 5b. 鼠标 Shift+Click 连续多选与 PrimaryMod+Click 离散多选（覆盖停靠态与独立窗修饰键读取）。
+        h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let list_vp_origin = h
+            .runtime()
+            .inspector()
+            .last_scroll_areas()
+            .iter()
+            .find(|a| a.id == unbound_devtools::devtools_vram_list_scroll_key())
+            .expect("VRAM list scroll area must exist")
+            .viewport
+            .origin;
+        let row_center = |idx: usize| {
+            Vec2::new(
+                list_vp_origin.x + 60.0,
+                list_vp_origin.y + (idx as f32 + 0.5) * VRAM_ROW_HEIGHT,
+            )
+        };
+        // 单击 row 0 确立锚点，再 Shift+Click row 2 选中 0..=2 共 3 行。
+        send_pointer_click_with_modifiers_on_devtools(
+            &mut h,
+            mode,
+            row_center(0),
+            PointerButton::Left,
+            Modifiers::default(),
+        );
+        send_pointer_click_with_modifiers_on_devtools(
+            &mut h,
+            mode,
+            row_center(2),
+            PointerButton::Left,
+            shift,
+        );
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.multi_selection.len(),
+            3,
+            "{mode:?}: mouse Shift+Click from row 0 to row 2 must select 3 contiguous rows, got {:?}",
+            h.runtime().devtools_state().vram.multi_selection
+        );
+        // PrimaryMod+Click row 4 离散追加第 4 项，再次 PrimaryMod+Click row 4 取消选中该项。
+        send_pointer_click_with_modifiers_on_devtools(
+            &mut h,
+            mode,
+            row_center(4),
+            PointerButton::Left,
+            primary,
+        );
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.multi_selection.len(),
+            4,
+            "{mode:?}: mouse PrimaryMod+Click on row 4 must add 4th discrete selection, got {:?}",
+            h.runtime().devtools_state().vram.multi_selection
+        );
+        send_pointer_click_with_modifiers_on_devtools(
+            &mut h,
+            mode,
+            row_center(4),
+            PointerButton::Left,
+            primary,
+        );
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.multi_selection.len(),
+            3,
+            "{mode:?}: second mouse PrimaryMod+Click on row 4 must deselect it, got {:?}",
+            h.runtime().devtools_state().vram.multi_selection
         );
 
         // 6. 列表行双击折展（先释放修饰键并回到 row 0，再连续两次左键点击 row 0 分类行）。
@@ -859,6 +1045,30 @@ fn vram_preview_canvas_custom_space_pan_zoom_channels_and_refresh_both_modes() {
             "{mode:?}: left-button drag on preview canvas must pan"
         );
 
+        // 6b. 鼠标滚轮在纹理预览画布上缩放（向上放大、向下缩小）。
+        h.send_devtools_key_tap(
+            mode,
+            AppKey::Character('0'),
+            Modifiers::default(),
+            UNDOCKED_VP,
+        );
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let zoom_before_wheel = h.runtime().devtools_state().vram.zoom;
+        send_pointer_wheel_on_devtools(&mut h, mode, canvas_center, Vec2::new(0.0, 120.0));
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let zoom_after_wheel_in = h.runtime().devtools_state().vram.zoom;
+        assert!(
+            zoom_after_wheel_in > zoom_before_wheel && !h.runtime().devtools_state().vram.fit_mode,
+            "{mode:?}: wheel up on preview canvas must zoom in ({zoom_before_wheel} -> {zoom_after_wheel_in})"
+        );
+        send_pointer_wheel_on_devtools(&mut h, mode, canvas_center, Vec2::new(0.0, -120.0));
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let zoom_after_wheel_out = h.runtime().devtools_state().vram.zoom;
+        assert!(
+            zoom_after_wheel_out < zoom_after_wheel_in,
+            "{mode:?}: wheel down on preview canvas must zoom out ({zoom_after_wheel_in} -> {zoom_after_wheel_out})"
+        );
+
         // 7. PrimaryMod+R 刷新快照。
         let primary = Modifiers {
             ctrl: true,
@@ -925,6 +1135,19 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
                 ),
             "{mode:?}: ContextMenu key on preview canvas must open VramPreviewCanvas context menu"
         );
+        if mode == DevToolsHarnessMode::Undocked {
+            let undocked_layout = compute_panel_layout(h.runtime().devtools_state(), UNDOCKED_VP);
+            let expected_anchor = Vec2::new(
+                undocked_layout.detail_rect.origin.x + 24.0,
+                undocked_layout.detail_rect.origin.y + 48.0,
+            );
+            let actual_anchor = h.runtime().devtools_state().context_menu.anchor;
+            assert!(
+                (actual_anchor.x - expected_anchor.x).abs() < 1.0
+                    && (actual_anchor.y - expected_anchor.y).abs() < 1.0,
+                "Undocked keyboard context menu anchor must use undocked viewport ({UNDOCKED_VP:?}): expected={expected_anchor:?} actual={actual_anchor:?}"
+            );
+        }
         // 菜单项顺序：0=Fit, 1=1:1, 2=Freeze；从 0 下移两次到 2 后 Enter 确认。
         h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
         h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
@@ -988,5 +1211,156 @@ fn vram_context_menus_right_click_and_keyboard_overlay_session_both_modes() {
         assert_eq!(h.runtime().world().len(), baseline_world_len);
         // 收尾清理：关闭菜单。
         h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+    }
+}
+
+/// 验收 5：树表键盘导航遇到 `EmptyCategory` 自动跳过不卡死，且可停靠 `UncapPage` 并经 `Enter`/`Space` 展开全部子项。
+#[test]
+fn vram_list_keyboard_navigation_skips_empty_category_and_activates_uncap_page_both_modes() {
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let total_sub_items = VRAM_PAGE_SOFT_CAP + 8;
+        let mut h = setup_vram_harness(mode, 1, total_sub_items);
+        {
+            let dt = h.runtime_mut().devtools_state_mut();
+            // 展开一个无资源的空分类（产生 `EmptyCategory` 占位行）与含超软上限子项的图集页（产生 `UncapPage(1)` 行）。
+            dt.vram
+                .expanded_categories
+                .insert(DevToolsVramCategory::TileAtlas);
+            dt.vram.expanded_pages.insert(1);
+        }
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert!(focus_landmark_via_f6(
+            &mut h,
+            mode,
+            DEVTOOLS_VRAM_LIST_FOCUS_ID
+        ));
+
+        let rows = resolve_vram_visible_rows(
+            h.runtime().inspector().last_snapshot().unwrap(),
+            h.runtime().devtools_state(),
+        );
+        let empty_idx = rows
+            .iter()
+            .position(|r| matches!(r, VramVisibleRowKind::EmptyCategory))
+            .expect("expanded empty category must emit EmptyCategory row");
+        assert!(
+            empty_idx > 0 && empty_idx + 1 < rows.len(),
+            "{mode:?}: EmptyCategory row must have selectable neighbors for step-over check, idx={empty_idx}, len={}",
+            rows.len()
+        );
+        let uncap_idx = rows
+            .iter()
+            .position(|r| matches!(r, VramVisibleRowKind::UncapPage(1)))
+            .expect("expanded atlas page with >512 sub-items must emit UncapPage(1) row");
+
+        // 1. 从 EmptyCategory 前一行按 Down 必须跳过 EmptyCategory 到达下一可选行；再按 Up 必须跳过并返回前一行。
+        let before_empty = match rows[empty_idx - 1] {
+            VramVisibleRowKind::Category(cat) => VramSelection::Category(cat),
+            other => {
+                panic!("{mode:?}: expected Category right before EmptyCategory, got {other:?}")
+            }
+        };
+        let after_empty_expected = match rows[empty_idx + 1] {
+            VramVisibleRowKind::Category(cat) => VramSelection::Category(cat),
+            VramVisibleRowKind::Resource(id) => VramSelection::Resource(id),
+            VramVisibleRowKind::SubItem {
+                resource_id,
+                sub_item_index,
+            } => VramSelection::SubItem {
+                resource_id,
+                sub_item_index,
+            },
+            VramVisibleRowKind::UncapPage(id) => VramSelection::UncapPage(id),
+            VramVisibleRowKind::EmptyCategory => {
+                panic!("{mode:?}: unexpected adjacent EmptyCategory row")
+            }
+        };
+        h.runtime_mut()
+            .devtools_state_mut()
+            .vram
+            .select_single(before_empty);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.selection,
+            Some(after_empty_expected),
+            "{mode:?}: Down across EmptyCategory must skip placeholder row instead of stalling"
+        );
+
+        h.send_devtools_key_tap(mode, AppKey::Up, Modifiers::default(), UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.selection,
+            Some(before_empty),
+            "{mode:?}: Up across EmptyCategory must skip placeholder row back to previous category"
+        );
+
+        // 2. 停靠到 UncapPage(1) 前一行，按 Down 必须聚焦并选中 UncapPage(1)，同步 ActiveDescendant。
+        h.runtime_mut()
+            .devtools_state_mut()
+            .vram
+            .select_single(VramSelection::SubItem {
+                resource_id: 1,
+                sub_item_index: (VRAM_PAGE_SOFT_CAP - 1) as u32,
+            });
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_state().vram.selection,
+            Some(VramSelection::UncapPage(1)),
+            "{mode:?}: Down onto UncapPage row must focus/select UncapPage(1)"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_descendant(),
+            Some((
+                DEVTOOLS_VRAM_LIST_FOCUS_ID,
+                FocusId::new(devtools_vram_row_key(uncap_idx))
+            )),
+            "{mode:?}: focusing UncapPage(1) must sync ActiveDescendant to row {uncap_idx}"
+        );
+
+        // 3. 按 Enter（在 Undocked 下用 Space）触发展开全部子项，并平滑落点到第 512 号新展出的子项。
+        let activate_key = match mode {
+            DevToolsHarnessMode::Docked => AppKey::Enter,
+            DevToolsHarnessMode::Undocked => AppKey::Space,
+        };
+        h.send_devtools_key_tap(mode, activate_key, Modifiers::default(), UNDOCKED_VP);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert!(
+            h.runtime()
+                .devtools_state()
+                .vram
+                .uncapped_pages
+                .contains(&1),
+            "{mode:?}: {activate_key:?} on UncapPage(1) must uncap page 1 sub-items"
+        );
+        let rows_after = resolve_vram_visible_rows(
+            h.runtime().inspector().last_snapshot().unwrap(),
+            h.runtime().devtools_state(),
+        );
+        assert!(
+            !rows_after
+                .iter()
+                .any(|r| matches!(r, VramVisibleRowKind::UncapPage(1))),
+            "{mode:?}: UncapPage(1) row must disappear after activation"
+        );
+        assert!(
+            rows_after.len() > rows.len(),
+            "{mode:?}: uncapping page 1 must reveal remaining sub-items ({} -> {})",
+            rows.len(),
+            rows_after.len()
+        );
+        assert_eq!(
+            h.runtime().devtools_state().vram.selection,
+            Some(VramSelection::SubItem {
+                resource_id: 1,
+                sub_item_index: VRAM_PAGE_SOFT_CAP as u32,
+            }),
+            "{mode:?}: after activating UncapPage(1), selection must advance to first newly revealed sub-item"
+        );
     }
 }
