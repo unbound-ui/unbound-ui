@@ -152,8 +152,10 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
             "non-finite speed_scale {non_finite:?} must fall back to 1.0"
         );
         let raw_policy = MotionPolicy {
+            enabled: true,
             reduced_motion: false,
             speed_scale: non_finite,
+            categories: MotionPolicy::normal().categories,
         };
         assert!(
             (raw_policy.clamped_speed_scale() - 1.0).abs() < f32::EPSILON,

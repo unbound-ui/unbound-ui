@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 serde.workspace = true
+unbound-anim.workspace = true
 unbound-math.workspace = true
 
 [dev-dependencies]

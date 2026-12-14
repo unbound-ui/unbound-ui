@@ -7,6 +7,7 @@
 //! - 过渡中途重入时冻结当前视觉调色板为新起点，反向折返按已走进度按比例缩短时长；
 //! - 首帧、减弱动画、时长为 0 或无头/差分模式均走 `snap_to` 强制瞬切。
 
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::color::Color;
 
 use crate::{MAX_TOKENS, Palette, ThemeKind, ThemeLut, Token};
@@ -66,6 +67,21 @@ impl ThemeTransitionConfig {
             0.0
         } else {
             self.duration_secs
+        }
+    }
+
+    /// 结合四分类 [`MotionPolicy`]（归属 [`MotionCategory::SurfaceFade`]）解析最终生效的过渡时长（秒）；
+    /// 返回 `0.0` 表示强制瞬切。
+    #[must_use]
+    pub fn effective_duration_for_policy(&self, policy: MotionPolicy) -> f32 {
+        if !self.enabled || !self.duration_secs.is_finite() || self.duration_secs <= 0.0 {
+            return 0.0;
+        }
+        let speed = policy.effective_speed_for(MotionCategory::SurfaceFade);
+        if speed <= 0.0 {
+            0.0
+        } else {
+            self.duration_secs / speed
         }
     }
 }
@@ -307,6 +323,21 @@ impl ThemeTransition {
         true
     }
 
+    /// 结合 [`ThemeTransitionConfig`] 与四分类 [`MotionPolicy`]（归属 [`MotionCategory::SurfaceFade`]）
+    /// 启动一次向 `target` 的主题过渡。
+    ///
+    /// 当总开关关闭、`SurfaceFade` 分类禁用或减弱动态效果生效时，直接瞬切至目标色板。
+    pub fn begin_with_policy(
+        &mut self,
+        target: &Palette,
+        now_secs: f64,
+        config: ThemeTransitionConfig,
+        policy: MotionPolicy,
+    ) -> bool {
+        let duration_secs = config.effective_duration_for_policy(policy);
+        self.begin(target, now_secs, duration_secs)
+    }
+
     /// 在进行中的同目标主题过渡内原地替换目标色板，不重置起始时间、起始色板与已走进度。
     ///
     /// 典型用于同目标主题下因后景透明态翻转触发 `mica_veil` 校准微调的次帧接续：
@@ -357,6 +388,21 @@ impl ThemeTransition {
         }
         self.lut = pack_lut(&self.current_colors);
         true
+    }
+
+    /// 在四分类 [`MotionPolicy`] 约束下将过渡推进至 `now_secs` 并更新当前 4 KiB LUT。
+    ///
+    /// 若过渡进行中策略切为瞬切（总开关关闭、`SurfaceFade` 禁用或减弱动态生效），
+    /// 立即吸附至目标色板并返回 `false`。
+    pub fn advance_with_policy(&mut self, now_secs: f64, policy: MotionPolicy) -> bool {
+        if self.active.is_some() && policy.should_snap_for(MotionCategory::SurfaceFade, false) {
+            self.current_colors
+                .copy_from_slice(self.target_colors.as_slice());
+            self.active = None;
+            self.lut = pack_lut(&self.current_colors);
+            return false;
+        }
+        self.advance(now_secs)
     }
 
     /// 是否正在执行主题过渡。
@@ -803,5 +849,56 @@ mod tests {
             let end_surface = tr.lut().color(Token::SURFACE);
             assert!((end_surface.r - to.color(Token::SURFACE).r).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn theme_transition_consumes_surface_fade_motion_policy() {
+        use unbound_anim::CategoryMotionPolicy;
+
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let cfg = ThemeTransitionConfig::default();
+
+        // 1. 关闭 Movement 不影响 SurfaceFade：按 SurfaceFade 2.0x 速率将 240ms 缩短至 120ms。
+        let fast_fade = MotionPolicy::normal()
+            .with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            )
+            .with_category(
+                MotionCategory::SurfaceFade,
+                CategoryMotionPolicy::new(true, 2.0),
+            );
+        assert!((cfg.effective_duration_for_policy(fast_fade) - 0.12).abs() < 1e-6);
+
+        let mut tr = ThemeTransition::new(light);
+        assert!(tr.begin_with_policy(dark, 1.0, cfg, fast_fade));
+        assert!(tr.is_active());
+        assert!(tr.advance_with_policy(1.06, fast_fade));
+        assert!(!tr.advance_with_policy(1.12, fast_fade));
+        assert!(!tr.is_active());
+
+        // 2. 关闭 SurfaceFade 分类直接瞬切。
+        let fade_off = MotionPolicy::normal().with_category(
+            MotionCategory::SurfaceFade,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        assert_eq!(cfg.effective_duration_for_policy(fade_off), 0.0);
+        let mut tr_snap = ThemeTransition::new(light);
+        assert!(tr_snap.begin_with_policy(dark, 2.0, cfg, fade_off));
+        assert!(!tr_snap.is_active());
+        assert_eq!(tr_snap.target_kind(), ThemeKind::Dark);
+
+        // 3. 过渡中途关闭总开关或禁用 SurfaceFade，advance_with_policy 立即吸附终态。
+        let mut tr_mid = ThemeTransition::new(light);
+        assert!(tr_mid.begin_with_policy(dark, 3.0, cfg, MotionPolicy::normal()));
+        assert!(tr_mid.advance_with_policy(3.06, MotionPolicy::normal()));
+        assert!(tr_mid.is_active());
+        assert!(!tr_mid.advance_with_policy(3.08, MotionPolicy::disabled()));
+        assert!(!tr_mid.is_active());
+        let end = tr_mid.lut().color(Token::SURFACE);
+        let expected = dark.color(Token::SURFACE);
+        assert!((end.r - expected.r).abs() < 1e-2);
     }
 }

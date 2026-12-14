@@ -1,10 +1,10 @@
-//! 两级动效令牌、时间轴缓动状态机（[`Tween`]）与无平台依赖的全局动效策略（[`MotionPolicy`]）。
+//! 两级动效令牌、四分类动效策略（[`MotionCategory`] / [`MotionPolicy`]）与时间轴缓动状态机（[`Tween`]）。
 //!
-//! 遵循 ADR 0037：
+//! 遵循 ADR 0037 与 ADR 0114：
 //! - 基础层定义 [`DurationToken`] 与 [`EasingToken`]，提供单一事实源的时长档位与 Fluent 缓动曲线；
-//! - 语义层定义 [`MotionToken`]，将业务动效意图映射为基础令牌组合；
-//! - [`MotionPolicy`] 以纯值方式统一治理 `reduced_motion` 瞬切与 `speed_scale` 全局速率倍率，
-//!   使 `unbound-anim` 保持零操作系统句柄依赖。
+//! - 语义层定义 [`MotionToken`]，将业务动效意图映射为基础令牌组合与所属 [`MotionCategory`]；
+//! - [`MotionPolicy`] 以定长 `Copy` 纯值统一治理总开关、减弱动画瞬切与四分类独立开关/速率倍率，
+//!   使 `unbound-anim` 保持零操作系统句柄依赖与零堆分配。
 
 use crate::CubicBezier;
 
@@ -13,6 +13,93 @@ pub const MIN_SPEED_SCALE: f32 = 0.05;
 
 /// 允许的全局动画速率倍率上限（2 倍速）。
 pub const MAX_SPEED_SCALE: f32 = 2.0;
+
+/// 将速率倍率钳制至合法区间 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]`；非有限值安全回退为 `1.0`。
+#[inline]
+fn clamp_speed_scale(speed_scale: f32) -> f32 {
+    if speed_scale.is_finite() {
+        speed_scale.clamp(MIN_SPEED_SCALE, MAX_SPEED_SCALE)
+    } else {
+        1.0
+    }
+}
+
+/// 四分类正交动效类别（ADR-0114）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MotionCategory {
+    /// 空间位移与转场：页面滑动/下钻/入场转场、面板展开/折叠、导航轨与标签页指示条弹簧、
+    /// 设置折叠卡、树形箭头旋转、手风琴/折叠容器、避让矩形位移、跨窗停靠幽灵预览等。
+    Movement,
+    /// 显隐与材质过渡：Toast/缩放 OSD/闲置自动隐藏 HUD/透明图层淡变、启动页淡出、
+    /// 主题 Oklab LUT 颜色过渡与后景材质叠化等。
+    SurfaceFade,
+    /// 平滑滚动与惯性：平滑滚动、惯性甩动、滚动条显隐过渡等。
+    Scrolling,
+    /// 装饰与循环动效：骨架屏扫光、加载环与不确定态进度条连续动画、矢量动态图标等。
+    Decorative,
+}
+
+impl MotionCategory {
+    /// 全部四分类的稳定顺序数组（与 [`Self::index`] 一一对应）。
+    pub const ALL: [Self; 4] = [
+        Self::Movement,
+        Self::SurfaceFade,
+        Self::Scrolling,
+        Self::Decorative,
+    ];
+
+    /// 返回该分类在固定长度数组中的索引（`0..4`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Movement => 0,
+            Self::SurfaceFade => 1,
+            Self::Scrolling => 2,
+            Self::Decorative => 3,
+        }
+    }
+}
+
+/// 单个动效分类的运行时策略（定长 `Copy`、零堆分配）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CategoryMotionPolicy {
+    /// 该分类是否启用动画；为 `false` 时该分类恒瞬切（不豁免 `essential`）。
+    pub enabled: bool,
+    /// 该分类生效的动画速率倍率，合法区间为 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]`。
+    pub speed_scale: f32,
+}
+
+impl Default for CategoryMotionPolicy {
+    fn default() -> Self {
+        Self::normal()
+    }
+}
+
+impl CategoryMotionPolicy {
+    /// 默认常速开启策略（`enabled = true, speed_scale = 1.0`）。
+    #[must_use]
+    pub const fn normal() -> Self {
+        Self {
+            enabled: true,
+            speed_scale: 1.0,
+        }
+    }
+
+    /// 构造并钳制速率倍率至 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]`；非有限值回退为 `1.0`。
+    #[must_use]
+    pub fn new(enabled: bool, speed_scale: f32) -> Self {
+        Self {
+            enabled,
+            speed_scale: clamp_speed_scale(speed_scale),
+        }
+    }
+
+    /// 返回经过合法区间 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]` 钳制的速率倍率。
+    #[must_use]
+    pub fn clamped_speed_scale(self) -> f32 {
+        clamp_speed_scale(self.speed_scale)
+    }
+}
 
 /// 基础时长令牌（毫秒级语义档位）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,10 +159,16 @@ impl DurationToken {
 
     /// 在给定 [`MotionPolicy`] 下的生效时长（秒）。
     ///
-    /// 当 `policy.reduced_motion == true` 时强制坍缩为 `0.0` 秒。
+    /// 当动画总开关关闭或 `policy.reduced_motion == true` 时强制坍缩为 `0.0` 秒。
     #[must_use]
     pub fn effective_secs(self, policy: MotionPolicy) -> f32 {
         policy.effective_duration(self)
+    }
+
+    /// 在给定 [`MotionPolicy`] 与指定 [`MotionCategory`] 下的生效时长（秒）。
+    #[must_use]
+    pub fn effective_secs_for(self, policy: MotionPolicy, category: MotionCategory) -> f32 {
+        policy.effective_duration_for(category, self)
     }
 }
 
@@ -141,30 +234,30 @@ impl EasingToken {
     }
 }
 
-/// 语义动效令牌：将业务动效角色映射为 `(DurationToken, EasingToken)` 组合。
+/// 语义动效令牌：将业务动效角色映射为 `(DurationToken, EasingToken, MotionCategory)` 组合。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MotionToken {
-    /// 按钮、开关、悬停高亮等微交互（90 ms / FastOutSlowIn）。
+    /// 按钮、开关、悬停高亮等微交互（90 ms / FastOutSlowIn / SurfaceFade）。
     MicroInteraction,
-    /// 跨窗停靠预览矩形显隐与切换（120 ms / Decelerate）。
+    /// 跨窗停靠预览矩形显隐与切换（120 ms / Decelerate / Movement）。
     OverlayPreview,
-    /// 浮层、菜单、气泡入场（120 ms / Decelerate）。
+    /// 浮层、菜单、气泡入场（120 ms / Decelerate / SurfaceFade）。
     OverlayEnter,
-    /// 浮层、菜单、气泡退场（90 ms / Accelerate）。
+    /// 浮层、菜单、气泡退场（90 ms / Accelerate / SurfaceFade）。
     OverlayExit,
-    /// 分割面板或抽屉尺寸调整（180 ms / FastOutSlowIn）。
+    /// 分割面板或抽屉尺寸调整（180 ms / FastOutSlowIn / Movement）。
     PanelResize,
-    /// 可折叠面板收起过渡（160 ms / FastOutSlowIn）。
+    /// 可折叠面板收起过渡（160 ms / FastOutSlowIn / Movement）。
     PanelCollapse,
-    /// 主题明暗或强调色全局过渡（280 ms / Decelerate）。
+    /// 主题明暗或强调色全局过渡（280 ms / Decelerate / SurfaceFade）。
     ThemeTransition,
-    /// Win11 同级页面横向/纵向滑动转场（200 ms / Decelerate）。
+    /// Win11 同级页面横向/纵向滑动转场（200 ms / Decelerate / Movement）。
     PageSlide,
-    /// Win11 层级下钻页面进入转场（250 ms / Decelerate）。
+    /// Win11 层级下钻页面进入转场（250 ms / Decelerate / Movement）。
     PageDrillIn,
-    /// Win11 页面入场渐显与轻微位移（220 ms / Decelerate）。
+    /// Win11 页面入场渐显与轻微位移（220 ms / Decelerate / Movement）。
     PageEntrance,
-    /// Win11 展开器（Expander）内容区展开/收起（180 ms / FastOutSlowIn）。
+    /// Win11 展开器（Expander）内容区展开/收起（180 ms / FastOutSlowIn / Movement）。
     ExpanderExpand,
 }
 
@@ -208,29 +301,51 @@ impl MotionToken {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下的生效时长（秒）。
+    /// 该语义令牌归属的四分类动效类别。
     #[must_use]
-    pub fn effective_secs(self, policy: MotionPolicy) -> f32 {
-        policy.effective_duration(self.duration())
+    pub const fn category(self) -> MotionCategory {
+        match self {
+            Self::OverlayPreview
+            | Self::PanelResize
+            | Self::PanelCollapse
+            | Self::PageSlide
+            | Self::PageDrillIn
+            | Self::PageEntrance
+            | Self::ExpanderExpand => MotionCategory::Movement,
+            Self::MicroInteraction
+            | Self::OverlayEnter
+            | Self::OverlayExit
+            | Self::ThemeTransition => MotionCategory::SurfaceFade,
+        }
     }
 
-    /// 基于该语义令牌构建从 `from` 到 `to` 的 [`Tween`] 实例。
+    /// 在给定 [`MotionPolicy`] 下的生效时长（秒，自动按 [`Self::category`] 解析）。
+    #[must_use]
+    pub fn effective_secs(self, policy: MotionPolicy) -> f32 {
+        policy.effective_duration_for(self.category(), self.duration())
+    }
+
+    /// 基于该语义令牌构建从 `from` 到 `to` 的 [`Tween`] 实例（自动绑定所属分类）。
     #[must_use]
     pub fn tween(self, from: f32, to: f32) -> Tween {
         Tween::new(from, to, self)
     }
 }
 
-/// 无平台依赖的全局动效治理策略。
+/// 无平台依赖的全局四分类动效治理策略（定长 `Copy`、零堆分配）。
 ///
-/// 由应用运行时或宿主在每帧注入，统一控制 [`Tween`] 与 [`crate::Animator`] 的
-/// 减弱动画瞬切与全局速率倍率。
+/// 由应用运行时或宿主在每帧注入，统一控制 [`Tween`]、[`crate::Spring`]、[`crate::Animator`]
+/// 及全部控件/主题状态机的总开关、减弱动画瞬切与四分类独立速率倍率。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MotionPolicy {
-    /// 是否开启系统/用户减弱动画偏好；开启时所有非必要动画强制瞬切至终态。
+    /// 动画总开关；为 `false` 时所有分类恒瞬切（不豁免 `essential`）。
+    pub enabled: bool,
+    /// 是否开启系统/用户减弱动画偏好；开启时非必要动画强制瞬切至终态。
     pub reduced_motion: bool,
-    /// 全局动画速率倍率，合法区间为 `[0.05, 2.0]`（`1.0` 为常速，`2.0` 为 2 倍速，`0.5` 为半速）。
+    /// 全局默认动画速率倍率，合法区间为 `[0.05, 2.0]`（`1.0` 为常速，`2.0` 为 2 倍速，`0.5` 为半速）。
     pub speed_scale: f32,
+    /// 四分类独立策略数组，按 [`MotionCategory::index`] 索引。
+    pub categories: [CategoryMotionPolicy; 4],
 }
 
 impl Default for MotionPolicy {
@@ -240,58 +355,176 @@ impl Default for MotionPolicy {
 }
 
 impl MotionPolicy {
-    /// 默认常速策略（未开启减弱动画，`speed_scale = 1.0`）。
+    /// 默认常速策略（总开关开启、未开启减弱动画、全部四分类 `enabled = true, speed_scale = 1.0`）。
     #[must_use]
     pub const fn normal() -> Self {
         Self {
+            enabled: true,
             reduced_motion: false,
             speed_scale: 1.0,
+            categories: [CategoryMotionPolicy::normal(); 4],
         }
     }
 
-    /// 开启减弱动画的策略（所有非必要过渡坍缩为 0 ms 瞬切）。
+    /// 开启减弱动画的策略（所有非必要过渡坍缩为 0 ms 瞬切；`essential == true` 仍可保留必要淡变）。
     #[must_use]
     pub const fn reduced() -> Self {
         Self {
+            enabled: true,
             reduced_motion: true,
             speed_scale: 1.0,
+            categories: [CategoryMotionPolicy::normal(); 4],
+        }
+    }
+
+    /// 关闭动画总开关的策略（全部四分类 100% 瞬切，不豁免 `essential`）。
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            reduced_motion: false,
+            speed_scale: 1.0,
+            categories: [CategoryMotionPolicy::normal(); 4],
         }
     }
 
     /// 构造并钳制速率倍率至 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]`；非有限值回退为 `1.0`。
+    ///
+    /// 总开关默认开启，四个分类均继承钳制后的 `speed_scale` 且处于开启态。
     #[must_use]
     pub fn new(reduced_motion: bool, speed_scale: f32) -> Self {
-        let clamped = if speed_scale.is_finite() {
-            speed_scale.clamp(MIN_SPEED_SCALE, MAX_SPEED_SCALE)
-        } else {
-            1.0
+        let clamped = clamp_speed_scale(speed_scale);
+        let cat = CategoryMotionPolicy {
+            enabled: true,
+            speed_scale: clamped,
         };
         Self {
+            enabled: true,
             reduced_motion,
             speed_scale: clamped,
+            categories: [cat; 4],
         }
     }
 
-    /// 返回经过合法区间 `[0.05, 2.0]` 钳制的速率倍率。
+    /// 使用完整四分类配置构造策略，自动钳制全局与各分类的 `speed_scale`。
+    #[must_use]
+    pub fn with_categories(
+        enabled: bool,
+        reduced_motion: bool,
+        speed_scale: f32,
+        mut categories: [CategoryMotionPolicy; 4],
+    ) -> Self {
+        for cat in &mut categories {
+            cat.speed_scale = clamp_speed_scale(cat.speed_scale);
+        }
+        Self {
+            enabled,
+            reduced_motion,
+            speed_scale: clamp_speed_scale(speed_scale),
+            categories,
+        }
+    }
+
+    /// 读取指定动效分类的策略快照。
+    #[must_use]
+    pub const fn category(self, category: MotionCategory) -> CategoryMotionPolicy {
+        self.categories[category.index()]
+    }
+
+    /// 返回覆写了指定动效分类策略的新 [`MotionPolicy`]。
+    #[must_use]
+    pub fn with_category(mut self, category: MotionCategory, policy: CategoryMotionPolicy) -> Self {
+        self.categories[category.index()] =
+            CategoryMotionPolicy::new(policy.enabled, policy.speed_scale);
+        self
+    }
+
+    /// 返回经过合法区间 `[0.05, 2.0]` 钳制的全局默认速率倍率。
     #[must_use]
     pub fn clamped_speed_scale(self) -> f32 {
-        if self.speed_scale.is_finite() {
-            self.speed_scale.clamp(MIN_SPEED_SCALE, MAX_SPEED_SCALE)
-        } else {
-            1.0
-        }
+        clamp_speed_scale(self.speed_scale)
     }
 
-    /// 计算基础时长令牌在当前策略下的生效时长（秒）。
+    /// 判断指定动效分类当前是否实际启用动画：
+    /// `!self.reduced_motion && self.enabled && self.category(category).enabled`。
+    #[must_use]
+    pub const fn effective_enabled(self, category: MotionCategory) -> bool {
+        !self.reduced_motion && self.enabled && self.category(category).enabled
+    }
+
+    /// 判断指定动效分类在当前策略下是否应直接瞬切至终态。
     ///
-    /// - `reduced_motion == true` 时始终返回 `0.0`；
+    /// - 当 `self.enabled == false` 或 `self.category(category).enabled == false` 时恒返回 `true`
+    ///   （用户显式关闭总开关或分类开关时 100% 瞬切，不豁免 `essential`）；
+    /// - 仅当总开关与分类开关均开启且 `self.reduced_motion == true` 时，`essential == true` 允许保留必要非空间淡变。
+    #[must_use]
+    pub const fn should_snap_for(self, category: MotionCategory, essential: bool) -> bool {
+        if !self.enabled || !self.category(category).enabled {
+            return true;
+        }
+        self.reduced_motion && !essential
+    }
+
+    /// 返回指定动效分类的生效速率倍率；若该分类处于瞬切态（`should_snap_for(category, false)`）返回 `0.0`，
+    /// 否则返回钳制至 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]` 的分类速率倍率。
+    #[must_use]
+    pub fn effective_speed_for(self, category: MotionCategory) -> f32 {
+        if self.should_snap_for(category, false) {
+            return 0.0;
+        }
+        self.category(category).clamped_speed_scale()
+    }
+
+    /// 按指定分类策略折算单步时间增量 `dt`（秒）；瞬切态或非法 `dt` 返回 `0.0`。
+    #[must_use]
+    pub fn effective_dt_for(self, category: MotionCategory, dt: f32) -> f32 {
+        self.effective_dt_for_with_essential(category, dt, false)
+    }
+
+    /// 按指定分类策略（含 `essential` 标记）折算单步时间增量 `dt`（秒）。
+    #[must_use]
+    pub fn effective_dt_for_with_essential(
+        self,
+        category: MotionCategory,
+        dt: f32,
+        essential: bool,
+    ) -> f32 {
+        if !dt.is_finite() || dt <= 0.0 || self.should_snap_for(category, essential) {
+            return 0.0;
+        }
+        dt * self.category(category).clamped_speed_scale()
+    }
+
+    /// 计算基础时长令牌在指定动效分类下的生效时长（秒）。
+    #[must_use]
+    pub fn effective_duration_for(self, category: MotionCategory, duration: DurationToken) -> f32 {
+        self.effective_duration_for_with_essential(category, duration, false)
+    }
+
+    /// 计算基础时长令牌在指定动效分类（含 `essential` 标记）下的生效时长（秒）。
+    #[must_use]
+    pub fn effective_duration_for_with_essential(
+        self,
+        category: MotionCategory,
+        duration: DurationToken,
+        essential: bool,
+    ) -> f32 {
+        if self.should_snap_for(category, essential) {
+            return 0.0;
+        }
+        duration.secs() / self.category(category).clamped_speed_scale()
+    }
+
+    /// 计算基础时长令牌在当前全局策略下的生效时长（秒）。
+    ///
+    /// - 总开关关闭或 `reduced_motion == true` 时始终返回 `0.0`；
     /// - 否则返回 `duration.secs() / self.clamped_speed_scale()`。
     #[must_use]
     pub fn effective_duration(self, duration: DurationToken) -> f32 {
         self.effective_duration_with_essential(duration, false)
     }
 
-    /// 计算时长令牌的生效时长，允许显式声明为必要非空间淡变（`essential == true`）时保留过渡。
+    /// 计算时长令牌的生效时长，允许显式声明为必要非空间淡变（`essential == true`）时在减弱动画下保留过渡。
     #[must_use]
     pub fn effective_duration_with_essential(
         self,
@@ -304,18 +537,21 @@ impl MotionPolicy {
         duration.secs() / self.clamped_speed_scale()
     }
 
-    /// 按全局速率倍率折算单步时间增量 `dt`（秒）。
+    /// 按全局默认速率倍率折算单步时间增量 `dt`（秒）；总开关关闭或非法 `dt` 返回 `0.0`。
     #[must_use]
     pub fn effective_dt(self, dt: f32) -> f32 {
-        if !dt.is_finite() || dt <= 0.0 {
+        if !self.enabled || !dt.is_finite() || dt <= 0.0 {
             return 0.0;
         }
         dt * self.clamped_speed_scale()
     }
 
-    /// 判断在当前策略下动画是否应直接瞬切至终态。
+    /// 判断在当前全局策略下动画是否应直接瞬切至终态。
     #[must_use]
     pub const fn should_snap(self, essential: bool) -> bool {
+        if !self.enabled {
+            return true;
+        }
         self.reduced_motion && !essential
     }
 }
@@ -336,18 +572,21 @@ pub struct Tween {
     pub duration: f32,
     /// 缓动曲线令牌。
     pub easing: EasingToken,
-    /// 是否为必要非空间淡变（`true` 时即使 `reduced_motion == true` 仍执行过渡）。
+    /// 归属的四分类动效类别。
+    pub category: MotionCategory,
+    /// 是否为必要非空间淡变（`true` 时在总开关与分类开关均开启的前提下，即使 `reduced_motion == true` 仍执行过渡）。
     pub essential: bool,
 }
 
 impl Tween {
-    /// 使用语义 [`MotionToken`] 创建从 `from` 到 `to` 的缓动状态机。
+    /// 使用语义 [`MotionToken`] 创建从 `from` 到 `to` 的缓动状态机（自动继承令牌所属 [`MotionCategory`]）。
     #[must_use]
     pub fn new(from: f32, to: f32, token: MotionToken) -> Self {
         Self::with_duration(from, to, token.duration(), token.easing())
+            .with_category(token.category())
     }
 
-    /// 使用基础 [`DurationToken`] 与 [`EasingToken`] 创建缓动状态机。
+    /// 使用基础 [`DurationToken`] 与 [`EasingToken`] 创建缓动状态机（默认归属 [`MotionCategory::Movement`]）。
     #[must_use]
     pub fn with_duration(from: f32, to: f32, duration: DurationToken, easing: EasingToken) -> Self {
         let secs = duration.secs();
@@ -360,6 +599,7 @@ impl Tween {
             elapsed: if settled { secs } else { 0.0 },
             duration: secs,
             easing,
+            category: MotionCategory::Movement,
             essential: false,
         }
     }
@@ -375,8 +615,16 @@ impl Tween {
             elapsed: secs,
             duration: secs,
             easing: token.easing(),
+            category: token.category(),
             essential: false,
         }
+    }
+
+    /// 显式指定该缓动所属的 [`MotionCategory`]。
+    #[must_use]
+    pub const fn with_category(mut self, category: MotionCategory) -> Self {
+        self.category = category;
+        self
     }
 
     /// 标记是否为必要非空间淡变（用于减弱动画模式下仍需保留的关键状态反馈）。
@@ -457,13 +705,13 @@ impl Tween {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进 `dt` 秒；仍在过渡中返回 `true`，已收敛返回 `false`。
+    /// 在给定 [`MotionPolicy`] 下按所属 [`Self::category`] 推进 `dt` 秒；仍在过渡中返回 `true`，已收敛返回 `false`。
     pub fn step(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         if !self.to.is_finite() || !self.from.is_finite() {
             self.snap_to(0.0);
             return false;
         }
-        if policy.should_snap(self.essential) || self.duration <= 0.0 {
+        if policy.should_snap_for(self.category, self.essential) || self.duration <= 0.0 {
             self.from = self.to;
             self.elapsed = self.duration.max(0.0);
             return false;
@@ -473,7 +721,7 @@ impl Tween {
             self.elapsed = self.duration;
             return false;
         }
-        let scaled_dt = policy.effective_dt(dt);
+        let scaled_dt = policy.effective_dt_for_with_essential(self.category, dt, self.essential);
         if scaled_dt <= 0.0 {
             return true;
         }
@@ -531,6 +779,119 @@ mod tests {
             MotionToken::ExpanderExpand.easing(),
             EasingToken::FastOutSlowIn
         );
+    }
+
+    #[test]
+    fn motion_category_all_and_index_are_bijective_and_policy_is_compact_copy() {
+        for (i, cat) in MotionCategory::ALL.iter().enumerate() {
+            assert_eq!(cat.index(), i);
+        }
+        assert!(
+            std::mem::size_of::<MotionPolicy>() <= 48,
+            "MotionPolicy must remain compact Copy without heap allocation"
+        );
+    }
+
+    #[test]
+    fn all_eleven_motion_tokens_map_to_expected_categories() {
+        let movement_tokens = [
+            MotionToken::OverlayPreview,
+            MotionToken::PanelResize,
+            MotionToken::PanelCollapse,
+            MotionToken::PageSlide,
+            MotionToken::PageDrillIn,
+            MotionToken::PageEntrance,
+            MotionToken::ExpanderExpand,
+        ];
+        for token in movement_tokens {
+            assert_eq!(token.category(), MotionCategory::Movement, "{token:?}");
+        }
+
+        let fade_tokens = [
+            MotionToken::MicroInteraction,
+            MotionToken::OverlayEnter,
+            MotionToken::OverlayExit,
+            MotionToken::ThemeTransition,
+        ];
+        for token in fade_tokens {
+            assert_eq!(token.category(), MotionCategory::SurfaceFade, "{token:?}");
+        }
+    }
+
+    #[test]
+    fn motion_policy_synthesis_enforces_master_and_category_priority_and_essential_exemption() {
+        // 1. 总开关关闭：所有分类恒瞬切，即使 essential == true 也不豁免。
+        let disabled = MotionPolicy::disabled();
+        for cat in MotionCategory::ALL {
+            assert!(!disabled.effective_enabled(cat));
+            assert!(disabled.should_snap_for(cat, false));
+            assert!(disabled.should_snap_for(cat, true));
+            assert_eq!(disabled.effective_speed_for(cat), 0.0);
+            assert_eq!(disabled.effective_dt_for(cat, 0.016), 0.0);
+        }
+
+        // 2. 单分类关闭：仅该分类恒瞬切（不豁免 essential），其余分类不受影响。
+        let no_movement = MotionPolicy::normal()
+            .with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.5),
+            )
+            .with_category(
+                MotionCategory::SurfaceFade,
+                CategoryMotionPolicy::new(true, 1.5),
+            );
+        assert!(!no_movement.effective_enabled(MotionCategory::Movement));
+        assert!(no_movement.should_snap_for(MotionCategory::Movement, false));
+        assert!(no_movement.should_snap_for(MotionCategory::Movement, true));
+        assert_eq!(
+            no_movement.effective_speed_for(MotionCategory::Movement),
+            0.0
+        );
+        assert!(no_movement.effective_enabled(MotionCategory::SurfaceFade));
+        assert!(!no_movement.should_snap_for(MotionCategory::SurfaceFade, false));
+        assert!((no_movement.effective_speed_for(MotionCategory::SurfaceFade) - 1.5).abs() < 1e-6);
+
+        // 3. 仅 reduced_motion == true 且总开关与分类开关均开启时，essential == true 允许保留过渡。
+        let reduced = MotionPolicy::reduced();
+        for cat in MotionCategory::ALL {
+            assert!(!reduced.effective_enabled(cat));
+            assert!(reduced.should_snap_for(cat, false));
+            assert!(!reduced.should_snap_for(cat, true));
+            assert_eq!(reduced.effective_speed_for(cat), 0.0);
+        }
+
+        // 4. reduced_motion == true 且单分类显式关闭：即使 essential == true 也必须瞬切。
+        let reduced_and_cat_off = MotionPolicy::reduced().with_category(
+            MotionCategory::SurfaceFade,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        assert!(reduced_and_cat_off.should_snap_for(MotionCategory::SurfaceFade, true));
+        assert!(!reduced_and_cat_off.should_snap_for(MotionCategory::Movement, true));
+    }
+
+    #[test]
+    fn tween_respects_category_isolation_and_master_disable() {
+        let policy = MotionPolicy::normal()
+            .with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            )
+            .with_category(
+                MotionCategory::SurfaceFade,
+                CategoryMotionPolicy::new(true, 2.0),
+            );
+
+        // Movement 令牌（PageSlide）在 Movement 禁用时一步瞬切，即使标记 essential。
+        let mut move_tween = Tween::new(0.0, 100.0, MotionToken::PageSlide).with_essential(true);
+        assert!(!move_tween.step(0.016, policy));
+        assert_eq!(move_tween.value(), 100.0);
+
+        // SurfaceFade 令牌（OverlayEnter，120ms）在 2x 分类速度下 60ms 收敛。
+        let mut fade_tween = Tween::new(0.0, 1.0, MotionToken::OverlayEnter);
+        assert!(fade_tween.step(0.03, policy));
+        assert!(fade_tween.value() > 0.0 && fade_tween.value() < 1.0);
+        assert!(!fade_tween.step(0.03, policy));
+        assert_eq!(fade_tween.value(), 1.0);
     }
 
     #[test]

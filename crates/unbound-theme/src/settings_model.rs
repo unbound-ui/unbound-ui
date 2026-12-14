@@ -9,6 +9,7 @@
 //! - [`ReducedMotionMode`] 与 [`MotionSettings`]：动效速度、减弱动态效果与平滑滚动偏好。
 
 use serde::{Deserialize, Serialize};
+use unbound_anim::{CategoryMotionPolicy, MIN_SPEED_SCALE, MotionCategory, MotionPolicy};
 use unbound_math::color::Color;
 
 use crate::{SurfaceStyle, ThemeKind};
@@ -427,29 +428,198 @@ pub enum ReducedMotionMode {
     AlwaysOff,
 }
 
-/// 动效与滚动偏好配置。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// 将动画速度倍率钳制至合法区间 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`；非有限值回退为 `1.0`。
+#[inline]
+fn sanitize_animation_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(MIN_SPEED_SCALE, MAX_ANIMATION_SPEED)
+    } else {
+        1.0
+    }
+}
+
+/// 单个动效分类的持久化偏好设置。
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct MotionCategorySettings {
+    /// 是否启用该分类动效（默认 `true`）。
+    pub enabled: bool,
+    /// 该分类的独立速率倍率覆写；`None` 表示跟随全局默认 `animation_speed`，
+    /// `Some(v)` 表示直接覆写（非乘法叠加）。
+    pub speed_scale: Option<f32>,
+}
+
+impl Default for MotionCategorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed_scale: None,
+        }
+    }
+}
+
+/// 四分类动效偏好映射表（持久化结构，键名稳定且支持 `#[serde(default)]` 无损演进）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionCategorySettingsMap {
+    /// 空间位移与转场（页面切换、面板展开/折叠、指示条弹簧等）。
+    pub movement: MotionCategorySettings,
+    /// 显隐与材质过渡（浮层/通知淡变、主题色过渡、后景叠化等）。
+    pub surface_fade: MotionCategorySettings,
+    /// 平滑滚动与惯性（平滑滚动、惯性甩动、滚动条显隐等）。
+    pub scrolling: MotionCategorySettings,
+    /// 装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态图标等）。
+    pub decorative: MotionCategorySettings,
+}
+
+impl MotionCategorySettingsMap {
+    /// 读取指定动效分类的持久化偏好。
+    #[must_use]
+    pub const fn get(&self, category: MotionCategory) -> MotionCategorySettings {
+        match category {
+            MotionCategory::Movement => self.movement,
+            MotionCategory::SurfaceFade => self.surface_fade,
+            MotionCategory::Scrolling => self.scrolling,
+            MotionCategory::Decorative => self.decorative,
+        }
+    }
+
+    /// 获取指定动效分类持久化偏好的可变引用。
+    pub fn get_mut(&mut self, category: MotionCategory) -> &mut MotionCategorySettings {
+        match category {
+            MotionCategory::Movement => &mut self.movement,
+            MotionCategory::SurfaceFade => &mut self.surface_fade,
+            MotionCategory::Scrolling => &mut self.scrolling,
+            MotionCategory::Decorative => &mut self.decorative,
+        }
+    }
+
+    /// 更新指定动效分类的持久化偏好。
+    pub fn set(&mut self, category: MotionCategory, settings: MotionCategorySettings) {
+        *self.get_mut(category) = settings;
+    }
+}
+
+/// 反序列化桥接结构：用于四分类映射表识别单分类显式配置与旧字段迁移优先级。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct MotionCategorySettingsMapWire {
+    movement: Option<MotionCategorySettings>,
+    surface_fade: Option<MotionCategorySettings>,
+    scrolling: Option<MotionCategorySettings>,
+    decorative: Option<MotionCategorySettings>,
+}
+
+/// [`MotionSettings`] 的兼容反序列化桥接结构。
+///
+/// 负责将旧版持久化 JSON 无损迁移至四分类模型：
+/// - 缺少 `enabled` 且 `animation_speed <= 0.01` 时自动迁移为 `enabled = false, animation_speed = 1.0`；
+/// - 存在旧版顶级 `smooth_scrolling` 字段且 `categories.scrolling` 未显式指定时，
+///   自动迁移至 `categories.scrolling.enabled`。
+#[derive(Deserialize)]
+#[serde(default)]
+struct MotionSettingsWire {
+    enabled: Option<bool>,
+    animation_speed: f32,
+    reduced_motion: ReducedMotionMode,
+    categories: Option<MotionCategorySettingsMapWire>,
+    smooth_scrolling: Option<bool>,
+}
+
+impl Default for MotionSettingsWire {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            animation_speed: 1.0,
+            reduced_motion: ReducedMotionMode::FollowSystem,
+            categories: None,
+            smooth_scrolling: None,
+        }
+    }
+}
+
+/// 动效与滚动偏好配置（ADR-0114 四分类模型）。
+///
+/// 保持顶级 `motion` 键名与旧版 JSON 向后兼容反序列化，新序列化不再重复写出顶级 `smooth_scrolling`。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MotionSettingsWire")]
 pub struct MotionSettings {
-    /// 动画速度倍率（`0.0` 表示关闭动画；常用档位 `0.5`、`1.0`、`1.5`、`2.0`，默认 `1.0`）。
+    /// 动画总开关（默认 `true`）。
+    pub enabled: bool,
+    /// 全局默认动画速率倍率（常用档位 `0.5`、`0.75`、`1.0`、`1.25`、`1.5`、`2.0`，默认 `1.0`）。
     pub animation_speed: f32,
     /// 减弱动态效果策略。
     pub reduced_motion: ReducedMotionMode,
-    /// 是否启用平滑滚动（默认 `true`）。
-    pub smooth_scrolling: bool,
+    /// 四分类独立开关与速度覆写配置。
+    pub categories: MotionCategorySettingsMap,
+}
+
+impl From<MotionSettingsWire> for MotionSettings {
+    fn from(wire: MotionSettingsWire) -> Self {
+        let (enabled, animation_speed) = match wire.enabled {
+            Some(explicit_enabled) => (explicit_enabled, wire.animation_speed),
+            None => {
+                if wire.animation_speed.is_finite() && wire.animation_speed <= 0.01 {
+                    (false, 1.0)
+                } else {
+                    (true, wire.animation_speed)
+                }
+            }
+        };
+
+        let mut categories = MotionCategorySettingsMap::default();
+        let mut scrolling_explicit = false;
+        if let Some(cats_wire) = wire.categories {
+            if let Some(v) = cats_wire.movement {
+                categories.movement = v;
+            }
+            if let Some(v) = cats_wire.surface_fade {
+                categories.surface_fade = v;
+            }
+            if let Some(v) = cats_wire.scrolling {
+                categories.scrolling = v;
+                scrolling_explicit = true;
+            }
+            if let Some(v) = cats_wire.decorative {
+                categories.decorative = v;
+            }
+        }
+        if !scrolling_explicit && let Some(legacy_smooth) = wire.smooth_scrolling {
+            categories.scrolling.enabled = legacy_smooth;
+        }
+
+        Self {
+            enabled,
+            animation_speed,
+            reduced_motion: wire.reduced_motion,
+            categories,
+        }
+    }
 }
 
 impl Default for MotionSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             animation_speed: 1.0,
             reduced_motion: ReducedMotionMode::FollowSystem,
-            smooth_scrolling: true,
+            categories: MotionCategorySettingsMap::default(),
         }
     }
 }
 
 impl MotionSettings {
+    /// 返回平滑滚动分类（[`MotionCategory::Scrolling`]）的启用状态。
+    #[must_use]
+    pub const fn smooth_scrolling(&self) -> bool {
+        self.categories.scrolling.enabled
+    }
+
+    /// 设置平滑滚动分类（[`MotionCategory::Scrolling`]）的启用状态。
+    pub fn set_smooth_scrolling(&mut self, enabled: bool) {
+        self.categories.scrolling.enabled = enabled;
+    }
+
     /// 结合操作系统减弱动态效果标志，解析实际是否应启用减弱动态效果。
     #[must_use]
     pub const fn effective_reduced_motion(&self, os_reduced_motion: bool) -> bool {
@@ -460,20 +630,35 @@ impl MotionSettings {
         }
     }
 
-    /// 结合操作系统减弱动态效果标志，计算实际生效的动画速度倍率。
+    /// 结合操作系统减弱动态效果标志，计算实际生效的全局默认动画速度倍率。
     ///
-    /// 若有效减弱动态效果为 `true`，恒返回 `0.0`；否则将 `animation_speed` 钳制至 `[0.0, 2.0]`
-    /// （非有限值回退为 `1.0`）。
+    /// 若总开关关闭或有效减弱动态效果为 `true`，恒返回 `0.0`；否则将 `animation_speed`
+    /// 钳制至 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`（非有限值回退为 `1.0`）。
     #[must_use]
     pub fn effective_speed_scale(&self, os_reduced_motion: bool) -> f32 {
-        if self.effective_reduced_motion(os_reduced_motion) {
+        if !self.enabled || self.effective_reduced_motion(os_reduced_motion) {
             return 0.0;
         }
-        if self.animation_speed.is_finite() {
-            self.animation_speed.clamp(0.0, MAX_ANIMATION_SPEED)
-        } else {
-            1.0
+        sanitize_animation_speed(self.animation_speed)
+    }
+
+    /// 将持久化动效设置结合操作系统减弱动态效果标志，解析为定长 `Copy` 的 [`MotionPolicy`]。
+    ///
+    /// 分类速度严格遵循非乘法覆写原则：`None` 跟随全局默认 `animation_speed`，
+    /// `Some(v)` 直接覆写该分类速率并钳制至 `[MIN_SPEED_SCALE, MAX_ANIMATION_SPEED]`。
+    #[must_use]
+    pub fn resolve_policy(&self, os_reduced_motion: bool) -> MotionPolicy {
+        let reduced_motion = self.effective_reduced_motion(os_reduced_motion);
+        let global_speed = sanitize_animation_speed(self.animation_speed);
+        let mut categories = [CategoryMotionPolicy::normal(); 4];
+        for cat in MotionCategory::ALL {
+            let cfg = self.categories.get(cat);
+            let cat_speed = cfg
+                .speed_scale
+                .map_or(global_speed, sanitize_animation_speed);
+            categories[cat.index()] = CategoryMotionPolicy::new(cfg.enabled, cat_speed);
         }
+        MotionPolicy::with_categories(self.enabled, reduced_motion, global_speed, categories)
     }
 }
 
@@ -676,7 +861,8 @@ mod tests {
     #[test]
     fn motion_settings_resolves_reduced_motion_and_speed_scale() {
         let mut motion = MotionSettings::default();
-        assert!(motion.smooth_scrolling);
+        assert!(motion.enabled);
+        assert!(motion.smooth_scrolling());
         assert!(!motion.effective_reduced_motion(false));
         assert!(motion.effective_reduced_motion(true));
         assert!((motion.effective_speed_scale(false) - 1.0).abs() < 1e-6);
@@ -751,11 +937,13 @@ mod tests {
         };
         assert_eq!(font_back, font);
 
-        let motion = MotionSettings {
+        let mut motion = MotionSettings {
+            enabled: true,
             animation_speed: 0.5,
             reduced_motion: ReducedMotionMode::AlwaysOff,
-            smooth_scrolling: false,
+            categories: Default::default(),
         };
+        motion.set_smooth_scrolling(false);
         let motion_json = match serde_json::to_string(&motion) {
             Ok(s) => s,
             Err(err) => panic!("failed to serialize MotionSettings: {err}"),
@@ -931,6 +1119,120 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn motion_settings_migrates_legacy_json_and_omits_top_level_smooth_scrolling() {
+        // 1. 旧版 JSON：缺少 enabled 且 animation_speed <= 0.01，smooth_scrolling = false。
+        let legacy_off =
+            r#"{"animation_speed":0.0,"reduced_motion":"FollowSystem","smooth_scrolling":false}"#;
+        let parsed: MotionSettings =
+            serde_json::from_str(legacy_off).expect("deserialize legacy off motion JSON");
+        assert!(!parsed.enabled);
+        assert!((parsed.animation_speed - 1.0).abs() < 1e-6);
+        assert_eq!(parsed.reduced_motion, ReducedMotionMode::FollowSystem);
+        assert!(!parsed.categories.scrolling.enabled);
+        assert!(parsed.categories.movement.enabled);
+        assert!(parsed.categories.surface_fade.enabled);
+        assert!(parsed.categories.decorative.enabled);
+
+        // 新序列化不得重复写出顶级 smooth_scrolling，且可无损往返。
+        let reserialized =
+            serde_json::to_string(&parsed).expect("serialize migrated MotionSettings");
+        assert!(
+            !reserialized.contains("smooth_scrolling"),
+            "new serialization must not emit legacy top-level smooth_scrolling: {reserialized}"
+        );
+        let round_trip: MotionSettings =
+            serde_json::from_str(&reserialized).expect("round-trip migrated MotionSettings");
+        assert_eq!(round_trip, parsed);
+
+        // 2. 旧版 JSON：缺少 enabled 且 animation_speed = 0.01（边界值），同样迁为关闭并重置默认速度为 1.0。
+        let legacy_edge = r#"{"animation_speed":0.01,"smooth_scrolling":true}"#;
+        let parsed_edge: MotionSettings =
+            serde_json::from_str(legacy_edge).expect("deserialize legacy edge motion JSON");
+        assert!(!parsed_edge.enabled);
+        assert!((parsed_edge.animation_speed - 1.0).abs() < 1e-6);
+        assert!(parsed_edge.categories.scrolling.enabled);
+
+        // 3. 旧版 JSON：正常速度（1.5x）且缺少 enabled，应默认开启并迁移 smooth_scrolling。
+        let legacy_normal =
+            r#"{"animation_speed":1.5,"reduced_motion":"AlwaysOff","smooth_scrolling":false}"#;
+        let parsed_normal: MotionSettings =
+            serde_json::from_str(legacy_normal).expect("deserialize legacy normal motion JSON");
+        assert!(parsed_normal.enabled);
+        assert!((parsed_normal.animation_speed - 1.5).abs() < 1e-6);
+        assert_eq!(parsed_normal.reduced_motion, ReducedMotionMode::AlwaysOff);
+        assert!(!parsed_normal.categories.scrolling.enabled);
+
+        // 4. 空对象 JSON：全部回落默认值。
+        let empty_parsed: MotionSettings =
+            serde_json::from_str("{}").expect("deserialize empty motion JSON");
+        assert_eq!(empty_parsed, MotionSettings::default());
+    }
+
+    #[test]
+    fn motion_settings_resolve_policy_uses_non_multiplicative_category_overrides() {
+        use unbound_anim::{MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionCategory};
+
+        let mut motion = MotionSettings {
+            enabled: true,
+            animation_speed: 1.5,
+            reduced_motion: ReducedMotionMode::FollowSystem,
+            categories: Default::default(),
+        };
+        motion.categories.movement.enabled = false;
+        motion.categories.surface_fade.speed_scale = Some(0.5);
+        motion.categories.scrolling.speed_scale = Some(2.0);
+        motion.categories.decorative.speed_scale = Some(9.0); // 超出上界应钳制至 MAX_SPEED_SCALE
+
+        let policy = motion.resolve_policy(false);
+        assert!(policy.enabled);
+        assert!(!policy.reduced_motion);
+        assert!((policy.speed_scale - 1.5).abs() < 1e-6);
+
+        // Movement 被关闭：effective_speed_for 返回 0.0，应瞬切。
+        assert!(!policy.effective_enabled(MotionCategory::Movement));
+        assert_eq!(policy.effective_speed_for(MotionCategory::Movement), 0.0);
+
+        // SurfaceFade 显式覆写 0.5x：非乘法叠加（不是 1.5 * 0.5 = 0.75，而是精确 0.5）。
+        assert!(policy.effective_enabled(MotionCategory::SurfaceFade));
+        assert!((policy.effective_speed_for(MotionCategory::SurfaceFade) - 0.5).abs() < 1e-6);
+
+        // Scrolling 显式覆写 2.0x：精确 2.0（不是 1.5 * 2.0）。
+        assert!((policy.effective_speed_for(MotionCategory::Scrolling) - 2.0).abs() < 1e-6);
+
+        // Decorative 显式覆写 9.0x：钳制至 MAX_SPEED_SCALE (2.0)。
+        assert!(
+            (policy.effective_speed_for(MotionCategory::Decorative) - MAX_SPEED_SCALE).abs() < 1e-6
+        );
+
+        // 改为 None 时跟随全局默认 1.5x；非有限值与下界安全钳制。
+        motion.categories.decorative.speed_scale = None;
+        motion.categories.scrolling.speed_scale = Some(0.001);
+        let policy2 = motion.resolve_policy(false);
+        assert!((policy2.effective_speed_for(MotionCategory::Decorative) - 1.5).abs() < 1e-6);
+        assert!(
+            (policy2.effective_speed_for(MotionCategory::Scrolling) - MIN_SPEED_SCALE).abs() < 1e-6
+        );
+
+        // OS 开启减弱动态时 FollowSystem 生效，全部非 essential 瞬切。
+        let os_reduced = motion.resolve_policy(true);
+        assert!(os_reduced.reduced_motion);
+        for cat in MotionCategory::ALL {
+            assert!(!os_reduced.effective_enabled(cat));
+            assert_eq!(os_reduced.effective_speed_for(cat), 0.0);
+        }
+
+        // 总开关关闭时即使 AlwaysOff 也全部瞬切（且不豁免 essential）。
+        motion.enabled = false;
+        motion.reduced_motion = ReducedMotionMode::AlwaysOff;
+        let master_off = motion.resolve_policy(false);
+        assert!(!master_off.enabled);
+        for cat in MotionCategory::ALL {
+            assert!(master_off.should_snap_for(cat, true));
+            assert_eq!(master_off.effective_speed_for(cat), 0.0);
         }
     }
 }

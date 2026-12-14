@@ -706,9 +706,7 @@ pub fn apply_settings_to_context(
     ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
     let os_reduced = unbound_platform::prefers_reduced_motion();
-    let reduced = state.motion.effective_reduced_motion(os_reduced);
-    let speed = state.motion.effective_speed_scale(os_reduced);
-    ctx.set_motion_policy(unbound_anim::MotionPolicy::new(reduced, speed));
-    ctx.set_smooth_scrolling(state.motion.smooth_scrolling);
+    ctx.set_motion_policy(state.motion.resolve_policy(os_reduced));
+    ctx.set_smooth_scrolling(state.motion.smooth_scrolling());
     ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
 }
