@@ -207,6 +207,12 @@ impl VerticalTabStripHoverState {
         self.pending_close_ms = 0.0;
         self.locked_by_overlay = false;
     }
+
+    /// 判定折叠态悬停亚克力浮层是否已完成 `120ms` 展开并处于稳态（可用于上层抑制展开或收起过渡期冲突弹卡）。
+    #[must_use]
+    pub const fn is_expand_steady(&self) -> bool {
+        self.flyout_open && self.pending_close_ms <= 0.0
+    }
 }
 
 /// 垂直标签栏单个色彩组标题行的紧凑药丸与右侧快捷图标布局。
@@ -783,6 +789,77 @@ impl VerticalTabStripWidget {
             interaction_blocked: false,
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
             persistence_key: PersistKey::new("workspace.vertical_tab_strip"),
+        }
+    }
+
+    /// 按稳定标签 `slot_id` 查找在垂直标签栏中的当前索引。
+    #[must_use]
+    pub fn tab_index_by_id(&self, slot_id: u64) -> Option<usize> {
+        self.items.iter().position(|item| item.slot_id == slot_id)
+    }
+
+    /// 按稳定标签 `slot_id` 查询垂直标签卡片的确定性锚点节点键。
+    #[must_use]
+    pub fn tab_anchor_node(&self, slot_id: u64) -> Option<u64> {
+        self.tab_index_by_id(slot_id)?;
+        Some(workspace_tab_card_node(self.group_key, slot_id))
+    }
+
+    /// 计算当前垂直标签栏实际呈现交互卡片的几何布局（折叠且悬停浮层展开时返回展开态浮层布局）。
+    #[must_use]
+    pub fn effective_layout(&self, rect: Rect) -> VerticalTabStripLayout {
+        if self.collapsed && self.hover_flyout_open {
+            let expanded_w = self
+                .flyout_width
+                .clamp(VERTICAL_STRIP_MIN_WIDTH, VERTICAL_STRIP_MAX_WIDTH);
+            let flyout_rect = Rect::new(rect.origin.x, rect.origin.y, expanded_w, rect.size.y);
+            VerticalTabStripLayout::compute(
+                flyout_rect,
+                &self.items,
+                self.scroll_y,
+                self.allow_add,
+                false,
+                self.show_top_slot,
+                self.show_pin_toggle,
+            )
+        } else {
+            VerticalTabStripLayout::compute(
+                rect,
+                &self.items,
+                self.scroll_y,
+                self.allow_add,
+                self.collapsed,
+                self.show_top_slot,
+                self.show_pin_toggle,
+            )
+        }
+    }
+
+    /// 按稳定标签 `slot_id` 查询当前可见锚点矩形（已按视口裁剪；被折叠色彩组隐藏或滚出视口时返回 `None`）。
+    #[must_use]
+    pub fn tab_anchor_rect(&self, rect: Rect, slot_id: u64) -> Option<Rect> {
+        let index = self.tab_index_by_id(slot_id)?;
+        let layout = self.effective_layout(rect);
+        let tab_rect = *layout.tab_rects.get(index)?;
+        (tab_rect.size.x > 1.0 && tab_rect.size.y > 1.0).then_some(tab_rect)
+    }
+
+    /// 判定垂直标签栏是否处于可安全锚定外部浮层的展开稳态。
+    ///
+    /// - 固定展开态（`!self.collapsed`）恒返回 `true`；
+    /// - 折叠态须 `self.hover_flyout_open` 为 `true`，且（若传入 [`VerticalTabStripHoverState`]）
+    ///   已完成 `120ms` 悬停展开并处于稳态（`hover_state.is_expand_steady()`）。
+    #[must_use]
+    pub const fn is_expand_steady(&self, hover_state: Option<&VerticalTabStripHoverState>) -> bool {
+        if !self.collapsed {
+            return true;
+        }
+        if !self.hover_flyout_open {
+            return false;
+        }
+        match hover_state {
+            Some(state) => state.is_expand_steady(),
+            None => true,
         }
     }
 
@@ -2174,5 +2251,103 @@ mod tests {
         }
         assert!(icon_counts.iter().all(|&c| c == 6));
         assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
+    }
+
+    #[test]
+    fn vertical_tab_strip_hover_steady_state_boundary_and_anchor_queries() {
+        // 1. 折叠态悬停展开防抖稳态边界：未满 120ms 返回未就绪，完成 120ms 返回就绪，离开进入 200ms 收起计数时返回未就绪。
+        let mut hover = VerticalTabStripHoverState::new();
+        assert!(!hover.is_expand_steady());
+
+        assert!(!hover.advance(60.0, true, false));
+        assert!(!hover.is_expand_steady());
+        assert!(!hover.advance(59.5, true, false));
+        assert!(!hover.is_expand_steady());
+
+        assert!(hover.advance(0.5, true, false));
+        assert!(hover.flyout_open);
+        assert!(hover.is_expand_steady());
+
+        // 指针离开进入 200ms 收起防抖期，未关闭前即应抑制新弹卡。
+        assert!(!hover.advance(50.0, false, false));
+        assert!(hover.flyout_open);
+        assert!(!hover.is_expand_steady());
+
+        // 指针重新进入重置收起计时，恢复稳态。
+        assert!(!hover.advance(16.0, true, false));
+        assert!(hover.is_expand_steady());
+
+        // 浮层锁定时即使指针离开也不进入收起计时，保持稳态。
+        assert!(!hover.advance(100.0, false, true));
+        assert!(hover.is_expand_steady());
+
+        hover.force_close();
+        assert!(!hover.is_expand_steady());
+        hover.force_open();
+        assert!(hover.is_expand_steady());
+
+        // 2. 展开态与折叠态单项稳定 ID 锚点查询及折叠色彩组/滚动裁剪。
+        let group_tag = WorkspaceTabColorGroupTag {
+            color_group_id: 9,
+            title: "Docs".to_owned(),
+            rgba: workspace_color_group_preset_rgba(0, true),
+            collapsed: true,
+        };
+        let mut pinned = WorkspaceTabVisualItem::new(10, "Pinned");
+        pinned.pinned = true;
+        let regular = WorkspaceTabVisualItem::new(20, "Regular");
+        let hidden_group_member =
+            WorkspaceTabVisualItem::new(30, "Hidden").with_color_group(Some(group_tag));
+        let mut widget =
+            VerticalTabStripWidget::new(777, vec![pinned, regular, hidden_group_member]);
+
+        assert_eq!(
+            widget.tab_anchor_node(20),
+            Some(workspace_tab_card_node(777, 20))
+        );
+        assert_eq!(widget.tab_anchor_node(999), None);
+
+        let expanded_bounds = Rect::new(0.0, 0.0, 240.0, 360.0);
+        assert!(widget.is_expand_steady(None));
+        assert!(widget.is_expand_steady(Some(&VerticalTabStripHoverState::new())));
+
+        let pinned_rect = widget
+            .tab_anchor_rect(expanded_bounds, 10)
+            .expect("pinned tile rect");
+        let regular_rect = widget
+            .tab_anchor_rect(expanded_bounds, 20)
+            .expect("regular row rect");
+        assert!(regular_rect.origin.y > pinned_rect.max().y);
+        assert_eq!(widget.tab_anchor_rect(expanded_bounds, 30), None);
+        assert_eq!(widget.tab_anchor_rect(expanded_bounds, 999), None);
+
+        // 滚出视口后返回 None。
+        widget.scroll_y = 200.0;
+        let overflow_bounds = Rect::new(0.0, 0.0, 240.0, 140.0);
+        assert_eq!(widget.tab_anchor_rect(overflow_bounds, 20), None);
+        widget.scroll_y = 0.0;
+
+        // 折叠态未展开浮层时：稳态为 false，锚点落在 48dp 窄条内。
+        let collapsed_bounds = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 360.0);
+        widget.collapsed = true;
+        widget.hover_flyout_open = false;
+        assert!(!widget.is_expand_steady(None));
+        let collapsed_rect = widget
+            .tab_anchor_rect(collapsed_bounds, 20)
+            .expect("collapsed strip item rect");
+        assert!(collapsed_rect.size.x <= VERTICAL_STRIP_COLLAPSED_WIDTH);
+
+        // 折叠态打开悬停浮层：未达 120ms 稳态前仍返回 false；达到 120ms 稳态后返回 true 且矩形对齐展开浮层宽度。
+        widget.hover_flyout_open = true;
+        let mut pending_hover = VerticalTabStripHoverState::new();
+        pending_hover.advance(80.0, true, false);
+        assert!(!widget.is_expand_steady(Some(&pending_hover)));
+
+        pending_hover.advance(40.0, true, false);
+        assert!(widget.is_expand_steady(Some(&pending_hover)));
+        let flyout_rect = widget
+            .tab_anchor_rect(collapsed_bounds, 20)
+            .expect("flyout expanded item rect");
+        assert!(flyout_rect.size.x > VERTICAL_STRIP_COLLAPSED_WIDTH);
     }
 }
