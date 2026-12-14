@@ -6387,6 +6387,10 @@ struct ShellTooltipTarget {
 }
 
 /// 解析当前悬停节点对应的壳层 Tooltip 锚点、双语文案、快捷键徽章与放置方向。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "壳层 Tooltip 解析需要同时读取状态、更新快照与布局，参数直传比引入聚合结构更直白"
+)]
 fn tooltip_target_of(
     state: &GalleryState,
     updater: &crate::updater::ShowcaseUpdater,
@@ -6615,6 +6619,10 @@ fn tooltip_target_of(
 }
 
 /// 壳层全部交互入口的悬停 Tooltip（统一走 Win11 默认纯文本或 `Kbd` 富内容桥接）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tooltip 绘制需要画布、状态、更新快照与布局，与 tooltip_target_of 保持同构参数"
+)]
 fn draw_top_bar_tooltip(
     canvas: &mut Canvas<'_>,
     state: &GalleryState,
