@@ -292,6 +292,28 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
         }
+        // 交互式或可聚焦的 `CanvasDrawList` 若未显式声明语义，补齐默认 `Role::Region`
+        // 语义节点（调用方若通过 `declare_semantics` 显式声明，将在随后的
+        // `apply_semantic_intents` 中覆盖本默认值）。
+        if entry.key != 0 {
+            if let Some(node_data) = self.world.get(entry.node) {
+                let interactive = node_data.desc.has(unbound_abi::NodeFlags::INTERACTIVE);
+                let focusable = node_data.desc.has(unbound_abi::NodeFlags::FOCUSABLE);
+                if (interactive || focusable) && self.collector.semantics.get(entry.key).is_none() {
+                    let mut actions = unbound_a11y::A11yActions::default();
+                    if interactive {
+                        actions.insert(unbound_a11y::A11yAction::Click);
+                    }
+                    if focusable {
+                        actions.insert(unbound_a11y::A11yAction::Focus);
+                    }
+                    let mut a11y = A11yNode::new(Role::Region, "Canvas", rect);
+                    a11y.focusable = focusable;
+                    a11y.actions = actions;
+                    self.collector.upsert_semantic(entry.key, a11y);
+                }
+            }
+        }
     }
 
     /// 发射零 Taffy 节点画布瓦片直通层。

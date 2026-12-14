@@ -203,25 +203,36 @@ fn check_text(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
 
 /// 3. 交互目标必须保留至少 `24 × 24` 可见像素，且中心点不得被兄弟节点遮挡。
 ///
+/// 位于滚动容器内的交互节点允许因滚动裁剪而滚出可视区或仅露出局部边缘，
+/// 此时改按其自身布局矩形检查最小尺寸；若已完全滚出可视区则跳过遮挡判定。
+///
 fn check_targets(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
     for node in &frame.nodes {
         let NodeKind::Interactive { min_size, occluded } = &node.kind else {
             continue;
         };
         let visible = node.visible_rect();
-        if visible.size.x + 0.01 < min_size.x || visible.size.y + 0.01 < min_size.y {
+        let in_scroll = node.in_scroll_container();
+        let measured = if in_scroll { node.rect } else { visible };
+        if measured.size.x + 0.01 < min_size.x || measured.size.y + 0.01 < min_size.y {
+            let subject = if in_scroll {
+                "target"
+            } else {
+                "visible target"
+            };
             push(
                 frame,
                 diagnostics,
                 Rule::InteractiveTargetSize,
                 node.id,
                 format!(
-                    "visible target {}×{} is under the {}×{} minimum",
-                    visible.size.x, visible.size.y, min_size.x, min_size.y
+                    "{subject} {}×{} is under the {}×{} minimum",
+                    measured.size.x, measured.size.y, min_size.x, min_size.y
                 ),
             );
         }
-        if *occluded {
+        let scrolled_out = in_scroll && visible.is_empty();
+        if *occluded && !scrolled_out {
             push(
                 frame,
                 diagnostics,
@@ -564,6 +575,83 @@ mod tests {
         let diagnostics = check(&b.build());
         assert_eq!(diagnostics[0].rule, Rule::InteractiveTargetSize);
         assert!(diagnostics[0].message.contains("covered"));
+    }
+
+    #[test]
+    fn scroll_clipped_targets_with_valid_layout_size_are_allowed() {
+        let mut b = root();
+        b.open(NodeKind::Container, rect(0.0, 0.0, 400.0, 200.0), "Scroll");
+        b.set_scrollable(true);
+        b.set_clip(rect(0.0, 0.0, 400.0, 200.0));
+        // 完全滚出可视区（visible = 0×0），即使标记 occluded 也不应误报。
+        b.open(
+            NodeKind::Interactive {
+                min_size: NodeKind::DEFAULT_MIN_SIZE,
+                occluded: true,
+            },
+            rect(0.0, 300.0, 200.0, 40.0),
+            "OffscreenRow",
+        );
+        b.close();
+        // 底部局部露边（visible = 200×7），但自身布局尺寸 200×40 达标，不应误报。
+        b.open(
+            NodeKind::Interactive {
+                min_size: NodeKind::DEFAULT_MIN_SIZE,
+                occluded: false,
+            },
+            rect(0.0, 193.0, 200.0, 40.0),
+            "EdgeRow",
+        );
+        b.close();
+        b.close();
+        b.close();
+        let diagnostics = check(&b.build());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn undersized_target_inside_scroll_container_is_still_caught() {
+        let mut b = root();
+        b.open(NodeKind::Container, rect(0.0, 0.0, 400.0, 200.0), "Scroll");
+        b.set_scrollable(true);
+        b.set_clip(rect(0.0, 0.0, 400.0, 200.0));
+        b.open(
+            NodeKind::Interactive {
+                min_size: NodeKind::DEFAULT_MIN_SIZE,
+                occluded: false,
+            },
+            rect(10.0, 10.0, 16.0, 16.0),
+            "TinyScrollButton",
+        );
+        b.close();
+        b.close();
+        b.close();
+        let diagnostics = check(&b.build());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].rule, Rule::InteractiveTargetSize);
+        assert!(diagnostics[0].message.contains("under"));
+    }
+
+    #[test]
+    fn non_scroll_clip_below_min_size_is_caught() {
+        let mut b = root();
+        b.open(NodeKind::Container, rect(0.0, 0.0, 200.0, 100.0), "Box");
+        b.set_clip(rect(0.0, 0.0, 200.0, 16.0));
+        b.open(
+            NodeKind::Interactive {
+                min_size: NodeKind::DEFAULT_MIN_SIZE,
+                occluded: false,
+            },
+            rect(0.0, 0.0, 200.0, 40.0),
+            "ClippedButton",
+        );
+        b.close();
+        b.close();
+        b.close();
+        let diagnostics = check(&b.build());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].rule, Rule::InteractiveTargetSize);
+        assert!(diagnostics[0].message.contains("under"));
     }
 
     #[test]

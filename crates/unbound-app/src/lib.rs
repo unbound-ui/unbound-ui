@@ -9711,6 +9711,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式轻量级 2D 批量绘制列表（单 Taffy 节点承载高频 2D 矢量图元，默认启用容器 AABB 裁剪）。
+    #[track_caller]
     pub fn canvas_draw_list(
         &mut self,
         id: u64,
@@ -9732,6 +9733,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式轻量级 2D 批量绘制列表（允许传入自定义布局容器约束）。
+    #[track_caller]
     pub fn canvas_draw_list_with_layout(
         &mut self,
         id: u64,
@@ -9750,6 +9752,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 当 `pass_layer == PassLayer::Canvas` 时默认关闭 UI 容器裁剪，使世界空间图元直接由
     /// [`CanvasCamera2D`] 驱动渲染；`PassLayer::Ui` 保持默认布局与裁剪语义不变。
+    #[track_caller]
     pub fn canvas_draw_list_with_layer(
         &mut self,
         id: u64,
