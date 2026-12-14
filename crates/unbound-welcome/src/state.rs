@@ -20,6 +20,10 @@ pub const WELCOME_SCROLL_PERSIST_KEY: &str = "welcome_system.content_scroll";
 pub struct WelcomeViewState {
     /// 当前页面布局模式（工作区标签页 / 居中独立页）。
     pub layout_mode: WelcomeLayoutMode,
+    /// 多步骤向导当前激活步骤索引（`0..step_count`）。
+    pub current_step: usize,
+    /// 多步骤向导总步数（由 [`Self::sync_from_model`] 自动同步；单页模式为 `0`）。
+    pub step_count: usize,
     /// 当前处于展开状态的可折叠分组标识集合。
     pub expanded_sections: BTreeSet<String>,
     /// 当前逻辑聚焦或最近激活的语义项标识（卡片/快捷操作/分组）。
@@ -54,6 +58,8 @@ impl WelcomeViewState {
         );
         Self {
             layout_mode: WelcomeLayoutMode::WorkspaceTab,
+            current_step: 0,
+            step_count: 0,
             expanded_sections: BTreeSet::new(),
             focused_item_id: None,
             hovered_item_id: None,
@@ -76,12 +82,60 @@ impl WelcomeViewState {
         self
     }
 
-    /// 将模型中声明为默认展开的分组同步到展开集合，并裁剪已移除的分组标识。
+    /// 设置初始激活步骤索引（若已知 `step_count` 则自动钳制）。
+    #[must_use]
+    pub fn with_current_step(mut self, step: usize) -> Self {
+        self.current_step = if self.step_count == 0 {
+            step
+        } else {
+            step.min(self.step_count - 1)
+        };
+        self
+    }
+
+    /// 返回当前已同步的向导总步数。
+    #[must_use]
+    pub const fn step_count(&self) -> usize {
+        self.step_count
+    }
+
+    /// 安全切换当前向导步骤索引并执行边界校验；若步骤发生变化返回 `true`。
+    pub fn set_step(&mut self, step: usize) -> bool {
+        let clamped = if self.step_count == 0 {
+            0
+        } else {
+            step.min(self.step_count - 1)
+        };
+        if self.current_step == clamped {
+            false
+        } else {
+            self.current_step = clamped;
+            true
+        }
+    }
+
+    /// 将模型中声明为默认展开的分组与向导步骤总数同步到视图状态，并裁剪已移除的分组标识。
     pub fn sync_from_model(&mut self, model: &WelcomePageModel) {
-        let valid_ids: BTreeSet<&str> = model.sections.iter().map(|s| s.id.as_str()).collect();
+        self.step_count = model.steps.len();
+        if self.step_count == 0 {
+            self.current_step = 0;
+        } else {
+            self.current_step = self.current_step.min(self.step_count - 1);
+        }
+
+        let valid_ids: BTreeSet<&str> = model
+            .sections
+            .iter()
+            .chain(model.steps.iter().flat_map(|step| step.sections.iter()))
+            .map(|s| s.id.as_str())
+            .collect();
         self.expanded_sections
             .retain(|id| valid_ids.contains(id.as_str()));
-        for section in &model.sections {
+        for section in model
+            .sections
+            .iter()
+            .chain(model.steps.iter().flat_map(|step| step.sections.iter()))
+        {
             if !section.collapsible || section.default_expanded {
                 self.expanded_sections.insert(section.id.clone());
             }

@@ -27,6 +27,12 @@ pub struct WelcomeStrings {
     pub secondary_action_label: Cow<'static, str>,
     /// 跳过引导按钮默认标签。
     pub skip_label: Cow<'static, str>,
+    /// 向导「上一步」按钮默认标签。
+    pub back_label: Cow<'static, str>,
+    /// 向导「下一步」按钮默认标签。
+    pub next_label: Cow<'static, str>,
+    /// 向导末步「开始使用」完成按钮默认标签。
+    pub finish_label: Cow<'static, str>,
     /// 完成引导按钮默认标签。
     pub done_label: Cow<'static, str>,
     /// 关闭按钮默认标签。
@@ -52,14 +58,17 @@ impl WelcomeStrings {
     #[must_use]
     pub const fn en_us() -> Self {
         Self {
-            page_landmark_label: Cow::Borrowed("Welcome"),
+            page_landmark_label: Cow::Borrowed("Onboarding"),
             hero_landmark_label: Cow::Borrowed("Introduction"),
             sections_landmark_label: Cow::Borrowed("Getting started"),
             quick_actions_title: Cow::Borrowed("Quick actions"),
-            show_on_startup_label: Cow::Borrowed("Show welcome page on startup"),
+            show_on_startup_label: Cow::Borrowed("Show onboarding on startup"),
             primary_action_label: Cow::Borrowed("Get started"),
             secondary_action_label: Cow::Borrowed("Skip"),
             skip_label: Cow::Borrowed("Skip"),
+            back_label: Cow::Borrowed("Back"),
+            next_label: Cow::Borrowed("Next"),
+            finish_label: Cow::Borrowed("Get started"),
             done_label: Cow::Borrowed("Done"),
             close_label: Cow::Borrowed("Close"),
             expand_section_label: Cow::Borrowed("Expand section"),
@@ -73,14 +82,17 @@ impl WelcomeStrings {
     #[must_use]
     pub const fn zh_cn() -> Self {
         Self {
-            page_landmark_label: Cow::Borrowed("开始页"),
+            page_landmark_label: Cow::Borrowed("引导页"),
             hero_landmark_label: Cow::Borrowed("欢迎介绍"),
             sections_landmark_label: Cow::Borrowed("快速上手"),
             quick_actions_title: Cow::Borrowed("快捷操作"),
-            show_on_startup_label: Cow::Borrowed("下次启动时显示开始页"),
-            primary_action_label: Cow::Borrowed("立即开始"),
-            secondary_action_label: Cow::Borrowed("跳过"),
-            skip_label: Cow::Borrowed("跳过"),
+            show_on_startup_label: Cow::Borrowed("下次启动时显示引导页"),
+            primary_action_label: Cow::Borrowed("开始使用"),
+            secondary_action_label: Cow::Borrowed("跳过引导"),
+            skip_label: Cow::Borrowed("跳过引导"),
+            back_label: Cow::Borrowed("上一步"),
+            next_label: Cow::Borrowed("下一步"),
+            finish_label: Cow::Borrowed("开始使用"),
             done_label: Cow::Borrowed("完成"),
             close_label: Cow::Borrowed("关闭"),
             expand_section_label: Cow::Borrowed("展开分组"),
@@ -138,6 +150,27 @@ impl WelcomeStrings {
     #[must_use]
     pub fn with_close_label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
         self.close_label = label.into();
+        self
+    }
+
+    /// 覆写向导「上一步」按钮默认标签。
+    #[must_use]
+    pub fn with_back_label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
+        self.back_label = label.into();
+        self
+    }
+
+    /// 覆写向导「下一步」按钮默认标签。
+    #[must_use]
+    pub fn with_next_label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
+        self.next_label = label.into();
+        self
+    }
+
+    /// 覆写向导末步「开始使用」按钮默认标签。
+    #[must_use]
+    pub fn with_finish_label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
+        self.finish_label = label.into();
         self
     }
 }

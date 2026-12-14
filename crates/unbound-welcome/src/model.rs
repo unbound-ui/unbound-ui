@@ -445,6 +445,148 @@ impl WelcomeFooterConfig {
     }
 }
 
+/// 向导步骤底部附加链接描述。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WelcomeStepLink {
+    /// 链接展示文案。
+    pub label: String,
+    /// 链接目标标识或 URI（由宿主解析）。
+    pub target: String,
+}
+
+impl WelcomeStepLink {
+    /// 创建附加链接。
+    #[must_use]
+    pub fn new(label: impl Into<String>, target: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            target: target.into(),
+        }
+    }
+}
+
+/// 多步骤引导向导中的单个步骤模型。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WelcomeStep {
+    /// 步骤唯一语义标识。
+    pub id: String,
+    /// 步骤主标题。
+    pub title: String,
+    /// 可选步骤副标题/说明。
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    /// 可选步骤内引导分组列表。
+    #[serde(default)]
+    pub sections: Vec<WelcomeSection>,
+    /// 可选亮点摘要条目列表。
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    /// 可选快捷操作区标题（`None` 时回退至页面级或词条默认标题）。
+    #[serde(default)]
+    pub quick_actions_title: Option<String>,
+    /// 可选快捷操作瓷贴列表。
+    #[serde(default)]
+    pub quick_actions: Vec<WelcomeQuickAction>,
+    /// 可选底部补充说明文案。
+    #[serde(default)]
+    pub footer_note: Option<String>,
+    /// 可选附加链接。
+    #[serde(default)]
+    pub extra_link: Option<WelcomeStepLink>,
+}
+
+impl WelcomeStep {
+    /// 创建包含唯一标识与标题的向导步骤。
+    #[must_use]
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            sections: Vec::new(),
+            highlights: Vec::new(),
+            quick_actions_title: None,
+            quick_actions: Vec::new(),
+            footer_note: None,
+            extra_link: None,
+        }
+    }
+
+    /// 设置步骤副标题。
+    #[must_use]
+    pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 追加一个引导分组。
+    #[must_use]
+    pub fn with_section(mut self, section: WelcomeSection) -> Self {
+        self.sections.push(section);
+        self
+    }
+
+    /// 批量设置引导分组列表。
+    #[must_use]
+    pub fn with_sections(mut self, sections: Vec<WelcomeSection>) -> Self {
+        self.sections = sections;
+        self
+    }
+
+    /// 追加一条亮点摘要。
+    #[must_use]
+    pub fn with_highlight(mut self, highlight: impl Into<String>) -> Self {
+        self.highlights.push(highlight.into());
+        self
+    }
+
+    /// 批量设置亮点摘要列表。
+    #[must_use]
+    pub fn with_highlights(mut self, highlights: Vec<String>) -> Self {
+        self.highlights = highlights;
+        self
+    }
+
+    /// 设置步骤内快捷操作区标题。
+    #[must_use]
+    pub fn with_quick_actions_title(mut self, title: impl Into<String>) -> Self {
+        self.quick_actions_title = Some(title.into());
+        self
+    }
+
+    /// 追加一个快捷操作瓷贴。
+    #[must_use]
+    pub fn with_quick_action(mut self, action: WelcomeQuickAction) -> Self {
+        self.quick_actions.push(action);
+        self
+    }
+
+    /// 批量设置快捷操作瓷贴列表。
+    #[must_use]
+    pub fn with_quick_actions(mut self, actions: Vec<WelcomeQuickAction>) -> Self {
+        self.quick_actions = actions;
+        self
+    }
+
+    /// 设置底部补充说明文案。
+    #[must_use]
+    pub fn with_footer_note(mut self, note: impl Into<String>) -> Self {
+        self.footer_note = Some(note.into());
+        self
+    }
+
+    /// 设置附加链接。
+    #[must_use]
+    pub fn with_extra_link(
+        mut self,
+        label: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Self {
+        self.extra_link = Some(WelcomeStepLink::new(label, target));
+        self
+    }
+}
+
 /// 声明式开始页完整页面模型。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WelcomePageModel {
@@ -459,6 +601,9 @@ pub struct WelcomePageModel {
     /// 快捷操作瓷贴列表。
     #[serde(default)]
     pub quick_actions: Vec<WelcomeQuickAction>,
+    /// 多步骤向导列表（为空时自动回退至传统单页模式，保持 100% 向下兼容）。
+    #[serde(default)]
+    pub steps: Vec<WelcomeStep>,
     /// 底部操作栏配置。
     #[serde(default)]
     pub footer: WelcomeFooterConfig,
@@ -473,8 +618,41 @@ impl WelcomePageModel {
             sections: Vec::new(),
             quick_actions_title: None,
             quick_actions: Vec::new(),
+            steps: Vec::new(),
             footer: WelcomeFooterConfig::default(),
         }
+    }
+
+    /// 追加一个向导步骤（当 `steps` 非空时自动启用多步骤向导模式）。
+    #[must_use]
+    pub fn with_step(mut self, step: WelcomeStep) -> Self {
+        self.steps.push(step);
+        self
+    }
+
+    /// 批量设置向导步骤列表。
+    #[must_use]
+    pub fn with_steps(mut self, steps: Vec<WelcomeStep>) -> Self {
+        self.steps = steps;
+        self
+    }
+
+    /// 当前是否处于多步骤向导模式。
+    #[must_use]
+    pub fn is_wizard(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    /// 返回向导总步数（单页模式返回 `0`）。
+    #[must_use]
+    pub fn step_count(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// 获取指定索引的向导步骤。
+    #[must_use]
+    pub fn step(&self, index: usize) -> Option<&WelcomeStep> {
+        self.steps.get(index)
     }
 
     /// 追加一个引导分组。
@@ -505,32 +683,40 @@ impl WelcomePageModel {
         self
     }
 
-    /// 按分组标识查找只读分组引用。
+    /// 按分组标识查找只读分组引用（同时覆盖单页分组与向导步骤内分组）。
     #[must_use]
     pub fn find_section(&self, section_id: &str) -> Option<&WelcomeSection> {
-        self.sections.iter().find(|s| s.id == section_id)
+        self.sections
+            .iter()
+            .chain(self.steps.iter().flat_map(|step| step.sections.iter()))
+            .find(|s| s.id == section_id)
     }
 
-    /// 按卡片标识查找只读卡片引用。
+    /// 按卡片标识查找只读卡片引用（同时覆盖单页与向导步骤内卡片）。
     #[must_use]
     pub fn find_card(&self, card_id: &str) -> Option<&WelcomeCardItem> {
         self.sections
             .iter()
+            .chain(self.steps.iter().flat_map(|step| step.sections.iter()))
             .flat_map(|s| s.cards.iter())
             .find(|c| c.id == card_id)
     }
 
-    /// 按卡片标识查找可变卡片引用。
+    /// 按卡片标识查找可变卡片引用（同时覆盖单页与向导步骤内卡片）。
     pub fn find_card_mut(&mut self, card_id: &str) -> Option<&mut WelcomeCardItem> {
         self.sections
             .iter_mut()
+            .chain(self.steps.iter_mut().flat_map(|step| step.sections.iter_mut()))
             .flat_map(|s| s.cards.iter_mut())
             .find(|c| c.id == card_id)
     }
 
-    /// 按快捷操作标识查找只读快捷项引用。
+    /// 按快捷操作标识查找只读快捷项引用（同时覆盖单页与向导步骤内快捷项）。
     #[must_use]
     pub fn find_quick_action(&self, action_id: &str) -> Option<&WelcomeQuickAction> {
-        self.quick_actions.iter().find(|a| a.id == action_id)
+        self.quick_actions
+            .iter()
+            .chain(self.steps.iter().flat_map(|step| step.quick_actions.iter()))
+            .find(|a| a.id == action_id)
     }
 }

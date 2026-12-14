@@ -9,7 +9,7 @@
 //! - **ADR-0094 超椭圆圆角**：卡片与容器统一消费 `CornerRole` 令牌。
 
 use accesskit::Role;
-use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
 use unbound_app::{ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
@@ -18,19 +18,20 @@ use unbound_math::Rect;
 use unbound_text::TextStyle;
 use unbound_theme::{CornerRole, Token, typography};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, CheckboxDesc, ShellIconDesc,
-    SwitchDesc,
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, CheckboxDesc, PaginationDesc,
+    PaginationStyle, ShellIconDesc, SwitchDesc,
 };
 use unbound_world::NodeId;
 
 use super::event::{
     WELCOME_CLOSE_BUTTON_KEY, WELCOME_PRIMARY_ACTION_KEY, WELCOME_SECONDARY_ACTION_KEY,
-    WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder,
+    WELCOME_SHOW_ON_STARTUP_KEY, WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY,
+    WELCOME_WIZARD_PREV_KEY, WelcomeActionDecoder,
 };
 use super::i18n::WelcomeStrings;
 use super::model::{
     WelcomeBadgeTone, WelcomeCardInteraction, WelcomeCardItem, WelcomeLayoutMode, WelcomePageModel,
-    WelcomeQuickAction, WelcomeSection,
+    WelcomeQuickAction, WelcomeSection, WelcomeStep,
 };
 use super::state::WelcomeViewState;
 
@@ -38,6 +39,8 @@ use super::state::WelcomeViewState;
 pub const DEFAULT_WELCOME_MAX_WIDTH_TAB: f32 = 960.0;
 /// 居中独立页模式默认最大卡片画布宽度（px）。
 pub const DEFAULT_WELCOME_MAX_WIDTH_STANDALONE: f32 = 760.0;
+/// 多步骤向导模式默认居中单列最大宽度（px，对齐 WinUI 3 / Fluent 2 680–720px 规范）。
+pub const DEFAULT_WELCOME_MAX_WIDTH_WIZARD: f32 = 700.0;
 /// 宽/窄窗双列自适应断点阈值（px；视口宽度 `>=` 该值时启用 2 列网格，否则折为 1 列）。
 pub const DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT: f32 = 840.0;
 
@@ -195,7 +198,14 @@ pub fn render_welcome_view(
     let viewport = view.viewport_rect();
     let columns = resolve_welcome_columns(viewport.size.x, config.two_column_breakpoint);
     let is_narrow = columns == 1;
-    let max_width = config.effective_max_width(view_state.layout_mode);
+    let is_wizard = model.is_wizard();
+    let max_width = if is_wizard {
+        config
+            .max_content_width
+            .unwrap_or(DEFAULT_WELCOME_MAX_WIDTH_WIZARD)
+    } else {
+        config.effective_max_width(view_state.layout_mode)
+    };
 
     let mut root_desc = RawNodeDesc::container()
         .column()
@@ -266,11 +276,66 @@ pub fn render_welcome_view(
 
                         center.container(content_key, surface_desc, |col| {
                             render_hero(col, key, model, &strings, is_narrow, hooks);
-                            render_sections(
-                                col, key, model, view_state, &strings, columns, is_narrow, hooks,
-                            );
-                            render_quick_actions(col, key, model, &strings, columns);
-                            render_footer(col, key, model, &strings, is_narrow, hooks);
+                            if is_wizard {
+                                let total_steps = model.steps.len();
+                                let step_idx =
+                                    view_state.current_step.min(total_steps.saturating_sub(1));
+                                let step = &model.steps[step_idx];
+                                render_wizard_step_header(col, key, step_idx, step, is_narrow);
+                                render_wizard_highlights(col, key, step_idx, &step.highlights);
+                                render_sections_slice(
+                                    col,
+                                    key,
+                                    &step.sections,
+                                    view_state,
+                                    &strings,
+                                    1,
+                                    is_narrow,
+                                    hooks,
+                                );
+                                let qa_columns = if is_narrow { 1 } else { 2 };
+                                render_quick_actions_slice(
+                                    col,
+                                    key,
+                                    step.quick_actions_title
+                                        .as_deref()
+                                        .or(model.quick_actions_title.as_deref()),
+                                    &step.quick_actions,
+                                    &strings,
+                                    qa_columns,
+                                );
+                                render_wizard_step_note(col, key, step_idx, step);
+                                render_wizard_footer(
+                                    col,
+                                    key,
+                                    model,
+                                    step_idx,
+                                    total_steps,
+                                    &strings,
+                                    is_narrow,
+                                    hooks,
+                                );
+                            } else {
+                                render_sections_slice(
+                                    col,
+                                    key,
+                                    &model.sections,
+                                    view_state,
+                                    &strings,
+                                    columns,
+                                    is_narrow,
+                                    hooks,
+                                );
+                                render_quick_actions_slice(
+                                    col,
+                                    key,
+                                    model.quick_actions_title.as_deref(),
+                                    &model.quick_actions,
+                                    &strings,
+                                    columns,
+                                );
+                                render_footer(col, key, model, &strings, is_narrow, hooks);
+                            }
                         });
                     });
                 },
@@ -353,7 +418,7 @@ fn render_hero(
                             tr.badge(
                                 mix_key(hero_key, 0x16),
                                 BadgeDesc::new(Rect::ZERO, badge.clone())
-                                    .variant(BadgeVariant::Primary),
+                                    .variant(BadgeVariant::Neutral),
                             );
                         }
                         if let Some(version) = &model.hero.version_label {
@@ -385,17 +450,17 @@ fn render_hero(
     clippy::too_many_arguments,
     reason = "declarative renderer passes layout context explicitly without extra wrapper struct"
 )]
-fn render_sections(
+fn render_sections_slice(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
-    model: &WelcomePageModel,
+    sections: &[WelcomeSection],
     view_state: &WelcomeViewState,
     strings: &WelcomeStrings,
     columns: usize,
     is_narrow: bool,
     hooks: &mut dyn WelcomeRenderHooks,
 ) {
-    if model.sections.is_empty() {
+    if sections.is_empty() {
         return;
     }
 
@@ -414,7 +479,7 @@ fn render_sections(
             strings.sections_landmark_label.as_ref(),
         );
         col.container(sections_key, sections_desc, |list| {
-            for (section_idx, section) in model.sections.iter().enumerate() {
+            for (section_idx, section) in sections.iter().enumerate() {
                 render_section(
                     list,
                     root_key,
@@ -451,7 +516,7 @@ fn render_section(
     let mut sec_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
-        .gap(10.0);
+        .gap(4.0);
     sec_desc.flex_shrink = 0.0;
     sec_desc.min_width = Dim::px(0.0);
 
@@ -545,7 +610,7 @@ fn render_card(
     let mut card_desc = RawNodeDesc::container()
         .row()
         .align(Align::Center)
-        .padding(Edges::all(14.0))
+        .padding(Edges::xy(16.0, 14.0))
         .gap(12.0)
         .radius(CornerRole::Card.base_radius())
         .fill_token(u32::from(Token::CARD_BG.raw()))
@@ -553,6 +618,7 @@ fn render_card(
     card_desc.flex_grow = 1.0;
     card_desc.flex_basis = Dim::px(0.0);
     card_desc.min_width = Dim::px(0.0);
+    card_desc.min_height = Dim::px(70.0);
 
     row.container(card_key, card_desc, |c| {
         if let Some(icon) = card.icon {
@@ -618,7 +684,9 @@ fn render_card(
                 }
                 WelcomeCardInteraction::Toggle { enabled } => {
                     let toggle_key = WelcomeActionDecoder::card_toggle_key(section_idx, card_idx);
-                    let desc = SwitchDesc::new(Rect::ZERO, card.title.clone())
+                    let desc = SwitchDesc::new(Rect::ZERO, "")
+                        .with_accessible_name(card.title.clone())
+                        .with_hidden_label()
                         .with_on(*enabled)
                         .with_state_labels(strings.toggle_on.as_ref(), strings.toggle_off.as_ref());
                     trailing.unscoped(|ui| {
@@ -635,14 +703,15 @@ fn render_card(
 }
 
 /// 渲染快捷操作瓷贴组。
-fn render_quick_actions(
+fn render_quick_actions_slice(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
-    model: &WelcomePageModel,
+    title_override: Option<&str>,
+    actions: &[WelcomeQuickAction],
     strings: &WelcomeStrings,
     columns: usize,
 ) {
-    if model.quick_actions.is_empty() {
+    if actions.is_empty() {
         return;
     }
 
@@ -655,10 +724,7 @@ fn render_quick_actions(
     qa_desc.min_width = Dim::px(0.0);
 
     col.container(qa_key, qa_desc, |qa| {
-        let heading = model
-            .quick_actions_title
-            .as_deref()
-            .unwrap_or(strings.quick_actions_title.as_ref());
+        let heading = title_override.unwrap_or(strings.quick_actions_title.as_ref());
         qa.text_primary(
             mix_key(qa_key, 0x01),
             heading,
@@ -667,10 +733,11 @@ fn render_quick_actions(
         );
 
         let chunk_size = columns.max(1);
-        for (row_idx, chunk) in model.quick_actions.chunks(chunk_size).enumerate() {
+        for (row_idx, chunk) in actions.chunks(chunk_size).enumerate() {
             let row_key = mix_key(qa_key, 0x100 + row_idx as u64);
             let mut row_desc = RawNodeDesc::container()
                 .row()
+                .align(Align::Stretch)
                 .width(Dim::percent(100.0))
                 .gap(10.0);
             row_desc.flex_shrink = 0.0;
@@ -679,7 +746,7 @@ fn render_quick_actions(
             qa.container(row_key, row_desc, |row| {
                 for (offset, action) in chunk.iter().enumerate() {
                     let action_idx = row_idx * chunk_size + offset;
-                    render_quick_action_tile(row, qa_key, action_idx, action);
+                    render_quick_action_tile(row, action_idx, action);
                 }
                 if chunk.len() < chunk_size {
                     let mut spacer = RawNodeDesc::container().column();
@@ -693,37 +760,342 @@ fn render_quick_actions(
     });
 }
 
-/// 渲染单个快捷操作瓷贴。
+/// 渲染单个整卡可点击的快捷操作瓷贴（左侧内嵌图标 `dx=17px`，右侧双行标题 + 副标题）。
 fn render_quick_action_tile(
     row: &mut ViewBuilder<'_>,
-    qa_key: u64,
     action_idx: usize,
     action: &WelcomeQuickAction,
 ) {
-    let tile_wrap_key = mix_key(qa_key, 0x200 + action_idx as u64);
-    let mut tile_wrap = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
-    tile_wrap.flex_grow = 1.0;
-    tile_wrap.flex_basis = Dim::px(0.0);
-    tile_wrap.min_width = Dim::px(0.0);
+    let action_key = WelcomeActionDecoder::quick_action_key(action_idx);
+    let mut tile_desc = RawNodeDesc::container()
+        .row()
+        .align(Align::Center)
+        .padding(Edges::ltrb(17.0, 12.0, 14.0, 12.0))
+        .gap(12.0)
+        .radius(CornerRole::Card.base_radius())
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    tile_desc.flex_grow = 1.0;
+    tile_desc.flex_basis = Dim::px(0.0);
+    tile_desc.min_width = Dim::px(0.0);
+    tile_desc.min_height = Dim::px(64.0);
+    if !action.disabled {
+        tile_desc = tile_desc.flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+    }
 
-    row.container(tile_wrap_key, tile_wrap, |slot| {
-        if let Some(icon) = action.icon {
-            slot.shell_icon(
-                mix_key(tile_wrap_key, 0x01),
-                ShellIconDesc::new(icon).size(16.0),
-            );
+    row.unscoped(|ui| {
+        ui.declare_semantic(action_key, Role::Button, &action.title);
+        ui.container(action_key, tile_desc, |tile| {
+            if let Some(icon) = action.icon {
+                let mut icon_box = RawNodeDesc::container()
+                    .row()
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .width(Dim::px(28.0))
+                    .height(Dim::px(28.0))
+                    .radius(CornerRole::Control.base_radius())
+                    .fill_token(u32::from(Token::SURFACE.raw()));
+                icon_box.flex_shrink = 0.0;
+                tile.container(mix_key(action_key, 0x01), icon_box, |slot| {
+                    slot.shell_icon(mix_key(action_key, 0x02), ShellIconDesc::new(icon).size(16.0));
+                });
+            }
+
+            let mut text_col = RawNodeDesc::container().column().gap(2.0);
+            text_col.flex_grow = 1.0;
+            text_col.min_width = Dim::px(0.0);
+            tile.container(mix_key(action_key, 0x03), text_col, |tc| {
+                tc.text_primary(
+                    mix_key(action_key, 0x04),
+                    &action.title,
+                    typography::font_size::BODY,
+                    typography::weight::SEMIBOLD,
+                );
+                if let Some(sub) = &action.subtitle {
+                    if !sub.is_empty() {
+                        tc.text_muted_wrap(
+                            mix_key(action_key, 0x05),
+                            sub,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                    }
+                }
+            });
+        });
+    });
+}
+
+
+/// 渲染向导当前步骤顶部标题与副标题。
+fn render_wizard_step_header(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    step_idx: usize,
+    step: &WelcomeStep,
+    is_narrow: bool,
+) {
+    let hdr_key = mix_key(root_key, 0x5745_6100 + step_idx as u64);
+    let mut hdr_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .gap(4.0);
+    hdr_desc.flex_shrink = 0.0;
+    hdr_desc.min_width = Dim::px(0.0);
+
+    col.container(hdr_key, hdr_desc, |hdr| {
+        hdr.text_primary(
+            mix_key(hdr_key, 0x01),
+            &step.title,
+            if is_narrow {
+                typography::font_size::TITLE
+            } else {
+                typography::font_size::TITLE_LARGE
+            },
+            typography::weight::SEMIBOLD,
+        );
+        if let Some(sub) = &step.subtitle {
+            if !sub.is_empty() {
+                hdr.text_muted_wrap(
+                    mix_key(hdr_key, 0x02),
+                    sub,
+                    TextStyle::sized(typography::font_size::BODY),
+                );
+            }
         }
-        let label = match &action.subtitle {
-            Some(sub) if !sub.is_empty() => format!("{} — {sub}", action.title),
-            _ => action.title.clone(),
-        };
-        let desc = ButtonDesc::new(Rect::ZERO, label)
-            .with_variant(ButtonVariant::Secondary)
-            .left_align()
-            .with_accessible_name(action.title.clone());
-        let action_key = WelcomeActionDecoder::quick_action_key(action_idx);
-        slot.unscoped(|ui| {
-            ui.button(action_key, desc);
+    });
+}
+
+/// 渲染向导当前步骤亮点摘要卡片条。
+fn render_wizard_highlights(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    step_idx: usize,
+    highlights: &[String],
+) {
+    if highlights.is_empty() {
+        return;
+    }
+    let hl_key = mix_key(root_key, 0x5745_6200 + step_idx as u64);
+    let mut hl_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .gap(4.0);
+    hl_desc.flex_shrink = 0.0;
+    hl_desc.min_width = Dim::px(0.0);
+
+    col.container(hl_key, hl_desc, |list| {
+        for (idx, item) in highlights.iter().enumerate() {
+            let item_key = mix_key(hl_key, 0x10 + idx as u64);
+            let mut card_desc = RawNodeDesc::container()
+                .row()
+                .align(Align::Center)
+                .width(Dim::percent(100.0))
+                .padding(Edges::xy(16.0, 12.0))
+                .radius(CornerRole::Card.base_radius())
+                .fill_token(u32::from(Token::CARD_BG.raw()))
+                .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+            card_desc.flex_shrink = 0.0;
+            card_desc.min_width = Dim::px(0.0);
+            list.container(item_key, card_desc, |c| {
+                c.text_primary(
+                    mix_key(item_key, 0x01),
+                    item,
+                    typography::font_size::BODY,
+                    typography::weight::REGULAR,
+                );
+            });
+        }
+    });
+}
+
+/// 渲染向导当前步骤底部说明与可选附加链接。
+fn render_wizard_step_note(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    step_idx: usize,
+    step: &WelcomeStep,
+) {
+    if step.footer_note.is_none() && step.extra_link.is_none() {
+        return;
+    }
+    let note_key = mix_key(root_key, 0x5745_6300 + step_idx as u64);
+    let mut note_desc = RawNodeDesc::container()
+        .row()
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+        .width(Dim::percent(100.0))
+        .gap(10.0);
+    note_desc.flex_shrink = 0.0;
+    note_desc.min_width = Dim::px(0.0);
+
+    col.container(note_key, note_desc, |row| {
+        if let Some(note) = &step.footer_note {
+            if !note.is_empty() {
+                row.text_muted_wrap(
+                    mix_key(note_key, 0x01),
+                    note,
+                    TextStyle::sized(typography::font_size::CAPTION),
+                );
+            }
+        }
+        if let Some(link) = &step.extra_link {
+            let link_key = WelcomeActionDecoder::step_extra_link_key(step_idx);
+            row.unscoped(|ui| {
+                ui.button(
+                    link_key,
+                    ButtonDesc::new(Rect::ZERO, link.label.clone())
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_size(ButtonSize::Sm),
+                );
+            });
+        }
+    });
+}
+
+/// 渲染统一向导底栏：左侧「跳过引导」（末步隐藏）+ 居中 `PipsPager` 圆点与 `1 / N` + 右侧「上一步 / 下一步 / 开始使用」。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "wizard footer renderer takes step indices, model, strings, and hooks explicitly"
+)]
+fn render_wizard_footer(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    model: &WelcomePageModel,
+    step_idx: usize,
+    total_steps: usize,
+    strings: &WelcomeStrings,
+    is_narrow: bool,
+    hooks: &mut dyn WelcomeRenderHooks,
+) {
+    let footer_key = mix_key(root_key, 0x5745_5000);
+    let mut divider_desc = RawNodeDesc::container()
+        .width(Dim::percent(100.0))
+        .height(Dim::px(1.0))
+        .fill_token(u32::from(Token::DIVIDER.raw()));
+    divider_desc.flex_shrink = 0.0;
+    col.container(mix_key(footer_key, 0x01), divider_desc, |_| {});
+
+    let is_first = step_idx == 0;
+    let is_last = step_idx + 1 >= total_steps;
+
+    let mut footer_desc = if is_narrow {
+        RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(10.0)
+    } else {
+        RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .gap(12.0)
+    };
+    footer_desc.flex_shrink = 0.0;
+    footer_desc.min_width = Dim::px(0.0);
+
+    col.container(footer_key, footer_desc, |footer| {
+        // 左侧：「跳过引导」（末步隐藏；末步时若启用 show_on_startup_visible 则展示复选框）。
+        let mut left_desc = RawNodeDesc::container()
+            .row()
+            .align(Align::Center)
+            .gap(8.0);
+        left_desc.flex_shrink = 0.0;
+        footer.container(mix_key(footer_key, 0x10), left_desc, |left| {
+            if !is_last && model.footer.secondary_action_id.is_some() {
+                let skip_label = model
+                    .footer
+                    .secondary_action_label
+                    .as_deref()
+                    .unwrap_or(strings.skip_label.as_ref());
+                left.unscoped(|ui| {
+                    ui.button(
+                        WELCOME_SECONDARY_ACTION_KEY,
+                        ButtonDesc::new(Rect::ZERO, skip_label)
+                            .with_variant(ButtonVariant::Subtle),
+                    );
+                });
+            } else if is_last && model.footer.show_on_startup_visible {
+                let label = model
+                    .footer
+                    .show_on_startup_label
+                    .as_deref()
+                    .unwrap_or(strings.show_on_startup_label.as_ref());
+                left.unscoped(|ui| {
+                    ui.checkbox(
+                        WELCOME_SHOW_ON_STARTUP_KEY,
+                        CheckboxDesc::new(Rect::ZERO, label)
+                            .with_checked(model.footer.show_on_startup),
+                    );
+                });
+            }
+            hooks.render_footer_extra(left);
+        });
+
+        // 居中：`PipsPager` 圆点指示器 + 克制 `1 / N` 步骤计数。
+        let mut center_desc = RawNodeDesc::container()
+            .row()
+            .align(Align::Center)
+            .gap(8.0);
+        center_desc.flex_shrink = 0.0;
+        footer.container(mix_key(footer_key, 0x30), center_desc, |center| {
+            let pager_key = mix_key(footer_key, 0x31);
+            let pager_desc = PaginationDesc::new(Rect::ZERO, total_steps, step_idx + 1)
+                .with_style(PaginationStyle::Dots);
+            center.unscoped(|ui| {
+                ui.add(pager_key, pager_desc);
+            });
+            center.text_muted(
+                mix_key(footer_key, 0x32),
+                format!("{} / {}", step_idx + 1, total_steps),
+                typography::font_size::CAPTION,
+            );
+        });
+
+        // 右侧：「上一步」（首步隐藏）+ Primary「下一步 / 开始使用」。
+        let mut right_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
+        right_desc.flex_shrink = 0.0;
+        footer.container(mix_key(footer_key, 0x20), right_desc, |right| {
+            if model.footer.show_close_button {
+                right.unscoped(|ui| {
+                    ui.button(
+                        WELCOME_CLOSE_BUTTON_KEY,
+                        ButtonDesc::new(Rect::ZERO, strings.close_label.as_ref())
+                            .with_variant(ButtonVariant::Subtle),
+                    );
+                });
+            }
+            if !is_first {
+                right.unscoped(|ui| {
+                    ui.button(
+                        WELCOME_WIZARD_PREV_KEY,
+                        ButtonDesc::new(Rect::ZERO, strings.back_label.as_ref())
+                            .with_variant(ButtonVariant::Secondary),
+                    );
+                });
+            }
+            if is_last {
+                let finish_label = model
+                    .footer
+                    .primary_action_label
+                    .as_deref()
+                    .unwrap_or(strings.finish_label.as_ref());
+                right.unscoped(|ui| {
+                    ui.button(
+                        WELCOME_WIZARD_FINISH_KEY,
+                        ButtonDesc::new(Rect::ZERO, finish_label)
+                            .with_variant(ButtonVariant::Primary),
+                    );
+                });
+            } else {
+                right.unscoped(|ui| {
+                    ui.button(
+                        WELCOME_WIZARD_NEXT_KEY,
+                        ButtonDesc::new(Rect::ZERO, strings.next_label.as_ref())
+                            .with_variant(ButtonVariant::Primary),
+                    );
+                });
+            }
         });
     });
 }
