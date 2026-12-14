@@ -919,6 +919,8 @@ impl<A: Application> WindowedRunner<A> {
             effective_scale: self.runtime.context().effective_scale(),
             visible: self.residency.is_visible(),
             click_through: false,
+            accepts_dock_drop: self.residency.is_visible()
+                && self.runtime.runtime_accepts_dock_drop(),
         }]
     }
 

@@ -58,8 +58,23 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 
 ## Consequences
 
-- 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
-- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1448（#1449, #1450, #1451, #1452）。
+- 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、实体拒收窗、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
+- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）。
+
+## 修订说明（Spec #1438）
+
+当多窗应用中的某个实体窗口处于不透明窗口级内容覆盖层（`WindowContentOverlay`）、系统全屏或宿主显式禁入态（如模态阻断态）时，若其仍被跨窗停靠命中或被简单排除出 Z 序探针而导致穿透命中后方正常窗口，会造成拖拽目标误判甚至静默吞并窗口。为此补充以下三项强制契约：
+
+1. **窗口级停靠准入原语与单一有效真源**：
+   - `AppRuntime` / `AppContext` 新增公开通用原语 `set_dock_drop_enabled(bool)` / `dock_drop_enabled()`（默认 `true`），`MultiWindowCoordinator` 以 `effective_accepts_dock_drop(slot)` 作为单一有效准入真源：同时要求窗口可命中（可见、非点击穿透、非幽灵窗、非原生弹窗）、`dock_drop_enabled() == true`、未激活不透明背景遮挡的 `WindowContentOverlay` 且未处于系统全屏态。
+   - `WindowGeometry`、`WorkspaceWindowDescriptor` 与 `LiveWindowEntry` 统一透出 `accepts_dock_drop: bool` 字段，`MultiWindowWorkspaceHost` 同步暴露 `set_window_accepts_dock_drop` / `window_accepts_dock_drop`，确保多窗几何快照与实时停靠引擎共享一致的准入视图。
+2. **实体拒收窗 OS Z 序与 MRU 不穿透短路**：
+   - 满足基础可命中条件但 `accepts_dock_drop == false` 的窗口定义为**实体拒收窗（Non-Dockable Opaque Window）**。
+   - 在 `MultiWindowCoordinator` 与 `WorkspaceDragCoordinator`（`resolve_os_topmost_hint_with_probe` 与 `compute_live_tab_drag_os_hint`）中，实体拒收窗句柄既**不加入** `ZOrderProbeFilter::excluded_hwnds`，也**不加入** `app_target_hwnds`；即使可停靠目标窗句柄集为空，只要存在未被排除的实体拒收窗句柄，仍必须执行 OS 顶层 Z 序探测。
+   - 当 OS 探针命中实体拒收窗，或在 Wayland / 无头环境的 MRU / 顶到底顺序回退扫描中首个覆盖光标的实体窗为拒收窗时，必须立即短路为 `OsTopmostWindowHint::OccludedOrExternal` / `None`（自由空间），绝不生成停靠候选、绝不触发无预览实时试停靠，且绝不穿透命中位于其后方的正常窗口。
+3. **拖拽进行中禁入态翻转清理与提交二次校验不变量**：
+   - 实时停靠拖拽进行中（含指针静止悬停期间），一旦当前试停目标窗口的 `accepts_dock_drop` 翻转为 `false`（经 `LiveTabDragSession::set_window_accepts_dock_drop` / `WorkspaceDragCoordinator::set_live_window_accepts_dock_drop` / `MultiWindowWorkspaceHost::set_window_accepts_dock_drop`），立即回退该窗口的试停拓扑、清除 `hover_indicator` 并复显拆出活窗。
+   - `LiveTabDragSession::commit` 最终提交前必须二次校验当前活跃试停目标窗的 `accepts_dock_drop`；若已失效，强制回退试停并复显拆出活窗，降级为独立窗口原地提交（`CommittedInPlace`），杜绝竞态下的静默吞并。
 
 ## 修订说明（Spec #1448）
 

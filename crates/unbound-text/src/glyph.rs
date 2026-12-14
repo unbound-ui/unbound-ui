@@ -587,6 +587,8 @@ impl GlyphCache {
         if let Some(engine) = engine {
             engine.apply_settings(&self.settings, settings);
         }
+        // 回退生效时同步已解析的后端，避免 settings.raster_backend 与实际 self.backend 分裂。
+        resolved_settings.raster_backend = self.backend;
         self.settings = resolved_settings;
         tier
     }
