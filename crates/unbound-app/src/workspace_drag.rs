@@ -528,6 +528,8 @@ pub struct WorkspaceWindowDescriptor {
     pub metrics: SnapshotLayoutMetrics,
     /// 可选的 OS 原生窗口句柄（Windows `HWND` / X11 `Window`，供 OS Z 序短路校验）。
     pub native_handle: Option<isize>,
+    /// 当前窗口是否接受停靠落点（默认为 `true`；为 `false` 时作为实体拒收窗阻断穿透）。
+    pub accepts_dock_drop: bool,
 }
 
 impl WorkspaceWindowDescriptor {
@@ -547,6 +549,7 @@ impl WorkspaceWindowDescriptor {
             workspace,
             metrics,
             native_handle: None,
+            accepts_dock_drop: true,
         }
     }
 
@@ -554,6 +557,13 @@ impl WorkspaceWindowDescriptor {
     #[must_use]
     pub const fn with_native_handle(mut self, native_handle: Option<isize>) -> Self {
         self.native_handle = native_handle;
+        self
+    }
+
+    /// 设置当前窗口是否接受停靠落点（`false` 时不生成停靠候选且阻断后方窗穿透）。
+    #[must_use]
+    pub const fn with_accepts_dock_drop(mut self, accepts_dock_drop: bool) -> Self {
+        self.accepts_dock_drop = accepts_dock_drop;
         self
     }
 
@@ -568,6 +578,7 @@ impl WorkspaceWindowDescriptor {
             self.metrics,
         )
         .with_native_handle(self.native_handle)
+        .with_accepts_dock_drop(self.accepts_dock_drop)
     }
 }
 
@@ -1432,13 +1443,16 @@ impl WorkspaceDragCoordinator {
             }
         }
         let mut candidate_handles = Vec::new();
+        let mut opaque_reject_handles = Vec::new();
         for entry in session.windows() {
             if detached_win_id == Some(entry.window_id) || hidden_ids.contains(&entry.window_id) {
                 if let Some(h) = entry.native_handle {
                     extra_excluded.push(h);
                 }
-            } else {
+            } else if entry.accepts_dock_drop {
                 candidate_handles.push((entry.window_id, entry.native_handle));
+            } else {
+                opaque_reject_handles.push(entry.native_handle);
             }
         }
         resolve_os_topmost_hint_with_probe(
@@ -1446,6 +1460,7 @@ impl WorkspaceDragCoordinator {
             excluded_native_handles,
             cursor,
             &candidate_handles,
+            &opaque_reject_handles,
             &extra_excluded,
         )
     }
@@ -1541,6 +1556,17 @@ impl WorkspaceDragCoordinator {
     #[must_use]
     pub fn live_tab_drag_session(&self) -> Option<&LiveTabDragSession> {
         self.live_tab_drag.as_ref()
+    }
+
+    /// 在活跃实时停靠拖拽会话期间动态更新指定窗口的停靠准入状态；
+    /// 若该窗口正作为实时试停目标且翻转为禁入态，立即回退试停并返回变更步骤。
+    pub fn set_live_window_accepts_dock_drop(
+        &mut self,
+        window_id: WorkspaceWindowId,
+        accepts_dock_drop: bool,
+    ) -> Option<LiveTabDragStep> {
+        let session = self.live_tab_drag.as_mut()?;
+        session.set_window_accepts_dock_drop(window_id, accepts_dock_drop)
     }
 
     /// 返回当前实时停靠拖拽阶段。
@@ -1873,11 +1899,16 @@ pub enum WorkspaceDragStartError {
 }
 
 /// 使用给定 `PlatformDragProbe` 与排除句柄集解析当前指针下的 OS 顶层窗口约束提示。
+///
+/// 实体拒收窗句柄（`opaque_reject_handles`）既不加入 `excluded_hwnds`，也不加入 `app_target_hwnds`：
+/// 即使可停靠目标窗句柄集为空，只要存在未被排除的实体拒收窗句柄，仍必须执行 OS 顶层探测，
+/// 命中实体拒收窗时短路返回 [`OsTopmostWindowHint::OccludedOrExternal`]，绝不穿透后方窗口。
 fn resolve_os_topmost_hint_with_probe(
     drag_probe: &dyn PlatformDragProbe,
     base_excluded: &[isize],
     cursor: Point2D,
     candidate_handles: &[(WorkspaceWindowId, Option<isize>)],
+    opaque_reject_handles: &[Option<isize>],
     extra_excluded: &[isize],
 ) -> OsTopmostWindowHint {
     let mut filter = ZOrderProbeFilter::for_current_process();
@@ -1890,7 +1921,11 @@ fn resolve_os_topmost_hint_with_probe(
             filter.app_target_hwnds.push(h);
         }
     }
-    if filter.app_target_hwnds.is_empty() {
+    let has_probeable_opaque_reject = opaque_reject_handles
+        .iter()
+        .flatten()
+        .any(|&h| !filter.is_excluded(h));
+    if filter.app_target_hwnds.is_empty() && !has_probeable_opaque_reject {
         return OsTopmostWindowHint::Unconstrained;
     }
     let screen_pt = (cursor.x.round() as i32, cursor.y.round() as i32);

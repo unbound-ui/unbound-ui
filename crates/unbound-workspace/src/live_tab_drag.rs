@@ -58,10 +58,12 @@ pub struct LiveWindowEntry {
     pub workspace: Workspace,
     /// 窗口布局度量（标签栏高度与嵌套内缩）。
     pub metrics: SnapshotLayoutMetrics,
+    /// 当前窗口是否接受停靠落点（默认为 `true`；为 `false` 时作为实体拒收窗阻断穿透）。
+    pub accepts_dock_drop: bool,
 }
 
 impl LiveWindowEntry {
-    /// 构造常规窗口条目（默认 `normal_bounds == bounds`，`native_handle == None`）。
+    /// 构造常规窗口条目（默认 `normal_bounds == bounds`，`native_handle == None`，`accepts_dock_drop == true`）。
     #[must_use]
     pub fn new(
         window_id: WindowId,
@@ -78,7 +80,15 @@ impl LiveWindowEntry {
             normal_bounds: bounds,
             workspace,
             metrics,
+            accepts_dock_drop: true,
         }
+    }
+
+    /// 显式设置当前窗口是否接受停靠落点（`false` 时不触发实时试停靠且阻断后方窗穿透）。
+    #[must_use]
+    pub const fn with_accepts_dock_drop(mut self, accepts_dock_drop: bool) -> Self {
+        self.accepts_dock_drop = accepts_dock_drop;
+        self
     }
 
     /// 显式绑定原生平台窗口句柄（如 Win32 `HWND`）。
@@ -1503,11 +1513,17 @@ impl LiveTabDragSession {
 
         // 3. 若当前已激活目标窗实时试停，优先校验标签栏 0ms 吸回与 12dp 退出滞回带（防自反馈振荡）。
         if let Some(active) = self.active_live_dock.clone() {
-            let os_allows_active = match self.os_topmost_hint {
-                OsTopmostWindowHint::Unconstrained => true,
-                OsTopmostWindowHint::AppWindow(wid) => wid == active.indicator.target_window_id,
-                OsTopmostWindowHint::OccludedOrExternal => false,
-            };
+            let target_accepts = self
+                .windows
+                .iter()
+                .find(|w| w.window_id == active.indicator.target_window_id)
+                .is_some_and(|w| w.accepts_dock_drop);
+            let os_allows_active = target_accepts
+                && match self.os_topmost_hint {
+                    OsTopmostWindowHint::Unconstrained => true,
+                    OsTopmostWindowHint::AppWindow(wid) => wid == active.indicator.target_window_id,
+                    OsTopmostWindowHint::OccludedOrExternal => false,
+                };
             if os_allows_active {
                 // 标签栏磁吸带 0ms 优先响应。
                 if !alt_held
@@ -1933,13 +1949,23 @@ impl LiveTabDragSession {
             OsTopmostWindowHint::AppWindow(target_wid) => self
                 .windows
                 .iter()
-                .find(|w| w.window_id == target_wid && matches_window(w))
+                .find(|w| w.window_id == target_wid && w.accepts_dock_drop && matches_window(w))
                 .map(|w| w.window_id),
-            OsTopmostWindowHint::Unconstrained => self
-                .windows
-                .iter()
-                .find(|w| matches_window(w))
-                .map(|w| w.window_id),
+            OsTopmostWindowHint::Unconstrained => {
+                // 优先按顶到底序检查物理矩形覆盖光标的实体窗：若顶层实体窗拒收停靠，
+                // 立即短路返回 None，绝不穿透命中其后方的正常窗口。
+                if let Some(top_opaque) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.window_id != skip_window_id && w.bounds.contains(cursor))
+                {
+                    return top_opaque.accepts_dock_drop.then_some(top_opaque.window_id);
+                }
+                self.windows
+                    .iter()
+                    .find(|w| w.accepts_dock_drop && matches_window(w))
+                    .map(|w| w.window_id)
+            }
         }
     }
 
@@ -2662,7 +2688,108 @@ impl LiveTabDragSession {
     /// 试停期间不压入撤销栈；仅在此处对产生拓扑变化的目标窗口压入恰好 1 条原子撤销记录，
     /// 并在清空内部隐藏集合前将所有仍处于隐藏态且非最终激活窗的窗口权威导出至
     /// [`LiveTabDragStep::destroyed_windows`]。
+    /// 动态更新会话中指定窗口的停靠准入状态；若当前正处于该窗口的实时试停态或悬停态
+    /// 且准入翻转为 `false`，立即回退试停拓扑、清除悬停指示并复显拆出活窗，避免指针静止期间残留误停靠。
+    pub fn set_window_accepts_dock_drop(
+        &mut self,
+        window_id: WindowId,
+        accepts_dock_drop: bool,
+    ) -> Option<LiveTabDragStep> {
+        for entry in &mut self.windows {
+            if entry.window_id == window_id {
+                entry.accepts_dock_drop = accepts_dock_drop;
+            }
+        }
+        for entry in &mut self.hidden_windows {
+            if entry.window_id == window_id {
+                entry.accepts_dock_drop = accepts_dock_drop;
+            }
+        }
+        if accepts_dock_drop {
+            return None;
+        }
+        let active_matches = self
+            .active_live_dock
+            .as_ref()
+            .is_some_and(|a| a.indicator.target_window_id == window_id);
+        let hover_matches = matches!(
+            self.phase.as_ref(),
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                hover_indicator: Some(ind),
+                ..
+            }) if ind.target_window_id == window_id
+        );
+        if !active_matches && !hover_matches {
+            if self
+                .frozen_target
+                .as_ref()
+                .is_some_and(|f| f.window_id == window_id)
+            {
+                self.frozen_target = None;
+                self.pending_dwell = None;
+            }
+            return None;
+        }
+        let mut shown_windows = Vec::new();
+        if active_matches {
+            self.revert_active_live_dock(&mut shown_windows);
+        }
+        self.frozen_target = None;
+        self.pending_dwell = None;
+        if let Some(LiveTabDragPhase::DetachedLiveWindow {
+            live_window_id,
+            group_id,
+            slot_id,
+            window_bounds,
+            is_ephemeral_window,
+            ..
+        }) = self.phase.clone()
+        {
+            let next_phase = LiveTabDragPhase::DetachedLiveWindow {
+                live_window_id,
+                group_id,
+                slot_id,
+                window_bounds,
+                is_ephemeral_window,
+                hover_indicator: None,
+            };
+            self.phase = Some(next_phase.clone());
+            let mut step = LiveTabDragStep::new(
+                LiveTabDragAction::MovedLiveWindow {
+                    window_id: live_window_id,
+                    new_bounds: window_bounds,
+                    indicator: None,
+                },
+                Some(next_phase),
+                Vec::new(),
+            );
+            step.shown_windows = shown_windows;
+            return Some(step);
+        }
+        None
+    }
+
     pub fn commit(&mut self) -> Result<LiveTabDragStep, LiveTabDragError> {
+        // 提交前二次校验：若当前活跃实时试停的目标窗已切入禁入态，强制回退试停并复显拆出活窗，
+        // 降级为独立窗口提交，绝不误合并进拒收窗口。
+        let mut reverted_shown_windows = Vec::new();
+        if let Some(active) = self.active_live_dock.as_ref() {
+            let target_accepts = self
+                .windows
+                .iter()
+                .find(|w| w.window_id == active.indicator.target_window_id)
+                .is_some_and(|w| w.accepts_dock_drop);
+            if !target_accepts {
+                self.revert_active_live_dock(&mut reverted_shown_windows);
+                if let Some(LiveTabDragPhase::DetachedLiveWindow {
+                    hover_indicator, ..
+                }) = self.phase.as_mut()
+                {
+                    *hover_indicator = None;
+                }
+            }
+        }
+
         let Some(phase) = self.phase.take() else {
             return Ok(LiveTabDragStep::new(
                 LiveTabDragAction::None,
@@ -2767,6 +2894,7 @@ impl LiveTabDragSession {
                     None,
                     Vec::new(),
                 );
+                step.shown_windows = reverted_shown_windows;
                 step.destroyed_windows = collect_destroyed(live_window_id);
                 step.cloned_content_origins = cloned_content_origins;
                 Ok(step)

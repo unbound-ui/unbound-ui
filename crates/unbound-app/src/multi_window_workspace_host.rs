@@ -44,6 +44,7 @@ struct ManagedWorkspaceWindow {
     bounds: LayoutRect,
     visible: bool,
     native_handle: Option<isize>,
+    accepts_dock_drop: bool,
     is_ephemeral: bool,
     z_order: u64,
 }
@@ -158,6 +159,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 bounds,
                 visible: true,
                 native_handle: None,
+                accepts_dock_drop: true,
                 is_ephemeral: false,
                 z_order,
             },
@@ -638,6 +640,43 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
     // 内部编排辅助方法
     // ========================================================================
 
+    /// 设置指定受管窗口是否接受停靠落点；若当前正处于活跃拖拽且该窗为试停目标，立即回退试停。
+    pub fn set_window_accepts_dock_drop(
+        &mut self,
+        window_id: WorkspaceWindowId,
+        accepts_dock_drop: bool,
+    ) -> bool {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return false;
+        };
+        win.accepts_dock_drop = accepts_dock_drop;
+        let maybe_reconcile = if let Ok(mut coord) = self.drag_coordinator.lock() {
+            coord
+                .set_live_window_accepts_dock_drop(window_id, accepts_dock_drop)
+                .map(|step| {
+                    let entries = coord
+                        .live_tab_drag_session()
+                        .map(|s| s.windows().to_vec())
+                        .unwrap_or_default();
+                    (step, entries)
+                })
+        } else {
+            None
+        };
+        if let Some((step, entries)) = maybe_reconcile {
+            self.apply_step_and_entries(&step, &entries);
+        }
+        true
+    }
+
+    /// 查询指定受管窗口当前是否接受停靠落点。
+    #[must_use]
+    pub fn window_accepts_dock_drop(&self, window_id: WorkspaceWindowId) -> bool {
+        self.windows
+            .get(&window_id)
+            .is_some_and(|w| w.accepts_dock_drop)
+    }
+
     fn build_live_window_entries_top_to_bottom(&self) -> Vec<LiveWindowEntry> {
         let mut visible: Vec<&ManagedWorkspaceWindow> =
             self.windows.values().filter(|w| w.visible).collect();
@@ -648,6 +687,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 w.shell
                     .live_window_entry(w.bounds)
                     .with_native_handle(w.native_handle)
+                    .with_accepts_dock_drop(w.accepts_dock_drop)
             })
             .collect()
     }
@@ -727,6 +767,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                             bounds: *new_window_bounds,
                             visible: true,
                             native_handle: None,
+                            accepts_dock_drop: true,
                             is_ephemeral: true,
                             z_order,
                         },

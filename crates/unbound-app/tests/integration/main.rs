@@ -54,6 +54,7 @@ mod keyboard_p1_28_controls;
 mod layout_runtime;
 mod marquee;
 mod media_transport_controls;
+mod multi_window_dock_drop_eligibility;
 mod multi_window_ghost_purpose;
 mod notice_family_copy_and_center;
 mod offscreen_harness;

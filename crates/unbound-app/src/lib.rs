@@ -2264,6 +2264,8 @@ pub struct AppContext {
     all_window_geometries: Arc<Vec<WindowGeometry>>,
     /// 当前运行期缓存的多显示器物理工作区与 DPI 缩放快照。
     monitor_work_areas: Arc<Vec<unbound_platform::MonitorWorkArea>>,
+    /// 当前窗口是否显式允许作为跨窗停靠拖拽的落点目标（默认 `true`）。
+    dock_drop_enabled: bool,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
     scroll_commands: Vec<ScrollCommand>,
     /// 与运行时共享的托管系统托盘宿主（供 `init` / `reduce` 直接挂载与更新托盘）。
@@ -2473,6 +2475,7 @@ impl AppContext {
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
             monitor_work_areas: Arc::new(Vec::new()),
+            dock_drop_enabled: true,
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
             window_close_policy: WindowClosePolicy::default(),
@@ -4749,6 +4752,17 @@ impl AppContext {
     #[must_use]
     pub fn all_window_geometries(&self) -> &[WindowGeometry] {
         &self.all_window_geometries
+    }
+
+    /// 设置当前窗口是否显式允许作为跨窗停靠拖拽的落点目标（默认 `true`）。
+    pub fn set_dock_drop_enabled(&mut self, enabled: bool) {
+        self.dock_drop_enabled = enabled;
+    }
+
+    /// 返回当前窗口是否显式允许作为跨窗停靠拖拽的落点目标（默认 `true`）。
+    #[must_use]
+    pub const fn dock_drop_enabled(&self) -> bool {
+        self.dock_drop_enabled
     }
 
     /// 返回当前运行期缓存的多显示器物理工作区与 DPI 缩放快照（供多屏混合 DPI 场景直通 `DragDpiConverter::from_monitors`）。
@@ -24574,6 +24588,25 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn all_window_geometries(&self) -> &[WindowGeometry] {
         self.ctx.all_window_geometries()
+    }
+
+    /// 设置当前窗口是否显式允许作为跨窗停靠拖拽的落点目标（默认 `true`）。
+    pub fn set_dock_drop_enabled(&mut self, enabled: bool) {
+        self.ctx.set_dock_drop_enabled(enabled);
+    }
+
+    /// 返回当前窗口是否显式允许作为跨窗停靠拖拽的落点目标（默认 `true`）。
+    #[must_use]
+    pub const fn dock_drop_enabled(&self) -> bool {
+        self.ctx.dock_drop_enabled()
+    }
+
+    /// 返回当前窗口运行时综合停靠准入状态（显式允许、无不透明覆盖层遮挡且非全屏）。
+    #[must_use]
+    pub fn runtime_accepts_dock_drop(&self) -> bool {
+        self.dock_drop_enabled()
+            && !self.window_content_overlay().is_occluding_background()
+            && !self.is_fullscreen()
     }
 
     /// Hit-tests all visible, non-click-through windows in this process at physical screen coordinates.

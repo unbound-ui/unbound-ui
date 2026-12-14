@@ -1248,6 +1248,8 @@ pub struct WindowGeometry {
     pub visible: bool,
     /// Whether the window ignores pointer hit-testing (`click_through`).
     pub click_through: bool,
+    /// 当前窗口是否有效接受跨窗停靠落点（综合可见性、非穿透/非幽灵、显式开关、不透明覆盖层与全屏态）。
+    pub accepts_dock_drop: bool,
 }
 
 impl WindowGeometry {
@@ -1737,6 +1739,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
+        let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
         let _ = ctx.runtime.tick(dt);
         // 使用无 GPU 消费方的逻辑帧推进，将字形/图标/纹理上传批次暂存至 `deferred_*`，
         // 避免随后离屏 `render_window` 调用 `runtime.frame(0.0)` 时因图集脏块已被吞掉而缺字。
@@ -1744,6 +1747,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if !report.atlas_uploads.is_empty() {
             let uploads = core::mem::take(&mut report.atlas_uploads);
             ctx.runtime.requeue_atlas_uploads(uploads);
+        }
+        let now_accepts = ctx.runtime.runtime_accepts_dock_drop();
+        if now_accepts != prev_accepts {
+            self.geometries_dirty = true;
         }
         Some((before_render_dirty, report))
     }
@@ -2173,10 +2180,44 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(target_ctx) = self.registry.get_mut(id) else {
             return false;
         };
+        let changed = target_ctx.runtime.is_fullscreen() != fullscreen;
         target_ctx.runtime.sync_window_fullscreen(fullscreen);
         let sync = self.pending_floating_live_syncs.entry(id).or_default();
         sync.fullscreen = Some(fullscreen);
+        if changed {
+            self.geometries_dirty = true;
+        }
         true
+    }
+
+    /// 查询指定窗口当前是否显式允许作为跨窗停靠拖拽的落点目标。
+    #[must_use]
+    pub fn dock_drop_enabled(&self, id: WindowId) -> bool {
+        self.registry
+            .get(id)
+            .is_some_and(|ctx| ctx.runtime.dock_drop_enabled())
+    }
+
+    /// 设置指定窗口是否显式允许作为跨窗停靠拖拽的落点目标，并在状态变化时标脏几何快照。
+    pub fn set_dock_drop_enabled(&mut self, id: WindowId, enabled: bool) -> bool {
+        let Some(target_ctx) = self.registry.get_mut(id) else {
+            return false;
+        };
+        let changed = target_ctx.runtime.dock_drop_enabled() != enabled;
+        target_ctx.runtime.set_dock_drop_enabled(enabled);
+        if changed {
+            self.geometries_dirty = true;
+        }
+        true
+    }
+
+    /// 查询指定窗口当前是否满足有效跨窗停靠准入条件（单一真源）。
+    #[must_use]
+    pub fn accepts_dock_drop(&self, id: WindowId) -> bool {
+        self.registry
+            .iter()
+            .find(|slot| slot.id == id)
+            .is_some_and(|slot| self.effective_accepts_dock_drop(slot))
     }
 
     /// 查询指定浮窗当前生效的策略。
@@ -2261,6 +2302,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     effective_scale: slot.context.runtime.context().effective_scale(),
                     visible,
                     click_through,
+                    accepts_dock_drop: self.effective_accepts_dock_drop(slot),
                 }
             })
             .collect()
@@ -2538,9 +2580,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         visible && !click_through && role != WindowRole::Ghost
     }
 
+    /// 单一有效停靠准入真源：综合基础可命中性、显式准入开关、不透明覆盖层遮挡与系统全屏状态。
+    fn effective_accepts_dock_drop(&self, slot: &WindowSlot<Box<WindowContext<A>>>) -> bool {
+        self.is_window_dock_hittable(slot) && slot.context.runtime.runtime_accepts_dock_drop()
+    }
+
+    /// 判断除 `excluded_windows` 外是否存在至少一个具备 OS 句柄的实体可命中窗（含实体拒收窗）。
+    fn has_probeable_dock_hwnd(&self, excluded_windows: &[WindowId]) -> bool {
+        self.registry.iter().any(|slot| {
+            !excluded_windows.contains(&slot.id)
+                && self.is_window_dock_hittable(slot)
+                && slot.hwnd.is_some()
+        })
+    }
+
     /// 构造用于 OS 顶层窗口 Z 序探测的排除集与自有候选句柄过滤器。
     ///
-    /// 自动排除 `excluded_windows`、所有幽灵窗、原生弹窗以及不可见/点击穿透窗口。
+    /// 自动排除 `excluded_windows`、所有幽灵窗、原生弹窗以及不可见/点击穿透窗口；
+    /// 对于可见实体但不可停靠的窗口（实体拒收窗），既不加入 `excluded_hwnds` 也不加入
+    /// `app_target_hwnds`，确保 OS Z 序探测将其视为不透明遮挡并短路返回，绝不穿透后方窗口。
     #[must_use]
     pub fn build_z_order_probe_filter(&self, excluded_windows: &[WindowId]) -> ZOrderProbeFilter {
         let mut filter = ZOrderProbeFilter::for_current_process();
@@ -2551,8 +2609,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 if let Some(hwnd) = slot.hwnd {
                     filter.exclude_hwnd(hwnd);
                 }
-            } else if let Some(hwnd) = slot.hwnd {
-                filter.app_target_hwnds.push(hwnd);
+            } else if self.effective_accepts_dock_drop(slot) {
+                if let Some(hwnd) = slot.hwnd {
+                    filter.app_target_hwnds.push(hwnd);
+                }
             }
         }
         filter
@@ -2566,7 +2626,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         excluded_windows: &[WindowId],
     ) -> unbound_workspace::OsTopmostWindowHint {
         let filter = self.build_z_order_probe_filter(excluded_windows);
-        if filter.app_target_hwnds.is_empty() {
+        if filter.app_target_hwnds.is_empty() && !self.has_probeable_dock_hwnd(excluded_windows) {
             return unbound_workspace::OsTopmostWindowHint::Unconstrained;
         }
         let screen_pt = (
@@ -2579,9 +2639,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
         {
             ZOrderHitTarget::AppWindow { hwnd, .. } => {
                 if let Some(wid) = self.registry.window_id_by_hwnd(hwnd) {
-                    unbound_workspace::OsTopmostWindowHint::AppWindow(unbound_workspace::WindowId(
-                        wid.0,
-                    ))
+                    if !excluded_windows.contains(&wid) && self.accepts_dock_drop(wid) {
+                        unbound_workspace::OsTopmostWindowHint::AppWindow(
+                            unbound_workspace::WindowId(wid.0),
+                        )
+                    } else {
+                        unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
+                    }
                 } else {
                     unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
                 }
@@ -2620,7 +2684,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         excluded_windows: &[WindowId],
     ) -> Option<(WindowId, Vec2)> {
         let filter = self.build_z_order_probe_filter(excluded_windows);
-        if !filter.app_target_hwnds.is_empty() {
+        if !filter.app_target_hwnds.is_empty() || self.has_probeable_dock_hwnd(excluded_windows) {
             let screen_pt = (
                 screen_physical.x.round() as i32,
                 screen_physical.y.round() as i32,
@@ -2635,7 +2699,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         return None;
                     }
                     let slot = self.registry.iter().find(|s| s.id == target_id)?;
-                    if self.is_window_dock_hittable(slot)
+                    if self.effective_accepts_dock_drop(slot)
                         && slot
                             .context
                             .screen_bounds_physical()
@@ -2673,6 +2737,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .screen_bounds_physical()
                 .contains_point(screen_physical)
             {
+                // 实体拒收窗立即阻断穿透，绝不继续向下命中被遮挡的底层窗口。
+                if !self.effective_accepts_dock_drop(slot) {
+                    return None;
+                }
                 return Some((
                     slot.id,
                     slot.context.screen_physical_to_local(screen_physical),
@@ -2693,6 +2761,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .screen_bounds_physical()
                 .contains_point(screen_physical)
             {
+                if !self.effective_accepts_dock_drop(slot) {
+                    return None;
+                }
                 return Some((
                     slot.id,
                     slot.context.screen_physical_to_local(screen_physical),
@@ -5406,8 +5477,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         window.set_window_region(region.as_ref());
                     }
                     WindowCommand::SetFullscreen(fullscreen) => {
+                        let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
                         window.set_fullscreen(fullscreen);
                         ctx.runtime.sync_window_fullscreen(window.is_fullscreen());
+                        if ctx.runtime.runtime_accepts_dock_drop() != prev_accepts {
+                            self.geometries_dirty = true;
+                        }
                     }
                     WindowCommand::SetTaskbarProgress {
                         completed,
@@ -7570,8 +7645,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         } else if !maximized {
             ctx.set_normal_bounds(Some(ctx.outer_bounds));
         }
+        let prev_dock_accepts = ctx.runtime.runtime_accepts_dock_drop();
         ctx.runtime.context_mut().window_always_on_top = window.is_always_on_top();
         ctx.runtime.context_mut().window_fullscreen = window.is_fullscreen();
+        let dock_accepts_changed = ctx.runtime.runtime_accepts_dock_drop() != prev_dock_accepts;
         ctx.runtime
             .sync_supports_global_window_positioning(window.supports_global_window_positioning());
 
@@ -7616,6 +7693,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         };
         let theme_changed = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
+        if dock_accepts_changed {
+            self.geometries_dirty = true;
+        }
         self.sync_open_tray_menu_appearance(id, theme_changed);
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;

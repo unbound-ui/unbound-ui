@@ -291,26 +291,49 @@ fn runtime_text_render_backend_switching_and_invalidation() {
     let mut settings = runtime.text_settings().clone();
     settings.raster_backend = unbound_text::RasterBackend::Cosmic;
     let tier = runtime.apply_text_settings(&settings);
-    // Windows 默认后端为 DirectWrite，切换至 Cosmic 触发位图级失效；
-    // 非 Windows 默认后端本就是 Cosmic，重复应用无变更，改切相位档位验证位图级失效。
-    #[cfg(windows)]
-    {
+    let cosmic_available = unbound_text::TextCapabilities::probe()
+        .backend_status(unbound_text::RasterBackend::Cosmic)
+        .is_available();
+
+    if cosmic_available {
+        // Windows 默认后端为 DirectWrite，切换至 Cosmic 触发位图级失效；
+        // 非 Windows 默认后端本就是 Cosmic，重复应用无变更，改切相位档位验证位图级失效。
+        #[cfg(windows)]
+        {
+            assert_eq!(tier, unbound_text::InvalidationTier::Bitmap);
+            assert!(runtime.dirty().contains(unbound_app::DirtyFlags::ALL));
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(tier, unbound_text::InvalidationTier::None);
+            settings.phase_mode = unbound_text::PhaseMode::One;
+            let phase_tier = runtime.apply_text_settings(&settings);
+            assert_eq!(phase_tier, unbound_text::InvalidationTier::Bitmap);
+            assert!(runtime.dirty().contains(unbound_app::DirtyFlags::ALL));
+        }
+
+        let report = runtime.text_render_report();
+        assert_eq!(report.backend, unbound_text::RasterBackend::Cosmic);
+        assert_eq!(
+            runtime.text_settings().raster_backend,
+            unbound_text::RasterBackend::Cosmic
+        );
+    } else {
+        // 未编入 backend-swash（如 Windows 默认单 crate 构建）时，请求 Cosmic 应回退维持
+        // DirectWrite 且 settings 与 report 保持单源一致，再切相位档位验证位图级失效。
         assert_eq!(tier, unbound_text::InvalidationTier::Bitmap);
-        assert!(runtime.dirty().contains(unbound_app::DirtyFlags::ALL));
-    }
-    #[cfg(not(windows))]
-    {
-        assert_eq!(tier, unbound_text::InvalidationTier::None);
-        settings.phase_mode = unbound_text::PhaseMode::One;
-        let phase_tier = runtime.apply_text_settings(&settings);
+        let report = runtime.text_render_report();
+        assert_eq!(report.backend, unbound_text::RasterBackend::DirectWrite);
+        assert!(report.fallback_count > 0);
+        assert_eq!(
+            runtime.text_settings().raster_backend,
+            unbound_text::RasterBackend::DirectWrite
+        );
+
+        let mut phase_settings = runtime.text_settings().clone();
+        phase_settings.phase_mode = unbound_text::PhaseMode::One;
+        let phase_tier = runtime.apply_text_settings(&phase_settings);
         assert_eq!(phase_tier, unbound_text::InvalidationTier::Bitmap);
         assert!(runtime.dirty().contains(unbound_app::DirtyFlags::ALL));
     }
-
-    let report = runtime.text_render_report();
-    assert_eq!(report.backend, unbound_text::RasterBackend::Cosmic);
-    assert_eq!(
-        runtime.text_settings().raster_backend,
-        unbound_text::RasterBackend::Cosmic
-    );
 }
