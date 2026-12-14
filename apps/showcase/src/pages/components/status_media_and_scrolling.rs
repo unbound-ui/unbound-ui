@@ -12,6 +12,7 @@ use unbound_widgets::{
     AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc, BitmapIconDesc, CameraPreviewDesc,
     CaptureElementDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc, LoadingGateConfig,
     LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder, LoadingRevealMode,
+    LoadingTier, LoadingTierPolicy,
     LottieVisualSourceDesc, MapControlDesc, MarqueeTextDesc, MediaPlayerElementDesc,
     MediaTransportControlsDesc, MediaTransportControlsState, MediaTransportLayout, ObjectFit,
     ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc, ProgressState, RadialGaugeDesc,
@@ -111,6 +112,11 @@ const KNOBS_SKELETON: &[KnobSpec] = &[
         0,
     ),
     KnobSpec::toggle("ReducedMotion", false),
+    KnobSpec::segmented(
+        "TierPolicy",
+        &["SinglePreset", "FastSilent", "TieredSpinnerToSkeleton"],
+        0,
+    ),
 ];
 
 const KNOBS_RADIAL_GAUGE: &[KnobSpec] = &[
@@ -1024,6 +1030,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let preset_idx = seg_idx(ctx, 2) % 7;
             let gate_idx = seg_idx(ctx, 3) % 4;
             let reduced_motion = ctx.knob_on(4);
+            let tier_policy_idx = seg_idx(ctx, 5) % 3;
             let policy = if reduced_motion {
                 MotionPolicy::reduced()
             } else {
@@ -1069,30 +1076,55 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => (None, "SpinnerFallback"),
             };
 
-            // 通过真实 LoadingGateState 状态机演练延迟防闪、显现、就绪衔接与完全就绪。
-            let gate_cfg =
-                LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance);
+            // 通过真实 LoadingTierPolicy + LoadingGateState 演练零闪烁快加载与 T1 Spinner -> T2 Skeleton 升级。
+            let fallback_preset = preset.clone().unwrap_or_else(|| SkeletonPreset::list(3));
+            let active_tier_policy = match tier_policy_idx {
+                1 => Some(
+                    LoadingTierPolicy::silent_then_skeleton(250, fallback_preset)
+                        .with_reveal_mode(LoadingRevealMode::Entrance),
+                ),
+                2 => Some(
+                    LoadingTierPolicy::tiered_spinner_to_skeleton(150, 450, fallback_preset)
+                        .with_reveal_mode(LoadingRevealMode::Entrance),
+                ),
+                _ => None,
+            };
+            let gate_cfg = active_tier_policy.as_ref().map_or_else(
+                || LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance),
+                LoadingTierPolicy::gate_config,
+            );
             let mut gate = LoadingGateState::loading(gate_cfg);
-            match gate_idx {
-                1 => {
-                    // PendingDelay：仍在 250ms 延迟窗内，尚未展示占位符以防瞬闪。
-                    let _ = gate.tick(0.10, policy);
-                }
-                2 => {
-                    // Revealing：满足最短停留后标记就绪，推进半程衔接过渡。
-                    let _ = gate.tick(0.50, policy);
-                    gate.set_loading_with_policy(false, policy);
-                    let _ = gate.tick(0.08, policy);
-                }
-                3 => {
-                    // Ready：加载完成并完全收敛至真实内容。
-                    let _ = gate.tick(0.50, policy);
-                    gate.set_loading_with_policy(false, policy);
-                    let _ = gate.tick(1.0, policy);
-                }
-                _ => {
-                    // Visible：超过 250ms 延迟阈值，进入占位符稳定展示期。
-                    let _ = gate.tick(0.30, policy);
+            if tier_policy_idx == 1 && gate_idx == 0 {
+                // FastSilent：120ms 内快加载完成，不闪出占位符直接进入 Ready。
+                let _ = gate.tick(0.12, policy);
+                gate.set_loading_with_policy(false, policy);
+            } else {
+                match gate_idx {
+                    1 => {
+                        // PendingDelay：仍在延迟窗内，保持 0-FPS 休眠以防瞬闪。
+                        let _ = gate.tick(0.10, policy);
+                    }
+                    2 => {
+                        // Revealing：满足最短停留后标记就绪，推进半程衔接过渡。
+                        let _ = gate.tick(0.65, policy);
+                        gate.set_loading_with_policy(false, policy);
+                        let _ = gate.tick(0.08, policy);
+                    }
+                    3 => {
+                        // Ready：加载完成并完全收敛至真实内容。
+                        let _ = gate.tick(0.65, policy);
+                        gate.set_loading_with_policy(false, policy);
+                        let _ = gate.tick(1.0, policy);
+                    }
+                    _ => {
+                        // Visible：在 TieredSpinnerToSkeleton 模式下按相位展示 T1 Spinner (<50%) 或 T2 Skeleton (>=50%)。
+                        let sim_dt = if tier_policy_idx == 2 {
+                            if phase < 0.5 { 0.25 } else { 0.65 }
+                        } else {
+                            0.30
+                        };
+                        let _ = gate.tick(sim_dt, policy);
+                    }
                 }
             }
 
@@ -1171,9 +1203,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let ph = LoadingPlaceholder::new(preview_r)
                     .with_optional_preset(preset)
                     .with_animated(animated)
+                    .with_shared_phase(Some(phase))
                     .with_opacity(gate.placeholder_opacity())
                     .with_label("Loading workspace preview");
-                let ph_out = ph.render(&sk_state, &sp_state, gate.is_busy(), policy);
+                let ph_out = if let Some(ref tier_pol) = active_tier_policy {
+                    ph.render_for_tier_policy(tier_pol, &gate, policy)
+                } else {
+                    ph.render(&sk_state, &sp_state, gate.is_busy(), policy)
+                };
                 out.primitives.extend(ph_out.primitives);
                 out.payloads.extend(ph_out.payloads);
                 out.a11y = ph_out.a11y;
@@ -1185,11 +1222,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 LoadingGatePhase::Revealing => "Revealing",
                 LoadingGatePhase::Ready => "Ready",
             };
-            let caption = format!(
-                "{preset_label}  ·  {phase_name}  ·  ready={}  ·  ph={:.0}%",
-                gate.content_ready(),
-                gate.placeholder_opacity() * 100.0
-            );
+            let tier_name = match gate.tier() {
+                LoadingTier::Initial => "T1:Initial",
+                LoadingTier::Escalated => "T2:Escalated",
+            };
+            let caption = if active_tier_policy.is_some() {
+                format!(
+                    "{preset_label}  ·  {phase_name}  ·  {tier_name}  ·  ready={}  ·  ph={:.0}%",
+                    gate.content_ready(),
+                    gate.placeholder_opacity() * 100.0
+                )
+            } else {
+                format!(
+                    "{preset_label}  ·  {phase_name}  ·  ready={}  ·  ph={:.0}%",
+                    gate.content_ready(),
+                    gate.placeholder_opacity() * 100.0
+                )
+            };
             let cap_r = Rect::new(o.x, preview_r.max().y + 6.0, stage.size.x, 18.0);
             let (cap_g, _) =
                 ctx.canvas

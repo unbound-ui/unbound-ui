@@ -185,8 +185,8 @@ pub use multi_window_workspace_host::MultiWindowWorkspaceHost;
 
 pub use content_transition::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
-    ContentTransitionSyncResult, LoadingOverlayWidget, SkeletonBoxWidget, SkeletonPresetWidget,
-    SpinnerWidget,
+    ContentTransitionSyncResult, LoadingOverlayWidget, LoadingScopeState, SkeletonBoxWidget,
+    SkeletonPresetWidget, SpinnerWidget,
 };
 pub use state_store::{
     MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, ScopedFreeze,
@@ -197,11 +197,11 @@ pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, Wi
 pub use unbound_widgets::{
     DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
-    LoadingRevealMode, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame,
-    PageTransitionState, PageTransitionTransform, SKELETON_PERIOD, SKELETON_SHIMMER,
-    SPINNER_PERIOD, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc,
-    SpinnerState, TransitionMode, infer_horizontal_transition, infer_navigation_transition,
-    infer_vertical_transition,
+    LoadingRevealMode, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, NavigationAxis,
+    NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
+    SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonDesc,
+    SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TransitionMode,
+    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
@@ -4980,6 +4980,10 @@ pub struct ViewContext {
     pub scale_osd_remaining: f32,
     /// 当前生效的全局文字字号缩放因子（`0.75..=2.0`）。
     pub font_scale: f32,
+    /// 窗口级统一骨架扫光相位 `[0.0, 1.0)`（同屏所有骨架块严格同相）。
+    pub shimmer_phase: f32,
+    /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`（同屏所有加载环严格同相）。
+    pub spinner_phase: f32,
 }
 
 impl ViewContext {
@@ -6476,33 +6480,37 @@ struct MemoImpureSnapshot {
     ephemeral_nodes_len: usize,
 }
 
-/// 运行时单帧收集的内容切换、导航栏、标签页与加载态活跃动画追踪集合。
+/// 运行时单帧收集的内容切换、独立加载作用域、导航栏与标签页活跃动画追踪集合。
 #[derive(Debug, Default)]
 pub(crate) struct ActiveContentAnimations {
     pub(crate) content_hosts: Vec<u64>,
+    pub(crate) loading_scopes: Vec<u64>,
     pub(crate) tabs: Vec<u64>,
     pub(crate) nav_views: Vec<(u64, unbound_widgets::NavigationViewDesc)>,
-    pub(crate) skeletons: Vec<u64>,
-    pub(crate) spinners: Vec<u64>,
+    /// 本帧或最近一次步进后是否存在真正需要连续帧保活的内容动画（不含 `PendingDelay` 静默等待）。
+    pub(crate) has_continuous: bool,
+    /// 活跃加载门控中下一次离散阈值唤醒的精确剩余时长（绝不为 `Duration::ZERO`）。
+    pub(crate) loading_discrete_wake: Option<Duration>,
     pub(crate) ready_scroll_keys: Vec<unbound_widgets::PersistKey>,
 }
 
 impl ActiveContentAnimations {
     pub(crate) fn clear(&mut self) {
         self.content_hosts.clear();
+        self.loading_scopes.clear();
         self.tabs.clear();
         self.nav_views.clear();
-        self.skeletons.clear();
-        self.spinners.clear();
+        self.has_continuous = false;
+        self.loading_discrete_wake = None;
         self.ready_scroll_keys.clear();
     }
 
-    pub(crate) fn has_active(&self) -> bool {
-        !self.content_hosts.is_empty()
-            || !self.tabs.is_empty()
-            || !self.nav_views.is_empty()
-            || !self.skeletons.is_empty()
-            || !self.spinners.is_empty()
+    pub(crate) fn record_discrete_wake_ms(&mut self, ms: u32) {
+        let wake = Duration::from_millis(u64::from(ms.max(1)));
+        self.loading_discrete_wake = Some(
+            self.loading_discrete_wake
+                .map_or(wake, |prev| prev.min(wake)),
+        );
     }
 }
 
@@ -12200,15 +12208,36 @@ impl<'a> ViewBuilder<'a> {
             return;
         };
 
+        let resolved_preset = if let Some(tier_policy) = desc.effective_loading_tier_policy(page_id)
+        {
+            match tier_policy.active_visual(gate.tier()) {
+                unbound_widgets::LoadingVisualStrategy::Spinner => None,
+                unbound_widgets::LoadingVisualStrategy::Skeleton(preset) => Some(preset.clone()),
+                unbound_widgets::LoadingVisualStrategy::Custom => {
+                    desc.effective_loading_placeholder(page_id)
+                }
+                unbound_widgets::LoadingVisualStrategy::Escalating { .. } => {
+                    desc.effective_loading_placeholder(page_id)
+                }
+            }
+        } else {
+            desc.effective_loading_placeholder(page_id)
+        };
         let placeholder_desc = unbound_widgets::LoadingPlaceholder::new(Rect::ZERO)
-            .with_optional_preset(desc.effective_loading_placeholder(page_id))
+            .with_optional_preset(resolved_preset)
             .with_animated(true)
             .with_opacity(gate.placeholder_opacity())
             .with_label(desc.effective_loading_label(page_id));
+        let mut sk_state = *gate.skeleton_state();
+        let mut sp_state = *gate.spinner_state();
+        if !policy.reduced_motion {
+            sk_state.set_phase(self.ctx.shimmer_phase);
+            sp_state.set_phase(self.ctx.spinner_phase);
+        }
         let placeholder_widget = crate::content_transition::HostLoadingPlaceholderWidget {
             placeholder: placeholder_desc,
-            skeleton_state: *gate.skeleton_state(),
-            spinner_state: *gate.spinner_state(),
+            skeleton_state: sk_state,
+            spinner_state: sp_state,
             busy: gate.is_busy(),
             policy,
         };
@@ -12297,8 +12326,14 @@ impl<'a> ViewBuilder<'a> {
 
         {
             let mut anims = self.active_content_animations.borrow_mut();
-            if sync_result.needs_animation {
+            if sync_result.needs_animation || sync_result.next_discrete_wake_ms.is_some() {
                 anims.content_hosts.push(host_key);
+            }
+            if sync_result.needs_animation {
+                anims.has_continuous = true;
+            }
+            if let Some(wake_ms) = sync_result.next_discrete_wake_ms {
+                anims.record_discrete_wake_ms(wake_ms);
             }
             if !sync_result.ready_scroll_keys.is_empty() {
                 anims
@@ -12545,7 +12580,188 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明通用结构化骨架屏预设快捷方式（消费全局 `MotionPolicy`，减弱动效自动降级为静态占位）。
+    /// 声明独立容器/组件级分级加载作用域（脱离 `ContentTransitionHost` 独立使用 `LoadingTierPolicy` 与内置骨架）。
+    ///
+    /// - 静默延迟期（`PendingDelay`）保持 0-FPS 休眠，仅登记精确单次唤醒；
+    /// - 可见占位期自动按 `LoadingTierPolicy` 在 T1（如 `Spinner`）与 T2（如 `SkeletonPreset`）间升级，
+    ///   且同阶段流光/旋转走 Tier 2 原地覆写，不触发 `app.view()` 重建；
+    /// - 数据就绪后平滑衔接至真实内容并彻底回落 0-FPS。
+    #[track_caller]
+    pub fn loading_scope(
+        &mut self,
+        key: impl KeyDiscriminator,
+        loading: bool,
+        policy: unbound_widgets::LoadingTierPolicy,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.loading_scope_with_custom(
+            key,
+            loading,
+            policy,
+            |ui| {
+                ui.spinner(
+                    0x10AD_C001u64,
+                    unbound_widgets::SpinnerDesc::spinning(Rect::new(0.0, 0.0, 24.0, 24.0)),
+                );
+            },
+            content,
+        )
+    }
+
+    /// 声明支持 `LoadingVisualStrategy::Custom` 自定义占位构建器的分级加载作用域。
+    #[track_caller]
+    pub fn loading_scope_with_custom(
+        &mut self,
+        key: impl KeyDiscriminator,
+        loading: bool,
+        policy: unbound_widgets::LoadingTierPolicy,
+        custom_placeholder: impl FnOnce(&mut Self),
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let scope_key = self.scoped_key(raw_key);
+        let motion = self.ctx.motion_policy;
+
+        let (gate, needs_continuous, next_wake_ms) = {
+            let mut store = self.widget_state.borrow_mut();
+            let scope_state =
+                store.use_state_or_init::<LoadingScopeState>(scope_key, LoadingScopeState::new);
+            let gate = scope_state.sync(loading, &policy, motion);
+            (
+                gate,
+                scope_state.needs_continuous_animation(motion),
+                scope_state.next_discrete_wake_ms(),
+            )
+        };
+
+        if needs_continuous || next_wake_ms.is_some() {
+            let mut anims = self.active_content_animations.borrow_mut();
+            anims.loading_scopes.push(scope_key);
+            if needs_continuous {
+                anims.has_continuous = true;
+            }
+            if let Some(ms) = next_wake_ms {
+                anims.record_discrete_wake_ms(ms);
+            }
+        }
+
+        let mut outer_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        outer_desc.min_width = Dim::px(0.0);
+        outer_desc.min_height = Dim::px(0.0);
+        outer_desc.flex_grow = 1.0;
+
+        let shimmer_phase = self.ctx.shimmer_phase;
+        let spinner_phase = self.ctx.spinner_phase;
+
+        self.container(raw_key, outer_desc, |scope_ui| {
+            let content_ready = gate.content_ready();
+            let show_placeholder = gate.show_placeholder();
+
+            if !show_placeholder {
+                if content_ready {
+                    content(scope_ui);
+                }
+                return;
+            }
+
+            let active_visual = policy.active_visual(gate.tier());
+            let is_custom = matches!(active_visual, unbound_widgets::LoadingVisualStrategy::Custom);
+
+            let build_placeholder_widget = |opacity: f32| {
+                let resolved_preset = match active_visual {
+                    unbound_widgets::LoadingVisualStrategy::Skeleton(preset) => {
+                        Some(preset.clone())
+                    }
+                    unbound_widgets::LoadingVisualStrategy::Spinner
+                    | unbound_widgets::LoadingVisualStrategy::Custom
+                    | unbound_widgets::LoadingVisualStrategy::Escalating { .. } => None,
+                };
+                let placeholder_desc = unbound_widgets::LoadingPlaceholder::new(Rect::ZERO)
+                    .with_optional_preset(resolved_preset)
+                    .with_animated(true)
+                    .with_opacity(opacity);
+                let mut sk_state = *gate.skeleton_state();
+                let mut sp_state = *gate.spinner_state();
+                if !motion.reduced_motion {
+                    sk_state.set_phase(shimmer_phase);
+                    sp_state.set_phase(spinner_phase);
+                }
+                crate::content_transition::HostLoadingPlaceholderWidget {
+                    placeholder: placeholder_desc,
+                    skeleton_state: sk_state,
+                    spinner_state: sp_state,
+                    busy: gate.is_busy(),
+                    policy: motion,
+                }
+            };
+
+            if !content_ready {
+                if is_custom {
+                    custom_placeholder(scope_ui);
+                } else {
+                    let mut ph_layout = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0));
+                    ph_layout.min_width = Dim::px(0.0);
+                    ph_layout.min_height = Dim::px(0.0);
+                    ph_layout.flex_grow = 1.0;
+                    scope_ui.add_with_layout(
+                        mix_key(raw_key, 0x10AD_5001),
+                        ph_layout,
+                        build_placeholder_widget(gate.placeholder_opacity()),
+                    );
+                }
+                return;
+            }
+
+            // `Revealing` 衔接阶段：真实内容淡入微升，占位符绝对定位平滑淡出。
+            let reveal_offset_y = gate.content_offset_y(motion);
+            let reveal_opacity = gate.content_opacity();
+            let mut content_layer = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            content_layer.min_width = Dim::px(0.0);
+            content_layer.min_height = Dim::px(0.0);
+            content_layer.flex_grow = 1.0;
+            if reveal_offset_y.abs() > 1e-4 {
+                content_layer =
+                    content_layer.transform([1.0, 0.0, 0.0, 1.0, 0.0, reveal_offset_y]);
+            }
+            let content_key = mix_key(raw_key, 0x10AD_5002);
+            if reveal_opacity < 1.0 {
+                scope_ui.container_with_opacity(content_key, content_layer, reveal_opacity, content);
+            } else {
+                scope_ui.container(content_key, content_layer, content);
+            }
+
+            let ph_layout = RawNodeDesc::container()
+                .absolute()
+                .inset(unbound_abi::Edges::all(0.0))
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            if is_custom {
+                scope_ui.container_with_opacity(
+                    mix_key(raw_key, 0x10AD_5003),
+                    ph_layout,
+                    gate.placeholder_opacity(),
+                    custom_placeholder,
+                );
+            } else {
+                scope_ui.add_with_layout(
+                    mix_key(raw_key, 0x10AD_5003),
+                    ph_layout,
+                    build_placeholder_widget(gate.placeholder_opacity()),
+                );
+            }
+        })
+    }
+
+    /// 声明通用结构化骨架屏预设快捷方式（自动接入窗口级统一扫光相位与 Tier 2 原地覆写）。
     #[track_caller]
     pub fn skeleton_preset(
         &mut self,
@@ -12554,14 +12770,8 @@ impl<'a> ViewBuilder<'a> {
         animated: bool,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let effective_key = self.scoped_key(raw_key);
         let policy = self.ctx.motion_policy;
-        if animated && !policy.reduced_motion {
-            self.active_content_animations
-                .borrow_mut()
-                .skeletons
-                .push(effective_key);
-        }
+        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.shimmer_phase);
         let mut layout = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -12572,25 +12782,21 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(
             raw_key,
             layout,
-            SkeletonPresetWidget::new(preset, animated, policy),
+            SkeletonPresetWidget::new(preset, animated, policy).with_shared_phase(shared_phase),
         )
     }
 
-    /// 声明单个骨架块快捷方式（消费全局 `MotionPolicy`，自动注册运行期扫光推进）。
+    /// 声明单个骨架块快捷方式（自动接入窗口级统一扫光相位与 Tier 2 原地覆写）。
     #[track_caller]
     pub fn skeleton_box(
         &mut self,
         key: impl KeyDiscriminator,
-        desc: unbound_widgets::SkeletonDesc,
+        mut desc: unbound_widgets::SkeletonDesc,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let effective_key = self.scoped_key(raw_key);
         let policy = self.ctx.motion_policy;
-        if desc.animated && !policy.reduced_motion {
-            self.active_content_animations
-                .borrow_mut()
-                .skeletons
-                .push(effective_key);
+        if desc.shared_phase.is_none() && !policy.reduced_motion {
+            desc = desc.with_shared_phase(Some(self.ctx.shimmer_phase));
         }
         let mut layout = RawNodeDesc::container();
         if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
@@ -12602,7 +12808,77 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(raw_key, layout, SkeletonBoxWidget::new(desc, policy))
     }
 
-    /// 声明解析矢量加载环快捷方式（`SpinnerDesc::spinning()` 走 ADR-0107 自驱保活与 Tier 2 直写，显式相位走 `SpinnerWidget` 并消费全局 `MotionPolicy`）。
+    /// 声明单行圆角骨架条快捷原语（自动接入全局同步相位与 Tier 2）。
+    #[track_caller]
+    pub fn skeleton_row(
+        &mut self,
+        key: impl KeyDiscriminator,
+        width: f32,
+        height: f32,
+        radius: f32,
+    ) -> NodeId {
+        let desc = unbound_widgets::SkeletonDesc::new(Rect::new(
+            0.0,
+            0.0,
+            width.max(0.0),
+            height.max(1.0),
+        ))
+        .with_radius(radius.max(0.0))
+        .animated();
+        self.skeleton_box(key, desc)
+    }
+
+    /// 声明圆形头像/图标骨架块快捷原语（自动接入全局同步相位与 Tier 2）。
+    #[track_caller]
+    pub fn skeleton_circle(&mut self, key: impl KeyDiscriminator, diameter: f32) -> NodeId {
+        let size = diameter.max(1.0);
+        let desc = unbound_widgets::SkeletonDesc::new(Rect::new(0.0, 0.0, size, size))
+            .with_radius(size * 0.5)
+            .animated();
+        self.skeleton_box(key, desc)
+    }
+
+    /// 声明多行段落文本骨架快捷原语（末行自然收尾至 65% 宽度，自动接入全局同步相位与 Tier 2）。
+    #[track_caller]
+    pub fn skeleton_text(
+        &mut self,
+        key: impl KeyDiscriminator,
+        lines: usize,
+        line_height: f32,
+        gap: f32,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let count = lines.max(1);
+        let lh = line_height.max(4.0);
+        let radius = (lh * 0.35).min(6.0);
+        let col_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(gap.max(0.0));
+        self.container(raw_key, col_desc, |col| {
+            for idx in 0..count {
+                let is_last = count > 1 && idx + 1 == count;
+                let width_pct = if is_last { 65.0 } else { 100.0 };
+                let policy = col.ctx.motion_policy;
+                let mut desc = unbound_widgets::SkeletonDesc::new(Rect::new(0.0, 0.0, 0.0, lh))
+                    .with_radius(radius)
+                    .animated();
+                if !policy.reduced_motion {
+                    desc = desc.with_shared_phase(Some(col.ctx.shimmer_phase));
+                }
+                let layout = RawNodeDesc::container()
+                    .width(Dim::percent(width_pct))
+                    .height(Dim::px(lh));
+                col.add_with_layout(
+                    mix_key(raw_key, 0x5E7E_0000u64 ^ (idx as u64)),
+                    layout,
+                    SkeletonBoxWidget::new(desc, policy),
+                );
+            }
+        })
+    }
+
+    /// 声明解析矢量加载环快捷方式（统一走 `UiWidget::tick` 与 Tier 2 直写，自动消费全局同步相位与 `MotionPolicy`）。
     #[track_caller]
     pub fn spinner(
         &mut self,
@@ -12610,16 +12886,10 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::SpinnerDesc,
     ) -> NodeId {
         let raw_key = key.into_u64();
+        let policy = self.ctx.motion_policy;
+        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.spinner_phase);
         if desc.is_spinning() {
             return self.add(raw_key, desc);
-        }
-        let effective_key = self.scoped_key(raw_key);
-        let policy = self.ctx.motion_policy;
-        if !policy.reduced_motion {
-            self.active_content_animations
-                .borrow_mut()
-                .spinners
-                .push(effective_key);
         }
         let mut layout = RawNodeDesc::container();
         let w = if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
@@ -12634,10 +12904,14 @@ impl<'a> ViewBuilder<'a> {
         };
         layout.width = Dim::px(w);
         layout.height = Dim::px(h);
-        self.add_with_layout(raw_key, layout, SpinnerWidget::new(desc, true, policy))
+        self.add_with_layout(
+            raw_key,
+            layout,
+            SpinnerWidget::new(desc, true, policy).with_shared_phase(shared_phase),
+        )
     }
 
-    /// 声明局部加载锁定遮罩快捷方式（`active == false` 时静止零开销，消费全局 `MotionPolicy`）。
+    /// 声明局部加载锁定遮罩快捷方式（`active == false` 时静止零开销，走 Tier 2 直写与全局同步相位）。
     #[track_caller]
     pub fn loading_overlay(
         &mut self,
@@ -12645,20 +12919,18 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::LoadingOverlayDesc,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let effective_key = self.scoped_key(raw_key);
         let policy = self.ctx.motion_policy;
-        if desc.active && !policy.reduced_motion {
-            self.active_content_animations
-                .borrow_mut()
-                .spinners
-                .push(effective_key);
-        }
+        let shared_phase = (!policy.reduced_motion).then_some(self.ctx.spinner_phase);
         let layout = RawNodeDesc::container()
             .absolute()
             .inset(unbound_abi::Edges::all(0.0))
             .width(Dim::percent(100.0))
             .height(Dim::percent(100.0));
-        self.add_with_layout(raw_key, layout, LoadingOverlayWidget::new(desc, policy))
+        self.add_with_layout(
+            raw_key,
+            layout,
+            LoadingOverlayWidget::new(desc, policy).with_shared_phase(shared_phase),
+        )
     }
 
     /// 声明 Win11 设置页标准 28px SemiBold 面包屑页头（如 `Apps > Installed apps`）。
@@ -16016,6 +16288,10 @@ pub struct AppRuntime<A: Application> {
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
+    /// 窗口级统一骨架扫光相位 `[0.0, 1.0)`。
+    shimmer_phase: f32,
+    /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
+    spinner_phase: f32,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -16340,6 +16616,8 @@ impl<A: Application> AppRuntime<A> {
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
             animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
             active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
+            shimmer_phase: 0.0,
+            spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -17927,6 +18205,7 @@ impl<A: Application> AppRuntime<A> {
             .resize_settle_deadline_ms
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
         let discrete_anim_wake = self.animation_demand.borrow().discrete_wake_in();
+        let loading_discrete_wake = self.active_content_animations.borrow().loading_discrete_wake;
         [
             timer_wake,
             auto_scroll_wake,
@@ -17935,10 +18214,23 @@ impl<A: Application> AppRuntime<A> {
             avoidance_anim_wake,
             resize_settle_wake,
             discrete_anim_wake,
+            loading_discrete_wake,
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// 返回窗口级统一骨架扫光相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub const fn shimmer_phase(&self) -> f32 {
+        self.shimmer_phase
+    }
+
+    /// 返回窗口级统一加载环旋转相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub const fn spinner_phase(&self) -> f32 {
+        self.spinner_phase
     }
 
     /// 主动向运行时上报当前帧的声明式动画需求（ADR-0107）。
@@ -17948,13 +18240,13 @@ impl<A: Application> AppRuntime<A> {
 
     /// 返回当前是否存在活跃的连续动画或未收敛视觉过渡，需要 `FramePacer` 维持节拍唤醒（ADR-0107）。
     ///
-    /// 离散单次定时任务（如 `CaretBlink` 或 `AnimationDemand::After`）不置位此标志，
+    /// 离散单次定时任务（如 `CaretBlink`、`PendingDelay` 或 `AnimationDemand::After`）不置位此标志，
     /// 仅通过 [`Self::next_wake_in`] 精确唤醒。
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         self.animation_demand.borrow().has_continuous()
             || !self.active_tick_widgets.is_empty()
-            || self.active_content_animations.borrow().has_active()
+            || self.active_content_animations.borrow().has_continuous
             || self.last_tick_keep_animating
             || self.last_tick_app_animating
             || self.ctx.is_scale_osd_animating()
@@ -21686,6 +21978,16 @@ impl<A: Application> AppRuntime<A> {
         if step > 0.0 {
             self.last_tick_keep_animating = false;
             self.pending_avoidance_dt_sec = (self.pending_avoidance_dt_sec + step).min(0.25);
+            if !self.ctx.motion_policy.reduced_motion {
+                let eff_dt = self.ctx.motion_policy.effective_dt(step);
+                if eff_dt > 0.0 {
+                    self.shimmer_phase =
+                        (self.shimmer_phase + eff_dt / SKELETON_PERIOD).rem_euclid(1.0);
+                    self.spinner_phase = (self.spinner_phase
+                        + eff_dt * unbound_widgets::spinner::SPINNER_ROTATIONS_PER_SEC)
+                        .rem_euclid(1.0);
+                }
+            }
         }
         if let Some(deadline_ms) = self.resize_settle_deadline_ms
             && self.now_ms() >= deadline_ms
@@ -21905,8 +22207,10 @@ impl<A: Application> AppRuntime<A> {
                 self.last_tick_keep_animating = true;
             }
             if any_relayout {
+                let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 self.force_rebuild = true;
-                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                self.mark(flags);
+                content_anim_dirty = content_anim_dirty.merge(flags);
             } else if any_repaint {
                 let can_keep_tier2 = all_repainted_are_tier2
                     && !self.force_rebuild
@@ -21919,6 +22223,7 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     self.mark(DirtyFlags::PAINT);
                 }
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
         }
         if step > 0.0 && self.animation_demand.borrow().has_continuous() {
@@ -21926,41 +22231,64 @@ impl<A: Application> AppRuntime<A> {
         }
         if step > 0.0 {
             let policy = self.ctx.motion_policy;
-            let (content_hosts, tabs_keys, nav_views, skeleton_keys, spinner_keys) = {
+            let (content_hosts, loading_scopes, tabs_keys, nav_views) = {
                 let anims = self.active_content_animations.borrow();
                 (
                     anims.content_hosts.clone(),
+                    anims.loading_scopes.clone(),
                     anims.tabs.clone(),
                     anims.nav_views.clone(),
-                    anims.skeletons.clone(),
-                    anims.spinners.clone(),
                 )
             };
             let mut paint_changed = false;
             let mut layout_changed = false;
-            let mut content_still_animating = false;
+            let mut still_continuous = false;
+            let mut next_discrete_wake_ms: Option<u32> = None;
             let mut next_content_hosts = Vec::with_capacity(content_hosts.len());
+            let mut next_loading_scopes = Vec::with_capacity(loading_scopes.len());
             let mut next_tabs = Vec::with_capacity(tabs_keys.len());
             let mut next_nav_views = Vec::with_capacity(nav_views.len());
-            let mut next_skeletons = Vec::with_capacity(skeleton_keys.len());
-            let mut next_spinners = Vec::with_capacity(spinner_keys.len());
             if !content_hosts.is_empty()
+                || !loading_scopes.is_empty()
                 || !tabs_keys.is_empty()
                 || !nav_views.is_empty()
-                || !skeleton_keys.is_empty()
-                || !spinner_keys.is_empty()
             {
                 let mut store = self.widget_state.borrow_mut();
                 for key in content_hosts {
                     if let Some(st) = store.get_mut::<ContentTransitionHostState>(key) {
-                        let was_anim = st.is_animating(policy);
-                        let still_anim = st.tick(step, policy);
-                        if was_anim || still_anim {
+                        let outcome = st.tick_detailed(step, policy);
+                        if outcome.structural_changed {
+                            layout_changed = true;
                             paint_changed = true;
                         }
-                        if still_anim {
-                            content_still_animating = true;
+                        if outcome.needs_continuous {
+                            still_continuous = true;
+                        }
+                        if let Some(ms) = outcome.next_discrete_wake_ms {
+                            next_discrete_wake_ms =
+                                Some(next_discrete_wake_ms.map_or(ms, |prev| prev.min(ms)));
+                        }
+                        if outcome.needs_continuous || outcome.next_discrete_wake_ms.is_some() {
                             next_content_hosts.push(key);
+                        }
+                    }
+                }
+                for key in loading_scopes {
+                    if let Some(st) = store.get_mut::<LoadingScopeState>(key) {
+                        let outcome = st.tick_detailed(step, policy);
+                        if outcome.structural_changed {
+                            layout_changed = true;
+                            paint_changed = true;
+                        }
+                        if outcome.needs_continuous {
+                            still_continuous = true;
+                        }
+                        if let Some(ms) = outcome.next_discrete_wake_ms {
+                            next_discrete_wake_ms =
+                                Some(next_discrete_wake_ms.map_or(ms, |prev| prev.min(ms)));
+                        }
+                        if outcome.needs_continuous || outcome.next_discrete_wake_ms.is_some() {
+                            next_loading_scopes.push(key);
                         }
                     }
                 }
@@ -21972,7 +22300,7 @@ impl<A: Application> AppRuntime<A> {
                             paint_changed = true;
                         }
                         if still_anim {
-                            content_still_animating = true;
+                            still_continuous = true;
                             next_tabs.push(key);
                         }
                     }
@@ -21986,39 +22314,23 @@ impl<A: Application> AppRuntime<A> {
                             paint_changed = true;
                         }
                         if still_anim {
-                            content_still_animating = true;
+                            still_continuous = true;
                             next_nav_views.push((key, desc));
                         }
-                    }
-                }
-                for key in skeleton_keys {
-                    if let Some(st) = store.get_mut::<unbound_widgets::SkeletonState>(key)
-                        && st.tick_with_policy(step, true, policy)
-                    {
-                        paint_changed = true;
-                        content_still_animating = true;
-                        next_skeletons.push(key);
-                    }
-                }
-                for key in spinner_keys {
-                    if let Some(st) = store.get_mut::<unbound_widgets::SpinnerState>(key)
-                        && st.tick_with_policy(step, true, policy)
-                    {
-                        paint_changed = true;
-                        content_still_animating = true;
-                        next_spinners.push(key);
                     }
                 }
             }
             {
                 let mut anims = self.active_content_animations.borrow_mut();
                 anims.content_hosts = next_content_hosts;
+                anims.loading_scopes = next_loading_scopes;
                 anims.tabs = next_tabs;
                 anims.nav_views = next_nav_views;
-                anims.skeletons = next_skeletons;
-                anims.spinners = next_spinners;
+                anims.has_continuous = still_continuous;
+                anims.loading_discrete_wake =
+                    next_discrete_wake_ms.map(|ms| Duration::from_millis(u64::from(ms.max(1))));
             }
-            if content_still_animating {
+            if still_continuous {
                 self.last_tick_keep_animating = true;
             }
             if layout_changed {
@@ -22442,6 +22754,8 @@ impl<A: Application> AppRuntime<A> {
                 effective_scale: self.ctx.effective_scale(),
                 scale_osd_remaining: self.ctx.scale_osd_remaining,
                 font_scale: self.ctx.font_scale(),
+                shimmer_phase: self.shimmer_phase,
+                spinner_phase: self.spinner_phase,
             };
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();

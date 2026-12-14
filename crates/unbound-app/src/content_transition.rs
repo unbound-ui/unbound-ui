@@ -14,10 +14,11 @@ use unbound_anim::MotionPolicy;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
     ControlState, LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc,
-    LoadingPlaceholder, NavigationAxis, NavigationTransitionInfo, NavigationViewPaneDisplayMode,
-    PageTransitionFrame, PageTransitionState, PersistKey, SkeletonDesc, SkeletonPreset,
-    SkeletonState, SpinnerDesc, SpinnerState, TextCtx, TransitionMode, UiWidget, WidgetOutput,
-    emit_loading_overlay, infer_navigation_transition,
+    LoadingPlaceholder, LoadingTierPolicy, NavigationAxis, NavigationTransitionInfo,
+    NavigationViewPaneDisplayMode, PageTransitionFrame, PageTransitionState, PersistKey,
+    SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TextCtx,
+    TransitionMode, UiWidget, WidgetOutput, WidgetTickOutcome, emit_loading_overlay,
+    infer_navigation_transition,
 };
 
 use crate::state_store::{MountPolicy, MountPolicyController, MountSyncOutcome, WidgetStateStore};
@@ -38,6 +39,8 @@ pub struct ContentPageSpec {
     pub loading: bool,
     /// 可选单页加载门控配置覆写；为 `None` 时继承宿主默认 [`LoadingGateConfig`]。
     pub loading_config: Option<LoadingGateConfig>,
+    /// 可选单页分级加载策略覆写（优先于默认 `loading_placeholder` 回退，兼容既有配置）。
+    pub loading_tier_policy: Option<LoadingTierPolicy>,
     /// 可选单页骨架屏预设；为 `None` 时继承宿主预设（均未指定时回退为解析矢量 `Spinner`）。
     pub loading_placeholder: Option<SkeletonPreset>,
     /// 可选单页加载态无障碍播报标签；为 `None` 时继承宿主默认标签。
@@ -57,6 +60,7 @@ impl ContentPageSpec {
             transition_mode: None,
             loading: false,
             loading_config: None,
+            loading_tier_policy: None,
             loading_placeholder: None,
             loading_label: None,
             scroll_persist_keys: Vec::new(),
@@ -95,6 +99,13 @@ impl ContentPageSpec {
     #[must_use]
     pub const fn with_loading_config(mut self, config: LoadingGateConfig) -> Self {
         self.loading_config = Some(config);
+        self
+    }
+
+    /// 为该页指定分级加载策略（支持静默窗 → `Spinner` → `Skeleton` 分级升级）。
+    #[must_use]
+    pub fn with_loading_tier_policy(mut self, policy: LoadingTierPolicy) -> Self {
+        self.loading_tier_policy = Some(policy);
         self
     }
 
@@ -158,6 +169,8 @@ pub struct ContentTransitionHostDesc {
     pub loading: bool,
     /// 宿主级默认加载门控配置（默认 250ms 延迟显现 + 200ms 最短停留）。
     pub loading_config: LoadingGateConfig,
+    /// 宿主级默认分级加载策略（可选；与既有 `loading_config` / `loading_placeholder` 完全兼容）。
+    pub loading_tier_policy: Option<LoadingTierPolicy>,
     /// 宿主级默认骨架屏预设；为 `None` 时自动回退为解析矢量 `Spinner`。
     pub loading_placeholder: Option<SkeletonPreset>,
     /// 宿主级默认加载态无障碍播报标签（默认 `"Loading"`）。
@@ -179,6 +192,7 @@ impl ContentTransitionHostDesc {
             default_mount_policy: MountPolicy::default(),
             loading: false,
             loading_config: LoadingGateConfig::default(),
+            loading_tier_policy: None,
             loading_placeholder: None,
             loading_label: "Loading".to_owned(),
             scroll_persist_keys: Vec::new(),
@@ -259,6 +273,14 @@ impl ContentTransitionHostDesc {
         self
     }
 
+    /// 设置宿主级默认分级加载策略（支持 T1 → T2 分级升级，同步自动推导门控配置）。
+    #[must_use]
+    pub fn with_loading_tier_policy(mut self, policy: LoadingTierPolicy) -> Self {
+        self.loading_config = policy.gate_config();
+        self.loading_tier_policy = Some(policy);
+        self
+    }
+
     /// 设置宿主级默认结构化骨架屏预设。
     #[must_use]
     pub fn with_loading_preset(mut self, preset: SkeletonPreset) -> Self {
@@ -305,12 +327,24 @@ impl ContentTransitionHostDesc {
         self.pages.iter().find(|page| page.page_id == page_id)
     }
 
-    /// 解析指定页面生效的加载门控配置。
+    /// 解析指定页面生效的分级加载策略（页面级优先于宿主级）。
+    #[must_use]
+    pub fn effective_loading_tier_policy(&self, page_id: u64) -> Option<&LoadingTierPolicy> {
+        self.find_page(page_id)
+            .and_then(|page| page.loading_tier_policy.as_ref())
+            .or(self.loading_tier_policy.as_ref())
+    }
+
+    /// 解析指定页面生效的加载门控配置（显式 `loading_config` 优先，其次分级策略推导配置，最后回退宿主默认）。
     #[must_use]
     pub fn effective_loading_config(&self, page_id: u64) -> LoadingGateConfig {
-        self.find_page(page_id)
-            .and_then(|page| page.loading_config)
-            .unwrap_or(self.loading_config)
+        if let Some(cfg) = self.find_page(page_id).and_then(|page| page.loading_config) {
+            return cfg;
+        }
+        if let Some(policy) = self.effective_loading_tier_policy(page_id) {
+            return policy.gate_config();
+        }
+        self.loading_config
     }
 
     /// 解析指定页面生效的骨架屏预设（`None` 表示回退为解析矢量 `Spinner`）。
@@ -343,8 +377,21 @@ pub struct ContentTransitionSyncResult {
     pub active_content_ready: bool,
     /// 本帧转为就绪状态、需要通知 `ScrollPersistenceManager::mark_content_ready` 的键列表。
     pub ready_scroll_keys: Vec<PersistKey>,
-    /// 当前宿主是否仍有活跃动画（转场或加载门控/骨架扫光/加载环）需要持续请求下一帧。
+    /// 当前宿主是否仍有需要连续帧保活的视觉动画（转场、可见占位动画或衔接过渡；`PendingDelay` 恒为 `false`）。
     pub needs_animation: bool,
+    /// 下一次离散门控阈值唤醒的精确剩余毫秒数（供运行时以 `AnimationDemand::After` 0-FPS 单次唤醒）。
+    pub next_discrete_wake_ms: Option<u32>,
+}
+
+/// 内容切换宿主或独立加载作用域单次步进结果（严格区分结构跃迁与纯 Tier 2 相位动画）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ContentHostTickOutcome {
+    /// 是否发生了需要重建视图树的结构/布局/透明度变化（转场滑动、阶段跃迁、层级升级或 `Revealing` 渐变）。
+    pub(crate) structural_changed: bool,
+    /// 步进后是否仍存在需要连续帧保活的视觉动画。
+    pub(crate) needs_continuous: bool,
+    /// 步进后下一次离散时间阈值的精确剩余毫秒数（若无则为 `None`）。
+    pub(crate) next_discrete_wake_ms: Option<u32>,
 }
 
 /// 声明式内容切换宿主的运行期状态（托管于 `WidgetStateStore`）。
@@ -505,7 +552,8 @@ impl ContentTransitionHostState {
             active_gate.map_or(LoadingGatePhase::Ready, LoadingGateState::phase);
         let active_content_ready = active_gate.is_none_or(LoadingGateState::content_ready);
         let frame = self.transition.current_frame();
-        let needs_animation = self.is_animating(policy);
+        let needs_animation = self.needs_continuous_animation(policy);
+        let next_discrete_wake_ms = self.next_discrete_wake_ms();
 
         ContentTransitionSyncResult {
             frame,
@@ -514,28 +562,74 @@ impl ContentTransitionHostState {
             active_content_ready,
             ready_scroll_keys,
             needs_animation,
+            next_discrete_wake_ms,
         }
     }
 
     /// 推进宿主内部的页面转场与活跃加载门控动画；全部收敛或处于减弱动效静止态时返回 `false`。
     pub fn tick(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
-        let mut active = self.transition.tick_with_policy(dt_s, policy);
-        for gate in self.loading_gates.values_mut() {
-            if gate.tick(dt_s, policy) {
-                active = true;
-            }
-        }
-        active
+        let outcome = self.tick_detailed(dt_s, policy);
+        outcome.needs_continuous || outcome.next_discrete_wake_ms.is_some()
     }
 
-    /// 判断当前宿主在给定 [`MotionPolicy`] 下是否仍需持续请求下一帧。
+    /// 推进宿主内部的页面转场与加载门控状态机，并精确区分结构跃迁、连续保活与离散定时唤醒。
+    pub(crate) fn tick_detailed(
+        &mut self,
+        dt_s: f32,
+        policy: MotionPolicy,
+    ) -> ContentHostTickOutcome {
+        let transition_was_anim = self.transition.is_animating();
+        let transition_still_anim = self.transition.tick_with_policy(dt_s, policy);
+        let mut structural_changed = transition_was_anim || transition_still_anim;
+
+        for gate in self.loading_gates.values_mut() {
+            let prev_phase = gate.phase();
+            let prev_tier = gate.tier();
+            let prev_ready = gate.content_ready();
+            let _ = gate.tick(dt_s, policy);
+            let next_phase = gate.phase();
+            let next_tier = gate.tier();
+            let next_ready = gate.content_ready();
+            if prev_phase != next_phase
+                || prev_tier != next_tier
+                || prev_ready != next_ready
+                || prev_phase == LoadingGatePhase::Revealing
+                || next_phase == LoadingGatePhase::Revealing
+            {
+                structural_changed = true;
+            }
+        }
+
+        ContentHostTickOutcome {
+            structural_changed,
+            needs_continuous: self.needs_continuous_animation(policy),
+            next_discrete_wake_ms: self.next_discrete_wake_ms(),
+        }
+    }
+
+    /// 判断当前宿主在给定 [`MotionPolicy`] 下是否需要连续帧保活（不包含 `PendingDelay` 静默等待）。
     #[must_use]
-    pub fn is_animating(&self, policy: MotionPolicy) -> bool {
+    pub fn needs_continuous_animation(&self, policy: MotionPolicy) -> bool {
         self.transition.is_animating()
             || self
                 .loading_gates
                 .values()
-                .any(|gate| gate.is_animating(policy))
+                .any(|gate| gate.needs_continuous_animation(policy))
+    }
+
+    /// 返回所有活跃页面加载门控中最近的离散时间阈值剩余毫秒数。
+    #[must_use]
+    pub fn next_discrete_wake_ms(&self) -> Option<u32> {
+        self.loading_gates
+            .values()
+            .filter_map(LoadingGateState::next_discrete_wake_ms)
+            .min()
+    }
+
+    /// 判断当前宿主在给定 [`MotionPolicy`] 下是否仍存在活跃动画或待触发离散计时。
+    #[must_use]
+    pub fn is_animating(&self, policy: MotionPolicy) -> bool {
+        self.needs_continuous_animation(policy) || self.next_discrete_wake_ms().is_some()
     }
 
     /// 访问底层页面转场状态机。
@@ -583,7 +677,84 @@ impl ContentTransitionHostState {
     }
 }
 
-/// 单块骨架屏的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_box` 使用）。
+/// 独立容器/组件级分级加载作用域状态（供 `ViewBuilder::loading_scope` 托管于 `WidgetStateStore`）。
+#[derive(Clone, Debug)]
+pub struct LoadingScopeState {
+    gate: LoadingGateState,
+}
+
+impl Default for LoadingScopeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoadingScopeState {
+    /// 创建默认就绪态的独立加载作用域状态机。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            gate: LoadingGateState::new(),
+        }
+    }
+
+    /// 同步本帧加载标志、[`LoadingTierPolicy`] 与全局 [`MotionPolicy`]，返回当前门控快照。
+    pub fn sync(
+        &mut self,
+        loading: bool,
+        tier_policy: &LoadingTierPolicy,
+        motion: MotionPolicy,
+    ) -> LoadingGateState {
+        self.gate.set_config(tier_policy.gate_config());
+        self.gate.set_loading_with_policy(loading, motion);
+        self.gate
+    }
+
+    /// 推进加载作用域门控计时器，严格区分阶段/层级跃迁与纯 Tier 2 连续动画。
+    pub(crate) fn tick_detailed(
+        &mut self,
+        dt_s: f32,
+        motion: MotionPolicy,
+    ) -> ContentHostTickOutcome {
+        let prev_phase = self.gate.phase();
+        let prev_tier = self.gate.tier();
+        let prev_ready = self.gate.content_ready();
+        let _ = self.gate.tick(dt_s, motion);
+        let next_phase = self.gate.phase();
+        let next_tier = self.gate.tier();
+        let next_ready = self.gate.content_ready();
+        let structural_changed = prev_phase != next_phase
+            || prev_tier != next_tier
+            || prev_ready != next_ready
+            || prev_phase == LoadingGatePhase::Revealing
+            || next_phase == LoadingGatePhase::Revealing;
+        ContentHostTickOutcome {
+            structural_changed,
+            needs_continuous: self.gate.needs_continuous_animation(motion),
+            next_discrete_wake_ms: self.gate.next_discrete_wake_ms(),
+        }
+    }
+
+    /// 访问底层 [`LoadingGateState`]。
+    #[must_use]
+    pub const fn gate(&self) -> &LoadingGateState {
+        &self.gate
+    }
+
+    /// 判断当前加载作用域是否需要连续帧保活。
+    #[must_use]
+    pub fn needs_continuous_animation(&self, motion: MotionPolicy) -> bool {
+        self.gate.needs_continuous_animation(motion)
+    }
+
+    /// 返回下一次离散阈值唤醒的精确剩余毫秒数。
+    #[must_use]
+    pub fn next_discrete_wake_ms(&self) -> Option<u32> {
+        self.gate.next_discrete_wake_ms()
+    }
+}
+
+/// 单块骨架屏的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_box` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonBoxWidget {
     /// 骨架块描述符。
@@ -602,6 +773,28 @@ impl SkeletonBoxWidget {
 
 impl UiWidget for SkeletonBoxWidget {
     type State = SkeletonState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(shared) = self.desc.shared_phase {
+            state.set_phase(shared);
+        }
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.desc.animated || policy.reduced_motion {
+            return WidgetTickOutcome::IDLE;
+        }
+        let changed = state.tick_with_policy(dt, true, policy);
+        WidgetTickOutcome {
+            repaint: changed,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.desc.animated && !self.policy.reduced_motion
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.desc.rect.width() > 0.0 && self.desc.rect.width().is_finite() {
@@ -627,11 +820,13 @@ impl UiWidget for SkeletonBoxWidget {
     ) -> WidgetOutput {
         let mut resolved = self.desc;
         resolved.rect = rect;
+        // 清除静态快照相位，确保 Tier 2 原地覆写期间直接消费 `widget_state` 的最新推进相位。
+        resolved.shared_phase = None;
         resolved.render_with_policy(widget_state, self.policy)
     }
 }
 
-/// 结构化骨架屏预设的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_preset` 使用）。
+/// 结构化骨架屏预设的 `UiWidget` 声明式适配层（供 `ViewBuilder::skeleton_preset` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonPresetWidget {
     /// 结构化骨架屏预设。
@@ -640,6 +835,8 @@ pub struct SkeletonPresetWidget {
     pub animated: bool,
     /// 外围实时区域无障碍标签。
     pub label: String,
+    /// 可选全局同步扫光相位（在重建期同步至内部状态，确保同屏所有骨架块严格同相）。
+    pub shared_phase: Option<f32>,
     /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
@@ -652,6 +849,7 @@ impl SkeletonPresetWidget {
             preset,
             animated,
             label: "Loading".to_owned(),
+            shared_phase: None,
             policy,
         }
     }
@@ -662,10 +860,39 @@ impl SkeletonPresetWidget {
         self.label = label.into();
         self
     }
+
+    /// 注入全局同步扫光相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
+        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self
+    }
 }
 
 impl UiWidget for SkeletonPresetWidget {
     type State = SkeletonState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(shared) = self.shared_phase {
+            state.set_phase(shared);
+        }
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.animated || policy.reduced_motion {
+            return WidgetTickOutcome::IDLE;
+        }
+        let changed = state.tick_with_policy(dt, true, policy);
+        WidgetTickOutcome {
+            repaint: changed,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.animated && !self.policy.reduced_motion
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(240.0, 140.0)
@@ -687,13 +914,15 @@ impl UiWidget for SkeletonPresetWidget {
     }
 }
 
-/// 解析矢量加载环的 `UiWidget` 声明式适配层（供 `ViewBuilder::spinner` 使用）。
+/// 解析矢量加载环的 `UiWidget` 声明式适配层（供 `ViewBuilder::spinner` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpinnerWidget {
     /// 加载环描述符。
     pub desc: SpinnerDesc,
     /// 是否启用旋转动画（受 `MotionPolicy::reduced_motion` 约束）。
     pub active: bool,
+    /// 可选全局同步旋转相位 `[0.0, 1.0)`。
+    pub shared_phase: Option<f32>,
     /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
@@ -705,13 +934,38 @@ impl SpinnerWidget {
         Self {
             desc,
             active,
+            shared_phase: None,
             policy,
         }
+    }
+
+    /// 注入全局同步旋转相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
+        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self
     }
 }
 
 impl UiWidget for SpinnerWidget {
     type State = SpinnerState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(shared) = self.shared_phase {
+            state.set_phase(shared);
+        }
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.active || policy.reduced_motion {
+            return WidgetTickOutcome::IDLE;
+        }
+        state.tick(dt, policy)
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.active && !self.policy.reduced_motion
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.desc.rect.width() > 0.0 && self.desc.rect.width().is_finite() {
@@ -744,11 +998,13 @@ impl UiWidget for SpinnerWidget {
     }
 }
 
-/// 局部加载锁定遮罩的 `UiWidget` 声明式适配层（供 `ViewBuilder::loading_overlay` 使用）。
+/// 局部加载锁定遮罩的 `UiWidget` 声明式适配层（供 `ViewBuilder::loading_overlay` 使用，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadingOverlayWidget {
     /// 遮罩描述符。
     pub desc: LoadingOverlayDesc,
+    /// 可选全局同步旋转相位 `[0.0, 1.0)`。
+    pub shared_phase: Option<f32>,
     /// 当前帧生效的全局 [`MotionPolicy`]。
     pub policy: MotionPolicy,
 }
@@ -757,12 +1013,40 @@ impl LoadingOverlayWidget {
     /// 构造局部加载遮罩适配控件。
     #[must_use]
     pub const fn new(desc: LoadingOverlayDesc, policy: MotionPolicy) -> Self {
-        Self { desc, policy }
+        Self {
+            desc,
+            shared_phase: None,
+            policy,
+        }
+    }
+
+    /// 注入全局同步旋转相位 `[0.0, 1.0)`。
+    #[must_use]
+    pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
+        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self
     }
 }
 
 impl UiWidget for LoadingOverlayWidget {
     type State = SpinnerState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(shared) = self.shared_phase {
+            state.set_phase(shared);
+        }
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.desc.active || policy.reduced_motion {
+            return WidgetTickOutcome::IDLE;
+        }
+        state.tick(dt, policy)
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.desc.active && !self.policy.reduced_motion
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.desc.rect.width() > 0.0 && self.desc.rect.width().is_finite() {
@@ -795,7 +1079,14 @@ impl UiWidget for LoadingOverlayWidget {
     }
 }
 
-/// 宿主内部由 [`LoadingGateState`] 驱动的加载占位视图适配层（骨架预设或 `Spinner` 回退）。
+/// 宿主内部加载占位视图的持久化动画状态（供 Tier 2 原地覆写期间同步推进扫光与加载环相位）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HostLoadingPlaceholderState {
+    pub(crate) skeleton: SkeletonState,
+    pub(crate) spinner: SpinnerState,
+}
+
+/// 宿主内部由 [`LoadingGateState`] 驱动的加载占位视图适配层（骨架预设或 `Spinner` 回退，支持 Tier 2 原地覆写）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HostLoadingPlaceholderWidget {
     pub(crate) placeholder: LoadingPlaceholder,
@@ -806,7 +1097,29 @@ pub(crate) struct HostLoadingPlaceholderWidget {
 }
 
 impl UiWidget for HostLoadingPlaceholderWidget {
-    type State = ();
+    type State = HostLoadingPlaceholderState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        state.skeleton = self.skeleton_state;
+        state.spinner = self.spinner_state;
+    }
+
+    fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if !self.placeholder.animated || !self.busy || policy.reduced_motion {
+            return WidgetTickOutcome::IDLE;
+        }
+        let sk_changed = state.skeleton.tick_with_policy(dt, true, policy);
+        let sp_outcome = state.spinner.tick(dt, policy);
+        WidgetTickOutcome {
+            repaint: sk_changed || sp_outcome.repaint,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.placeholder.animated && self.busy && !self.policy.reduced_motion
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(240.0, 140.0)
@@ -817,14 +1130,16 @@ impl UiWidget for HostLoadingPlaceholderWidget {
         _node: u64,
         rect: Rect,
         _state: ControlState,
-        _widget_state: &Self::State,
+        widget_state: &Self::State,
         _text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut resolved = self.placeholder.clone();
         resolved.rect = rect;
+        // 清除静态快照相位，使 Tier 2 原地覆写期间直接消费 `widget_state.skeleton` 最新相位。
+        resolved.shared_phase = None;
         resolved.render(
-            &self.skeleton_state,
-            &self.spinner_state,
+            &widget_state.skeleton,
+            &widget_state.spinner,
             self.busy,
             self.policy,
         )

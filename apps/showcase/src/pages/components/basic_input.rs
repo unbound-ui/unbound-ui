@@ -535,10 +535,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let btn_w = (stage.size.x * 0.50).clamp(112.0, 168.0).min(stage.size.x);
             let btn_h = stage.size.y.min(size.height());
             let btn_r = Rect::new(o.x, o.y, btn_w, btn_h);
+            let loading_phase = if loading {
+                (ctx.state.demo.elapsed * unbound_widgets::spinner::SPINNER_ROTATIONS_PER_SEC)
+                    .rem_euclid(1.0)
+            } else {
+                0.0
+            };
             let desc = ButtonDesc::new(btn_r, "Save Changes")
                 .with_variant(variant)
                 .with_size(size)
-                .with_loading(loading);
+                .with_loading(loading)
+                .with_loading_phase(loading_phase);
             let mut glyphs = shape_centered(ctx, "Save Changes", btn_r, 13.0);
             let mut out = emit_button(node, &desc, state, &mut glyphs);
 
