@@ -22,7 +22,7 @@ use showcase::pages::text_render::{
 };
 use showcase::pages::{CategoryId, PageId};
 use showcase::shell::GalleryApp;
-use showcase::state::ThemeMode;
+use showcase::state::ThemeKind;
 use showcase::target::{self, Target};
 use unbound_app::{AppRuntime, Locale};
 use unbound_input::PointerButton;
@@ -78,6 +78,11 @@ impl App {
             self.viewport = viewport;
             self.runtime.resize(Vec2::new(viewport.0, viewport.1));
         }
+        // 经 `AppRuntime::tick` 派发多步 50ms Tick（总计 1.5s）使 ContentTransitionHost
+        // 切页转场与 NavigationView 选中指示条弹簧均完全收敛至稳态，避免过渡帧偏移。
+        for _ in 0..30 {
+            let _ = self.runtime.tick(0.05);
+        }
         self.runtime.invalidate();
         self.paint(1.0 / 60.0);
     }
@@ -100,7 +105,7 @@ impl App {
 
 fn app() -> App {
     let mut app = App::new();
-    app.state.theme = ThemeMode::Dark;
+    app.state.theme = ThemeKind::Dark;
     app.rebuild(VIEWPORT);
     app
 }
@@ -1417,8 +1422,8 @@ fn text_render_selected_option_contrast_in_dark_and_light_themes() {
     let tall_viewport = (1440.0, 1800.0);
 
     for (theme_mode, theme_kind) in [
-        (ThemeMode::Dark, ThemeKind::Dark),
-        (ThemeMode::Light, ThemeKind::Light),
+        (ThemeKind::Dark, ThemeKind::Dark),
+        (ThemeKind::Light, ThemeKind::Light),
     ] {
         let mut app = App::new();
         app.state.theme = theme_mode;

@@ -7,7 +7,7 @@
 use showcase::theme;
 use unbound_math::Color;
 use unbound_math::color::linear_to_srgb;
-use unbound_theme::{ThemeLut, Token};
+use unbound_theme::{ThemeKind, ThemeLut, Token};
 
 fn srgb8(value: f32) -> f32 {
     linear_to_srgb(value.clamp(0.0, 1.0)) * 255.0
@@ -23,14 +23,15 @@ fn alpha(lut: &ThemeLut, token: Token) -> f32 {
 
 #[test]
 fn the_lut_is_exactly_four_kibibytes() {
-    assert_eq!(theme::lut(false).bytes().len(), 4096);
-    assert_eq!(theme::lut(true).bytes().len(), 4096);
+    for kind in ThemeKind::ALL {
+        assert_eq!(theme::lut(kind).bytes().len(), 4096);
+    }
 }
 
 #[test]
 fn the_showcase_uses_the_win11_base_surfaces() {
-    let light = theme::lut(false);
-    let dark = theme::lut(true);
+    let light = theme::lut(ThemeKind::Light);
+    let dark = theme::lut(ThemeKind::Dark);
     // WinUI `SolidBackgroundFillColorBase`：浅色 #F3F3F3、深色 #202020；
     // 卡片 `CardBackgroundFillColorDefault`：浅色 #FFFFFF、深色 #2B2B2B。
     assert!((channel(&light, Token::SURFACE, 0) - 243.0).abs() < 1.0);
@@ -41,8 +42,8 @@ fn the_showcase_uses_the_win11_base_surfaces() {
 
 #[test]
 fn the_header_and_navigation_stay_transparent_for_mica() {
-    for dark in [false, true] {
-        let lut = theme::lut(dark);
+    for kind in [ThemeKind::Light, ThemeKind::Dark] {
+        let lut = theme::lut(kind);
         assert_eq!(alpha(&lut, Token::HEADER_BG), 0.0);
         assert_eq!(alpha(&lut, Token::NAV_BG), 0.0);
     }
@@ -50,8 +51,8 @@ fn the_header_and_navigation_stay_transparent_for_mica() {
 
 #[test]
 fn the_two_themes_differ_where_they_should() {
-    let light = theme::lut(false);
-    let dark = theme::lut(true);
+    let light = theme::lut(ThemeKind::Light);
+    let dark = theme::lut(ThemeKind::Dark);
     let luminance = |color: Color| {
         let channels = color.to_array();
         0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
@@ -76,7 +77,7 @@ fn the_two_themes_differ_where_they_should() {
 
 #[test]
 fn the_unused_slots_stay_transparent() {
-    let lut = theme::lut(false);
+    let lut = theme::lut(ThemeKind::Light);
     let highest = unbound_theme::TOKENS
         .iter()
         .map(|token| token.raw())
@@ -93,7 +94,7 @@ fn the_unused_slots_stay_transparent() {
 
 #[test]
 fn slot_zero_is_transparent_and_slot_one_is_the_shadow() {
-    let lut = theme::lut(true);
+    let lut = theme::lut(ThemeKind::Dark);
     assert_eq!(lut.color(Token::NONE).to_array(), [0.0, 0.0, 0.0, 0.0]);
     // 引擎着色器从槽位 1 读取阴影；Win11 深色的 SHADOW 是 55% 黑。
     let shadow_alpha = alpha(&lut, Token::SHADOW);

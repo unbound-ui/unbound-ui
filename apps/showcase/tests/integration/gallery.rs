@@ -435,7 +435,7 @@ fn overdrawing_the_same_colour_leaves_no_seam() {
     );
     renderer.install_atlases(atlases).expect("install");
     renderer
-        .write_theme_lut(&showcase::theme::lut(false))
+        .write_theme_lut(&showcase::theme::lut(unbound_theme::ThemeKind::Light))
         .expect("theme");
     let scene = showcase::testing::same_colour_overlay_scene((256.0, 256.0));
     renderer.render(&scene.upload(1, &[])).expect("render");
@@ -481,7 +481,7 @@ fn paint_button(
     harness.rebuild_with(visual, 0);
     upload_atlases(renderer, atlases, harness);
     renderer
-        .write_theme_lut(&showcase::theme::lut(false))
+        .write_theme_lut(&showcase::theme::lut(unbound_theme::ThemeKind::Light))
         .expect("theme");
     match &patch {
         // 修补路径保持缓冲池当前所处的代次，并列出发生变化的切片；
@@ -551,7 +551,7 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
     );
     renderer.install_atlases(atlases.clone()).expect("install");
     renderer
-        .write_theme_lut(&showcase::theme::lut(false))
+        .write_theme_lut(&showcase::theme::lut(unbound_theme::ThemeKind::Light))
         .expect("theme");
 
     let mut harness = ButtonHarness::new();
@@ -694,7 +694,7 @@ fn the_gallery_draws_something() {
     }
 
     renderer
-        .write_theme_lut(&showcase::theme::lut(false))
+        .write_theme_lut(&showcase::theme::lut(unbound_theme::ThemeKind::Light))
         .expect("theme");
     renderer.render(&scene.upload(1, &[])).expect("render");
     let pixels = renderer.read_pixels().expect("readback");

@@ -5123,13 +5123,13 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
     use unbound_anim::MotionPolicy;
     use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
-        win11_breadcrumb_segment_key,
+        mix_key, win11_breadcrumb_segment_key,
     };
     use unbound_math::Vec2;
 
     use super::view::{
-        SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_PAGE_TRANSITION_KEY, SettingsActionDecoder,
-        SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+        SETTINGS_BREADCRUMB_HEADER_KEY, SettingsActionDecoder, SettingsRenderHooks,
+        SettingsViewConfig, render_settings_view,
     };
 
     const ROOT_KEY: u64 = 0x5E77_1564_0003;
@@ -5192,19 +5192,19 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
         }
     }
 
+    let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
     let mut rt = AppRuntime::new(BreadcrumbApp, Vec2::new(1280.0, 860.0));
     let _ = rt.frame(0.0);
     assert!(
-        rt.widget_rect(SETTINGS_PAGE_TRANSITION_KEY).is_some(),
-        "Settings content pane must mount page_transition_container"
+        rt.widget_rect(host_key).is_some(),
+        "Settings content pane must mount managed content_transition_host"
     );
     assert!(!rt.state().1.page_transition.is_animating());
 
-    // 钻入两级子页，触发 DrillIn 转场并渲染标准 win11_breadcrumb_header。
+    // 钻入两级子页：由 content_transition_host 统一承载转场，不再启用手工 page_transition 状态机。
     rt.state_mut().1.push_subpage("installed");
-    assert!(rt.state().1.page_transition.is_animating());
-    let drill_in_tf = rt.state().1.page_transition_transform();
-    assert!(drill_in_tf.active);
+    assert!(!rt.state().1.page_transition.is_animating());
+    assert!(!rt.state().1.page_transition_transform().active);
 
     rt.state_mut().1.push_subpage("detail");
     rt.invalidate();
@@ -5224,7 +5224,7 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
         "render_subpage hook must take over subpage body rendering"
     );
 
-    // 点击第 1 段面包屑（"Installed extensions"）：回退至第一层子页并触发 DrillOut 转场。
+    // 点击第 1 段面包屑（"Installed extensions"）：回退至第一层子页。
     let settings_state = rt.state().0.clone();
     let registry = rt.state().2.clone();
     let mut vs = rt.state().1.clone();
@@ -5243,7 +5243,7 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
         })
     );
     assert_eq!(vs.subpage_stack, vec!["installed".to_owned()]);
-    assert!(vs.page_transition.is_animating());
+    assert!(!vs.page_transition.is_animating());
 
     // 点击第 0 段面包屑（模块根标题）：回退至模块顶层并清空子页栈。
     let ev_seg0 = SettingsActionDecoder::decode_with_locale(
@@ -5261,13 +5261,205 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
         })
     );
     assert!(vs.subpage_stack.is_empty());
-    assert!(vs.page_transition.is_animating());
 
-    // 减弱动效策略下转场单步收敛，零残留重绘。
-    let still_anim = vs.tick_page_transition_with_policy(0.016, MotionPolicy::reduced());
-    assert!(!still_anim);
+    // 兼容存根 tick_page_transition* 恒返回 false，且不阻断内容区。
+    assert!(!vs.tick_page_transition(0.016));
+    assert!(!vs.tick_page_transition_with_policy(0.016, MotionPolicy::reduced()));
     assert!(!vs.page_transition.is_animating());
     assert!(!vs.page_transition_transform().active);
+}
+
+#[test]
+fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_without_manual_tick() {
+    use unbound_anim::MotionPolicy;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_math::{Rect, Vec2};
+
+    use super::view::{
+        SETTINGS_PAGE_TRANSITION_KEY, SettingsRenderHooks, SettingsSearchResultMode,
+        SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1725_0001;
+    const SUBPAGE_CARD_KEY: u64 = 0x5E77_1725_50B1;
+
+    struct SubpageHooks;
+    impl SettingsRenderHooks for SubpageHooks {
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            Some(format!("Subpage {subpage_id}"))
+        }
+
+        fn render_subpage(
+            &mut self,
+            view: &mut ViewBuilder<'_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+        ) -> bool {
+            view.unscoped(|ui| {
+                ui.text_primary(
+                    SUBPAGE_CARD_KEY,
+                    format!("Subpage content: {subpage_id}"),
+                    14.0,
+                    400,
+                );
+            });
+            true
+        }
+    }
+
+    struct ManagedTransitionApp;
+    impl Application for ManagedTransitionApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage);
+            let mut vs = state.1.clone();
+            let mut hooks = SubpageHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
+    let body_col_key = mix_key(ROOT_KEY, 0xc017_c010);
+    let pane_key = mix_key(ROOT_KEY, 0xc017_a000);
+
+    let count_opaque_primitives_in =
+        |rt: &AppRuntime<ManagedTransitionApp>, bounds: Rect| -> usize {
+            rt.scene()
+                .primitives
+                .iter()
+                .filter(|p| {
+                    let cx = p.local_pos[0] + p.size[0] * 0.5;
+                    let cy = p.local_pos[1] + p.size[1] * 0.5;
+                    cx >= bounds.origin.x
+                        && cx <= bounds.origin.x + bounds.size.x
+                        && cy >= bounds.origin.y
+                        && cy <= bounds.origin.y + bounds.size.y
+                        && (p.opacity() - 1.0).abs() < 1e-3
+                })
+                .count()
+        };
+
+    let settle_runtime = |rt: &mut AppRuntime<ManagedTransitionApp>| {
+        for _ in 0..80 {
+            let dirty = rt.tick(0.05);
+            let _ = rt.frame(0.05);
+            if dirty == DirtyFlags::NONE {
+                break;
+            }
+        }
+    };
+
+    let mut rt = AppRuntime::new(ManagedTransitionApp, Vec2::new(1280.0, 860.0));
+    let _ = rt.frame(0.0);
+
+    // 不得在 content_transition_host 内再嵌套手工 page_transition_container。
+    assert!(
+        rt.widget_rect(SETTINGS_PAGE_TRANSITION_KEY).is_none(),
+        "nested manual page_transition_container must be removed"
+    );
+    assert!(
+        rt.widget_rect(host_key).is_some(),
+        "content_transition_host must be mounted"
+    );
+
+    // 1. 模块切换（完全不调用 tick_page_transition*）：由 AppRuntime::tick 自动收敛至 opacity = 1.0。
+    rt.state_mut().1.navigate_to(
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+        None,
+    );
+    assert!(!rt.state_mut().1.tick_page_transition(0.016));
+    assert!(
+        !rt.state_mut()
+            .1
+            .tick_page_transition_with_policy(0.016, MotionPolicy::default())
+    );
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    settle_runtime(&mut rt);
+
+    let body_rect = rt
+        .widget_rect(body_col_key)
+        .expect("display module body must be laid out after module switch");
+    assert!(
+        count_opaque_primitives_in(&rt, body_rect) > 0,
+        "module body primitives must settle to opacity 1.0 without manual tick_page_transition"
+    );
+
+    // 2. 钻入/弹出子页（完全不调用 tick_page_transition*）：通过 active_page_id 触发托管转场并保持可见。
+    rt.state_mut().1.push_subpage("advanced");
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert_ne!(
+        rt.tick(1.0 / 60.0),
+        DirtyFlags::NONE,
+        "push_subpage must trigger managed content_transition_host animation"
+    );
+    settle_runtime(&mut rt);
+
+    let subpage_rect = rt
+        .widget_rect(SUBPAGE_CARD_KEY)
+        .expect("subpage body must remain mounted after push_subpage");
+    assert!(
+        count_opaque_primitives_in(&rt, subpage_rect) > 0,
+        "subpage body primitives must settle to opacity 1.0 without manual tick"
+    );
+
+    let popped = rt.state_mut().1.pop_subpage();
+    assert_eq!(popped.as_deref(), Some("advanced"));
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    settle_runtime(&mut rt);
+
+    let returned_body_rect = rt
+        .widget_rect(body_col_key)
+        .expect("parent module body must be restored after pop_subpage");
+    assert!(
+        count_opaque_primitives_in(&rt, returned_body_rect) > 0,
+        "parent module body primitives must settle to opacity 1.0 after pop_subpage"
+    );
+
+    // 3. 模块切换后立即进入全页搜索（无任何手动 tick）：全页搜索分支无手工阻塞门控，立即不透明可见。
+    rt.state_mut().1.navigate_to(
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
+        None,
+    );
+    rt.state_mut().1.search_query = "theme".to_owned();
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+
+    let pane_rect = rt
+        .widget_rect(pane_key)
+        .expect("settings content pane must exist in full-page search mode");
+    assert!(
+        rt.widget_rect(SETTINGS_PAGE_TRANSITION_KEY).is_none(),
+        "full-page search must not be gated by manual page_transition_container"
+    );
+    assert!(
+        count_opaque_primitives_in(&rt, pane_rect) > 0,
+        "full-page search results must render with opacity 1.0 immediately without manual tick"
+    );
 }
 
 #[test]

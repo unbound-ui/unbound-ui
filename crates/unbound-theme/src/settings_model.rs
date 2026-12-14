@@ -110,6 +110,17 @@ impl ThemePreference {
         }
     }
 
+    /// 按四态顺序循环切换：`Light -> Dark -> System -> HighContrast -> Light`。
+    #[must_use]
+    pub const fn cycle_four_state(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+            Self::System => Self::HighContrast,
+            Self::HighContrast => Self::Light,
+        }
+    }
+
     /// 是否处于跟随操作系统深浅色模式状态。
     #[must_use]
     pub const fn is_follow_system(self) -> bool {
@@ -942,6 +953,45 @@ mod tests {
             Err(err) => panic!("failed to deserialize MotionSettings: {err}"),
         };
         assert_eq!(motion_back, motion);
+    }
+
+    #[test]
+    fn theme_preference_cycle_four_state_and_three_state_preserve_contracts() {
+        // 四态循环完整闭环：Light -> Dark -> System -> HighContrast -> Light。
+        assert_eq!(
+            ThemePreference::Light.cycle_four_state(),
+            ThemePreference::Dark
+        );
+        assert_eq!(
+            ThemePreference::Dark.cycle_four_state(),
+            ThemePreference::System
+        );
+        assert_eq!(
+            ThemePreference::System.cycle_four_state(),
+            ThemePreference::HighContrast
+        );
+        assert_eq!(
+            ThemePreference::HighContrast.cycle_four_state(),
+            ThemePreference::Light
+        );
+
+        // 三态循环保持既有向后兼容行为不变。
+        assert_eq!(
+            ThemePreference::Light.cycle_three_state(),
+            ThemePreference::Dark
+        );
+        assert_eq!(
+            ThemePreference::Dark.cycle_three_state(),
+            ThemePreference::System
+        );
+        assert_eq!(
+            ThemePreference::System.cycle_three_state(),
+            ThemePreference::Light
+        );
+        assert_eq!(
+            ThemePreference::HighContrast.cycle_three_state(),
+            ThemePreference::Light
+        );
     }
 
     #[test]

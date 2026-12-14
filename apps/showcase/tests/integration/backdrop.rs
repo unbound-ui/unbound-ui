@@ -10,7 +10,7 @@ use accesskit::Role;
 use showcase::pages::PageId;
 use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::shell::GalleryApp;
-use showcase::state::ThemeMode;
+use showcase::state::ThemeKind;
 use showcase::target::{self, Target};
 use unbound_app::AppRuntime;
 use unbound_app::appearance::{BackdropChannel, backdrop_channel_request};
@@ -94,7 +94,7 @@ impl App {
 /// 打开后景页并注入指定平台能力与主屏几何。
 fn backdrop_app(windows_build: Option<u32>, premultiplied: bool) -> App {
     let mut app = App::new();
-    app.state.theme = ThemeMode::Dark;
+    app.state.theme = ThemeKind::Dark;
     app.state.window_screen_rect = Some(ScreenRect::new(0, 0, 1280, 720));
     app.set_backdrop_capabilities(windows_build, premultiplied);
     app.navigate(PageId::Backdrop);

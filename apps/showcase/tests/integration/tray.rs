@@ -21,7 +21,7 @@ use showcase::pages::systems::{
     TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL, TRAY_PART_TOGGLE_MENU_MODE,
 };
 use showcase::runtime_app::GalleryRuntime;
-use showcase::state::{ThemeMode, TrayIconMode};
+use showcase::state::{ThemeKind, TrayIconMode};
 use showcase::target::{self, Target};
 use showcase::tray::{
     MENU_CHECK_NOTIFICATIONS, MENU_NAV_BACKDROP, MENU_NAV_COMPONENTS, MENU_NAV_HOME,
@@ -228,7 +228,7 @@ fn tray_events_drive_theme_navigation_window_toggle_and_event_log() {
     // 1. 托盘菜单切换浅/深色主题并同步后端主题模式
     assert!(!backend.simulate_menu_command(tray_id, MENU_THEME_LIGHT));
     let _ = rt.drain_tray_events();
-    assert_eq!(rt.app().state.theme, ThemeMode::Light);
+    assert_eq!(rt.app().state.theme, ThemeKind::Light);
     assert_eq!(
         backend.snapshot(tray_id).expect("snapshot").theme,
         TrayThemeMode::Light
@@ -236,7 +236,7 @@ fn tray_events_drive_theme_navigation_window_toggle_and_event_log() {
 
     assert!(!backend.simulate_menu_command(tray_id, MENU_THEME_DARK));
     let _ = rt.drain_tray_events();
-    assert_eq!(rt.app().state.theme, ThemeMode::Dark);
+    assert_eq!(rt.app().state.theme, ThemeKind::Dark);
     assert_eq!(
         backend.snapshot(tray_id).expect("snapshot").theme,
         TrayThemeMode::Dark

@@ -51,7 +51,7 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 
 - **可配置外壳材质与持久化命名空间**：`SettingsViewConfig` 支持 `sidebar_surface: SettingsSidebarSurface::{Transparent, NavBg}`（默认 `Transparent`）、可配置滚动持久化命名空间前缀（满足 ADR-0062 且默认兼容既有键）、内置重置按钮显隐开关以及内置响应式断点（宽屏 `260px`、`< 760px` 收窄至 `240px`、`< 900px` 自动折叠为汉堡抽屉）。
 - **标准 `InputDropdown` 搜索浮层与可选全页搜索**：侧栏搜索升级为统一 `InputDropdown` 浮层（支持键盘上下选择、Enter 跳转、Esc 清空、前置模块图标与尾部所属模块副标）；通过 `search_result_mode: SettingsSearchResultMode::{DropdownOnly, DropdownAndFullPage}` 支持在搜索词非空时于右侧展示带命中数徽标的完整全页搜索结果视图。
-- **标准面包屑与轻转场**：子页头部升级为标准 `win11_breadcrumb_header` + 内置 `PageTransitionState` 父子页轻转场；所有新增滚动区显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`。
+- **标准面包屑与单一托管转场**：子页头部升级为标准 `win11_breadcrumb_header`，模块切换与 `subpage_stack` 父子页切换统一通过将路由编码进 `content_transition_host` 的 `active_page_id` 承载自动步进转场；所有新增滚动区显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`。
 
 ### 6. 全出血与单宽侧栏宿主契约（Full-Bleed & Single-Wide-Sidebar Host Contract）
 
@@ -69,6 +69,11 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 | 仅提供侧栏手风琴分组而拒绝 `CompositeModule` | 无法满足将多个关联内置模块合并为单页阅读、共享吸顶预览与输入框同步的需求。 |
 | `Locale` 维持 2 语种、靠钩子覆写多语种文案 | `SettingsSearchIndex` 脱离渲染钩子运行，无法对繁体中文、日语、韩语建立原生全局检索。 |
 | 在 `unbound-settings` 强行内置应用专属 `About` 页与业务重置逻辑 | 关于页元数据与重置策略高度耦合业务持久化格式，应继续由宿主经自定义模块或底部扩展插槽挂载。 |
+
+## 勘误注记：托管转场单一驱动源（2026-12-15，关联 #1703 / #1725）
+
+- **禁止双层嵌套转场与手工门控**：设置内容区（模块根页与 `subpage_stack` 子页）仅允许由 `content_transition_host` 作为唯一转场驱动源（`subpage_stack` 编码进 `active_page_id` 自动步进），**严禁**在 `content_transition_host` 内部再嵌套依赖宿主手动推进时钟的 `page_transition_container`，亦禁止在全页搜索分支包裹手工 `page_transition_transform()` 门控，防止未调用手动 tick 的宿主遭遇内容区永久锁定 `opacity = 0.0` 的隐身缺陷。
+- **零破坏兼容存根**：`SettingsViewState::tick_page_transition` 与 `tick_page_transition_with_policy` 保留公开签名并收敛为恒返回 `false` 的无害存根，确保既有宿主零编译破坏。
 
 ## 影响
 

@@ -67,6 +67,7 @@ impl Default for ParityDiffOptions {
 pub struct ShotOptions {
     pub path: Option<String>,
     pub dark: bool,
+    pub high_contrast: bool,
     /// 缩放档位索引（`ZOOM_STEPS` 的下标）。
     pub zoom_step: usize,
     pub width: u32,
@@ -80,6 +81,7 @@ impl Default for ShotOptions {
         Self {
             path: None,
             dark: false,
+            high_contrast: false,
             zoom_step: 0,
             width: 1440,
             height: 900,
@@ -216,6 +218,7 @@ fn parse_shot(args: &[String]) -> Result<ShotOptions, String> {
                 }
             }
             "--dark" => options.dark = true,
+            "--high-contrast" => options.high_contrast = true,
             "--hud" => options.show_hud = true,
             "--zoom" => {
                 let percent = take_value(args, &mut index, "--zoom")?;

@@ -6,7 +6,7 @@ use accesskit::Role;
 use showcase::pages::PageId;
 use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::shell::GalleryApp;
-use showcase::state::ThemeMode;
+use showcase::state::ThemeKind;
 use showcase::target::{self, Target};
 use unbound_app::{AppKey, AppRuntime, ImeUpdate, Modifiers as AppModifiers};
 use unbound_backdrop::{BackdropSource, MaterialKind};
@@ -175,7 +175,7 @@ fn app_modifiers(modifiers: Modifiers) -> AppModifiers {
 
 fn app() -> App {
     let mut app = App::new();
-    app.state.theme = ThemeMode::Dark;
+    app.state.theme = ThemeKind::Dark;
     app.rebuild(VIEWPORT);
     app
 }
@@ -243,7 +243,7 @@ fn every_page_passes_the_headless_sanitizers() {
 
 #[test]
 fn the_hud_passes_contrast_in_both_themes() {
-    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+    for theme in [ThemeKind::Light, ThemeKind::Dark] {
         let mut app = App::new();
         app.state.theme = theme;
         app.state.show_hud = true;
@@ -260,7 +260,7 @@ fn the_hud_passes_contrast_in_both_themes() {
 
 #[test]
 fn layouts_stay_clean_across_themes_zooms_and_sizes() {
-    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+    for theme in [ThemeKind::Light, ThemeKind::Dark] {
         for zoom_step in 0..4u8 {
             for (width, height) in [
                 (720.0, 450.0),
@@ -317,8 +317,11 @@ fn the_navigation_pane_collapses_and_expands() {
 #[test]
 fn theme_and_zoom_switches_are_one_click() {
     let mut app = app();
+    // 默认主题偏好为 System，点击一次四态切换按钮进入 HighContrast，再点击进入 Light。
     click_node(&mut app, target::id(Target::Theme(0)));
-    assert_eq!(app.state.theme, ThemeMode::Light);
+    assert_eq!(app.state.theme, ThemeKind::HighContrast);
+    click_node(&mut app, target::id(Target::Theme(0)));
+    assert_eq!(app.state.theme, ThemeKind::Light);
     // 窗口缩放控件现为紧凑型下拉选择框：先点击触发器展开下拉列表，再点击 150% 档位。
     click_node(&mut app, target::id(Target::ZoomMenu));
     assert!(app.state.zoom_dropdown_open);
@@ -1404,21 +1407,38 @@ fn clicking_a_button_bumps_scene_generation_immediately() {
 #[test]
 fn switching_the_theme_uploads_no_primitives() {
     let mut app = app();
-    assert_eq!(app.state.theme, ThemeMode::Dark);
+    assert_eq!(app.state.theme, ThemeKind::Dark);
+
+    // 纯主题 LUT 切换（相同图标形态下由系统主题事件驱动 Dark -> Light -> HighContrast）
+    // 必须做到零原语重新上传。
+    let before_pure = app.generation();
+    for next in [ThemeKind::Light, ThemeKind::HighContrast, ThemeKind::Dark] {
+        app.state.theme = next;
+        app.state.bump();
+        app.rebuild(VIEWPORT);
+        assert_eq!(
+            app.generation(),
+            before_pure,
+            "pure LUT theme switch to {next:?} must not re-upload any primitive"
+        );
+    }
+
+    // 点击 32px 四态主题按钮会切换状态图标（System -> HighContrast），
+    // 原语总数必须保持恒定，且不触发大规模场景重建。
+    let before_primitives = app.scene.primitives.len();
     let node = target::id(Target::Theme(0));
     let point = rect_of(&app, node).center();
 
     app.pointer_move(point);
     app.pointer_down(point, 0.0);
     app.pointer_up(point, 0.1);
-    let before = app.generation();
     app.rebuild(VIEWPORT);
 
-    assert_eq!(app.state.theme, ThemeMode::Light);
+    assert_eq!(app.state.theme, ThemeKind::HighContrast);
     assert_eq!(
-        app.generation(),
-        before,
-        "a theme switch must not re-upload a single primitive"
+        app.scene.primitives.len(),
+        before_primitives,
+        "32px four-state theme toggle must preserve primitive count across icon swaps"
     );
     assert!(
         app.dirty_ranges().is_empty() || app.state.demo.upload_bytes < 1024,
@@ -1447,7 +1467,7 @@ fn dragging_off_a_shell_control_cancels_activation() {
 
     assert_eq!(
         app.state.theme,
-        ThemeMode::Dark,
+        ThemeKind::Dark,
         "a drag off the control must not activate it"
     );
 }
@@ -1467,11 +1487,11 @@ fn a_press_alone_does_not_activate_a_discrete_control() {
     app.pointer_down(point, 0.0);
     assert_eq!(
         app.state.theme,
-        ThemeMode::Dark,
+        ThemeKind::Dark,
         "the press must not commit the toggle"
     );
     app.pointer_up(point, 0.1);
-    assert_eq!(app.state.theme, ThemeMode::Light);
+    assert_eq!(app.state.theme, ThemeKind::HighContrast);
 }
 
 /// 单次点击不得触发两次导航。
@@ -1571,7 +1591,7 @@ fn losing_the_focus_cancels_the_pointer_capture() {
     app.pointer_up(point, 0.1);
     assert_eq!(
         app.state.theme,
-        ThemeMode::Dark,
+        ThemeKind::Dark,
         "a cancelled press must not activate the control"
     );
 }
@@ -3303,12 +3323,8 @@ fn shell_tooltip_full_coverage_supports_delay_rich_kbd_and_bilingual_switch() {
     let zoom_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::ZoomMenu));
     assert_eq!(zoom_en, app.state.t("tooltip.zoom_menu"));
 
-    // 2. 宽屏态三态主题分段按钮（浅色/深色/跟随系统）与全局搜索框（带 Ctrl+K 快捷键 Kbd 富提示）。
-    let light_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
-    assert_eq!(light_en, app.state.t("tooltip.theme.to_light"));
-    let dark_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(1)));
-    assert_eq!(dark_en, app.state.t("tooltip.theme.to_dark"));
-    let sys_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(2)));
+    // 2. 宽屏态统一 32px 四态主题按钮与全局搜索框（带 Ctrl+K 快捷键 Kbd 富提示）。
+    let sys_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
     assert_eq!(sys_en, app.state.t("tooltip.theme.cycle_system_dark"));
 
     let search_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Search));
@@ -4430,20 +4446,20 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
         }
     }
 
-    // 3. 点击分段切换条仅切换分组视图，不改变当前选中页面与导航高亮态。
-    app.navigate(PageId::Settings);
+    // 3. 点击分段切换条仅切换分组视图，不改变当前选中页面与导航高亮态（使用保留展开主侧栏的非设置页）。
+    app.navigate(PageId::Telemetry);
     app.rebuild(VIEWPORT);
-    let expected_selected = Some(target::id(Target::NavPage(PageId::Settings.index() as u8)));
+    let expected_selected = Some(target::id(Target::NavPage(PageId::Telemetry.index() as u8)));
     assert_eq!(app.nav_view.selected_item_id, expected_selected);
 
     click_node(&mut app, origin_toggle_id);
     assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
-    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.state.active_page, PageId::Telemetry);
     assert_eq!(app.nav_view.selected_item_id, expected_selected);
 
     click_node(&mut app, cat_toggle_id);
     assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByCategory);
-    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.state.active_page, PageId::Telemetry);
     assert_eq!(app.nav_view.selected_item_id, expected_selected);
 
     // 4. 侧边栏轻量 Planned 开关与内容页 `include_planned_controls` 双向同步，并刷新分组计数。
@@ -4852,5 +4868,307 @@ fn overlays_resizable_popups_demo_supports_anchored_flyout_symmetric_modal_and_s
             .get(RESIZABLE_FLYOUT_KEY, &scoped_spec.scope)
             .is_none(),
         "Release Scoped button must cascade-clear Scoped(#1) popup sizes"
+    );
+}
+
+/// 从原生 `GalleryApp` 命中区域表查找指定节点的边界矩形。
+fn runtime_region_rect(app: &showcase::shell::GalleryApp, node: u64) -> unbound_math::Rect {
+    app.regions
+        .iter()
+        .rev()
+        .find(|r| r.node == node)
+        .map(|r| r.bounds)
+        .unwrap_or_else(|| panic!("node {node:#x} missing from GalleryApp hit regions"))
+}
+
+/// 回归门禁（#1726）：设置页内容区可见、外层 NavigationView 遵守 ADR-0114 §6 单宽侧栏并离页恢复、
+/// 且 `Token::NAV_CONTENT_BG` 底板 Z 序严格早于顶栏与页面内容。
+#[test]
+fn settings_page_visible_single_wide_sidebar_and_backdrop_z_order() {
+    use showcase::shell::GalleryApp;
+    use unbound_app::AppRuntime;
+    use unbound_theme::Token;
+
+    let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 首页默认展开外层导航窗格。
+    assert!(
+        rt.app().nav_view.is_pane_open,
+        "outer NavigationView must start expanded on wide Home viewport"
+    );
+    assert!(
+        rt.app().layout.nav.size.x > 100.0,
+        "expanded outer nav pane width should exceed 100px, got {}",
+        rt.app().layout.nav.size.x
+    );
+
+    // 2. 切入设置页：外层导航自动折叠为紧凑图标轨（<= 56px），无双宽侧栏并排。
+    rt.application_mut().navigate(PageId::Settings);
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.app().nav_view.is_pane_open,
+        "entering Settings must collapse outer NavigationView (ADR-0114 §6)"
+    );
+    assert!(
+        rt.app().layout.nav.size.x <= 56.0,
+        "collapsed outer nav pane on Settings must stay compact icon rail, got {}",
+        rt.app().layout.nav.size.x
+    );
+
+    // 3. 底板 Z 序单调性：`Token::NAV_CONTENT_BG` 必须紧随根背景之后发射，早于顶栏与页面图元。
+    let nav_bg_idx = rt
+        .app()
+        .scene
+        .primitives
+        .iter()
+        .position(|p| p.fill_token_or_uv == u32::from(Token::NAV_CONTENT_BG.raw()))
+        .expect("scene must emit Token::NAV_CONTENT_BG backdrop primitive");
+    let theme_span_start = rt
+        .app()
+        .node_spans()
+        .get(&target::id(Target::Theme(0)))
+        .expect("top bar theme button must have a primitive span")
+        .0 as usize;
+    assert!(
+        nav_bg_idx < theme_span_start,
+        "NAV_CONTENT_BG (idx={nav_bg_idx}) must be emitted before top bar (start={theme_span_start})"
+    );
+
+    // 4. 设置页主体内容在无手动 page_transition tick 下直接以非零不透明度可见。
+    let content_rect = rt.app().layout.content;
+    let visible_settings_prims = rt
+        .scene()
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.opacity() > 0.5
+                && p.size[0] > 4.0
+                && p.size[1] > 4.0
+                && p.local_pos[0] >= content_rect.origin.x
+                && p.local_pos[1] >= content_rect.origin.y
+        })
+        .count();
+    assert!(
+        visible_settings_prims >= 20,
+        "Settings page must emit visible body primitives without manual tick, got {visible_settings_prims}"
+    );
+
+    // 5. 离开设置页返回首页：外层导航自动恢复先前的展开状态。
+    rt.application_mut().navigate(PageId::Home);
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.app().nav_view.is_pane_open,
+        "leaving Settings must restore previous expanded state of outer NavigationView"
+    );
+    assert!(
+        rt.app().layout.nav.size.x > 100.0,
+        "restored outer nav pane width should exceed 100px, got {}",
+        rt.app().layout.nav.size.x
+    );
+
+    // 6. 若进入设置页前用户已手动折叠外层导航，离页后应维持折叠状态（不强制撑开）。
+    let toggle_pos = runtime_region_rect(rt.app(), target::id(Target::NavToggle)).center();
+    let _ = rt.pointer_move(toggle_pos);
+    let _ = rt.pointer_down(toggle_pos, unbound_input::PointerButton::Left);
+    let _ = rt.pointer_up(toggle_pos, unbound_input::PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(!rt.app().nav_view.is_pane_open);
+
+    rt.application_mut().navigate(PageId::Settings);
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(!rt.app().nav_view.is_pane_open);
+
+    rt.application_mut().navigate(PageId::Home);
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.app().nav_view.is_pane_open,
+        "leaving Settings must preserve pre-existing collapsed state"
+    );
+}
+
+/// 回归门禁（#1726）：顶栏缩放下拉同步至 `AppContext::ui_scale`、稳态帧幂等不重复触发 OSD，
+/// 且 `AppEvent::UiScaleChanged` 反向回写 `custom_ui_scale`、`zoom_step` 与 `settings_state.display.ui_scale`。
+#[test]
+fn top_bar_zoom_bidirectional_sync_and_steady_state_idempotency() {
+    use showcase::shell::GalleryApp;
+    use unbound_app::{AppEvent, AppRuntime, DirtyFlags};
+
+    let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    assert!((rt.context().ui_scale - 1.0).abs() < 1e-4);
+
+    // 1. 点击顶栏缩放下拉并选择 150% (Zoom(2))：AppContext::ui_scale 必须立即同步为 1.5 并唤起 OSD。
+    let zoom_menu_pos = runtime_region_rect(rt.app(), target::id(Target::ZoomMenu)).center();
+    let _ = rt.pointer_move(zoom_menu_pos);
+    let _ = rt.pointer_down(zoom_menu_pos, unbound_input::PointerButton::Left);
+    let _ = rt.pointer_up(zoom_menu_pos, unbound_input::PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(rt.app().state.zoom_dropdown_open);
+
+    let zoom_150_pos = runtime_region_rect(rt.app(), target::id(Target::Zoom(2))).center();
+    let _ = rt.pointer_move(zoom_150_pos);
+    let _ = rt.pointer_down(zoom_150_pos, unbound_input::PointerButton::Left);
+    let _ = rt.pointer_up(zoom_150_pos, unbound_input::PointerButton::Left);
+    let _ = rt.frame(0.0);
+
+    assert!((rt.context().ui_scale - 1.5).abs() < 1e-4);
+    assert_eq!(rt.app().state.zoom_step, 2);
+    assert!((rt.app().state.settings_state.display.ui_scale - 1.5).abs() < 1e-4);
+    assert!(
+        rt.context().scale_osd_remaining > 0.0,
+        "changing zoom from top bar must trigger scale OSD"
+    );
+
+    // 2. 稳态幂等性：待 OSD 与弹簧动画自然消退后，空转 Tick 不得重新触发 OSD 或重排。
+    for _ in 0..30 {
+        let _ = rt.dispatch(AppEvent::Tick { dt: 0.2 });
+        let _ = rt.frame(0.2);
+    }
+    assert!(
+        rt.context().scale_osd_remaining <= 1e-4,
+        "scale OSD must decay cleanly without re-triggering on steady-state frames"
+    );
+    let idle_dirty = rt.dispatch(AppEvent::Tick { dt: 0.016 });
+    assert!(
+        !idle_dirty.contains(DirtyFlags::LAYOUT),
+        "steady-state tick with unchanged zoom must not trigger LAYOUT, got {idle_dirty:?}"
+    );
+    assert!(rt.context().scale_osd_remaining <= 1e-4);
+
+    // 3. 反向同步：运行时派发 `AppEvent::UiScaleChanged { scale: 1.25 }` 时必须回写全部内存态与设置页缩放。
+    let _ = rt.dispatch(AppEvent::UiScaleChanged { scale: 1.25 });
+    let _ = rt.frame(0.0);
+    assert!((rt.context().ui_scale - 1.25).abs() < 1e-4);
+    assert_eq!(rt.app().state.custom_ui_scale, Some(1.25));
+    assert_eq!(rt.app().state.zoom_step, 1);
+    assert!((rt.app().state.settings_state.display.ui_scale - 1.25).abs() < 1e-4);
+}
+
+/// 回归门禁（#1726）：宽屏与窄屏顶栏统一 32px 四态 `ThemeModeToggleDesc` 零截断、
+/// 完整四态循环、全链路无损透传 `ThemeKind::HighContrast` 并联动后景挂起（ADR-0091）。
+#[test]
+fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() {
+    use showcase::shell::GalleryApp;
+    use unbound_app::AppRuntime;
+    use unbound_backdrop::MaterialKind;
+    use unbound_platform::WindowBackdropMaterial;
+    use unbound_theme::ThemePreference;
+
+    let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 宽屏下顶栏主题按钮严格为单个 32px 节点 `Target::Theme(0)`，不再塞入 3 段 Segmented。
+    let wide_rect = runtime_region_rect(rt.app(), target::id(Target::Theme(0)));
+    assert!(
+        (wide_rect.size.x - 32.0).abs() < 0.5 && (wide_rect.size.y - 32.0).abs() < 0.5,
+        "wide top bar theme toggle must be 32x32, got {wide_rect:?}"
+    );
+    assert!(
+        !rt.app()
+            .regions
+            .iter()
+            .any(|r| r.node == target::id(Target::Theme(1))
+                || r.node == target::id(Target::Theme(2))),
+        "wide top bar must not emit squeezed segmented Theme(1)/Theme(2) targets"
+    );
+
+    // 确认初始为 System(Dark) 且持久化后景为 Mica。
+    let persisted_backdrop = rt.app().state.settings_state.appearance.backdrop;
+    assert_eq!(
+        rt.app().state.settings_state.appearance.theme,
+        ThemePreference::System
+    );
+    assert_eq!(rt.app().state.theme, ThemeKind::Dark);
+    assert_eq!(rt.context().theme, ThemeKind::Dark);
+
+    let click_theme = |rt: &mut AppRuntime<GalleryApp>| {
+        // 推进 1 秒时钟避免连续同点点击被路由器合并为三击（count >= 3）。
+        let _ = rt.frame(1.0);
+        let pos = runtime_region_rect(rt.app(), target::id(Target::Theme(0))).center();
+        let _ = rt.pointer_move(pos);
+        let _ = rt.pointer_down(pos, unbound_input::PointerButton::Left);
+        let _ = rt.pointer_up(pos, unbound_input::PointerButton::Left);
+        let _ = rt.frame(0.0);
+    };
+
+    // 2. Click 1: System -> HighContrast（全链路无损保留 HighContrast 且按 ADR-0091 挂起后景）。
+    click_theme(&mut rt);
+    assert_eq!(
+        rt.app().state.settings_state.appearance.theme,
+        ThemePreference::HighContrast
+    );
+    assert_eq!(rt.app().state.theme, ThemeKind::HighContrast);
+    assert_eq!(rt.context().theme, ThemeKind::HighContrast);
+    assert_eq!(
+        rt.app().state.backdrop_selection.material,
+        MaterialKind::None,
+        "HighContrast must suspend showcase backdrop material (ADR-0091)"
+    );
+    assert_eq!(
+        rt.context().backdrop(),
+        Some(WindowBackdropMaterial::None),
+        "HighContrast must suspend window backdrop (ADR-0091)"
+    );
+    assert_eq!(
+        rt.app().state.settings_state.appearance.backdrop,
+        persisted_backdrop,
+        "HighContrast suspension must not overwrite persisted backdrop preference"
+    );
+
+    // 悬停 Tooltip 在高对比度态下正确提示高对比度模式。
+    let mut tooltip_app = app();
+    click_node(&mut tooltip_app, target::id(Target::Theme(0)));
+    assert_eq!(tooltip_app.state.theme, ThemeKind::HighContrast);
+    let hc_tooltip =
+        hover_and_expect_tooltip(&mut tooltip_app, VIEWPORT, target::id(Target::Theme(0)));
+    assert_eq!(
+        hc_tooltip,
+        tooltip_app.state.t("tooltip.theme.cycle_high_contrast")
+    );
+
+    // 3. Click 2: HighContrast -> Light（后景恢复）。
+    click_theme(&mut rt);
+    assert_eq!(
+        rt.app().state.settings_state.appearance.theme,
+        ThemePreference::Light
+    );
+    assert_eq!(rt.app().state.theme, ThemeKind::Light);
+    assert_eq!(rt.context().theme, ThemeKind::Light);
+    assert_ne!(
+        rt.app().state.backdrop_selection.material,
+        MaterialKind::None,
+        "leaving HighContrast must restore persisted backdrop material"
+    );
+
+    // 4. Click 3: Light -> Dark。
+    click_theme(&mut rt);
+    assert_eq!(
+        rt.app().state.settings_state.appearance.theme,
+        ThemePreference::Dark
+    );
+    assert_eq!(rt.app().state.theme, ThemeKind::Dark);
+    assert_eq!(rt.context().theme, ThemeKind::Dark);
+
+    // 5. Click 4: Dark -> System（完整四态闭环）。
+    click_theme(&mut rt);
+    assert_eq!(
+        rt.app().state.settings_state.appearance.theme,
+        ThemePreference::System
+    );
+    assert_eq!(rt.app().state.theme, ThemeKind::Dark);
+    assert_eq!(rt.context().theme, ThemeKind::Dark);
+
+    // 6. 窄屏下同样维持 32px 单个主题按钮。
+    let mut compact_app = App::new();
+    compact_app.rebuild((720.0, 600.0));
+    let compact_rect = rect_of(&compact_app, target::id(Target::Theme(0)));
+    assert!(
+        (compact_rect.size.x - 32.0).abs() < 0.5 && (compact_rect.size.y - 32.0).abs() < 0.5,
+        "compact top bar theme toggle must also be 32x32, got {compact_rect:?}"
     );
 }

@@ -850,7 +850,7 @@ impl StandaloneDemoApp {
             }
             NODE_TOGGLE_THEME => {
                 self.dark = !self.dark;
-                ctx.theme = crate::theme::kind(self.dark);
+                ctx.theme = crate::theme::from_dark(self.dark);
                 if matches!(
                     self.kind,
                     StandaloneDemoKind::MultiWindow | StandaloneDemoKind::WindowChrome
@@ -2375,7 +2375,7 @@ impl Application for StandaloneDemoApp {
     type State = ();
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
-        ctx.theme = crate::theme::kind(self.dark);
+        ctx.theme = crate::theme::from_dark(self.dark);
         ctx.set_locale_enum(self.locale);
         self.effective_scale = ctx.effective_scale();
         if self.backdrop != WindowBackdropMaterial::None {

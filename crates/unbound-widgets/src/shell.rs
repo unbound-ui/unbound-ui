@@ -369,24 +369,24 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
     let active_selected = desc.selected || control.selected;
     let fill = if control.disabled {
         Token::NONE
+    } else if active_selected {
+        match control.phase {
+            PointerPhase::Hovered => Token::PRIMARY_HOVER,
+            PointerPhase::Pressed => Token::PRIMARY_PRESSED,
+            PointerPhase::Idle => Token::PRIMARY,
+        }
     } else {
         match control.phase {
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Pressed => Token::NAV_SELECTED,
-            PointerPhase::Idle => {
-                if active_selected {
-                    Token::NAV_SELECTED
-                } else {
-                    Token::NONE
-                }
-            }
+            PointerPhase::Idle => Token::NONE,
         }
     };
     primitives.push(surface(desc.rect, desc.radius, fill, desc.z));
     let fg = if control.disabled {
         Token::TEXT_DISABLED
     } else if active_selected {
-        Token::PRIMARY
+        Token::ON_PRIMARY
     } else {
         Token::TEXT_PRIMARY
     };

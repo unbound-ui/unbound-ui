@@ -1,7 +1,8 @@
-//! 标题栏与工具栏通用的三态明暗切换按钮（`ThemeModeToggle`）。
+//! 标题栏与工具栏通用的三态/四态明暗切换按钮（`ThemeModeToggle`）。
 //!
-//! 面向标题栏（32px / 40px / 48px）与工具栏提供一键三态循环切换体验：
-//! - 支持 `Light -> Dark -> System -> Light` 标准三态循环（`HighContrast` 下切回 `Light`）；
+//! 面向标题栏（32px / 40px / 48px）与工具栏提供一键循环切换体验：
+//! - 默认支持 `Light -> Dark -> System -> Light` 标准三态循环（`HighContrast` 下切回 `Light`）；
+//! - 启用 `with_include_high_contrast(true)` 后升级为 `Light -> Dark -> System -> HighContrast -> Light` 四态循环；
 //! - 自动映射语义矢量图标（`Sun` / `Moon` / `Desktop` / `Eye`）与英文提示文案；
 //! - 支持纯图标按钮（`show_label = false`）与图标 + 短文本胶囊（`show_label = true`）；
 //! - 跨 24 种 [`ControlState`] 组合保持恒定图元数，支持稳定局部修补。
@@ -47,6 +48,8 @@ pub struct ThemeModeToggleDesc {
     pub size: f32,
     /// `false` 为纯图标按钮，`true` 为图标 + 短文本胶囊。
     pub show_label: bool,
+    /// 是否将高对比度（`HighContrast`）纳入循环切换（默认 `false` 保持三态兼容）。
+    pub include_high_contrast: bool,
     /// 基础绘制顺序键。
     pub z: u16,
 }
@@ -59,13 +62,14 @@ impl Default for ThemeModeToggleDesc {
             state: ControlState::default(),
             size: THEME_MODE_TOGGLE_DEFAULT_SIZE,
             show_label: false,
+            include_high_contrast: false,
             z: 700,
         }
     }
 }
 
 impl ThemeModeToggleDesc {
-    /// 创建三态明暗切换按钮描述符。
+    /// 创建三态/四态明暗切换按钮描述符（默认三态，可通过 [`Self::with_include_high_contrast`] 开启四态）。
     #[must_use]
     pub const fn new(preference: ThemePreference, resolved_kind: ThemeKind) -> Self {
         Self {
@@ -80,6 +84,7 @@ impl ThemeModeToggleDesc {
             },
             size: THEME_MODE_TOGGLE_DEFAULT_SIZE,
             show_label: false,
+            include_high_contrast: false,
             z: 700,
         }
     }
@@ -106,6 +111,13 @@ impl ThemeModeToggleDesc {
     #[must_use]
     pub const fn with_show_label(mut self, show_label: bool) -> Self {
         self.show_label = show_label;
+        self
+    }
+
+    /// 控制是否纳入高对比度四态循环（默认 `false` 维持三态兼容）。
+    #[must_use]
+    pub const fn with_include_high_contrast(mut self, include_high_contrast: bool) -> Self {
+        self.include_high_contrast = include_high_contrast;
         self
     }
 
@@ -137,10 +149,23 @@ impl ThemeModeToggleDesc {
         }
     }
 
-    /// 返回点击一次后的下一主题偏好（调用 [`ThemePreference::cycle_three_state`]）。
+    /// 返回点击一次后的下一主题偏好（默认调用 [`ThemePreference::cycle_three_state`]，开启四态时调用 [`ThemePreference::cycle_four_state`]）。
     #[must_use]
     pub const fn next_preference(&self) -> ThemePreference {
-        self.preference.cycle_three_state()
+        if self.include_high_contrast {
+            self.preference.cycle_four_state()
+        } else {
+            self.preference.cycle_three_state()
+        }
+    }
+
+    /// 按当前配置推进一次托管状态中的主题偏好循环（四态或三态）。
+    fn cycle_preference(&self, state: &mut ThemePreference) {
+        *state = if self.include_high_contrast {
+            state.cycle_four_state()
+        } else {
+            state.cycle_three_state()
+        };
     }
 
     /// 返回胶囊模式下显示的简短英文标签。
@@ -384,14 +409,14 @@ impl UiWidget for ThemeModeToggleDesc {
         match event {
             // `WidgetInputEvent::PointerDown` 已携带 `button` 字段，常规控件默认仅接收左键（ADR-0087）。
             WidgetInputEvent::PointerDown { .. } => {
-                *state = state.cycle_three_state();
+                self.cycle_preference(state);
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             WidgetInputEvent::Command { id, .. }
                 if !ctx.is_key_repeat
                     && id.as_str() == unbound_input::commands::builtin_commands::NAV_CONFIRM =>
             {
-                *state = state.cycle_three_state();
+                self.cycle_preference(state);
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             // shortcut-gate: allow: Space 无对应 CommandId，保持空格触发语义
@@ -402,7 +427,7 @@ impl UiWidget for ThemeModeToggleDesc {
                 // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
                 match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => {
-                        *state = state.cycle_three_state();
+                        self.cycle_preference(state);
                         WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
                     }
                     _ => WidgetReduceOutcome::ignored(),
@@ -474,6 +499,54 @@ mod tests {
 
         let hc = ThemeModeToggleDesc::new(ThemePreference::HighContrast, ThemeKind::HighContrast);
         assert_eq!(hc.next_preference(), ThemePreference::Light);
+        assert!(!light.include_high_contrast);
+    }
+
+    #[test]
+    fn cycles_four_state_when_include_high_contrast_enabled() {
+        use crate::ergonomics::{UiWidget, WidgetInputEvent, WidgetReduceCtx};
+        use unbound_input::{KeyChord, KeyName, PointerButton};
+        use unbound_math::Vec2;
+
+        let light = ThemeModeToggleDesc::new(ThemePreference::Light, ThemeKind::Light)
+            .with_include_high_contrast(true);
+        assert_eq!(light.next_preference(), ThemePreference::Dark);
+
+        let dark = ThemeModeToggleDesc::new(ThemePreference::Dark, ThemeKind::Dark)
+            .with_include_high_contrast(true);
+        assert_eq!(dark.next_preference(), ThemePreference::System);
+
+        let system = ThemeModeToggleDesc::new(ThemePreference::System, ThemeKind::Dark)
+            .with_include_high_contrast(true);
+        assert_eq!(system.next_preference(), ThemePreference::HighContrast);
+
+        let hc = ThemeModeToggleDesc::new(ThemePreference::HighContrast, ThemeKind::HighContrast)
+            .with_include_high_contrast(true);
+        assert_eq!(hc.next_preference(), ThemePreference::Light);
+        assert_eq!(hc.icon(), FluentIcon::Eye);
+        assert_eq!(hc.short_label(), "Contrast");
+        assert_eq!(hc.tooltip_text(), "Theme: High contrast");
+
+        // 通过 UiWidget::reduce 验证鼠标点击与键盘激活均走四态循环。
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let ctx = WidgetReduceCtx::default();
+        let mut state = ThemePreference::Light;
+        let click = WidgetInputEvent::PointerDown {
+            pos: Vec2::new(16.0, 16.0),
+            button: PointerButton::Left,
+            click_count: 1,
+            shift: false,
+        };
+        let enter = WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("Enter")));
+
+        let _ = light.reduce(&mut state, rect, &click, &ctx);
+        assert_eq!(state, ThemePreference::Dark);
+        let _ = light.reduce(&mut state, rect, &enter, &ctx);
+        assert_eq!(state, ThemePreference::System);
+        let _ = light.reduce(&mut state, rect, &click, &ctx);
+        assert_eq!(state, ThemePreference::HighContrast);
+        let _ = light.reduce(&mut state, rect, &enter, &ctx);
+        assert_eq!(state, ThemePreference::Light);
     }
 
     #[test]

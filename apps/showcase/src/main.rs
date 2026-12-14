@@ -27,7 +27,6 @@ use showcase::shell::GalleryApp;
 use showcase::standalone_demo::{
     DemoSessionHub, StandaloneDemoApp, StandaloneDemoKind, StandaloneDemoRequest,
 };
-use showcase::state::ThemeMode;
 use showcase::theme;
 use unbound_app::appearance::{
     AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance,
@@ -441,14 +440,16 @@ impl Showcase {
     }
 
     fn write_theme_if_needed(&mut self) {
-        let mode = self.shell().state.theme;
-        let dark = mode.is_dark();
-        let kind = theme::kind(dark);
+        let kind = theme::kind(self.shell().state.theme);
         if self.last_tray_theme != Some(kind) {
             self.app.tray_host().sync_theme(kind);
             self.last_tray_theme = Some(kind);
         }
-        let id = u64::from(dark);
+        let id = match kind {
+            ThemeKind::Light => 0u64,
+            ThemeKind::Dark => 1u64,
+            ThemeKind::HighContrast => 2u64,
+        };
         let cfg = self.app.context().theme_transition;
         let force_instant = self.compare.is_some();
         if self.renderer.is_none() {
@@ -538,11 +539,7 @@ impl Showcase {
             self.shell().state.premultiplied_alpha_supported,
             self.shell().state.accent_policy_export,
         );
-        let theme = if self.shell().state.theme == ThemeMode::Dark {
-            ThemeKind::Dark
-        } else {
-            ThemeKind::Light
-        };
+        let theme = self.shell().state.theme;
         let intent = AppearanceIntent::Selection {
             selection: self.shell().state.backdrop_selection,
             accent_tint: Some(self.shell().state.backdrop_accent_tint),
@@ -1142,7 +1139,7 @@ impl PlatformApp for Showcase {
                 if self.shell().state.settings_state.appearance.theme
                     == unbound_theme::ThemePreference::System
                 {
-                    let kind = theme::kind(dark);
+                    let kind = theme::from_dark(dark);
                     let _ = self.app.set_theme(kind);
                     self.last_tray_theme = Some(kind);
                 }
@@ -1704,7 +1701,7 @@ fn render_to_png(
     path: &str,
     width: u32,
     height: u32,
-    dark: bool,
+    shot_theme: showcase::state::ThemeKind,
     zoom_step: usize,
     show_hud: bool,
     page: Option<&str>,
@@ -1717,10 +1714,11 @@ fn render_to_png(
         .map_err(|e| e.diagnostic_report())?;
 
     let mut app = GalleryApp::new();
-    app.state.theme = if dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
+    app.state.theme = shot_theme;
+    app.state.settings_state.appearance.theme = match shot_theme {
+        showcase::state::ThemeKind::Dark => unbound_theme::ThemePreference::Dark,
+        showcase::state::ThemeKind::Light => unbound_theme::ThemePreference::Light,
+        showcase::state::ThemeKind::HighContrast => unbound_theme::ThemePreference::HighContrast,
     };
     app.state.zoom_step = zoom_step.min(showcase::state::ZOOM_STEPS.len() - 1);
     app.state.show_hud = show_hud;
@@ -1744,8 +1742,9 @@ fn render_to_png(
     app.set_effective_scale(zoom);
     let logical = Vec2::new(width as f32 / zoom, height as f32 / zoom);
     let mut runtime = AppRuntime::new(app, logical);
+    runtime.set_glyph_base_layer(8);
     runtime.sync_physical_viewport(Vec2::new(width as f32, height as f32), zoom);
-    runtime.context_mut().theme = theme::kind(dark);
+    runtime.context_mut().theme = shot_theme;
 
     let mut report = runtime.frame(0.0);
     if !report.atlas_uploads.is_empty() {
@@ -1779,7 +1778,7 @@ fn render_to_png(
     }
 
     renderer
-        .write_theme_lut(&theme::lut(dark))
+        .write_theme_lut(&theme::lut(shot_theme))
         .map_err(|e| e.to_string())?;
 
     let mut slot_changed =
@@ -2117,11 +2116,16 @@ fn run_parity_diff(mut options: ParityDiffOptions) {
 
 /// 离屏渲染整页展厅并写出 PNG。
 fn run_shot(options: ShotOptions) {
+    let shot_theme = if options.high_contrast {
+        showcase::state::ThemeKind::HighContrast
+    } else {
+        theme::from_dark(options.dark)
+    };
     let path = options.path.clone().unwrap_or_else(|| {
-        let name = if options.dark {
-            "gallery-dark.png"
-        } else {
-            "gallery-light.png"
+        let name = match shot_theme {
+            showcase::state::ThemeKind::Dark => "gallery-dark.png",
+            showcase::state::ThemeKind::Light => "gallery-light.png",
+            showcase::state::ThemeKind::HighContrast => "gallery-high-contrast.png",
         };
         format!("target/showcase/{name}")
     });
@@ -2129,7 +2133,7 @@ fn run_shot(options: ShotOptions) {
         &path,
         options.width,
         options.height,
-        options.dark,
+        shot_theme,
         options.zoom_step,
         options.show_hud,
         options.page.as_deref(),

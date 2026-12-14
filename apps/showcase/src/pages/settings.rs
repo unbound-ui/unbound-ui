@@ -27,7 +27,7 @@ use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
 use crate::pages::{ExampleDef, PageInfo};
-use crate::state::{GalleryState, ThemeMode, ZOOM_STEPS};
+use crate::state::{GalleryState, ZOOM_STEPS};
 use crate::updater::ShowcaseUpdater;
 
 /// 自定义示例模块的稳定标识符。
@@ -386,13 +386,9 @@ pub fn render_settings_page(
     });
 }
 
-/// 根据 `settings_state.appearance.theme` 与当前 `system_dark` 同步 Showcase 实际生效的明暗主题。
+/// 根据 `settings_state.appearance.theme` 与当前 `system_dark` 同步 Showcase 实际生效的三态主题。
 pub fn sync_theme_from_preference(state: &mut GalleryState) {
-    let resolved = state.settings_state.effective_theme_kind(state.system_dark);
-    state.theme = match resolved {
-        ThemeKind::Dark | ThemeKind::HighContrast => ThemeMode::Dark,
-        ThemeKind::Light => ThemeMode::Light,
-    };
+    state.theme = state.settings_state.effective_theme_kind(state.system_dark);
 }
 
 /// 将线性 sRGB 颜色转换为窗口亚克力后景使用的 ARGB8  tint 色值。
@@ -404,7 +400,8 @@ fn color_to_acrylic_tint_argb(color: Color) -> u32 {
 }
 
 /// 查找与给定连续 UI 缩放最接近的顶栏快捷缩放档位下标。
-fn nearest_zoom_step(scale: f32) -> usize {
+#[must_use]
+pub fn nearest_zoom_step(scale: f32) -> usize {
     let mut best_idx = 0usize;
     let mut best_dist = f32::MAX;
     for (idx, &step) in ZOOM_STEPS.iter().enumerate() {

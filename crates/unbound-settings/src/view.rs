@@ -195,7 +195,7 @@ pub const SETTINGS_SEARCH_DROPDOWN_KEY: u64 = encode_action_key(KIND_INPUT_FIELD
 pub const SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 17);
 /// 标准 Win11 面包屑页头（`ViewBuilder::win11_breadcrumb_header`）确定性节点键。
 pub const SETTINGS_BREADCRUMB_HEADER_KEY: u64 = encode_action_key(KIND_NAV_BACK, 1);
-/// 设置内容区页面转场容器（`ViewBuilder::page_transition_container`）确定性节点键。
+/// 设置内容区页面转场容器确定性节点键（兼容保留，内容区现由 `content_transition_host` 托管）。
 pub const SETTINGS_PAGE_TRANSITION_KEY: u64 = encode_action_key(KIND_NAV_BACK, 2);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
@@ -3057,7 +3057,8 @@ fn render_content_pane(
     pane_desc.min_width = Dim::px(0.0);
     pane_desc.min_height = Dim::px(0.0);
 
-    let active_page_id = settings_module_page_id(&view_state.active_module);
+    let active_page_id =
+        settings_route_page_id(&view_state.active_module, &view_state.subpage_stack);
     let projection = registry.project_sidebar(config.locale);
     let mut transition_pages: Vec<ContentPageSpec> = projection
         .entries
@@ -3108,14 +3109,8 @@ fn render_content_pane(
             });
 
             if full_page_search_active {
-                pane.page_transition_container(
-                    SETTINGS_PAGE_TRANSITION_KEY,
-                    view_state.page_transition_transform(),
-                    |trans| {
-                        render_full_page_search_results(
-                            trans, root_key, page_pad_x, config, view_state, registry, strings,
-                        );
-                    },
+                render_full_page_search_results(
+                    pane, root_key, page_pad_x, config, view_state, registry, strings,
                 );
                 return;
             }
@@ -3154,129 +3149,123 @@ fn render_content_pane(
                 host_desc,
                 |host_ui, _page_id| {
                     host_ui.unscoped(|body_ui| {
-                        body_ui.page_transition_container(
-                            SETTINGS_PAGE_TRANSITION_KEY,
-                            view_state.page_transition_transform(),
-                            |trans| {
-                                let mut scroll_desc = RawNodeDesc::container()
+                        let mut scroll_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .padding(Edges::ltrb(page_pad_x, 4.0, page_pad_x, 32.0));
+                        scroll_desc.flex_grow = 1.0;
+                        scroll_desc.min_width = Dim::px(0.0);
+                        scroll_desc.min_height = Dim::px(0.0);
+
+                        body_ui.scroll_view_with_persistence(
+                            content_scroll_id,
+                            scroll_desc,
+                            true,
+                            content_scroll_persistence.clone(),
+                            |scroll| {
+                                let mut center_desc = RawNodeDesc::container()
                                     .column()
                                     .width(Dim::percent(100.0))
-                                    .padding(Edges::ltrb(page_pad_x, 4.0, page_pad_x, 32.0));
-                                scroll_desc.flex_grow = 1.0;
-                                scroll_desc.min_width = Dim::px(0.0);
-                                scroll_desc.min_height = Dim::px(0.0);
+                                    .align(Align::Center);
+                                center_desc.flex_shrink = 0.0;
 
-                                trans.scroll_view_with_persistence(
-                                    content_scroll_id,
-                                    scroll_desc,
-                                    true,
-                                    content_scroll_persistence.clone(),
-                                    |scroll| {
-                                        let mut center_desc = RawNodeDesc::container()
-                                            .column()
-                                            .width(Dim::percent(100.0))
-                                            .align(Align::Center);
-                                        center_desc.flex_shrink = 0.0;
+                                scroll.container(
+                                    mix_key(root_key, 0xc017_ee11),
+                                    center_desc,
+                                    |center| {
+                                        center.readable_column_with_max_width(
+                                            mix_key(root_key, 0xc017_c010),
+                                            config.max_content_width,
+                                            typography::geometry::SETTINGS_SECTION_GAP,
+                                            |col| {
+                                                // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退默认渲染。
+                                                if let Some(subpage_id) =
+                                                    view_state.current_subpage()
+                                                {
+                                                    if hooks.render_subpage(
+                                                        col,
+                                                        &view_state.active_module,
+                                                        subpage_id,
+                                                    ) {
+                                                        return;
+                                                    }
+                                                }
 
-                                        scroll.container(
-                                            mix_key(root_key, 0xc017_ee11),
-                                            center_desc,
-                                            |center| {
-                                                center.readable_column_with_max_width(
-                                                    mix_key(root_key, 0xc017_c010),
-                                                    config.max_content_width,
-                                                    typography::geometry::SETTINGS_SECTION_GAP,
-                                                    |col| {
-                                                        // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退默认渲染。
-                                                        if let Some(subpage_id) =
-                                                            view_state.current_subpage()
-                                                        {
-                                                            if hooks.render_subpage(
-                                                                col,
-                                                                &view_state.active_module,
-                                                                subpage_id,
-                                                            ) {
-                                                                return;
-                                                            }
+                                                let composite_builtins = registry
+                                                    .find_module(&view_state.active_module)
+                                                    .and_then(|desc| match &desc.kind {
+                                                        SettingsModuleKind::Composite {
+                                                            builtins,
+                                                        } => Some((
+                                                            desc.id.id_str(),
+                                                            builtins.as_slice(),
+                                                        )),
+                                                        _ => None,
+                                                    });
+
+                                                if let Some((composite_id, builtins)) =
+                                                    composite_builtins
+                                                {
+                                                    for &builtin in builtins {
+                                                        render_builtin_module_cards_with_hooks(
+                                                            col,
+                                                            root_key,
+                                                            builtin,
+                                                            &inline_config,
+                                                            state,
+                                                            view_state,
+                                                            registry,
+                                                            hooks,
+                                                        );
+                                                        if config.show_reset_button {
+                                                            render_builtin_reset_button(
+                                                                col, root_key, builtin,
+                                                                strings,
+                                                            );
                                                         }
-
-                                                        let composite_builtins = registry
-                                                            .find_module(&view_state.active_module)
-                                                            .and_then(|desc| match &desc.kind {
-                                                                SettingsModuleKind::Composite {
-                                                                    builtins,
-                                                                } => Some((
-                                                                    desc.id.id_str(),
-                                                                    builtins.as_slice(),
-                                                                )),
-                                                                _ => None,
-                                                            });
-
-                                                        if let Some((composite_id, builtins)) =
-                                                            composite_builtins
-                                                        {
-                                                            for &builtin in builtins {
-                                                                render_builtin_module_cards_with_hooks(
+                                                    }
+                                                    hooks.render_slot(
+                                                        col,
+                                                        SettingsExtensionSlot::CompositeFooterSections(
+                                                            composite_id,
+                                                        ),
+                                                    );
+                                                } else {
+                                                    match &view_state.active_module {
+                                                        SettingsModuleId::Builtin(
+                                                            builtin,
+                                                        ) => {
+                                                            render_builtin_module_cards_with_hooks(
+                                                                col,
+                                                                root_key,
+                                                                *builtin,
+                                                                &inline_config,
+                                                                state,
+                                                                view_state,
+                                                                registry,
+                                                                hooks,
+                                                            );
+                                                            if config.show_reset_button {
+                                                                render_builtin_reset_button(
                                                                     col,
                                                                     root_key,
-                                                                    builtin,
-                                                                    &inline_config,
-                                                                    state,
-                                                                    view_state,
-                                                                    registry,
-                                                                    hooks,
+                                                                    *builtin,
+                                                                    strings,
                                                                 );
-                                                                if config.show_reset_button {
-                                                                    render_builtin_reset_button(
-                                                                        col, root_key, builtin,
-                                                                        strings,
-                                                                    );
-                                                                }
-                                                            }
-                                                            hooks.render_slot(
-                                                                col,
-                                                                SettingsExtensionSlot::CompositeFooterSections(
-                                                                    composite_id,
-                                                                ),
-                                                            );
-                                                        } else {
-                                                            match &view_state.active_module {
-                                                                SettingsModuleId::Builtin(
-                                                                    builtin,
-                                                                ) => {
-                                                                    render_builtin_module_cards_with_hooks(
-                                                                        col,
-                                                                        root_key,
-                                                                        *builtin,
-                                                                        &inline_config,
-                                                                        state,
-                                                                        view_state,
-                                                                        registry,
-                                                                        hooks,
-                                                                    );
-                                                                    if config.show_reset_button {
-                                                                        render_builtin_reset_button(
-                                                                            col,
-                                                                            root_key,
-                                                                            *builtin,
-                                                                            strings,
-                                                                        );
-                                                                    }
-                                                                }
-                                                                SettingsModuleId::Custom(
-                                                                    custom_id,
-                                                                ) => {
-                                                                    hooks.render_custom_module(
-                                                                        col,
-                                                                        custom_id,
-                                                                        view_state
-                                                                            .current_subpage(),
-                                                                    );
-                                                                }
                                                             }
                                                         }
-                                                    },
-                                                );
+                                                        SettingsModuleId::Custom(
+                                                            custom_id,
+                                                        ) => {
+                                                            hooks.render_custom_module(
+                                                                col,
+                                                                custom_id,
+                                                                view_state
+                                                                    .current_subpage(),
+                                                            );
+                                                        }
+                                                    }
+                                                }
                                             },
                                         );
                                     },
@@ -3288,6 +3277,27 @@ fn render_content_pane(
             );
         });
     });
+}
+
+/// 将设置模块与面包屑子页栈映射为 `content_transition_host` 的确定性页面 ID：
+/// - 处于模块顶层（`subpage_stack` 为空）时直接复用 [`settings_module_page_id`]，保持侧栏导航序一致；
+/// - 处于任意子页时将模块 ID 与子页路径编码为高位标签 `0x4000_0000_0000_0000` 的确定性哈希，统一承载父子页托管转场。
+fn settings_route_page_id(module_id: &SettingsModuleId, subpage_stack: &[String]) -> u64 {
+    let base = settings_module_page_id(module_id);
+    if subpage_stack.is_empty() {
+        return base;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ base;
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+    for seg in subpage_stack {
+        hash ^= 0xFF;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        for byte in seg.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    0x4000_0000_0000_0000 | (hash & 0x3FFF_FFFF_FFFF_FFFF)
 }
 
 /// 将设置模块标识映射为确定性内容切换页面 ID（内置模块 `1..=8`，自定义模块高位 FNV-1a 哈希）。
