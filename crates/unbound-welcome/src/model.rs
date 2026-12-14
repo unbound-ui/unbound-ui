@@ -577,11 +577,7 @@ impl WelcomeStep {
 
     /// 设置附加链接。
     #[must_use]
-    pub fn with_extra_link(
-        mut self,
-        label: impl Into<String>,
-        target: impl Into<String>,
-    ) -> Self {
+    pub fn with_extra_link(mut self, label: impl Into<String>, target: impl Into<String>) -> Self {
         self.extra_link = Some(WelcomeStepLink::new(label, target));
         self
     }
@@ -706,7 +702,11 @@ impl WelcomePageModel {
     pub fn find_card_mut(&mut self, card_id: &str) -> Option<&mut WelcomeCardItem> {
         self.sections
             .iter_mut()
-            .chain(self.steps.iter_mut().flat_map(|step| step.sections.iter_mut()))
+            .chain(
+                self.steps
+                    .iter_mut()
+                    .flat_map(|step| step.sections.iter_mut()),
+            )
             .flat_map(|s| s.cards.iter_mut())
             .find(|c| c.id == card_id)
     }

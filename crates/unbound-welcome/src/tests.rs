@@ -10,8 +10,8 @@ use super::{
     WELCOME_SECONDARY_ACTION_KEY, WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder,
     WelcomeBadgeTone, WelcomeCardInteraction, WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig,
     WelcomeHero, WelcomeLayoutMode, WelcomePageModel, WelcomeQuickAction, WelcomeSection,
-    WelcomeStep,
-    WelcomeStrings, WelcomeViewState, apply_welcome_event, decode_action_key, encode_action_key,
+    WelcomeStep, WelcomeStrings, WelcomeViewState, apply_welcome_event, decode_action_key,
+    encode_action_key,
 };
 
 fn sample_model() -> WelcomePageModel {
@@ -679,9 +679,7 @@ fn sample_wizard_model() -> WelcomePageModel {
 
 #[test]
 fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
-    use super::{
-        WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY, WELCOME_WIZARD_PREV_KEY,
-    };
+    use super::{WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY, WELCOME_WIZARD_PREV_KEY};
 
     let mut model = sample_wizard_model();
     assert!(model.is_wizard());
@@ -715,11 +713,7 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
         None
     );
     assert_eq!(
-        WelcomeActionDecoder::decode(
-            WelcomeActionDecoder::step_extra_link_key(0),
-            &model,
-            &state
-        ),
+        WelcomeActionDecoder::decode(WelcomeActionDecoder::step_extra_link_key(0), &model, &state),
         Some(WelcomeEvent::ExtraLinkActivated(
             "https://example.com/releases".to_owned()
         ))
@@ -734,12 +728,9 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     assert_eq!(state.current_step, 1);
 
     // Step 1 toggle card decoding & reduction inside wizard step.
-    let toggle_ev = WelcomeActionDecoder::decode(
-        WelcomeActionDecoder::card_toggle_key(0, 0),
-        &model,
-        &state,
-    )
-    .expect("step 1 card toggle must decode");
+    let toggle_ev =
+        WelcomeActionDecoder::decode(WelcomeActionDecoder::card_toggle_key(0, 0), &model, &state)
+            .expect("step 1 card toggle must decode");
     assert_eq!(
         toggle_ev,
         WelcomeEvent::CardToggled {
@@ -766,7 +757,9 @@ fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
     );
     assert_eq!(
         WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &model, &state),
-        Some(WelcomeEvent::PrimaryActionTriggered("get_started".to_owned()))
+        Some(WelcomeEvent::PrimaryActionTriggered(
+            "get_started".to_owned()
+        ))
     );
 }
 
@@ -844,9 +837,15 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     let qa2 = rt
         .widget_rect(WelcomeActionDecoder::quick_action_key(2))
         .expect("qa2 tile");
-    assert!(qa1.origin.x >= qa0.max().x - 0.5, "qa0 and qa1 must not overlap");
+    assert!(
+        qa1.origin.x >= qa0.max().x - 0.5,
+        "qa0 and qa1 must not overlap"
+    );
     assert!(qa2.origin.y >= qa0.max().y - 0.5, "qa2 must sit below qa0");
-    assert!((qa0.size.y - qa1.size.y).abs() < 1.0, "row tiles must have equal height");
+    assert!(
+        (qa0.size.y - qa1.size.y).abs() < 1.0,
+        "row tiles must have equal height"
+    );
 
     // 点击瓷贴整卡触发 QuickActionTriggered。
     let qa0_center = Vec2::new(qa0.center().x, qa0.center().y);
@@ -882,8 +881,15 @@ fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_en
     let c1 = rt
         .widget_rect(mix_key(ROOT_KEY, 0x5745_3001))
         .expect("step 1 card 1");
-    assert!(c0.size.y >= 69.0, "SettingsCard min height must be >= 69px, got {}", c0.size.y);
-    assert!(c1.origin.y >= c0.max().y - 0.5, "single-column cards must not overlap");
+    assert!(
+        c0.size.y >= 69.0,
+        "SettingsCard min height must be >= 69px, got {}",
+        c0.size.y
+    );
+    assert!(
+        c1.origin.y >= c0.max().y - 0.5,
+        "single-column cards must not overlap"
+    );
 
     // SwitchDesc 安全包围盒 >= 42x22px，且 AccessKit 语义节点保留完整卡片标题。
     let toggle_key = WelcomeActionDecoder::card_toggle_key(0, 0);

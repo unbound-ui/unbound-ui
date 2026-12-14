@@ -10139,8 +10139,7 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        let visible = SwitchDesc::labeled("Background Sync", true)
-            .with_state_labels("On", "Off");
+        let visible = SwitchDesc::labeled("Background Sync", true).with_state_labels("On", "Off");
         let hidden = SwitchDesc::labeled("Background Sync", true)
             .with_state_labels("On", "Off")
             .with_hidden_label();
@@ -10162,20 +10161,10 @@ mod tests {
         );
 
         let rect = Rect::new(0.0, 0.0, hidden_size.x, hidden_size.y);
-        let out_hidden = hidden.emit_laid_out(
-            10,
-            rect,
-            ControlState::default(),
-            &true,
-            &mut text_ctx,
-        );
-        let out_bare = bare_named.emit_laid_out(
-            11,
-            rect,
-            ControlState::default(),
-            &true,
-            &mut text_ctx,
-        );
+        let out_hidden =
+            hidden.emit_laid_out(10, rect, ControlState::default(), &true, &mut text_ctx);
+        let out_bare =
+            bare_named.emit_laid_out(11, rect, ControlState::default(), &true, &mut text_ctx);
 
         // 仅绘制状态词 "On" 字形 + 轨道/旋钮（2 个基础图元），不发射左侧标题字形
         assert_eq!(
@@ -10183,11 +10172,15 @@ mod tests {
             out_bare.primitives.len(),
             "hidden label switch must emit identical primitive count as bare switch with state label"
         );
-        let a11y_hidden = out_hidden.a11y.expect("hidden label switch must emit a11y node");
+        let a11y_hidden = out_hidden
+            .a11y
+            .expect("hidden label switch must emit a11y node");
         assert_eq!(a11y_hidden.role, accesskit::Role::Switch);
         assert_eq!(a11y_hidden.label, "Background Sync");
 
-        let a11y_bare = out_bare.a11y.expect("bare switch with accessible_name must emit a11y node");
+        let a11y_bare = out_bare
+            .a11y
+            .expect("bare switch with accessible_name must emit a11y node");
         assert_eq!(a11y_bare.role, accesskit::Role::Switch);
         assert_eq!(a11y_bare.label, "Background Sync");
 
@@ -10207,10 +10200,7 @@ mod tests {
             &mut text_ctx,
         );
         assert_eq!(out_track_only.primitives.len(), 2);
-        assert_eq!(
-            out_track_only.a11y.expect("a11y node").label,
-            "Only Track"
-        );
+        assert_eq!(out_track_only.a11y.expect("a11y node").label, "Only Track");
     }
 
     #[test]

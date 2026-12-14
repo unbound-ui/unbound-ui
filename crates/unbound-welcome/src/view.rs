@@ -797,7 +797,10 @@ fn render_quick_action_tile(
                     .fill_token(u32::from(Token::SURFACE.raw()));
                 icon_box.flex_shrink = 0.0;
                 tile.container(mix_key(action_key, 0x01), icon_box, |slot| {
-                    slot.shell_icon(mix_key(action_key, 0x02), ShellIconDesc::new(icon).size(16.0));
+                    slot.shell_icon(
+                        mix_key(action_key, 0x02),
+                        ShellIconDesc::new(icon).size(16.0),
+                    );
                 });
             }
 
@@ -824,7 +827,6 @@ fn render_quick_action_tile(
         });
     });
 }
-
 
 /// 渲染向导当前步骤顶部标题与副标题。
 fn render_wizard_step_header(
@@ -996,10 +998,7 @@ fn render_wizard_footer(
 
     col.container(footer_key, footer_desc, |footer| {
         // 左侧：「跳过引导」（末步隐藏；末步时若启用 show_on_startup_visible 则展示复选框）。
-        let mut left_desc = RawNodeDesc::container()
-            .row()
-            .align(Align::Center)
-            .gap(8.0);
+        let mut left_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
         left_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x10), left_desc, |left| {
             if !is_last && model.footer.secondary_action_id.is_some() {
@@ -1011,8 +1010,7 @@ fn render_wizard_footer(
                 left.unscoped(|ui| {
                     ui.button(
                         WELCOME_SECONDARY_ACTION_KEY,
-                        ButtonDesc::new(Rect::ZERO, skip_label)
-                            .with_variant(ButtonVariant::Subtle),
+                        ButtonDesc::new(Rect::ZERO, skip_label).with_variant(ButtonVariant::Subtle),
                     );
                 });
             } else if is_last && model.footer.show_on_startup_visible {
@@ -1033,10 +1031,7 @@ fn render_wizard_footer(
         });
 
         // 居中：`PipsPager` 圆点指示器 + 克制 `1 / N` 步骤计数。
-        let mut center_desc = RawNodeDesc::container()
-            .row()
-            .align(Align::Center)
-            .gap(8.0);
+        let mut center_desc = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
         center_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x30), center_desc, |center| {
             let pager_key = mix_key(footer_key, 0x31);
