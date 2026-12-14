@@ -112,7 +112,8 @@ const KIND_FONT_SCALE_PRESET: u16 = 0x0034;
 const KIND_LOCALE_SELECT: u16 = 0x0040;
 const KIND_ANIM_SPEED_PRESET: u16 = 0x0050;
 const KIND_REDUCED_MOTION: u16 = 0x0051;
-const KIND_SMOOTH_SCROLLING: u16 = 0x0052;
+const KIND_ANIMATIONS_MASTER: u16 = 0x0052;
+const KIND_MOTION_CATEGORY_TOGGLE: u16 = 0x0053;
 const KIND_RESET_MODULE: u16 = 0x0060;
 const KIND_RESET_ALL: u16 = 0x0061;
 const KIND_INPUT_FIELD: u16 = 0x0070;
@@ -311,6 +312,25 @@ pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EX
 pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
 /// 圆角系统折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
+/// 外观「动画」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 6);
+/// 外观「动画」折叠卡头总开关确定性键。
+pub const SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY: u64 = encode_action_key(KIND_ANIMATIONS_MASTER, 0);
+
+/// 派生四分类动效独立速度 `Select` 下拉选择框的确定性键。
+#[must_use]
+pub const fn settings_motion_category_speed_key(category: unbound_anim::MotionCategory) -> u64 {
+    encode_action_key(
+        KIND_SELECT_DROPDOWN,
+        (30_u32 + (category.index() as u32)) << 16,
+    )
+}
+
+/// 派生四分类动效独立开关 `ToggleSwitch` 的确定性键。
+#[must_use]
+pub const fn settings_motion_category_toggle_key(category: unbound_anim::MotionCategory) -> u64 {
+    encode_action_key(KIND_MOTION_CATEGORY_TOGGLE, category.index() as u32)
+}
 
 /// 计算指定索引 URL 镜像重写规则折叠卡的确定性节点键。
 #[must_use]
@@ -402,8 +422,8 @@ pub const UI_SCALE_PRESETS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
 pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5];
 /// 常用文字缩放倍率档位。
 pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
-/// 常用动画速度倍率档位。
-pub const ANIMATION_SPEED_PRESETS: [f32; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
+/// 常用动画速度倍率档位（彻底废弃 `0.0x Off`，开关与速度解耦）。
+pub const ANIMATION_SPEED_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 /// 常用背景不透明度档位。
 pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
 /// 常用自定义媒体背景模糊强度档位（默认 `0.0` 清晰直出）。
@@ -574,6 +594,8 @@ pub struct SettingsViewConfig<'a> {
     pub show_reset_button: bool,
     /// 可选自定义设置文案表覆写（用于注入额外 BCP-47 语种或业务定制文案；`None` 时按 `locale` 使用内置表）。
     pub strings_override: Option<&'a SettingsStrings>,
+    /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
+    pub system_reduced_motion: Option<bool>,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -599,6 +621,7 @@ impl Default for SettingsViewConfig<'_> {
             scroll_persist_prefix: None,
             show_reset_button: true,
             strings_override: None,
+            system_reduced_motion: None,
         }
     }
 }
@@ -673,6 +696,13 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_system_transparency(mut self, enabled: bool) -> Self {
         self.system_transparency_enabled = enabled;
+        self
+    }
+
+    /// 覆写操作系统减弱动态效果标志（用于无头测试或宿主手动注入）。
+    #[must_use]
+    pub const fn with_system_reduced_motion(mut self, enabled: bool) -> Self {
+        self.system_reduced_motion = Some(enabled);
         self
     }
 
@@ -1465,6 +1495,20 @@ impl SettingsActionDecoder {
             motion.reduced_motion = mode;
             return Some(SettingsEvent::MotionChanged(motion));
         }
+        for category in unbound_anim::MotionCategory::ALL {
+            if let Some(idx) = match_idx(
+                settings_motion_category_speed_key(category),
+                ANIMATION_SPEED_PRESETS.len() + 1,
+            ) {
+                let mut motion = state.motion.clone();
+                motion.categories.get_mut(category).speed_scale = if idx == 0 {
+                    None
+                } else {
+                    Some(ANIMATION_SPEED_PRESETS[idx - 1])
+                };
+                return Some(SettingsEvent::MotionChanged(motion));
+            }
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_NETWORK_PROFILE_KEY, 2) {
             let mode = match idx {
                 0 => NetworkProfileMode::Shared,
@@ -1627,6 +1671,10 @@ impl SettingsActionDecoder {
         }
         if action_key == SETTINGS_EXPANDER_CORNER_KEY {
             view_state.toggle_section("appearance.corner_system");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_ANIMATIONS_KEY {
+            view_state.toggle_section("appearance.animations");
             return None;
         }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
@@ -1981,9 +2029,18 @@ impl SettingsActionDecoder {
                 motion.reduced_motion = mode;
                 Some(SettingsEvent::MotionChanged(motion))
             }
-            KIND_SMOOTH_SCROLLING => {
+            KIND_ANIMATIONS_MASTER => {
                 let mut motion = state.motion.clone();
-                motion.set_smooth_scrolling(!motion.smooth_scrolling());
+                motion.enabled = !motion.enabled;
+                Some(SettingsEvent::MotionChanged(motion))
+            }
+            KIND_MOTION_CATEGORY_TOGGLE => {
+                let category = unbound_anim::MotionCategory::ALL
+                    .get(payload as usize)
+                    .copied()?;
+                let mut motion = state.motion.clone();
+                let cat = motion.categories.get_mut(category);
+                cat.enabled = !cat.enabled;
                 Some(SettingsEvent::MotionChanged(motion))
             }
             KIND_UPDATE_CHECK => Some(SettingsEvent::UpdateCheckRequested),
@@ -2422,10 +2479,9 @@ const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
         BuiltinSettingsModule::Background => 1,
         BuiltinSettingsModule::Display => 2,
         BuiltinSettingsModule::Language => 3,
-        BuiltinSettingsModule::Motion => 4,
-        BuiltinSettingsModule::Network => 5,
-        BuiltinSettingsModule::Updates => 6,
-        BuiltinSettingsModule::PromptsAndBehavior => 7,
+        BuiltinSettingsModule::Network => 4,
+        BuiltinSettingsModule::Updates => 5,
+        BuiltinSettingsModule::PromptsAndBehavior => 6,
     }
 }
 
@@ -3692,9 +3748,6 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
         BuiltinSettingsModule::Language => {
             render_language_module(col, root_key, state, view_state, registry, &strings, hooks);
         }
-        BuiltinSettingsModule::Motion => {
-            render_motion_module(col, root_key, state, view_state, &strings, hooks);
-        }
         BuiltinSettingsModule::Network => {
             render_network_module(col, root_key, state, view_state, &strings, hooks);
         }
@@ -4390,6 +4443,253 @@ fn render_appearance_module(
         );
     });
 
+    // 外观「动画（Animations）」折叠块（ADR-0123：L3 单色 Sparkles、动态状态副标题、内联总开关与 6 条子行）。
+    let os_reduced = config
+        .system_reduced_motion
+        .unwrap_or_else(unbound_platform::prefers_reduced_motion);
+    let master_enabled = state.motion.enabled;
+    let reduced_active = master_enabled && state.motion.effective_reduced_motion(os_reduced);
+    let animations_subtitle = if !master_enabled {
+        strings.animations_status_off.to_owned()
+    } else if reduced_active {
+        match state.motion.reduced_motion {
+            ReducedMotionMode::AlwaysOn => strings.animations_status_reduced_on.to_owned(),
+            ReducedMotionMode::FollowSystem | ReducedMotionMode::AlwaysOff => {
+                strings.animations_status_reduced_system.to_owned()
+            }
+        }
+    } else {
+        format!(
+            "{} · {}",
+            strings.animations_status_enabled,
+            format_animation_speed_label(state.motion.animation_speed)
+        )
+    };
+    let animations_expanded = view_state.is_section_expanded("appearance.animations")
+        || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+            id == "appearance.animations" || id.starts_with("appearance.animations.")
+        });
+    let speed_options: Vec<String> = ANIMATION_SPEED_PRESETS
+        .iter()
+        .map(|&speed| format_animation_speed_label(speed))
+        .collect();
+    let master_disabled = !master_enabled;
+    let controls_disabled = master_disabled || reduced_active;
+
+    col.unscoped(|ui| {
+        ui.settings_expander_with_header_control_and_icon_slot(
+            SETTINGS_EXPANDER_ANIMATIONS_KEY,
+            SettingsIconSlot::fluent(FluentIcon::Sparkles),
+            strings.animations_label,
+            animations_subtitle,
+            animations_expanded,
+            |header_right| {
+                let mut next_motion = state.motion.clone();
+                next_motion.enabled = !master_enabled;
+                header_right.unscoped(|u| {
+                    u.bind_action(
+                        SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+                        SettingsEvent::MotionChanged(next_motion),
+                    );
+                    u.switch(
+                        SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+                        SwitchDesc::labeled("", master_enabled)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
+                });
+            },
+            |card| {
+                // 第 1 行：减弱动态效果（总开关开启且减弱动态生效时必须保持可用，防锁死）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x41),
+                    strings.reduced_motion_label,
+                    "",
+                    hl("appearance.animations.reduced_motion"),
+                    |right, _| {
+                        let options = vec![
+                            strings.reduced_motion_system.to_owned(),
+                            strings.reduced_motion_on.to_owned(),
+                            strings.reduced_motion_off.to_owned(),
+                        ];
+                        let selected = match state.motion.reduced_motion {
+                            ReducedMotionMode::FollowSystem => 0,
+                            ReducedMotionMode::AlwaysOn => 1,
+                            ReducedMotionMode::AlwaysOff => 2,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_motion = state.motion.clone();
+                        right.unscoped(|u| {
+                            if master_disabled {
+                                u.add(
+                                    SETTINGS_SELECT_REDUCED_MOTION_KEY,
+                                    DisabledAwareWidget {
+                                        inner: desc,
+                                        disabled: true,
+                                    },
+                                );
+                            } else {
+                                u.select_action(
+                                    SETTINGS_SELECT_REDUCED_MOTION_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let mode = match idx {
+                                            1 => ReducedMotionMode::AlwaysOn,
+                                            2 => ReducedMotionMode::AlwaysOff,
+                                            _ => ReducedMotionMode::FollowSystem,
+                                        };
+                                        SettingsEvent::MotionChanged(MotionSettings {
+                                            reduced_motion: mode,
+                                            ..base_motion.clone()
+                                        })
+                                    },
+                                );
+                            }
+                        });
+                    },
+                );
+
+                // 第 2 行：默认动画速度（0.5x..2.0x）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x42),
+                    strings.animation_speed_label,
+                    "",
+                    hl("appearance.animations.speed"),
+                    |right, _| {
+                        let selected = nearest_preset_index(
+                            &ANIMATION_SPEED_PRESETS,
+                            state.motion.animation_speed,
+                        );
+                        let mut desc = SelectDesc::new(Rect::ZERO, speed_options.clone());
+                        desc.initial_selection = Some(selected);
+                        let base_motion = state.motion.clone();
+                        right.unscoped(|u| {
+                            if controls_disabled {
+                                u.add(
+                                    SETTINGS_SELECT_ANIM_SPEED_KEY,
+                                    DisabledAwareWidget {
+                                        inner: desc,
+                                        disabled: true,
+                                    },
+                                );
+                            } else {
+                                u.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
+                                    let speed =
+                                        ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
+                                    SettingsEvent::MotionChanged(MotionSettings {
+                                        animation_speed: speed,
+                                        ..base_motion.clone()
+                                    })
+                                });
+                            }
+                        });
+                    },
+                );
+
+                // 第 3–6 行：四分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
+                let categories = [
+                    (
+                        unbound_anim::MotionCategory::Movement,
+                        0x43_u64,
+                        "appearance.animations.movement",
+                        strings.motion_cat_movement_label,
+                    ),
+                    (
+                        unbound_anim::MotionCategory::SurfaceFade,
+                        0x44_u64,
+                        "appearance.animations.surface_fade",
+                        strings.motion_cat_surface_fade_label,
+                    ),
+                    (
+                        unbound_anim::MotionCategory::Scrolling,
+                        0x45_u64,
+                        "appearance.animations.scrolling",
+                        strings.motion_cat_scrolling_label,
+                    ),
+                    (
+                        unbound_anim::MotionCategory::Decorative,
+                        0x46_u64,
+                        "appearance.animations.decorative",
+                        strings.motion_cat_decorative_label,
+                    ),
+                ];
+
+                for (category, row_salt, item_id, label) in categories {
+                    let cat_cfg = state.motion.categories.get(category);
+                    let select_disabled = controls_disabled || !cat_cfg.enabled;
+                    let switch_disabled = controls_disabled;
+                    let select_key = settings_motion_category_speed_key(category);
+                    let switch_key = settings_motion_category_toggle_key(category);
+
+                    card.row_highlighted(
+                        mix_key(mod_key, row_salt),
+                        label,
+                        "",
+                        hl(item_id),
+                        |right, _| {
+                            let mut cat_options =
+                                Vec::with_capacity(ANIMATION_SPEED_PRESETS.len() + 1);
+                            cat_options.push(strings.animation_speed_follow_default.to_owned());
+                            cat_options.extend(speed_options.iter().cloned());
+                            let selected = match cat_cfg.speed_scale {
+                                None => 0,
+                                Some(s) => nearest_preset_index(&ANIMATION_SPEED_PRESETS, s) + 1,
+                            };
+                            let mut select_desc = SelectDesc::new(Rect::ZERO, cat_options);
+                            select_desc.initial_selection = Some(selected);
+                            let base_motion_sel = state.motion.clone();
+
+                            let mut next_motion_sw = state.motion.clone();
+                            next_motion_sw.categories.get_mut(category).enabled = !cat_cfg.enabled;
+                            let switch_desc = SwitchDesc::labeled("", cat_cfg.enabled)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off);
+
+                            right.unscoped(|u| {
+                                if select_disabled {
+                                    u.add(
+                                        select_key,
+                                        DisabledAwareWidget {
+                                            inner: select_desc,
+                                            disabled: true,
+                                        },
+                                    );
+                                } else {
+                                    u.select_action(select_key, select_desc, move |idx| {
+                                        let mut next = base_motion_sel.clone();
+                                        next.categories.get_mut(category).speed_scale = if idx == 0
+                                        {
+                                            None
+                                        } else {
+                                            ANIMATION_SPEED_PRESETS.get(idx - 1).copied()
+                                        };
+                                        SettingsEvent::MotionChanged(next)
+                                    });
+                                }
+
+                                if switch_disabled {
+                                    u.add(
+                                        switch_key,
+                                        DisabledAwareWidget {
+                                            inner: switch_desc,
+                                            disabled: true,
+                                        },
+                                    );
+                                } else {
+                                    u.bind_action(
+                                        switch_key,
+                                        SettingsEvent::MotionChanged(next_motion_sw),
+                                    );
+                                    u.switch(switch_key, switch_desc);
+                                }
+                            });
+                        },
+                    );
+                }
+            },
+        );
+    });
+
+
     hooks.render_slot(
         col,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Appearance),
@@ -4398,6 +4698,16 @@ fn render_appearance_module(
         col,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Appearance),
     );
+}
+
+/// 格式化动画速度倍率为紧凑英文后缀标签（如 `0.5x`、`0.75x`、`1.0x`）。
+fn format_animation_speed_label(speed: f32) -> String {
+    let hundredths = (speed * 100.0).round() as i32;
+    if hundredths % 10 == 0 {
+        format!("{speed:.1}x")
+    } else {
+        format!("{speed:.2}x")
+    }
 }
 
 /// 渲染「背景与材质（Background）」内置模块。
@@ -5210,118 +5520,6 @@ fn render_language_module(
     hooks.render_slot(
         col,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Language),
-    );
-}
-
-/// 渲染「动效与辅助（Motion）」内置模块（Win11 下拉菜单 + 开关）。
-fn render_motion_module(
-    col: &mut ViewBuilder<'_>,
-    root_key: u64,
-    state: &SettingsState,
-    view_state: &SettingsViewState,
-    strings: &SettingsStrings,
-    hooks: &mut dyn SettingsRenderHooks,
-) {
-    let mod_key = mix_key(root_key, 0x0010_7100);
-    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x101),
-            SettingsIconSlot::fluent(FluentIcon::Sparkles),
-            strings.animation_speed_label,
-            "",
-            hl("motion.animation_speed"),
-            |right, _| {
-                let options: Vec<String> = ANIMATION_SPEED_PRESETS
-                    .iter()
-                    .map(|&speed| {
-                        if speed.abs() < 1e-4 {
-                            "0.0x Off".to_owned()
-                        } else {
-                            format!("{speed:.1}x")
-                        }
-                    })
-                    .collect();
-                let selected =
-                    nearest_preset_index(&ANIMATION_SPEED_PRESETS, state.motion.animation_speed);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_motion = state.motion.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
-                        let speed = ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
-                        SettingsEvent::MotionChanged(MotionSettings {
-                            animation_speed: speed,
-                            ..base_motion.clone()
-                        })
-                    });
-                });
-            },
-        );
-        group.card_highlighted(
-            mix_key(mod_key, 0x102),
-            SettingsIconSlot::fluent(FluentIcon::Layers),
-            strings.reduced_motion_label,
-            "",
-            hl("motion.reduced_motion"),
-            |right, _| {
-                let options = vec![
-                    strings.reduced_motion_system.to_owned(),
-                    strings.reduced_motion_on.to_owned(),
-                    strings.reduced_motion_off.to_owned(),
-                ];
-                let selected = match state.motion.reduced_motion {
-                    ReducedMotionMode::FollowSystem => 0,
-                    ReducedMotionMode::AlwaysOn => 1,
-                    ReducedMotionMode::AlwaysOff => 2,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_motion = state.motion.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_REDUCED_MOTION_KEY, desc, move |idx| {
-                        let mode = match idx {
-                            1 => ReducedMotionMode::AlwaysOn,
-                            2 => ReducedMotionMode::AlwaysOff,
-                            _ => ReducedMotionMode::FollowSystem,
-                        };
-                        SettingsEvent::MotionChanged(MotionSettings {
-                            reduced_motion: mode,
-                            ..base_motion.clone()
-                        })
-                    });
-                });
-            },
-        );
-        group.toggle_card_highlighted(
-            mix_key(mod_key, 0x103),
-            SettingsIconSlot::fluent(FluentIcon::Refresh),
-            strings.smooth_scrolling_label,
-            "",
-            hl("motion.smooth_scrolling"),
-            |right, _| {
-                let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
-                let mut next_motion = state.motion.clone();
-                next_motion.set_smooth_scrolling(!state.motion.smooth_scrolling());
-                right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", state.motion.smooth_scrolling())
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
-                });
-            },
-        );
-    });
-
-    hooks.render_slot(
-        col,
-        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Motion),
-    );
-    hooks.render_slot(
-        col,
-        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Motion),
     );
 }
 
@@ -7935,7 +8133,7 @@ mod tests {
                 &mut view_state,
                 &registry,
             ),
-            Some(SettingsEvent::MotionChanged(ref m)) if m.animation_speed == 0.0
+            Some(SettingsEvent::MotionChanged(ref m)) if (m.animation_speed - 0.5).abs() < 1e-6
         ));
         assert!(matches!(
             SettingsActionDecoder::decode(

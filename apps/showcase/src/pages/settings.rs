@@ -2,13 +2,12 @@
 //! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 //!
 //! 展示下游桌面应用如何零样板接入框架级模块化设置系统：
-//! - 默认装配全部 7 大内置模块（Appearance、Background、Display、Language、Motion、Network、Updates）；
+//! - 默认装配全部 7 大内置模块（Appearance、Background、Display、Language、Network、Updates、PromptsAndBehavior）；
 //! - 额外注册自定义业务模块 `"showcase_custom"`（`"Showcase Demo"`）；
 //! - 向内置 `Appearance` 模块注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD）；
 //! - 将设置事件流实时联动至 Showcase 的主题、缩放、语言、动效、窗口后景与真实自更新运行时状态。
 
 use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
-use unbound_anim::MotionPolicy;
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
@@ -21,8 +20,8 @@ use unbound_settings::{
     SettingsViewConfig, apply_event,
 };
 use unbound_theme::{
-    CornerRole, ReducedMotionMode, ThemeKind, ThemePreference, Token,
-    resolve_effective_backdrop_preference, typography,
+    CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
+    typography,
 };
 use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
@@ -491,19 +490,9 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     ctx.set_devtools_policy(state.settings_state.prompts_and_behavior.devtools_policy);
 }
 
-/// 将动效设置同步至运行时 [`AppContext::motion_policy`]。
+/// 将动效设置同步至运行时 [`AppContext::apply_motion_settings`]。
 fn apply_motion_to_context(motion: &unbound_theme::MotionSettings, ctx: &mut AppContext) {
-    let reduced = match motion.reduced_motion {
-        ReducedMotionMode::AlwaysOn => true,
-        ReducedMotionMode::AlwaysOff => false,
-        ReducedMotionMode::FollowSystem => motion.animation_speed <= 0.01,
-    };
-    let speed = if reduced || motion.animation_speed <= 0.01 {
-        1.0
-    } else {
-        motion.animation_speed.clamp(0.05, 2.0)
-    };
-    ctx.set_motion_policy(MotionPolicy::new(reduced, speed));
+    ctx.apply_motion_settings(motion);
 }
 
 /// 将解码出的强类型 [`SettingsEvent`] 实时联动至 Showcase 自身状态与 [`AppContext`]。
@@ -903,17 +892,17 @@ mod tests {
 
         let registry = build_showcase_settings_registry();
 
-        // 1. 验证英文与中文下均投影为 Experience(5 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(3 项)。
+        // 1. 验证英文与中文下均投影为 Experience(4 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(3 项)。
         for (locale, expected_header) in [
             (Locale::EnUs, "Showcase"),
             (Locale::ZhCn, "展厅扩展"), // lang-allow: bilingual ZhCn header assertion
         ] {
             let projection = registry.project_sidebar(locale);
             assert!(projection.footer_items.is_empty());
-            assert_eq!(projection.entries.len(), 12);
+            assert_eq!(projection.entries.len(), 11);
 
-            // 顶部 Experience 5 项。
-            let exp_ids: Vec<_> = projection.entries[..5]
+            // 顶部 Experience 4 项。
+            let exp_ids: Vec<_> = projection.entries[..4]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -927,29 +916,28 @@ mod tests {
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
                 ]
             );
 
             // 自动分隔线 + App 分组头 + 自定义模块 + 自动分隔线。
-            assert_eq!(projection.entries[5], SidebarEntry::Separator);
+            assert_eq!(projection.entries[4], SidebarEntry::Separator);
             assert_eq!(
-                projection.entries[6],
+                projection.entries[5],
                 SidebarEntry::Header {
                     title: expected_header.to_owned(),
                 }
             );
             assert!(matches!(
-                &projection.entries[7],
+                &projection.entries[6],
                 SidebarEntry::Item {
                     module_id: SettingsModuleId::Custom(id),
                     ..
                 } if id == SHOWCASE_CUSTOM_MODULE_ID
             ));
-            assert_eq!(projection.entries[8], SidebarEntry::Separator);
+            assert_eq!(projection.entries[7], SidebarEntry::Separator);
 
             // 末尾 System 3 项。
-            let sys_ids: Vec<_> = projection.entries[9..12]
+            let sys_ids: Vec<_> = projection.entries[8..11]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),

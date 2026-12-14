@@ -846,9 +846,15 @@ fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keep
         WidgetTickOutcome::IDLE
     );
 
-    // LoadingGateState 在 min_visible_ms 过后、Decorative 关闭时停止连续保活。
+    // LoadingGateState 在 Decorative 关闭时不触发连续保活，仅在未满 min_visible_ms 且已就绪时保留离散唤醒。
     let mut gate =
         LoadingGateState::loading(LoadingGateConfig::immediate().with_min_visible_ms(100));
-    assert!(gate.tick(0.05, decorative_off));
-    assert!(!gate.tick(0.10, decorative_off));
+    assert!(!gate.needs_continuous_animation(decorative_off));
+    assert!(gate.needs_continuous_animation(movement_off));
+    assert!(!gate.tick(0.05, decorative_off));
+    gate.set_loading_with_policy(false, decorative_off);
+    assert!(gate.is_animating(decorative_off));
+    assert!(!gate.needs_continuous_animation(decorative_off));
+    assert!(gate.tick(0.10, decorative_off));
+    assert!(!gate.tick(1.0, decorative_off));
 }

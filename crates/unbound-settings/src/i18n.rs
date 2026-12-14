@@ -201,10 +201,6 @@ pub struct SettingsStrings {
     pub language_title: &'static str,
     /// 语言模块简介。
     pub language_description: &'static str,
-    /// 动效模块标题。
-    pub motion_title: &'static str,
-    /// 动效模块简介。
-    pub motion_description: &'static str,
     /// 网络模块标题。
     pub network_title: &'static str,
     /// 网络模块简介。
@@ -384,9 +380,21 @@ pub struct SettingsStrings {
     /// 显示语言标题。
     pub display_language_label: &'static str,
 
-    // ── 动效模块选项标签 ──
-    /// 动画速度标题。
+    // ── 外观动画折叠块选项标签 ──
+    /// 动画折叠块标题。
+    pub animations_label: &'static str,
+    /// 动画状态副标题前缀：已开启。
+    pub animations_status_enabled: &'static str,
+    /// 动画状态副标题：已关闭。
+    pub animations_status_off: &'static str,
+    /// 动画状态副标题：已按系统偏好减弱动效。
+    pub animations_status_reduced_system: &'static str,
+    /// 动画状态副标题：已开启减弱动态效果。
+    pub animations_status_reduced_on: &'static str,
+    /// 默认动画速度标题。
     pub animation_speed_label: &'static str,
+    /// 分类速度选项：跟随默认。
+    pub animation_speed_follow_default: &'static str,
     /// 减弱动态效果标题。
     pub reduced_motion_label: &'static str,
     /// 减弱动态效果：跟随系统。
@@ -395,8 +403,14 @@ pub struct SettingsStrings {
     pub reduced_motion_on: &'static str,
     /// 减弱动态效果：始终关闭。
     pub reduced_motion_off: &'static str,
-    /// 平滑滚动开关标题。
-    pub smooth_scrolling_label: &'static str,
+    /// 分类：移动与转场动画。
+    pub motion_cat_movement_label: &'static str,
+    /// 分类：显隐与材质过渡。
+    pub motion_cat_surface_fade_label: &'static str,
+    /// 分类：平滑滚动与惯性。
+    pub motion_cat_scrolling_label: &'static str,
+    /// 分类：装饰与循环动效。
+    pub motion_cat_decorative_label: &'static str,
 
     // ── 网络模块选项标签 ──
     /// 未保存修改提示条文案。
@@ -734,8 +748,6 @@ impl SettingsStrings {
         display_description: "Interface zoom scale, UI typeface, monospace font, and text scale",
         language_title: "Language & Region",
         language_description: "Display language and regional formatting preferences",
-        motion_title: "Motion",
-        motion_description: "Animation speed, reduced motion accessibility, and smooth scrolling",
         network_title: "Network & Proxy",
         network_description: "Shared network profile, proxy configuration, and URL mirror acceleration rules",
         updates_title: "Updates",
@@ -826,12 +838,21 @@ impl SettingsStrings {
 
         display_language_label: "Display language",
 
-        animation_speed_label: "Animation speed",
+        animations_label: "Animations",
+        animations_status_enabled: "Enabled",
+        animations_status_off: "Off",
+        animations_status_reduced_system: "Reduced by system preference",
+        animations_status_reduced_on: "Reduced motion enabled",
+        animation_speed_label: "Default animation speed",
+        animation_speed_follow_default: "Follow default",
         reduced_motion_label: "Reduced motion",
         reduced_motion_system: "Follow system",
         reduced_motion_on: "Always on",
         reduced_motion_off: "Always off",
-        smooth_scrolling_label: "Smooth scrolling",
+        motion_cat_movement_label: "Movement & transitions",
+        motion_cat_surface_fade_label: "Fades & surface transitions",
+        motion_cat_scrolling_label: "Smooth scrolling & inertia",
+        motion_cat_decorative_label: "Decorative & ambient",
 
         network_unsaved_banner: "You have unsaved network changes",
         network_btn_save: "Save & apply",
@@ -1014,8 +1035,6 @@ impl SettingsStrings {
         display_description: "界面缩放比例、界面字体、等宽字体与文字大小缩放",
         language_title: "语言与区域",
         language_description: "界面显示语言与区域格式偏好",
-        motion_title: "动效",
-        motion_description: "动画速度倍率、减弱动态效果与平滑滚动",
         network_title: "网络与代理",
         network_description: "共享网络档案、代理配置与 URL 镜像加速规则",
         updates_title: "更新",
@@ -1106,12 +1125,21 @@ impl SettingsStrings {
 
         display_language_label: "显示语言",
 
-        animation_speed_label: "动画速度",
+        animations_label: "动画",
+        animations_status_enabled: "已开启",
+        animations_status_off: "已关闭",
+        animations_status_reduced_system: "已按系统偏好减弱动效",
+        animations_status_reduced_on: "已开启减弱动态效果",
+        animation_speed_label: "默认动画速度",
+        animation_speed_follow_default: "跟随默认",
         reduced_motion_label: "减弱动态效果",
         reduced_motion_system: "跟随系统",
         reduced_motion_on: "始终开启",
         reduced_motion_off: "始终关闭",
-        smooth_scrolling_label: "平滑滚动",
+        motion_cat_movement_label: "移动与转场动画",
+        motion_cat_surface_fade_label: "显隐与材质过渡",
+        motion_cat_scrolling_label: "平滑滚动与惯性",
+        motion_cat_decorative_label: "装饰与循环动效",
 
         network_unsaved_banner: "当前网络配置有未保存的更改",
         network_btn_save: "保存并生效",
@@ -1294,8 +1322,6 @@ impl SettingsStrings {
         display_description: "介面縮放比例、介面字型、等寬字型與文字大小縮放",
         language_title: "語言與區域",
         language_description: "介面顯示語言與地區格式偏好",
-        motion_title: "動效",
-        motion_description: "動畫速度倍率、減少動態效果與平滑捲動",
         network_title: "網路與代理",
         network_description: "共用網路設定檔、Proxy 設定與 URL 鏡像加速規則",
         updates_title: "更新",
@@ -1386,12 +1412,21 @@ impl SettingsStrings {
 
         display_language_label: "顯示語言",
 
-        animation_speed_label: "動畫速度",
+        animation_speed_label: "預設動畫速度",
+        animations_label: "動畫",
+        animations_status_enabled: "已啟用",
+        animations_status_off: "已關閉",
+        animations_status_reduced_system: "跟隨系統減弱動態效果",
+        animations_status_reduced_on: "已開啟減弱動態效果",
+        animation_speed_follow_default: "跟隨預設",
+        motion_cat_movement_label: "移動與轉場動畫",
+        motion_cat_surface_fade_label: "顯隱與材質過渡",
+        motion_cat_scrolling_label: "平滑捲動與慣性",
+        motion_cat_decorative_label: "裝飾與循環動效",
         reduced_motion_label: "減少動態效果",
         reduced_motion_system: "跟隨系統",
         reduced_motion_on: "一律開啟",
         reduced_motion_off: "一律關閉",
-        smooth_scrolling_label: "平滑捲動",
 
         network_unsaved_banner: "目前網路設定有尚未儲存的變更",
         network_btn_save: "儲存並套用",
@@ -1574,8 +1609,6 @@ impl SettingsStrings {
         display_description: "UI スケール、インターフェースフォント、等幅フォント、文字サイズ",
         language_title: "言語と地域",
         language_description: "表示言語と地域フォーマットの設定",
-        motion_title: "モーション",
-        motion_description: "アニメーション速度、視差効果の軽減、スムーズスクロール",
         network_title: "ネットワークとプロキシ",
         network_description: "共有ネットワークプロファイル、プロキシ設定、URL ミラー高速化ルール",
         updates_title: "更新",
@@ -1666,12 +1699,21 @@ impl SettingsStrings {
 
         display_language_label: "表示言語",
 
-        animation_speed_label: "アニメーション速度",
+        animation_speed_label: "既定のアニメーション速度",
+        animations_label: "アニメーション",
+        animations_status_enabled: "有効",
+        animations_status_off: "オフ",
+        animations_status_reduced_system: "システムの視差効果低減に追従",
+        animations_status_reduced_on: "視差効果低減が有効",
+        animation_speed_follow_default: "既定に従う",
+        motion_cat_movement_label: "移動・画面遷移アニメーション",
+        motion_cat_surface_fade_label: "表示・マテリアル遷移",
+        motion_cat_scrolling_label: "スムーズスクロールと慣性",
+        motion_cat_decorative_label: "装飾・ループモーション",
         reduced_motion_label: "視差効果を減らす",
         reduced_motion_system: "システムに従う",
         reduced_motion_on: "常にオン",
         reduced_motion_off: "常にオフ",
-        smooth_scrolling_label: "スムーズスクロール",
 
         network_unsaved_banner: "未保存のネットワーク変更があります",
         network_btn_save: "保存して適用",
@@ -1854,8 +1896,6 @@ impl SettingsStrings {
         display_description: "인터페이스 배율, UI 글꼴, 고정폭 글꼴 및 텍스트 크기",
         language_title: "언어 및 지역",
         language_description: "표시 언어 및 지역 서식 기본 설정",
-        motion_title: "모션",
-        motion_description: "애니메이션 속도, 동작 줄이기 접근성 및 부드러운 스크롤",
         network_title: "네트워크 및 프록시",
         network_description: "공유 네트워크 프로필, 프록시 구성 및 URL 미러 가속 규칙",
         updates_title: "업데이트",
@@ -1946,12 +1986,21 @@ impl SettingsStrings {
 
         display_language_label: "표시 언어",
 
-        animation_speed_label: "애니메이션 속도",
+        animation_speed_label: "기본 애니메이션 속도",
+        animations_label: "애니메이션",
+        animations_status_enabled: "사용",
+        animations_status_off: "끔",
+        animations_status_reduced_system: "시스템 동작 줄이기 따름",
+        animations_status_reduced_on: "동작 줄이기 켜짐",
+        animation_speed_follow_default: "기본값 따름",
+        motion_cat_movement_label: "이동 및 전환 애니메이션",
+        motion_cat_surface_fade_label: "표시 및 재질 전환",
+        motion_cat_scrolling_label: "부드러운 스크롤 및 관성",
+        motion_cat_decorative_label: "장식 및 반복 모션",
         reduced_motion_label: "동작 줄이기",
         reduced_motion_system: "시스템 따르기",
         reduced_motion_on: "항상 켬",
         reduced_motion_off: "항상 끔",
-        smooth_scrolling_label: "부드러운 스크롤",
 
         network_unsaved_banner: "저장되지 않은 네트워크 변경 사항이 있습니다",
         network_btn_save: "저장 및 적용",
@@ -2194,8 +2243,7 @@ mod tests {
                 s.display_description,
                 s.language_title,
                 s.language_description,
-                s.motion_title,
-                s.motion_description,
+                s.animations_label,
                 s.network_title,
                 s.network_description,
                 s.updates_title,

@@ -21,10 +21,10 @@ use super::{
 };
 
 #[test]
-fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
+fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     let registry = SettingsRegistry::with_default_modules();
     assert!(registry.search_enabled());
-    assert_eq!(registry.modules().len(), 8);
+    assert_eq!(registry.modules().len(), 7);
 
     let ids: Vec<SettingsModuleId> = registry.modules().iter().map(|m| m.id.clone()).collect();
     assert_eq!(
@@ -34,7 +34,6 @@ fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
             SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
@@ -63,12 +62,12 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
 
     // 裁剪内置模块（支持按枚举与按字符串 ID）。
     registry
-        .without_module(BuiltinSettingsModule::Motion)
+        .without_module(BuiltinSettingsModule::Display)
         .without_module("background");
-    assert_eq!(registry.modules().len(), 6);
+    assert_eq!(registry.modules().len(), 5);
     assert!(
         registry
-            .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Motion))
+            .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Display))
             .is_none()
     );
     assert!(
@@ -108,7 +107,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         registry.zone_of(&custom_id),
         Some(crate::SettingsSidebarZone::App)
     );
-    assert_eq!(registry.modules()[3].id, custom_id);
+    assert_eq!(registry.modules()[2].id, custom_id);
 
     // 尝试将内置模块放入 reorder_modules 不会改变 Experience / System 权威顺序。
     registry.reorder_modules(&[
@@ -120,7 +119,6 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         reordered_ids,
         vec![
             "appearance",
-            "display",
             "language",
             "shortcuts",
             "network",
@@ -303,21 +301,21 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
         reduced_motion: ReducedMotionMode::AlwaysOff,
         ..MotionSettings::default()
     };
-    custom_motion.set_smooth_scrolling(false);
+    custom_motion.categories.scrolling.enabled = false;
     apply_event(
         &mut state,
         &SettingsEvent::MotionChanged(custom_motion.clone()),
     );
     assert_eq!(state.motion, custom_motion);
 
-    // 单模块重置只影响目标模块。
+    // 单模块重置只影响目标模块（Animations 已收口至 Appearance，重置 Appearance 会同步恢复默认动效）。
     apply_event(
         &mut state,
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
     );
     assert_eq!(state.appearance, AppearanceSettings::default());
     assert_eq!(state.language.locale_tag, "zh-CN");
-    assert_eq!(state.motion, custom_motion);
+    assert_eq!(state.motion, MotionSettings::default());
 
     // 全量重置恢复出厂默认。
     apply_event(&mut state, &SettingsEvent::ResetRequested(None));
@@ -368,7 +366,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
                 reduced_motion: ReducedMotionMode::AlwaysOn,
                 ..MotionSettings::default()
             };
-            m.set_smooth_scrolling(false);
+            m.categories.scrolling.enabled = false;
             m
         },
         network: super::NetworkSettingsState::default(),
@@ -512,7 +510,7 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
     );
 
     let ev_speed = SettingsActionDecoder::decode(
-        select_option_key(SETTINGS_SELECT_ANIM_SPEED_KEY, 4),
+        select_option_key(SETTINGS_SELECT_ANIM_SPEED_KEY, 5),
         &state,
         &mut view_state,
         &registry,
@@ -532,7 +530,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     state.display.ui_scale = 1.25;
     state.motion.reduced_motion = unbound_theme::ReducedMotionMode::AlwaysOff;
     state.motion.animation_speed = 1.5;
-    state.motion.set_smooth_scrolling(false);
+    state.motion.categories.scrolling.enabled = false;
 
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
@@ -545,10 +543,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     );
     assert!((ctx.ui_scale - 1.25).abs() < 1e-4);
     assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
-    assert!(
-        !ctx.motion_policy()
-            .effective_enabled(unbound_app::MotionCategory::Scrolling)
-    );
+    assert!(!ctx.motion_policy().category(unbound_anim::MotionCategory::Scrolling).enabled);
 
     // 只读 OS 透明策略关闭时，窗口后景自动降级为 None，但不改写已保存的 surface_style 与 backdrop 偏好。
     ctx.set_transparency_enabled(false);
@@ -1051,7 +1046,6 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
         ),
         (BuiltinSettingsModule::Display, FluentColorIcon::Display),
         (BuiltinSettingsModule::Language, FluentColorIcon::Language),
-        (BuiltinSettingsModule::Motion, FluentColorIcon::Motion),
         (BuiltinSettingsModule::Network, FluentColorIcon::Network),
         (BuiltinSettingsModule::Updates, FluentColorIcon::Updates),
         (
@@ -3888,7 +3882,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
     );
 
     // 2. 切换模块触发默认 SingleEnter 入场动画，期间静态 Header 位置不变并最终收敛至静止零脏标。
-    rt.state_mut().1.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Motion);
+    rt.state_mut().1.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Language);
     let _ = rt.resize(Vec2::new(1280.0, 900.0));
     let _ = rt.frame(1.0 / 60.0);
     assert_ne!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
@@ -3917,7 +3911,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
 fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_works() {
     // 1. 默认注册表维持平铺全部 8 个内置模块。
     let default_registry = SettingsRegistry::with_default_modules();
-    assert_eq!(default_registry.modules().len(), 8);
+    assert_eq!(default_registry.modules().len(), 7);
     for builtin in BuiltinSettingsModule::ALL {
         let id = SettingsModuleId::Builtin(builtin);
         assert!(default_registry.module_contains_builtin(&id, builtin));
@@ -3938,7 +3932,7 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
             BuiltinSettingsModule::Background,
             BuiltinSettingsModule::Display,
             BuiltinSettingsModule::Appearance,
-            BuiltinSettingsModule::Motion,
+            BuiltinSettingsModule::Language,
         ],
         LocalizedText::bilingual("General & Appearance", "常规与外观"),
         LocalizedText::bilingual(
@@ -3954,7 +3948,7 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
                 BuiltinSettingsModule::Appearance,
                 BuiltinSettingsModule::Background,
                 BuiltinSettingsModule::Display,
-                BuiltinSettingsModule::Motion,
+                BuiltinSettingsModule::Language,
             ],
         }
     );
@@ -3972,7 +3966,7 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
     assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Appearance));
     assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Background));
     assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Display));
-    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Motion));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Language));
     assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Network));
     assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Updates));
     assert!(!registry.module_contains_builtin(&custom_id, BuiltinSettingsModule::Appearance));
@@ -3983,9 +3977,9 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
 }
 
 #[test]
-fn builtin_eight_modules_and_items_have_complete_five_locale_metadata() {
+fn builtin_seven_modules_and_items_have_complete_five_locale_metadata() {
     let registry = SettingsRegistry::with_default_modules();
-    assert_eq!(registry.modules().len(), 8);
+    assert_eq!(registry.modules().len(), 7);
 
     for module in registry.modules() {
         for locale in Locale::ALL {
@@ -4090,7 +4084,7 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
         (Locale::ZhCn, "应用主题", "appearance.theme"),
         (Locale::ZhTw, "視窗背景材質", "appearance.backdrop"),
         (Locale::JaJp, "アクセントカラー", "appearance.accent"),
-        (Locale::KoKr, "부드러운 스크롤", "motion.smooth_scrolling"),
+        (Locale::KoKr, "부드러운 스크롤", "appearance.animations.scrolling"),
     ];
     for (locale, query, expected_item) in five_locale_queries {
         let hits = SettingsSearchIndex::search(&default_registry, query, locale, 10);
@@ -5382,7 +5376,6 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
             "background",
             "display",
             "language",
-            "motion",
             "extensions",
             "keybindings",
             "workspace",
@@ -5465,7 +5458,6 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
         BuiltinSettingsModule::Background,
         BuiltinSettingsModule::Display,
         BuiltinSettingsModule::Language,
-        BuiltinSettingsModule::Motion,
     ] {
         no_exp.without_module(b);
     }
@@ -5661,9 +5653,9 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     let _ = h.settle_frame();
 
     let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
-    // Experience(5 项) 后索引 5 为 Separator，索引 6 为 App Header，索引 7 为 shortcuts Item，索引 8 为 Separator。
-    let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 5);
-    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 6);
+    // Experience(4 项) 后索引 4 为 Separator，索引 5 为 App Header，索引 6 为 shortcuts Item，索引 7 为 Separator。
+    let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 4);
+    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 5);
 
     let sep_rect = h
         .runtime()
@@ -5684,14 +5676,14 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
         hdr_rect.size.y
     );
 
-    // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 Motion(idx 4) 直接跳到 shortcuts(idx 5)。
-    let motion_key = encode_action_key(KIND_NAV_MODULE, 4);
-    let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 5);
-    let network_key = encode_action_key(KIND_NAV_MODULE, 6);
+    // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 Language(idx 3) 直接跳到 shortcuts(idx 4)。
+    let language_key = encode_action_key(KIND_NAV_MODULE, 3);
+    let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 4);
+    let network_key = encode_action_key(KIND_NAV_MODULE, 5);
 
-    h.runtime_mut().focus_node(Some(motion_key));
+    h.runtime_mut().focus_node(Some(language_key));
     let _ = h.settle_frame();
-    assert_eq!(h.focused(), Some(motion_key));
+    assert_eq!(h.focused(), Some(language_key));
 
     let bare = Modifiers::default();
     let _ = h.key_down(AppKey::Down, bare);
@@ -5700,7 +5692,7 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     assert_eq!(
         h.focused(),
         Some(shortcuts_key),
-        "ArrowDown from Motion must skip Separator & Header and land on shortcuts"
+        "ArrowDown from Language must skip Separator & Header and land on shortcuts"
     );
 
     let _ = h.key_down(AppKey::Down, bare);
@@ -5718,5 +5710,349 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     assert_eq!(
         h.state().1.active_module,
         SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+    );
+}
+
+struct AnimationsTestApp {
+    locale: Locale,
+    motion: MotionSettings,
+    sys_reduced: bool,
+    view_state: SettingsViewState,
+}
+
+impl unbound_app::Application for AnimationsTestApp {
+    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+    fn init(&mut self, _: &mut unbound_app::AppContext) -> Self::State {
+        let state = SettingsState {
+            motion: self.motion.clone(),
+            ..Default::default()
+        };
+        (
+            state,
+            self.view_state.clone(),
+            SettingsRegistry::with_default_modules(),
+        )
+    }
+
+    fn reduce(
+        &mut self,
+        _: &mut Self::State,
+        event: unbound_app::AppEvent,
+        _: &mut unbound_app::AppContext,
+    ) -> unbound_app::EventOutcome {
+        let dirty = match event {
+            unbound_app::AppEvent::Resize { .. } => {
+                unbound_app::DirtyFlags::LAYOUT.merge(unbound_app::DirtyFlags::PAINT)
+            }
+            _ => unbound_app::DirtyFlags::NONE,
+        };
+        unbound_app::EventOutcome::new(dirty)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+        let cfg = super::SettingsViewConfig::new(self.locale)
+            .with_system_reduced_motion(self.sys_reduced);
+        let mut vs = state.1.clone();
+        let mut hooks = super::NoopSettingsHooks;
+        super::render_settings_view(
+            ui,
+            0xA114_0001,
+            &cfg,
+            &state.0,
+            &mut vs,
+            &state.2,
+            &mut hooks,
+        );
+    }
+}
+
+#[test]
+fn appearance_animations_expander_renders_six_rows_and_deprecates_zero_speed() {
+    use unbound_anim::MotionCategory;
+    use unbound_app::AppRuntime;
+    use unbound_math::Vec2;
+
+    assert_eq!(
+        super::ANIMATION_SPEED_PRESETS,
+        [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    );
+    assert!(
+        super::ANIMATION_SPEED_PRESETS
+            .iter()
+            .all(|&s| (s - 0.0).abs() > 0.1),
+        "0.0x Off speed preset must be deprecated"
+    );
+
+    let mut view_state = SettingsViewState::default();
+    view_state.toggle_section("appearance.animations");
+
+    let mut rt = AppRuntime::new(
+        AnimationsTestApp {
+            locale: Locale::EnUs,
+            motion: MotionSettings::default(),
+            sys_reduced: false,
+            view_state,
+        },
+        Vec2::new(1280.0, 1080.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        let _ = rt.tick(0.05);
+        let _ = rt.frame(0.05);
+    }
+
+    assert!(
+        rt.widget_rect(super::SETTINGS_EXPANDER_ANIMATIONS_KEY)
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(super::SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY)
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(super::SETTINGS_SELECT_REDUCED_MOTION_KEY)
+            .is_some()
+    );
+    assert!(
+        rt.widget_rect(super::SETTINGS_SELECT_ANIM_SPEED_KEY)
+            .is_some()
+    );
+    for cat in MotionCategory::ALL {
+        assert!(
+            rt.widget_rect(super::settings_motion_category_speed_key(cat))
+                .is_some(),
+            "missing speed select for {cat:?}"
+        );
+        assert!(
+            rt.widget_rect(super::settings_motion_category_toggle_key(cat))
+                .is_some(),
+            "missing toggle switch for {cat:?}"
+        );
+    }
+}
+
+#[test]
+fn appearance_animations_anti_lockout_disabled_matrix() {
+    use unbound_anim::MotionCategory;
+    use unbound_app::AppRuntime;
+    use unbound_math::Vec2;
+
+    let find_disabled = |rt: &AppRuntime<AnimationsTestApp>, key: u64| {
+        rt.semantics()
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, node)| node.disabled)
+    };
+
+    let render_case = |motion: MotionSettings, sys_reduced: bool| {
+        let mut view_state = SettingsViewState::default();
+        view_state.toggle_section("appearance.animations");
+
+        let mut rt = AppRuntime::new(
+            AnimationsTestApp {
+                locale: Locale::EnUs,
+                motion,
+                sys_reduced,
+                view_state,
+            },
+            Vec2::new(1280.0, 1080.0),
+        );
+        let _ = rt.frame(1.0 / 60.0);
+        for _ in 0..30 {
+            let _ = rt.tick(0.05);
+            let _ = rt.frame(0.05);
+        }
+        rt
+    };
+
+    // 1. 总开关关闭：第 1–6 行全部禁用。
+    let rt_off = render_case(
+        MotionSettings {
+            enabled: false,
+            ..MotionSettings::default()
+        },
+        false,
+    );
+    assert_eq!(
+        find_disabled(&rt_off, super::SETTINGS_SELECT_REDUCED_MOTION_KEY),
+        Some(true)
+    );
+    assert_eq!(
+        find_disabled(&rt_off, super::SETTINGS_SELECT_ANIM_SPEED_KEY),
+        Some(true)
+    );
+    for cat in MotionCategory::ALL {
+        assert_eq!(
+            find_disabled(&rt_off, super::settings_motion_category_speed_key(cat)),
+            Some(true)
+        );
+        assert_eq!(
+            find_disabled(&rt_off, super::settings_motion_category_toggle_key(cat)),
+            Some(true)
+        );
+    }
+
+    // 2. 总开关开启 + 减弱动态生效（FollowSystem 且 OS 开启）：第 1 行必须保持可用（防锁死），第 2–6 行禁用。
+    let rt_reduced = render_case(MotionSettings::default(), true);
+    assert_eq!(
+        find_disabled(&rt_reduced, super::SETTINGS_SELECT_REDUCED_MOTION_KEY),
+        Some(false),
+        "Reduced motion selector must remain enabled to prevent lockout"
+    );
+    assert_eq!(
+        find_disabled(&rt_reduced, super::SETTINGS_SELECT_ANIM_SPEED_KEY),
+        Some(true)
+    );
+    for cat in MotionCategory::ALL {
+        assert_eq!(
+            find_disabled(&rt_reduced, super::settings_motion_category_speed_key(cat)),
+            Some(true)
+        );
+        assert_eq!(
+            find_disabled(&rt_reduced, super::settings_motion_category_toggle_key(cat)),
+            Some(true)
+        );
+    }
+
+    // 3. 总开关开启 + 仅关闭 Scrolling 分类：仅禁用 Scrolling 的速度 Select，开关与其他分类仍可用。
+    let mut partial = MotionSettings::default();
+    partial.categories.scrolling.enabled = false;
+    let rt_partial = render_case(partial, false);
+    assert_eq!(
+        find_disabled(&rt_partial, super::SETTINGS_SELECT_REDUCED_MOTION_KEY),
+        Some(false)
+    );
+    assert_eq!(
+        find_disabled(&rt_partial, super::SETTINGS_SELECT_ANIM_SPEED_KEY),
+        Some(false)
+    );
+    assert_eq!(
+        find_disabled(
+            &rt_partial,
+            super::settings_motion_category_speed_key(MotionCategory::Scrolling)
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        find_disabled(
+            &rt_partial,
+            super::settings_motion_category_toggle_key(MotionCategory::Scrolling)
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        find_disabled(
+            &rt_partial,
+            super::settings_motion_category_speed_key(MotionCategory::Movement)
+        ),
+        Some(false)
+    );
+}
+
+#[test]
+fn appearance_animations_search_routes_expands_and_highlights() {
+    use unbound_anim::MotionCategory;
+    use unbound_app::AppRuntime;
+    use unbound_math::Vec2;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let cases = [
+        ("animations", Locale::EnUs, "appearance.animations"),
+        ("动画", Locale::ZhCn, "appearance.animations"),
+        (
+            "reduced motion",
+            Locale::EnUs,
+            "appearance.animations.reduced_motion",
+        ),
+        (
+            "减弱动态效果",
+            Locale::ZhCn,
+            "appearance.animations.reduced_motion",
+        ),
+        (
+            "default animation speed",
+            Locale::EnUs,
+            "appearance.animations.speed",
+        ),
+        ("默认动画速度", Locale::ZhCn, "appearance.animations.speed"),
+        ("movement", Locale::EnUs, "appearance.animations.movement"),
+        ("移动与转场", Locale::ZhCn, "appearance.animations.movement"),
+        (
+            "surface transitions",
+            Locale::EnUs,
+            "appearance.animations.surface_fade",
+        ),
+        ("显隐与材质", Locale::ZhCn, "appearance.animations.surface_fade"),
+        (
+            "smooth scrolling",
+            Locale::EnUs,
+            "appearance.animations.scrolling",
+        ),
+        ("平滑滚动", Locale::ZhCn, "appearance.animations.scrolling"),
+        (
+            "decorative",
+            Locale::EnUs,
+            "appearance.animations.decorative",
+        ),
+        (
+            "装饰与循环",
+            Locale::ZhCn,
+            "appearance.animations.decorative",
+        ),
+    ];
+
+    for (query, locale, expected_id) in cases {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 8);
+        assert!(
+            hits.iter().any(|h| {
+                h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+                    && h.item_id == expected_id
+            }),
+            "query '{query}' ({locale:?}) must hit '{expected_id}' in Appearance, got: {hits:?}"
+        );
+    }
+
+    // 验证命中四分类子行后自动导航至 Appearance 并自动展开 appearance.animations 折叠块。
+    let hits = SettingsSearchIndex::search(&registry, "平滑滚动", Locale::ZhCn, 8);
+    let scrolling_hit = hits
+        .into_iter()
+        .find(|h| h.item_id == "appearance.animations.scrolling")
+        .expect("scrolling hit must exist");
+
+    let mut view_state = SettingsViewState {
+        active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+        ..Default::default()
+    };
+    view_state.navigate_to_hit(&scrolling_hit);
+    assert_eq!(
+        view_state.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+    );
+    assert_eq!(
+        view_state.highlighted_item_id.as_deref(),
+        Some("appearance.animations.scrolling")
+    );
+
+    let mut rt = AppRuntime::new(
+        AnimationsTestApp {
+            locale: Locale::ZhCn,
+            motion: MotionSettings::default(),
+            sys_reduced: false,
+            view_state,
+        },
+        Vec2::new(1280.0, 1080.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        let _ = rt.tick(0.05);
+        let _ = rt.frame(0.05);
+    }
+    assert!(
+        rt.widget_rect(super::settings_motion_category_speed_key(
+            MotionCategory::Scrolling
+        ))
+        .is_some(),
+        "navigating to hit inside appearance.animations must auto-expand the expander"
     );
 }

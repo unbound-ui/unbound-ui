@@ -77,3 +77,14 @@ pub struct PersistedUiStateSnapshot {
 1. **拖拽预览期不置脏**：`begin_popup_resize` 与 `update_popup_resize_preview` 仅更新 `PopupResizeSession` 内存预览态，不写存储、不置脏标、不递增 `revision`。
 2. **仅提交与复位且为 `Persistent` 时置脏**：仅在指针释放 `commit_popup_resize`（且新尺寸与旧值不同）或双击边缘/角点 `reset_popup_size`（且作用域内确实移除了既有记录）且目标作用域为 `UiStateScope::Persistent` 时置脏并递增 `revision`。
 3. **水合本身不置脏**：冷启动调用 `hydrate_persisted_ui_state` 后脏标保持 `false`，避免宿主冷启动后立刻触发无意义的回写落盘。
+
+## 7. `MotionSettings` 兼容反序列化（ADR-0123）
+
+`unbound_theme::MotionSettings` 保持顶级 `motion` 键名不变，并通过 `#[serde(from = "MotionSettingsWire")]` 自动兼容旧版持久化 JSON：
+
+```json
+// 旧版 JSON（无 enabled、animation_speed = 0.0、顶级 smooth_scrolling = false）
+{ "animation_speed": 0.0, "reduced_motion": "FollowSystem", "smooth_scrolling": false }
+```
+
+反序列化时自动无损迁移为：`enabled = false`、`animation_speed = 1.0`、`categories.scrolling.enabled = false`；重新序列化后仅输出新结构，不再重复写出顶级 `smooth_scrolling`。
