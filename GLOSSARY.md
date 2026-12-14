@@ -1715,3 +1715,25 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **无损调和（Layout Reconcile）**：
 由 `unbound-widgets::reorder` 提供的纯函数投影与清洗引擎（`reconcile_hierarchical` / `reconcile_linear`），在开发者当前声明的业务项与用户旧覆盖层之间严格守卫四条不变量：新增业务项自动追加不丢失、已卸载业务项在渲染投影静默跳过但导出快照原样保留孤立引用、重复业务 ID 仅保留首次出现、渲染投影自动折叠首尾及连续孤儿分隔线；同时在水合期静默清洗超限分组深度、环形引用、超额用户节点与非法控制字符且不置脏标。
 *避免使用*：遇到快照与当前代码不一致时直接丢弃整份用户布局、在渲染阶段直接删掉已卸载插件的持久化键
+
+## 统一浮层架构与常驻悬浮面（ADR-0123 / Spec #1732）
+
+**五类官方浮层（Five-Category Official Overlays）**：
+框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`Toast`/`ToastHost`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；常规流页内横幅 `Callout` 不属于浮层，`Popup` 与 `Growl` 为已弃用历史组件。
+*避免使用*：裸 `.portal_root()` 野生浮层、把 `Callout` 当作浮层弹窗
+
+**非阻断悬浮面（`FloatingSurface` / `OverlayKind::FloatingChrome`）**：
+面向常驻或半常驻悬浮工具条、画布浮岛、播控条与常驻 HUD 的声明式非阻断浮层原语（`ViewBuilder::floating_surface` / `FloatingSurfaceDesc`，落入 `ZBand::WindowOverlay`）；其 `OverlayKind::is_non_blocking()` 恒为 `true`，保证绝不抑制宿主窗口及自身内部控件的托管 `ToolTip`、不抢占键盘焦点、不触发外部点击轻关闭、不拦截底层兄弟滚动区滚轮，并原生支持组合 `SurfaceChrome::overlay`、`AvoidanceSession` 分层避让与 `IdleAutoHideController` 空闲自动隐藏（完全隐藏态零命中穿透），彻底取代已移除的遗留非 Portal Z 序常量 `FLOATING_ACRYLIC_Z_BASE`。
+*避免使用*：用阻断型 `Flyout` 充当常驻工具条、手写 `FLOATING_ACRYLIC_Z_BASE` 或魔法整数 `.z_index()`
+
+**浮层三档语义内边距（`OverlayPaddingPreset`）**：
+收敛各类浮层与模态容器内容密度的三档语义枚举，包含 `None`（`0dp`，仅限纯列表、菜单或无边框媒体）、`Compact`（四周 `4dp`，面向悬浮工具条、胶囊与 `FloatingSurface` 默认值）与 `Comfortable`（左 `16dp` / 右 `14dp` / 上下 `12dp`，面向表单、信息弹层、`Flyout` 默认值、模态对话框与停靠抽屉）；用于消除先设 `Custom(Edges::ZERO)` 再在内部子容器手写魔数内边距的碎片化写法。
+*避免使用*：滥用 `Custom(0.0)` 后手写局部像素内边距
+
+**浮层语义动效类型（`OverlayMotionKind` / `ResolvedOverlayMotion`）**：
+声明浮层入退场语义类别的枚举（`None`、`Fade`、`PopupSlide`、`ModalScale`、`DrawerSlide`）及其在给定 `reduced_motion` 偏好下解析出的生效契约 `ResolvedOverlayMotion`；当 `reduced_motion = true` 时强制退化为 `OverlayMotionKind::None` 与 `allow_spatial_motion = false`（`0ms` 瞬切），并与四分类动效策略解耦对齐。
+*避免使用*：在浮层控件内硬编码入退场毫秒数或无视减弱动效偏好的固定位移动画
+
+**浮层卫生静态防回退门禁（Overlay Hygiene Static Gate）**：
+由 `scripts/check_overlay_hygiene.py`（配合 `scripts/check_popup_adaptive_height.py` 与 `scripts/check_design_guide_sync.py` 接入 `justfile`）提供的零编译静态防回退检查，拦截全仓 `FLOATING_ACRYLIC_Z_BASE` 回流以及核心已收口运行态浮层模块手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest` 调用，并自带 `--self-test` 正反例自检。
+*避免使用*：仅靠人工评审守卫浮层材质与 Z 序规范

@@ -1,0 +1,85 @@
+# ADR 0123：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
+
+- **Status**: accepted
+- **关联议题**：#1732（主 Spec）、#1733、#1734、#1735、#1736、#1737
+- **演进关系**：承接并整合 `ADR-0060`（五段式 `ZBand` 硬分区与统一浮层通道）、`ADR-0062`（零框架侧磁盘 I/O）、`ADR-0069`（应用内亚克力两 Pass 合成）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0087`（无障碍同源投影与模态裁剪）、`ADR-0100`（`AvoidanceSession` 分层避让与 `IdleAutoHideController`）、`ADR-0106`（非流式单帧自适应高度与防溢出定位）、`ADR-0109`（浮层键盘会话、`EscapePolicy` 与 `DefaultActionPolicy`）、`ADR-0112`（后景强度与材质降级）、`ADR-0113`（焦点装饰层与 `BringIntoView`）及 `ADR-0118`（`ResizableSpec` 与四级 `UiStateScope`）；动效契约与 `#1630` 四分类动效策略解耦对齐。
+
+## Context
+
+框架虽已建成覆盖 Z 域硬分区、表面材质、自适应定位、分层避让、键盘会话与可拖拽调尺寸的浮层底层基础设施，但顶层控件、原语与设计规范体系仍存在四处断层：
+
+1. **缺少非阻断悬浮面原语**：面向常驻或半常驻悬浮工具条、画布浮岛、播控条与常驻 HUD，应用层缺少统一的声明式原语，被迫使用非 Portal Z 序常量（`FLOATING_ACRYLIC_Z_BASE`）或裸容器拼装；若误借阻断型弹层通道，则会抑制宿主窗口与浮岛内部控件的托管 `Tooltip`，或截断底层画布与兄弟 `ScrollView` 的滚轮事件。
+2. **抽屉与模态双轨并行**：左右停靠抽屉（`drawer_left` / `drawer_right`）与 `StandardModal` 停靠变体长期维护两套实现，导致材质底板（退化为 `Token::SURFACE_RAISED`）、内边距魔数与 `EscapePolicy` 退栈语义发生漂移；同时 `Toast`、`CommandPalette` 与 `Tour` 缺少对称的声明式托管宿主。
+3. **存量运行态浮层控件材质旁路与历史组件错位**：`Tooltip`、`TaskHud`、`CanvasToolbar`、`TeachingTip` 尖角等控件绕开 `SurfaceChrome::overlay` 各自手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED`、`PrimType::Shadow` 或独立 `BackdropRequest`，在切换全局 `SurfaceStyle`（`Acrylic` / `Translucent` / `Solid` / `Flat`）或高对比度时产生视觉割裂；历史展台组件 `Popup`、`Growl`、`NotificationCenter` 缺少清晰弃用边界，`Callout` 则常被误归类为浮层。
+4. **规范分散且缺少静态防回退守卫**：浮层规则散落在十余篇独立 ADR 中，架构文档与术语表滞后，双设计技能仍残留早期静态 `Token::OVERLAY_BG` 写法，且缺乏零编译静态门禁阻止违规写法与遗留 Z 序常量回潮。
+
+## Decision
+
+### 1. 五类官方浮层分类学（Five-Category Official Overlay Taxonomy）
+
+所有脱离常规布局流的顶层界面必须严格归入以下五类官方浮层之一，禁止裸 `.portal_root()` 手拼或魔法整数 `.z_index()`：
+
+| 类别 | 官方组件 / 声明式入口 | `OverlayKind` | 默认 `ZBand`（硬分区） | 焦点与 `Esc` 策略 | Light-Dismiss | 抑制 Tooltip / 兄弟滚轮 | 默认 `OverlayMotionKind` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **① 瞬态轻关闭弹层** | `Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Select`、`Popover`、`Popconfirm` | `Popover` / `Menu` | `Popup`（`10_000..=49_999`） | `LightDismiss` / `EscapePolicy::Dismiss` | 是 | 是 | `PopupSlide` |
+| **② 模态与停靠抽屉** | `StandardModal`、`StandardAlertDialog` / `ContentDialog`、`drawer_left` / `drawer_right` | `Modal` | `Modal`（`50_000..=59_999`） | `FocusTrapLevel::Modal` / 显式 `EscapePolicy` + `DefaultActionPolicy` | 仅可配置背景点击 | 是（裁剪背景 A11y） | `ModalScale` / `DrawerSlide` |
+| **③ 常驻与半常驻悬浮面** | `ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()`、`CanvasToolbar` | `FloatingChrome` / `WindowOverlay` | `WindowOverlay`（`1_000..=9_999`） | 不抢焦点、不消费默认 `Esc` | 否 | **否（严格共存）** | `Fade` |
+| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`；`TaskHud` 默认 `WindowOverlay`） | 不抢焦点、不消费默认 `Esc` | 否 | **否（严格共存）** | `Fade` / `None` |
+| **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost`（`ToolTip`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
+
+### 2. 非阻断 `FloatingSurface` 原语与 `FloatingChrome` 机制
+
+- **显式非阻断语义分化**：在 `unbound_widgets::overlay::OverlayKind` 新增 `FloatingChrome`，并提供 `OverlayKind::is_non_blocking()`（覆盖 `FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast`）、`blocks_tooltips()` 与 `blocks_sibling_wheel()`（均严格等于 `!is_non_blocking()`）。
+- **运行时仲裁升级**：`OverlayManager` 新增 `has_blocking_overlay`、`has_non_blocking_floating_chrome`、`is_non_blocking_overlay`、`has_wheel_blocking_overlay` 与 `has_tooltip_blocking_overlay`，确保常驻/半常驻悬浮面激活时：
+  1. 绝不抑制宿主窗口控件或悬浮面内部控件的托管 `Tooltip` 触发；
+  2. 指针位于悬浮面之外时绝不拦截底层画布或兄弟 `ScrollView` 的滚轮事件；
+  3. 不抢占键盘焦点，不响应外部点击轻关闭，也不消费默认 `Esc`。
+- **声明式 `FloatingSurface` 原语**：在 `unbound-app` 新增 `FloatingSurfaceDesc` 与 `ViewBuilder::floating_surface`，默认落入 `OverlayKind::FloatingChrome`（`ZBand::WindowOverlay`）与 `OverlayPaddingPreset::Compact`，原生支持按需组合 `SurfaceChrome::overlay`、视口级 `AvoidanceSession` 分层避让与 `IdleAutoHideController` 空闲自动隐藏（淡出期保占位防兄弟跳动，完全隐藏态零命中穿透）。
+- **彻底清理遗留非 Portal Z 序补丁**：移除历史遗留常量 `FLOATING_ACRYLIC_Z_BASE`，并在顶层门面 `unbound-ui` 保持全部新原语与枚举的重导出对齐。
+
+### 3. 统一表面材质、三档语义内边距与动效契约挂点
+
+- **唯一表面材质入口（`SurfaceChrome::overlay`）**：所有浮层底板统一经 `SurfaceChrome::overlay(rect, z)` 解析输出，自动响应全局四档 `SurfaceStyle`（`Acrylic` 两 Pass 精确预乘合成 / `Translucent` / `Solid` / `Flat`）、高对比度与关闭透明效果零抖动降级，以及拖拽/缩放期 `is_dragging_or_resizing` 模糊跳过优化。
+- **三档语义内边距（`OverlayPaddingPreset`）**：在 `unbound_widgets::overlay` 引入 `OverlayPaddingPreset`（并与 `FlyoutPadding::from_preset` / `StandardModal::content_padding_preset` 联动），消除先清零再手写魔数内边距的碎片化做法：
+  - `OverlayPaddingPreset::None`：`Edges::ZERO`（`0 dp`），**仅限**纯列表、菜单（`MenuFlyout`）或无边框媒体容器；
+  - `OverlayPaddingPreset::Compact`：`Edges::all(4.0)`（四周 `4 dp`），适用于悬浮工具条、胶囊与 `FloatingSurface` 默认密度；
+  - `OverlayPaddingPreset::Comfortable`：`Edges::ltrb(16.0, 12.0, 14.0, 12.0)`（左 `16 dp` / 右 `14 dp` / 上下 `12 dp`），适用于表单、信息弹层、`Flyout` 默认密度、模态对话框与停靠抽屉。
+- **语义动效挂点（`OverlayMotionKind` & `ResolvedOverlayMotion`）**：定义 `OverlayMotionKind::{None, Fade, PopupSlide, ModalScale, DrawerSlide}` 及减弱动效解析结构 `ResolvedOverlayMotion`。在 `reduced_motion = true` 下强制退化为 `effective_kind = OverlayMotionKind::None`、`allow_spatial_motion = false`（`0ms` 瞬切），与 `#1630` 四分类动效策略解耦对齐，避免在物理弹簧引擎独立演进前引入双套状态机。
+
+### 4. 模态与托管宿主收敛
+
+- **`Drawer` 收敛至 `StandardModal` 停靠变体**：`StandardModal` 新增 `docked_left`、`content_padding_preset` 及共享构造 `StandardModal::drawer_left` / `drawer_right`；`ViewBuilder::drawer_left` / `drawer_right` 收敛为语义化薄包装，自动继承 `SurfaceChrome::overlay`、`FocusTrapLevel::Modal`、`EscapePolicy`、`DefaultActionPolicy`、`ResizableSpec` 与背景无障碍子树裁剪；底层 `emit_drawer` 底板同步收口至 `SurfaceChrome::overlay`。
+- **`ToastHost`、`CommandPalette` 与 `Tour` 声明式宿主补齐**：
+  - `ToastHost`（`ToastHostDesc` / `ViewBuilder::toast_host`）：挂载至 `OverlayKind::Toast`（`ZBand::TopMost`），经 `SurfaceChrome::overlay` 渲染，并将通知堆栈包围盒自动注册为视口级 `AvoidanceSession` 排除区；
+  - `CommandPalette`（`ViewBuilder::command_palette` / `command_palette_input_key`）：底板收口至 `SurfaceChrome::overlay`，补齐打开自动入焦、模态焦点陷阱、`EscapePolicy::Dismiss` 与关闭后焦点归还闭环；
+  - `Tour`（`ViewBuilder::tour` / `tour_widget_key`）：底板从 `Token::SURFACE_RAISED` 收口至 `SurfaceChrome::overlay`，接入 `OverlayManager` 焦点管理、`A11yNode::with_modal(true)` 与 `Esc` 退栈闭环。
+
+### 5. 存量运行态浮层控件收口与历史组件边界澄清
+
+- **核心运行态浮层统一收口**：`Tooltip`（`emit_tooltip_shell_only` / `emit_tooltip_overlay`）、`TaskHud`（含 `AvoidanceSession` 避让支持）、`CanvasToolbar`（移除手写阴影与独立 `BackdropRequest`，新增 `FloatingChrome` 浮层入口与避让支持）、`TabActionsFlyout`、`WorkspaceSpacesFlyout` 与 `TeachingTip` 指示尖角全部收口至 `SurfaceChrome::overlay` 与标准浮层通道。
+- **历史组件弃用与语义纠偏**：
+  - `Callout` 明确纠偏为常规文档流层的**页内通知横幅（非浮层）**，与 `InfoBar` / `Banner` 同类；
+  - `Popup` 标注弃用，瞬态锚定弹层改用 `Flyout` / `Popover`，常驻/半常驻悬浮面改用 `FloatingSurface`；
+  - `Growl` 标注弃用，瞬时状态通知统一改用 `Toast` / `ToastHost`；
+  - `NotificationCenter` 明确界定为持久化消息收件箱（或基于 `StandardModal` 停靠抽屉承载），不承担瞬时吐司职责。
+
+### 6. 双设计技能治理与静态防回退门禁闭环
+
+- **双技能单一真源升级**：在 `unbound-ui-design-guide` 下新增浮层专项参考分片 `references/overlays-and-floating-chrome.md` 并刷新总路由 `SKILL.md` 与 `references/control-selection.md`；在 `fluent-control-design` 阶段 B/C 写入覆盖 ADR-0060/0069/0085/0100/0106/0109/0118/0123 的浮层制造硬门禁，彻底清除过时的静态 `Token::OVERLAY_BG` 浮层写法。
+- **零编译静态防回退门禁**：新增 `scripts/check_overlay_hygiene.py`（支持 `--self-test` 正反例自检），与 `scripts/check_popup_adaptive_height.py` 及 `scripts/check_design_guide_sync.py` 协同接入 `justfile`（`check-overlay-hygiene` 与 `gate-check`），静态拦截：
+  1. 全仓范围内任何遗留非 Portal Z 序常量 `FLOATING_ACRYLIC_Z_BASE` 回流；
+  2. 核心已收口运行态浮层模块中手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest::new` / `BackdropRequest::acrylic` 调用。
+
+## Considered Options
+
+- **仅补文档与 `FloatingSurface`，不收口存量浮层控件与 `Drawer`**：会导致框架自身持续违背自定材质与通道规范，使上游静态防回退门禁无法在代码基线上自洽通过，故否决。
+- **在立即模式门面 `UiCanvas` 同步复刻全量声明式 `ViewBuilder` 浮层 API**：范围过度膨胀且过早冻结立即模式门面 API，偏离核心浮层统一目标；本期门面仅保持重导出对齐，故否决。
+- **本期直接为全部浮层手写完整物理弹簧入退场状态机**：与 `#1630` 四分类动效策略演进方向直接冲突，会制造双套动画状态机返工；因此先落 `OverlayMotionKind` 语义枚举与 `ReducedMotion` 退化契约挂点，故否决。
+- **允许常驻 HUD 与 `Tooltip` 保留手写纯色底板**：无法消除切换全局 `SurfaceStyle`、浅深主题或高对比度时的视觉割裂，故否决。
+- **新增独立顶层浮层设计技能或只写文档不加静态门禁**：新增顶层技能会分裂 `unbound-ui-design-guide` 选型总路由并抬高消费配置成本；无静态门禁的纯文档无法阻止违规写法回潮，故否决。
+
+## Consequences
+
+- **应用层零样板且契约一致**：桌面应用开发者通过五类官方声明式入口（含新增 `ViewBuilder::floating_surface`、`toast_host`、`command_palette`、`tour` 与统一后的 `drawer_left/right`）即可自动获得统一的 `SurfaceStyle` 材质响应、三档语义内边距、自适应防溢出高度、分层避让、Tooltip/滚轮共存以及完整的键盘与无障碍闭环。
+- **框架层可验证、防回退**：所有核心运行态浮层均由单元测试、集成契约测试以及零编译静态门禁（`check_overlay_hygiene.py`、`check_popup_adaptive_height.py`、`check_design_guide_sync.py`）共同守卫，阻断材质旁路、经验高度上限与遗留 Z 序补丁回流。
+- **严格保持框架中立性**：所有原语、文档、设计技能与门禁脚本均保持纯通用 GUI 框架表述，不耦合任何具体业务应用。
