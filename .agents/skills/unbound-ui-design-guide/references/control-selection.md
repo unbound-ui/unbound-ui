@@ -90,7 +90,7 @@
 - **文本与表单（Text & Form）**：
   - 文本展示：`TextBlock`、`HeaderedTextBlock`、`RichTextBlock`、`RichTextBlockOverflow`、`RichTextLine`、`MarkdownTextBlock`
   - 文本与结构化输入：`TextBox`、`PasswordBox`、`RichEditBox`、`AutoSuggestBox`、`RichSuggestBox`、`TokenizingTextBox`、`NumberBox`、`ExpressionNumberBox`、`PinInput`、`HotkeyInput`
-  - 复合表单与设置项：`SettingsCard`、`SettingsExpander`、`PropertyGrid`、`Cascader`、`QueryBuilder`、`Transfer`、`FileDrop`
+  - 复合表单与设置项：`SettingsCard`、`SettingsExpander`、`CornerPreview`、`PropertyGrid`、`Cascader`、`QueryBuilder`、`Transfer`、`FileDrop`
 - **日期与时间（Date & Time）**：
   - 单日期/范围：`DatePicker`（滚轮式，适合生日/固定日期）、`CalendarDatePicker`（带日历弹窗，适合近期日程）、`CalendarView`（内联月历）、`DateRangePicker`（起止区间）
   - 时间：`TimePicker`、`AnalogClock`

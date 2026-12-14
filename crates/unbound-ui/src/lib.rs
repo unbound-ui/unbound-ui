@@ -48,7 +48,8 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKDROP_STRENGTH,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CORNER_PREVIEW_HEIGHT,
+    CORNER_PREVIEW_WIDTH, CornerPreviewDesc, DEFAULT_BACKDROP_STRENGTH,
     DEFAULT_BACKGROUND_BLUR_STRENGTH, DisplaySettings, FontSettings, JsonSettingsStore,
     LanguageSettings, Locale, LocaleOption, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
     NoopSettingsHooks, PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -69,9 +70,9 @@ pub use settings::{
     SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
     WIN11_SOLID_BACKGROUND_PALETTE, apply_event, apply_settings_to_facade_context,
     background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
-    format_settings_metadata, resolve_effective_backdrop_preference, sanitize_backdrop_strength,
-    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
-    window_close_prompt_descriptor,
+    emit_corner_preview, format_settings_metadata, resolve_effective_backdrop_preference,
+    sanitize_backdrop_strength, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key, window_close_prompt_descriptor,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;

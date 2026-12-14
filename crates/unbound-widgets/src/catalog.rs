@@ -5149,6 +5149,15 @@ where
             let desc = crate::shortcut_hint::ShortcutHintDesc::default_parity(rect);
             crate::shortcut_hint::emit_shortcut_hint_with_shaper(node, &desc, state, &mut shape)
         }
+        WidgetCatalogId::CornerPreview => {
+            let settings = unbound_theme::CornerSettings {
+                preset: unbound_theme::CornerPreset::XiaomiAlive,
+                radius_scale: unbound_theme::CornerRadiusScale::Standard,
+                custom_n: 3.0,
+            };
+            let desc = crate::corner_preview::CornerPreviewDesc::new(settings);
+            crate::corner_preview::emit_corner_preview(&desc, rect)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

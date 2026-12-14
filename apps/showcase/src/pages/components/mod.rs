@@ -356,7 +356,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::ExpressionNumberBox
         | WidgetCatalogId::LiveChartsSuite
         | WidgetCatalogId::ShortcutKeyVisual
-        | WidgetCatalogId::ShortcutHint => KNOBS_VISUAL,
+        | WidgetCatalogId::ShortcutHint
+        | WidgetCatalogId::CornerPreview => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -990,6 +991,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ShortcutHint => {
             "emit_shortcut_hint(node, &ShortcutHintDesc::parse(\"Ctrl+Shift+P\"), state, None);"
         }
+        WidgetCatalogId::CornerPreview => {
+            "view.corner_preview(ui_key!(\"corner_preview\"), CornerPreviewDesc::default());"
+        }
     }
 }
 
@@ -1295,6 +1299,7 @@ define_showcase_components! {
     LiveChartsSuite => "Cartesian / Polar / Pie Chart Suite", "Multi-series chart suite with interactive crosshair tooltips.", 420.0,
     ShortcutKeyVisual => "ShortcutControl / KeyVisual", "PowerToys-style keycap visual display for shortcuts.", 280.0,
     ShortcutHint => "ShortcutHint", "Adaptive inline and trailing shortcut keycap hint with progressive degradation.", 280.0,
+    CornerPreview => "CornerPreview", "Live superellipse corner preview pairing a hero specimen with scaled semantic controls.", 280.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1540,6 +1545,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::LiveChartsSuite => "多形态图表套件 (LiveChartsSuite)",
         WidgetCatalogId::ShortcutKeyVisual => "按键帽视觉展示 (ShortcutKeyVisual)",
         WidgetCatalogId::ShortcutHint => "快捷键提示 (ShortcutHint)",
+        WidgetCatalogId::CornerPreview => "圆角实时预览 (CornerPreview)",
     }
 }
 
@@ -1804,6 +1810,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::ShortcutHint => {
             "支持多平台方言、连击序列、鼠标微图元与防溢出四级降级的通用快捷键提示。"
         }
+        WidgetCatalogId::CornerPreview => {
+            "同屏对比大尺寸超椭圆主样本、CSS n=2 参考轮廓线与微缩语义控件的实时圆角预览。"
+        }
     }
 }
 
@@ -2064,6 +2073,9 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::LiveChartsSuite => "图表 饼图 极坐标 livecharts suite chart",
         WidgetCatalogId::ShortcutKeyVisual => "快捷键 按键帽 keycap shortcut key visual powertoys",
         WidgetCatalogId::ShortcutHint => "快捷键 提示 键帽 shortcut hint kbd keycap sequence",
+        WidgetCatalogId::CornerPreview => {
+            "圆角 超椭圆 预览 曲率 corner preview superellipse squircle"
+        }
     }
 }
 
