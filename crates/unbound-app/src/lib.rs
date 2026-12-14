@@ -19042,6 +19042,7 @@ impl<A: Application> AppRuntime<A> {
             spinner_phase: 0.0,
         };
 
+        let mut sb_resizable_modals = Vec::new();
         let mut sb_view = ViewBuilder {
             collector: &mut self.collector,
             ctx: sb_view_ctx,
@@ -19099,6 +19100,8 @@ impl<A: Application> AppRuntime<A> {
             devtools_top_inset_hint: None,
             extra_atlas_uploads: &mut sb_extra_atlas_uploads,
             memo_cache: &mut self.memo_cache,
+            popup_resize_session: &self.popup_resize_session,
+            registered_resizable_modals: &mut sb_resizable_modals,
         };
         build_view(&self.state, &mut sb_view);
         drop(sb_view);
