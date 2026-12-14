@@ -3048,6 +3048,17 @@ impl AssetHub {
         self.tile_atlas.commit_page_slot(page_id, slot);
     }
 
+    /// 由窗口运行器回写固定格 RGBA8 瓦片图集页的 GPU Bindless 槽位绑定结果与驱动真实分配字节数。
+    pub fn commit_tile_atlas_page_slot_with_allocation(
+        &mut self,
+        page_id: u32,
+        slot: Result<u32, String>,
+        allocation_bytes: Option<u64>,
+    ) {
+        self.tile_atlas
+            .commit_page_slot_with_allocation(page_id, slot, allocation_bytes);
+    }
+
     /// 在设备丢失恢复或销毁 Vulkan 上下文时清空全部固定格 RGBA8 瓦片图集页与槽位绑定。
     pub fn invalidate_all_tile_atlas(&mut self) {
         self.tile_atlas.invalidate_all();
@@ -3602,6 +3613,7 @@ mod tests {
             TileAtlasOp::CreatePage {
                 page_id: 0,
                 srgb: false,
+                enable_storage: false,
                 ..
             }
         ));
@@ -3629,7 +3641,8 @@ mod tests {
         assert_eq!(hub.gpu_device_luid(), Some([1, 2, 3, 4, 5, 6, 7, 8]));
         hub.configure_tile_atlas_preset(TileAtlasPagePreset::Thumbnail128);
         assert_eq!(hub.tile_atlas().layout().tile_px, 128);
-        assert_eq!(hub.tile_atlas().layout().cells_per_page(), 225);
+        assert_eq!(hub.tile_atlas().layout().halo_px, 0);
+        assert_eq!(hub.tile_atlas().layout().cells_per_page(), 256);
         hub.set_tile_atlas_upload_budget_per_frame(16);
         hub.set_tile_atlas_gpu_blit_budget_per_frame(56);
         assert_eq!(hub.tile_atlas().upload_budget().budget_per_frame(), 16);
@@ -3648,6 +3661,13 @@ mod tests {
             .expect("blit tile from external through AssetHub");
         hub.evict_external_heaps(vec![77]);
         let ext_ops = hub.take_tile_atlas_ops();
+        assert!(ext_ops.iter().any(|op| matches!(
+            op,
+            TileAtlasOp::CreatePage {
+                enable_storage: true,
+                ..
+            }
+        )));
         assert!(
             ext_ops
                 .iter()

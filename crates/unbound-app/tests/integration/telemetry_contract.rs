@@ -306,3 +306,28 @@ fn bindless_slot_watermark_never_underflows_and_integrates_with_headless_collect
     assert!(!slots.release(s1));
     assert_eq!(slots.used(), 0);
 }
+
+#[test]
+fn tile_atlas_telemetry_tracks_driver_allocation_bytes_and_falls_back_when_uncommitted() {
+    let assets = AssetHub::new();
+    let mut tile_pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128);
+    tile_pool.set_gpu_backed(true);
+    let logical_bytes = tile_pool.layout().page_vram_bytes();
+    assert_eq!(logical_bytes, 2048 * 2048 * 4);
+
+    let cell_bytes = vec![0xBBu8; tile_pool.layout().cell_byte_len()];
+    let _tile = tile_pool
+        .upload_tile(cell_bytes)
+        .expect("thumbnail tile upload must succeed");
+    // 未回写驱动真实分配字节前，遥测汇总安全回退为逻辑页字节。
+    assert_eq!(tile_pool.vram_bytes(), logical_bytes);
+
+    // 模拟驱动硬件对齐实际分配字节大于逻辑公式字节，遥测快照必须如实反映真实显存。
+    let driver_bytes = logical_bytes + 1_572_864;
+    tile_pool.commit_page_slot_with_allocation(0, Ok(EXTERNAL_TEXTURE_BASE), Some(driver_bytes));
+    assert_eq!(tile_pool.vram_bytes(), driver_bytes);
+
+    let mut sampler = ResourceTelemetrySampler::new();
+    let snap = sampler.sample_now(&assets, None, 1, tile_pool.vram_bytes());
+    assert_eq!(snap.tile_atlas_vram_bytes, driver_bytes);
+}

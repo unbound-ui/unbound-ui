@@ -1669,17 +1669,32 @@ impl<A: Application> OffscreenTestHarness<A> {
                     page_id,
                     layout,
                     srgb,
-                } => match renderer.create_tile_atlas_page(page_id, layout, srgb) {
+                    enable_storage,
+                } => match renderer.create_tile_atlas_page_with_storage(
+                    page_id,
+                    layout,
+                    srgb,
+                    enable_storage,
+                ) {
                     Ok(slot) => {
+                        let allocation_bytes = renderer.tile_atlas_page_allocation_bytes(page_id);
                         self.runtime
                             .asset_hub_mut()
-                            .commit_tile_atlas_page_slot(page_id, Ok(slot));
+                            .commit_tile_atlas_page_slot_with_allocation(
+                                page_id,
+                                Ok(slot),
+                                allocation_bytes,
+                            );
                         needs_rebuild = true;
                     }
                     Err(error) => {
                         self.runtime
                             .asset_hub_mut()
-                            .commit_tile_atlas_page_slot(page_id, Err(format!("{error:?}")));
+                            .commit_tile_atlas_page_slot_with_allocation(
+                                page_id,
+                                Err(format!("{error:?}")),
+                                None,
+                            );
                         needs_rebuild = true;
                     }
                 },

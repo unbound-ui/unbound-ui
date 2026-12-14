@@ -18,6 +18,7 @@ use std::hash::Hash;
 
 use ash::vk;
 
+use crate::data::ExternalTextureFilter;
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::frame::align_up;
@@ -40,14 +41,17 @@ pub const DEFAULT_CELL_PX: u32 = DEFAULT_TILE_PX + DEFAULT_TILE_HALO_PX * 2;
 /// 缩略图预设（`Thumbnail128`）单格有效内容边长（像素）。
 pub const THUMBNAIL128_TILE_PX: u32 = 128;
 
-/// 缩略图预设（`Thumbnail128`）单边 Halo 防渗色边距（像素）。
-pub const THUMBNAIL128_HALO_PX: u32 = 2;
+/// 缩略图预设（`Thumbnail128`）单边 Halo 边距（像素；路线 C 为 `0`，配合片元着色器半纹素内缩）。
+pub const THUMBNAIL128_HALO_PX: u32 = 0;
 
-/// 缩略图预设（`Thumbnail128`）物理单格边长（`128 + 2 * 2 = 132` 像素）。
+/// 缩略图预设（`Thumbnail128`）物理单格边长（`128 + 0 * 2 = 128` 像素）。
 pub const THUMBNAIL128_CELL_PX: u32 = THUMBNAIL128_TILE_PX + THUMBNAIL128_HALO_PX * 2;
 
-/// 缩略图预设（`Thumbnail128`）每行/每列固定格数量（`15×15 = 225` 格/页）。
-pub const THUMBNAIL128_GRID_DIM: u32 = 15;
+/// 缩略图预设（`Thumbnail128`）每行/每列固定格数量（`16×16 = 256` 格/页，整页 `2048×2048`）。
+pub const THUMBNAIL128_GRID_DIM: u32 = 16;
+
+/// `ExternalTextureFilter::Lanczos3`（6×6 采样核）在启用 `halo_uv = true` 时避免跨格越界渗色所需的最小单边 Halo 像素数。
+pub const MIN_LANCZOS3_HALO_PX: u32 = 3;
 
 /// RGBA8 单像素字节数。
 pub const RGBA8_BYTES_PER_PIXEL: usize = 4;
@@ -72,12 +76,12 @@ pub enum TileAtlasPagePreset {
     Standard2080,
     /// `4160×4160` 大页（8×8 = 64 格/页，按 `520×520` 对齐，约 66 MiB/页）。
     Large4160,
-    /// `1980×1980` 缩略图页（`128px` 内容 + `2px` Halo = `132px/cell`，15×15 = 225 格/页，约 15 MiB/页）。
+    /// `2048×2048` 缩略图页（路线 C：`128px` 内容 + `0px` Halo = `128px/cell`，16×16 = 256 格/页，`halo_uv = false` 走片元着色器半纹素内缩，16 MiB/页）。
     Thumbnail128,
 }
 
 impl TileAtlasPagePreset {
-    /// 返回预设页每行/每列的固定格数量（4、8 或 15）。
+    /// 返回预设页每行/每列的固定格数量（4、8 或 16）。
     #[inline]
     #[must_use]
     pub const fn grid_dim(self) -> u32 {
@@ -98,7 +102,7 @@ impl TileAtlasPagePreset {
         }
     }
 
-    /// 返回预设单边 Halo 防渗色边距（像素：`Standard2080`/`Large4160` 为 `4`，`Thumbnail128` 为 `2`）。
+    /// 返回预设单边 Halo 防渗色边距（像素：`Standard2080`/`Large4160` 为 `4`，`Thumbnail128` 为 `0`）。
     #[inline]
     #[must_use]
     pub const fn halo_px(self) -> u32 {
@@ -108,14 +112,21 @@ impl TileAtlasPagePreset {
         }
     }
 
-    /// 返回预设物理单格边长（像素：`Standard2080`/`Large4160` 为 `520`，`Thumbnail128` 为 `132`）。
+    /// 返回预设默认是否启用 `halo_uv`（有 Halo 隔离带时为 `true`，零 Halo 路线 C 为 `false`）。
+    #[inline]
+    #[must_use]
+    pub const fn uses_halo_uv(self) -> bool {
+        self.halo_px() > 0
+    }
+
+    /// 返回预设物理单格边长（像素：`Standard2080`/`Large4160` 为 `520`，`Thumbnail128` 为 `128`）。
     #[inline]
     #[must_use]
     pub const fn cell_px(self) -> u32 {
         self.tile_px() + self.halo_px() * 2
     }
 
-    /// 返回预设页总固定格数（16、64 或 225）。
+    /// 返回预设页总固定格数（16、64 或 256）。
     #[inline]
     #[must_use]
     pub const fn cells_per_page(self) -> u32 {
@@ -247,6 +258,26 @@ impl TileAtlasLayout {
         cell * cell * RGBA8_BYTES_PER_PIXEL
     }
 
+    /// 返回当前布局默认是否启用 `halo_uv`（有 Halo 隔离带时为 `true`，零 Halo 路线 C 为 `false`）。
+    #[inline]
+    #[must_use]
+    pub const fn uses_halo_uv(self) -> bool {
+        self.halo_px > 0
+    }
+
+    /// 校验当前图集布局搭配给定 `halo_uv` 与重建滤波模式是否满足零渗色采样契约。
+    ///
+    /// # Errors
+    /// 当 `halo_uv == true`、`filter == ExternalTextureFilter::Lanczos3` 且 `self.halo_px < MIN_LANCZOS3_HALO_PX`
+    /// 时返回 [`GpuError::InvalidArgument`]。
+    pub fn validate_sampling_filter(
+        self,
+        halo_uv: bool,
+        filter: ExternalTextureFilter,
+    ) -> Result<(), GpuError> {
+        validate_tile_sampling_filter(self.halo_px, halo_uv, filter)
+    }
+
     /// 单页 RGBA8 显存占用字节数（`page_px * page_px * 4`）。
     #[inline]
     #[must_use]
@@ -315,6 +346,54 @@ impl TileAtlasLayout {
 #[must_use]
 pub fn compute_tile_cell_uv(layout: TileAtlasLayout, cell_index: u32) -> Option<[f32; 4]> {
     layout.cell_uv_bounds(cell_index)
+}
+
+/// 校验瓦片图集采样滤波与 Halo 边距组合是否满足高阶重建零渗色契约。
+///
+/// `ExternalTextureFilter::Lanczos3` 为 6×6 采样核，每侧需要至少 3 像素有效 Halo 支撑；
+/// 当 `halo_uv == true`（允许采样核跨越 UV 边界读取 Halo）且 `halo_px < MIN_LANCZOS3_HALO_PX`（`3`）时，
+/// 采样核会越界渗入相邻瓦片格，本函数返回 [`GpuError::InvalidArgument`] 拦截该非法组合。
+/// 当 `halo_uv == false`（片元着色器启用半纹素内缩钳制）或 `halo_px >= 3` 时放行。
+///
+/// # Errors
+/// 当 `halo_uv == true`、`filter == ExternalTextureFilter::Lanczos3` 且 `halo_px < 3` 时返回
+/// [`GpuError::InvalidArgument`]。
+pub fn validate_tile_sampling_filter(
+    halo_px: u32,
+    halo_uv: bool,
+    filter: ExternalTextureFilter,
+) -> Result<(), GpuError> {
+    if halo_uv
+        && matches!(filter, ExternalTextureFilter::Lanczos3)
+        && halo_px < MIN_LANCZOS3_HALO_PX
+    {
+        return Err(GpuError::InvalidArgument(format!(
+            "tile atlas sampling with halo_uv=true and ExternalTextureFilter::Lanczos3 requires halo_px >= {MIN_LANCZOS3_HALO_PX}, got {halo_px}"
+        )));
+    }
+    Ok(())
+}
+
+/// 计算瓦片图集页创建时的 Vulkan 图像用途与创建标志。
+///
+/// 普通采样页（`enable_storage = false`）移除 `VK_IMAGE_USAGE_STORAGE_BIT` 及非必需的
+/// `MUTABLE_FORMAT`/`EXTENDED_USAGE` 以保留 AMD RDNA 等硬件的无损色彩压缩（DCC）；
+/// 仅需计算着色器 `tile_atlas_blit` 写入的 Blit 目标页（`enable_storage = true`）按需启用 `STORAGE_BIT`。
+#[inline]
+#[must_use]
+pub fn tile_atlas_page_image_usage(
+    srgb: bool,
+    enable_storage: bool,
+) -> (vk::ImageUsageFlags, vk::ImageCreateFlags) {
+    let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+    let mut flags = vk::ImageCreateFlags::empty();
+    if enable_storage {
+        usage |= vk::ImageUsageFlags::STORAGE;
+        if srgb {
+            flags |= vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
+        }
+    }
+    (usage, flags)
 }
 
 /// 校验单个 RGBA8 瓦片像素字节切片是否与布局单格物理字节数精确匹配。
@@ -660,27 +739,54 @@ where
     /// # Errors
     /// 当图集页容量耗尽且无任何可淘汰驻留条目时返回 [`GpuError::Allocation`]。
     pub fn allocate_or_evict(&mut self, key: K) -> Result<TileAllocOutcome<K>, GpuError> {
-        let seq = self.next_lru_seq();
+        self.allocate_or_evict_matching_page(key, |_| true)
+    }
 
-        // 1. 已驻留：原地复用并刷新 LRU。
-        if let Some(entry) = self.resident.get_mut(&key) {
-            entry.last_used_frame = self.current_frame;
-            entry.lru_seq = seq;
+    /// 仅在满足 `page_allowed` 谓词的图集页（或新创建的页）上分配或按 LRU 淘汰瓦片。
+    ///
+    /// 若 `key` 已驻留但所在页不满足 `page_allowed`，或所有既有页均不满足条件且已达 `max_pages`
+    /// 上限，则直接返回 [`GpuError::InvalidArgument`]，不产生脏淘汰与僵尸槽位。
+    ///
+    /// # Errors
+    /// 当目标页不满足约束返回 [`GpuError::InvalidArgument`]，容量耗尽时返回 [`GpuError::Allocation`]。
+    pub fn allocate_or_evict_matching_page<F>(
+        &mut self,
+        key: K,
+        mut page_allowed: F,
+    ) -> Result<TileAllocOutcome<K>, GpuError>
+    where
+        F: FnMut(u32) -> bool,
+    {
+        // 1. 已驻留：先校验所在页是否满足谓词，避免在不兼容页上误触 LRU 或破坏状态。
+        if let Some(entry) = self.resident.get(&key) {
+            if !page_allowed(entry.location.page_id) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas page {} does not satisfy allocation filter",
+                    entry.location.page_id
+                )));
+            }
+            let location = entry.location;
+            let seq = self.next_lru_seq();
+            if let Some(entry_mut) = self.resident.get_mut(&key) {
+                entry_mut.last_used_frame = self.current_frame;
+                entry_mut.lru_seq = seq;
+            }
             return Ok(TileAllocOutcome {
-                location: entry.location,
+                location,
                 created_page: false,
                 evicted: None,
             });
         }
 
+        let seq = self.next_lru_seq();
         let cells_per_page = self.layout.cells_per_page();
 
-        // 2. 优先在已有占用且尚未满的活跃页分配，避免无谓激活冷页；
-        //    若不存在，再复用尚未回收的空冷页（按 page_id 升序保持确定性）。
+        // 2. 优先在满足谓词且已有占用但尚未满的活跃页分配，避免无谓激活冷页；
+        //    若不存在，再复用满足谓词的空冷页（按 page_id 升序保持确定性）。
         let mut partial_page: Option<u32> = None;
         let mut empty_page: Option<u32> = None;
         for (&page_id, page) in &self.pages {
-            if page.occupied_count < cells_per_page {
+            if page.occupied_count < cells_per_page && page_allowed(page_id) {
                 if page.occupied_count > 0 {
                     if partial_page.is_none_or(|best| page_id < best) {
                         partial_page = Some(page_id);
@@ -718,7 +824,7 @@ where
             });
         }
 
-        // 3. 所有现有页均满，若尚未达到 max_pages 上限则创建新页。
+        // 3. 所有满足条件的现有页均满（或无满足条件的现有页），若尚未达到 max_pages 上限则创建新页。
         if self.pages.len() < self.max_pages {
             let page_id = self.allocate_page_id()?;
             let mut page = TilePageState::new(cells_per_page);
@@ -747,14 +853,22 @@ where
             });
         }
 
-        // 4. 满页达到上限：找出最久未使用的驻留瓦片并原地接管其物理格。
+        // 4. 达到 max_pages 上限：仅在满足谓词的页中找出最久未使用的驻留瓦片并原地接管其物理格。
+        if self.resident.is_empty() {
+            return Err(GpuError::Allocation(
+                "tile atlas full with no evictable resident entry".into(),
+            ));
+        }
         let victim_key = self
             .resident
             .iter()
+            .filter(|(_, entry)| page_allowed(entry.location.page_id))
             .min_by_key(|(_, entry)| (entry.last_used_frame, entry.lru_seq))
             .map(|(&k, _)| k)
             .ok_or_else(|| {
-                GpuError::Allocation("tile atlas full with no evictable resident entry".into())
+                GpuError::InvalidArgument(
+                    "no eligible tile atlas page available for allocation".into(),
+                )
             })?;
         let victim_entry = self
             .resident
@@ -890,9 +1004,10 @@ struct TileAtlasImage {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
-    /// 供 Compute 采样着色器 `imageStore` 写入的 `R8G8B8A8_UNORM` 存储视图。
-    storage_view: vk::ImageView,
+    /// 供 Compute 采样着色器 `imageStore` 写入的 `R8G8B8A8_UNORM` 存储视图（仅 Blit 目标页启用）。
+    storage_view: Option<vk::ImageView>,
     storage_view_owned: bool,
+    storage_enabled: bool,
     width: u32,
     height: u32,
     format: vk::Format,
@@ -909,15 +1024,12 @@ impl TileAtlasImage {
         layout: TileAtlasLayout,
         format: vk::Format,
         bindless_slot: u32,
+        enable_storage: bool,
     ) -> Result<Self, GpuError> {
         let width = layout.page_px();
         let height = width;
         let is_srgb = format == vk::Format::R8G8B8A8_SRGB;
-        let create_flags = if is_srgb {
-            vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE
-        } else {
-            vk::ImageCreateFlags::empty()
-        };
+        let (usage, create_flags) = tile_atlas_page_image_usage(is_srgb, enable_storage);
         // SAFETY: 顺序创建图像、设备本地显存与图像视图；任一步骤失败均完整回滚。
         unsafe {
             let device = &gpu.device;
@@ -936,11 +1048,7 @@ impl TileAtlasImage {
                         .array_layers(1)
                         .samples(vk::SampleCountFlags::TYPE_1)
                         .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(
-                            vk::ImageUsageFlags::SAMPLED
-                                | vk::ImageUsageFlags::TRANSFER_DST
-                                | vk::ImageUsageFlags::STORAGE,
-                        )
+                        .usage(usage)
                         .initial_layout(vk::ImageLayout::UNDEFINED),
                     None,
                 )
@@ -986,7 +1094,7 @@ impl TileAtlasImage {
                         .level_count(1)
                         .layer_count(1),
                 );
-            if is_srgb {
+            if enable_storage && is_srgb {
                 view_info = view_info.push_next(&mut sampled_usage);
             }
             let view = match device.create_image_view(&view_info, None) {
@@ -997,7 +1105,9 @@ impl TileAtlasImage {
                     return Err(GpuError::from(err));
                 }
             };
-            let (storage_view, storage_view_owned) = if is_srgb {
+            let (storage_view, storage_view_owned) = if !enable_storage {
+                (None, false)
+            } else if is_srgb {
                 let mut storage_usage =
                     vk::ImageViewUsageCreateInfo::default().usage(vk::ImageUsageFlags::STORAGE);
                 let storage_info = vk::ImageViewCreateInfo::default()
@@ -1012,7 +1122,7 @@ impl TileAtlasImage {
                     )
                     .push_next(&mut storage_usage);
                 match device.create_image_view(&storage_info, None) {
-                    Ok(sv) => (sv, true),
+                    Ok(sv) => (Some(sv), true),
                     Err(err) => {
                         device.destroy_image_view(view, None);
                         device.destroy_image(image, None);
@@ -1021,7 +1131,7 @@ impl TileAtlasImage {
                     }
                 }
             } else {
-                (view, false)
+                (Some(view), false)
             };
             Ok(Self {
                 image,
@@ -1029,6 +1139,7 @@ impl TileAtlasImage {
                 view,
                 storage_view,
                 storage_view_owned,
+                storage_enabled: enable_storage,
                 width,
                 height,
                 format,
@@ -1045,8 +1156,10 @@ impl TileAtlasImage {
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 由调用方保证无在飞引用。
         unsafe {
-            if self.storage_view_owned {
-                gpu.device.destroy_image_view(self.storage_view, None);
+            if self.storage_view_owned
+                && let Some(storage_view) = self.storage_view
+            {
+                gpu.device.destroy_image_view(storage_view, None);
             }
             gpu.device.destroy_image_view(self.view, None);
             gpu.device.destroy_image(self.image, None);
@@ -1484,13 +1597,20 @@ impl TileAtlasManager {
         }
     }
 
-    /// 按显式几何布局与色彩空间创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部 Bindless 槽位
-    /// 并入队异步整页清零。
+    /// 按显式几何布局、色彩空间与存储用途创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部
+    /// Bindless 槽位并入队异步整页清零。
+    ///
+    /// 普通采样页请传入 `enable_storage = false` 以省略 `VK_IMAGE_USAGE_STORAGE_BIT` 保留硬件 DCC；
+    /// 仅计算着色器外部 Blit 目标页传入 `enable_storage = true`。
     ///
     /// # Errors
     /// 当 `layout` 非法、`page_id` 已存在、外部 Bindless 槽位耗尽或底层 Vulkan 分配失败时返回
     /// [`GpuError`]。
-    pub fn create_page_with_layout(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Vulkan page creation requires explicit device/pipeline/slot contexts and page flags"
+    )]
+    pub fn create_page_with_layout_and_storage(
         &mut self,
         gpu: &Gpu,
         pipelines: &Pipelines,
@@ -1498,6 +1618,7 @@ impl TileAtlasManager {
         page_id: u32,
         layout: TileAtlasLayout,
         srgb: bool,
+        enable_storage: bool,
     ) -> Result<u32, GpuError> {
         let layout = TileAtlasLayout::custom(layout.tile_px, layout.halo_px, layout.grid_dim)?;
         if self.pages.contains_key(&page_id) {
@@ -1513,7 +1634,7 @@ impl TileAtlasManager {
         })?;
         let page_px = layout.page_px();
         let format = Self::vk_format_for_srgb(srgb);
-        let image = match TileAtlasImage::create(gpu, layout, format, slot) {
+        let image = match TileAtlasImage::create(gpu, layout, format, slot, enable_storage) {
             Ok(img) => img,
             Err(err) => {
                 external_slots.release(slot);
@@ -1537,6 +1658,32 @@ impl TileAtlasManager {
             data: PendingTileUploadData::ClearPageZero,
         });
         Ok(slot)
+    }
+
+    /// 按显式几何布局与色彩空间创建一张普通采样 RGBA8 瓦片图集页（不启用 `STORAGE_BIT`），
+    /// 分配 1 个外部 Bindless 槽位并入队异步整页清零。
+    ///
+    /// # Errors
+    /// 当 `layout` 非法、`page_id` 已存在、外部 Bindless 槽位耗尽或底层 Vulkan 分配失败时返回
+    /// [`GpuError`]。
+    pub fn create_page_with_layout(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        page_id: u32,
+        layout: TileAtlasLayout,
+        srgb: bool,
+    ) -> Result<u32, GpuError> {
+        self.create_page_with_layout_and_storage(
+            gpu,
+            pipelines,
+            external_slots,
+            page_id,
+            layout,
+            srgb,
+            false,
+        )
     }
 
     /// 按管理器默认布局创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部 Bindless 槽位并入队异步整页清零。
@@ -1711,6 +1858,11 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
+        if !page.storage_enabled || page.storage_view.is_none() {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} was created without STORAGE_BIT and cannot accept external compute blit"
+            )));
+        }
         let page_layout = page.layout;
         let Some((dst_x, dst_y)) = page_layout.cell_origin(cell_index) else {
             return Err(GpuError::InvalidArgument(format!(
@@ -1768,6 +1920,11 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
+        if !page.storage_enabled || page.storage_view.is_none() {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} was created without STORAGE_BIT and cannot accept compute blit"
+            )));
+        }
         let page_layout = page.layout;
         let Some((dst_x, dst_y)) = page_layout.cell_origin(cell_index) else {
             return Err(GpuError::InvalidArgument(format!(
@@ -2219,7 +2376,11 @@ impl TileAtlasManager {
         let pending = core::mem::take(&mut self.pending_blits);
         let mut active: Vec<PendingExternalBlit> = Vec::with_capacity(pending.len());
         for blit in pending {
-            if self.pages.contains_key(&blit.page_id) {
+            if self
+                .pages
+                .get(&blit.page_id)
+                .is_some_and(|p| p.storage_enabled && p.storage_view.is_some())
+            {
                 active.push(blit);
             } else {
                 self.deferred_transient_blits
@@ -2355,8 +2516,11 @@ impl TileAtlasManager {
                     .sampler(sampler)
                     .image_view(blit.source.view)
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                let Some(storage_view) = page.storage_view else {
+                    continue;
+                };
                 let dst_info = [vk::DescriptorImageInfo::default()
-                    .image_view(page.storage_view)
+                    .image_view(storage_view)
                     .image_layout(vk::ImageLayout::GENERAL)];
                 let writes = [
                     vk::WriteDescriptorSet::default()
@@ -2639,6 +2803,28 @@ impl TileAtlasManager {
         active.saturating_add(self.deferred_image_bytes())
     }
 
+    /// 查询指定活跃瓦片图集页由驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    #[must_use]
+    pub fn page_allocation_bytes(&self, page_id: u32) -> Option<u64> {
+        self.pages.get(&page_id).map(|page| page.allocation_bytes)
+    }
+
+    /// 查询单个活跃瓦片图集页的只读元信息。
+    #[must_use]
+    pub fn page_info(&self, page_id: u32) -> Option<TileAtlasPageInfo> {
+        self.pages.get(&page_id).map(|page| TileAtlasPageInfo {
+            page_id,
+            width: page.width,
+            height: page.height,
+            format: page.format,
+            bindless_slot: page.bindless_slot,
+            allocation_bytes: page.allocation_bytes,
+            estimated_bytes: page.layout.page_vram_bytes(),
+            is_srgb: page.format == vk::Format::R8G8B8A8_SRGB,
+            storage_enabled: page.storage_enabled,
+        })
+    }
+
     /// 枚举当前所有活跃瓦片图集页只读元信息（按 `page_id` 升序）。
     #[must_use]
     pub fn page_infos(&self) -> Vec<TileAtlasPageInfo> {
@@ -2654,6 +2840,7 @@ impl TileAtlasManager {
                 allocation_bytes: page.allocation_bytes,
                 estimated_bytes: page.layout.page_vram_bytes(),
                 is_srgb: page.format == vk::Format::R8G8B8A8_SRGB,
+                storage_enabled: page.storage_enabled,
             })
             .collect();
         infos.sort_unstable_by_key(|info| info.page_id);
@@ -2680,6 +2867,8 @@ pub struct TileAtlasPageInfo {
     pub estimated_bytes: u64,
     /// 是否启用了硬件 sRGB 格式。
     pub is_srgb: bool,
+    /// 是否启用了 `VK_IMAGE_USAGE_STORAGE_BIT` 以支持计算着色器外部 Blit 写入。
+    pub storage_enabled: bool,
 }
 
 #[cfg(test)]
@@ -2692,8 +2881,9 @@ mod tests {
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
             view: vk::ImageView::null(),
-            storage_view: vk::ImageView::null(),
+            storage_view: None,
             storage_view_owned: false,
+            storage_enabled: false,
             width: page_px,
             height: page_px,
             format: vk::Format::R8G8B8A8_UNORM,
@@ -2829,27 +3019,32 @@ mod tests {
             TileAtlasPagePreset::default(),
             TileAtlasPagePreset::Standard2080
         );
+        assert!(TileAtlasPagePreset::Standard2080.uses_halo_uv());
+        assert!(TileAtlasPagePreset::Large4160.uses_halo_uv());
 
+        // Thumbnail128 升级为 2048×2048 路线 C（128+0, 16×16=256 格，halo_uv = false 走半纹素内缩）。
         let thumb = TileAtlasPagePreset::Thumbnail128;
         assert_eq!(thumb.tile_px(), 128);
-        assert_eq!(thumb.halo_px(), 2);
-        assert_eq!(thumb.cell_px(), 132);
-        assert_eq!(thumb.grid_dim(), 15);
-        assert_eq!(thumb.cells_per_page(), 225);
+        assert_eq!(thumb.halo_px(), 0);
+        assert_eq!(thumb.cell_px(), 128);
+        assert_eq!(thumb.grid_dim(), 16);
+        assert_eq!(thumb.cells_per_page(), 256);
+        assert!(!thumb.uses_halo_uv());
 
         let layout = thumb.to_layout();
         assert_eq!(layout.tile_px, 128);
-        assert_eq!(layout.halo_px, 2);
-        assert_eq!(layout.cell_px(), 132);
-        assert_eq!(layout.grid_dim, 15);
-        assert_eq!(layout.cells_per_page(), 225);
-        assert_eq!(layout.page_px(), 1980);
-        assert_eq!(layout.cell_byte_len(), 132 * 132 * 4);
-        assert_eq!(layout.page_vram_bytes(), 1980 * 1980 * 4);
+        assert_eq!(layout.halo_px, 0);
+        assert_eq!(layout.cell_px(), 128);
+        assert_eq!(layout.grid_dim, 16);
+        assert_eq!(layout.cells_per_page(), 256);
+        assert_eq!(layout.page_px(), 2048);
+        assert_eq!(layout.cell_byte_len(), 128 * 128 * 4);
+        assert_eq!(layout.page_vram_bytes(), 2048 * 2048 * 4);
+        assert!(!layout.uses_halo_uv());
 
-        // 验证 225 格全部可无冲突分配并正确计算边界格坐标与内缩 Halo UV。
+        // 验证 256 格全部可无冲突分配并正确计算边界格坐标与紧邻 UV。
         let mut alloc: TileAtlasAllocator<u32> = TileAtlasAllocator::new(layout, 1, 60);
-        for key in 0..225u32 {
+        for key in 0..256u32 {
             let outcome = alloc.allocate_or_evict(key).expect("allocate cell");
             assert_eq!(outcome.location.page_id, 0);
             assert_eq!(outcome.location.cell_index, key);
@@ -2857,14 +3052,82 @@ mod tests {
             assert_eq!(outcome.evicted, None);
         }
         assert_eq!(alloc.page_count(), 1);
-        assert_eq!(alloc.resident_count(), 225);
-        assert_eq!(layout.cell_origin(224), Some((14 * 132, 14 * 132)));
-        assert_eq!(layout.cell_origin(225), None);
+        assert_eq!(alloc.resident_count(), 256);
+        assert_eq!(layout.cell_origin(255), Some((15 * 128, 15 * 128)));
+        assert_eq!(layout.cell_origin(256), None);
 
         let uv0 = layout.cell_uv_bounds(0).expect("cell 0 uv");
-        assert!((uv0[0] - 2.0 / 1980.0).abs() < 1e-6);
-        assert!((uv0[1] - 2.0 / 1980.0).abs() < 1e-6);
-        assert!((uv0[2] - 130.0 / 1980.0).abs() < 1e-6);
-        assert!((uv0[3] - 130.0 / 1980.0).abs() < 1e-6);
+        assert!((uv0[0] - 0.0).abs() < 1e-6);
+        assert!((uv0[1] - 0.0).abs() < 1e-6);
+        assert!((uv0[2] - 128.0 / 2048.0).abs() < 1e-6);
+        assert!((uv0[3] - 128.0 / 2048.0).abs() < 1e-6);
+
+        let uv255 = layout.cell_uv_bounds(255).expect("cell 255 uv");
+        assert!((uv255[0] - 15.0 * 128.0 / 2048.0).abs() < 1e-6);
+        assert!((uv255[1] - 15.0 * 128.0 / 2048.0).abs() < 1e-6);
+        assert!((uv255[2] - 1.0).abs() < 1e-6);
+        assert!((uv255[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn page_image_usage_omits_storage_bit_for_non_blit_pages() {
+        let (unorm_usage, unorm_flags) = tile_atlas_page_image_usage(false, false);
+        assert!(unorm_usage.contains(vk::ImageUsageFlags::SAMPLED));
+        assert!(unorm_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        assert!(!unorm_usage.contains(vk::ImageUsageFlags::STORAGE));
+        assert_eq!(unorm_flags, vk::ImageCreateFlags::empty());
+
+        let (srgb_usage, srgb_flags) = tile_atlas_page_image_usage(true, false);
+        assert!(!srgb_usage.contains(vk::ImageUsageFlags::STORAGE));
+        assert_eq!(srgb_flags, vk::ImageCreateFlags::empty());
+
+        let (blit_unorm_usage, blit_unorm_flags) = tile_atlas_page_image_usage(false, true);
+        assert!(blit_unorm_usage.contains(vk::ImageUsageFlags::STORAGE));
+        assert_eq!(blit_unorm_flags, vk::ImageCreateFlags::empty());
+
+        let (blit_srgb_usage, blit_srgb_flags) = tile_atlas_page_image_usage(true, true);
+        assert!(blit_srgb_usage.contains(vk::ImageUsageFlags::STORAGE));
+        assert!(blit_srgb_flags.contains(vk::ImageCreateFlags::MUTABLE_FORMAT));
+        assert!(blit_srgb_flags.contains(vk::ImageCreateFlags::EXTENDED_USAGE));
+    }
+
+    #[test]
+    fn sampling_filter_guard_rejects_narrow_halo_with_lanczos3_and_allows_safe_combos() {
+        for halo_px in 0..MIN_LANCZOS3_HALO_PX {
+            assert!(
+                validate_tile_sampling_filter(halo_px, true, ExternalTextureFilter::Lanczos3)
+                    .is_err(),
+                "halo_px={halo_px} with halo_uv=true and Lanczos3 must be rejected"
+            );
+            assert!(
+                validate_tile_sampling_filter(halo_px, false, ExternalTextureFilter::Lanczos3)
+                    .is_ok(),
+                "halo_uv=false enables half-texel clamp and must be allowed"
+            );
+            assert!(
+                validate_tile_sampling_filter(halo_px, true, ExternalTextureFilter::Bilinear)
+                    .is_ok()
+            );
+        }
+        assert!(validate_tile_sampling_filter(3, true, ExternalTextureFilter::Lanczos3).is_ok());
+        assert!(validate_tile_sampling_filter(4, true, ExternalTextureFilter::Lanczos3).is_ok());
+
+        let thumb = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+        assert!(
+            thumb
+                .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+                .is_err()
+        );
+        assert!(
+            thumb
+                .validate_sampling_filter(false, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
+        let std_layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Standard2080);
+        assert!(
+            std_layout
+                .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
     }
 }

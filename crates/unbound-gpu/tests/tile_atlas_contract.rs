@@ -8,6 +8,7 @@
 //! 5. `build_gpu_vram_telemetry` 在具备与缺失 `VK_EXT_memory_budget` 扩展时的精确累加与安全回退。
 
 use ash::vk;
+use unbound_gpu::data::ExternalTextureFilter;
 use unbound_gpu::device::{build_gpu_vram_telemetry, sum_device_local_heap_bytes};
 use unbound_gpu::inspector::{EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots};
 use unbound_gpu::pipeline::{
@@ -15,8 +16,10 @@ use unbound_gpu::pipeline::{
 };
 use unbound_gpu::tile_atlas::{
     DEFAULT_CELL_PX, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX, MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM,
-    RGBA8_BYTES_PER_PIXEL, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
-    compute_tile_cell_uv, validate_tile_rgba8_bytes,
+    MIN_LANCZOS3_HALO_PX, RGBA8_BYTES_PER_PIXEL, THUMBNAIL128_CELL_PX, THUMBNAIL128_GRID_DIM,
+    THUMBNAIL128_HALO_PX, THUMBNAIL128_TILE_PX, TileAtlasAllocator, TileAtlasLayout,
+    TileAtlasPagePreset, compute_tile_cell_uv, tile_atlas_page_image_usage,
+    validate_tile_rgba8_bytes, validate_tile_sampling_filter,
 };
 
 #[test]
@@ -400,31 +403,145 @@ fn tile_atlas_thumbnail128_preset_geometry_capacity_and_uv_contract() {
         TileAtlasPagePreset::default(),
         TileAtlasPagePreset::Standard2080
     );
+    assert_eq!(THUMBNAIL128_TILE_PX, 128);
+    assert_eq!(THUMBNAIL128_HALO_PX, 0);
+    assert_eq!(THUMBNAIL128_CELL_PX, 128);
+    assert_eq!(THUMBNAIL128_GRID_DIM, 16);
 
     let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
     assert_eq!(layout.tile_px, 128);
-    assert_eq!(layout.halo_px, 2);
-    assert_eq!(layout.cell_px(), 132);
-    assert_eq!(layout.grid_dim, 15);
-    assert_eq!(layout.cells_per_page(), 225);
-    assert_eq!(layout.page_px(), 1980);
+    assert_eq!(layout.halo_px, 0);
+    assert_eq!(layout.cell_px(), 128);
+    assert_eq!(layout.grid_dim, 16);
+    assert_eq!(layout.cells_per_page(), 256);
+    assert_eq!(layout.page_px(), 2048);
+    assert_eq!(layout.page_vram_bytes(), 2048 * 2048 * 4);
+    assert!(!layout.uses_halo_uv());
+    assert!(TileAtlasLayout::from_preset(TileAtlasPagePreset::Standard2080).uses_halo_uv());
+    assert!(TileAtlasLayout::from_preset(TileAtlasPagePreset::Large4160).uses_halo_uv());
 
     let page_f = layout.page_px() as f32;
     let expected_span = 128.0 / page_f;
-    let expected_gap = 4.0 / page_f;
 
     for cell in 0..layout.cells_per_page() {
         let [u0, v0, u1, v1] = compute_tile_cell_uv(layout, cell).expect("cell UV must exist");
         assert!(((u1 - u0) - expected_span).abs() < 1e-6);
         assert!(((v1 - v0) - expected_span).abs() < 1e-6);
-        assert!(u0 > 0.0 && v0 > 0.0 && u1 < 1.0 && v1 < 1.0);
+        assert!(u0 >= 0.0 && v0 >= 0.0 && u1 <= 1.0 && v1 <= 1.0);
     }
 
     let uv_00 = layout.cell_uv_bounds(0).expect("cell 0");
     let uv_10 = layout.cell_uv_bounds(1).expect("cell 1");
-    let uv_01 = layout.cell_uv_bounds(15).expect("cell 15");
-    assert!(((uv_10[0] - uv_00[2]) - expected_gap).abs() < 1e-6);
-    assert!(((uv_01[1] - uv_00[3]) - expected_gap).abs() < 1e-6);
+    let uv_01 = layout.cell_uv_bounds(16).expect("cell 16");
+    let uv_last = layout.cell_uv_bounds(255).expect("cell 255");
+    assert!((uv_00[0] - 0.0).abs() < 1e-6);
+    assert!((uv_00[1] - 0.0).abs() < 1e-6);
+    assert!((uv_10[0] - uv_00[2]).abs() < 1e-6);
+    assert!((uv_01[1] - uv_00[3]).abs() < 1e-6);
+    assert!((uv_last[2] - 1.0).abs() < 1e-6);
+    assert!((uv_last[3] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn tile_atlas_sampling_filter_bleed_guard_contract() {
+    assert_eq!(MIN_LANCZOS3_HALO_PX, 3);
+
+    // 禁止 halo_px < 3 与 halo_uv = true + Lanczos3 越界渗色组合。
+    for halo_px in [0u32, 1, 2] {
+        let layout = TileAtlasLayout::custom(128, halo_px, 4).expect("valid custom layout");
+        let err = layout
+            .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+            .expect_err("narrow halo with halo_uv=true and Lanczos3 must fail");
+        assert!(matches!(err, unbound_gpu::GpuError::InvalidArgument(_)));
+        assert!(
+            validate_tile_sampling_filter(halo_px, true, ExternalTextureFilter::Lanczos3).is_err()
+        );
+
+        // halo_uv = false（片元着色器半纹素内缩钳制）与其它滤波组合必须放行。
+        assert!(
+            layout
+                .validate_sampling_filter(false, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
+        for filter in [
+            ExternalTextureFilter::Nearest,
+            ExternalTextureFilter::Bilinear,
+            ExternalTextureFilter::Trilinear,
+            ExternalTextureFilter::Bicubic,
+            ExternalTextureFilter::Mitchell,
+            ExternalTextureFilter::Lanczos2,
+        ] {
+            assert!(layout.validate_sampling_filter(true, filter).is_ok());
+            assert!(layout.validate_sampling_filter(false, filter).is_ok());
+        }
+    }
+
+    // halo_px >= 3（含 Standard2080/Large4160 的 4px Halo）放行 Lanczos3 + halo_uv = true。
+    for halo_px in [3u32, 4] {
+        assert!(
+            validate_tile_sampling_filter(halo_px, true, ExternalTextureFilter::Lanczos3).is_ok()
+        );
+    }
+    for preset in [
+        TileAtlasPagePreset::Standard2080,
+        TileAtlasPagePreset::Large4160,
+    ] {
+        let layout = TileAtlasLayout::from_preset(preset);
+        assert!(
+            layout
+                .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
+    }
+    let thumb = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+    assert!(
+        thumb
+            .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+            .is_err()
+    );
+    assert!(
+        thumb
+            .validate_sampling_filter(thumb.uses_halo_uv(), ExternalTextureFilter::Lanczos3)
+            .is_ok()
+    );
+}
+
+#[test]
+fn tile_atlas_page_usage_flags_decouple_storage_bit_for_non_blit_pages() {
+    let (u_norm, f_norm) = tile_atlas_page_image_usage(false, false);
+    assert_eq!(
+        u_norm,
+        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST
+    );
+    assert_eq!(f_norm, vk::ImageCreateFlags::empty());
+
+    let (u_srgb, f_srgb) = tile_atlas_page_image_usage(true, false);
+    assert_eq!(
+        u_srgb,
+        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST
+    );
+    assert_eq!(f_srgb, vk::ImageCreateFlags::empty());
+
+    let (u_blit, f_blit) = tile_atlas_page_image_usage(false, true);
+    assert_eq!(
+        u_blit,
+        vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::STORAGE
+    );
+    assert_eq!(f_blit, vk::ImageCreateFlags::empty());
+
+    let (u_blit_srgb, f_blit_srgb) = tile_atlas_page_image_usage(true, true);
+    assert_eq!(
+        u_blit_srgb,
+        vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::STORAGE
+    );
+    assert_eq!(
+        f_blit_srgb,
+        vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE
+    );
 }
 
 #[test]
@@ -455,12 +572,20 @@ fn gpu_tile_atlas_dynamic_format_probe_and_headless_external_blit_degradation() 
     let undef = renderer.probe_external_sampled_format(vk::Format::UNDEFINED);
     assert!(!undef.sampled_image);
 
-    // 创建 Thumbnail128 图集页并在无头/非 Win32 环境下调用外部句柄 Blit，应安全降级返回结构化错误而非崩溃。
+    // 1. 普通采样页（默认不附加 STORAGE_BIT）：暴露真实驱动 allocation_bytes，向其发起外部 Blit 必须返回 InvalidArgument。
     let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
-    let _slot = renderer
+    let _slot0 = renderer
         .create_tile_atlas_page(0, layout, false)
-        .expect("Thumbnail128 page creation should succeed");
-    assert_eq!(renderer.tile_atlas_active_page_count(), 1);
+        .expect("Thumbnail128 sampled page creation should succeed");
+    let info0 = renderer
+        .tile_atlas_page_info(0)
+        .expect("page 0 info must exist");
+    assert!(!info0.storage_enabled);
+    assert!(info0.allocation_bytes >= layout.page_vram_bytes());
+    assert_eq!(
+        renderer.tile_atlas_page_allocation_bytes(0),
+        Some(info0.allocation_bytes)
+    );
 
     let dummy_desc = unbound_gpu::ExternalImageDesc::from_format(
         64,
@@ -471,8 +596,27 @@ fn gpu_tile_atlas_dynamic_format_probe_and_headless_external_blit_degradation() 
         64 * 64 * 4,
     )
     .with_heap_cache_key(42);
-    let err = renderer
+    let non_blit_err = renderer
         .stage_tile_atlas_cell_blit_from_external(0, 0, dummy_desc)
+        .expect_err("external blit on non-STORAGE sampled page must return InvalidArgument");
+    assert!(
+        matches!(non_blit_err, unbound_gpu::GpuError::InvalidArgument(_)),
+        "expected GpuError::InvalidArgument for non-blit page, got {non_blit_err:?}"
+    );
+
+    // 2. Blit 目标页（按需启用 STORAGE_BIT）：在无头/非 Win32 环境下调用外部句柄 Blit 应安全降级返回结构化错误而非崩溃。
+    let _slot1 = renderer
+        .create_tile_atlas_page_with_storage(1, layout, false, true)
+        .expect("Thumbnail128 blit page creation should succeed");
+    assert_eq!(renderer.tile_atlas_active_page_count(), 2);
+    let info1 = renderer
+        .tile_atlas_page_info(1)
+        .expect("page 1 info must exist");
+    assert!(info1.storage_enabled);
+    assert!(info1.allocation_bytes >= layout.page_vram_bytes());
+
+    let err = renderer
+        .stage_tile_atlas_cell_blit_from_external(1, 0, dummy_desc)
         .expect_err("invalid or unsupported external handle must degrade cleanly with GpuError");
     match err {
         unbound_gpu::GpuError::UnsupportedFeatures(_)
@@ -508,8 +652,11 @@ fn gpu_tile_atlas_compute_blit_rgba_and_depth_without_consuming_bindless_slots()
 
     let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
     let page_slot = renderer
-        .create_tile_atlas_page(0, layout, false)
-        .expect("create Thumbnail128 page");
+        .create_tile_atlas_page_with_storage(0, layout, false, true)
+        .expect("create Thumbnail128 blit target page");
+    let _non_blit_slot = renderer
+        .create_tile_atlas_page(1, layout, false)
+        .expect("create Thumbnail128 non-blit sampled page");
 
     let shared_gpu = renderer.shared_gpu();
     let device = &shared_gpu.device;
@@ -676,6 +823,22 @@ fn gpu_tile_atlas_compute_blit_rgba_and_depth_without_consuming_bindless_slots()
     } else {
         None
     };
+
+    // 向非 Blit 普通采样页（page 1）提交 borrowed image Compute Blit 必须返回结构化 InvalidArgument。
+    let non_blit_err = renderer
+        .stage_tile_atlas_cell_blit_from_borrowed_image(
+            1,
+            0,
+            rgba_img,
+            rgba_view,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+        .expect_err("borrowed compute blit onto non-STORAGE page must fail");
+    assert!(matches!(
+        non_blit_err,
+        unbound_gpu::GpuError::InvalidArgument(_)
+    ));
 
     // 批量暂存 GPU-to-GPU 采样写入：cell 0 = RGBA8，cell 1 = Depth（若设备支持 D32_SFLOAT 采样）。
     renderer
