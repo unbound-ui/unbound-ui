@@ -17230,14 +17230,6 @@ impl<A: Application> AppRuntime<A> {
         self.collect_active_shortcut_context_stack()
     }
 
-    fn dispatch_shortcut_matches(
-        &mut self,
-        matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
-    ) -> DirtyFlags {
-        let active_stack = self.collect_active_shortcut_context_stack();
-        self.dispatch_shortcut_matches_with_stack(matches, &active_stack)
-    }
-
     pub(crate) fn dispatch_shortcut_matches_with_stack(
         &mut self,
         matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
@@ -17278,6 +17270,25 @@ impl<A: Application> AppRuntime<A> {
             }));
         }
         dirty
+    }
+
+    /// 将快捷键命中列表中的鼠标按键还原为 `PointerButton`，未显式携带时回退至锁定目标或当前按下的按键。
+    fn resolve_consumed_mouse_button(
+        &self,
+        matches: &[unbound_input::ShortcutMatch<CommandId>],
+    ) -> Option<PointerButton> {
+        matches
+            .iter()
+            .find_map(|m| match m.chord.key {
+                unbound_input::InputKey::Mouse(MouseButton::Left) => Some(PointerButton::Left),
+                unbound_input::InputKey::Mouse(MouseButton::Right) => Some(PointerButton::Right),
+                unbound_input::InputKey::Mouse(MouseButton::Middle) => Some(PointerButton::Middle),
+                unbound_input::InputKey::Mouse(MouseButton::X1) => Some(PointerButton::Back),
+                unbound_input::InputKey::Mouse(MouseButton::X2) => Some(PointerButton::Forward),
+                _ => None,
+            })
+            .or_else(|| self.locked_pointer_target.as_ref().map(|(btn, _)| *btn))
+            .or(self.active_pointer_down_button)
     }
 
     /// 构造带当前修饰键位的鼠标按键快捷键和弦。
@@ -17372,7 +17383,12 @@ impl<A: Application> AppRuntime<A> {
         &self,
         pointer_target: Option<&PointerTargetContext>,
     ) -> Vec<String> {
-        let mut contexts = self.collect_active_shortcut_contexts();
+        let active_stack = self.collect_active_shortcut_context_stack();
+        let mut contexts: Vec<String> = active_stack
+            .context_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         if let Some(pt) = pointer_target {
             if let Some(pos) = contexts.iter().position(|c| c == &pt.context) {
                 contexts.remove(pos);
@@ -19315,6 +19331,7 @@ impl<A: Application> AppRuntime<A> {
             declared_children: &mut self.declared_children,
             ephemeral_nodes: &mut self.ephemeral_nodes,
             scope_shortcut_contexts: &mut self.scope_shortcut_contexts,
+            pointer_target_contexts: &mut self.pointer_target_contexts,
             title_bar_bindings: &mut self.title_bar_bindings,
             title_bar_binding_seq: &mut self.title_bar_binding_seq,
             title_bar_slot_shields: &mut self.title_bar_slot_shields,
@@ -19698,6 +19715,16 @@ impl<A: Application> AppRuntime<A> {
             let matches = self
                 .shortcut_engine
                 .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_refs);
+            if matches.iter().any(|m| {
+                m.phase == TriggerPhase::Hold
+                    && matches!(m.chord.key, unbound_input::InputKey::Mouse(_))
+            }) {
+                if let Some(btn) = self.resolve_consumed_mouse_button(&matches) {
+                    self.shortcut_consumed_pointer_button = Some(btn);
+                }
+                let _ = self.router.cancel();
+                self.sync_router_context();
+            }
             shortcut_dirty =
                 self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref());
         }
@@ -20420,9 +20447,11 @@ impl<A: Application> AppRuntime<A> {
                 &ctx_refs,
             );
             if !matches.is_empty() {
-                if let Some((btn, _)) = self.locked_pointer_target {
+                if let Some(btn) = self.resolve_consumed_mouse_button(&matches) {
                     self.shortcut_consumed_pointer_button = Some(btn);
                 }
+                let _ = self.router.cancel();
+                self.sync_router_context();
                 flags = flags.merge(
                     self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref()),
                 );
@@ -21253,7 +21282,9 @@ impl<A: Application> AppRuntime<A> {
         };
         let was_press_consumed = if self.shortcut_consumed_pointer_button == Some(button) {
             self.shortcut_consumed_pointer_button = None;
-            self.active_pointer_down_button = None;
+            if self.active_pointer_down_button == Some(button) {
+                self.active_pointer_down_button = None;
+            }
             true
         } else {
             false
@@ -21303,6 +21334,9 @@ impl<A: Application> AppRuntime<A> {
             shortcut_release_matches = matches;
         }
         if !shortcut_release_matches.is_empty() || was_press_consumed {
+            if self.active_pointer_down_button == Some(button) {
+                self.active_pointer_down_button = None;
+            }
             let _ = self.router.cancel();
             if had_locked_layer {
                 self.exploded_view.clear_capture();
@@ -21371,6 +21405,7 @@ impl<A: Application> AppRuntime<A> {
         self.suppress_pointer_up_button = None;
         self.locked_pointer_target = None;
         self.shortcut_consumed_pointer_button = None;
+        self.active_pointer_down_button = None;
         self.scale_osd_captured_left = false;
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
@@ -26554,6 +26589,7 @@ impl<A: Application> AppRuntime<A> {
                 self.shortcut_engine.clear_transient();
                 self.locked_pointer_target = None;
                 self.shortcut_consumed_pointer_button = None;
+                self.active_pointer_down_button = None;
                 self.ctx.ime_preedit_active = false;
                 let closed_overlays = self.overlays.dismiss_all_light_dismiss(
                     &mut self.focus,
@@ -26592,6 +26628,7 @@ impl<A: Application> AppRuntime<A> {
                 self.shortcut_engine.clear_transient();
                 self.locked_pointer_target = None;
                 self.shortcut_consumed_pointer_button = None;
+                self.active_pointer_down_button = None;
                 self.ctx.ime_preedit_active = false;
                 if !self.outbound_drag_active && self.has_active_pointer_interaction() {
                     return self.cancel_pointer();

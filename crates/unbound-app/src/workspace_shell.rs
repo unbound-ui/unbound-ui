@@ -2616,9 +2616,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
                 }
-                builtin_commands::TAB_CLOSE_TARGET
-                    if !self.is_underlying_interaction_blocked() =>
-                {
+                builtin_commands::TAB_CLOSE_TARGET if !self.is_underlying_interaction_blocked() => {
                     if let Some(target_node) = *target
                         && let Some((group_id, slot_id)) = self
                             .resolve_tab_card_node(target_node)

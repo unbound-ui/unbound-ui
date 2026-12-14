@@ -585,6 +585,9 @@ const HOTKEY_KEY: u64 = 9300;
 
 struct LifecycleAndRecordingApp {
     commands: Vec<(CommandId, TriggerPhase)>,
+    pointer_ups_seen: Vec<PointerButton>,
+    drag_ends_seen: Vec<PointerButton>,
+    context_menus_seen: usize,
 }
 
 impl Application for LifecycleAndRecordingApp {
@@ -605,11 +608,25 @@ impl Application for LifecycleAndRecordingApp {
         event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        if let AppEvent::Command { id, phase, .. } = event {
-            self.commands.push((id, phase));
-            return EventOutcome::new(DirtyFlags::PAINT);
+        match event {
+            AppEvent::Command { id, phase, .. } => {
+                self.commands.push((id, phase));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::PointerUp { button, .. } => {
+                self.pointer_ups_seen.push(button);
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            AppEvent::DragEnd { button, .. } => {
+                self.drag_ends_seen.push(button);
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            AppEvent::ContextMenu { .. } => {
+                self.context_menus_seen += 1;
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
         }
-        EventOutcome::new(DirtyFlags::NONE)
     }
 }
 
@@ -618,6 +635,9 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
     let mut rt = AppRuntime::new(
         LifecycleAndRecordingApp {
             commands: Vec::new(),
+            pointer_ups_seen: Vec::new(),
+            drag_ends_seen: Vec::new(),
+            context_menus_seen: 0,
         },
         Vec2::new(600.0, 300.0),
     );
@@ -644,6 +664,14 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
             DefaultBinding::new(
                 InputChord::mouse(MouseButton::Right).with_alt(),
                 TriggerPhase::Drag(DragDirection::Right),
+            ),
+        ),
+    );
+    rt.register_command(
+        CommandMeta::new("test.hold_right", "Hold Right", "Test").with_default_binding(
+            DefaultBinding::new(
+                InputChord::mouse(MouseButton::Right).with_ctrl(),
+                TriggerPhase::Hold,
             ),
         ),
     );
@@ -710,7 +738,10 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .count();
     assert_eq!(hold_count_after_blur, 1);
 
-    // 5. pointer_move 喂入 Move 打通 TriggerPhase::Drag(DragDirection::Right)。
+    // 5. 无 PointerTargetContext 表面：pointer_move 命中鼠标 Drag 后松手零透传（无 PointerUp/DragEnd/ContextMenu）。
+    let ups_before_drag = rt.app().pointer_ups_seen.len();
+    let drag_ends_before_drag = rt.app().drag_ends_seen.len();
+    let menus_before_drag = rt.app().context_menus_seen;
     rt.set_modifiers(Modifiers {
         alt: true,
         ..Default::default()
@@ -728,6 +759,29 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         })
         .count();
     assert_eq!(drag_count, 1);
+    assert_eq!(rt.app().pointer_ups_seen.len(), ups_before_drag);
+    assert_eq!(rt.app().drag_ends_seen.len(), drag_ends_before_drag);
+    assert_eq!(rt.app().context_menus_seen, menus_before_drag);
+
+    // 5b. 无 PointerTargetContext 表面：Tick 命中鼠标 Hold 后松手零透传（无 PointerUp/DragEnd/ContextMenu）。
+    let ups_before_hold = rt.app().pointer_ups_seen.len();
+    let drag_ends_before_hold = rt.app().drag_ends_seen.len();
+    let menus_before_hold = rt.app().context_menus_seen;
+    rt.set_modifiers(ctrl);
+    rt.pointer_down(Vec2::new(300.0, 150.0), PointerButton::Right);
+    let _ = rt.tick(0.6);
+    let mouse_hold_count = rt
+        .app()
+        .commands
+        .iter()
+        .filter(|(id, phase)| id.as_str() == "test.hold_right" && *phase == TriggerPhase::Hold)
+        .count();
+    assert_eq!(mouse_hold_count, 1);
+    rt.pointer_up(Vec2::new(300.0, 150.0), PointerButton::Right);
+    rt.set_modifiers(Modifiers::default());
+    assert_eq!(rt.app().pointer_ups_seen.len(), ups_before_hold);
+    assert_eq!(rt.app().drag_ends_seen.len(), drag_ends_before_hold);
+    assert_eq!(rt.app().context_menus_seen, menus_before_hold);
 
     // 6. HotkeyInput 录制态支持直接录制鼠标中键与滚轮绑定。
     let Some(hk_rect) = rt.widget_rect(HOTKEY_KEY) else {
