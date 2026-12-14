@@ -5,7 +5,7 @@
 //! 明文与掩码之间只差要塑形的字符串，因此由状态提供
 //! [`PasswordBoxState::masked_text`] 与 [`PasswordBoxState::display_text`]。
 
-use accesskit::Role;
+use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
@@ -465,11 +465,25 @@ pub fn emit_password_box(
             .with_cursor(CursorKind::Text)
     });
 
-    let mut a11y = A11yNode::new(Role::TextInput, desc.accessible_label(), rect)
+    let a11y_label = {
+        let label = desc.accessible_label();
+        if label.is_empty() {
+            "Password".to_owned()
+        } else {
+            label
+        }
+    };
+    // 密码框语义始终使用 Role::PasswordInput 且保持掩码脱敏，避免明文密码暴露给外部辅助技术。
+    let mut a11y = A11yNode::new(Role::PasswordInput, a11y_label, rect)
         .clickable()
-        .disabled(disabled);
-    a11y.value = state.display_text();
+        .disabled(disabled)
+        .with_value(state.masked_text());
+    if !desc.placeholder.is_empty() {
+        a11y = a11y.with_placeholder(desc.placeholder.clone());
+    }
     a11y.actions.insert(A11yAction::SetValue);
+    a11y.actions.insert(A11yAction::ReplaceSelectedText);
+    a11y.actions.insert(A11yAction::SetTextSelection);
     a11y.actions.insert(A11yAction::Focus);
 
     let text_input_mode = if !disabled {
@@ -502,7 +516,13 @@ pub fn emit_password_box(
             eye_key,
             HitRegion::new(eye_key, TEXT_INPUT_LAYER, u32::from(z) + 1, eye)
                 .with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::Button, eye_label, eye).clickable(),
+            A11yNode::new(Role::Button, eye_label, eye)
+                .clickable()
+                .with_toggled(if state.reveal {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
             true,
         );
     }
@@ -556,7 +576,7 @@ mod tests {
         assert_eq!(out.sub_a11y[0].1.role, Role::Button);
         assert!(out.focus_emits.iter().any(|e| matches!(e, crate::FocusEmit::Node(n) if n.id == unbound_input::FocusId::new(reveal_button_node(7)))));
         let node = out.a11y.expect("reachable");
-        assert_eq!(node.role, Role::TextInput);
+        assert_eq!(node.role, Role::PasswordInput);
         assert_eq!(node.value, MASK_CHAR.to_string().repeat(3));
     }
 
@@ -647,5 +667,18 @@ mod tests {
         let chord_esc = KeyChord::named("Escape");
         assert!(state.handle_key(&chord_esc));
         assert_eq!(state.text, "");
+    }
+
+    #[test]
+    fn password_box_masks_a11y_value_and_uses_password_input_role() {
+        let desc = PasswordBoxDesc::new(Rect::new(0.0, 0.0, 220.0, 32.0))
+            .with_placeholder("Enter password");
+        let mut state = PasswordBoxState::new();
+        state.text = "SuperSecret!".to_owned();
+        let out = emit_password_box(1, &desc, &state, ControlState::default(), &mut []);
+        let a11y = out.a11y.expect("password box a11y");
+        assert_eq!(a11y.role, Role::PasswordInput);
+        assert!(!a11y.value.contains("SuperSecret"));
+        assert_eq!(a11y.placeholder, "Enter password");
     }
 }

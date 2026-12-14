@@ -67,6 +67,30 @@ impl ImageAssetResolver for ProbeImageResolver {
     }
 }
 
+/// 纯装饰/底绘视觉原语模块白名单（单一真相源，供无障碍覆盖率静态门禁消费）。
+///
+/// 这些模块仅承担遮罩、背景纹理、网格参考线、标尺、占位骨架或底层绘制辅助，
+/// 不承载独立交互语义，因此不强行产出空壳 `Role::Group` 无障碍节点。
+pub const DECORATIVE_PRIMITIVE_MODULES: &[&str] = &[
+    "docking_overlay",
+    "drag_hud",
+    "draw_list",
+    "icon_renderer",
+    "marquee",
+    "procedural_grid",
+    "ruler",
+    "skeleton",
+    "slot_fixture",
+    "surface_fill",
+    "tiling",
+];
+
+/// 判断指定模块名是否登记在纯装饰/底绘视觉原语白名单内。
+#[must_use]
+pub fn is_decorative_primitive_module(module: &str) -> bool {
+    DECORATIVE_PRIMITIVE_MODULES.contains(&module)
+}
+
 /// 标准探针矩形，尺寸充裕且高于最小目标尺寸。
 const RECT: Rect = Rect::new(40.0, 40.0, 220.0, 36.0);
 
@@ -5361,6 +5385,32 @@ mod interactive_tests {
                 "{id:?} must expose a fallback hit region for showcase interaction"
             );
         }
+    }
+
+    #[test]
+    fn decorative_primitive_whitelist_contains_exact_eleven_sorted_modules() {
+        assert_eq!(DECORATIVE_PRIMITIVE_MODULES.len(), 11);
+        assert!(DECORATIVE_PRIMITIVE_MODULES.windows(2).all(|w| w[0] < w[1]));
+        for module in [
+            "docking_overlay",
+            "drag_hud",
+            "draw_list",
+            "icon_renderer",
+            "marquee",
+            "procedural_grid",
+            "ruler",
+            "skeleton",
+            "slot_fixture",
+            "surface_fill",
+            "tiling",
+        ] {
+            assert!(
+                is_decorative_primitive_module(module),
+                "expected {module} in DECORATIVE_PRIMITIVE_MODULES"
+            );
+        }
+        assert!(!is_decorative_primitive_module("tree_view"));
+        assert!(!is_decorative_primitive_module("code_editor"));
     }
 
     #[test]

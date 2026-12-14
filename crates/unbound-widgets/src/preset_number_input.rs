@@ -445,15 +445,37 @@ pub fn emit_preset_number_input(
     }
 
     let mut actions = A11yActions::NONE;
+    actions.insert(A11yAction::Click);
     actions.insert(A11yAction::Focus);
     actions.insert(A11yAction::SetValue);
     actions.insert(A11yAction::Increment);
     actions.insert(A11yAction::Decrement);
-    let a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), r)
+    actions.insert(A11yAction::Expand);
+    actions.insert(A11yAction::Collapse);
+    let a11y_label = if desc.label.is_empty() {
+        "Number preset".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::ComboBox, a11y_label, r)
         .with_value(desc.value_text.clone())
         .with_actions(actions)
+        .with_focusable(!state.disabled)
+        .with_numeric_range(
+            desc.number.min,
+            desc.number.max,
+            (desc.number.step > 0.0).then_some(desc.number.step),
+        )
         .expanded(desc.popup_open)
         .disabled(state.disabled);
+    if let Some(val) = desc
+        .active_preset
+        .and_then(|idx| desc.presets.get(idx))
+        .map(|p| p.value)
+        .or_else(|| desc.value_text.trim().parse::<f64>().ok())
+    {
+        a11y = a11y.with_numeric_value(val);
+    }
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
@@ -494,9 +516,14 @@ pub fn emit_preset_number_input(
             drop_id,
             HitRegion::new(drop_id, CONTROL_LAYER, u32::from(z) + 1, btn_r)
                 .with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::Button, "Toggle Presets", btn_r)
-                .expanded(desc.popup_open)
-                .clickable(),
+            {
+                let mut btn_a11y = A11yNode::new(Role::Button, "Toggle Presets", btn_r)
+                    .expanded(desc.popup_open)
+                    .clickable();
+                btn_a11y.actions.insert(A11yAction::Expand);
+                btn_a11y.actions.insert(A11yAction::Collapse);
+                btn_a11y
+            },
             false,
         );
         for (idx, pill_r) in inline_pill_rects.into_iter().enumerate() {
@@ -547,10 +574,13 @@ pub fn emit_preset_number_popup(
             .hits
             .push(HitRegion::new(node, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default));
     }
-    overlay.a11y.push((
-        node,
-        A11yNode::new(Role::ListBox, "Preset Options", popup_r).disabled(state.disabled),
-    ));
+    let mut list_a11y = A11yNode::new(Role::ListBox, "Preset Options", popup_r)
+        .disabled(state.disabled)
+        .with_size_of_set(desc.presets.len());
+    if let Some(active) = desc.active_preset.filter(|&idx| idx < desc.presets.len()) {
+        list_a11y = list_a11y.with_active_descendant(preset_item_node(node, active));
+    }
+    overlay.a11y.push((node, list_a11y));
 
     for (idx, preset) in desc.presets.iter().enumerate() {
         let row_r = Rect::new(
@@ -574,7 +604,8 @@ pub fn emit_preset_number_popup(
             let item_id = preset_item_node(node, idx);
             let mut item_a11y = A11yNode::new(Role::ListBoxOption, preset.label.clone(), row_r)
                 .selected(is_active)
-                .clickable();
+                .clickable()
+                .with_position_in_set(idx + 1, desc.presets.len());
             if let Some(note) = &preset.description {
                 item_a11y = item_a11y.with_description(note.clone());
             }

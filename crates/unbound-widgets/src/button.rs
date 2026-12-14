@@ -1113,7 +1113,15 @@ pub fn emit_button_with_tokens(
             .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Button, desc.effective_accessible_name().to_owned(), rect)
+    let a11y_label = {
+        let name = desc.effective_accessible_name();
+        if name.is_empty() {
+            "Button".to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut a11y = A11yNode::new(Role::Button, a11y_label, rect)
         .clickable()
         .disabled(blocked);
     // 选中态必须进入语义：药丸筛选、分段「多选一」这类按钮，Agent 需要知道

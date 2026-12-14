@@ -205,7 +205,7 @@ pub fn emit_hover_card(
     overlay.hits.push(
         HitRegion::new(node, PORTAL_LAYER, 0, rect).with_cursor(CursorKind::Default),
     );
-    let a11y = A11yNode::new(Role::Group, String::new(), rect).disabled(state.disabled);
+    let a11y = A11yNode::new(Role::Group, "Hover card", rect).disabled(state.disabled);
     overlay.a11y.push((node, a11y));
 
     let mut out = WidgetOutput::default();

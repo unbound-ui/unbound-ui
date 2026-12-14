@@ -687,18 +687,22 @@ pub fn emit_select_with_glyphs(
             .with_cursor(CursorKind::Pointer)
     });
     let display = desc.display_text(state);
-    let mut a11y = unbound_a11y::A11yNode::new(
-        accesskit::Role::ComboBox,
-        if desc.label.is_empty() {
-            display.to_owned()
-        } else {
-            desc.label.clone()
-        },
-        rect,
-    )
-    .clickable()
-    .disabled(control.disabled);
-    a11y.value = display.to_owned();
+    let select_label = if !desc.label.is_empty() {
+        desc.label.clone()
+    } else if !display.is_empty() {
+        display.to_owned()
+    } else {
+        "Select".to_owned()
+    };
+    let mut a11y = unbound_a11y::A11yNode::new(accesskit::Role::ComboBox, select_label, rect)
+        .clickable()
+        .disabled(control.disabled)
+        .expanded(state.open)
+        .with_value(display.to_owned())
+        .with_size_of_set(desc.options.len());
+    if !desc.placeholder.is_empty() {
+        a11y = a11y.with_placeholder(desc.placeholder.clone());
+    }
     a11y.actions.insert(unbound_a11y::A11yAction::Expand);
     a11y.actions.insert(unbound_a11y::A11yAction::Collapse);
 

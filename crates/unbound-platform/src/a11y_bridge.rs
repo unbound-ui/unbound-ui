@@ -116,7 +116,7 @@ impl<T: A11yTransport> A11yBridge<T> {
         let action = engine_action(request.action)?;
         let value = match &request.data {
             Some(ActionData::Value(value)) => Some(value.as_ref().to_owned()),
-            _ if action == A11yAction::SetValue => None,
+            Some(ActionData::NumericValue(value)) => Some(value.to_string()),
             _ => None,
         };
         self.requests += 1;
@@ -154,6 +154,16 @@ pub fn engine_action(action: Action) -> Option<A11yAction> {
         Action::Collapse => A11yAction::Collapse,
         Action::ScrollIntoView => A11yAction::ScrollIntoView,
         Action::ShowContextMenu => A11yAction::ShowContextMenu,
+        Action::ReplaceSelectedText => A11yAction::ReplaceSelectedText,
+        Action::SetTextSelection => A11yAction::SetTextSelection,
+        Action::ScrollUp => A11yAction::ScrollUp,
+        Action::ScrollDown => A11yAction::ScrollDown,
+        Action::ScrollLeft => A11yAction::ScrollLeft,
+        Action::ScrollRight => A11yAction::ScrollRight,
+        Action::SetScrollOffset => A11yAction::SetScrollOffset,
+        Action::SetSequentialFocusNavigationStartingPoint => {
+            A11yAction::SetSequentialFocusNavigationStartingPoint
+        }
         _ => return None,
     })
 }
@@ -257,9 +267,15 @@ mod tests {
                 .is_none()
         );
         bridge.set_enabled(true);
-        assert!(
+        assert_eq!(
             bridge
                 .translate(&action_request(Action::ScrollLeft, 5, None))
+                .map(|req| req.action),
+            Some(A11yAction::ScrollLeft)
+        );
+        assert!(
+            bridge
+                .translate(&action_request(Action::ShowTooltip, 5, None))
                 .is_none()
         );
     }

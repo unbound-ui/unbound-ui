@@ -514,8 +514,10 @@ pub fn emit_query_builder(
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         a11y: Some(
-            A11yNode::new(Role::Group, "Query Builder", r)
+            A11yNode::new(Role::Form, "Query Builder", r)
                 .with_value(format!("{} rules", desc.total_rule_count()))
+                .with_size_of_set(desc.total_rule_count())
+                .clickable()
                 .disabled(control.disabled),
         ),
         focusable: !control.disabled,

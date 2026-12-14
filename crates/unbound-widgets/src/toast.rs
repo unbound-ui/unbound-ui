@@ -9,7 +9,6 @@
 //! 控件保持纯函数特性：[`ToastStack::tick`] 推进时钟并在退场弹簧收敛后回报已移除 ID，
 //! [`emit_toast`] 仅依据条目当前状态直接向 [`WidgetOutput::overlays`] 发射顶层 [`OverlaySurface::toast`] 浮卡。
 
-use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -26,6 +25,8 @@ use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::surface;
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{ControlState, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
+
+use accesskit::{Live, Role};
 
 /// Toast 在屏幕上停留的默认时长（毫秒）。
 pub const TOAST_DURATION_MS: f32 = 4000.0;
@@ -1132,9 +1133,22 @@ pub fn emit_toast(
     }
 
     // 6. 顶层浮层命中与无障碍树。
-    let mut a11y = A11yNode::new(Role::Alert, entry.display_title(), rect);
-    a11y.description = entry.message.clone();
-    a11y.value = entry.severity.label().to_owned();
+    let live = match entry.severity {
+        Severity::Error | Severity::Warning => Live::Assertive,
+        Severity::Info | Severity::Success => Live::Polite,
+    };
+    let a11y_label = {
+        let title = entry.display_title();
+        if title.is_empty() {
+            entry.severity.label().to_owned()
+        } else {
+            title
+        }
+    };
+    let a11y = A11yNode::new(Role::Alert, a11y_label, rect)
+        .with_description(entry.message.clone())
+        .with_value(entry.severity.label())
+        .with_live(live);
 
     let body_hit = HitRegion::new(node, PORTAL_LAYER, 1, rect).with_cursor(CursorKind::Default);
     let close_hit = HitRegion::new(toast_close_node(node), PORTAL_LAYER, 2, close)
@@ -1156,10 +1170,15 @@ pub fn emit_toast(
         false,
     );
     if let (Some(action_h), Some(label)) = (&action_hit, &entry.action_label) {
+        let action_label = if label.is_empty() {
+            "Action".to_owned()
+        } else {
+            label.clone()
+        };
         overlay.with_sub_control(
             toast_action_node(node),
             action_h.clone(),
-            A11yNode::new(Role::Button, label.clone(), action_h.bounds).clickable(),
+            A11yNode::new(Role::Button, action_label, action_h.bounds).clickable(),
             false,
         );
     }
@@ -1566,5 +1585,34 @@ mod tests {
         assert!(!stack.paused());
         assert_eq!(stack.tick(1000.0, true).expired, vec![7]);
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn toast_maps_severity_to_live_region_and_clickable_actions() {
+        let mut info = ToastEntry::new(1, "Saved", Severity::Info);
+        info.opacity_spring.value = 1.0;
+        info.action_label = Some("Undo".to_owned());
+        let info_out = emit_toast(
+            10,
+            &info,
+            Rect::new(0.0, 0.0, 320.0, 64.0),
+            &[],
+            ControlState::default(),
+        );
+        let info_a11y = info_out.output.a11y.expect("toast a11y");
+        assert_eq!(info_a11y.live, Some(Live::Polite));
+        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Dismiss"));
+        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Undo"));
+
+        let mut err = ToastEntry::new(2, "Failed", Severity::Error);
+        err.opacity_spring.value = 1.0;
+        let err_out = emit_toast(
+            20,
+            &err,
+            Rect::new(0.0, 0.0, 320.0, 64.0),
+            &[],
+            ControlState::default(),
+        );
+        assert_eq!(err_out.output.a11y.expect("err a11y").live, Some(Live::Assertive));
     }
 }

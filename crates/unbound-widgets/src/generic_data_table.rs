@@ -1127,12 +1127,66 @@ pub fn emit_generic_data_table(
     let bar_out = emit_scrollbar(node, &bar);
     primitives.extend(bar_out.output.primitives);
 
+    let mut table_a11y = A11yNode::new(Role::Table, "Data Table", r)
+        .disabled(control.disabled)
+        .with_focusable(!control.disabled)
+        .with_size_of_set(visible_len);
+    let mut sub_a11y = Vec::new();
+    if !control.disabled {
+        let mut h_x = r.origin.x;
+        let col_total = desc.columns.len();
+        for (col_idx, (col, &col_w)) in desc.columns.iter().zip(col_widths.iter()).enumerate() {
+            let h_r = Rect::new(h_x, header_r.origin.y, col_w, header_r.size.y);
+            let h_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5600 + col_idx as u64);
+            let h_label = if col.title.trim().is_empty() {
+                format!("Column {}", col_idx + 1)
+            } else {
+                col.title.clone()
+            };
+            sub_a11y.push((
+                h_key,
+                A11yNode::new(Role::ColumnHeader, h_label, h_r)
+                    .clickable()
+                    .with_position_in_set(col_idx + 1, col_total),
+            ));
+            h_x += col_w;
+        }
+        for slot_idx in 0..desc.visible_row_slots {
+            let logical_idx = first_row + slot_idx;
+            if logical_idx >= visible_len {
+                break;
+            }
+            let ry = header_r.max().y + slot_idx as f32 * desc.row_height;
+            let row_r = Rect::new(
+                r.origin.x + 2.0,
+                ry,
+                (r.size.x - 4.0).max(1.0),
+                desc.row_height,
+            );
+            let row_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5700 + logical_idx as u64);
+            let is_selected = state.selected_rows.contains(&logical_idx);
+            if state.focused_row == Some(logical_idx)
+                || (state.focused_row.is_none() && is_selected)
+            {
+                table_a11y = table_a11y.with_active_descendant(row_key);
+            }
+            sub_a11y.push((
+                row_key,
+                A11yNode::new(Role::Row, format!("Row {}", logical_idx + 1), row_r)
+                    .clickable()
+                    .selected(is_selected)
+                    .with_position_in_set(logical_idx + 1, visible_len),
+            ));
+        }
+    }
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
-        a11y: Some(A11yNode::new(Role::Table, "Data Table", r).disabled(control.disabled)),
+        a11y: Some(table_a11y),
+        sub_a11y: sub_a11y.into(),
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()

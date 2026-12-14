@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -3431,9 +3431,26 @@ fn render_code_editor_chrome<'a>(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Text)
     });
-    let mut a11y = A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect)
+    let editor_label = if desc.label.trim().is_empty() {
+        "Code editor".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut actions = A11yActions::NONE;
+    if !state.disabled {
+        actions.insert(A11yAction::Click);
+        actions.insert(A11yAction::Focus);
+        actions.insert(A11yAction::SetTextSelection);
+        if !desc.read_only {
+            actions.insert(A11yAction::SetValue);
+            actions.insert(A11yAction::ReplaceSelectedText);
+        }
+    }
+    let mut a11y = A11yNode::new(Role::MultilineTextInput, editor_label, desc.rect)
         .read_only(desc.read_only)
-        .disabled(state.disabled);
+        .disabled(state.disabled)
+        .with_focusable(!state.disabled)
+        .with_actions(actions);
 
     // 仅截取视口内可见文本并约束至 2048 字节，避免大文件每帧整文档拼接。
     let mut bounded_value = String::new();
@@ -4272,5 +4289,20 @@ mod tests {
         assert!(state.backspace());
         assert_synced(&state, "multiline selection backspace");
         }
+    }
+
+    #[test]
+    fn code_editor_exposes_multiline_text_input_and_editing_actions() {
+        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 400.0, 200.0), 1, 0);
+        desc.label = "Main editor".to_owned();
+        let out = emit_code_editor(77, &desc, ControlState::default(), &[]);
+        let a11y = out.a11y.expect("code editor a11y");
+        assert_eq!(a11y.role, Role::MultilineTextInput);
+        assert_eq!(a11y.label, "Main editor");
+        assert!(a11y.focusable);
+        assert!(a11y.actions.contains(A11yAction::SetValue));
+        assert!(a11y.actions.contains(A11yAction::Focus));
+        assert!(a11y.actions.contains(A11yAction::SetTextSelection));
+        assert!(a11y.actions.contains(A11yAction::ReplaceSelectedText));
     }
 }

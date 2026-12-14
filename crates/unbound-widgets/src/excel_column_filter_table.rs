@@ -372,7 +372,9 @@ pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> V
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Group, "ExcelColumnFilterTable", desc.rect).disabled(disabled),
+            A11yNode::new(Role::Table, "Column filter table", desc.rect)
+                .clickable()
+                .disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

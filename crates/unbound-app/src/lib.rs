@@ -25,11 +25,12 @@ use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use accesskit::Role;
+pub use accesskit::{Live, Role, Toggled};
 use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::{A11yAction, SemanticIntent};
-pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
+pub use unbound_a11y::{
+    A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+};
 use unbound_abi::{Dim, DimUnit, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 pub use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
@@ -6520,6 +6521,7 @@ pub struct ViewBuilder<'a> {
     /// 当前视图所在的分层键作用域（根级为 `KeyScope::root()`）。
     key_scope: KeyScope,
     form_bindings: &'a mut FormBindingStore,
+    bound_action_keys: &'a mut FxHashSet<u64>,
     registered_selects: &'a mut Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: &'a mut Vec<ActiveSelectPopup>,
     registered_path_pickers: &'a mut Vec<u64>,
@@ -7098,6 +7100,7 @@ impl<'a> ViewBuilder<'a> {
         self.widget_state
             .borrow_mut()
             .insert_state(effective_key, action);
+        self.bound_action_keys.insert(effective_key);
     }
 
     /// [`Self::bind_action`] 的语义别名，明确表达点击交互意图。
@@ -7123,6 +7126,7 @@ impl<'a> ViewBuilder<'a> {
         self.widget_state
             .borrow_mut()
             .insert_state(actual_key, action);
+        self.bound_action_keys.insert(actual_key);
         node
     }
 
@@ -7139,6 +7143,7 @@ impl<'a> ViewBuilder<'a> {
         self.widget_state
             .borrow_mut()
             .insert_state(actual_key, action);
+        self.bound_action_keys.insert(actual_key);
         node
     }
 
@@ -7684,6 +7689,56 @@ impl<'a> ViewBuilder<'a> {
                 f(ui);
             }
         })
+    }
+
+    /// 声明带无障碍语义标注的布局容器（自动与容器最终作用域键对齐，无需手写配对的 `declare_semantics`）。
+    #[track_caller]
+    #[inline]
+    pub fn container_semantic(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        intent: SemanticIntent,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let caller = core::panic::Location::caller();
+        let mut build = Some(build);
+        let node = self.container_dyn(key, desc, caller, &mut |ui| {
+            if let Some(f) = build.take() {
+                f(ui);
+            }
+        });
+        let actual_key = self.world.get(node).map_or(key, |n| n.desc.key);
+        if actual_key != 0 {
+            self.semantic_intents.insert(actual_key, intent);
+        }
+        node
+    }
+
+    /// 声明地标（Landmark）语义容器（例如 `Role::Main`、`Role::Navigation`、`Role::Banner`、`Role::Complementary`）。
+    #[track_caller]
+    #[inline]
+    pub fn landmark(
+        &mut self,
+        key: u64,
+        role: Role,
+        label: impl Into<String>,
+        desc: RawNodeDesc,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let caller = core::panic::Location::caller();
+        let mut build = Some(build);
+        let node = self.container_dyn(key, desc, caller, &mut |ui| {
+            if let Some(f) = build.take() {
+                f(ui);
+            }
+        });
+        let actual_key = self.world.get(node).map_or(key, |n| n.desc.key);
+        if actual_key != 0 {
+            self.semantic_intents
+                .insert(actual_key, SemanticIntent::new(role, label));
+        }
+        node
     }
 
     /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
@@ -15747,6 +15802,8 @@ pub struct AppRuntime<A: Application> {
     /// 独立 DevTools 窗口专属的焦点管理器与焦点树（与主窗严格隔离）。
     devtools_undocked_focus: FocusManager,
     devtools_undocked_focus_tree: unbound_input::FocusTree,
+    /// 独立 DevTools 窗口专属的增量语义树（与主窗语义树严格隔离）。
+    devtools_undocked_semantics: unbound_a11y::Semantics,
     /// 独立 DevTools 窗口最近指针逻辑坐标。
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
@@ -15868,6 +15925,8 @@ pub struct AppRuntime<A: Application> {
     semantic_regions: Vec<(Option<NodeId>, SemanticRegion)>,
     /// 表单控件双向绑定集合。
     form_bindings: FormBindingStore,
+    /// 本帧通过 `bind_action` / `button_action` / `icon_button_action` 登记了强类型动作的节点键集合。
+    bound_action_keys: FxHashSet<u64>,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
     active_address_bars: Vec<ActiveAddressBarOverlay>,
@@ -16090,6 +16149,7 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_router: Router::new(PointerConfig::default()),
             devtools_undocked_focus: FocusManager::default(),
             devtools_undocked_focus_tree: unbound_input::FocusTree::new(),
+            devtools_undocked_semantics: unbound_a11y::Semantics::new(ROOT),
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
@@ -16161,6 +16221,7 @@ impl<A: Application> AppRuntime<A> {
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
+            bound_action_keys: FxHashSet::default(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
             active_address_bars: Vec::new(),
@@ -18730,6 +18791,20 @@ impl<A: Application> AppRuntime<A> {
         self.collector.semantics.take_update()
     }
 
+    /// 携带窗口 DPI 缩放因子、窗口标题与逻辑尺寸，取出按物理像素换算的 AccessKit 增量更新。
+    pub fn take_accessibility_update_for_window(
+        &mut self,
+        scale_factor: f32,
+        window_title: &str,
+        logical_size: (f32, f32),
+    ) -> Option<accesskit::TreeUpdate> {
+        let root = self.collector.semantics.root();
+        self.collector.semantics.get(root)?;
+        self.collector
+            .semantics
+            .take_accessibility_update(scale_factor, window_title, logical_size)
+    }
+
     /// 把本帧声明的语义标注写入语义树。
     ///
     /// 标注在布局求解之后应用，因此控件矩形已是最终值。已有语义节点的控件
@@ -20943,7 +21018,15 @@ impl<A: Application> AppRuntime<A> {
         tier
     }
 
-    /// 处理无障碍动作：先经 `InputArbiter` 模态门禁校验，再桥接焦点、点击激活与 `BringIntoView`。
+    /// 处理入站无障碍动作的两级闭环路由：
+    ///
+    /// - 模态门禁：先经 `InputArbiter::allows_a11y_target` 校验，阻断被模态遮罩隔离的背景动作；
+    /// - 第一级（框架内置仲裁与托管派发）：
+    ///   - 严守 ADR-0087：`Focus` / `Blur` 仅经由 `FocusManager` 唯一真相源仲裁生效；
+    ///   - 命中内置托管控件（按钮、复选框、开关、滑块、文本/密码/搜索/数字输入框、下拉选择、折叠设置卡、滚动区域等）
+    ///     或已登记 `bind_action` 的节点时，自动执行点击/切换/设值/步进/展开折叠/滚入视口；
+    /// - 第二级（宿主业务透传）：
+    ///   - 未命中托管控件或需要应用侧扩展的动作（含 `ShowContextMenu` 与自定义节点）继续派发 `AppEvent::A11y`。
     pub fn a11y(&mut self, target: u64, action: A11yAction, value: Option<String>) -> DirtyFlags {
         let top_modal = self.overlays.top_modal_node();
         let target_in_modal =
@@ -20980,21 +21063,70 @@ impl<A: Application> AppRuntime<A> {
                         focus_dirty = focus_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                     }
                 }
+                return self
+                    .dispatch(AppEvent::A11y {
+                        target,
+                        action,
+                        value,
+                    })
+                    .merge(focus_dirty);
             }
             A11yAction::Blur => {
                 if self.focus.blur().is_some() {
                     self.sync_focus_context();
                     focus_dirty = DirtyFlags::PAINT;
                 }
-            }
-            A11yAction::Click => {
-                if !target_disabled {
-                    focus_dirty = focus_dirty.merge(self.synthesize_keyboard_click(target));
-                }
+                return self
+                    .dispatch(AppEvent::A11y {
+                        target,
+                        action,
+                        value,
+                    })
+                    .merge(focus_dirty);
             }
             A11yAction::ScrollIntoView => {
                 self.request_bring_into_view(target);
                 focus_dirty = focus_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+            A11yAction::Click => {
+                if !target_disabled {
+                    if let Some(dirty) = self.handle_a11y_click(target) {
+                        return dirty;
+                    }
+                    focus_dirty = focus_dirty.merge(self.synthesize_keyboard_click(target));
+                }
+            }
+            A11yAction::SetValue => {
+                if !target_disabled
+                    && let Some(ref val) = value
+                    && let Some(dirty) = self.handle_a11y_set_value(target, val)
+                {
+                    return dirty;
+                }
+            }
+            A11yAction::Increment => {
+                if !target_disabled && let Some(dirty) = self.handle_a11y_step(target, 1) {
+                    return dirty;
+                }
+            }
+            A11yAction::Decrement => {
+                if !target_disabled && let Some(dirty) = self.handle_a11y_step(target, -1) {
+                    return dirty;
+                }
+            }
+            A11yAction::Expand => {
+                if !target_disabled
+                    && let Some(dirty) = self.handle_a11y_expand_collapse(target, true)
+                {
+                    return dirty;
+                }
+            }
+            A11yAction::Collapse => {
+                if !target_disabled
+                    && let Some(dirty) = self.handle_a11y_expand_collapse(target, false)
+                {
+                    return dirty;
+                }
             }
             _ => {}
         }
@@ -21004,6 +21136,338 @@ impl<A: Application> AppRuntime<A> {
             value,
         })
         .merge(focus_dirty)
+    }
+
+    /// 计算节点中心逻辑坐标（用于无障碍动作合成 `AppEvent::Click`）。
+    fn node_center_logical(&self, key: u64) -> Vec2 {
+        if let Some(&node_id) = self.node_keys.get(&key)
+            && let Some(node) = self.world.get(node_id)
+        {
+            let r = node.world_rect;
+            return Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5);
+        }
+        if let Some(sem) = self.collector.semantics.get(key) {
+            let r = sem.bounds;
+            return Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5);
+        }
+        Vec2::ZERO
+    }
+
+    /// 第一级无障碍 `Click` 自动派发：托管控件状态切换、`Select` 弹层、折叠卡与 `bind_action`。
+    fn handle_a11y_click(&mut self, target: u64) -> Option<DirtyFlags> {
+        if self.handle_select_option_click(target) {
+            return Some(DirtyFlags::ALL);
+        }
+        if self.trigger_managed_path_picker_browse(target) {
+            return Some(DirtyFlags::PAINT);
+        }
+        let owner_key = self.resolve_mounted_widget_key(target).unwrap_or(target);
+        if let Some((_, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+            let any = widget.as_any();
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::CheckboxDesc>() {
+                {
+                    let mut store = self.widget_state.borrow_mut();
+                    let st = store.use_state_or_init(owner_key, || desc.state);
+                    *st = match *st {
+                        unbound_widgets::CheckState::Checked => {
+                            unbound_widgets::CheckState::Unchecked
+                        }
+                        unbound_widgets::CheckState::Unchecked
+                        | unbound_widgets::CheckState::Indeterminate => {
+                            unbound_widgets::CheckState::Checked
+                        }
+                    };
+                }
+                let _ = self.sync_form_binding(owner_key);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+                return Some(DirtyFlags::ALL);
+            }
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::SwitchDesc>() {
+                {
+                    let mut store = self.widget_state.borrow_mut();
+                    let st = store.use_state_or_init(owner_key, || desc.on);
+                    *st = !*st;
+                }
+                let _ = self.sync_form_binding(owner_key);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+                return Some(DirtyFlags::ALL);
+            }
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::ToggleButtonDesc>() {
+                {
+                    let mut store = self.widget_state.borrow_mut();
+                    let st = store.use_state_or_init(owner_key, || {
+                        unbound_widgets::ToggleButtonState::new(desc.checked)
+                    });
+                    st.toggle();
+                }
+                let _ = self.sync_form_binding(owner_key);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+                return Some(DirtyFlags::ALL);
+            }
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectDesc>() {
+                let now_open = {
+                    let mut store = self.widget_state.borrow_mut();
+                    let st = store.use_state_or_init(owner_key, || unbound_widgets::SelectState {
+                        open: false,
+                        selected: desc.initial_selection,
+                        highlighted: desc.initial_selection,
+                    });
+                    st.toggle();
+                    st.open
+                };
+                if !now_open {
+                    let popup_key = select_popup_key(owner_key);
+                    self.dismissed_select_popups.insert(popup_key);
+                    self.overlays.unregister_hub_overlay(popup_key);
+                    self.active_select_popups
+                        .retain(|p| p.select_key != owner_key);
+                    self.sync_overlay_context();
+                }
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+                return Some(DirtyFlags::ALL);
+            }
+            if any.is::<unbound_widgets::ButtonDesc>()
+                || any.is::<unbound_widgets::IconButtonDesc>()
+                || any.is::<unbound_widgets::SplitButtonDesc>()
+                || any.is::<unbound_widgets::ToggleSplitButtonDesc>()
+                || any.is::<unbound_widgets::DropDownButtonDesc>()
+            {
+                let pos = self.node_center_logical(target);
+                let dirty = self.dispatch(AppEvent::Click {
+                    node: target,
+                    pos,
+                    count: 1,
+                });
+                return Some(dirty.merge(DirtyFlags::PAINT));
+            }
+        }
+        if self.bound_action_keys.contains(&target)
+            || self.active_settings_expanders.borrow().contains(&target)
+        {
+            let pos = self.node_center_logical(target);
+            let dirty = self.dispatch(AppEvent::Click {
+                node: target,
+                pos,
+                count: 1,
+            });
+            return Some(dirty.merge(DirtyFlags::PAINT));
+        }
+        None
+    }
+
+    /// 第一级无障碍 `SetValue` 自动派发：文本/密码/搜索输入、滑块、数字输入与下拉选择。
+    fn handle_a11y_set_value(&mut self, target: u64, value: &str) -> Option<DirtyFlags> {
+        let owner_key = self.resolve_mounted_widget_key(target).unwrap_or(target);
+        let (_, widget) = self.mounted_widgets.get(&owner_key).cloned()?;
+        let any = widget.as_any();
+
+        if any.is::<unbound_widgets::TextInputDesc>() || any.is::<unbound_widgets::TextAreaDesc>() {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, unbound_widgets::TextEditState::new);
+                st.set_text(value);
+            }
+            let _ = self.sync_form_binding(owner_key);
+            let _ = self.commit_text_input(owner_key, true);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if any.is::<unbound_widgets::PasswordBoxDesc>() {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, unbound_widgets::PasswordBoxState::new);
+                st.text = value.to_owned();
+            }
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if any.is::<unbound_widgets::SearchBoxDesc>() {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, unbound_widgets::SearchBoxState::new);
+                st.edit.set_text(value);
+            }
+            let _ = self.sync_form_binding(owner_key);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SliderDesc>() {
+            let parsed = value.trim().parse::<f32>().ok()?;
+            if !parsed.is_finite() {
+                return None;
+            }
+            let lo = desc.min.min(desc.max);
+            let hi = desc.min.max(desc.max);
+            let clamped = parsed.clamp(lo, hi);
+            self.widget_state
+                .borrow_mut()
+                .insert_state(owner_key, clamped);
+            let _ = self.sync_form_binding(owner_key);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::NumberInputDesc>() {
+            let parsed = value.trim().parse::<f64>().ok()?;
+            if !parsed.is_finite() {
+                return None;
+            }
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, || {
+                    unbound_widgets::NumberInputState::new(desc.min.max(0.0).min(desc.max))
+                });
+                let _ = st.set_value(parsed, desc);
+            }
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectDesc>() {
+            let trimmed = value.trim();
+            let resolved_idx = trimmed
+                .parse::<usize>()
+                .ok()
+                .filter(|&idx| idx < desc.options.len())
+                .or_else(|| {
+                    desc.options
+                        .iter()
+                        .position(|opt| opt == trimmed || opt.eq_ignore_ascii_case(trimmed))
+                })?;
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, || unbound_widgets::SelectState {
+                    open: false,
+                    selected: desc.initial_selection,
+                    highlighted: desc.initial_selection,
+                });
+                st.selected = Some(resolved_idx);
+                st.highlighted = Some(resolved_idx);
+                st.close();
+            }
+            let _ = self.sync_form_binding(owner_key);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        None
+    }
+
+    /// 第一级无障碍 `Increment` / `Decrement` 自动派发：滑块、数字输入与下拉选择步进。
+    fn handle_a11y_step(&mut self, target: u64, direction: i32) -> Option<DirtyFlags> {
+        let owner_key = self.resolve_mounted_widget_key(target).unwrap_or(target);
+        let (_, widget) = self.mounted_widgets.get(&owner_key).cloned()?;
+        let any = widget.as_any();
+
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SliderDesc>() {
+            let lo = desc.min.min(desc.max);
+            let hi = desc.min.max(desc.max);
+            let step = if desc.step.is_finite() && desc.step > 0.0 {
+                desc.step
+            } else {
+                ((hi - lo) * 0.05).max(0.01)
+            };
+            let next = {
+                let mut store = self.widget_state.borrow_mut();
+                let cur = *store.use_state_or_init(owner_key, || desc.value);
+                let updated = (cur + step * direction as f32).clamp(lo, hi);
+                store.insert_state(owner_key, updated);
+                updated
+            };
+            let _ = next;
+            let _ = self.sync_form_binding(owner_key);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::NumberInputDesc>() {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, || {
+                    unbound_widgets::NumberInputState::new(desc.min.max(0.0).min(desc.max))
+                });
+                let _ = st.step_by(direction, desc);
+            }
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectDesc>() {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, || unbound_widgets::SelectState {
+                    open: false,
+                    selected: desc.initial_selection,
+                    highlighted: desc.initial_selection,
+                });
+                st.step(desc, direction > 0);
+            }
+            let _ = self.sync_form_binding(owner_key);
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        None
+    }
+
+    /// 第一级无障碍 `Expand` / `Collapse` 自动派发：`Select` 下拉弹层与 `SettingsExpander` 折叠设置卡。
+    fn handle_a11y_expand_collapse(&mut self, target: u64, expand: bool) -> Option<DirtyFlags> {
+        let owner_key = self.resolve_mounted_widget_key(target).unwrap_or(target);
+        if let Some((_, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+            && let Some(desc) = widget
+                .as_any()
+                .downcast_ref::<unbound_widgets::SelectDesc>()
+        {
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init(owner_key, || unbound_widgets::SelectState {
+                    open: false,
+                    selected: desc.initial_selection,
+                    highlighted: desc.initial_selection,
+                });
+                if expand {
+                    st.open();
+                } else {
+                    st.close();
+                }
+            }
+            if !expand {
+                let popup_key = select_popup_key(owner_key);
+                self.dismissed_select_popups.insert(popup_key);
+                self.overlays.unregister_hub_overlay(popup_key);
+                self.active_select_popups
+                    .retain(|p| p.select_key != owner_key);
+                self.sync_overlay_context();
+            }
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::ALL);
+            return Some(DirtyFlags::ALL);
+        }
+        if self.active_settings_expanders.borrow().contains(&target) {
+            let currently_expanded = self
+                .widget_state
+                .borrow()
+                .get::<crate::settings::SettingsExpanderAnimState>(target)
+                .map(|st| st.target_expanded);
+            if currently_expanded == Some(expand) {
+                return Some(DirtyFlags::NONE);
+            }
+            let pos = self.node_center_logical(target);
+            let dirty = self.dispatch(AppEvent::Click {
+                node: target,
+                pos,
+                count: 1,
+            });
+            return Some(dirty.merge(DirtyFlags::PAINT));
+        }
+        None
     }
 
     /// 推进时钟但不产生 `Tick` 事件。
@@ -21698,6 +22162,7 @@ impl<A: Application> AppRuntime<A> {
             self.title_bar_binding_seq = 0;
             self.title_bar_slot_shields.clear();
             self.form_bindings.clear();
+            self.bound_action_keys.clear();
             self.registered_selects.clear();
             self.registered_path_pickers.clear();
             self.path_picker_inputs.clear();
@@ -21791,6 +22256,7 @@ impl<A: Application> AppRuntime<A> {
                 z_base: 0,
                 key_scope: KeyScope::root(),
                 form_bindings: &mut self.form_bindings,
+                bound_action_keys: &mut self.bound_action_keys,
                 registered_selects: &mut self.registered_selects,
                 active_select_popups: &mut self.active_select_popups,
                 registered_path_pickers: &mut self.registered_path_pickers,
@@ -22006,7 +22472,7 @@ impl<A: Application> AppRuntime<A> {
         self.apply_semantic_regions();
         self.sync_a11y_projection();
         // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区、模态根投影）齐备后清扫本帧消失节点。
-        let _ = self.collector.semantics.end_frame();
+        self.collector.end_semantic_frame();
         self.dispatch_lifecycle();
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
@@ -26273,6 +26739,12 @@ impl<A: Application> AppRuntime<A> {
                 Some(WidgetValue::Float(val))
             } else if let Some(&b) = store.get::<bool>(key) {
                 Some(WidgetValue::Bool(b))
+            } else if let Some(&cs) = store.get::<unbound_widgets::CheckState>(key) {
+                Some(WidgetValue::Bool(
+                    cs == unbound_widgets::CheckState::Checked,
+                ))
+            } else if let Some(tb) = store.get::<unbound_widgets::ToggleButtonState>(key) {
+                Some(WidgetValue::Bool(tb.checked))
             } else if let Some(st) = store.get::<unbound_widgets::SelectState>(key) {
                 st.selected.map(WidgetValue::Index)
             } else {
@@ -39262,3 +39734,6 @@ mod tests {
         assert!(r8_req.linear_source);
     }
 }
+
+#[cfg(test)]
+mod a11y_tests;

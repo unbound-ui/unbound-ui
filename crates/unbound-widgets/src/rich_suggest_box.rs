@@ -5,7 +5,7 @@
 //! 并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
@@ -210,9 +210,24 @@ pub fn emit_rich_suggest_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 })
                 .with_cursor(CursorKind::Text)
         }),
-        a11y: Some(
-            A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(disabled),
-        ),
+        a11y: Some({
+            let label = if desc.label.trim().is_empty() {
+                "Rich suggest box".to_owned()
+            } else {
+                desc.label.clone()
+            };
+            let mut node = A11yNode::new(Role::TextInput, label, desc.rect)
+                .disabled(disabled)
+                .with_focusable(!disabled);
+            if !disabled {
+                node = node.with_actions(A11yActions::from_iter([
+                    A11yAction::Click,
+                    A11yAction::Focus,
+                    A11yAction::SetValue,
+                ]));
+            }
+            node
+        }),
         focusable: !disabled,
         ..Default::default()
     }

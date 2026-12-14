@@ -8,7 +8,7 @@
 
 use core::ops::Range;
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
@@ -684,12 +684,18 @@ pub fn emit_alert(
     let focus_visual =
         (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
-    let mut a11y = A11yNode::new(
+    let live = match desc.severity {
+        Severity::Error | Severity::Warning => Live::Assertive,
+        Severity::Info | Severity::Success => Live::Polite,
+    };
+    let a11y = A11yNode::new(
         Role::Alert,
         format!("{}: {}", desc.severity.label(), desc.title),
         desc.rect,
-    );
-    a11y.description = desc.message.clone();
+    )
+    .with_description(desc.message.clone())
+    .with_live(live)
+    .disabled(control.disabled);
 
     let mut out = WidgetOutput {
         primitives,

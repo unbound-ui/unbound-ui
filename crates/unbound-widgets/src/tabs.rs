@@ -1295,7 +1295,9 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
         primitives,
         payloads: Vec::new(),
         hit: None,
-        a11y: None,
+        a11y: Some(
+            A11yNode::new(Role::TabList, "Tabs", desc.rect).with_size_of_set(desc.count()),
+        ),
         focusable: false,
         ..Default::default()
     }
@@ -1546,9 +1548,15 @@ pub fn emit_tab(
             .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Tab, item.title.clone(), rect)
+    let tab_label = if item.title.trim().is_empty() {
+        format!("Tab {}", index + 1)
+    } else {
+        item.title.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Tab, tab_label, rect)
         .clickable()
-        .disabled(disabled);
+        .disabled(disabled)
+        .with_position_in_set(index + 1, desc.count());
     a11y.selected = active;
 
     WidgetOutput {
@@ -1946,6 +1954,12 @@ pub fn emit_tabs_with_split_add_control_states(
         TabViewStyle::ShellChrome => TabsTokens::shell_chrome(),
     };
     let mut out = emit_tabs_strip(desc, &st, tokens);
+    if desc.count() > 0 {
+        let active_key = tab_item_node(node, st.active_index(desc));
+        if let Some(strip_a11y) = out.a11y.as_mut() {
+            strip_a11y.active_descendant = Some(active_key);
+        }
+    }
     out.begin_focus_scope(tabs_focus_scope(node));
     let align_x = match desc.style {
         TabViewStyle::Standard => crate::ergonomics::AlignX::Center,
@@ -3202,6 +3216,23 @@ mod tests {
     }
 
     #[test]
+    fn tabs_strip_and_tab_emit_tablist_and_position_in_set() {
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 320.0, 36.0), &["First", "Second"]);
+        let state = TabsState::new(1);
+        let strip = emit_tabs_strip(&desc, &state, TabsTokens::standard());
+        let strip_a11y = strip.a11y.expect("tabs strip a11y");
+        assert_eq!(strip_a11y.role, Role::TabList);
+        assert_eq!(strip_a11y.size_of_set, Some(2));
+
+        let tab = emit_tab(&desc, &state, 1, ControlState::default(), &[], TabsTokens::standard());
+        let tab_a11y = tab.a11y.expect("tab a11y");
+        assert_eq!(tab_a11y.role, Role::Tab);
+        assert_eq!(tab_a11y.pos_in_set, Some(2));
+        assert_eq!(tab_a11y.size_of_set, Some(2));
+        assert!(tab_a11y.selected);
+    }
+
+    #[test]
     fn tab_drag_emits_tear_off_threshold_crossed_immediately_at_36dp_and_keeps_release_compat() {
         let desc = TabsDesc::new(
             Rect::new(0.0, 0.0, 480.0, 40.0),
@@ -3333,5 +3364,6 @@ mod tests {
         assert!(!reduced.advance_with_policy(0.001, unbound_anim::MotionPolicy::reduced()));
         assert!(!reduced.is_animating());
         assert_eq!(reduced.indicator_x.value, reduced.indicator_target(&desc).0);
+
     }
 }

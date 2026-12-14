@@ -283,6 +283,63 @@ pub fn emit_data_table_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, TABLE_RADIUS));
 
+    let table_label = if desc.label.trim().is_empty() {
+        "Data table".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut table_a11y = A11yNode::new(Role::Table, table_label, desc.rect)
+        .disabled(disabled)
+        .with_focusable(!disabled)
+        .with_size_of_set(desc.rows.len());
+    let mut sub_a11y = Vec::new();
+    if !disabled {
+        let col_total = desc.columns.len();
+        for (col_idx, (col, &(col_x, col_w))) in
+            desc.columns.iter().zip(spans.iter()).enumerate()
+        {
+            let h_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5800 + col_idx as u64);
+            let h_label = if col.header.trim().is_empty() {
+                format!("Column {}", col_idx + 1)
+            } else {
+                col.header.clone()
+            };
+            sub_a11y.push((
+                h_key,
+                A11yNode::new(
+                    Role::ColumnHeader,
+                    h_label,
+                    Rect::new(col_x, inner_y, col_w, header_h),
+                )
+                .with_position_in_set(col_idx + 1, col_total),
+            ));
+        }
+        let row_total = desc.rows.len();
+        for (row_idx, row) in desc.rows.iter().enumerate() {
+            let ry = body_y + row_idx as f32 * row_h;
+            let row_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5900 + row_idx as u64);
+            if row_idx == 0 {
+                table_a11y = table_a11y.with_active_descendant(row_key);
+            }
+            let row_label = row
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map_or_else(|| format!("Row {}", row_idx + 1), str::to_owned);
+            sub_a11y.push((
+                row_key,
+                A11yNode::new(
+                    Role::Row,
+                    row_label,
+                    Rect::new(inner_x, ry, inner_w, row_h),
+                )
+                .clickable()
+                .with_position_in_set(row_idx + 1, row_total),
+            ));
+        }
+    }
+
     WidgetOutput {
         primitives,
         payloads,
@@ -294,7 +351,8 @@ pub fn emit_data_table_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Table, desc.label.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(table_a11y),
+        sub_a11y: sub_a11y.into(),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

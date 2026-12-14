@@ -248,7 +248,11 @@ pub fn emit_token_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Group, "TokenView", desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(Role::List, "Token list", desc.rect)
+                .clickable()
+                .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

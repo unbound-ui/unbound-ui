@@ -207,7 +207,19 @@ pub fn emit_flip_side_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.label.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(
+                Role::Button,
+                if desc.label.trim().is_empty() {
+                    "Flip card".to_owned()
+                } else {
+                    desc.label.clone()
+                },
+                desc.rect,
+            )
+            .clickable()
+            .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

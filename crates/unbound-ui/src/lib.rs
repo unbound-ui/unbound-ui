@@ -96,13 +96,14 @@ pub use welcome::{
 };
 
 pub use unbound_app::{
-    ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
-    FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, OperationSilenceGuard,
-    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
-    ResourceRegistry, ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion,
+    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause,
+    FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
+    FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions,
+    LayoutDirection, Live, OperationSilenceGuard, PathPickerDialogOptions, ResourceKey,
+    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent, SemanticRegion,
     SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode,
-    TextOverflow, WrappedTextDesc, app_args, is_headless_requested, launch_options,
+    TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested, launch_options,
     path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
@@ -337,5 +338,27 @@ mod reexport_tests {
         let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
         assert!(geom.mount_first);
         assert!(geom.transitioning);
+    }
+}
+
+#[cfg(test)]
+mod a11y_facade_tests {
+    use crate::{
+        A11yAction, A11yActions, Live, Role, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+        Toggled,
+    };
+
+    #[test]
+    fn facade_reexports_all_core_a11y_types() {
+        let mut actions = A11yActions::single(A11yAction::Click);
+        actions.insert(A11yAction::Focus);
+        let intent = SemanticIntent::new(Role::Switch, "Dark Mode")
+            .with_toggled(Toggled::True)
+            .with_live(Live::Polite)
+            .with_actions(actions);
+        assert_eq!(intent.role, Some(Role::Switch));
+        let region = SemanticRegion::new(42, Role::Region, "Preview", crate::Rect::ZERO)
+            .with_space(SemanticRegionSpace::Viewport);
+        assert_eq!(region.key, 42);
     }
 }

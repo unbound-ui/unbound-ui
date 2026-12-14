@@ -385,10 +385,16 @@ pub fn emit_segmented_segment(
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let label_text = desc.labels.get(index).cloned().unwrap_or_default();
+    let label_text = desc
+        .labels
+        .get(index)
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("Option {}", index + 1));
     let mut a11y = A11yNode::new(Role::Tab, label_text, segment)
         .clickable()
-        .disabled(disabled);
+        .disabled(disabled)
+        .with_position_in_set(index + 1, desc.count().max(1));
     a11y.selected = active;
 
     WidgetOutput {
@@ -531,6 +537,12 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
+    let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
+        .disabled(disabled)
+        .with_size_of_set(count);
+    if count > 0 {
+        list_a11y = list_a11y.with_active_descendant(segmented_item_node(node, active_index));
+    }
     let mut out = WidgetOutput {
         primitives,
         payloads,
@@ -539,11 +551,27 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        a11y: Some(list_a11y),
         focusable: !disabled,
         focus_visual,
         ..Default::default()
     };
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let slot_disabled = disabled || desc.is_disabled(index);
+        let label_text = desc
+            .labels
+            .get(index)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Option {}", index + 1));
+        let item_a11y = A11yNode::new(Role::Tab, label_text, seg_rect)
+            .clickable()
+            .disabled(slot_disabled)
+            .selected(index == active_index)
+            .with_position_in_set(index + 1, count);
+        out.sub_a11y.push((segmented_item_node(node, index), item_a11y));
+    }
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
     out
 }
@@ -700,6 +728,12 @@ pub fn shape_and_emit_segmented(
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
+    let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
+        .disabled(disabled)
+        .with_size_of_set(count);
+    if count > 0 {
+        list_a11y = list_a11y.with_active_descendant(segmented_item_node(node, active_index));
+    }
     let mut out = WidgetOutput {
         primitives,
         payloads,
@@ -708,11 +742,27 @@ pub fn shape_and_emit_segmented(
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        a11y: Some(list_a11y),
         focusable: !disabled,
         focus_visual,
         ..Default::default()
     };
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let slot_disabled = disabled || desc.is_disabled(index);
+        let label_text = desc
+            .labels
+            .get(index)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Option {}", index + 1));
+        let item_a11y = A11yNode::new(Role::Tab, label_text, seg_rect)
+            .clickable()
+            .disabled(slot_disabled)
+            .selected(index == active_index)
+            .with_position_in_set(index + 1, count);
+        out.sub_a11y.push((segmented_item_node(node, index), item_a11y));
+    }
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
     out
 }
@@ -851,11 +901,17 @@ pub fn shape_and_emit_segmented_with_state(
     let focus_visual = (control.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
+    let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
+        .disabled(disabled)
+        .with_size_of_set(count);
+    if count > 0 {
+        list_a11y = list_a11y.with_active_descendant(segmented_slot_node(node, active_index));
+    }
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: None,
-        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        a11y: Some(list_a11y),
         focusable: false,
         focus_visual,
         ..Default::default()
@@ -866,10 +922,16 @@ pub fn shape_and_emit_segmented_with_state(
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
         let sub_key = segmented_slot_node(node, index);
-        let label_text = desc.labels.get(index).cloned().unwrap_or_default();
+        let label_text = desc
+            .labels
+            .get(index)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Option {}", index + 1));
         let mut a11y = A11yNode::new(Role::Tab, label_text, seg_rect)
             .clickable()
-            .disabled(slot_disabled);
+            .disabled(slot_disabled)
+            .with_position_in_set(index + 1, count);
         a11y.selected = is_active;
         if !slot_disabled {
             out.with_sub_control(

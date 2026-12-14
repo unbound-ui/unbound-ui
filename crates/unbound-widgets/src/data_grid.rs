@@ -549,7 +549,23 @@ pub fn emit_data_grid(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Grid, desc.label.clone(), desc.rect).disabled(state.disabled);
+    let grid_label = if desc.label.trim().is_empty() {
+        "Data grid".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let total_cells = rows.saturating_mul(cols);
+    let mut a11y = A11yNode::new(Role::Grid, grid_label, desc.rect)
+        .disabled(state.disabled)
+        .with_focusable(!state.disabled)
+        .with_size_of_set(total_cells);
+    if !state.disabled && rows > 0 && cols > 0 {
+        a11y = a11y.with_active_descendant(cell_node(
+            node,
+            desc.active_cell.0,
+            desc.active_cell.1,
+        ));
+    }
 
     let text_input_mode = if !state.disabled && desc.editing {
         let cell_r = desc.cell_rect(
@@ -592,7 +608,14 @@ pub fn emit_data_grid(
                     .and_then(|row| row.get(c))
                     .cloned()
                     .unwrap_or_else(|| format!("R{}C{}", logical_r + 1, c + 1));
-                let mut cell_a11y = A11yNode::new(Role::Cell, text, cell_r).clickable();
+                let cell_label = if text.trim().is_empty() {
+                    format!("Row {} Column {}", logical_r + 1, c + 1)
+                } else {
+                    text
+                };
+                let mut cell_a11y = A11yNode::new(Role::Cell, cell_label, cell_r)
+                    .clickable()
+                    .with_position_in_set(r * cols + c + 1, total_cells);
                 cell_a11y.selected = desc.active_cell == (logical_r, c);
                 out.with_sub_control(
                     cell_key,

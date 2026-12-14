@@ -136,7 +136,12 @@ impl SpinnerDesc {
             &mut payloads,
         );
 
-        let a11y = A11yNode::new(Role::ProgressIndicator, self.label.clone(), self.rect)
+        let a11y_label = if self.label.is_empty() {
+            "Loading".to_owned()
+        } else {
+            self.label.clone()
+        };
+        let a11y = A11yNode::new(Role::ProgressIndicator, a11y_label, self.rect)
             .disabled(state.disabled)
             .with_live(Live::Polite)
             .with_value("busy")
@@ -330,7 +335,12 @@ pub fn emit_loading_overlay(desc: &LoadingOverlayDesc, state: ControlState) -> W
         primitives.push(p);
     }
 
-    let mut a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Loading".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::ProgressIndicator, a11y_label, desc.rect)
         .disabled(state.disabled)
         .with_live(Live::Polite);
     if desc.active {

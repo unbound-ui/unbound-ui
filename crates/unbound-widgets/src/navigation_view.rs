@@ -2835,7 +2835,15 @@ pub fn emit_navigation_view(
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_PANE_TOGGLE_ID);
         let mut a11y = A11yNode::new(Role::Button, "Toggle navigation", toggle_r)
             .expanded(state.is_pane_open)
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                if state.is_pane_open {
+                    A11yAction::Collapse
+                } else {
+                    A11yAction::Expand
+                },
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -2945,9 +2953,19 @@ pub fn emit_navigation_view(
             }
         }
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
-        let mut a11y = A11yNode::new(Role::Search, &desc.auto_suggest_placeholder, search_r)
+        let search_label = if desc.auto_suggest_placeholder.trim().is_empty() {
+            "Search"
+        } else {
+            desc.auto_suggest_placeholder.as_str()
+        };
+        let mut a11y = A11yNode::new(Role::Search, search_label, search_r)
             .with_value(state.search_box.query())
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_placeholder(&desc.auto_suggest_placeholder)
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                A11yAction::SetValue,
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -3220,7 +3238,15 @@ pub fn emit_navigation_view(
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
         let mut a11y = A11yNode::new(Role::Button, "More", ov_btn)
             .expanded(state.overflow_menu_open)
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                if state.overflow_menu_open {
+                    A11yAction::Collapse
+                } else {
+                    A11yAction::Expand
+                },
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -3856,9 +3882,19 @@ fn emit_interactive_nav_item(
     let mut a11y = A11yNode::new(role, label, rect)
         .selected(selected)
         .with_level((depth + 1) as u32)
-        .with_actions(A11yActions::single(A11yAction::Click));
+        .with_actions(A11yActions::from_iter([
+            A11yAction::Click,
+            A11yAction::Focus,
+        ]));
     if has_children {
         a11y = a11y.expanded(is_expanded);
+        if !disabled {
+            a11y.actions.insert(if is_expanded {
+                A11yAction::Collapse
+            } else {
+                A11yAction::Expand
+            });
+        }
     }
     a11y.disabled = disabled;
     a11y.focusable = !disabled;

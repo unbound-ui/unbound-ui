@@ -1,6 +1,6 @@
 //! NotificationCenter 抽屉，聚合 Toast 历史、严重级别过滤与已读状态。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
@@ -341,7 +341,15 @@ pub fn emit_notification_center(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Region, desc.label.clone(), desc.rect).disabled(state.disabled);
+    let a11y_label = if desc.label.is_empty() {
+        "Notifications".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = A11yNode::new(Role::Region, a11y_label, desc.rect)
+        .with_live(Live::Polite)
+        .with_size_of_set(desc.items.len())
+        .disabled(state.disabled);
 
     let mut out = WidgetOutput {
         primitives,
@@ -363,7 +371,9 @@ pub fn emit_notification_center(
                 key,
                 HitRegion::new(key, CONTROL_LAYER, u32::from(desc.z) + 1, r)
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::ListItem, item.title.clone(), r).clickable(),
+                A11yNode::new(Role::ListItem, item.title.clone(), r)
+                    .clickable()
+                    .with_position_in_set(i + 1, desc.items.len()),
                 true,
             );
         }

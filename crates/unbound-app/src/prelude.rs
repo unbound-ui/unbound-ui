@@ -117,8 +117,10 @@ pub use crate::{
 };
 pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 
-pub use accesskit::Role;
-pub use unbound_a11y::{A11yAction, SemanticIntent, SemanticRegion, SemanticRegionSpace};
+pub use accesskit::{Live, Role, Toggled};
+pub use unbound_a11y::{
+    A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+};
 pub use unbound_abi::{
     Align, Dim, Display, FillColor, FlexDirection, Justify, NodeFlags, OUTLINE_Z_ELEVATED,
     OUTLINE_Z_MAX, OUTLINE_Z_NORMAL, RawNodeDesc,

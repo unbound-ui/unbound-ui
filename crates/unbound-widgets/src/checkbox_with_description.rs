@@ -3,7 +3,7 @@
 //! 对齐 DevWinUI `CheckBoxWithDescription`：左侧绘制标准复选框与勾选矢量钩，
 //! 右侧上下排列主标签与次级说明文本，并在 24 态下维持恒定图元数。
 
-use accesskit::Role;
+use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -258,7 +258,20 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::CheckBox, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some({
+            let mut node = A11yNode::new(Role::CheckBox, desc.title.clone(), desc.rect)
+                .clickable()
+                .disabled(disabled)
+                .with_toggled(if desc.checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+            if !desc.description.is_empty() {
+                node = node.with_description(desc.description.clone());
+            }
+            node
+        }),
         focusable: !disabled,
         focus_visual: (state.focus_visible && !disabled)
             .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),

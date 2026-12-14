@@ -2,8 +2,8 @@
 //!
 //! 支持组合键录制、`Escape` 取消录制、`Backspace`/`Delete` 清除绑定与单修饰键拦截。
 
-use accesskit::Role;
-use unbound_a11y::A11yNode;
+use accesskit::{Live, Role};
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{
     CommandId, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion, InputChord, InputKey,
     InputSequence, KeyChord, KeyDisplayDialect, KeyName, ShortcutConflict, ShortcutDisplaySpec,
@@ -534,9 +534,21 @@ pub fn emit_hotkey_input_with_text_ctx(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y =
-        A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
-    a11y.value = a11y_value;
+    let a11y_label = if desc.label.is_empty() {
+        "Keyboard shortcut".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::TextInput, a11y_label, desc.rect)
+        .clickable()
+        .disabled(state.disabled)
+        .with_value(a11y_value);
+    a11y.actions.insert(A11yAction::SetValue);
+    if desc.recording {
+        a11y = a11y
+            .with_description("Recording shortcut")
+            .with_live(Live::Polite);
+    }
 
     let text_input_mode = if !state.disabled && desc.recording {
         unbound_input::TextInputMode::active(false)

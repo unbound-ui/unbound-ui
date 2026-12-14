@@ -75,6 +75,10 @@ impl UiaProvider {
     pub fn new(hwnd: HWND, sender: Sender<ActionRequest>) -> Option<Self> {
         // SAFETY: 只读取窗口可见性，不触碰窗口状态。
         if unsafe { IsWindowVisible(hwnd) }.into() {
+            tracing::warn!(
+                hwnd = ?hwnd.0,
+                "UiaProvider::new skipped because target window is already visible; SubclassingAdapter must be attached before ShowWindow"
+            );
             return None;
         }
         let activated = Arc::new(AtomicBool::new(false));

@@ -602,10 +602,21 @@ pub fn emit_number_input(
                 CursorKind::ResizeEastWest
             })
     });
-    let mut a11y = A11yNode::new(Role::SpinButton, desc.label.clone(), rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Number".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::SpinButton, a11y_label, rect)
         .clickable()
-        .disabled(control.disabled);
-    a11y.value = state.format_value(desc);
+        .disabled(control.disabled)
+        .with_value(state.format_value(desc))
+        .with_numeric_value(state.value())
+        .with_numeric_range(
+            desc.min,
+            desc.max,
+            (desc.step > 0.0).then_some(desc.step),
+        );
     a11y.actions.insert(A11yAction::Increment);
     a11y.actions.insert(A11yAction::Decrement);
     a11y.actions.insert(A11yAction::SetValue);

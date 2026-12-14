@@ -514,14 +514,14 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some({
-            let mut root = A11yNode::new(Role::ListBox, "List box", rect)
+            let mut list_a11y = A11yNode::new(Role::ListBox, "List box", rect)
                 .clickable()
-                .disabled(disabled);
-            root.active_descendant = desc
-                .selected
-                .filter(|&index| index < desc.items.len())
-                .map(|index| list_box_item_node(node, index));
-            root
+                .disabled(disabled)
+                .with_size_of_set(desc.items.len());
+            if let Some(sel) = desc.selected.filter(|&index| index < desc.items.len()) {
+                list_a11y = list_a11y.with_active_descendant(list_box_item_node(node, sel));
+            }
+            list_a11y
         }),
         focusable: !disabled,
         focus_emits: (!disabled)
@@ -539,10 +539,18 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     };
 
     if !disabled {
+        let total = desc.items.len();
         for (index, label) in desc.items.iter().enumerate() {
             if let Some(row) = desc.row_rect(index) {
                 let key = list_box_item_node(node, index);
-                let mut option = A11yNode::new(Role::ListItem, label.clone(), row).clickable();
+                let item_label = if label.trim().is_empty() {
+                    format!("Item {}", index + 1)
+                } else {
+                    label.clone()
+                };
+                let mut option = A11yNode::new(Role::ListItem, item_label, row)
+                    .clickable()
+                    .with_position_in_set(index + 1, total);
                 option.selected = desc.selected == Some(index);
                 if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
                     option.description = spec.a11y_label(desc.shortcut_dialect);
@@ -716,5 +724,23 @@ mod tests {
         );
         let narrow_out = emit_list_box(1, &narrow, ControlState::default(), &mut []);
         assert_eq!(narrow_out.primitives.len(), 5);
+    }
+
+    #[test]
+    fn list_box_emits_size_of_set_pos_in_set_and_active_descendant() {
+        let mut desc = ListBoxDesc::new(
+            Rect::new(0.0, 0.0, 200.0, 140.0),
+            vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
+        );
+        desc.selected = Some(1);
+        let out = emit_list_box(99, &desc, ControlState::default(), &mut []);
+        let list = out.a11y.expect("list box a11y");
+        assert_eq!(list.role, Role::ListBox);
+        assert_eq!(list.size_of_set, Some(3));
+        assert!(list.active_descendant.is_some());
+        assert_eq!(out.sub_a11y.len(), 3);
+        assert_eq!(out.sub_a11y[1].1.pos_in_set, Some(2));
+        assert_eq!(out.sub_a11y[1].1.size_of_set, Some(3));
+        assert_eq!(list.active_descendant, Some(out.sub_a11y[1].0));
     }
 }

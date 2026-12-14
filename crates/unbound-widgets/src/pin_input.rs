@@ -1,7 +1,7 @@
 //! PinInput / OtpInput 定长分段验证码输入框，支持粘贴自动拆分。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -201,8 +201,21 @@ pub fn emit_pin_input(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Text)
     });
-    let a11y =
-        A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
+    let pin_role = if desc.masked {
+        Role::PasswordInput
+    } else {
+        Role::TextInput
+    };
+    let a11y_label = if desc.label.is_empty() {
+        "PIN code".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(pin_role, a11y_label, desc.rect)
+        .clickable()
+        .disabled(state.disabled)
+        .with_size_of_set(len);
+    a11y.actions.insert(A11yAction::SetValue);
 
     let text_input_mode = if !state.disabled {
         unbound_input::TextInputMode::active_with_cursor_area(
@@ -241,7 +254,13 @@ pub fn emit_pin_input(
                 key,
                 HitRegion::new(key, CONTROL_LAYER, u32::from(desc.z) + 1, r)
                     .with_cursor(CursorKind::Text),
-                A11yNode::new(Role::TextInput, format!("Digit {}", idx + 1), r).clickable(),
+                {
+                    let mut cell_a11y = A11yNode::new(pin_role, format!("Digit {}", idx + 1), r)
+                        .clickable()
+                        .with_position_in_set(idx + 1, len);
+                    cell_a11y.actions.insert(A11yAction::SetValue);
+                    cell_a11y
+                },
                 true,
             );
         }
