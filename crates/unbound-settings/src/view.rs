@@ -3057,7 +3057,8 @@ fn render_content_pane(
     pane_desc.min_width = Dim::px(0.0);
     pane_desc.min_height = Dim::px(0.0);
 
-    let active_page_id = settings_module_page_id(&view_state.active_module);
+    let active_page_id =
+        settings_route_page_id(&view_state.active_module, &view_state.subpage_stack);
     let projection = registry.project_sidebar(config.locale);
     let mut transition_pages: Vec<ContentPageSpec> = projection
         .entries
@@ -3108,14 +3109,8 @@ fn render_content_pane(
             });
 
             if full_page_search_active {
-                pane.page_transition_container(
-                    SETTINGS_PAGE_TRANSITION_KEY,
-                    view_state.page_transition_transform(),
-                    |trans| {
-                        render_full_page_search_results(
-                            trans, root_key, page_pad_x, config, view_state, registry, strings,
-                        );
-                    },
+                render_full_page_search_results(
+                    pane, root_key, page_pad_x, config, view_state, registry, strings,
                 );
                 return;
             }
@@ -3154,19 +3149,15 @@ fn render_content_pane(
                 host_desc,
                 |host_ui, _page_id| {
                     host_ui.unscoped(|body_ui| {
-                        body_ui.page_transition_container(
-                            SETTINGS_PAGE_TRANSITION_KEY,
-                            view_state.page_transition_transform(),
-                            |trans| {
-                                let mut scroll_desc = RawNodeDesc::container()
-                                    .column()
-                                    .width(Dim::percent(100.0))
-                                    .padding(Edges::ltrb(page_pad_x, 4.0, page_pad_x, 32.0));
-                                scroll_desc.flex_grow = 1.0;
-                                scroll_desc.min_width = Dim::px(0.0);
-                                scroll_desc.min_height = Dim::px(0.0);
+                        let mut scroll_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .padding(Edges::ltrb(page_pad_x, 4.0, page_pad_x, 32.0));
+                        scroll_desc.flex_grow = 1.0;
+                        scroll_desc.min_width = Dim::px(0.0);
+                        scroll_desc.min_height = Dim::px(0.0);
 
-                                trans.scroll_view_with_persistence(
+                        body_ui.scroll_view_with_persistence(
                                     content_scroll_id,
                                     scroll_desc,
                                     true,
@@ -3280,14 +3271,33 @@ fn render_content_pane(
                                             },
                                         );
                                     },
-                                );
-                            },
                         );
                     });
                 },
             );
         });
     });
+}
+
+/// 将设置模块与面包屑子页栈映射为 `content_transition_host` 的确定性页面 ID：
+/// - 处于模块顶层（`subpage_stack` 为空）时直接复用 [`settings_module_page_id`]，保持侧栏导航序一致；
+/// - 处于任意子页时将模块 ID 与子页路径编码为高位标签 `0x4000_0000_0000_0000` 的确定性哈希，统一承载父子页托管转场。
+fn settings_route_page_id(module_id: &SettingsModuleId, subpage_stack: &[String]) -> u64 {
+    let base = settings_module_page_id(module_id);
+    if subpage_stack.is_empty() {
+        return base;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ base;
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+    for seg in subpage_stack {
+        hash ^= 0xFF;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        for byte in seg.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    0x4000_0000_0000_0000 | (hash & 0x3FFF_FFFF_FFFF_FFFF)
 }
 
 /// 将设置模块标识映射为确定性内容切换页面 ID（内置模块 `1..=8`，自定义模块高位 FNV-1a 哈希）。

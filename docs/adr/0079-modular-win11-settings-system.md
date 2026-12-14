@@ -20,7 +20,7 @@
 建立五层协同的框架级模块化设置系统：
 
 1. **偏好模型下沉至 `unbound-theme`（`settings_model`）**
-   - 统一 `ThemePreference`（`System` / `Light` / `Dark` / `HighContrast`）及三态循环 `cycle_three_state()`（浅色 → 深色 → 跟随系统）。
+   - 统一 `ThemePreference`（`System` / `Light` / `Dark` / `HighContrast`），提供三态循环 `cycle_three_state()`（浅色 → 深色 → 跟随系统）与四态循环 `cycle_four_state()`（浅色 → 深色 → 跟随系统 → 高对比度 → 浅色，关联 #1703 / #1725）。
    - 定义 Win11 48 色强调色板（`WIN11_ACCENT_PALETTE`）与 24 色纯色背景板（`WIN11_SOLID_BACKGROUND_PALETTE`）。
    - 定义 `BackgroundSettings`（`BackgroundMode::{FollowDesktop, Picture, SolidColor, Slideshow}`、`BackgroundFit::{Fill, Fit, Stretch, Tile, Center, Span}`、最近使用图像历史、不透明度与 `scrim_strength`）及明暗可读性薄纱计算函数 `compute_readability_scrim`。
    - 定义 `FontSettings`、`MotionSettings` / `ReducedMotionMode`，并将 `ZoomLayers` 应用缩放上限扩展至 `5.0`（`25%..=500%`）。
@@ -30,7 +30,7 @@
    - 扩展 `PlatformEvent` 增加 `SystemAccentChanged`、`TransparencyChanged`、`WallpaperChanged`，在 Windows `WM_SETTINGCHANGE` / `SPI_SETDESKWALLPAPER` 与 Linux `xdg-desktop-portal` 信号变更时去重推送。
 
 3. **Win11 专属设置控件（`unbound-widgets`）**
-   - 新增 `SettingsPreviewCardDesc`（微型桌面与窗口实时预览卡，复用 `compute_readability_scrim`，无循环贴点）与 `ThemeModeToggleDesc`（标题栏/工具栏通用三态明暗切换按钮，太阳 / 月亮 / 跟随系统三态循环）。
+   - 新增 `SettingsPreviewCardDesc`（微型桌面与窗口实时预览卡，复用 `compute_readability_scrim`，无循环贴点）与 `ThemeModeToggleDesc`（标题栏/工具栏通用明暗切换按钮，默认三态循环，支持经 `.with_include_high_contrast(true)` 开启含高对比度的四态循环）。
 
 4. **模块化核心引擎与声明式视图（`unbound-app::settings_system`）**
    - **纯数据 + 零磁盘 I/O（遵守 ADR-0062）**：`SettingsState` 完整支持 `Serialize`/`Deserialize`/`Default`，所有滚动容器显式声明 `ScrollPersistence::Persist(PersistKey)`；变更通过强类型 `SettingsEvent` 派发给宿主持久化或走业务命令表，浏览文件/相册仅发射请求事件由宿主异步唤起系统对话框。

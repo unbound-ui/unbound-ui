@@ -14,8 +14,8 @@ use unbound_theme::{
     MotionSettings, SurfaceStyle, ThemePreference,
 };
 use unbound_widgets::{
-    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, PersistKey,
-    ReorderableListController, ScrollPersistence, ScrollableArea, TransitionMode,
+    PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
+    ScrollPersistence, ScrollableArea, TransitionMode,
 };
 
 use unbound_app::prompt_decisions::PromptSuppressionScope;
@@ -273,7 +273,7 @@ pub struct SettingsViewState {
     pub content_scroll: ScrollableArea,
     /// 全页搜索结果面板滚动区（显式声明 ADR-0062 持久化键）。
     pub search_results_scroll: ScrollableArea,
-    /// 内置页面/子页切换轻量转场状态机（搭配 `ViewBuilder::page_transition_container`）。
+    /// 历史页面转场状态机字段（保留以维持下游结构体兼容；内容区转场现由 `content_transition_host` 统一自动托管）。
     pub page_transition: PageTransitionState,
     /// 标记已请求清空搜索框文本，待下一帧 `sync_text_inputs` 同步回写 `WidgetStateStore`。
     pub(crate) search_clear_pending: bool,
@@ -371,7 +371,8 @@ impl SettingsViewState {
         compute_settings_route_id(&self.active_module, &self.subpage_stack)
     }
 
-    /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶），并触发 `DrillIn` 转场。
+    /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）；
+    /// 页面转场由 `content_transition_host` 基于路由 `active_page_id` 自动托管。
     pub fn push_subpage(&mut self, subpage_id: impl Into<String>) {
         let id = subpage_id.into();
         let trimmed = id.trim();
@@ -382,14 +383,11 @@ impl SettingsViewState {
             return;
         }
         self.subpage_stack.push(trimmed.to_owned());
-        self.trigger_page_transition(NavigationTransitionInfo::DrillIn);
     }
 
-    /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`，否则触发 `DrillOut` 转场。
+    /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`。
     pub fn pop_subpage(&mut self) -> Option<String> {
-        let popped = self.subpage_stack.pop()?;
-        self.trigger_page_transition(NavigationTransitionInfo::DrillOut);
-        Some(popped)
+        self.subpage_stack.pop()
     }
 
     /// 返回当前所处的最深层子页面标识（若位于模块根页则返回 `None`）。
@@ -400,17 +398,16 @@ impl SettingsViewState {
 
     /// 沿面包屑段索引回退至目标层级：`0` 表示返回当前模块根页，`k` 表示保留前 `k` 层子页。
     ///
-    /// 若层级确实发生回退则返回 `true` 并触发 `DrillOut` 转场；否则返回 `false`。
+    /// 若层级确实发生回退则返回 `true`；否则返回 `false`。
     pub fn navigate_to_breadcrumb(&mut self, segment_index: usize) -> bool {
         if segment_index >= self.subpage_stack.len() {
             return false;
         }
         self.subpage_stack.truncate(segment_index);
-        self.trigger_page_transition(NavigationTransitionInfo::DrillOut);
         true
     }
 
-    /// 导航至指定模块及可选子页面，自动重置原有面包屑栈并触发对应页面转场。
+    /// 导航至指定模块及可选子页面，自动重置原有面包屑栈。
     pub fn navigate_to(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
@@ -420,8 +417,6 @@ impl SettingsViewState {
         let target_subpage = subpage_id
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let same_module = self.active_module == target_module;
-        let prev_depth = self.subpage_stack.len();
 
         self.active_module = target_module;
         self.subpage_stack.clear();
@@ -429,18 +424,6 @@ impl SettingsViewState {
         if let Some(subpage) = target_subpage {
             self.subpage_stack.push(subpage);
         }
-
-        let next_depth = self.subpage_stack.len();
-        let info = if !same_module {
-            NavigationTransitionInfo::Entrance
-        } else if next_depth > prev_depth {
-            NavigationTransitionInfo::DrillIn
-        } else if next_depth < prev_depth {
-            NavigationTransitionInfo::DrillOut
-        } else {
-            NavigationTransitionInfo::Entrance
-        };
-        self.trigger_page_transition(info);
     }
 
     /// 清空全局搜索查询、重置键盘高亮索引并收起搜索浮层，同时标记同步清空输入框缓冲。
@@ -458,30 +441,20 @@ impl SettingsViewState {
         self.clear_search();
     }
 
-    /// 推进内置页面转场动画时钟（秒）；动画进行中返回 `true`。
-    pub fn tick_page_transition(&mut self, dt_s: f32) -> bool {
-        self.page_transition.tick(dt_s)
+    /// 兼容存根：设置内容区转场现已由 `content_transition_host` 统一自动托管，无需宿主手动推进时钟，恒返回 `false`。
+    pub fn tick_page_transition(&mut self, _dt_s: f32) -> bool {
+        false
     }
 
-    /// 按显式 [`MotionPolicy`] 推进内置页面转场动画时钟（秒）；动画进行中返回 `true`。
-    pub fn tick_page_transition_with_policy(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
-        self.page_transition.tick_with_policy(dt_s, policy)
+    /// 兼容存根：设置内容区转场现已由 `content_transition_host` 统一自动托管，无需宿主手动推进时钟，恒返回 `false`。
+    pub fn tick_page_transition_with_policy(&mut self, _dt_s: f32, _policy: MotionPolicy) -> bool {
+        false
     }
 
-    /// 采样当前帧页面转场容器变换参数（静止时返回恒等变换，零额外绘制开销）。
+    /// 兼容存根：恒返回静止恒等变换（内容区转场由 `content_transition_host` 统一托管）。
     #[must_use]
     pub fn page_transition_transform(&self) -> PageTransitionTransform {
         self.page_transition.current_transform()
-    }
-
-    fn trigger_page_transition(&mut self, info: NavigationTransitionInfo) {
-        let next_route_id = self.current_route_id();
-        self.page_transition.navigate_with_mode(
-            next_route_id,
-            info,
-            TransitionMode::SingleEnter,
-            false,
-        );
     }
 
     /// 切换指定折叠卡片的展开状态，返回切换后是否处于展开态。
