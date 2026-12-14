@@ -316,7 +316,12 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     rt.pointer_move(start);
     stack.set_hovered(toast_rect.contains_point(start));
     assert!(stack.paused());
-    assert!(stack.tick(2000.0, false).expired.is_empty());
+    assert!(
+        stack
+            .tick(2000.0, unbound_anim::MotionPolicy::normal())
+            .expired
+            .is_empty()
+    );
 
     // 2. 拖选 Toast 文本并移走指针：非空选区存在期间仍保持暂停。
     drag_select(&mut rt, start, end);
@@ -327,7 +332,12 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     assert!(!stack.hovered());
     assert!(stack.selection_active());
     assert!(stack.paused());
-    assert!(stack.tick(3000.0, false).expired.is_empty());
+    assert!(
+        stack
+            .tick(3000.0, unbound_anim::MotionPolicy::normal())
+            .expired
+            .is_empty()
+    );
 
     // 3. 按 Escape 清空选区后，倒计时恢复并进入退场动画，弹簧收敛后移出。
     rt.dispatch(AppEvent::Key {
@@ -339,12 +349,18 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     stack.set_selection_active(rt.widget_has_active_text_selection(TOAST_KEY));
     assert!(!stack.selection_active());
     assert!(!stack.paused());
-    let mut expired = stack.tick(1200.0, false).expired;
+    let mut expired = stack
+        .tick(1200.0, unbound_anim::MotionPolicy::normal())
+        .expired;
     for _ in 0..120 {
         if !expired.is_empty() {
             break;
         }
-        expired.extend(stack.tick(16.0, false).expired);
+        expired.extend(
+            stack
+                .tick(16.0, unbound_anim::MotionPolicy::normal())
+                .expired,
+        );
     }
     assert_eq!(expired, vec![101]);
     assert!(stack.is_empty());

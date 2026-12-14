@@ -10,6 +10,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
 use unbound_math::{Rect, Vec2};
@@ -333,7 +334,7 @@ impl Viewport2DController {
         screen_anchor: Vec2,
         viewport_rect: Rect,
         target_zoom: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         let safe_zoom = if target_zoom.is_finite() {
             target_zoom.clamp(self.min_zoom, self.max_zoom)
@@ -355,7 +356,7 @@ impl Viewport2DController {
             target_center,
             safe_zoom,
             VIEWPORT_2D_TRANSITION_SECS,
-            reduced_motion,
+            policy,
         );
     }
 
@@ -365,7 +366,7 @@ impl Viewport2DController {
         screen_anchor: Vec2,
         viewport_rect: Rect,
         factor: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
@@ -375,7 +376,7 @@ impl Viewport2DController {
             screen_anchor,
             viewport_rect,
             base_zoom * factor,
-            reduced_motion,
+            policy,
         );
     }
 
@@ -450,7 +451,7 @@ impl Viewport2DController {
         &mut self,
         cursor_in_viewport: Vec2,
         viewport_rect: Rect,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) -> bool {
         if let Some(snapshot) = self.saved_100_snapshot.take() {
             self.rotation_deg = snapshot.rotation_deg;
@@ -461,7 +462,7 @@ impl Viewport2DController {
                 snapshot.center,
                 snapshot.zoom,
                 VIEWPORT_2D_TRANSITION_SECS,
-                reduced_motion,
+                policy,
             );
             return false;
         }
@@ -488,13 +489,13 @@ impl Viewport2DController {
             target_center,
             1.0,
             VIEWPORT_2D_TRANSITION_SECS,
-            reduced_motion,
+            policy,
         );
         true
     }
 
     /// 将内容自适应（Contain 或 Cover）对齐至视口中心。
-    pub fn fit_to_viewport(&mut self, viewport_rect: Rect, cover: bool, reduced_motion: bool) {
+    pub fn fit_to_viewport(&mut self, viewport_rect: Rect, cover: bool, policy: MotionPolicy) {
         let rad = self.rotation_deg.to_radians();
         let c = rad.cos().abs();
         let s = rad.sin().abs();
@@ -514,22 +515,23 @@ impl Viewport2DController {
             Vec2::ZERO,
             fit_zoom,
             VIEWPORT_2D_TRANSITION_SECS,
-            reduced_motion,
+            policy,
         );
     }
 
-    /// 推进活跃阻尼动画；返回本帧是否发生了相机状态变化。
-    pub fn step(&mut self, dt_sec: f32, reduced_motion: bool) -> bool {
+    /// 按 `MotionCategory::Movement` 推进活跃阻尼动画；返回本帧是否发生了相机状态变化。
+    pub fn step(&mut self, dt_sec: f32, policy: MotionPolicy) -> bool {
         let Some(mut t) = self.transition else {
             return false;
         };
-        if reduced_motion {
+        if policy.should_snap_for(MotionCategory::Movement, false) {
             self.center = t.target_center;
             self.zoom = t.target_zoom;
             self.transition = None;
             return true;
         }
-        let (center, zoom, done) = t.step(dt_sec);
+        let eff_dt = policy.effective_dt_for(MotionCategory::Movement, dt_sec);
+        let (center, zoom, done) = t.step(eff_dt);
         self.center = center;
         self.zoom = zoom;
         self.transition = if done { None } else { Some(t) };
@@ -550,13 +552,16 @@ impl Viewport2DController {
         target_center: Vec2,
         target_zoom: f32,
         duration_secs: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         let safe_zoom = target_zoom.clamp(self.min_zoom, self.max_zoom);
         let close_pos = (self.center.x - target_center.x).abs() <= 0.25
             && (self.center.y - target_center.y).abs() <= 0.25;
         let close_zoom = (self.zoom - safe_zoom).abs() <= 1e-4 * safe_zoom.max(1.0);
-        if reduced_motion || duration_secs <= 1e-4 || (close_pos && close_zoom) {
+        if policy.should_snap_for(MotionCategory::Movement, false)
+            || duration_secs <= 1e-4
+            || (close_pos && close_zoom)
+        {
             self.center = target_center;
             self.zoom = safe_zoom;
             self.transition = None;

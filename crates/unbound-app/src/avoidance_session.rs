@@ -701,9 +701,12 @@ impl AvoidanceSession {
         let solution = AvoidanceSolution {
             items: filtered_items,
         };
-        let animating = self
-            .animator
-            .step(&solution, dt_sec, reduced_motion, self.resizing);
+        let policy = if reduced_motion {
+            unbound_anim::MotionPolicy::reduced()
+        } else {
+            unbound_anim::MotionPolicy::normal()
+        };
+        let animating = self.animator.step(&solution, dt_sec, policy, self.resizing);
 
         AvoidanceSessionOutput {
             solution,

@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::{Spring, SpringPreset};
+use unbound_anim::{MotionCategory, MotionPolicy, Spring, SpringPreset};
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
@@ -322,9 +322,14 @@ impl AccordionState {
 
     /// 步进所有弹簧。返回是否仍有内容区在运动。
     pub fn advance(&mut self, dt: f32) -> bool {
+        self.advance_with_policy(dt, MotionPolicy::normal())
+    }
+
+    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 步进所有弹簧；返回是否仍有内容区在运动。
+    pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let mut moving = false;
         for spring in &mut self.heights {
-            moving |= spring.step(dt);
+            moving |= spring.step_with_category(dt, policy, MotionCategory::Movement);
         }
         moving
     }

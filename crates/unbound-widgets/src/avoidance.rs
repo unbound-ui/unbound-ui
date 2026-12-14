@@ -19,6 +19,8 @@
 
 use std::collections::HashMap;
 
+use unbound_anim::{MotionCategory, MotionPolicy};
+
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -658,14 +660,14 @@ impl AvoidanceRectAnimator {
         }
     }
 
-    /// 使用最新求解结果步进平滑矩形，返回是否仍有未收敛动画需要继续重绘。
+    /// 使用最新求解结果按 `MotionCategory::Movement` 步进平滑矩形，返回是否仍有未收敛动画需要继续重绘。
     ///
-    /// 当 `reduced_motion` 或 `snap_immediately` 为 `true` 时直接瞬切至目标矩形并返回 `false`。
+    /// 当 `Movement` 分类瞬切或 `snap_immediately` 为 `true` 时直接瞬切至目标矩形并返回 `false`。
     pub fn step(
         &mut self,
         solution: &AvoidanceSolution,
         dt_sec: f32,
-        reduced_motion: bool,
+        policy: MotionPolicy,
         snap_immediately: bool,
     ) -> bool {
         let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
@@ -682,11 +684,16 @@ impl AvoidanceRectAnimator {
                 .any(|item| item.id == *id && !item.is_suspended())
         });
 
-        let snap = reduced_motion || snap_immediately || dt <= 0.0;
+        let snap = snap_immediately
+            || policy.should_snap_for(MotionCategory::Movement, false)
+            || dt <= 0.0;
+        let eff_dt = policy.effective_dt_for(MotionCategory::Movement, dt);
         let alpha = if snap {
             1.0
+        } else if eff_dt <= 0.0 {
+            0.0
         } else {
-            1.0 - (-dt * self.speed).exp()
+            1.0 - (-eff_dt * self.speed).exp()
         };
 
         let mut animating = false;
@@ -722,7 +729,7 @@ impl AvoidanceRectAnimator {
 
     /// 立即将全部活跃节点瞬切至本次求解结果（无过渡动画）。
     pub fn snap_all(&mut self, solution: &AvoidanceSolution) {
-        let _ = self.step(solution, 0.0, false, true);
+        let _ = self.step(solution, 0.0, MotionPolicy::normal(), true);
     }
 
     /// 查询指定节点当前平滑后的渲染矩形。
@@ -2401,6 +2408,7 @@ mod tests {
         conflicts_with_gap, fits_inside_safe_area, overlap_area, overlap_area_with_gap,
         solve_drag_constraint,
     };
+    use unbound_anim::MotionPolicy;
     use unbound_math::{Rect, Vec2};
 
     #[test]
@@ -2726,11 +2734,11 @@ mod tests {
 
         let mut anim = AvoidanceRectAnimator::default();
         // 初始帧直接落定完整矩形。
-        assert!(!anim.step(&full_sol, 0.016, false, false));
+        assert!(!anim.step(&full_sol, 0.016, MotionPolicy::normal(), false));
         assert_eq!(anim.rect_of(2), Some(desired));
 
         // 障碍物出现后触发位移与高度压缩，中间帧同时插值 origin 与 size。
-        let still_animating = anim.step(&shrunk_sol, 0.016, false, false);
+        let still_animating = anim.step(&shrunk_sol, 0.016, MotionPolicy::normal(), false);
         assert!(still_animating);
         let mid = anim.rect_of(2).expect("animated rect present");
         let target = shrunk_sol.rect_of(2).expect("target rect present");
@@ -2738,11 +2746,11 @@ mod tests {
         assert!(mid.origin.y < desired.origin.y && mid.origin.y > target.origin.y);
 
         // snap_immediately 瞬切至目标矩形。
-        assert!(!anim.step(&shrunk_sol, 0.016, false, true));
+        assert!(!anim.step(&shrunk_sol, 0.016, MotionPolicy::normal(), true));
         assert_eq!(anim.rect_of(2), Some(target));
 
         // reduced_motion 同样瞬切恢复。
-        assert!(!anim.step(&full_sol, 0.016, true, false));
+        assert!(!anim.step(&full_sol, 0.016, MotionPolicy::reduced(), false));
         assert_eq!(anim.rect_of(2), Some(desired));
     }
 

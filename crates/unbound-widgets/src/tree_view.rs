@@ -1638,7 +1638,8 @@ impl TreeViewState {
         dt: f32,
         policy: MotionPolicy,
     ) -> bool {
-        let scroll_moving = self.advance(desc, dt);
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let scroll_moving = self.scroll.step_with_policy(&scroll_desc, dt, policy);
         let chevron_needs_paint = self.step_chevron_animations(dt, policy);
         scroll_moving || chevron_needs_paint
     }

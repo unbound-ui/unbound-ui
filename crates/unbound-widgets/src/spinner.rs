@@ -2,7 +2,7 @@
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
-use unbound_anim::MotionPolicy;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -186,16 +186,16 @@ impl SpinnerState {
         };
     }
 
-    /// 按时间增量与动效策略推进自驱旋转相位（ADR-0107 `UiWidget` 生命周期接口）。
+    /// 按时间增量与动效策略推进自驱旋转相位（ADR-0107 `UiWidget` 生命周期接口，归属 `MotionCategory::Decorative`）。
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if policy.reduced_motion {
+        if policy.should_snap_for(MotionCategory::Decorative, false) {
             if self.phase.abs() > f32::EPSILON {
                 self.phase = 0.0;
                 return WidgetTickOutcome::repaint_once();
             }
             return WidgetTickOutcome::IDLE;
         }
-        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+        let effective_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
         let changed = if effective_dt > 0.0 {
             self.phase = (self.phase + effective_dt * SPINNER_ROTATIONS_PER_SEC).rem_euclid(1.0);
             true
@@ -209,12 +209,12 @@ impl SpinnerState {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进加载环相位；隐藏或开启减弱动效后返回 `false` 以回落休眠。
+    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Decorative` 推进加载环相位；禁用装饰动效后返回 `false` 停止 Tier 2 连续保活。
     pub fn tick_with_policy(&mut self, dt: f32, active: bool, policy: MotionPolicy) -> bool {
-        if !active || policy.reduced_motion {
+        if !active || policy.should_snap_for(MotionCategory::Decorative, false) {
             return false;
         }
-        let scaled_dt = policy.effective_dt(dt);
+        let scaled_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
         if scaled_dt <= 0.0 {
             return false;
         }

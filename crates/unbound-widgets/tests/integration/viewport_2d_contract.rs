@@ -1,5 +1,6 @@
 //! 通用 2D 交互式视口控制器与旋转感知小地图数学/交互契约测试。
 
+use unbound_anim::MotionPolicy;
 use unbound_gpu::data::{PrimFlags, PrimType};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
@@ -25,7 +26,7 @@ fn cursor_anchored_zoom_has_zero_drift_across_rotations_flips_and_damped_steps()
                 ctrl.flip_y = fy;
 
                 let world_before = ctrl.screen_to_world(cursor, vp);
-                ctrl.set_zoom_at_cursor(cursor, vp, 3.2, true);
+                ctrl.set_zoom_at_cursor(cursor, vp, 3.2, MotionPolicy::reduced());
                 let screen_after = ctrl.world_to_screen(world_before, vp);
                 assert!(
                     (screen_after.x - cursor.x).abs() < 1e-2
@@ -42,10 +43,10 @@ fn cursor_anchored_zoom_has_zero_drift_across_rotations_flips_and_damped_steps()
                 damped.flip_y = fy;
 
                 let world_damped_before = damped.screen_to_world(cursor, vp);
-                damped.zoom_by_factor_at_cursor(cursor, vp, 4.0, false);
+                damped.zoom_by_factor_at_cursor(cursor, vp, 4.0, MotionPolicy::normal());
                 assert!(damped.is_animating());
                 for _ in 0..30 {
-                    damped.step(0.01, false);
+                    damped.step(0.01, MotionPolicy::normal());
                 }
                 assert!(!damped.is_animating());
                 let screen_damped_after = damped.world_to_screen(world_damped_before, vp);
@@ -80,7 +81,7 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
                 let world_before = ctrl.screen_to_world(cursor, vp);
 
                 // 首次触发进入 1:1
-                assert!(ctrl.toggle_one_to_one(cursor, vp, true));
+                assert!(ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
                 assert!(ctrl.is_one_to_one_active());
                 assert!((ctrl.zoom - 1.0).abs() < 1e-5);
                 assert!(!ctrl.fit_mode);
@@ -91,7 +92,7 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
                 );
 
                 // 二次触发精准还原
-                assert!(!ctrl.toggle_one_to_one(cursor, vp, true));
+                assert!(!ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
                 assert!(!ctrl.is_one_to_one_active());
                 assert!((ctrl.zoom - orig_zoom).abs() < 1e-5);
                 assert!((ctrl.center.x - orig_center.x).abs() < 1e-2);
@@ -104,7 +105,7 @@ fn one_to_one_toggle_is_reversible_with_zero_cursor_drift_and_invalidation() {
     // 用户主动拖拽平移应作废 1:1 快照
     let mut ctrl = Viewport2DController::new(Vec2::new(2000.0, 2000.0));
     ctrl.zoom = 0.5;
-    assert!(ctrl.toggle_one_to_one(cursor, vp, true));
+    assert!(ctrl.toggle_one_to_one(cursor, vp, MotionPolicy::reduced()));
     assert!(ctrl.is_one_to_one_active());
     ctrl.begin_pan(Vec2::new(100.0, 100.0));
     assert!(ctrl.update_pan(Vec2::new(140.0, 120.0)));

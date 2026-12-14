@@ -10,6 +10,7 @@
 //! [`emit_toast`] 仅依据条目当前状态直接向 [`WidgetOutput::overlays`] 发射顶层 [`OverlaySurface::toast`] 浮卡。
 
 use unbound_a11y::A11yNode;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
@@ -990,12 +991,13 @@ impl ToastStack {
     }
 
     /// 同步变高堆叠的新槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
-    pub fn sync_layout_targets(&mut self, slots: &[Rect], reduced_motion: bool) {
+    pub fn sync_layout_targets(&mut self, slots: &[Rect], policy: MotionPolicy) {
+        let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
         for (entry, slot) in self.entries.iter_mut().zip(slots.iter()) {
             if let Some(prev_y) = entry.last_slot_y {
                 let delta = prev_y - slot.origin.y;
                 if delta.abs() > f32::EPSILON {
-                    if reduced_motion {
+                    if snap_move {
                         entry.layout_y_spring.value = 0.0;
                         entry.layout_y_spring.velocity = 0.0;
                     } else {
@@ -1008,12 +1010,14 @@ impl ToastStack {
         }
     }
 
-    /// 将所有时钟推进 `dt_ms` 毫秒，驱动入场/退场/重排弹簧，并在退场弹簧收敛后移出条目。
-    ///
-    /// 当 `reduced_motion == true` 时抑制所有位移与重排动画，不透明度直接快切至目标值。
-    pub fn tick(&mut self, dt_ms: f32, reduced_motion: bool) -> ToastTick {
+    /// 将所有时钟推进 `dt_ms` 毫秒，按 `SurfaceFade` 驱动不透明度弹簧、按 `Movement` 驱动位移/重排弹簧，并在退场收敛后移出条目。
+    pub fn tick(&mut self, dt_ms: f32, policy: MotionPolicy) -> ToastTick {
         let dt = dt_ms.max(0.0);
         let dt_s = dt / 1000.0;
+        let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
+        let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
+        let fade_dt_s = policy.effective_dt_for(MotionCategory::SurfaceFade, dt_s);
+        let move_dt_s = policy.effective_dt_for(MotionCategory::Movement, dt_s);
 
         if !self.paused() {
             for entry in &mut self.entries {
@@ -1029,29 +1033,33 @@ impl ToastStack {
 
         let mut animating = false;
         for entry in &mut self.entries {
-            if reduced_motion {
+            if snap_move {
                 entry.y_spring.value = 0.0;
                 entry.y_spring.velocity = 0.0;
                 entry.y_spring.target = 0.0;
                 entry.layout_y_spring.value = 0.0;
                 entry.layout_y_spring.velocity = 0.0;
                 entry.layout_y_spring.target = 0.0;
+            } else {
+                if entry.y_spring.step(move_dt_s) {
+                    animating = true;
+                }
+                if entry.layout_y_spring.step(move_dt_s) {
+                    animating = true;
+                }
+                if !entry.y_spring.settled() || !entry.layout_y_spring.settled() {
+                    animating = true;
+                }
+            }
+
+            if snap_fade {
                 entry.opacity_spring.value = entry.opacity_spring.target;
                 entry.opacity_spring.velocity = 0.0;
             } else {
-                if entry.y_spring.step(dt_s) {
+                if entry.opacity_spring.step(fade_dt_s) {
                     animating = true;
                 }
-                if entry.opacity_spring.step(dt_s) {
-                    animating = true;
-                }
-                if entry.layout_y_spring.step(dt_s) {
-                    animating = true;
-                }
-                if !entry.y_spring.settled()
-                    || !entry.opacity_spring.settled()
-                    || !entry.layout_y_spring.settled()
-                {
+                if !entry.opacity_spring.settled() {
                     animating = true;
                 }
             }
@@ -1060,14 +1068,13 @@ impl ToastStack {
         let mut expired = Vec::new();
         for entry in &self.entries {
             if entry.is_dismissing() {
-                let done = if reduced_motion {
+                let fade_done = if snap_fade {
                     entry.opacity_spring.value <= 0.01
                 } else {
-                    entry.opacity_spring.settled()
-                        && entry.opacity_spring.value <= 0.01
-                        && entry.y_spring.settled()
+                    entry.opacity_spring.settled() && entry.opacity_spring.value <= 0.01
                 };
-                if done {
+                let move_done = snap_move || entry.y_spring.settled();
+                if fade_done && move_done {
                     expired.push(entry.id);
                 }
             }
@@ -1655,12 +1662,12 @@ mod tests {
         stack.push(t);
 
         // 尚未到期。
-        let first = stack.tick(60.0, false);
+        let first = stack.tick(60.0, MotionPolicy::normal());
         assert!(first.expired.is_empty());
         assert!(!stack.entry(7).unwrap().is_dismissing());
 
         // 到期后进入 Dismissing 而非立即蒸发。
-        let trigger = stack.tick(60.0, false);
+        let trigger = stack.tick(60.0, MotionPolicy::normal());
         assert!(trigger.expired.is_empty());
         assert!(trigger.animating);
         let dismissing = stack.entry(7).expect("toast stays during exit fade");
@@ -1671,7 +1678,7 @@ mod tests {
         // 推进至退场弹簧完全收敛后移出并回报 expired。
         let mut dropped = Vec::new();
         for _ in 0..120 {
-            dropped.extend(stack.tick(16.0, false).expired);
+            dropped.extend(stack.tick(16.0, MotionPolicy::normal()).expired);
             if !dropped.is_empty() {
                 break;
             }
@@ -1685,13 +1692,13 @@ mod tests {
         let mut stack = ToastStack::new();
         stack.push(entry(9).with_duration(100.0));
 
-        let tick1 = stack.tick(16.0, true);
+        let tick1 = stack.tick(16.0, MotionPolicy::reduced());
         assert!(!tick1.animating);
         let item = stack.entry(9).unwrap();
         assert_eq!(item.y_spring.value, 0.0);
         assert_eq!(item.opacity_spring.value, 1.0);
 
-        let tick2 = stack.tick(100.0, true);
+        let tick2 = stack.tick(100.0, MotionPolicy::reduced());
         assert_eq!(tick2.expired, vec![9]);
         assert!(stack.is_empty());
     }
@@ -1702,17 +1709,17 @@ mod tests {
         stack.push(entry(7).with_duration(100.0));
         assert!(stack.set_hovered(true));
         assert!(stack.paused());
-        assert!(stack.tick(500.0, true).expired.is_empty());
+        assert!(stack.tick(500.0, MotionPolicy::reduced()).expired.is_empty());
         assert_eq!(stack.entry(7).unwrap().remaining_ms, 100.0);
         stack.set_hovered(false);
-        assert_eq!(stack.tick(500.0, true).expired, vec![7]);
+        assert_eq!(stack.tick(500.0, MotionPolicy::reduced()).expired, vec![7]);
     }
 
     #[test]
     fn a_persistent_toast_never_expires() {
         let mut stack = ToastStack::new();
         stack.push(entry(3).persistent());
-        assert!(stack.tick(60_000.0, true).expired.is_empty());
+        assert!(stack.tick(60_000.0, MotionPolicy::reduced()).expired.is_empty());
         assert!(stack.entry(3).unwrap().is_persistent());
     }
 
@@ -1739,7 +1746,7 @@ mod tests {
     fn dedup_merges_count_and_refreshes_countdown() {
         let mut stack = ToastStack::new().with_dedup_by_content(true);
         stack.push(entry(1).with_duration(1000.0));
-        let _ = stack.tick(600.0, true);
+        let _ = stack.tick(600.0, MotionPolicy::reduced());
         assert_eq!(stack.entry(1).unwrap().remaining_ms, 400.0);
 
         // 内容重复合并：数量不变，计数增至 2，倒计时重置，标题带 (×2)。
@@ -1773,16 +1780,16 @@ mod tests {
         stack.push(entry(2));
         let layout = ToastLayout::new(Rect::new(0.0, 0.0, 1280.0, 720.0), 320.0);
         let initial_slots = layout.slots_for_heights(&[48.0, 72.0]);
-        stack.sync_layout_targets(&initial_slots, false);
+        stack.sync_layout_targets(&initial_slots, MotionPolicy::normal());
         assert_eq!(stack.entries()[1].layout_y_spring.value, 0.0);
 
         // 第一条变高后第二条向上平移，差值应注入 layout_y_spring。
         let expanded_slots = layout.slots_for_heights(&[96.0, 72.0]);
-        stack.sync_layout_targets(&expanded_slots, false);
+        stack.sync_layout_targets(&expanded_slots, MotionPolicy::normal());
         assert!(stack.entries()[1].layout_y_spring.value > 40.0);
 
         for _ in 0..180 {
-            let _ = stack.tick(16.0, false);
+            let _ = stack.tick(16.0, MotionPolicy::normal());
         }
         assert!(stack.entries()[1].layout_y_spring.settled());
         assert_eq!(stack.entries()[1].layout_y_spring.value, 0.0);
@@ -1992,17 +1999,17 @@ mod tests {
 
         assert!(stack.set_selection_active(true));
         assert!(stack.paused());
-        assert!(stack.tick(2500.0, true).expired.is_empty());
+        assert!(stack.tick(2500.0, MotionPolicy::reduced()).expired.is_empty());
         assert_eq!(stack.entry(7).unwrap().remaining_ms, 1000.0);
 
         assert!(stack.set_hovered(true));
         assert!(stack.set_hovered(false));
         assert!(stack.paused());
-        assert!(stack.tick(2500.0, true).expired.is_empty());
+        assert!(stack.tick(2500.0, MotionPolicy::reduced()).expired.is_empty());
 
         assert!(stack.set_selection_active(false));
         assert!(!stack.paused());
-        assert_eq!(stack.tick(1000.0, true).expired, vec![7]);
+        assert_eq!(stack.tick(1000.0, MotionPolicy::reduced()).expired, vec![7]);
         assert!(stack.is_empty());
     }
 

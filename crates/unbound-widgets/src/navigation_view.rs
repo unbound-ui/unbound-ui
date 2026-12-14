@@ -14,7 +14,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
-use unbound_anim::{MotionPolicy, Spring, SpringPreset};
+use unbound_anim::{MotionCategory, MotionPolicy, Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{DuotonePreset, FluentColorIcon, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -810,10 +810,10 @@ impl NavigationViewState {
         self.motion_policy
     }
 
-    /// 设置全局 [`MotionPolicy`]；开启减弱动效时立即吸附所有弹簧至终态。
+    /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附所有弹簧至终态。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy, desc: &NavigationViewDesc) {
-        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if self.motion_policy.reduced_motion {
+        self.motion_policy = policy;
+        if self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             self.snap_animations(desc);
         }
     }
@@ -847,8 +847,7 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         policy: MotionPolicy,
     ) -> bool {
-        let normalized = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if !self.animations_enabled || normalized.reduced_motion {
+        if !self.animations_enabled || policy.should_snap_for(MotionCategory::Movement, false) {
             self.snap_animations(desc);
             let mut timer_active = false;
             if self.scrollbar_recent_scroll_timer > 0.0
@@ -878,10 +877,18 @@ impl NavigationViewState {
             }
             self.indicator_len_spring.set_target(target_len);
         }
-        let a = self.pane_width_spring.step_with_policy(dt, normalized);
-        let b = self.indicator_pos_spring.step_with_policy(dt, normalized);
-        let c = self.indicator_len_spring.step_with_policy(dt, normalized);
-        let d = self.overlay_progress_spring.step_with_policy(dt, normalized);
+        let a = self
+            .pane_width_spring
+            .step_with_category(dt, policy, MotionCategory::Movement);
+        let b = self
+            .indicator_pos_spring
+            .step_with_category(dt, policy, MotionCategory::Movement);
+        let c = self
+            .indicator_len_spring
+            .step_with_category(dt, policy, MotionCategory::Movement);
+        let d = self
+            .overlay_progress_spring
+            .step_with_category(dt, policy, MotionCategory::Movement);
         let mut timer_active = false;
         if self.scrollbar_recent_scroll_timer > 0.0
             && !self.pane_hovered
@@ -917,7 +924,7 @@ impl NavigationViewState {
         }
         let target_w = self.target_pane_width(desc);
         self.pane_width_spring.set_target(target_w);
-        if !self.animations_enabled || self.motion_policy.reduced_motion {
+        if !self.animations_enabled || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             self.pane_width_spring.snap_to(target_w);
         }
     }
@@ -944,7 +951,7 @@ impl NavigationViewState {
         self.pane_width_spring.set_target(target_w);
         self.overlay_progress_spring
             .set_target(if self.is_overlay_open(desc) { 1.0 } else { 0.0 });
-        if !self.animations_enabled || self.motion_policy.reduced_motion {
+        if !self.animations_enabled || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             self.snap_animations(desc);
         }
     }
@@ -1124,8 +1131,8 @@ impl NavigationViewState {
             return;
         }
         self.selected_item_id = item_id;
-        // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用动效时不注入初速度）。
-        if self.animations_enabled && !self.motion_policy.reduced_motion {
+        // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用 Movement 时不注入初速度）。
+        if self.animations_enabled && !self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             self.indicator_len_spring.velocity += 220.0;
         }
         self.events.push(NavigationViewEvent::SelectionChanged {

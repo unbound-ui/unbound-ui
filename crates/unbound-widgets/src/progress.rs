@@ -11,6 +11,7 @@
 //!
 
 use accesskit::Role;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_a11y::A11yNode;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -219,23 +220,52 @@ impl ProgressState {
 
     /// 推进展示值向 `target` 靠拢及扫描动画；返回是否需要重绘。
     pub fn tick(&mut self, dt: f32, target: Option<f32>, animated: bool) -> bool {
+        self.tick_with_policy(dt, target, animated, MotionPolicy::normal())
+    }
+
+    /// 在给定 [`MotionPolicy`] 下分别按 `Decorative`（不确定态扫光）与 `Movement`（确定态进度条填充）推进状态。
+    pub fn tick_with_policy(
+        &mut self,
+        dt: f32,
+        target: Option<f32>,
+        animated: bool,
+        policy: MotionPolicy,
+    ) -> bool {
         let mut changed = false;
-        if animated && dt > 0.0 {
-            self.phase = (self.phase + dt * 0.6).rem_euclid(1.0);
-            changed = true;
+        if animated {
+            if policy.should_snap_for(MotionCategory::Decorative, false) {
+                if self.phase.abs() > f32::EPSILON {
+                    self.phase = 0.0;
+                    changed = true;
+                }
+            } else {
+                let dec_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
+                if dec_dt > 0.0 {
+                    self.phase = (self.phase + dec_dt * 0.6).rem_euclid(1.0);
+                    changed = true;
+                }
+            }
         }
         if let Some(target) = target {
             let target = target.clamp(0.0, 1.0);
-            let blend = (dt * PROGRESS_RATE).clamp(0.0, 1.0);
-            let next = self.shown + (target - self.shown) * blend;
-            let next = if (target - next).abs() < 0.001 {
-                target
+            if policy.should_snap_for(MotionCategory::Movement, false) {
+                if (self.shown - target).abs() > f32::EPSILON {
+                    self.shown = target;
+                    changed = true;
+                }
             } else {
-                next
-            };
-            if (next - self.shown).abs() > f32::EPSILON {
-                self.shown = next;
-                changed = true;
+                let move_dt = policy.effective_dt_for(MotionCategory::Movement, dt);
+                let blend = (move_dt * PROGRESS_RATE).clamp(0.0, 1.0);
+                let next = self.shown + (target - self.shown) * blend;
+                let next = if (target - next).abs() < 0.001 {
+                    target
+                } else {
+                    next
+                };
+                if (next - self.shown).abs() > f32::EPSILON {
+                    self.shown = next;
+                    changed = true;
+                }
             }
         }
         changed
