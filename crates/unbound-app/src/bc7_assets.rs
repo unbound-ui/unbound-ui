@@ -2,7 +2,7 @@
 //!
 //! 本模块独立于现有 RGBA8 `ShelfAtlas`，专为 Issue #246（#268 / #269 / #270 / #271）提供：
 //!
-//! * 按阈值分流：`<= 512px` 进入 [`TieredShelfMultiPageAllocator`] 多页动态图集，
+//! * 按阈值分流：`<= 512px` 进入 [`HybridMultiPageAtlasAllocator`] 多页动态图集，
 //!   `> 512px` 路由至独立 Bindless 外部纹理槽；
 //! * 帧级上传节拍闸门：基于 [`CompressedUploadQueue`] 与 [`UploadPacingBudget`] 逐帧排空，
 //!   支持按 `AssetId` 去重覆写与离屏即时取消；
@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
     AssetError, AssetId, AtlasAllocation, AtlasPageId, CompressedTexturePayload,
     CompressedTextureRoute, CompressedUploadQueue, DEFAULT_COMPRESSED_ATLAS_THRESHOLD,
-    TieredShelfMultiPageAllocator, UploadPacingBudget, route_compressed_texture,
+    HybridMultiPageAtlasAllocator, UploadPacingBudget, route_compressed_texture,
 };
 use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
@@ -196,7 +196,7 @@ pub(crate) struct Bc7AssetPool {
     vram_budget_bytes: u64,
     upload_pacing: UploadPacingBudget,
     atlas_threshold_px: u32,
-    allocator: TieredShelfMultiPageAllocator,
+    allocator: HybridMultiPageAtlasAllocator,
     upload_queue: CompressedUploadQueue,
     entries: FxHashMap<AssetId, Bc7Entry>,
     page_slots: FxHashMap<AtlasPageId, Bc7PageSlotState>,
@@ -244,7 +244,7 @@ impl Bc7AssetPool {
             vram_budget_bytes: DEFAULT_BC7_VRAM_BUDGET_BYTES,
             upload_pacing: UploadPacingBudget::default(),
             atlas_threshold_px: DEFAULT_COMPRESSED_ATLAS_THRESHOLD,
-            allocator: TieredShelfMultiPageAllocator::new(),
+            allocator: HybridMultiPageAtlasAllocator::new(),
             upload_queue: CompressedUploadQueue::default(),
             entries: FxHashMap::default(),
             page_slots: FxHashMap::default(),
