@@ -2508,8 +2508,7 @@ fn render_sidebar(
                                 InputDropdownDesc::new(effective_anchor, viewport_rect)
                                     .with_items(dropdown_items)
                                     .with_show_leading_icons(!hits.is_empty())
-                                    .with_selected_index(selected_index)
-                                    .with_max_visible_rows(config.max_search_results.max(1));
+                                    .with_selected_index(selected_index);
 
                             if config.show_search_shortcut_footer {
                                 dropdown_desc = dropdown_desc.with_footer(
