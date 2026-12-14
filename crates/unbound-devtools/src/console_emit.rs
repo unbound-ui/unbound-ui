@@ -226,7 +226,16 @@ pub(super) fn emit_console_sub_toolbar(
         cur_x += clear_w + gap;
     }
 
-    // 2. 级别过滤胶囊（E / W / I / D / T）。
+    // 2. 级别过滤胶囊（E / W / I / D / T），纳入水平 Roving 导航作用域。
+    emitter.focus_payload.begin_scope(
+        unbound_input::FocusScope::new(super::DEVTOOLS_CONSOLE_CHIPS_SCOPE_ID).with_roving(
+            unbound_input::RovingPolicy::Linear {
+                orientation: unbound_input::RovingOrientation::Horizontal,
+                wrap: true,
+                activation: unbound_input::RovingActivation::ManualActivate,
+            },
+        ),
+    );
     for level in ConsoleLevel::ALL {
         let chip_key = devtools_console_level_chip_key(level);
         let active = (state.console_level_mask & level.bit()) != 0;
@@ -310,6 +319,7 @@ pub(super) fn emit_console_sub_toolbar(
         );
         cur_x += chip_w + gap;
     }
+    emitter.focus_payload.end_scope();
 
     // 3. 右侧控制开关组：Copy All / Timestamps / Wrap / Follow-tail。
     let mut rx = right_limit;
@@ -372,6 +382,16 @@ pub(super) fn emit_console_sub_toolbar(
         (cur_x + 4.0, row1_y, rx)
     };
 
+    emitter.focus_payload.begin_scope(
+        unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+            super::DEVTOOLS_CONSOLE_CHIPS_SCOPE_ID.raw() + 1,
+        ))
+        .with_roving(unbound_input::RovingPolicy::Linear {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            wrap: true,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        }),
+    );
     for source in ConsoleSourceFilter::ALL {
         let key = devtools_console_source_chip_key(source);
         let label = source.localized_label(strings);
@@ -409,6 +429,7 @@ pub(super) fn emit_console_sub_toolbar(
         );
         sx += w + gap;
     }
+    emitter.focus_payload.end_scope();
 
     // 5. 搜索过滤框（占据剩余空间）。
     let search_w = (s_limit - sx).max(0.0);
@@ -552,7 +573,6 @@ pub(super) fn emit_console_workspace(
     let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
 
     // 2. O(visible_rows) 虚拟化切片：非折行模式 O(1) 定位，折行模式按行高累计前缀。
-    let selected_range = state.console_selected_seq_range();
 
     if !state.console_wrap_lines {
         let content_height = filtered.len() as f32 * CONSOLE_ROW_HEIGHT + CONSOLE_VPAD * 2.0;
@@ -581,8 +601,7 @@ pub(super) fn emit_console_workspace(
                 viewport_rect.size.x,
                 CONSOLE_ROW_HEIGHT,
             );
-            let is_selected =
-                selected_range.is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
+            let is_selected = state.console_is_seq_selected(entry.seq);
             emit_console_row(
                 filtered_idx,
                 entry,
@@ -629,7 +648,7 @@ pub(super) fn emit_console_workspace(
             break;
         }
         let row_rect = Rect::new(viewport_rect.origin.x, cur_y, viewport_rect.size.x, h);
-        let is_selected = selected_range.is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
+        let is_selected = state.console_is_seq_selected(entry.seq);
         emit_console_row_wrapped(
             filtered_idx,
             entry,

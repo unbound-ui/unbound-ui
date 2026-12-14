@@ -241,6 +241,15 @@ pub(super) fn emit_perf_sub_toolbar(
     let avail_tabs_w = (right_x - left_start).max(0.0);
     let tab_count = PerformanceSubView::ALL.len() as f32;
     let max_tab_w = ((avail_tabs_w - gap * (tab_count - 1.0)) / tab_count.max(1.0)).max(0.0);
+    emitter.focus_payload.begin_scope(
+        unbound_input::FocusScope::new(super::DEVTOOLS_PERF_TABS_SCOPE_ID).with_roving(
+            unbound_input::RovingPolicy::Linear {
+                orientation: unbound_input::RovingOrientation::Horizontal,
+                wrap: true,
+                activation: unbound_input::RovingActivation::ManualActivate,
+            },
+        ),
+    );
     let mut cur_x = left_start;
     for view in PerformanceSubView::ALL {
         let label = view.localized_label(strings);
@@ -308,6 +317,7 @@ pub(super) fn emit_perf_sub_toolbar(
         }
         cur_x += tab_w + gap;
     }
+    emitter.focus_payload.end_scope();
 }
 
 /// 发射 Performance 主工作区滚动内容，返回实际内容总高度（用于滚动范围钳制）。

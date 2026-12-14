@@ -11,13 +11,18 @@
 //! 统一收敛于本独立模块，最小化对 `devtools_host.rs` 与 `keyboard_dispatch/mod.rs` 的修改切面。
 
 use unbound_devtools::{
-    DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
-    DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_SEARCH_FOCUS_ID,
-    DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction,
-    DevToolsDockSide, DevToolsPanel, DevToolsPickMode, DevToolsVramCategory, FocusPayload,
-    VramChannelFilter, VramSelection, VramSortBy, devtools_dock_option_key,
-    devtools_target_window_item_key, devtools_vram_category_option_key, devtools_vram_channel_key,
-    devtools_vram_sort_column_key, is_devtools_focus_id, is_devtools_text_input_focus_id,
+    DEVTOOLS_CONSOLE_LIST_FOCUS_ID, DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
+    DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID, DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
+    DEVTOOLS_ELEMENTS_TREE_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
+    DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_PERF_LIST_FOCUS_ID,
+    DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
+    DevToolsAction, DevToolsContextTarget, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel,
+    DevToolsPickMode, DevToolsVramCategory, FocusPayload, PerformanceSubView, VramChannelFilter,
+    VramSelection, VramSortBy, decode_devtools_key, devtools_capture_pass_row_key,
+    devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
+    devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
+    devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_sort_column_key,
+    is_devtools_focus_id, is_devtools_text_input_focus_id,
 };
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, FocusTree};
@@ -37,11 +42,17 @@ pub(crate) enum DevToolsSurfaceMode {
     Undocked,
 }
 
-/// DevTools Step 2.5 浮层键盘会话管理的弹出菜单类型（覆盖既有 6 类菜单）。
+/// DevTools Step 2.5 浮层键盘会话管理的弹出菜单与浮层类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DevToolsOverlayMenuKind {
     /// Elements 右键上下文菜单。
     ElementsContextMenu,
+    /// Performance 右键上下文菜单。
+    PerformanceContextMenu,
+    /// Console 右键上下文菜单。
+    ConsoleContextMenu,
+    /// DevTools 外壳 `?` 快捷键速查浮层。
+    ShortcutsOverlay,
     /// 工具栏停靠方向下拉菜单。
     DockMenu,
     /// 工具栏多窗口目标选择下拉菜单。
@@ -59,7 +70,10 @@ impl DevToolsOverlayMenuKind {
     #[must_use]
     pub const fn session_kind(self) -> OverlayKeyboardSessionKind {
         match self {
-            Self::ElementsContextMenu => OverlayKeyboardSessionKind::Menu,
+            Self::ElementsContextMenu
+            | Self::PerformanceContextMenu
+            | Self::ConsoleContextMenu
+            | Self::ShortcutsOverlay => OverlayKeyboardSessionKind::Menu,
             Self::DockMenu
             | Self::TargetWindowMenu
             | Self::VramCategoryDropdown
@@ -68,15 +82,17 @@ impl DevToolsOverlayMenuKind {
         }
     }
 
-    /// 归属的 DevTools 顶层面板（`None` 表示全局工具栏菜单）。
+    /// 归属的 DevTools 顶层面板（`None` 表示全局外壳浮层/菜单）。
     #[must_use]
     pub const fn owner_panel(self) -> Option<DevToolsPanel> {
         match self {
             Self::ElementsContextMenu => Some(DevToolsPanel::Elements),
+            Self::PerformanceContextMenu => Some(DevToolsPanel::Performance),
+            Self::ConsoleContextMenu => Some(DevToolsPanel::Console),
             Self::VramCategoryDropdown | Self::VramSortDropdown | Self::VramChannelDropdown => {
                 Some(DevToolsPanel::Vram)
             }
-            Self::DockMenu | Self::TargetWindowMenu => None,
+            Self::DockMenu | Self::TargetWindowMenu | Self::ShortcutsOverlay => None,
         }
     }
 }
@@ -106,6 +122,7 @@ pub struct DevToolsOverlaySession {
 /// 关闭全部 DevTools 临时右键菜单与下拉浮层（热切换、切面板与关闭事务共享）。
 fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.close_context_menu();
+    dt.shortcuts_overlay_open = false;
     dt.dock_menu_open = false;
     dt.target_menu_open = false;
     dt.vram.category_dropdown_open = false;
@@ -115,12 +132,22 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.frame.texture.channel_dropdown_open = false;
 }
 
-/// 探测 `DevToolsState` 当前顶层打开的弹出菜单类型（按优先级唯一确定）。
+/// 探测 `DevToolsState` 当前顶层打开的弹出菜单或浮层类型（按优先级唯一确定）。
 fn detect_open_devtools_menu(
     dt: &unbound_devtools::DevToolsState,
 ) -> Option<DevToolsOverlayMenuKind> {
-    if dt.context_menu.open && !dt.context_menu.items.is_empty() {
-        Some(DevToolsOverlayMenuKind::ElementsContextMenu)
+    if dt.shortcuts_overlay_open {
+        Some(DevToolsOverlayMenuKind::ShortcutsOverlay)
+    } else if dt.context_menu.open && !dt.context_menu.items.is_empty() {
+        match dt.context_menu.target {
+            Some(DevToolsContextTarget::PerformanceWorkspace) => {
+                Some(DevToolsOverlayMenuKind::PerformanceContextMenu)
+            }
+            Some(DevToolsContextTarget::ConsoleLog { .. }) => {
+                Some(DevToolsOverlayMenuKind::ConsoleContextMenu)
+            }
+            _ => Some(DevToolsOverlayMenuKind::ElementsContextMenu),
+        }
     } else if dt.dock_menu_open {
         Some(DevToolsOverlayMenuKind::DockMenu)
     } else if dt.target_menu_open && !dt.target_windows.is_empty() {
@@ -137,15 +164,46 @@ fn detect_open_devtools_menu(
 }
 
 /// 判断给定 `FocusId` 在指定激活面板下是否依然有效（防跨面板悬空焦点）。
-const fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) -> bool {
+fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) -> bool {
     match focus_id {
-        DEVTOOLS_SEARCH_FOCUS_ID | DEVTOOLS_STYLE_FILTER_FOCUS_ID => {
-            matches!(panel, DevToolsPanel::Elements)
+        DEVTOOLS_SEARCH_FOCUS_ID
+        | DEVTOOLS_STYLE_FILTER_FOCUS_ID
+        | DEVTOOLS_ELEMENTS_TREE_FOCUS_ID
+        | DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID
+        | DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID => matches!(panel, DevToolsPanel::Elements),
+        DEVTOOLS_PERF_LIST_FOCUS_ID => matches!(panel, DevToolsPanel::Performance),
+        DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID | DEVTOOLS_CONSOLE_LIST_FOCUS_ID => {
+            matches!(panel, DevToolsPanel::Console)
         }
-        DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Console),
         DEVTOOLS_VRAM_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Vram),
         DEVTOOLS_FRAME_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Frame),
-        _ => is_devtools_focus_id(focus_id),
+        _ => match decode_devtools_key(focus_id.raw()) {
+            Some(
+                DevToolsHitTarget::Tab(_)
+                | DevToolsHitTarget::ForceStateToggleButton
+                | DevToolsHitTarget::ForcedPseudoStateCheckbox(_)
+                | DevToolsHitTarget::EventFilterChip(_)
+                | DevToolsHitTarget::EventsPauseButton
+                | DevToolsHitTarget::EventsClearButton,
+            ) => matches!(panel, DevToolsPanel::Elements),
+            Some(
+                DevToolsHitTarget::PerfSubViewTab(_)
+                | DevToolsHitTarget::PerfRecordButton
+                | DevToolsHitTarget::PerfCaptureFrameButton
+                | DevToolsHitTarget::PerfRefreshTlsfButton
+                | DevToolsHitTarget::PerfOpenVramInspectorButton,
+            ) => matches!(panel, DevToolsPanel::Performance),
+            Some(
+                DevToolsHitTarget::ConsoleLevelChip(_)
+                | DevToolsHitTarget::ConsoleSourceChip(_)
+                | DevToolsHitTarget::ConsoleClearButton
+                | DevToolsHitTarget::ConsoleFollowTailButton
+                | DevToolsHitTarget::ConsoleWrapButton
+                | DevToolsHitTarget::ConsoleTimestampsButton
+                | DevToolsHitTarget::ConsoleCopyAllButton,
+            ) => matches!(panel, DevToolsPanel::Console),
+            _ => is_devtools_focus_id(focus_id),
+        },
     }
 }
 
@@ -280,7 +338,9 @@ impl<A: Application> AppRuntime<A> {
     ) -> (Vec<bool>, Option<usize>) {
         let dt = self.inspector.devtools();
         match menu_kind {
-            DevToolsOverlayMenuKind::ElementsContextMenu => {
+            DevToolsOverlayMenuKind::ElementsContextMenu
+            | DevToolsOverlayMenuKind::PerformanceContextMenu
+            | DevToolsOverlayMenuKind::ConsoleContextMenu => {
                 let enabled: Vec<bool> = dt.context_menu.items.iter().map(|i| i.enabled).collect();
                 let init = dt
                     .context_menu
@@ -289,6 +349,7 @@ impl<A: Application> AppRuntime<A> {
                     .or_else(|| enabled.iter().position(|&ok| ok));
                 (enabled, init)
             }
+            DevToolsOverlayMenuKind::ShortcutsOverlay => (Vec::new(), None),
             DevToolsOverlayMenuKind::DockMenu => {
                 let enabled = vec![true; DevToolsDockSide::ALL.len()];
                 let init = DevToolsDockSide::ALL.iter().position(|&s| s == dt.dock);
@@ -353,9 +414,12 @@ impl<A: Application> AppRuntime<A> {
         let highlighted = session.highlighted_index;
         let dt = self.inspector.devtools_mut();
         match menu_kind {
-            DevToolsOverlayMenuKind::ElementsContextMenu => {
+            DevToolsOverlayMenuKind::ElementsContextMenu
+            | DevToolsOverlayMenuKind::PerformanceContextMenu
+            | DevToolsOverlayMenuKind::ConsoleContextMenu => {
                 dt.context_menu.hovered_index = highlighted;
             }
+            DevToolsOverlayMenuKind::ShortcutsOverlay => {}
             DevToolsOverlayMenuKind::DockMenu => {
                 dt.hovered_key = highlighted
                     .and_then(|idx| DevToolsDockSide::ALL.get(idx).copied())
@@ -452,6 +516,38 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_overlay_session();
         let session = self.devtools_overlay_session.clone()?;
 
+        let is_question_key = !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.meta
+            && (matches!(key, AppKey::Character('?'))
+                || (modifiers.shift && matches!(key, AppKey::Character('/'))));
+        if session.menu_kind == DevToolsOverlayMenuKind::ShortcutsOverlay {
+            if !pressed {
+                return Some((DirtyFlags::NONE, true));
+            }
+            let is_esc = key == AppKey::Escape
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.meta
+                && !modifiers.shift;
+            if is_esc {
+                if matches!(session.escape_policy, EscapePolicy::StrongModal) {
+                    return Some((DirtyFlags::NONE, true));
+                }
+                self.inspector.devtools_mut().shortcuts_overlay_open = false;
+                self.devtools_overlay_session = None;
+                self.restore_devtools_overlay_return_focus(session.return_focus);
+                return Some((self.mark_devtools_paint(), true));
+            }
+            if is_question_key {
+                self.inspector.devtools_mut().shortcuts_overlay_open = false;
+                self.devtools_overlay_session = None;
+                self.restore_devtools_overlay_return_focus(session.return_focus);
+                return Some((self.mark_devtools_paint(), true));
+            }
+            return Some((DirtyFlags::NONE, true));
+        }
+
         let no_mods = !modifiers.ctrl && !modifiers.alt && !modifiers.meta && !modifiers.shift;
         let is_session_key = no_mods
             && matches!(
@@ -519,7 +615,10 @@ impl<A: Application> AppRuntime<A> {
                 let mut should_restore_focus = true;
 
                 match session.menu_kind {
-                    DevToolsOverlayMenuKind::ElementsContextMenu => {
+                    DevToolsOverlayMenuKind::ElementsContextMenu
+                    | DevToolsOverlayMenuKind::PerformanceContextMenu
+                    | DevToolsOverlayMenuKind::ConsoleContextMenu => {
+                        let prev_panel = self.inspector.devtools().active_panel;
                         let action = self
                             .inspector
                             .devtools()
@@ -530,14 +629,18 @@ impl<A: Application> AppRuntime<A> {
                             .map(|item| item.action);
                         if let Some(act) = action {
                             self.execute_devtools_context_action(act);
-                            // 若动作实际将焦点迁入搜索框（如 FilterByTag），保留动作赋予的焦点，否则照常归还 Return-Focus。
-                            if matches!(act, unbound_devtools::DevToolsContextAction::FilterByTag)
-                                && self.devtools_focus_target() == Some(DEVTOOLS_SEARCH_FOCUS_ID)
+                            // 若动作实际将焦点迁入搜索框或切换了顶层面板，保留动作/切换赋予的焦点，否则照常归还 Return-Focus。
+                            if (matches!(act, unbound_devtools::DevToolsContextAction::FilterByTag)
+                                && self.devtools_focus_target() == Some(DEVTOOLS_SEARCH_FOCUS_ID))
+                                || self.inspector.devtools().active_panel != prev_panel
                             {
                                 should_restore_focus = false;
                             }
                         }
                         self.inspector.devtools_mut().close_context_menu();
+                    }
+                    DevToolsOverlayMenuKind::ShortcutsOverlay => {
+                        self.inspector.devtools_mut().shortcuts_overlay_open = false;
                     }
                     DevToolsOverlayMenuKind::DockMenu => {
                         if let Some(&side) = DevToolsDockSide::ALL.get(idx) {
@@ -719,6 +822,40 @@ impl<A: Application> AppRuntime<A> {
         self.devtools_focus_target()
     }
 
+    /// 返回当前生效模式（停靠态或独立窗）下 DevTools 的虚拟活动后代 `(host, descendant)`。
+    #[must_use]
+    pub fn devtools_active_descendant(&self) -> Option<(FocusId, FocusId)> {
+        if self.inspector.devtools().dock.is_docked() {
+            self.focus.active_descendant()
+        } else {
+            self.devtools_undocked_focus.active_descendant()
+        }
+    }
+
+    /// 在当前生效模式（停靠态或独立窗）下更新虚拟容器的 `ActiveDescendant` 单源投影。
+    pub(crate) fn set_devtools_active_descendant(&mut self, host: FocusId, descendant: FocusId) {
+        if self.inspector.devtools().dock.is_docked() {
+            let _ = self.focus.set_active_descendant(host, descendant);
+        } else {
+            let _ = self
+                .devtools_undocked_focus
+                .set_active_descendant(host, descendant);
+        }
+    }
+
+    /// 查询 Performance 当前选中图元关联的 UI 元素节点键（供 `Enter` 跳转与右键菜单共享）。
+    pub(crate) fn perf_selected_primitive_node_key(&self) -> Option<u64> {
+        let prim_idx = self.inspector.devtools().selected_capture_primitive?;
+        self.inspector
+            .last_snapshot()?
+            .frame_capture
+            .as_ref()?
+            .primitives
+            .iter()
+            .find(|p| p.index == prim_idx)
+            .and_then(|p| p.node_key)
+    }
+
     /// 返回当前生效模式下 DevTools 对应 `FocusManager` 的 `focus_visible` 状态。
     #[must_use]
     pub fn devtools_focus_visible(&self) -> bool {
@@ -750,6 +887,12 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_undocked_focus
                 .push_return_focus_for(DEVTOOLS_FOCUS_SCOPE_ID);
         }
+    }
+
+    /// 测试辅助：以编程方式将当前模式焦点管理器聚焦到指定 DevTools 控件。
+    pub fn focus_devtools_for_test(&mut self, id: FocusId) {
+        self.set_devtools_focus(Some(id), FocusCause::Programmatic);
+        let _ = self.mark_devtools_paint();
     }
 
     /// 计算独立 DevTools 窗口当前聚焦文本输入框的物理像素光标区域（供 `set_ime_cursor_area` 使用）。
@@ -1179,19 +1322,73 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
+        // 停靠态下 DevTools 内部 Roving 作用域（详情子 Tab、Performance 子视图 Tab、Console 筛选芯片）
+        // 优先在面板导航键之前执行漫游，确保双态 Roving 行为 100% 一致。
+        if mode == DevToolsSurfaceMode::Docked
+            && pressed
+            && panel_focused
+            && let Some(rk) = InputArbiter::framework_roving_key(key, modifiers)
+            && self
+                .focus
+                .handle_roving(self.collector.focus_tree(), rk)
+                .is_some()
+        {
+            self.sync_devtools_focus_mirrors();
+            return Some((self.mark_devtools_paint(), true));
+        }
+
         let active_panel = self.inspector.devtools().active_panel;
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+
+        // ── Step 4（聚焦控件激活）：Space / Enter 激活当前聚焦的子 Tab、伪状态、筛选芯片或按钮 ──
+        if pressed
+            && panel_focused
+            && no_ctrl_alt_meta
+            && !modifiers.shift
+            && matches!(key, AppKey::Space | AppKey::Enter)
+            && let Some(focused_id) = focus_target
+            && let Some(flags) = self.activate_devtools_focused_control(focused_id, active_panel)
+        {
+            return Some((flags, true));
+        }
+
+        // ── Step 4（外壳 `?` 快捷键速查浮层与 `Shift+F10` / `ContextMenu` 右键菜单呼出）──
+        if pressed && panel_focused && no_ctrl_alt_meta {
+            let is_question = matches!(key, AppKey::Character('?'))
+                || (modifiers.shift && matches!(key, AppKey::Character('/')));
+            if is_question {
+                let viewport = self.full_viewport;
+                let flags =
+                    self.handle_devtools_action(DevToolsAction::ToggleShortcutsOverlay, viewport);
+                self.sync_devtools_overlay_session();
+                return Some((flags, true));
+            }
+            let is_context_key =
+                key == AppKey::ContextMenu || (modifiers.shift && key == AppKey::F(10));
+            if is_context_key
+                && let Some(flags) = self.open_active_panel_context_menu_via_keyboard(active_panel)
+            {
+                return Some((flags, true));
+            }
+        }
 
         // ── Step 4（面板专属导航）：严格按 active_panel 隔离，严禁跨面板串扰 ──
         if pressed && panel_focused && no_ctrl_alt_meta {
             match active_panel {
                 DevToolsPanel::Elements => {
-                    if let Some(flags) = self.handle_elements_panel_nav_key(key, modifiers) {
+                    if let Some(flags) =
+                        self.handle_elements_panel_nav_key(focus_target, key, modifiers)
+                    {
                         return Some((flags, true));
                     }
                 }
                 DevToolsPanel::Console => {
-                    if let Some(flags) = self.handle_console_panel_nav_key(key) {
+                    if let Some(flags) = self.handle_console_panel_nav_key(key, modifiers) {
+                        return Some((flags, true));
+                    }
+                }
+                DevToolsPanel::Performance => {
+                    if let Some(flags) = self.handle_performance_panel_nav_key(key, modifiers) {
                         return Some((flags, true));
                     }
                 }
@@ -1260,8 +1457,8 @@ impl<A: Application> AppRuntime<A> {
                         _ => {}
                     }
                 }
-                DevToolsPanel::Vram | DevToolsPanel::Performance => {
-                    // VRAM 与 Performance 面板严禁落入隐藏的 Elements 树方向键或 `H` 键隐藏逻辑。
+                DevToolsPanel::Vram => {
+                    // VRAM 面板严禁落入隐藏的 Elements 树方向键或 `H` 键隐藏逻辑。
                 }
             }
         }
@@ -1352,6 +1549,67 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
+            // Performance 抓帧快捷键：PrimaryMod+Shift+F（严格限 Performance 面板激活）。
+            if is_primary_mod
+                && modifiers.shift
+                && active_panel == DevToolsPanel::Performance
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f'))
+            {
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(DevToolsAction::TriggerFrameCapture, viewport),
+                    true,
+                ));
+            }
+
+            // DevTools 外壳快捷键：PrimaryMod+[ / PrimaryMod+] 切换顶层面板。
+            if is_primary_mod
+                && !modifiers.shift
+                && matches!(key, AppKey::Character('[') | AppKey::Character(']'))
+            {
+                let panels = DevToolsPanel::ALL;
+                let cur_idx = panels.iter().position(|&p| p == active_panel).unwrap_or(0);
+                let next_idx = if key == AppKey::Character('[') {
+                    (cur_idx + panels.len() - 1) % panels.len()
+                } else {
+                    (cur_idx + 1) % panels.len()
+                };
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(
+                        DevToolsAction::SelectPanel(panels[next_idx]),
+                        viewport,
+                    ),
+                    true,
+                ));
+            }
+
+            // PrimaryMod+E：仅 Performance 面板切换录制状态。
+            if is_primary_mod
+                && !modifiers.shift
+                && active_panel == DevToolsPanel::Performance
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'e'))
+            {
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(DevToolsAction::TogglePerfRecording, viewport),
+                    true,
+                ));
+            }
+
+            // PrimaryMod+L：仅 Console 面板清空日志（兜底未通过命令表触发的情形）。
+            if is_primary_mod
+                && !modifiers.shift
+                && active_panel == DevToolsPanel::Console
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'l'))
+            {
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(DevToolsAction::ClearConsole, viewport),
+                    true,
+                ));
+            }
+
             // PrimaryMod+R：仅限 DevTools 聚焦且当前面板支持刷新（VRAM / Performance）时触发。
             if is_primary_mod
                 && !modifiers.shift
@@ -1369,8 +1627,13 @@ impl<A: Application> AppRuntime<A> {
                         ));
                     }
                     DevToolsPanel::Performance => {
-                        self.performance.request_tlsf_topology();
-                        return Some((self.mark_devtools_paint(), true));
+                        return Some((
+                            self.handle_devtools_action(
+                                DevToolsAction::RefreshTlsfTopology,
+                                viewport,
+                            ),
+                            true,
+                        ));
                     }
                     DevToolsPanel::Elements | DevToolsPanel::Console | DevToolsPanel::Frame => {}
                 }
@@ -1660,34 +1923,256 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// Elements 面板专属方向键、`H` 键隐藏与搜索跳转（严格仅在 `Elements` 面板激活时调用）。
+    /// `Space`/`Enter` 激活当前聚焦的 DevTools 控件（子 Tab、伪状态、筛选芯片与工具栏按钮）。
+    fn activate_devtools_focused_control(
+        &mut self,
+        focused_id: FocusId,
+        active_panel: DevToolsPanel,
+    ) -> Option<DirtyFlags> {
+        let viewport = self.full_viewport;
+        if focused_id == DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID
+            && active_panel == DevToolsPanel::Elements
+        {
+            return Some(self.handle_devtools_action(DevToolsAction::ToggleBoxModel, viewport));
+        }
+        let target = decode_devtools_key(focused_id.raw())?;
+        let action = match (active_panel, target) {
+            (_, DevToolsHitTarget::PanelTab(panel)) => Some(DevToolsAction::SelectPanel(panel)),
+            (DevToolsPanel::Elements, DevToolsHitTarget::Tab(tab)) => {
+                Some(DevToolsAction::SelectTab(tab))
+            }
+            (DevToolsPanel::Elements, DevToolsHitTarget::ForceStateToggleButton) => {
+                Some(DevToolsAction::ToggleForceStateBar)
+            }
+            (DevToolsPanel::Elements, DevToolsHitTarget::ForcedPseudoStateCheckbox(kind)) => {
+                let node_key = self.inspector.devtools().selected_key?;
+                Some(DevToolsAction::ToggleForcedPseudoState(node_key, kind))
+            }
+            (DevToolsPanel::Elements, DevToolsHitTarget::EventFilterChip(filter)) => {
+                Some(DevToolsAction::SetEventFilter(filter))
+            }
+            (DevToolsPanel::Elements, DevToolsHitTarget::EventsPauseButton) => {
+                Some(DevToolsAction::ToggleEventsPaused)
+            }
+            (DevToolsPanel::Elements, DevToolsHitTarget::EventsClearButton) => {
+                Some(DevToolsAction::ClearEvents)
+            }
+            (DevToolsPanel::Performance, DevToolsHitTarget::PerfSubViewTab(view)) => {
+                Some(DevToolsAction::SelectPerfSubView(view))
+            }
+            (DevToolsPanel::Performance, DevToolsHitTarget::PerfRecordButton) => {
+                Some(DevToolsAction::TogglePerfRecording)
+            }
+            (DevToolsPanel::Performance, DevToolsHitTarget::PerfCaptureFrameButton) => {
+                Some(DevToolsAction::TriggerFrameCapture)
+            }
+            (DevToolsPanel::Performance, DevToolsHitTarget::PerfRefreshTlsfButton) => {
+                Some(DevToolsAction::RefreshTlsfTopology)
+            }
+            (DevToolsPanel::Performance, DevToolsHitTarget::PerfOpenVramInspectorButton) => {
+                Some(DevToolsAction::OpenVramInspector {
+                    focus_category: None,
+                    focus_resource_id: None,
+                })
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleLevelChip(level)) => {
+                Some(DevToolsAction::ToggleConsoleLevel(level))
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleSourceChip(filter)) => {
+                Some(DevToolsAction::SetConsoleSourceFilter(filter))
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleClearButton) => {
+                Some(DevToolsAction::ClearConsole)
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleFollowTailButton) => {
+                Some(DevToolsAction::ToggleConsoleFollowTail)
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleWrapButton) => {
+                Some(DevToolsAction::ToggleConsoleWrap)
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleTimestampsButton) => {
+                Some(DevToolsAction::ToggleConsoleTimestamps)
+            }
+            (DevToolsPanel::Console, DevToolsHitTarget::ConsoleCopyAllButton) => {
+                Some(DevToolsAction::CopyConsoleAll)
+            }
+            _ => None,
+        }?;
+        Some(self.handle_devtools_action(action, viewport))
+    }
+
+    /// 键盘 `Shift+F10` / `ContextMenu` 呼出当前激活面板的右键上下文菜单（接入 `DevToolsOverlaySession`）。
+    fn open_active_panel_context_menu_via_keyboard(
+        &mut self,
+        active_panel: DevToolsPanel,
+    ) -> Option<DirtyFlags> {
+        let layout =
+            unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport);
+        let anchor = Vec2::new(
+            layout.panel_rect.origin.x + 24.0,
+            layout.panel_rect.origin.y + 72.0,
+        );
+        match active_panel {
+            DevToolsPanel::Elements => {
+                let snapshot = self.inspector.last_snapshot()?.clone();
+                let sel_key = self
+                    .inspector
+                    .devtools()
+                    .selected_key
+                    .or_else(|| snapshot.nodes.first().map(|n| n.key))?;
+                let node_idx = snapshot.nodes.iter().position(|n| n.key == sel_key)?;
+                let has_source_loc = snapshot
+                    .selected
+                    .as_ref()
+                    .is_some_and(|d| d.key == sel_key && !d.source_loc.trim().is_empty())
+                    || self
+                        .inspector
+                        .node_source_loc(&self.world, sel_key)
+                        .is_some();
+                let has_capture = !self.render_captures.is_empty();
+                let dt = self.inspector.devtools_mut();
+                dt.open_tree_context_menu_with_source(&snapshot, node_idx, anchor, has_source_loc);
+                if !has_capture {
+                    for item in &mut dt.context_menu.items {
+                        if item.action == unbound_devtools::DevToolsContextAction::LocateInFrame {
+                            item.enabled = false;
+                        }
+                    }
+                }
+                self.sync_devtools_overlay_session();
+                Some(self.mark_devtools_paint())
+            }
+            DevToolsPanel::Performance => {
+                let is_recording = self.performance.is_recording();
+                let has_jump_element = self.perf_selected_primitive_node_key().is_some();
+                self.inspector.devtools_mut().open_performance_context_menu(
+                    anchor,
+                    is_recording,
+                    has_jump_element,
+                );
+                self.sync_devtools_overlay_session();
+                Some(self.mark_devtools_paint())
+            }
+            DevToolsPanel::Console => {
+                let has_selection = self.inspector.devtools().console_has_selection();
+                let focus_seq = self.inspector.devtools().console_selection_focus_seq;
+                self.inspector.devtools_mut().open_console_context_menu(
+                    focus_seq,
+                    anchor,
+                    has_selection,
+                );
+                self.sync_devtools_overlay_session();
+                Some(self.mark_devtools_paint())
+            }
+            DevToolsPanel::Vram | DevToolsPanel::Frame => None,
+        }
+    }
+
+    /// Elements 面板专属方向键、`Home`/`End`/`PageUp`/`PageDown`、`H` 键隐藏与事件列表导航（严格仅在 `Elements` 面板激活时调用）。
     fn handle_elements_panel_nav_key(
         &mut self,
+        focus_target: Option<FocusId>,
         key: AppKey,
         modifiers: Modifiers,
     ) -> Option<DirtyFlags> {
+        // 1. Events & Health 事件列表容器级单焦点键盘导航。
+        if focus_target == Some(DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID)
+            && self.inspector.devtools().active_tab
+                == unbound_devtools::DevToolsTab::EventsAndHealth
+        {
+            let snapshot = self.inspector.last_snapshot()?.clone();
+            let filter = self.inspector.devtools().event_filter;
+            let filtered_indices: Vec<usize> = snapshot
+                .event_trace
+                .iter()
+                .enumerate()
+                .filter(|(_, ev)| filter.matches_event_kind(&ev.event_kind))
+                .map(|(i, _)| i)
+                .collect();
+            if filtered_indices.is_empty() {
+                return None;
+            }
+            let cur_pos = self
+                .inspector
+                .devtools()
+                .selected_event_index
+                .and_then(|orig| filtered_indices.iter().position(|&i| i == orig));
+            match key {
+                AppKey::Up | AppKey::Down | AppKey::Home | AppKey::End if !modifiers.shift => {
+                    let next_pos = match key {
+                        AppKey::Up => cur_pos.map_or(0, |p| p.saturating_sub(1)),
+                        AppKey::Down => {
+                            cur_pos.map_or(0, |p| (p + 1).min(filtered_indices.len() - 1))
+                        }
+                        AppKey::Home => 0,
+                        AppKey::End => filtered_indices.len() - 1,
+                        _ => 0,
+                    };
+                    let orig_idx = filtered_indices[next_pos];
+                    self.inspector.devtools_mut().selected_event_index = Some(orig_idx);
+                    self.set_devtools_active_descendant(
+                        DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
+                        FocusId::new(devtools_event_row_key(orig_idx)),
+                    );
+                    return Some(self.mark_devtools_paint());
+                }
+                AppKey::Space | AppKey::Enter if !modifiers.shift => {
+                    let orig_idx = self
+                        .inspector
+                        .devtools()
+                        .selected_event_index
+                        .filter(|orig| filtered_indices.contains(orig))
+                        .unwrap_or(filtered_indices[0]);
+                    self.inspector.devtools_mut().selected_event_index = Some(orig_idx);
+                    let viewport = self.full_viewport;
+                    return Some(self.handle_devtools_action(
+                        DevToolsAction::ToggleEventExpanded(orig_idx),
+                        viewport,
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Elements 节点树容器级导航（方向键 + Home/End/PageUp/PageDown + BringIntoView + ActiveDescendant）。
+        let layout =
+            unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport);
+        let page_rows = ((layout.tree_rect.size.y / unbound_devtools::DEVTOOLS_TREE_ROW_HEIGHT)
+            .floor() as usize)
+            .max(1);
         match key {
-            AppKey::Up if !modifiers.shift => {
+            AppKey::Up
+            | AppKey::Down
+            | AppKey::Left
+            | AppKey::Right
+            | AppKey::Home
+            | AppKey::End
+            | AppKey::PageUp
+            | AppKey::PageDown
+                if !modifiers.shift =>
+            {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().navigate_tree_up(&snapshot);
-                    return Some(self.mark_devtools_paint());
-                }
-            }
-            AppKey::Down if !modifiers.shift => {
-                if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().navigate_tree_down(&snapshot);
-                    return Some(self.mark_devtools_paint());
-                }
-            }
-            AppKey::Left if !modifiers.shift => {
-                if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().navigate_tree_left(&snapshot);
-                    return Some(self.mark_devtools_paint());
-                }
-            }
-            AppKey::Right if !modifiers.shift => {
-                if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().navigate_tree_right(&snapshot);
+                    let dt = self.inspector.devtools_mut();
+                    let _ = match key {
+                        AppKey::Up => dt.navigate_tree_up(&snapshot),
+                        AppKey::Down => dt.navigate_tree_down(&snapshot),
+                        AppKey::Left => dt.navigate_tree_left(&snapshot),
+                        AppKey::Right => dt.navigate_tree_right(&snapshot),
+                        AppKey::Home => dt.navigate_tree_home(&snapshot),
+                        AppKey::End => dt.navigate_tree_end(&snapshot),
+                        AppKey::PageUp => dt.navigate_tree_page_up(&snapshot, page_rows),
+                        AppKey::PageDown => dt.navigate_tree_page_down(&snapshot, page_rows),
+                        _ => false,
+                    };
+                    dt.ensure_selected_tree_visible(&snapshot, layout.tree_rect.size.y);
+                    if let Some(sel_key) = dt.selected_key
+                        && let Some(node_idx) = snapshot.nodes.iter().position(|n| n.key == sel_key)
+                    {
+                        self.set_devtools_active_descendant(
+                            DEVTOOLS_ELEMENTS_TREE_FOCUS_ID,
+                            FocusId::new(devtools_tree_row_key(node_idx)),
+                        );
+                    }
                     return Some(self.mark_devtools_paint());
                 }
             }
@@ -1711,47 +2196,266 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// Console 面板专属键盘滚动导航（严格仅在 `Console` 面板激活时调用）。
-    fn handle_console_panel_nav_key(&mut self, key: AppKey) -> Option<DirtyFlags> {
-        let step = match key {
-            AppKey::Up => Some(-unbound_devtools::CONSOLE_ROW_HEIGHT),
-            AppKey::Down => Some(unbound_devtools::CONSOLE_ROW_HEIGHT),
-            AppKey::PageUp => Some(-unbound_devtools::CONSOLE_ROW_HEIGHT * 12.0),
-            AppKey::PageDown => Some(unbound_devtools::CONSOLE_ROW_HEIGHT * 12.0),
-            AppKey::Home => Some(-1_000_000.0),
-            AppKey::End => Some(1_000_000.0),
-            _ => None,
-        }?;
+    /// Performance 面板专属容器级单焦点键盘导航与 `Enter` 跳转（覆盖 Timeline / MemoryVram / FrameCapture Pass 与图元列表）。
+    fn handle_performance_panel_nav_key(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        if modifiers.shift {
+            return None;
+        }
+        let viewport = self.full_viewport;
+        let snapshot_opt = self.inspector.last_snapshot().cloned();
+        let fc_opt = snapshot_opt.as_ref().and_then(|s| s.frame_capture.as_ref());
+
+        // 1. Enter 跳转：优先从选中的捕获图元跳至 Elements；否则在 MemoryVram 跳至 VRAM 检查器。
+        if key == AppKey::Enter {
+            if let Some(node_key) = self.perf_selected_primitive_node_key() {
+                return Some(self.handle_devtools_action(
+                    DevToolsAction::JumpToElementByKey(node_key),
+                    viewport,
+                ));
+            }
+            if let Some(fc) = fc_opt
+                && let Some(pass_idx) = self.inspector.devtools().selected_capture_pass
+                && let Some(first_prim) = fc
+                    .primitives
+                    .iter()
+                    .find(|p| {
+                        fc.passes
+                            .get(pass_idx)
+                            .is_none_or(|pass| p.layer == pass.layer)
+                    })
+                    .map(|p| p.index)
+            {
+                let flags = self.handle_devtools_action(
+                    DevToolsAction::SelectCapturedPrimitive(first_prim),
+                    viewport,
+                );
+                self.set_devtools_active_descendant(
+                    DEVTOOLS_PERF_LIST_FOCUS_ID,
+                    FocusId::new(devtools_capture_primitive_row_key(first_prim)),
+                );
+                return Some(flags);
+            }
+            if self.inspector.devtools().active_perf_view == PerformanceSubView::MemoryVram {
+                let focus_cat = self
+                    .inspector
+                    .devtools()
+                    .perf_selected_item_index
+                    .and_then(|idx| DevToolsVramCategory::ALL.get(idx).copied());
+                return Some(self.handle_devtools_action(
+                    DevToolsAction::OpenVramInspector {
+                        focus_category: focus_cat,
+                        focus_resource_id: None,
+                    },
+                    viewport,
+                ));
+            }
+            return None;
+        }
+
+        // 2. 方向键 / Home / End / PageUp / PageDown 容器级单焦点列表导航。
+        if !matches!(
+            key,
+            AppKey::Up
+                | AppKey::Down
+                | AppKey::Left
+                | AppKey::Right
+                | AppKey::Home
+                | AppKey::End
+                | AppKey::PageUp
+                | AppKey::PageDown
+        ) {
+            return None;
+        }
+
+        // 若存在捕获帧 Pass / 图元列表，优先在 Pass（Left/Right）与图元（Up/Down/Home/End/PageUp/PageDown）间导航。
+        if let Some(fc) = fc_opt {
+            if matches!(key, AppKey::Left | AppKey::Right) && !fc.passes.is_empty() {
+                let cur_pass = self.inspector.devtools().selected_capture_pass;
+                let next_pass = match (key, cur_pass) {
+                    (AppKey::Left, Some(p)) => p.saturating_sub(1),
+                    (AppKey::Left, None) => 0,
+                    (AppKey::Right, Some(p)) => (p + 1).min(fc.passes.len() - 1),
+                    (AppKey::Right, None) => 0,
+                    _ => 0,
+                };
+                self.inspector.devtools_mut().selected_capture_pass = Some(next_pass);
+                self.inspector.devtools_mut().selected_capture_primitive = None;
+                self.set_devtools_active_descendant(
+                    DEVTOOLS_PERF_LIST_FOCUS_ID,
+                    FocusId::new(devtools_capture_pass_row_key(next_pass)),
+                );
+                return Some(self.mark_devtools_paint());
+            }
+            let selected_pass = self.inspector.devtools().selected_capture_pass;
+            let prim_indices: Vec<u32> = fc
+                .primitives
+                .iter()
+                .filter(|p| {
+                    selected_pass
+                        .and_then(|idx| fc.passes.get(idx))
+                        .is_none_or(|pass| p.layer == pass.layer)
+                })
+                .map(|p| p.index)
+                .collect();
+            if !prim_indices.is_empty() {
+                let cur_pos = self
+                    .inspector
+                    .devtools()
+                    .selected_capture_primitive
+                    .and_then(|idx| prim_indices.iter().position(|&p| p == idx));
+                let next_pos = match key {
+                    AppKey::Up => cur_pos.map_or(0, |p| p.saturating_sub(1)),
+                    AppKey::Down => cur_pos.map_or(0, |p| (p + 1).min(prim_indices.len() - 1)),
+                    AppKey::PageUp => cur_pos.map_or(0, |p| p.saturating_sub(8)),
+                    AppKey::PageDown => cur_pos.map_or(0, |p| (p + 8).min(prim_indices.len() - 1)),
+                    AppKey::Home => 0,
+                    AppKey::End => prim_indices.len() - 1,
+                    _ => cur_pos.unwrap_or(0),
+                };
+                let prim_idx = prim_indices[next_pos];
+                self.inspector.devtools_mut().selected_capture_primitive = Some(prim_idx);
+                self.set_devtools_active_descendant(
+                    DEVTOOLS_PERF_LIST_FOCUS_ID,
+                    FocusId::new(devtools_capture_primitive_row_key(prim_idx)),
+                );
+                return Some(self.mark_devtools_paint());
+            }
+        }
+
+        // 无 frame_capture 时，针对 Timeline / MemoryVram 列表条目移动逻辑游标并同步 BringIntoView + ActiveDescendant。
+        let item_count = match self.inspector.devtools().active_perf_view {
+            PerformanceSubView::Timeline => 6usize,
+            PerformanceSubView::MemoryVram => DevToolsVramCategory::ALL.len(),
+        };
+        if item_count == 0 {
+            return None;
+        }
+        let cur = self.inspector.devtools().perf_selected_item_index;
+        let next = match key {
+            AppKey::Up => cur.map_or(0, |i| i.saturating_sub(1)),
+            AppKey::Down => cur.map_or(0, |i| (i + 1).min(item_count - 1)),
+            AppKey::PageUp => cur.map_or(0, |i| i.saturating_sub(4)),
+            AppKey::PageDown => cur.map_or(0, |i| (i + 4).min(item_count - 1)),
+            AppKey::Home => 0,
+            AppKey::End => item_count - 1,
+            _ => return None,
+        };
+        let dt = self.inspector.devtools_mut();
+        dt.perf_selected_item_index = Some(next);
+        dt.perf_scroll_y = (next as f32 * 36.0).max(0.0);
+        self.set_devtools_active_descendant(
+            DEVTOOLS_PERF_LIST_FOCUS_ID,
+            FocusId::new(devtools_capture_pass_row_key(next)),
+        );
+        Some(self.mark_devtools_paint())
+    }
+
+    /// Console 面板专属键盘行光标导航（`ActiveDescendant` + `BringIntoView`，严格仅在 `Console` 面板激活时调用）。
+    fn handle_console_panel_nav_key(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        if !matches!(
+            key,
+            AppKey::Up
+                | AppKey::Down
+                | AppKey::PageUp
+                | AppKey::PageDown
+                | AppKey::Home
+                | AppKey::End
+        ) {
+            return None;
+        }
         let layout =
             unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport);
         let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+        let filtered_seqs: Vec<u64> = {
+            let dt = self.inspector.devtools();
+            let query_lower = dt.console_search_query_lower();
+            entries
+                .iter()
+                .filter(|e| dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref()))
+                .map(|e| e.seq)
+                .collect()
+        };
+        if filtered_seqs.is_empty() {
+            return Some(DirtyFlags::NONE);
+        }
+
+        let page_rows = ((layout.detail_rect.size.y / unbound_devtools::CONSOLE_ROW_HEIGHT).floor()
+            as usize)
+            .max(1);
+        let cur_idx = self
+            .inspector
+            .devtools()
+            .console_selection_focus_seq
+            .and_then(|seq| filtered_seqs.iter().position(|&s| s == seq));
+        let next_idx = match key {
+            AppKey::Up => cur_idx.map_or(filtered_seqs.len() - 1, |i| i.saturating_sub(1)),
+            AppKey::Down => cur_idx.map_or(0, |i| (i + 1).min(filtered_seqs.len() - 1)),
+            AppKey::PageUp => cur_idx.map_or(0, |i| i.saturating_sub(page_rows)),
+            AppKey::PageDown => cur_idx.map_or(0, |i| (i + page_rows).min(filtered_seqs.len() - 1)),
+            AppKey::Home => 0,
+            AppKey::End => filtered_seqs.len() - 1,
+            _ => return None,
+        };
+        let next_seq = filtered_seqs[next_idx];
+
         let content_h = unbound_devtools::compute_console_content_height(
             &entries,
             self.inspector.devtools(),
             layout.detail_rect.size.x,
         );
         let max_scroll = (content_h - layout.detail_rect.size.y).max(0.0);
-        let dt = self.inspector.devtools_mut();
-        if key == AppKey::End {
-            dt.console_follow_tail = true;
-            dt.console_scroll
-                .set_offset_unclamped(Vec2::new(0.0, max_scroll));
-        } else {
-            if matches!(key, AppKey::Up | AppKey::PageUp | AppKey::Home) {
-                dt.console_follow_tail = false;
+
+        {
+            let dt = self.inspector.devtools_mut();
+            dt.console_selected_seqs.clear();
+            if modifiers.shift {
+                if dt.console_selection_anchor_seq.is_none() {
+                    dt.console_selection_anchor_seq = Some(next_seq);
+                }
+                dt.console_selection_focus_seq = Some(next_seq);
+            } else {
+                dt.console_selection_anchor_seq = Some(next_seq);
+                dt.console_selection_focus_seq = Some(next_seq);
             }
-            let base_y = if dt.console_follow_tail {
+            dt.console_search_focused = false;
+            dt.panel_has_focus = true;
+
+            // BringIntoView：将当前行光标滚动至可见视口，并在到达末行时恢复跟随底部。
+            let row_top = next_idx as f32 * unbound_devtools::CONSOLE_ROW_HEIGHT;
+            let row_bottom = row_top + unbound_devtools::CONSOLE_ROW_HEIGHT;
+            let cur_y = if dt.console_follow_tail {
                 max_scroll
             } else {
                 dt.console_scroll.offset().y
             };
-            let next_y = (base_y + step).clamp(0.0, max_scroll);
+            let next_y = if next_idx + 1 == filtered_seqs.len() && key == AppKey::End {
+                max_scroll
+            } else if row_top < cur_y {
+                row_top
+            } else if row_bottom > cur_y + layout.detail_rect.size.y {
+                row_bottom - layout.detail_rect.size.y
+            } else {
+                cur_y
+            }
+            .clamp(0.0, max_scroll);
+            dt.console_follow_tail =
+                next_idx + 1 == filtered_seqs.len() && (max_scroll - next_y) <= 4.0;
             dt.console_scroll
                 .set_offset_unclamped(Vec2::new(0.0, next_y));
-            if (max_scroll - next_y) <= 4.0 && step > 0.0 {
-                dt.console_follow_tail = true;
-            }
         }
+
+        self.set_devtools_active_descendant(
+            DEVTOOLS_CONSOLE_LIST_FOCUS_ID,
+            FocusId::new(devtools_console_row_key(next_idx)),
+        );
         Some(self.mark_devtools_paint())
     }
 }

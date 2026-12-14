@@ -223,6 +223,34 @@ pub struct DevToolsStrings {
     pub menu_filter_by_tag: &'static str,
     /// 右键菜单：复制选中文本。
     pub menu_copy_selection: &'static str,
+    /// Performance 右键菜单：开始录制。
+    pub menu_perf_start_recording: &'static str,
+    /// Performance 右键菜单：停止录制。
+    pub menu_perf_stop_recording: &'static str,
+    /// Performance 右键菜单：抓取当前帧。
+    pub menu_perf_capture_frame: &'static str,
+    /// Performance 右键菜单：刷新内存与显存拓扑。
+    pub menu_perf_refresh_vram: &'static str,
+    /// Performance 右键菜单：在 VRAM 面板中打开。
+    pub menu_perf_open_vram: &'static str,
+    /// Performance 右键菜单：跳转至对应 UI 元素。
+    pub menu_perf_jump_to_element: &'static str,
+    /// Console 右键菜单：复制选中日志行。
+    pub menu_console_copy_selected: &'static str,
+    /// Console 右键菜单：复制全部可见日志。
+    pub menu_console_copy_all: &'static str,
+    /// Console 右键菜单：清空日志。
+    pub menu_console_clear: &'static str,
+    /// Console 右键菜单：切换自动跟随底部。
+    pub menu_console_toggle_follow: &'static str,
+    /// Console 右键菜单：切换自动折行。
+    pub menu_console_toggle_wrap: &'static str,
+    /// Console 右键菜单：切换时间戳显示。
+    pub menu_console_toggle_timestamps: &'static str,
+    /// DevTools 外壳：快捷键速查浮层标题。
+    pub shortcuts_overlay_title: &'static str,
+    /// DevTools 外壳：快捷键速查浮层关闭提示。
+    pub shortcuts_overlay_hint: &'static str,
     /// 右键菜单：复制当前页签摘要。
     pub menu_copy_tab_summary: &'static str,
     /// 顶层面板：Elements。
@@ -832,6 +860,20 @@ impl DevToolsStrings {
         menu_toggle_exploded_view: "Toggle 3D Exploded View (Ctrl+Shift+E)",
         menu_filter_by_tag: "Filter by Tag",
         menu_copy_selection: "Copy Selection",
+        menu_perf_start_recording: "Start Recording (Ctrl+E)",
+        menu_perf_stop_recording: "Stop Recording (Ctrl+E)",
+        menu_perf_capture_frame: "Capture Frame (Ctrl+Shift+F)",
+        menu_perf_refresh_vram: "Refresh Memory & VRAM (Ctrl+R)",
+        menu_perf_open_vram: "Open in VRAM Inspector",
+        menu_perf_jump_to_element: "Jump to Element (Enter)",
+        menu_console_copy_selected: "Copy Selected Lines (Ctrl+C)",
+        menu_console_copy_all: "Copy All Visible",
+        menu_console_clear: "Clear Console (Ctrl+L)",
+        menu_console_toggle_follow: "Toggle Auto-Scroll",
+        menu_console_toggle_wrap: "Toggle Word Wrap",
+        menu_console_toggle_timestamps: "Toggle Timestamps",
+        shortcuts_overlay_title: "DevTools Keyboard Shortcuts",
+        shortcuts_overlay_hint: "Press Esc or ? to close",
         menu_copy_tab_summary: "Copy Tab Summary",
         panel_elements: "Elements",
         panel_performance: "Performance",
@@ -1186,6 +1228,20 @@ impl DevToolsStrings {
         menu_toggle_exploded_view: "切换 3D 爆炸视图 (Ctrl+Shift+E)",
         menu_filter_by_tag: "按标签过滤",
         menu_copy_selection: "复制选中文本",
+        menu_perf_start_recording: "开始录制 (Ctrl+E)",
+        menu_perf_stop_recording: "停止录制 (Ctrl+E)",
+        menu_perf_capture_frame: "抓取当前帧 (Ctrl+Shift+F)",
+        menu_perf_refresh_vram: "刷新内存与显存 (Ctrl+R)",
+        menu_perf_open_vram: "在显存检查器中打开",
+        menu_perf_jump_to_element: "跳转至对应元素 (Enter)",
+        menu_console_copy_selected: "复制选中日志行 (Ctrl+C)",
+        menu_console_copy_all: "复制全部可见日志",
+        menu_console_clear: "清空控制台 (Ctrl+L)",
+        menu_console_toggle_follow: "切换跟随底部",
+        menu_console_toggle_wrap: "切换自动折行",
+        menu_console_toggle_timestamps: "切换时间戳",
+        shortcuts_overlay_title: "DevTools 快捷键速查",
+        shortcuts_overlay_hint: "按 Esc 或 ? 关闭",
         menu_copy_tab_summary: "复制当前页签摘要",
         panel_elements: "元素",
         panel_performance: "性能",
