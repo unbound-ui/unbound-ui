@@ -1086,7 +1086,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079 与 ADR-0114。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
+定义于 ADR-0079 与 ADR-0115。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
 - **设置模块注册表（SettingsRegistry）**：默认平铺装配 8 大内置模块（外观与颜色 `Appearance`、背景与材质 `Background`、显示与字体 `Display`、语言与区域 `Language`、动效与辅助 `Motion`、网络与代理 `Network`、软件更新 `Updates`、提示与行为 `PromptsAndBehavior`）并开启全语种全局设置搜索（`SettingsSearchIndex`，配合标准 `InputDropdown` 浮层与可选全页搜索视图）；支持侧栏轻量分组头、置底固定布局（`SettingsModulePlacement::PinnedBottom`）、模块徽标（`SettingsBadge`）、自由裁剪内置模块、注册自定义业务模块与复合模块。
@@ -1540,7 +1540,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 爆炸视图下由 `ExplodedRaycastResolver` 提供的统一 3D 射线按层求交协议，与渲染管线共享同一份压实层表、分组模式、可见层范围、层间距与正反视线遍历序，但按消费者分流穿透语义：宿主真实事件通道仅检测非 `DEBUG_LAYER` 的 `HitRegion` 以天然穿透透明布局壳，检查器悬停/拾取通道则逐层联合判定 `HitRegion` 与实际发射可见图元且通过有效 `clip` 校验的节点 `world_rect`。
 *避免使用*：检查器沿用 2D 全树 `HitRegion` 优先两阶段拾取、渲染层表与射线层表各自独立计算
 
-## 全链路无障碍架构与语义契约（ADR-0047 / ADR-0087 / ADR-0113）
+## 全链路无障碍架构与语义契约（ADR-0047 / ADR-0087 / ADR-0115）
 
 **完整语义属性集（Extended `A11yNode` Attributes）**：
 `unbound_a11y::A11yNode` 与 `SemanticIntent` 直接承载的原生 WCAG / UIA / AT-SPI 协议属性，覆盖三态开关 `toggled`（`Toggled::False/True/Mixed`）、数值范围 `RangeValue`（`numeric_value` / `min_numeric_value` / `max_numeric_value` / `numeric_value_step`）、实时播报区 `LiveRegion`（`Live::Polite` / `Live::Assertive`）、虚拟列表活动后代 `active_descendant`、集合位置 `pos_in_set` / `size_of_set`、模态对话框标记 `modal`、输入框占位符 `placeholder` 与文本选区 `text_selection`，以及滚动范围 `scroll_x/y`。
@@ -1570,7 +1570,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 在 `crates/unbound-widgets/src/catalog.rs` 登记的 11 个纯视觉/底绘原语模块唯一真相源，配合接入 `.github/workflows/gate.yml` 的 `scripts/check_a11y_coverage.py` 静态门禁，强制校验所有非白名单内置控件模块必须在生产代码中产出 `A11yNode` 且严禁出现空标签交互节点。
 *避免使用*：为纯装饰绘制原语强塞空壳 `Role::Group`、新增内置交互控件而不接入无障碍语义
 
-## 骨架屏流光与分级加载（ADR-0113）
+## 骨架屏流光与分级加载（ADR-0115）
 
 **分级加载策略（`LoadingTierPolicy`）**：
 声明异步加载生命周期时间窗与视觉形态映射的统一策略结构，涵盖静默防闪烁延迟（T1）、慢加载升级窗（T2）、跨 T1/T2 共享的单次最短停留预算（`min_visible_ms`）以及就绪揭示模式；通过 `LoadingGateState::next_discrete_wake_ms` 与 `needs_continuous_animation` 解耦 0-FPS 离散唤醒与连续动画。
