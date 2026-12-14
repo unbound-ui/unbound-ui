@@ -5128,7 +5128,7 @@ impl Renderer {
         self.bc7_atlas.deferred_destroy_count()
     }
 
-    /// 按显式几何布局创建一张固定格 RGBA8 瓦片图集页并绑定到外部 Bindless 槽位。
+    /// 按显式几何布局创建一张普通采样 RGBA8 瓦片图集页（不启用 `STORAGE_BIT`）并绑定到外部 Bindless 槽位。
     ///
     /// # Errors
     /// 当布局非法、`page_id` 已存在、外部槽位已满或底层 Vulkan 分配失败时返回 [`GpuError`]。
@@ -5138,14 +5138,47 @@ impl Renderer {
         layout: TileAtlasLayout,
         srgb: bool,
     ) -> Result<u32, GpuError> {
-        self.tile_atlas.create_page_with_layout(
+        self.create_tile_atlas_page_with_storage(page_id, layout, srgb, false)
+    }
+
+    /// 按显式几何布局与存储用途创建一张固定格 RGBA8 瓦片图集页并绑定到外部 Bindless 槽位。
+    ///
+    /// 普通采样页传入 `enable_storage = false` 以省略 `VK_IMAGE_USAGE_STORAGE_BIT` 保留硬件 DCC；
+    /// 仅计算着色器外部 Blit 目标页传入 `enable_storage = true`。
+    ///
+    /// # Errors
+    /// 当布局非法、`page_id` 已存在、外部槽位已满或底层 Vulkan 分配失败时返回 [`GpuError`]。
+    pub fn create_tile_atlas_page_with_storage(
+        &mut self,
+        page_id: u32,
+        layout: TileAtlasLayout,
+        srgb: bool,
+        enable_storage: bool,
+    ) -> Result<u32, GpuError> {
+        self.tile_atlas.create_page_with_layout_and_storage(
             &self.gpu,
             &self.pipelines,
             &mut self.external_slots,
             page_id,
             layout,
             srgb,
+            enable_storage,
         )
+    }
+
+    /// 查询指定活跃 RGBA8 瓦片图集页的驱动真实显存分配字节数（`vkGetImageMemoryRequirements::size`）。
+    #[must_use]
+    pub fn tile_atlas_page_allocation_bytes(&self, page_id: u32) -> Option<u64> {
+        self.tile_atlas.page_allocation_bytes(page_id)
+    }
+
+    /// 查询指定活跃 RGBA8 瓦片图集页的只读显存与用途元信息。
+    #[must_use]
+    pub fn tile_atlas_page_info(
+        &self,
+        page_id: u32,
+    ) -> Option<crate::tile_atlas::TileAtlasPageInfo> {
+        self.tile_atlas.page_info(page_id)
     }
 
     /// 将固定格 RGBA8 瓦片子区域像素加入下一帧异步 Staging 上传队列（零额外拷贝）。

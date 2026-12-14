@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use unbound_gpu::data::ExternalTextureFilter;
 use unbound_gpu::device::GpuError;
 use unbound_gpu::inspector::ExternalImageDesc;
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
@@ -96,6 +97,8 @@ pub enum TileAtlasOp {
         layout: TileAtlasLayout,
         /// 是否采用 sRGB 格式。
         srgb: bool,
+        /// 是否启用 `VK_IMAGE_USAGE_STORAGE_BIT` 以支持计算着色器外部 Blit 写入（普通采样页为 `false` 以保留 DCC）。
+        enable_storage: bool,
     },
     /// 向指定图集页的固定格写入或原地覆写 RGBA8 像素数据（零 `VkImage` 建删）。
     UploadCell {
@@ -150,6 +153,8 @@ pub struct ResolvedTile {
     pub uv_bounds: [f32; 4],
     /// 瓦片有效内容逻辑尺寸（像素）。
     pub content_size: Vec2,
+    /// 当前瓦片布局默认是否启用 `halo_uv`（`halo_px > 0` 为 `true`，零 Halo 路线 C 为 `false` 走半纹素内缩）。
+    pub halo_uv: bool,
 }
 
 impl ResolvedTile {
@@ -223,9 +228,19 @@ pub struct TileAtlasPackingItem<'a> {
 }
 
 /// 根据显存预算与单页字节数推导最大允许活跃页数（至少保留 1 页）。
+///
+/// 优先使用驱动回写的真实物理分配字节数（`driver_page_bytes`）；
+/// 无头模式或尚无驱动回写时安全回退至逻辑页字节估算 `layout.page_vram_bytes()`。
 #[inline]
-fn max_pages_for_budget(layout: TileAtlasLayout, budget_bytes: u64) -> usize {
-    let page_bytes = layout.page_vram_bytes().max(1);
+fn max_pages_for_budget(
+    layout: TileAtlasLayout,
+    budget_bytes: u64,
+    driver_page_bytes: Option<u64>,
+) -> usize {
+    let page_bytes = driver_page_bytes
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or_else(|| layout.page_vram_bytes())
+        .max(1);
     let count = budget_bytes / page_bytes;
     usize::try_from(count).unwrap_or(usize::MAX).max(1)
 }
@@ -245,6 +260,14 @@ pub struct TileAtlasPool {
     entries: FxHashMap<TileAtlasHandle, TileRecord>,
     labels: FxHashMap<TileAtlasHandle, Arc<str>>,
     page_slots: FxHashMap<u32, TilePageSlotState>,
+    /// 每页由 GPU 驱动回写的真实物理分配字节数（`vkGetImageMemoryRequirements::size`）。
+    page_allocation_bytes: FxHashMap<u32, u64>,
+    /// 当前布局观测到的驱动真实单页分配字节上限（用于按真实显存推导 `max_pages_for_budget`）。
+    observed_page_allocation_bytes: Option<u64>,
+    /// 每页创建时是否启用了 `VK_IMAGE_USAGE_STORAGE_BIT`（仅 Blit 目标页为 `true`）。
+    page_storage_enabled: FxHashMap<u32, bool>,
+    /// CPU 上传路径新建页时默认是否附加 `STORAGE_BIT`（默认 `false` 以保留硬件 DCC）。
+    default_storage_pages: bool,
     zero_ref_retain_frames: u64,
     content_cache: FxHashMap<ContentHash128, TileContentEntry>,
     owner_to_content: FxHashMap<TileAtlasHandle, ContentHash128>,
@@ -282,7 +305,7 @@ impl TileAtlasPool {
         vram_budget_bytes: u64,
         cold_page_retain_frames: u64,
     ) -> Self {
-        let max_pages = max_pages_for_budget(layout, vram_budget_bytes);
+        let max_pages = max_pages_for_budget(layout, vram_budget_bytes, None);
         Self {
             allocator: TileAtlasAllocator::new(layout, max_pages, cold_page_retain_frames),
             vram_budget_bytes,
@@ -292,6 +315,10 @@ impl TileAtlasPool {
             entries: FxHashMap::default(),
             labels: FxHashMap::default(),
             page_slots: FxHashMap::default(),
+            page_allocation_bytes: FxHashMap::default(),
+            observed_page_allocation_bytes: None,
+            page_storage_enabled: FxHashMap::default(),
+            default_storage_pages: false,
             zero_ref_retain_frames: cold_page_retain_frames,
             content_cache: FxHashMap::default(),
             owner_to_content: FxHashMap::default(),
@@ -377,6 +404,9 @@ impl TileAtlasPool {
             self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
         }
         self.page_slots.clear();
+        self.page_allocation_bytes.clear();
+        self.observed_page_allocation_bytes = None;
+        self.page_storage_enabled.clear();
         self.content_cache.clear();
         self.owner_to_content.clear();
         for (&handle, record) in &mut self.entries {
@@ -385,7 +415,7 @@ impl TileAtlasPool {
                 self.evicted_handles.push(handle);
             }
         }
-        let max_pages = max_pages_for_budget(new_layout, self.vram_budget_bytes);
+        let max_pages = max_pages_for_budget(new_layout, self.vram_budget_bytes, None);
         let retain_frames = self.allocator.cold_page_retain_frames();
         self.allocator = TileAtlasAllocator::new(new_layout, max_pages, retain_frames);
         self.dirty = true;
@@ -402,6 +432,26 @@ impl TileAtlasPool {
     /// 设置后续新建图集页是否使用 sRGB 格式。
     pub fn set_srgb(&mut self, srgb: bool) {
         self.srgb = srgb;
+    }
+
+    /// 设置 CPU 字节上传路径新建图集页时默认是否附加 `VK_IMAGE_USAGE_STORAGE_BIT`（默认 `false`）。
+    pub fn set_default_storage_pages(&mut self, enable_storage: bool) {
+        self.default_storage_pages = enable_storage;
+    }
+
+    /// 校验当前瓦片图集池布局搭配给定 `halo_uv` 与重建滤波模式是否满足零渗色采样契约。
+    ///
+    /// # Errors
+    /// 当 `halo_uv == true`、`filter == ExternalTextureFilter::Lanczos3` 且当前布局 `halo_px < 3` 时
+    /// 返回 [`GpuError::InvalidArgument`]。
+    pub fn validate_sampling_filter(
+        &self,
+        halo_uv: bool,
+        filter: ExternalTextureFilter,
+    ) -> Result<(), GpuError> {
+        self.allocator
+            .layout()
+            .validate_sampling_filter(halo_uv, filter)
     }
 
     /// 查询当前新建图集页是否使用 sRGB 格式。
@@ -425,15 +475,18 @@ impl TileAtlasPool {
         self.vram_budget_bytes
     }
 
-    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数；
-    /// 若当前活跃页数超出新上限，立即按 LRU 主动驱逐多余页并生成 [`TileAtlasOp::DestroyPage`]。
-    pub fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
-        self.vram_budget_bytes = budget_bytes;
-        let max_pages = max_pages_for_budget(self.allocator.layout(), budget_bytes);
+    fn sync_max_pages_for_current_budget(&mut self) {
+        let max_pages = max_pages_for_budget(
+            self.allocator.layout(),
+            self.vram_budget_bytes,
+            self.observed_page_allocation_bytes,
+        );
         let outcome = self.allocator.set_max_pages_and_evict(max_pages);
         if !outcome.evicted_pages.is_empty() || !outcome.evicted_keys.is_empty() {
             for page_id in outcome.evicted_pages {
                 self.page_slots.remove(&page_id);
+                self.page_allocation_bytes.remove(&page_id);
+                self.page_storage_enabled.remove(&page_id);
                 self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
             }
             for owner in outcome.evicted_keys {
@@ -441,6 +494,13 @@ impl TileAtlasPool {
             }
             self.dirty = true;
         }
+    }
+
+    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数；
+    /// 若当前活跃页数超出新上限，立即按 LRU 主动驱逐多余页并生成 [`TileAtlasOp::DestroyPage`]。
+    pub fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
+        self.vram_budget_bytes = budget_bytes;
+        self.sync_max_pages_for_current_budget();
     }
 
     /// 动态调整冷页保留帧数阈值。
@@ -990,6 +1050,7 @@ impl TileAtlasPool {
                 page_id: outcome.location.page_id,
                 layout,
                 srgb: self.srgb,
+                enable_storage: true,
             });
             let slot_state = if self.gpu_backed {
                 TilePageSlotState::Pending
@@ -997,6 +1058,42 @@ impl TileAtlasPool {
                 TilePageSlotState::Ready(Self::fallback_page_slot(outcome.location.page_id))
             };
             self.page_slots.insert(outcome.location.page_id, slot_state);
+            self.page_storage_enabled
+                .insert(outcome.location.page_id, true);
+        } else if !self
+            .page_storage_enabled
+            .get(&outcome.location.page_id)
+            .copied()
+            .unwrap_or(false)
+        {
+            // 若该页仍在同帧待创建队列中尚未提交至 GPU，则原地升级为启用 STORAGE_BIT；
+            // 否则拒绝向已创建的非 Blit 普通采样页发起计算着色器外部 Blit。
+            let mut upgraded_pending = false;
+            for op in &mut self.pending_ops {
+                if let TileAtlasOp::CreatePage {
+                    page_id,
+                    enable_storage,
+                    ..
+                } = op
+                    && *page_id == outcome.location.page_id
+                {
+                    *enable_storage = true;
+                    upgraded_pending = true;
+                    break;
+                }
+            }
+            if upgraded_pending {
+                self.page_storage_enabled
+                    .insert(outcome.location.page_id, true);
+            } else {
+                if outcome.evicted.is_none() && !self.entries.contains_key(&handle) {
+                    let _ = self.allocator.release(&handle);
+                }
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas page {} was created without STORAGE_BIT and cannot accept external compute blit",
+                    outcome.location.page_id
+                )));
+            }
         }
 
         if let Some(evicted_owner) = outcome.evicted {
@@ -1045,10 +1142,12 @@ impl TileAtlasPool {
         let cell_px = layout.cell_px();
 
         if outcome.created_page {
+            let enable_storage = self.default_storage_pages;
             self.pending_ops.push(TileAtlasOp::CreatePage {
                 page_id: outcome.location.page_id,
                 layout,
                 srgb: self.srgb,
+                enable_storage,
             });
             let slot_state = if self.gpu_backed {
                 TilePageSlotState::Pending
@@ -1056,6 +1155,8 @@ impl TileAtlasPool {
                 TilePageSlotState::Ready(Self::fallback_page_slot(outcome.location.page_id))
             };
             self.page_slots.insert(outcome.location.page_id, slot_state);
+            self.page_storage_enabled
+                .insert(outcome.location.page_id, enable_storage);
         }
 
         if let Some(evicted_owner) = outcome.evicted {
@@ -1161,6 +1262,8 @@ impl TileAtlasPool {
         let reclaimed = self.allocator.reclaim_cold_pages();
         for &page_id in &reclaimed {
             self.page_slots.remove(&page_id);
+            self.page_allocation_bytes.remove(&page_id);
+            self.page_storage_enabled.remove(&page_id);
             self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
             self.dirty = true;
         }
@@ -1184,15 +1287,38 @@ impl TileAtlasPool {
 
     /// 由窗口运行器回写指定图集页的 GPU Bindless 槽位绑定结果。
     pub fn commit_page_slot(&mut self, page_id: u32, slot: Result<u32, String>) {
+        self.commit_page_slot_with_allocation(page_id, slot, None);
+    }
+
+    /// 由窗口运行器回写指定图集页的 GPU Bindless 槽位绑定结果与驱动真实显存分配字节数。
+    ///
+    /// 当 `allocation_bytes` 为 `Some(bytes)` 且 `bytes > 0` 时，持久化该页驱动真实分配字节，
+    /// 并按真实页显存重新计算 `max_pages` 上限（超预算时主动按 LRU 驱逐多余页）。
+    pub fn commit_page_slot_with_allocation(
+        &mut self,
+        page_id: u32,
+        slot: Result<u32, String>,
+        allocation_bytes: Option<u64>,
+    ) {
         let Some(state) = self.page_slots.get_mut(&page_id) else {
             return;
         };
         match slot {
             Ok(bound_slot) => {
                 *state = TilePageSlotState::Ready(bound_slot);
+                if let Some(bytes) = allocation_bytes.filter(|&bytes| bytes > 0) {
+                    self.page_allocation_bytes.insert(page_id, bytes);
+                    self.observed_page_allocation_bytes = Some(
+                        self.observed_page_allocation_bytes
+                            .map_or(bytes, |prev| prev.max(bytes)),
+                    );
+                    self.sync_max_pages_for_current_budget();
+                }
             }
             Err(_) => {
                 *state = TilePageSlotState::Failed;
+                self.page_allocation_bytes.remove(&page_id);
+                self.page_storage_enabled.remove(&page_id);
                 let failed_owners = self.allocator.remove_page(page_id);
                 for owner in failed_owners {
                     if let Some(key) = self.owner_to_content.remove(&owner) {
@@ -1241,6 +1367,7 @@ impl TileAtlasPool {
             uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
             uv_bounds,
             content_size: Vec2::new(record.content_width as f32, record.content_height as f32),
+            halo_uv: self.allocator.layout().uses_halo_uv(),
         })
     }
 
@@ -1343,6 +1470,9 @@ impl TileAtlasPool {
     pub fn invalidate_all(&mut self) {
         self.allocator.clear();
         self.page_slots.clear();
+        self.page_allocation_bytes.clear();
+        self.observed_page_allocation_bytes = None;
+        self.page_storage_enabled.clear();
         self.pending_ops.clear();
         self.evicted_handles.clear();
         self.content_cache.clear();
@@ -1356,11 +1486,31 @@ impl TileAtlasPool {
         self.dirty = true;
     }
 
+    /// 查询指定活跃图集页已回写的驱动真实显存分配字节数（无头或未回写时返回 `None`）。
+    #[must_use]
+    pub fn page_allocation_bytes(&self, page_id: u32) -> Option<u64> {
+        self.page_allocation_bytes.get(&page_id).copied()
+    }
+
     /// 当前所有活跃图集页占用的总显存字节数。
-    #[inline]
+    ///
+    /// 优先累加每页已回写的驱动真实 `allocation_bytes`；无头模式或尚未回写的新页
+    /// 安全回退至 `layout.page_vram_bytes()` 逻辑估算。
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
-        self.allocator.vram_bytes()
+        let fallback_bytes = self.allocator.layout().page_vram_bytes();
+        self.allocator
+            .page_ids()
+            .into_iter()
+            .fold(0u64, |acc, page_id| {
+                let page_bytes = self
+                    .page_allocation_bytes
+                    .get(&page_id)
+                    .copied()
+                    .filter(|&bytes| bytes > 0)
+                    .unwrap_or(fallback_bytes);
+                acc.saturating_add(page_bytes)
+            })
     }
 
     /// 当前活跃图集页总数（每页仅占 1 个外部 Bindless 槽位）。
@@ -1708,10 +1858,12 @@ mod tests {
             .with_upload_budget_per_frame(12)
             .with_gpu_blit_budget_per_frame(48);
         assert_eq!(pool.layout().tile_px, 128);
-        assert_eq!(pool.layout().halo_px, 2);
-        assert_eq!(pool.layout().cell_px(), 132);
-        assert_eq!(pool.layout().grid_dim, 15);
-        assert_eq!(pool.layout().cells_per_page(), 225);
+        assert_eq!(pool.layout().halo_px, 0);
+        assert_eq!(pool.layout().cell_px(), 128);
+        assert_eq!(pool.layout().grid_dim, 16);
+        assert_eq!(pool.layout().cells_per_page(), 256);
+        assert_eq!(pool.layout().page_px(), 2048);
+        assert!(!pool.layout().uses_halo_uv());
         assert_eq!(pool.upload_budget().budget_per_frame(), 12);
         assert_eq!(pool.gpu_blit_budget().budget_per_frame(), 48);
 
@@ -1760,7 +1912,14 @@ mod tests {
 
         let ops = pool.take_ops();
         assert_eq!(ops.len(), 3);
-        assert!(matches!(ops[0], TileAtlasOp::CreatePage { page_id: 0, .. }));
+        assert!(matches!(
+            ops[0],
+            TileAtlasOp::CreatePage {
+                page_id: 0,
+                enable_storage: true,
+                ..
+            }
+        ));
         assert_eq!(
             ops[1],
             TileAtlasOp::BlitCellFromExternal {
@@ -1926,5 +2085,93 @@ mod tests {
         assert_eq!(pool.resolve(h3), Some(loc_c));
         assert_eq!(pool.tile_ref_count(h2), 2);
         assert!(pool.take_ops().is_empty());
+    }
+
+    #[test]
+    fn driver_allocation_bytes_accounting_updates_vram_and_budget_with_headless_fallback() {
+        let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
+        let logical_bytes = layout.page_vram_bytes();
+        // 逻辑估算下预算可容纳 3 页，但驱动真实对齐分配若每页多出 50%，预算仅容 2 页。
+        let driver_bytes = logical_bytes + (logical_bytes / 2);
+        let budget = logical_bytes * 3;
+        let mut pool = TileAtlasPool::with_layout(layout, budget, 60);
+        pool.set_gpu_backed(true);
+        assert_eq!(pool.max_pages(), 3);
+
+        let h0 = pool
+            .upload_tile(vec![0x11u8; layout.cell_byte_len()])
+            .expect("tile 0");
+        let _ = pool.advance_frame();
+        let h1 = pool
+            .upload_tile(vec![0x22u8; layout.cell_byte_len()])
+            .expect("tile 1");
+        let _ = pool.advance_frame();
+        let h2 = pool
+            .upload_tile(vec![0x33u8; layout.cell_byte_len()])
+            .expect("tile 2");
+
+        // CPU 普通上传页必须不附加 STORAGE_BIT。
+        let ops = pool.take_ops();
+        let create_pages: Vec<bool> = ops
+            .iter()
+            .filter_map(|op| match *op {
+                TileAtlasOp::CreatePage { enable_storage, .. } => Some(enable_storage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(create_pages, vec![false, false, false]);
+
+        // 未回写真实分配字节前，安全回退为逻辑估算字节。
+        assert_eq!(pool.vram_bytes(), logical_bytes * 3);
+        assert_eq!(pool.page_allocation_bytes(0), None);
+
+        // 回写 page 0 的真实驱动分配字节：vram_bytes 反映真实 + 未回写页逻辑回退，
+        // 且 max_pages 立即从 3 收紧为 2（主动驱逐最冷页 page 0? 注意 page 0 最冷，因此我们触摸 h0 后再回写）。
+        assert!(pool.touch(h1));
+        assert!(pool.touch(h2));
+        pool.commit_page_slot_with_allocation(2, Ok(50), Some(driver_bytes));
+        assert_eq!(pool.max_pages(), 2);
+        assert_eq!(pool.page_count(), 2);
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+        assert_eq!(pool.page_allocation_bytes(2), Some(driver_bytes));
+        // page 1 尚未回写（逻辑回退），page 2 已回写（driver_bytes）。
+        assert_eq!(pool.vram_bytes(), logical_bytes + driver_bytes);
+
+        pool.commit_page_slot_with_allocation(1, Ok(49), Some(driver_bytes));
+        assert_eq!(pool.vram_bytes(), driver_bytes * 2);
+        assert!(pool.resolve(h1).is_some());
+        assert!(pool.resolve(h2).is_some());
+    }
+
+    #[test]
+    fn resolved_tile_halo_uv_and_sampling_filter_guard_match_preset_contract() {
+        let mut thumb_pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128);
+        let h_thumb = thumb_pool
+            .upload_tile(vec![0x44u8; thumb_pool.layout().cell_byte_len()])
+            .expect("thumb tile");
+        let resolved_thumb = thumb_pool.resolve(h_thumb).expect("resolved thumb");
+        assert!(!resolved_thumb.halo_uv);
+        assert!(
+            thumb_pool
+                .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
+                .is_err()
+        );
+        assert!(
+            thumb_pool
+                .validate_sampling_filter(resolved_thumb.halo_uv, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
+
+        let mut std_pool = TileAtlasPool::new(TileAtlasPagePreset::Standard2080);
+        let h_std = std_pool
+            .upload_tile(vec![0x55u8; std_pool.layout().cell_byte_len()])
+            .expect("std tile");
+        let resolved_std = std_pool.resolve(h_std).expect("resolved std");
+        assert!(resolved_std.halo_uv);
+        assert!(
+            std_pool
+                .validate_sampling_filter(resolved_std.halo_uv, ExternalTextureFilter::Lanczos3)
+                .is_ok()
+        );
     }
 }
