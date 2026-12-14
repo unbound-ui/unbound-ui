@@ -38,7 +38,7 @@ pub enum BuiltinSettingsModule {
 }
 
 impl BuiltinSettingsModule {
-    /// 全部八大内置模块的默认注册顺序。
+    /// 全部八大内置模块的权威默认注册顺序（Experience 5 项 + System 3 项，Updates 沉底）。
     pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Background,
@@ -46,9 +46,20 @@ impl BuiltinSettingsModule {
         Self::Language,
         Self::Motion,
         Self::Network,
-        Self::Updates,
         Self::PromptsAndBehavior,
+        Self::Updates,
     ];
+
+    /// 返回该内置模块所属的权威侧栏分区。
+    #[must_use]
+    pub const fn default_zone(self) -> SettingsSidebarZone {
+        match self {
+            Self::Appearance | Self::Background | Self::Display | Self::Language | Self::Motion => {
+                SettingsSidebarZone::Experience
+            }
+            Self::Network | Self::PromptsAndBehavior | Self::Updates => SettingsSidebarZone::System,
+        }
+    }
 
     /// 返回稳定的小写模块标识符。
     #[must_use]
@@ -451,10 +462,66 @@ impl SettingsModuleDescriptor {
     }
 }
 
+/// 固定底栏槽位最大允许条目数（硬限）。
+pub const SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS: usize = 2;
+
+/// 设置侧栏三段式权威分区。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SettingsSidebarZone {
+    /// 顶部通用体验区（外观、背景、显示与字体、语言与区域、动效）。
+    Experience,
+    /// 中部宿主应用业务区（默认自定义模块归属区，支持命名分组与区内排序）。
+    #[default]
+    App,
+    /// 末尾系统与维护区（网络与代理、提示与行为、更新及宿主追加的系统尾项）。
+    System,
+}
+
+/// 侧栏单源纯函数投影条目（由声明式视图与画布门面统一消费）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SidebarEntry {
+    /// 轻量分组标题（纯视觉非交互节点，焦点与命中跳过）。
+    Header {
+        /// 当前语种解析后的分组标题文本。
+        title: String,
+    },
+    /// 分区 1px 分隔线（纯视觉非交互节点，自动折叠空区并剔除首尾及连续孤儿线）。
+    Separator,
+    /// 可交互的设置模块导航项。
+    Item {
+        /// 指向 [`SettingsRegistry::modules`] 的真实下标（用于动作编解码）。
+        module_index: usize,
+        /// 模块唯一标识。
+        module_id: SettingsModuleId,
+    },
+}
+
+/// 侧栏固定底栏投影项（硬限 ≤ 2 项）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarFooterItem {
+    /// 指向 [`SettingsRegistry::modules`] 的真实下标。
+    pub module_index: usize,
+    /// 模块唯一标识。
+    pub module_id: SettingsModuleId,
+}
+
+/// 侧栏单源投影结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidebarProjection {
+    /// 主滚动区投影条目序列（保证无首尾与连续孤儿分隔线）。
+    pub entries: Vec<SidebarEntry>,
+    /// 固定底栏投影项（硬限 ≤ 2 项；空时不占高度也不绘制顶部分隔线）。
+    pub footer_items: Vec<SidebarFooterItem>,
+}
+
 /// 模块化设置系统核心注册表与统筹管理器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsRegistry {
     modules: Vec<SettingsModuleDescriptor>,
+    /// 模块 ID 到侧栏分区的显式映射。
+    module_zones: std::collections::HashMap<SettingsModuleId, SettingsSidebarZone>,
+    /// 固定底栏模块 ID 顺序列表（硬限 ≤ 2 项）。
+    footer_order: Vec<SettingsModuleId>,
     locales: Vec<LocaleOption>,
     search_enabled: bool,
     prompt_decisions: PromptDecisionRegistry,
@@ -472,6 +539,8 @@ impl SettingsRegistry {
     pub fn empty() -> Self {
         Self {
             modules: Vec::new(),
+            module_zones: std::collections::HashMap::new(),
+            footer_order: Vec::new(),
             locales: LocaleOption::default_locales(),
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
@@ -481,15 +550,94 @@ impl SettingsRegistry {
     /// 创建默认配置：开启全部 8 大内置模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
+        let mut module_zones =
+            std::collections::HashMap::with_capacity(BuiltinSettingsModule::ALL.len());
         let modules = BuiltinSettingsModule::ALL
             .into_iter()
-            .map(builtin_module_descriptor)
+            .map(|builtin| {
+                module_zones.insert(SettingsModuleId::Builtin(builtin), builtin.default_zone());
+                builtin_module_descriptor(builtin)
+            })
             .collect();
         Self {
             modules,
+            module_zones,
+            footer_order: Vec::new(),
             locales: LocaleOption::default_locales(),
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
+        }
+    }
+
+    /// 返回模块所属的侧栏分区（固定底栏模块返回 `None`）。
+    #[must_use]
+    pub fn zone_of(&self, id: &SettingsModuleId) -> Option<SettingsSidebarZone> {
+        if !self.modules.iter().any(|m| &m.id == id) || self.footer_order.contains(id) {
+            return None;
+        }
+        Some(self.effective_zone_for(id))
+    }
+
+    /// 内部解析模块的有效分区。
+    fn effective_zone_for(&self, id: &SettingsModuleId) -> SettingsSidebarZone {
+        match id {
+            SettingsModuleId::Builtin(builtin) => builtin.default_zone(),
+            SettingsModuleId::Custom(_) => self
+                .module_zones
+                .get(id)
+                .copied()
+                .unwrap_or(SettingsSidebarZone::App),
+        }
+    }
+
+    /// 内部按三段式分区 + 底栏顺序重整 `self.modules`，保持各区内相对顺序不变。
+    fn normalize_zone_order(&mut self) {
+        let mut exp = Vec::new();
+        let mut app = Vec::new();
+        let mut sys = Vec::new();
+        let mut footer = Vec::new();
+
+        for module in core::mem::take(&mut self.modules) {
+            if self.footer_order.contains(&module.id) {
+                footer.push(module);
+            } else {
+                match self.effective_zone_for(&module.id) {
+                    SettingsSidebarZone::Experience => exp.push(module),
+                    SettingsSidebarZone::App => app.push(module),
+                    SettingsSidebarZone::System => sys.push(module),
+                }
+            }
+        }
+
+        // 底栏按 footer_order 顺序排列。
+        let mut ordered_footer = Vec::with_capacity(footer.len());
+        for fid in &self.footer_order {
+            if let Some(pos) = footer.iter().position(|m| &m.id == fid) {
+                ordered_footer.push(footer.remove(pos));
+            }
+        }
+        ordered_footer.extend(footer);
+
+        exp.extend(app);
+        exp.extend(sys);
+        exp.extend(ordered_footer);
+        self.modules = exp;
+    }
+
+    /// 内部合并额外可搜索设置项（按 `item_id` 去重覆盖或追加）。
+    fn merge_items(target: &mut SettingsModuleDescriptor, items: Vec<SettingsItemMeta>) {
+        let owner_id = target.id.clone();
+        for mut item in items {
+            item.module_id = owner_id.clone();
+            if let Some(existing) = target
+                .items
+                .iter_mut()
+                .find(|existing| existing.item_id == item.item_id)
+            {
+                *existing = item;
+            } else {
+                target.items.push(item);
+            }
         }
     }
 
@@ -497,39 +645,248 @@ impl SettingsRegistry {
     pub fn without_module(&mut self, id: impl Into<SettingsModuleId>) -> &mut Self {
         let target = id.into();
         self.modules.retain(|module| module.id != target);
+        self.module_zones.remove(&target);
+        self.footer_order.retain(|fid| fid != &target);
         self
     }
 
-    /// 注册或覆盖一个设置模块；若同 `id` 模块已存在则原地替换，否则追加至末尾并自动纳入全局搜索。
+    /// 注册或覆盖一个设置模块。
+    ///
+    /// - 对自定义模块：默认归入 [`SettingsSidebarZone::App`]（若显式设置了
+    ///   [`SettingsModulePlacement::PinnedBottom`] 则委托至 [`Self::register_footer_module`]）；
+    /// - 对内置模块（[`SettingsModuleId::Builtin`]）：**禁止覆盖内置标题、图标与所属分区**，
+    ///   仅合并额外可搜索设置项。
     pub fn register_module(&mut self, desc: SettingsModuleDescriptor) -> &mut Self {
+        if let SettingsModuleId::Builtin(builtin) = desc.id {
+            let zone = builtin.default_zone();
+            self.module_zones.insert(desc.id.clone(), zone);
+            self.footer_order.retain(|fid| fid != &desc.id);
+            if let Some(existing) = self.modules.iter_mut().find(|m| m.id == desc.id) {
+                Self::merge_items(existing, desc.items);
+            } else {
+                let mut canonical = builtin_module_descriptor(builtin);
+                Self::merge_items(&mut canonical, desc.items);
+                self.modules.push(canonical);
+                self.normalize_zone_order();
+            }
+            return self;
+        }
+
+        if desc.placement == SettingsModulePlacement::PinnedBottom {
+            return self.register_footer_module(desc);
+        }
+
+        let zone = self
+            .module_zones
+            .get(&desc.id)
+            .copied()
+            .filter(|_| !self.footer_order.contains(&desc.id))
+            .unwrap_or(SettingsSidebarZone::App);
+        self.register_module_in_zone(zone, desc)
+    }
+
+    /// 显式按分区注册模块（支持宿主向 [`SettingsSidebarZone::System`] 追加系统尾项）。
+    ///
+    /// 若传入内置模块，仍受内置防篡改约束保护（仅合并额外可搜索项）。
+    pub fn register_module_in_zone(
+        &mut self,
+        zone: SettingsSidebarZone,
+        mut desc: SettingsModuleDescriptor,
+    ) -> &mut Self {
+        if matches!(desc.id, SettingsModuleId::Builtin(_)) {
+            return self.register_module(desc);
+        }
+        desc.placement = SettingsModulePlacement::Primary;
+        self.footer_order.retain(|fid| fid != &desc.id);
+        let prev_zone = self.module_zones.insert(desc.id.clone(), zone);
         if let Some(existing) = self.modules.iter_mut().find(|m| m.id == desc.id) {
             *existing = desc;
+            if prev_zone != Some(zone) {
+                self.normalize_zone_order();
+            }
         } else {
             self.modules.push(desc);
+            self.normalize_zone_order();
         }
         self
     }
 
-    /// 在指定下标位置插入设置模块（若已存在同 `id` 则先移除，越界下标自动夹紧至末尾）。
-    pub fn insert_module_at(&mut self, index: usize, desc: SettingsModuleDescriptor) -> &mut Self {
-        self.modules.retain(|m| m.id != desc.id);
-        let clamped = index.min(self.modules.len());
-        self.modules.insert(clamped, desc);
-        self
-    }
-
-    /// 按指定顺序重排已注册模块；未出现在 `order` 中的模块保持原相对顺序排在末尾。
-    pub fn reorder_modules(&mut self, order: &[SettingsModuleId]) -> &mut Self {
-        let mut remaining = core::mem::take(&mut self.modules);
-        let mut reordered = Vec::with_capacity(remaining.len());
-        for id in order {
-            if let Some(pos) = remaining.iter().position(|m| &m.id == id) {
-                reordered.push(remaining.remove(pos));
+    /// 向 [`SettingsSidebarZone::App`] 区批量注册同一命名分组下的模块。
+    pub fn register_app_group(
+        &mut self,
+        group_title: impl Into<LocalizedText>,
+        modules: impl IntoIterator<Item = SettingsModuleDescriptor>,
+    ) -> &mut Self {
+        let group_title = group_title.into();
+        for mut desc in modules {
+            if matches!(desc.id, SettingsModuleId::Builtin(_)) {
+                self.register_module(desc);
+            } else {
+                desc.group_header = Some(group_title.clone());
+                self.register_module_in_zone(SettingsSidebarZone::App, desc);
             }
         }
-        reordered.extend(remaining);
-        self.modules = reordered;
         self
+    }
+
+    /// 注册固定底栏模块（硬限至多 2 项；超出时触发 `debug_assert!` 并在 release 静默回落至 `System` 尾区）。
+    pub fn register_footer_module(&mut self, mut desc: SettingsModuleDescriptor) -> &mut Self {
+        if matches!(desc.id, SettingsModuleId::Builtin(_)) {
+            return self.register_module(desc);
+        }
+        if self.footer_order.contains(&desc.id) {
+            desc.placement = SettingsModulePlacement::PinnedBottom;
+            if let Some(existing) = self.modules.iter_mut().find(|m| m.id == desc.id) {
+                *existing = desc;
+            }
+            return self;
+        }
+        if self.footer_order.len() >= SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS {
+            debug_assert!(
+                false,
+                "SettingsRegistry footer supports at most {SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS} modules"
+            );
+            desc.placement = SettingsModulePlacement::Primary;
+            return self.register_module_in_zone(SettingsSidebarZone::System, desc);
+        }
+        desc.placement = SettingsModulePlacement::PinnedBottom;
+        self.modules.retain(|m| m.id != desc.id);
+        self.module_zones.remove(&desc.id);
+        self.footer_order.push(desc.id.clone());
+        self.modules.push(desc);
+        self.normalize_zone_order();
+        self
+    }
+
+    /// 在 [`SettingsSidebarZone::App`] 区内按指定下标位置插入设置模块（仅在 `App` 区内生效，越界自动夹紧）。
+    ///
+    /// 若传入内置模块则保持其内置分区与元数据不变，仅合并可搜索项。
+    pub fn insert_module_at(
+        &mut self,
+        index: usize,
+        mut desc: SettingsModuleDescriptor,
+    ) -> &mut Self {
+        if matches!(desc.id, SettingsModuleId::Builtin(_)) {
+            return self.register_module(desc);
+        }
+        desc.placement = SettingsModulePlacement::Primary;
+        self.footer_order.retain(|fid| fid != &desc.id);
+        self.module_zones
+            .insert(desc.id.clone(), SettingsSidebarZone::App);
+        self.modules.retain(|m| m.id != desc.id);
+
+        let mut exp = Vec::new();
+        let mut app = Vec::new();
+        let mut sys = Vec::new();
+        let mut footer = Vec::new();
+        for m in core::mem::take(&mut self.modules) {
+            if self.footer_order.contains(&m.id) {
+                footer.push(m);
+            } else {
+                match self.effective_zone_for(&m.id) {
+                    SettingsSidebarZone::Experience => exp.push(m),
+                    SettingsSidebarZone::App => app.push(m),
+                    SettingsSidebarZone::System => sys.push(m),
+                }
+            }
+        }
+        let clamped = index.min(app.len());
+        app.insert(clamped, desc);
+        exp.extend(app);
+        exp.extend(sys);
+        exp.extend(footer);
+        self.modules = exp;
+        self
+    }
+
+    /// 仅在 [`SettingsSidebarZone::App`] 区内按指定顺序重排模块；`Experience` 与 `System` 顺序受锁定不受影响。
+    pub fn reorder_modules(&mut self, order: &[SettingsModuleId]) -> &mut Self {
+        let mut exp = Vec::new();
+        let mut app = Vec::new();
+        let mut sys = Vec::new();
+        let mut footer = Vec::new();
+        for m in core::mem::take(&mut self.modules) {
+            if self.footer_order.contains(&m.id) {
+                footer.push(m);
+            } else {
+                match self.effective_zone_for(&m.id) {
+                    SettingsSidebarZone::Experience => exp.push(m),
+                    SettingsSidebarZone::App => app.push(m),
+                    SettingsSidebarZone::System => sys.push(m),
+                }
+            }
+        }
+        let mut reordered_app = Vec::with_capacity(app.len());
+        for id in order {
+            if let Some(pos) = app.iter().position(|m| &m.id == id) {
+                reordered_app.push(app.remove(pos));
+            }
+        }
+        reordered_app.extend(app);
+        exp.extend(reordered_app);
+        exp.extend(sys);
+        exp.extend(footer);
+        self.modules = exp;
+        self
+    }
+
+    /// 纯函数侧栏投影器：按三段式分区与固定底栏生成带分组头与去孤儿分隔线的 [`SidebarProjection`]。
+    #[must_use]
+    pub fn project_sidebar(&self, locale: Locale) -> SidebarProjection {
+        let mut exp: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
+        let mut app: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
+        let mut sys: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
+        let mut footer_items: Vec<SidebarFooterItem> = Vec::new();
+
+        for (idx, module) in self.modules.iter().enumerate() {
+            if self.footer_order.contains(&module.id)
+                && footer_items.len() < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
+            {
+                footer_items.push(SidebarFooterItem {
+                    module_index: idx,
+                    module_id: module.id.clone(),
+                });
+                continue;
+            }
+            match self.effective_zone_for(&module.id) {
+                SettingsSidebarZone::Experience => exp.push((idx, module)),
+                SettingsSidebarZone::App => app.push((idx, module)),
+                SettingsSidebarZone::System => sys.push((idx, module)),
+            }
+        }
+
+        let mut entries = Vec::new();
+        let mut has_prev_zone = false;
+        for zone_items in [exp, app, sys] {
+            if zone_items.is_empty() {
+                continue;
+            }
+            if has_prev_zone {
+                entries.push(SidebarEntry::Separator);
+            }
+            let mut last_group_header: Option<&str> = None;
+            for (module_index, module) in zone_items {
+                if let Some(group_header) = module.group_header_for(locale) {
+                    let trimmed = group_header.trim();
+                    if !trimmed.is_empty() && last_group_header != Some(trimmed) {
+                        entries.push(SidebarEntry::Header {
+                            title: trimmed.to_owned(),
+                        });
+                        last_group_header = Some(trimmed);
+                    }
+                }
+                entries.push(SidebarEntry::Item {
+                    module_index,
+                    module_id: module.id.clone(),
+                });
+            }
+            has_prev_zone = true;
+        }
+
+        SidebarProjection {
+            entries,
+            footer_items,
+        }
     }
 
     /// 向指定已注册模块追加额外可搜索设置项（供宿主向内置或复合模块注入扩展行插槽时同步纳入搜索）。

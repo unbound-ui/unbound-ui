@@ -25,8 +25,9 @@ pub use event::{
 };
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use module::{
-    BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
+    BuiltinSettingsModule, LocaleOption, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
+    SettingsRegistry, SettingsSidebarZone, SidebarEntry, SidebarFooterItem, SidebarProjection,
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,

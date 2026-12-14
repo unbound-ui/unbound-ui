@@ -11,7 +11,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yNode, SemanticIntent};
-use unbound_abi::{Align, Dim, Edges, NodeFlags, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_asset::AssetId;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
@@ -33,8 +33,8 @@ use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
     AlertDesc, AlignX, AlignY, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
-    ControlState, CornerPreviewDesc, FocusVisualSpec, InputDropdownDesc, InputDropdownFooter,
-    InputDropdownItem, InputDropdownShortcutItem, InputDropdownState,
+    ControlState, CornerPreviewDesc, DividerDesc, FocusVisualSpec, InputDropdownDesc,
+    InputDropdownFooter, InputDropdownItem, InputDropdownShortcutItem, InputDropdownState,
     NavigationViewPaneDisplayMode, PathPickerDesc, PersistKey, PointerPhase, PreviewBackdropVisual,
     PreviewThemeMode, ProgressDesc, ScrollPersistence, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
@@ -60,7 +60,7 @@ use super::event::{
 use super::i18n::SettingsStrings;
 use super::module::{
     BuiltinSettingsModule, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
-    SettingsModulePlacement, SettingsRegistry,
+    SettingsRegistry, SidebarEntry, SidebarFooterItem,
 };
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
@@ -2278,60 +2278,132 @@ fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: S
     }
 }
 
-/// 渲染侧栏模块列表（支持可选轻量分组头与尾部徽标，保持 `registry.modules()` 原始下标映射）。
-fn render_sidebar_module_entries(
+/// 渲染单个侧栏模块导航项（绑定 `KIND_NAV_MODULE` 动作键与尾部徽标）。
+fn render_sidebar_nav_item(
     list: &mut ViewBuilder<'_>,
-    sidebar_key: u64,
-    group_salt: u64,
+    module_index: usize,
+    module: &SettingsModuleDescriptor,
     config: &SettingsViewConfig<'_>,
     view_state: &SettingsViewState,
-    entries: &[(usize, &SettingsModuleDescriptor)],
     module_badges: &[Option<SettingsBadge>],
 ) {
-    let mut last_group_header: Option<&str> = None;
-    for (render_pos, &(idx, module)) in entries.iter().enumerate() {
-        if let Some(group_header) = module.group_header_for(config.locale) {
-            let trimmed = group_header.trim();
-            if !trimmed.is_empty() && last_group_header != Some(trimmed) {
-                let top_pad = if render_pos == 0 { 2.0 } else { 10.0 };
+    let selected = view_state.active_module == module.id;
+    let item_key = encode_action_key(KIND_NAV_MODULE, module_index as u32);
+    let nav_ev = SettingsEvent::ModuleNavigated {
+        module_id: module.id.clone(),
+        subpage_id: None,
+    };
+    let badge = module_badges.get(module_index).copied().flatten();
+    list.unscoped(|ui| {
+        ui.bind_action(item_key, nav_ev);
+        ui.win11_nav_sidebar_item_with_trailing(
+            item_key,
+            module.icon.clone(),
+            module.title_for(config.locale),
+            selected,
+            |trailing| {
+                if let Some(badge) = badge {
+                    render_sidebar_module_badge(trailing, item_key, badge);
+                }
+            },
+        );
+    });
+}
+
+/// 渲染侧栏单源投影条目序列（消费 [`SidebarProjection::entries`]，保持 `Header`/`Separator` 非交互）。
+fn render_sidebar_projected_entries(
+    list: &mut ViewBuilder<'_>,
+    sidebar_key: u64,
+    config: &SettingsViewConfig<'_>,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    entries: &[SidebarEntry],
+    module_badges: &[Option<SettingsBadge>],
+) {
+    let modules = registry.modules();
+    for (entry_pos, entry) in entries.iter().enumerate() {
+        match entry {
+            SidebarEntry::Header { title } => {
+                // 分组头：`24px` 高、`11px` 次级常规字体、上留白略大于下留白、左对齐 `SETTINGS_SIDEBAR_PADDING_X`。
                 let mut hdr_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
-                    .padding(Edges::ltrb(12.0, top_pad, 12.0, 2.0));
+                    .height(Dim::px(
+                        typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT,
+                    ))
+                    .align(Align::Center)
+                    .padding(Edges::ltrb(0.0, 6.0, 0.0, 2.0));
                 hdr_desc.flex_shrink = 0.0;
-                let hdr_key = mix_key(sidebar_key, group_salt ^ ((idx as u64) << 8) ^ 0x9100);
-                list.container(hdr_key, hdr_desc, |hdr| {
-                    hdr.text_muted(
-                        mix_key(hdr_key, 0x1),
-                        trimmed,
-                        typography::font_size::CAPTION,
-                    );
+                let hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ (entry_pos as u64));
+                list.unscoped(|ui| {
+                    ui.container(hdr_key, hdr_desc, |hdr| {
+                        hdr.text_muted(
+                            mix_key(hdr_key, 0x1),
+                            title.as_str(),
+                            typography::font_size::MICRO,
+                        );
+                    });
                 });
-                last_group_header = Some(trimmed);
+            }
+            SidebarEntry::Separator => {
+                // 分区线：`9px` 高、居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`。
+                let sep_key = mix_key(sidebar_key, 0x5e9a_0000 ^ (entry_pos as u64));
+                let mut sep_desc = RawNodeDesc::container()
+                    .column()
+                    .justify(Justify::Center)
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(
+                        typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT,
+                    ));
+                sep_desc.flex_shrink = 0.0;
+                list.unscoped(|ui| {
+                    ui.container(sep_key, sep_desc, |row| {
+                        row.divider(
+                            mix_key(sep_key, 0xd171_de01),
+                            DividerDesc::horizontal(Rect::ZERO)
+                                .with_rule_token(Token::DIVIDER)
+                                .with_no_aa(true),
+                        );
+                    });
+                });
+            }
+            SidebarEntry::Item { module_index, .. } => {
+                if let Some(module) = modules.get(*module_index) {
+                    render_sidebar_nav_item(
+                        list,
+                        *module_index,
+                        module,
+                        config,
+                        view_state,
+                        module_badges,
+                    );
+                }
             }
         }
+    }
+}
 
-        let selected = view_state.active_module == module.id;
-        let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
-        let nav_ev = SettingsEvent::ModuleNavigated {
-            module_id: module.id.clone(),
-            subpage_id: None,
-        };
-        let badge = module_badges.get(idx).copied().flatten();
-        list.unscoped(|ui| {
-            ui.bind_action(item_key, nav_ev);
-            ui.win11_nav_sidebar_item_with_trailing(
-                item_key,
-                module.icon.clone(),
-                module.title_for(config.locale),
-                selected,
-                |trailing| {
-                    if let Some(badge) = badge {
-                        render_sidebar_module_badge(trailing, item_key, badge);
-                    }
-                },
+/// 渲染侧栏固定底栏模块列表（最多 2 项）。
+fn render_sidebar_footer_entries(
+    list: &mut ViewBuilder<'_>,
+    config: &SettingsViewConfig<'_>,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    footer_items: &[SidebarFooterItem],
+    module_badges: &[Option<SettingsBadge>],
+) {
+    let modules = registry.modules();
+    for item in footer_items {
+        if let Some(module) = modules.get(item.module_index) {
+            render_sidebar_nav_item(
+                list,
+                item.module_index,
+                module,
+                config,
+                view_state,
+                module_badges,
             );
-        });
+        }
     }
 }
 
@@ -2359,14 +2431,7 @@ fn render_sidebar(
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
 
-    let mut primary_entries: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
-    let mut pinned_bottom_entries: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
-    for (idx, module) in registry.modules().iter().enumerate() {
-        match module.placement {
-            SettingsModulePlacement::Primary => primary_entries.push((idx, module)),
-            SettingsModulePlacement::PinnedBottom => pinned_bottom_entries.push((idx, module)),
-        }
-    }
+    let projection = registry.project_sidebar(config.locale);
 
     let (nav_scroll_id, nav_scroll_persistence) = config.resolve_scroll_target(
         view_state.nav_scroll.id,
@@ -2571,13 +2636,13 @@ fn render_sidebar(
                     .with_landmark(true);
                 nav.focus_scope(nav_scope, |nav| {
                     nav.container(mix_key(sidebar_key, 0x20), nav_list_desc, |list| {
-                        render_sidebar_module_entries(
+                        render_sidebar_projected_entries(
                             list,
                             sidebar_key,
-                            0x1000,
                             config,
                             view_state,
-                            &primary_entries,
+                            registry,
+                            &projection.entries,
                             module_badges,
                         );
                     });
@@ -2585,14 +2650,22 @@ fn render_sidebar(
             },
         );
 
-        // 固定置底模块区（位于主导航滚动区之外，视觉分隔且不随主列表滚出视野）。
-        if !pinned_bottom_entries.is_empty() {
+        // 固定置底模块区（位于主导航滚动区之外，顶部自带 1px Token::DIVIDER 分隔线）。
+        if !projection.footer_items.is_empty() {
             let mut divider_desc = RawNodeDesc::container()
+                .column()
+                .justify(Justify::Center)
                 .width(Dim::percent(100.0))
-                .height(Dim::px(1.0))
-                .fill_token(u32::from(Token::DIVIDER.raw()));
+                .height(Dim::px(1.0));
             divider_desc.flex_shrink = 0.0;
-            sb.container(mix_key(sidebar_key, 0x30), divider_desc, |_| {});
+            sb.container(mix_key(sidebar_key, 0x30), divider_desc, |row| {
+                row.divider(
+                    mix_key(sidebar_key, 0x30_d171),
+                    DividerDesc::horizontal(Rect::ZERO)
+                        .with_rule_token(Token::DIVIDER)
+                        .with_no_aa(true),
+                );
+            });
 
             let mut pinned_desc = RawNodeDesc::container()
                 .column()
@@ -2604,13 +2677,12 @@ fn render_sidebar(
                 .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
             sb.focus_scope(pinned_scope, |sb| {
                 sb.container(mix_key(sidebar_key, 0x31), pinned_desc, |list| {
-                    render_sidebar_module_entries(
+                    render_sidebar_footer_entries(
                         list,
-                        sidebar_key,
-                        0x2000,
                         config,
                         view_state,
-                        &pinned_bottom_entries,
+                        registry,
+                        &projection.footer_items,
                         module_badges,
                     );
                 });
@@ -2669,10 +2741,22 @@ fn render_content_pane(
     pane_desc.min_height = Dim::px(0.0);
 
     let active_page_id = settings_module_page_id(&view_state.active_module);
-    let mut transition_pages: Vec<ContentPageSpec> = registry
-        .modules()
+    let projection = registry.project_sidebar(config.locale);
+    let mut transition_pages: Vec<ContentPageSpec> = projection
+        .entries
         .iter()
-        .map(|module| ContentPageSpec::new(settings_module_page_id(&module.id)))
+        .filter_map(|entry| match entry {
+            SidebarEntry::Item { module_id, .. } => {
+                Some(ContentPageSpec::new(settings_module_page_id(module_id)))
+            }
+            SidebarEntry::Header { .. } | SidebarEntry::Separator => None,
+        })
+        .chain(
+            projection
+                .footer_items
+                .iter()
+                .map(|item| ContentPageSpec::new(settings_module_page_id(&item.module_id))),
+        )
         .collect();
     if !transition_pages
         .iter()
