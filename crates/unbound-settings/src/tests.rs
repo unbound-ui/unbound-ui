@@ -5442,7 +5442,7 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
 
     // 3. 模块切换后立即进入全页搜索（无任何手动 tick）：全页搜索分支无手工阻塞门控，立即不透明可见。
     rt.state_mut().1.navigate_to(
-        SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
         None,
     );
     rt.state_mut().1.search_query = "theme".to_owned();
