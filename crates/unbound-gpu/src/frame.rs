@@ -801,6 +801,8 @@ pub struct Renderer {
     external_clear_color_attachment: bool,
     /// Whether `record_graphics` uses `uber_alpha_erase` (and skips `opaque_core`) for edge feathering.
     external_alpha_erase: bool,
+    /// 可选离屏超采线性降采样目标 `(dst_image, dst_width, dst_height)`。
+    external_blit_target: Option<(vk::Image, u32, u32)>,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
     /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
@@ -1324,6 +1326,7 @@ impl Renderer {
             external_shader_read_only: false,
             external_clear_color_attachment: true,
             external_alpha_erase: false,
+            external_blit_target: None,
             external_color_format: COLOR_FORMAT,
             external_present: false,
             external_ready: vk::Semaphore::null(),
@@ -3374,26 +3377,8 @@ impl Renderer {
                         &vk::DependencyInfo::default().image_memory_barriers(&to_present),
                     );
                 }
-            } else if let (true, Some((image, _, _, _))) =
-                (self.external_shader_read_only, self.external_color)
-            {
-                let to_read = [image_barrier(
-                    image,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                    vk::AccessFlags2::SHADER_SAMPLED_READ,
-                    false,
-                )];
-                // SAFETY: 同上。
-                unsafe {
-                    self.gpu.device.cmd_pipeline_barrier2(
-                        cmd,
-                        &vk::DependencyInfo::default().image_memory_barriers(&to_read),
-                    );
-                }
+            } else if let Some((image, _, ext_w, ext_h)) = self.external_color {
+                self.record_external_snapshot_finalize(cmd, image, ext_w, ext_h);
             }
             self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
             return Ok(());
@@ -3608,12 +3593,115 @@ impl Renderer {
                     &vk::DependencyInfo::default().image_memory_barriers(&to_present),
                 );
             }
-        } else if let (true, Some((image, _, _, _))) =
-            (self.external_shader_read_only, self.external_color)
-        {
-            // Transition offscreen snapshot target to `SHADER_READ_ONLY_OPTIMAL` for zero-copy sampling.
+        } else if let Some((image, _, ext_w, ext_h)) = self.external_color {
+            self.record_external_snapshot_finalize(cmd, image, ext_w, ext_h);
+        }
+
+        self.backdrop_blur.release_frame_pool_handles();
+
+        self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
+
+        Ok(())
+    }
+
+    /// 在同一命令缓冲区末尾完成离屏快照的布局收敛或 `vkCmdBlitImage(LINEAR)` 降采样输出。
+    fn record_external_snapshot_finalize(
+        &self,
+        cmd: vk::CommandBuffer,
+        src_image: vk::Image,
+        src_width: u32,
+        src_height: u32,
+    ) {
+        if let Some((dst_image, dst_w, dst_h)) = self.external_blit_target {
+            let pre_blit = [
+                image_barrier(
+                    src_image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                ),
+                image_barrier(
+                    dst_image,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    false,
+                ),
+            ];
+            let src_x = i32::try_from(src_width.max(1)).unwrap_or(i32::MAX);
+            let src_y = i32::try_from(src_height.max(1)).unwrap_or(i32::MAX);
+            let dst_x = i32::try_from(dst_w.max(1)).unwrap_or(i32::MAX);
+            let dst_y = i32::try_from(dst_h.max(1)).unwrap_or(i32::MAX);
+            let blit_region = [vk::ImageBlit::default()
+                .src_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .src_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: src_x,
+                        y: src_y,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .dst_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: dst_x,
+                        y: dst_y,
+                        z: 1,
+                    },
+                ])];
+            let post_blit = [image_barrier(
+                dst_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+            // SAFETY: `cmd` 由当前帧独占；`src_image` 刚渲染完毕，`dst_image` 具 `TRANSFER_DST` 用途，
+            // 线性 Blit 后立即收敛至 `SHADER_READ_ONLY_OPTIMAL` 供跨窗口零拷贝采样。
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&pre_blit),
+                );
+                self.gpu.device.cmd_blit_image(
+                    cmd,
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst_image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &blit_region,
+                    vk::Filter::LINEAR,
+                );
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&post_blit),
+                );
+            }
+        } else if self.external_shader_read_only {
             let to_shader_read = [image_barrier(
-                image,
+                src_image,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
@@ -3622,7 +3710,7 @@ impl Renderer {
                 vk::AccessFlags2::SHADER_SAMPLED_READ,
                 false,
             )];
-            // SAFETY: Command buffer is owned by `self` and image was just rendered.
+            // SAFETY: 命令缓冲区由 `self` 独占且图像刚绘制完成。
             unsafe {
                 self.gpu.device.cmd_pipeline_barrier2(
                     cmd,
@@ -3630,12 +3718,6 @@ impl Renderer {
                 );
             }
         }
-
-        self.backdrop_blur.release_frame_pool_handles();
-
-        self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
-
-        Ok(())
     }
 
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
@@ -6419,33 +6501,97 @@ impl Renderer {
         dpi_scale: f32,
         feather: crate::snapshot::SnapshotFeather,
     ) -> Result<crate::snapshot::SharedSnapshotTexture, GpuError> {
-        let (phys_w, phys_h) =
-            crate::snapshot::compute_snapshot_physical_size(logical_size, dpi_scale);
-        let tex = crate::snapshot::SharedSnapshotTexture::allocate(
-            Arc::clone(&self.gpu),
-            phys_w,
-            phys_h,
+        self.rasterize_primitives_offscreen_supersampled(
+            scene,
             logical_size,
             dpi_scale,
+            1.0,
+            feather,
+        )
+    }
+
+    /// 以指定超采倍率（如 `2.0`）将 `scene` 离屏绘制至临时颜色附件，并经 `vkCmdBlitImage(LINEAR)`
+    /// 在 GPU 队列原地降采样输出至目标物理尺寸 [`crate::snapshot::SharedSnapshotTexture`]。
+    ///
+    /// * 当 `supersample_scale <= 1.0` 时直接以 `1x` 光栅化到目标纹理，不分配临时超采附件；
+    /// * 全程零 `wait_idle()`、零 CPU 回读，输出纹理保留 `SHADER_READ_ONLY_OPTIMAL` 布局；
+    /// * 临时超采附件在指令录制后即刻移交 [`Self::retire_shared_snapshot_texture`] 延迟销毁。
+    ///
+    /// # Errors
+    /// 当图像分配或命令提交失败时返回 [`GpuError`]。
+    pub fn rasterize_primitives_offscreen_supersampled(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        logical_size: [f32; 2],
+        dpi_scale: f32,
+        supersample_scale: f32,
+        feather: crate::snapshot::SnapshotFeather,
+    ) -> Result<crate::snapshot::SharedSnapshotTexture, GpuError> {
+        let effective_dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        let (dst_w, dst_h) =
+            crate::snapshot::compute_snapshot_physical_size(logical_size, effective_dpi);
+        let tex = crate::snapshot::SharedSnapshotTexture::allocate(
+            Arc::clone(&self.gpu),
+            dst_w,
+            dst_h,
+            logical_size,
+            effective_dpi,
         )?;
+
+        let effective_ss = if supersample_scale.is_finite() {
+            supersample_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let max_dim = self
+            .gpu
+            .properties
+            .limits
+            .max_image_dimension2_d
+            .clamp(1, 8192);
+        let src_w = ((dst_w as f32) * effective_ss)
+            .round()
+            .clamp(1.0, max_dim as f32) as u32;
+        let src_h = ((dst_h as f32) * effective_ss)
+            .round()
+            .clamp(1.0, max_dim as f32) as u32;
+        let use_supersample = effective_ss > 1.0 && (src_w != dst_w || src_h != dst_h);
+
+        let ss_tex = if use_supersample {
+            Some(crate::snapshot::SharedSnapshotTexture::allocate(
+                Arc::clone(&self.gpu),
+                src_w,
+                src_h,
+                logical_size,
+                effective_dpi * (src_w as f32 / dst_w.max(1) as f32),
+            )?)
+        } else {
+            None
+        };
+
+        let (render_image, render_view, render_w, render_h) = if let Some(ref ss) = ss_tex {
+            (ss.image(), ss.view(), src_w, src_h)
+        } else {
+            (tex.image(), tex.view(), dst_w, dst_h)
+        };
+        let render_dpi = effective_dpi * (render_w as f32 / dst_w.max(1) as f32);
 
         let prev_clear = self.clear_color;
         self.clear_color = [0.0, 0.0, 0.0, 0.0];
 
         let safe_w = logical_size[0].max(1.0);
         let safe_h = logical_size[1].max(1.0);
-        let effective_dpi = if dpi_scale.is_finite() {
-            dpi_scale.clamp(0.5, 4.0)
-        } else {
-            1.0
-        };
         let mut offscreen_scene = SceneUpload {
             primitives: scene.primitives,
             transforms: scene.transforms,
             clips: scene.clips,
             payloads: scene.payloads,
             generation: self.frame_index.wrapping_add(0x1000_0000),
-            camera: Camera::ui((safe_w, safe_h), effective_dpi),
+            camera: Camera::ui((render_w as f32, render_h as f32), render_dpi),
             key_prefix: scene.key_prefix,
             dirty_ranges: &[],
             aux_changed: true,
@@ -6458,14 +6604,19 @@ impl Renderer {
         self.external_clear_color_attachment = true;
         self.external_alpha_erase = false;
         self.external_shader_read_only = !needs_feather;
+        self.external_blit_target = if !needs_feather && ss_tex.is_some() {
+            Some((tex.image(), dst_w, dst_h))
+        } else {
+            None
+        };
 
         let pass1_res = self.render_external(
             &offscreen_scene,
-            tex.image(),
-            tex.view(),
+            render_image,
+            render_view,
             COLOR_FORMAT,
-            phys_w,
-            phys_h,
+            render_w,
+            render_h,
             vk::Semaphore::null(),
             vk::Semaphore::null(),
             false,
@@ -6548,14 +6699,19 @@ impl Renderer {
             self.external_clear_color_attachment = false;
             self.external_alpha_erase = true;
             self.external_shader_read_only = true;
+            self.external_blit_target = if ss_tex.is_some() {
+                Some((tex.image(), dst_w, dst_h))
+            } else {
+                None
+            };
 
             self.render_external(
                 &offscreen_scene,
-                tex.image(),
-                tex.view(),
+                render_image,
+                render_view,
                 COLOR_FORMAT,
-                phys_w,
-                phys_h,
+                render_w,
+                render_h,
                 vk::Semaphore::null(),
                 vk::Semaphore::null(),
                 false,
@@ -6564,9 +6720,15 @@ impl Renderer {
             pass1_res
         };
 
+        if let Some(ss) = ss_tex {
+            // 临时超采附件已录制至当前 GPU 命令流，按 `frames_in_flight` 延迟销毁。
+            self.retire_shared_snapshot_texture(ss);
+        }
+
         self.external_clear_color_attachment = true;
         self.external_alpha_erase = false;
         self.external_shader_read_only = false;
+        self.external_blit_target = None;
         self.clear_color = prev_clear;
         self.generation.invalidate();
 
@@ -6659,6 +6821,7 @@ impl Renderer {
         self.external_ready = vk::Semaphore::null();
         self.external_signal = vk::Semaphore::null();
         self.external_present = false;
+        self.external_blit_target = None;
         self.active_render_damage = None;
         self.external_initial_layout = vk::ImageLayout::UNDEFINED;
         result
@@ -10318,6 +10481,146 @@ mod tests {
             .release_external_texture(slot)
             .expect("release external slot");
         source.retire_shared_snapshot_texture(tex);
+        target.destroy();
+        source.destroy();
+    }
+
+    #[test]
+    fn offscreen_snapshot_2x_supersample_linear_blit_renders_feathered_and_retires_safely() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut source =
+            Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("source renderer");
+        let mut theme_colors = vec![[0u16; 4]; 512];
+        theme_colors[usize::from(unbound_theme::Token::ACCENT.raw())] =
+            unbound_math::Color::from_srgb8(0, 120, 212, 255).to_rgba16f();
+        source.write_theme(&theme_colors).expect("source theme");
+        let mut target =
+            Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("target renderer");
+        target.write_theme(&theme_colors).expect("target theme");
+        target.set_clear_alpha(0.0);
+
+        let rect_prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [unbound_math::f32_to_f16(12.0); 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::ACCENT.raw()),
+            border_token_or_tex: 0,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::RoundedRect,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        };
+        let prims = [rect_prim];
+        let scene = scene_at(&prims, &[], 1, (64.0, 64.0));
+
+        // 以 1.5x DPI + 2.0x 超采光栅化，目标物理尺寸应精确为 (96, 96)。
+        let mut prev_tex = source
+            .rasterize_primitives_offscreen_supersampled(
+                &scene,
+                [64.0, 64.0],
+                1.5,
+                2.0,
+                crate::snapshot::SnapshotFeather {
+                    right_dp: 20.0,
+                    bottom_dp: 16.0,
+                },
+            )
+            .expect("2x supersampled offscreen snapshot");
+        assert_eq!(prev_tex.physical_size(), (96, 96));
+
+        // 连续多次覆写并经 retire_shared_snapshot_texture 延迟销毁旧快照，验证无泄漏或竞争。
+        for _ in 0..4 {
+            let next_tex = source
+                .rasterize_primitives_offscreen_supersampled(
+                    &scene,
+                    [64.0, 64.0],
+                    1.5,
+                    2.0,
+                    crate::snapshot::SnapshotFeather {
+                        right_dp: 20.0,
+                        bottom_dp: 16.0,
+                    },
+                )
+                .expect("repeated 2x supersampled snapshot");
+            assert_eq!(next_tex.physical_size(), (96, 96));
+            source.retire_shared_snapshot_texture(prev_tex);
+            prev_tex = next_tex;
+        }
+
+        let slot = target
+            .register_external_texture(prev_tex.view(), prev_tex.sampler())
+            .expect("register supersampled snapshot");
+        let mut payload = GpuPayload {
+            p0: [0.0, 0.0],
+            p1: [1.0, 1.0],
+            ..GpuPayload::default()
+        };
+        payload.flags |= crate::data::IMAGE_FLAG_LINEAR_SOURCE;
+        let payloads = [payload];
+        let image_prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        };
+        let target_prims = [image_prim];
+        let target_scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&target_prims, &[], 1, (128.0, 128.0))
+        };
+        target
+            .render(&target_scene)
+            .expect("render 2x supersampled snapshot");
+        let px = target.read_pixels().expect("read 2x supersampled snapshot");
+
+        let alpha_at = |x: usize, y: usize| -> u8 { px[(y * 128 + x) * 4 + 3] };
+        assert_eq!(alpha_at(0, 0), 0);
+        assert!(
+            alpha_at(20, 20) >= 250,
+            "interior alpha={}",
+            alpha_at(20, 20)
+        );
+        assert!(
+            alpha_at(48, 20) > alpha_at(60, 20),
+            "right feather {} vs {}",
+            alpha_at(48, 20),
+            alpha_at(60, 20)
+        );
+        assert!(
+            alpha_at(20, 50) > alpha_at(20, 61),
+            "bottom feather {} vs {}",
+            alpha_at(20, 50),
+            alpha_at(20, 61)
+        );
+
+        target
+            .release_external_texture(slot)
+            .expect("release external slot");
+        source.retire_shared_snapshot_texture(prev_tex);
         target.destroy();
         source.destroy();
     }

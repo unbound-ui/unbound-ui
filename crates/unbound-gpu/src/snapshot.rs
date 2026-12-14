@@ -112,7 +112,8 @@ impl SharedSnapshotTexture {
         let h = height.max(1);
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
             | vk::ImageUsageFlags::SAMPLED
-            | vk::ImageUsageFlags::TRANSFER_SRC;
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
         // SAFETY: Creates a standalone 2D color attachment + sampled image owned by `SharedSnapshotTexture`.
         let (image, memory, view, _) =
             unsafe { RenderTarget::create_image_sized(&gpu, w, h, COLOR_FORMAT, usage, false)? };
