@@ -8501,6 +8501,9 @@ impl<'a> ViewBuilder<'a> {
         {
             self.world
                 .set_measure_fingerprint(node, compute_alert_measure_fingerprint(alert_desc));
+            // 同步写入文本节点，满足 unbound-layout `NodeFlags::WRAP && world.text(id).is_some()` 门控条件，
+            // 避免 solve_with_measurer 跳过动态折行测量并回退到空测量尺寸导致 0x0 塌陷。
+            self.world.set_text(node, alert_desc.copy_text());
         }
         if let Some(select_desc) =
             (&widget as &dyn Any).downcast_ref::<unbound_widgets::SelectDesc>()
@@ -9141,18 +9144,20 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式提示横幅快捷方式（未指定固定宽度时自动撑满父容器宽度并按可用文本宽度动态折行撑高）。
+    /// 声明式提示横幅快捷方式（未指定固定宽度时自动撑满父容器宽度，未指定固定高度时按可用文本宽度动态折行撑高）。
     #[track_caller]
     pub fn alert(&mut self, key: u64, desc: AlertDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container();
         if desc.rect.width() > 0.0 {
             node_desc = node_desc.width(Dim::px(desc.rect.width()));
         } else {
-            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
+            node_desc = node_desc.width(Dim::percent(100.0));
             node_desc.min_width = Dim::px(0.0);
         }
         if desc.rect.height() > 0.0 {
             node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        } else {
+            node_desc = node_desc.flags(NodeFlags::WRAP);
         }
         node_desc.flex_shrink = 0.0;
         self.add_with_layout(key, node_desc, desc)
@@ -25362,11 +25367,19 @@ impl<A: Application> AppRuntime<A> {
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {
                     WidgetSpec::UiWidget(w) => {
-                        if w.as_any()
+                        let wrap_alert = w
+                            .as_any()
                             .downcast_ref::<unbound_widgets::AlertDesc>()
-                            .is_some_and(|alert| alert.rect.height() <= 0.0)
-                        {
-                            // 未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
+                            .is_some_and(|alert| {
+                                alert.rect.height() <= 0.0
+                                    && self
+                                        .world
+                                        .get(entry.node)
+                                        .is_some_and(|n| n.desc.has(NodeFlags::WRAP))
+                                    && self.world.text(entry.node).is_some()
+                            });
+                        if wrap_alert {
+                            // 带 `NodeFlags::WRAP` 且未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
                             None
                         } else {
                             Some(w.intrinsic_size_erased(&mut text_ctx))

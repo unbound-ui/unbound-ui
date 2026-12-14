@@ -309,3 +309,153 @@ fn all_five_notice_widgets_keep_icons_copy_and_close_vertically_centered() {
     assert_centered(growl_rect, growl.copy_rect().unwrap(), "growl copy");
     assert_centered(growl_rect, growl.close_rect(), "growl close");
 }
+
+#[test]
+fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overlapping_copy() {
+    use unbound_app::testing::HeadlessTestHarness;
+    use unbound_gpu::data::PrimType;
+
+    const CARD_KEY: u64 = 0x9920_1001;
+    const WRAPPED_ALERT_KEY: u64 = 0x9920_1002;
+
+    let long_cn = "高影响（仅只读扫描来源库，未在源库写入备份）：库级元数据1处包含未识别字段，对应字段未能导入目标库·本次扫描检测到1个未适配字段（累计覆盖1个元数据来源，受影响条目0个）；源库保持原状未被修改，且所有目录索引完整保留。"; // lang-ok: CJK spaceless wrapping fixture
+
+    struct WrappedAlertSettingsApp {
+        message: String,
+    }
+
+    impl Application for WrappedAlertSettingsApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.settings_page(0x9920_1000, |page| {
+                page.custom_block(0x1920_1010, |block| {
+                    block.settings_card(CARD_KEY, |card| {
+                        card.custom_row(0x1920_1015, |row| {
+                            row.col_stretch(0x9920_1020, 8.0, |col| {
+                                col.alert(
+                                    WRAPPED_ALERT_KEY,
+                                    AlertDesc::message(
+                                        Severity::Warning,
+                                        "Unrecognized source metadata fields",
+                                        self.message.clone(),
+                                    )
+                                    .copyable(true),
+                                );
+                            });
+                        });
+                    });
+                });
+            });
+        }
+    }
+
+    let mut harness = HeadlessTestHarness::new(
+        WrappedAlertSettingsApp {
+            message: long_cn.to_owned(),
+        },
+        640,
+        480,
+    );
+    let _ = harness.step_frame(0.0);
+    harness.assert_layout_invariants();
+
+    let rt = harness.runtime();
+    let card_rect = rt
+        .widget_rect(CARD_KEY)
+        .expect("settings card row laid out");
+    let alert_rect = rt
+        .widget_rect(WRAPPED_ALERT_KEY)
+        .expect("wrapped alert laid out");
+    assert!(
+        alert_rect.width() > 300.0,
+        "alert inside SettingsCard/col_stretch must expand to parent width (> 300px), got {:?}",
+        alert_rect
+    );
+    assert!(
+        alert_rect.height() >= 60.0,
+        "wrapped multi-line Chinese alert must expand height (>= 60px), got {:?}",
+        alert_rect
+    );
+    assert!(
+        alert_rect.max().x <= card_rect.max().x + 0.5,
+        "alert right edge ({}) must stay inside card right edge ({})",
+        alert_rect.max().x,
+        card_rect.max().x
+    );
+
+    let probe = AlertDesc::message(
+        Severity::Warning,
+        "Unrecognized source metadata fields",
+        long_cn,
+    )
+    .copyable(true);
+    let mut laid_probe = probe.clone();
+    laid_probe.rect = alert_rect;
+    let copy_rect = laid_probe.copy_rect().expect("copy button rect");
+
+    let scene = rt.scene();
+    let (start, end) = scene
+        .node_spans
+        .get(&WRAPPED_ALERT_KEY)
+        .copied()
+        .expect("alert node span emitted");
+    let glyph_prims: Vec<_> = scene.primitives[start as usize..end as usize]
+        .iter()
+        .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+        .collect();
+    assert!(
+        !glyph_prims.is_empty(),
+        "wrapped alert must emit visible glyph primitives"
+    );
+    // AppRuntime 会将 Copy 按钮自身的 icons 栅格化进同一 node_span 的 Glyph 图元，需排除严格落于 copy_rect 内的按钮图标。
+    let text_glyph_prims: Vec<_> = glyph_prims
+        .iter()
+        .copied()
+        .filter(|p| {
+            !(p.local_pos[0] >= copy_rect.origin.x - 0.5
+                && p.local_pos[0] + p.size[0] <= copy_rect.max().x + 0.5
+                && p.local_pos[1] >= copy_rect.origin.y - 0.5
+                && p.local_pos[1] + p.size[1] <= copy_rect.max().y + 0.5)
+        })
+        .collect();
+    assert!(
+        !text_glyph_prims.is_empty(),
+        "wrapped alert must emit visible text glyph primitives"
+    );
+    let max_text_glyph_x = text_glyph_prims
+        .iter()
+        .map(|p| p.local_pos[0] + p.size[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_glyph_x = glyph_prims
+        .iter()
+        .map(|p| p.local_pos[0] + p.size[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_glyph_y = glyph_prims
+        .iter()
+        .map(|p| p.local_pos[1] + p.size[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_text_glyph_x < copy_rect.origin.x,
+        "alert text glyphs max_x ({max_text_glyph_x}) must stay strictly left of Copy button ({})",
+        copy_rect.origin.x
+    );
+    assert!(
+        max_glyph_x <= card_rect.max().x + 0.5,
+        "alert glyphs max_x ({max_glyph_x}) must not overflow card right edge ({})",
+        card_rect.max().x
+    );
+    assert!(
+        max_glyph_y <= alert_rect.max().y + 0.5,
+        "alert glyphs max_y ({max_glyph_y}) must fit inside alert bottom ({})",
+        alert_rect.max().y
+    );
+}

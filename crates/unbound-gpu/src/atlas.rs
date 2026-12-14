@@ -15,6 +15,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use ash::vk;
@@ -746,17 +747,49 @@ pub struct AtlasSet {
     pub r8: AtlasTexture,
     /// 彩色图集（RGBA8）。
     pub rgba: AtlasTexture,
-    /// 所有上传批次复用的持久化暂存缓冲区。
+    /// 是否已接入渲染器帧初异步上传管线（由 `Renderer::install_atlases` 开启）。
     ///
-    /// 字形缓存经常在多帧中零星上传少量小字形；若每批都分配和释放 `VkBuffer` + `VkDeviceMemory`，
-    /// 仅几千字节数据就要付出两次驱动往返开销。因此该缓冲区按需扩容并伴随图集集合整个生命周期。
+    /// 开启后 `upload_batch` 自动排入帧初主命令缓冲与异步 Staging 环，零 `end_single_time` 同步等待；
+    /// 未绑定渲染器的独立图集读回测试仍走同步路径以保证即时读回语义。
+    async_mode: AtomicBool,
+    /// 所有上传批次复用的持久化暂存缓冲区与帧初异步 Staging 环状态。
     staging: Mutex<AtlasStagingState>,
 }
 
-/// 同步图集持久化 Staging 槽位与自适应缩容追踪状态。
-struct AtlasStagingState {
+/// 单个在飞帧槽位独占的图集异步 Staging 缓冲与自适应缩容追踪状态。
+struct AtlasAsyncStagingSlot {
     slot: Option<StagingSlot>,
     tracker: AdaptiveStagingTracker,
+    used_this_frame: bool,
+}
+
+impl AtlasAsyncStagingSlot {
+    fn new() -> Self {
+        Self {
+            slot: None,
+            tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
+                ATLAS_STAGING_MIN_RESIDENT_BYTES,
+            )),
+            used_this_frame: false,
+        }
+    }
+}
+
+/// 图集 Staging 缓冲与帧初异步上传队列状态。
+struct AtlasStagingState {
+    /// 独立同步回退路径使用的持久化 Staging 槽位。
+    slot: Option<StagingSlot>,
+    tracker: AdaptiveStagingTracker,
+    /// 按 `frames_in_flight` 分槽隔离的异步 Staging 环（懒分配显存）。
+    async_slots: Vec<AtlasAsyncStagingSlot>,
+    /// 待在帧初主命令缓冲区录制的图集上传批次。
+    pending_uploads: Vec<AtlasUpload>,
+    /// 因扩容/缩容/一次性大上传退役的旧 Staging 缓冲延迟销毁队列。
+    deferred_staging: DeferredDestroyQueue<StagingSlot>,
+    /// 同步 `end_single_time` 上传次数统计。
+    sync_upload_count: u64,
+    /// 帧初异步命令缓冲录制上传次数统计。
+    async_upload_count: u64,
 }
 
 impl AtlasStagingState {
@@ -766,6 +799,11 @@ impl AtlasStagingState {
             tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
                 ATLAS_STAGING_MIN_RESIDENT_BYTES,
             )),
+            async_slots: Vec::new(),
+            pending_uploads: Vec::new(),
+            deferred_staging: DeferredDestroyQueue::new(),
+            sync_upload_count: 0,
+            async_upload_count: 0,
         }
     }
 }
@@ -782,6 +820,48 @@ struct StagingSlot {
     mapped: usize,
     host_coherent: bool,
     lifetime: crate::device::DeviceLifetime,
+}
+
+impl StagingSlot {
+    fn from_buffer(gpu: &Gpu, buffer: Buffer) -> Self {
+        Self {
+            raw: buffer.raw,
+            memory: buffer.memory,
+            size: buffer.size,
+            allocation_size: buffer.allocation_size,
+            mapped: buffer.mapped as usize,
+            host_coherent: buffer.host_coherent,
+            lifetime: gpu.lifetime.clone(),
+        }
+    }
+
+    fn as_buffer_view(&self) -> Buffer {
+        Buffer {
+            raw: self.raw,
+            memory: self.memory,
+            size: self.size,
+            allocation_size: self.allocation_size,
+            address: 0,
+            mapped: self.mapped as *mut u8,
+            host_visible: true,
+            host_coherent: self.host_coherent,
+        }
+    }
+
+    /// 销毁底层 Staging 缓冲区与显存。
+    ///
+    /// # Safety
+    /// 调用方须确保已无在飞命令缓冲区引用该 Staging 缓冲区。
+    unsafe fn destroy(&self) {
+        if self.lifetime.is_alive() {
+            // SAFETY: 设备仍存活且调用方保证无在飞 GPU 引用。
+            unsafe {
+                let device = self.lifetime.device();
+                device.destroy_buffer(self.raw, None);
+                device.free_memory(self.memory, None);
+            }
+        }
+    }
 }
 
 impl core::fmt::Debug for AtlasSet {
@@ -847,6 +927,7 @@ impl AtlasSet {
                 rgba_layers,
                 readback_enabled,
             )?,
+            async_mode: AtomicBool::new(false),
             staging: Mutex::new(AtlasStagingState::new()),
         })
     }
@@ -911,28 +992,100 @@ impl AtlasSet {
         self.rgba.free();
         // 暂存缓冲区归属于图集集合而非单个图集，因此也必须在此一并释放。
         if let Ok(mut state) = self.staging.lock() {
-            if let Some(staging) = state.slot.take()
-                && staging.lifetime.is_alive()
-            {
-                // SAFETY: 设备仍存活且缓冲区属于该设备；调用方已等待设备空闲。
-                unsafe {
-                    let device = staging.lifetime.device();
-                    device.destroy_buffer(staging.raw, None);
-                    device.free_memory(staging.memory, None);
-                }
+            state.pending_uploads.clear();
+            if let Some(staging) = state.slot.take() {
+                // SAFETY: 调用方已等待设备空闲，可直接销毁同步 Staging 缓冲。
+                unsafe { staging.destroy() };
             }
+            for async_slot in &mut state.async_slots {
+                if let Some(staging) = async_slot.slot.take() {
+                    // SAFETY: 调用方已等待设备空闲，可直接销毁异步 Staging 槽位缓冲。
+                    unsafe { staging.destroy() };
+                }
+                async_slot.tracker.reset();
+                async_slot.used_this_frame = false;
+            }
+            state.deferred_staging.drain_all_with(|staging| {
+                // SAFETY: 调用方已等待设备空闲，可直接排空延迟销毁 Staging 缓冲。
+                unsafe { staging.destroy() };
+            });
             state.tracker.reset();
         }
     }
 
-    /// 返回当前持久化 Staging 缓冲区占用的宿主可见内存字节数。
+    /// 开启帧初异步 Staging 环上传模式（由 `Renderer::install_atlases` 调用）。
+    pub(crate) fn enable_async_uploads(&self, frames_in_flight: usize) {
+        self.async_mode.store(true, Ordering::Release);
+        if let Ok(mut state) = self.staging.lock() {
+            let target = frames_in_flight.max(1);
+            while state.async_slots.len() < target {
+                state.async_slots.push(AtlasAsyncStagingSlot::new());
+            }
+        }
+    }
+
+    /// 返回是否已开启帧初异步 Staging 环上传模式。
     #[must_use]
-    pub fn staging_bytes(&self) -> u64 {
+    pub fn is_async_uploads_enabled(&self) -> bool {
+        self.async_mode.load(Ordering::Acquire)
+    }
+
+    /// 返回当前排队待在帧初主命令缓冲区录制的图集上传矩形数量。
+    #[must_use]
+    pub fn pending_upload_count(&self) -> usize {
         self.staging
             .lock()
             .ok()
-            .and_then(|state| state.slot.as_ref().map(|s| s.size))
-            .unwrap_or(0)
+            .map_or(0, |state| state.pending_uploads.len())
+    }
+
+    /// 返回同步 `end_single_time` 上传次数统计（帧初异步模式下恒为 0）。
+    #[must_use]
+    pub fn sync_upload_count(&self) -> u64 {
+        self.staging
+            .lock()
+            .ok()
+            .map_or(0, |state| state.sync_upload_count)
+    }
+
+    /// 返回已通过帧初主命令缓冲区异步录制的图集上传矩形累计次数。
+    #[must_use]
+    pub fn async_upload_count(&self) -> u64 {
+        self.staging
+            .lock()
+            .ok()
+            .map_or(0, |state| state.async_upload_count)
+    }
+
+    /// 返回处于延迟销毁队列等待围栏退役的图集 Staging 缓冲字节数。
+    #[must_use]
+    pub fn deferred_staging_bytes(&self) -> u64 {
+        self.staging.lock().ok().map_or(0, |state| {
+            state
+                .deferred_staging
+                .iter()
+                .fold(0u64, |acc, s| acc.saturating_add(s.size))
+        })
+    }
+
+    /// 返回当前持久化及异步环 Staging 缓冲区（含延迟销毁队列）占用的宿主可见内存总字节数。
+    #[must_use]
+    pub fn staging_bytes(&self) -> u64 {
+        self.staging.lock().ok().map_or(0, |state| {
+            let sync_bytes = state.slot.as_ref().map_or(0, |s| s.size);
+            let async_bytes = state
+                .async_slots
+                .iter()
+                .filter_map(|slot| slot.slot.as_ref().map(|s| s.size))
+                .fold(0u64, u64::saturating_add);
+            let deferred_bytes = state
+                .deferred_staging
+                .iter()
+                .fold(0u64, |acc, s| acc.saturating_add(s.size));
+            sync_bytes
+                .saturating_add(async_bytes)
+                .saturating_add(deferred_bytes)
+        })
     }
 
     /// 主动裁剪超过保底水位的持久化 Staging 缓冲区并立即释放，返回回收的字节数。
@@ -987,6 +1140,9 @@ impl AtlasSet {
     /// # Errors
     /// 上传参数不合法或按需分配失败时返回 [`GpuError::Allocation`]，录制拷贝失败时返回 [`GpuError::Vulkan`]。
     pub fn upload_batch(&self, gpu: &Gpu, updates: &[AtlasUpload]) -> Result<(), GpuError> {
+        if self.async_mode.load(Ordering::Acquire) {
+            return self.enqueue_upload_batch(gpu, updates);
+        }
         // 1. 校验并将所有像素排布到单个暂存缓冲区中。
         let plan = plan_batch(|kind| self.get(kind).layers(), updates)?;
         let BatchPlan {
@@ -1236,6 +1392,7 @@ impl AtlasSet {
             unsafe { gpu.destroy_buffer(&tmp) };
         }
         end_res?;
+        state.sync_upload_count = state.sync_upload_count.saturating_add(1);
 
         // 至此所有涉及的图集页均已处于着色器可读状态。
         for (kind, layer) in layers {
@@ -1245,6 +1402,381 @@ impl AtlasSet {
 
         // 暂存缓冲区保持存活，供下一批上传复用。
         Ok(())
+    }
+
+    /// 校验并将一批图集更新排入帧初异步上传队列（零 `end_single_time` 同步等待）。
+    ///
+    /// 入队前立即为涉及的新页执行按需懒分配以递增 `binding_generation()`，
+    /// 确保渲染器在 `record_frame` 之前同步更新 Bindless 描述符。
+    ///
+    /// # Errors
+    /// 上传参数非法、按需分页分配失败或互斥锁损坏时返回 [`GpuError`]。
+    pub fn enqueue_upload_batch(&self, gpu: &Gpu, updates: &[AtlasUpload]) -> Result<(), GpuError> {
+        let plan = plan_batch(|kind| self.get(kind).layers(), updates)?;
+        if plan.total == 0 {
+            return Ok(());
+        }
+        for &(kind, layer) in &plan.layers {
+            self.get(kind).ensure_page_allocated(gpu, layer)?;
+        }
+        let mut state = self
+            .staging
+            .lock()
+            .map_err(|_| GpuError::Allocation("atlas staging poisoned".into()))?;
+        for upload in updates {
+            if upload.width == 0 || upload.height == 0 {
+                continue;
+            }
+            state.pending_uploads.push(upload.clone());
+        }
+        Ok(())
+    }
+
+    /// 将当前排队的所有图集上传批次写入 `frame_slot` 对应的异步 Staging 环，
+    /// 并录制非阻塞屏障转换与 `vkCmdCopyBufferToImage` 命令至帧初主命令缓冲区。
+    ///
+    /// # Errors
+    /// 上传参数非法、分页分配失败或 Staging 缓冲创建失败时返回 [`GpuError`]。
+    pub fn record_pending_uploads(
+        &self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        self.record_pending_uploads_inner(
+            gpu,
+            cmd,
+            Some(frame_slot),
+            current_frame,
+            frames_in_flight,
+        )
+    }
+
+    /// 使用一次性延迟回收 Staging 缓冲将排队中的图集上传录制到外部命令缓冲区（供非主帧读回路径复用）。
+    ///
+    /// # Errors
+    /// 上传参数非法、分页分配失败或 Staging 缓冲创建失败时返回 [`GpuError`]。
+    pub(crate) fn record_pending_uploads_oneshot(
+        &self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        self.record_pending_uploads_inner(gpu, cmd, None, current_frame, frames_in_flight)
+    }
+
+    fn record_pending_uploads_inner(
+        &self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: Option<usize>,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        let mut state = self
+            .staging
+            .lock()
+            .map_err(|_| GpuError::Allocation("atlas staging poisoned".into()))?;
+        if state.pending_uploads.is_empty() {
+            return Ok(());
+        }
+        let plan = plan_batch(|kind| self.get(kind).layers(), &state.pending_uploads)?;
+        let BatchPlan {
+            offsets,
+            total,
+            layers,
+        } = plan;
+        if total == 0 {
+            state.pending_uploads.clear();
+            return Ok(());
+        }
+
+        let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
+            Vec::with_capacity(layers.len());
+        for &(kind, layer) in &layers {
+            let atlas = self.get(kind);
+            atlas.ensure_page_allocated(gpu, layer)?;
+            let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
+                return Err(GpuError::Allocation(format!(
+                    "atlas page ({kind:?}, {layer}) missing after allocation"
+                )));
+            };
+            page_targets.push((kind, layer, image, layout));
+        }
+
+        let mut oneshot_slot: Option<StagingSlot> = None;
+        let staging_view: Buffer;
+        let slot_idx_used: Option<usize>;
+
+        if let Some(slot_hint) = frame_slot {
+            let required_slots = (frames_in_flight.max(1) as usize).max(slot_hint + 1);
+            while state.async_slots.len() < required_slots {
+                state.async_slots.push(AtlasAsyncStagingSlot::new());
+            }
+            let slot_idx = slot_hint % state.async_slots.len();
+            let old_cap = state.async_slots[slot_idx]
+                .slot
+                .as_ref()
+                .map_or(0, |s| s.size);
+            let decision = state.async_slots[slot_idx].tracker.evaluate(old_cap, total);
+            match decision {
+                StagingDecision::Reuse => {
+                    let s = state.async_slots[slot_idx].slot.as_ref().ok_or_else(|| {
+                        GpuError::Allocation("atlas async staging missing".into())
+                    })?;
+                    staging_view = s.as_buffer_view();
+                    slot_idx_used = Some(slot_idx);
+                }
+                StagingDecision::Grow { target_bytes }
+                | StagingDecision::Shrink { target_bytes } => {
+                    let buffer = gpu.create_buffer(
+                        target_bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "atlas-async-staging",
+                    )?;
+                    let new_slot = StagingSlot::from_buffer(gpu, buffer);
+                    staging_view = new_slot.as_buffer_view();
+                    if let Some(old) = state.async_slots[slot_idx].slot.replace(new_slot) {
+                        state
+                            .deferred_staging
+                            .defer(current_frame, frames_in_flight, old);
+                    }
+                    slot_idx_used = Some(slot_idx);
+                }
+                StagingDecision::OneShot { bytes } => {
+                    let buffer = gpu.create_buffer(
+                        bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "atlas-async-oneshot-staging",
+                    )?;
+                    let tmp = StagingSlot::from_buffer(gpu, buffer);
+                    staging_view = tmp.as_buffer_view();
+                    oneshot_slot = Some(tmp);
+                    slot_idx_used = None;
+                }
+            }
+        } else {
+            let buffer = gpu.create_buffer(
+                total,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryKind::HostVisible,
+                "atlas-readback-staging",
+            )?;
+            let tmp = StagingSlot::from_buffer(gpu, buffer);
+            staging_view = tmp.as_buffer_view();
+            oneshot_slot = Some(tmp);
+            slot_idx_used = None;
+        }
+
+        let Some(base) = staging_view.host_ptr(0) else {
+            if let Some(tmp) = oneshot_slot.take() {
+                // SAFETY: 一次性缓冲尚未提交至任何命令缓冲区。
+                unsafe { tmp.destroy() };
+            }
+            return Err(GpuError::Allocation(
+                "atlas async staging not mapped".into(),
+            ));
+        };
+
+        let updates = core::mem::take(&mut state.pending_uploads);
+        let mut recorded_rects = 0u64;
+        // SAFETY: 所有偏移均位于 `[0, total)` 内且目标 Staging 槽位在当前帧独占。
+        unsafe {
+            for (index, upload) in updates.iter().enumerate() {
+                let Some(offset) = offsets[index] else {
+                    continue;
+                };
+                let expected = upload.expected_len();
+                core::ptr::copy_nonoverlapping(
+                    upload.data.as_ptr(),
+                    base.add(offset as usize),
+                    expected,
+                );
+            }
+        }
+        // SAFETY: 本次写入区间 `[0..total)` 位于已映射的宿主可见 Staging 缓冲范围内。
+        unsafe { gpu.flush(&staging_view, 0, total) };
+        if let Some(slot_idx) = slot_idx_used {
+            state.async_slots[slot_idx].used_this_frame = true;
+        }
+
+        let to_copy: Vec<vk::ImageMemoryBarrier2<'static>> = page_targets
+            .iter()
+            .map(|&(_, _, image, old_layout)| {
+                let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
+                    (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
+                } else {
+                    (
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER
+                            | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                        vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    )
+                };
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(src_stage)
+                    .src_access_mask(src_access)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .old_layout(old_layout)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+            })
+            .collect();
+
+        let to_read: Vec<vk::ImageMemoryBarrier2<'static>> = page_targets
+            .iter()
+            .map(|&(_, _, image, _)| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER
+                            | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    )
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+            })
+            .collect();
+
+        // SAFETY: `cmd` 处于帧初合法录制状态，源 Staging 缓冲与目标图集页在围栏退役前持续存活。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
+            );
+            for (index, upload) in updates.iter().enumerate() {
+                if upload.width == 0 || upload.height == 0 {
+                    continue;
+                }
+                let Some(offset) = offsets[index] else {
+                    continue;
+                };
+                let Some(&(_, _, image, _)) = page_targets
+                    .iter()
+                    .find(|&&(k, l, _, _)| k == upload.kind && l == upload.layer)
+                else {
+                    continue;
+                };
+                gpu.device.cmd_copy_buffer_to_image(
+                    cmd,
+                    staging_view.raw,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .buffer_row_length(0)
+                        .buffer_image_height(0)
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .mip_level(0)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .image_offset(vk::Offset3D {
+                            x: upload.x as i32,
+                            y: upload.y as i32,
+                            z: 0,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: upload.width,
+                            height: upload.height,
+                            depth: 1,
+                        })],
+                );
+                recorded_rects = recorded_rects.saturating_add(1);
+            }
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+        }
+
+        for (kind, layer) in layers {
+            self.get(kind)
+                .set_layout(layer, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        }
+        state.async_upload_count = state.async_upload_count.saturating_add(recorded_rects);
+        if let Some(tmp) = oneshot_slot {
+            state
+                .deferred_staging
+                .defer(current_frame, frames_in_flight, tmp);
+        }
+        Ok(())
+    }
+
+    /// 回收已完成在飞帧引用的图集延迟 Staging 缓冲，并在持续低水位时弹性缩容。
+    pub(crate) fn reclaim_deferred(
+        &self,
+        gpu: &Gpu,
+        completed_generation: u64,
+        retired_frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) {
+        let Ok(mut state) = self.staging.lock() else {
+            return;
+        };
+        state
+            .deferred_staging
+            .drain_ready_with(completed_generation, |staging| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该 Staging 缓冲。
+                unsafe { staging.destroy() };
+            });
+        if !state.async_slots.is_empty() {
+            let slot_idx = retired_frame_slot % state.async_slots.len();
+            let async_slot = &mut state.async_slots[slot_idx];
+            let mut deferred_old: Option<StagingSlot> = None;
+            if !async_slot.used_this_frame {
+                let old_cap = async_slot.slot.as_ref().map_or(0, |s| s.size);
+                if old_cap > 0
+                    && let StagingDecision::Shrink { target_bytes } =
+                        async_slot.tracker.evaluate(old_cap, 0)
+                    && let Ok(buffer) = gpu.create_buffer(
+                        target_bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "atlas-async-staging",
+                    )
+                {
+                    let new_slot = StagingSlot::from_buffer(gpu, buffer);
+                    deferred_old = async_slot.slot.replace(new_slot);
+                }
+            }
+            async_slot.used_this_frame = false;
+            if let Some(old) = deferred_old {
+                state
+                    .deferred_staging
+                    .defer(current_frame, frames_in_flight, old);
+            }
+        }
     }
 
     /// 将尚未初始化的 R8/RGBA8 第 0 页清零并转换至着色器可读布局，直接录制到启动合并批次中。
