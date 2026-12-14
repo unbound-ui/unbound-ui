@@ -507,7 +507,7 @@ pub struct WidgetStateStore {
     touch_log: Vec<u64>,
     /// 当前活跃的子树记忆化捕获深度（大于 0 时向 `touch_log` 追加键）。
     touch_capture_depth: u32,
-    /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0113，与 `release_scope` 级联联动）。
+    /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0116，与 `release_scope` 级联联动）。
     popup_sizes: PopupSizeStore,
 }
 

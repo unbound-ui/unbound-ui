@@ -1602,7 +1602,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 由 `SettingsRegistry::project_sidebar` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, Item}` 与固定 `footer_items`；它统一承担空区折叠、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
 *避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线或焦点跳过逻辑
 
-## 可缩放弹窗与四级 UI 状态作用域（ADR-0113 / Spec #1586）
+## 可缩放弹窗与四级 UI 状态作用域（ADR-0116 / Spec #1586）
 
 **四级 UI 状态作用域（`UiStateScope`）**：
 框架运行时统一的 UI 控件状态生命周期显式声明枚举，严格划分为 `Ephemeral`（关闭即失）、`Scoped { scope_id, key }`（随 `ScopedFreeze` 作用域存活并在 `release_scope` 时自动级联 GC）、`Session(String)`（本次进程内跨开关与跨 Tab 保留、不入持久化快照）与 `Persistent(PersistKey)`（唯一纳入 `PersistedUiStateSnapshot` 导出与水合的跨重启层级）。

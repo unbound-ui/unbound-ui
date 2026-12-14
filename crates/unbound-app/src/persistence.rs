@@ -56,7 +56,7 @@ impl PersistedScrollEntry {
     }
 }
 
-/// 单条持久化弹窗逻辑像素尺寸记录（ADR-0113）。
+/// 单条持久化弹窗逻辑像素尺寸记录（ADR-0116）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PersistedPopupSize {
     /// 逻辑宽度（dp）。
@@ -215,7 +215,7 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的虚拟视口 `f64` 归一化逻辑滚动比例表（ADR-0062）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logical_scroll_ratios: BTreeMap<PersistKey, f64>,
-    /// 按稳定语义键索引的弹窗逻辑像素期望尺寸表（ADR-0113）。
+    /// 按稳定语义键索引的弹窗逻辑像素期望尺寸表（ADR-0116）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。

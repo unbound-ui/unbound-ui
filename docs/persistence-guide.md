@@ -25,7 +25,7 @@
 - **User-Interrupt-Wins**：在票据落位前，用户触发滚轮、滑块拖拽、轨道点击、中键自动滚动或键盘滚动时，对应票据立即作废，框架绝不与用户争夺滚动条。
 - **未访问区域零丢失**：尚未挂载或仍处于待恢复状态的持久化键，在再次调用 `export_persisted_ui_state()` 时会原样保留其目标偏移，不会被归零覆写。
 
-## 5. 四级 `UiStateScope` 选型决策表（ADR-0113）
+## 5. 四级 `UiStateScope` 选型决策表（ADR-0116）
 
 自可缩放弹窗原语（Spec `#1586`）起，框架提供通用四级 `UiStateScope`（`unbound_app::UiStateScope`）作为弹窗尺寸及未来 `SplitPane`、`Drawer`、筛选面板等控件的统一状态生命周期模型。所有 `ResizableSpec::new(scope)` 构造器均强制显式声明作用域（刻意不实现 `Default`）：
 

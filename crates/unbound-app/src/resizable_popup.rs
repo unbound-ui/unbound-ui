@@ -1,4 +1,4 @@
-//! 共享可拖拽调尺寸弹窗协议与 Preview/Commit 缩放会话引擎（ADR-0113）。
+//! 共享可拖拽调尺寸弹窗协议与 Preview/Commit 缩放会话引擎（ADR-0116）。
 //!
 //! 统一服务 `Flyout` 与 `StandardModal` 等可缩放浮层原语：
 //! - [`ResizeHandle`] / [`ResizeEdges`]：支持按锚点方位自动推导自由侧边/角，或显式 8 向位掩码；
@@ -364,7 +364,7 @@ pub enum ResizeBehaviorMode {
     SymmetricCenter,
 }
 
-/// 统一声明式弹窗可缩放规格配置（ADR-0113）。
+/// 统一声明式弹窗可缩放规格配置（ADR-0116）。
 ///
 /// 刻意不实现 `Default`，强制调用方显式传入 [`UiStateScope`]，
 /// 确保每处可缩放弹窗都明确声明其状态生命周期。
