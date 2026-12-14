@@ -40,4 +40,10 @@
 
 - `unbound-workspace` 保持纯逻辑零渲染依赖，所有拓扑、嵌套、无预览实时试停靠、递归重映射与关闭历史不变量均可在毫秒级单测中完备覆盖。
 - 所有分屏拖动、壳层融合、Z 序不穿透短路与无预览实时停靠测试遵循三层防假绿验收口径（L1/L2 纯逻辑单测、多窗虚拟桌面夹具对抗测试及 L3.5 真实桌面像素级非空白校验），严禁手工伪造目标节点 `AppEvent::Drag` 绕过命中链路。
-- 关联规格追踪：Ref #373, #1137。
+- 关联规格追踪：Ref #373, #1137, #1448。
+
+## 修订说明（Spec #1448）
+
+1. **受管多窗宿主门面收口与旧预览/停靠链路零兼容清退**：
+   - 新增一等受管多窗门面 `MultiWindowWorkspaceHost<D: WorkspaceDelegate>` 统一收口多窗 `WorkspaceWindowShell` 映射、共享 `WorkspaceDragCoordinator`、跨窗 `ContentId` 实时渲染与单窗围栏延迟回收。
+   - 彻底清退 `unbound-widgets` 旧独立 `DockArea` / `DockOverlayState` / `DockCandidatePane` / `DockHover` 控件及 `WorkspaceWindowShell` 旧 `WindowDragSession`（`500ms` / `0.55`）与 `live_preview` 双轨分支，单窗、多窗与整窗拖拽全量运行于 `LiveTabDragSession` 无预览实时停靠引擎。

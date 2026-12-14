@@ -58,8 +58,8 @@
 
 | 控件 | 适用意图 | 典型场景 |
 | :--- | :--- | :--- |
-| `NavigationView` | 应用级主导航（左侧可折叠导航轨或顶部导航栏；配合 `ViewBuilder::navigation_content_host()` 实现方向自适应切页与 `MountPolicy::LazyKeepAlive` 保活） | 设置中心、多模块工具主壳层 |
-| `TabView` | 同构多文档/多目录并行工作区（支持新建/关闭/拖拽；配合 `ViewBuilder::tab_content_host()` 实现 `TransitionMode::DualSlide` / `TransitionMode::SingleEnter` 与作用域保活） | 浏览器式多标签工作台、多文件编辑器 |
+| `NavigationView` | 应用级主导航（左侧可折叠导航轨或顶部导航栏；配合 `ViewBuilder::navigation_content_host()` / `navigation_content_host_with_header()` / `navigation_scaffold_with_static_header()` 实现默认 `TransitionMode::SingleEnter` 方向自适应单页入场、外置固定静态 Header 锚点与 `MountPolicy::LazyKeepAlive` 保活） | 设置中心、多模块工具主壳层 |
+| `TabView` | 同构多文档/多目录并行工作区（支持新建/关闭/拖拽；配合 `ViewBuilder::tab_content_host()` 默认采用 `TransitionMode::SingleEnter` 单页入场并支持显式 opt-in `TransitionMode::DualSlide` / `TransitionMode::CrossFade` 与作用域保活） | 浏览器式多标签工作台、多文件编辑器 |
 | `SelectorBar` / `Pivot` | 同一页面内 2–6 个平级视图分片切换（不可关闭） | 详情面板的「属性 / 元数据 / 历史」分栏 |
 | `BreadcrumbBar` / `AddressBar` | 层级路径展示与快速回溯（`AddressBar` 支持编辑直输路径） | 文件管理器、嵌套分类钻取 |
 | `Frame` | 支持前进/后退栈的页面路由容器 | 二级设置页钻入、向导流程 |
@@ -90,7 +90,7 @@
 - **文本与表单（Text & Form）**：
   - 文本展示：`TextBlock`、`HeaderedTextBlock`、`RichTextBlock`、`RichTextBlockOverflow`、`RichTextLine`、`MarkdownTextBlock`
   - 文本与结构化输入：`TextBox`、`PasswordBox`、`RichEditBox`、`AutoSuggestBox`、`RichSuggestBox`、`TokenizingTextBox`、`NumberBox`、`ExpressionNumberBox`、`PinInput`、`HotkeyInput`
-  - 复合表单与设置项：`SettingsCard`、`SettingsExpander`、`PropertyGrid`、`Cascader`、`QueryBuilder`、`Transfer`、`FileDrop`
+  - 复合表单与设置项：`SettingsCard`、`SettingsExpander`、`CornerPreview`、`PropertyGrid`、`Cascader`、`QueryBuilder`、`Transfer`、`FileDrop`
 - **日期与时间（Date & Time）**：
   - 单日期/范围：`DatePicker`（滚轮式，适合生日/固定日期）、`CalendarDatePicker`（带日历弹窗，适合近期日程）、`CalendarView`（内联月历）、`DateRangePicker`（起止区间）
   - 时间：`TimePicker`、`AnalogClock`

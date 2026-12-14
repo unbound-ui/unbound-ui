@@ -211,7 +211,7 @@ pub fn emit_web_view_2_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Region, desc.status_label.clone(), desc.rect).disabled(disabled),
+            A11yNode::new(Role::Region, if desc.status_label.trim().is_empty() { "Web view".to_owned() } else { desc.status_label.clone() }, desc.rect).with_focusable(!disabled).disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

@@ -225,7 +225,11 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Button, a11y_name, desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(Role::Button, a11y_name, desc.rect)
+                .clickable()
+                .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

@@ -604,7 +604,7 @@ pub fn emit_multi_split(
             .with_cursor(cursor)
     });
 
-    out.a11y = Some(A11yNode::new(Role::Group, "MultiSplit", rect).disabled(control.disabled));
+    out.a11y = Some(A11yNode::new(Role::Splitter, "Multi split", rect).clickable().disabled(control.disabled));
     out.focusable = !control.disabled;
     out
 }

@@ -235,7 +235,7 @@ pub fn emit_shortcut_key_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Group, desc.keys.join(" + "), desc.rect).disabled(disabled),
+            A11yNode::new(Role::Label, { let k = desc.keys.join(" + "); if k.trim().is_empty() { "Shortcut".to_owned() } else { k } }, desc.rect).disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

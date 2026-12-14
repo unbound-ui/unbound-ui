@@ -11,7 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::overlay::{place_anchored_popup, OverlayEntry, PlacedPopup, Placement};
+use crate::overlay::{OverlayEntry, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::surface;
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetOutput};
@@ -78,11 +78,18 @@ impl HoverCardDesc {
         self
     }
 
-    /// 放置后的卡片矩形。
+    /// 放置后的卡片矩形（经 [`place_adaptive_popup`] 按视口安全区自适应翻转与收缩）。
     #[must_use]
     pub fn rect(&self) -> Rect {
-        let placed: PlacedPopup =
-            place_anchored_popup(self.anchor, self.size, self.viewport, self.placement);
+        let min_size = Vec2::new(self.size.x.min(120.0), self.size.y.min(64.0));
+        let placed: PlacedPopup = place_adaptive_popup(
+            self.anchor,
+            self.size,
+            min_size,
+            self.viewport,
+            self.placement,
+            TOOLTIP_VIEWPORT_MARGIN,
+        );
         placed.rect
     }
 }
@@ -205,7 +212,7 @@ pub fn emit_hover_card(
     overlay.hits.push(
         HitRegion::new(node, PORTAL_LAYER, 0, rect).with_cursor(CursorKind::Default),
     );
-    let a11y = A11yNode::new(Role::Group, String::new(), rect).disabled(state.disabled);
+    let a11y = A11yNode::new(Role::Group, "Hover card", rect).disabled(state.disabled);
     overlay.a11y.push((node, a11y));
 
     let mut out = WidgetOutput::default();

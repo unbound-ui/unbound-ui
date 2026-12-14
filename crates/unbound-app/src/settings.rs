@@ -22,7 +22,7 @@ use unbound_widgets::menu::{
     MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MENU_SHADOW,
     MenuItem,
 };
-use unbound_widgets::overlay::{PlacedPopup, Placement, place_anchored_popup};
+use unbound_widgets::overlay::{PlacedPopup, Placement, place_adaptive_popup};
 use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIconDesc, TextCtx,
@@ -2028,6 +2028,72 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 声明带外置固定静态 Header 锚点槽位的 Win11 响应式设置页脚手架。
+    ///
+    /// 在右侧内容列顶部固定放置静态 Header（`flex_shrink = 0`），自动复用自适应水平页边距
+    ///（`SETTINGS_PAGE_PADDING_WIDE` / `SETTINGS_PAGE_PADDING_NARROW`）与居中阅读列
+    ///（`max_content_width`）约束，保证 Header 与下方内容阅读列左缘像素对齐，且严格位于
+    /// 滚动与转场容器外部、切页与滚动时均不位移。
+    #[expect(clippy::too_many_arguments)]
+    pub fn settings_page_scaffold_with_header(
+        &mut self,
+        key: u64,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        max_content_width: f32,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_header: impl FnOnce(&mut Self),
+        build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        use unbound_theme::typography::geometry as geo;
+
+        let breakpoint = geo::SETTINGS_NAV_COLLAPSE_BREAKPOINT;
+        let page_pad_x = if self.viewport_rect().size.x < breakpoint {
+            geo::SETTINGS_PAGE_PADDING_NARROW
+        } else {
+            geo::SETTINGS_PAGE_PADDING_WIDE
+        };
+
+        self.navigation_scaffold(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            build_sidebar,
+            |pane| {
+                let mut header_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .align(unbound_abi::Align::Center)
+                    .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
+                header_wrap.flex_shrink = 0.0;
+                header_wrap.min_width = Dim::px(0.0);
+                pane.container(mix_key(key, 0x4ead_57a7), header_wrap, |center| {
+                    center.readable_column_with_max_width(
+                        mix_key(key, 0x4ead_c010),
+                        max_content_width,
+                        geo::SETTINGS_SECTION_GAP,
+                        build_header,
+                    );
+                });
+
+                let mut body_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .gap(0.0);
+                body_wrap.flex_grow = 1.0;
+                body_wrap.flex_basis = Dim::px(0.0);
+                body_wrap.min_width = Dim::px(0.0);
+                body_wrap.min_height = Dim::px(0.0);
+                pane.container(mix_key(key, 0xc017_57a7), body_wrap, build_content);
+            },
+        )
+    }
+
     /// 声明与 [`SettingsCard`] 同视觉语汇的可折叠设置分组卡片（Win11 Expander）。
     ///
     /// - 头部行直接绑定 `key` 并标记为可交互命中区：包含左侧可选图标、标题/副标题与右侧
@@ -2315,8 +2381,17 @@ impl<'a> ViewBuilder<'a> {
             FluentIcon::ChevronDown
         };
 
-        let mut header_intent =
-            SemanticIntent::new(Role::Button, title.clone()).with_expanded(expanded);
+        let mut expander_actions = crate::A11yActions::single(crate::A11yAction::Click);
+        expander_actions.insert(crate::A11yAction::Focus);
+        expander_actions.insert(if expanded {
+            crate::A11yAction::Collapse
+        } else {
+            crate::A11yAction::Expand
+        });
+        let mut header_intent = SemanticIntent::new(Role::Button, title.clone())
+            .with_expanded(expanded)
+            .with_focusable(true)
+            .with_actions(expander_actions);
         if !subtitle.is_empty() {
             header_intent = header_intent.with_description(subtitle.clone());
         }
@@ -2547,7 +2622,7 @@ impl<'a> ViewBuilder<'a> {
     /// 在根浮层容器绘制锚定于 `anchor_rect` 的标准 Win11 溢出菜单弹出层。
     ///
     /// - `items` 为空时直接返回 `None`；
-    /// - 复用 [`unbound_widgets::overlay::place_anchored_popup`]（首选 [`Placement::BottomEnd`]）
+    /// - 复用 [`unbound_widgets::overlay::place_adaptive_popup`]（首选 [`Placement::BottomEnd`]）
     ///   进行视口边界自动翻转与钳制，保证靠近右侧或底边时不溢出视口；
     /// - 弹出层挂载至根节点的 Portal 浮层（`z_index = 1260` + `portal_root()`），
     ///   每个可交互菜单项按索引确定性绑定 [`overflow_menu_item_key`]，点击即可精确命中。
@@ -2603,7 +2678,7 @@ impl<'a> ViewBuilder<'a> {
                 }
             })
             .sum();
-        let popup_height = items_height + OVERFLOW_POPUP_PAD_Y * 2.0;
+        let popup_height = items_height + OVERFLOW_POPUP_PAD_Y * 2.0 + 2.0;
 
         let vp = if viewport.x > 0.0 && viewport.y > 0.0 {
             viewport
@@ -2611,19 +2686,14 @@ impl<'a> ViewBuilder<'a> {
             self.ctx.viewport
         };
         let full_viewport = Rect::new(0.0, 0.0, vp.x.max(0.0), vp.y.max(0.0));
-        let safe_viewport = if full_viewport.width() > OVERFLOW_POPUP_VIEWPORT_MARGIN * 2.0
-            && full_viewport.height() > OVERFLOW_POPUP_VIEWPORT_MARGIN * 2.0
-        {
-            full_viewport.inflate(-OVERFLOW_POPUP_VIEWPORT_MARGIN)
-        } else {
-            full_viewport
-        };
-
-        let placed: PlacedPopup = place_anchored_popup(
+        let min_height = (MENU_ITEM_HEIGHT * 3.0 + OVERFLOW_POPUP_PAD_Y * 2.0).min(popup_height);
+        let placed: PlacedPopup = place_adaptive_popup(
             anchor_rect,
             Vec2::new(popup_width, popup_height),
-            safe_viewport,
+            Vec2::new(popup_width, min_height),
+            full_viewport,
             Placement::BottomEnd,
+            OVERFLOW_POPUP_VIEWPORT_MARGIN,
         );
         let rect = placed.rect;
 
@@ -2634,157 +2704,171 @@ impl<'a> ViewBuilder<'a> {
             .bounds(rect.origin.x, rect.origin.y, rect.width(), rect.height())
             .z_index(OVERFLOW_POPUP_Z)
             .portal_root()
+            .flags(NodeFlags::CLIP)
+            .radius(MENU_RADIUS)
+            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+            .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
+        popup_desc.shadow_blur = MENU_SHADOW;
+
+        let scroll_desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
             .padding(Edges::ltrb(
                 0.0,
                 OVERFLOW_POPUP_PAD_Y,
                 0.0,
                 OVERFLOW_POPUP_PAD_Y,
             ))
-            .gap(0.0)
-            .radius(MENU_RADIUS)
-            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-            .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
-        popup_desc.shadow_blur = MENU_SHADOW;
+            .gap(0.0);
 
         let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let popup_node = self.container(popup_key, popup_desc, |popup| {
-            for (idx, item) in items.iter().enumerate() {
-                if item.separator {
-                    let sep_row_key = mix_key(popup_key, 0x5e9a_0000u64 ^ (idx as u64));
-                    let mut sep_row = RawNodeDesc::container()
-                        .column()
-                        .justify(Justify::Center)
-                        .width(Dim::percent(100.0))
-                        .height(Dim::px(OVERFLOW_SEPARATOR_HEIGHT))
-                        .padding(Edges::ltrb(8.0, 4.0, 8.0, 4.0));
-                    sep_row.flex_shrink = 0.0;
-                    popup.container(sep_row_key, sep_row, |row| {
-                        row.divider(mix_key(sep_row_key, 0xd171de), DividerDesc::rule());
-                    });
-                    continue;
-                }
-
-                let item_key = overflow_menu_item_key(trigger_key, idx);
-
-                if item.disabled {
-                    popup.declare_semantics(
-                        item_key,
-                        SemanticIntent::new(Role::MenuItem, item.label.clone()).with_disabled(true),
-                    );
-                    let mut row_desc = RawNodeDesc::container()
-                        .column()
-                        .justify(Justify::Center)
-                        .width(Dim::percent(100.0))
-                        .height(Dim::px(MENU_ITEM_HEIGHT))
-                        .padding(Edges::ltrb(
-                            12.0 + OVERFLOW_ITEM_INSET_X,
-                            0.0,
-                            12.0 + OVERFLOW_ITEM_INSET_X,
-                            0.0,
-                        ));
-                    row_desc.flex_shrink = 0.0;
-                    popup.container(item_key, row_desc, |row| {
-                        row.text_muted(
-                            mix_key(item_key, 0x1),
-                            item.label.clone(),
-                            unbound_theme::typography::font_size::BODY,
-                        );
-                    });
-                    continue;
-                }
-
-                let is_selected = item.selected || item.checked == Some(true);
-                let tokens = if is_selected {
-                    ButtonTokens {
-                        fill: unbound_theme::Token::HOVER,
-                        fill_hover: unbound_theme::Token::HOVER,
-                        fill_pressed: unbound_theme::Token::PRESSED,
-                        fill_disabled: unbound_theme::Token::NONE,
-                        border: unbound_theme::Token::NONE,
-                        label: unbound_theme::Token::TEXT_PRIMARY,
-                        label_disabled: unbound_theme::Token::ON_DISABLED,
-                        focus_ring: unbound_theme::Token::NONE,
-                    }
-                } else {
-                    ButtonTokens {
-                        fill: unbound_theme::Token::NONE,
-                        fill_hover: unbound_theme::Token::CONTROL_HOVER,
-                        fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
-                        fill_disabled: unbound_theme::Token::NONE,
-                        border: unbound_theme::Token::NONE,
-                        label: unbound_theme::Token::TEXT_PRIMARY,
-                        label_disabled: unbound_theme::Token::ON_DISABLED,
-                        focus_ring: unbound_theme::Token::NONE,
-                    }
-                };
-
-                let mut btn = ButtonDesc::label(item.label.clone())
-                    .variant(ButtonVariant::Subtle)
-                    .left_align()
-                    .selected(is_selected)
-                    .with_font_size(unbound_theme::typography::font_size::BODY)
-                    .with_label_inset(12.0)
-                    .with_tokens(tokens);
-                btn.radius = 4.0;
-                btn.shadow = 0.0;
-
-                popup.declare_semantics(
-                    item_key,
-                    SemanticIntent::new(Role::MenuItem, item.label.clone())
-                        .with_selected(is_selected),
-                );
-
-                let mut row_desc = RawNodeDesc::container().column();
-                row_desc.width = Dim::percent(100.0);
-                row_desc.height = Dim::px(MENU_ITEM_HEIGHT);
-                row_desc.padding = Edges::ltrb(
-                    OVERFLOW_ITEM_INSET_X,
-                    OVERFLOW_ITEM_INSET_Y,
-                    OVERFLOW_ITEM_INSET_X,
-                    OVERFLOW_ITEM_INSET_Y,
-                );
-                row_desc.flex_shrink = 0.0;
-                let item_box_key = mix_key(popup_key, (idx as u64) + 1);
-                let shortcut_spec = item.effective_shortcut_spec();
-                popup.container(item_box_key, row_desc, |row| {
-                    let mut item_layout = RawNodeDesc::container();
-                    item_layout.width = Dim::percent(100.0);
-                    item_layout.height = Dim::px(MENU_ITEM_HEIGHT - 2.0 * OVERFLOW_ITEM_INSET_Y);
-                    row.add_with_layout(item_key, item_layout, btn);
-                    if let Some(spec) = shortcut_spec {
-                        let content_span =
-                            (popup_width - 2.0 * OVERFLOW_ITEM_INSET_X - 24.0).max(0.0);
-                        let hint_avail =
-                            (content_span - MENU_MIN_LABEL_WIDTH - MENU_LABEL_SHORTCUT_GAP)
-                                .max(0.0);
-                        let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                            .with_size(KbdSize::Xs)
-                            .with_variant(KbdVariant::Subtle)
-                            .with_overflow_policy(OverflowPolicy::Hide)
-                            .with_available_width(Some(hint_avail))
-                            .with_z(
-                                u16::try_from(OVERFLOW_POPUP_Z.saturating_add(2).max(0))
-                                    .unwrap_or(u16::MAX),
-                            );
-                        let hint_layout = hint_desc.compute_layout(None);
-                        if !hint_layout.is_hidden() {
-                            let hint_w = hint_layout.bounds.width();
-                            let hint_h = KbdSize::Xs.height();
-                            let hint_x =
-                                (popup_width - OVERFLOW_ITEM_INSET_X - 12.0 - hint_w).max(0.0);
-                            let hint_y = (MENU_ITEM_HEIGHT - hint_h) * 0.5;
-                            let hint_node_layout = RawNodeDesc::container()
-                                .absolute()
-                                .bounds(hint_x, hint_y, hint_w, hint_h);
-                            row.add_with_layout(
-                                mix_key(item_key, 0x5c07),
-                                hint_node_layout,
-                                OverflowShortcutHintWidget(hint_desc),
-                            );
+        let popup_node = self.container(popup_key, popup_desc, |popup_root| {
+            popup_root.adaptive_scroll_view_with(
+                mix_key(popup_key, 0x5343_524C),
+                scroll_desc,
+                unbound_widgets::ScrollPersistence::Ephemeral,
+                |popup| {
+                    for (idx, item) in items.iter().enumerate() {
+                        if item.separator {
+                            let sep_row_key = mix_key(popup_key, 0x5e9a_0000u64 ^ (idx as u64));
+                            let mut sep_row = RawNodeDesc::container()
+                                .column()
+                                .justify(Justify::Center)
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(OVERFLOW_SEPARATOR_HEIGHT))
+                                .padding(Edges::ltrb(8.0, 4.0, 8.0, 4.0));
+                            sep_row.flex_shrink = 0.0;
+                            popup.container(sep_row_key, sep_row, |row| {
+                                row.divider(mix_key(sep_row_key, 0xd171de), DividerDesc::rule());
+                            });
+                            continue;
                         }
+
+                        let item_key = overflow_menu_item_key(trigger_key, idx);
+
+                        if item.disabled {
+                            popup.declare_semantics(
+                                item_key,
+                                SemanticIntent::new(Role::MenuItem, item.label.clone())
+                                    .with_disabled(true),
+                            );
+                            let mut row_desc = RawNodeDesc::container()
+                                .column()
+                                .justify(Justify::Center)
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(MENU_ITEM_HEIGHT))
+                                .padding(Edges::ltrb(
+                                    12.0 + OVERFLOW_ITEM_INSET_X,
+                                    0.0,
+                                    12.0 + OVERFLOW_ITEM_INSET_X,
+                                    0.0,
+                                ));
+                            row_desc.flex_shrink = 0.0;
+                            popup.container(item_key, row_desc, |row| {
+                                row.text_muted(
+                                    mix_key(item_key, 0x1),
+                                    item.label.clone(),
+                                    unbound_theme::typography::font_size::BODY,
+                                );
+                            });
+                            continue;
+                        }
+
+                        let is_selected = item.selected || item.checked == Some(true);
+                        let tokens = if is_selected {
+                            ButtonTokens {
+                                fill: unbound_theme::Token::HOVER,
+                                fill_hover: unbound_theme::Token::HOVER,
+                                fill_pressed: unbound_theme::Token::PRESSED,
+                                fill_disabled: unbound_theme::Token::NONE,
+                                border: unbound_theme::Token::NONE,
+                                label: unbound_theme::Token::TEXT_PRIMARY,
+                                label_disabled: unbound_theme::Token::ON_DISABLED,
+                                focus_ring: unbound_theme::Token::NONE,
+                            }
+                        } else {
+                            ButtonTokens {
+                                fill: unbound_theme::Token::NONE,
+                                fill_hover: unbound_theme::Token::CONTROL_HOVER,
+                                fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
+                                fill_disabled: unbound_theme::Token::NONE,
+                                border: unbound_theme::Token::NONE,
+                                label: unbound_theme::Token::TEXT_PRIMARY,
+                                label_disabled: unbound_theme::Token::ON_DISABLED,
+                                focus_ring: unbound_theme::Token::NONE,
+                            }
+                        };
+
+                        let mut btn = ButtonDesc::label(item.label.clone())
+                            .variant(ButtonVariant::Subtle)
+                            .left_align()
+                            .selected(is_selected)
+                            .with_font_size(unbound_theme::typography::font_size::BODY)
+                            .with_label_inset(12.0)
+                            .with_tokens(tokens);
+                        btn.radius = 4.0;
+                        btn.shadow = 0.0;
+
+                        popup.declare_semantics(
+                            item_key,
+                            SemanticIntent::new(Role::MenuItem, item.label.clone())
+                                .with_selected(is_selected),
+                        );
+
+                        let mut row_desc = RawNodeDesc::container().column();
+                        row_desc.width = Dim::percent(100.0);
+                        row_desc.height = Dim::px(MENU_ITEM_HEIGHT);
+                        row_desc.padding = Edges::ltrb(
+                            OVERFLOW_ITEM_INSET_X,
+                            OVERFLOW_ITEM_INSET_Y,
+                            OVERFLOW_ITEM_INSET_X,
+                            OVERFLOW_ITEM_INSET_Y,
+                        );
+                        row_desc.flex_shrink = 0.0;
+                        let item_box_key = mix_key(popup_key, (idx as u64) + 1);
+                        let shortcut_spec = item.effective_shortcut_spec();
+                        popup.container(item_box_key, row_desc, |row| {
+                            let mut item_layout = RawNodeDesc::container();
+                            item_layout.width = Dim::percent(100.0);
+                            item_layout.height =
+                                Dim::px(MENU_ITEM_HEIGHT - 2.0 * OVERFLOW_ITEM_INSET_Y);
+                            row.add_with_layout(item_key, item_layout, btn);
+                            if let Some(spec) = shortcut_spec {
+                                let content_span =
+                                    (popup_width - 2.0 * OVERFLOW_ITEM_INSET_X - 24.0).max(0.0);
+                                let hint_avail =
+                                    (content_span - MENU_MIN_LABEL_WIDTH - MENU_LABEL_SHORTCUT_GAP)
+                                        .max(0.0);
+                                let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                                    .with_size(KbdSize::Xs)
+                                    .with_variant(KbdVariant::Subtle)
+                                    .with_overflow_policy(OverflowPolicy::Hide)
+                                    .with_available_width(Some(hint_avail))
+                                    .with_z(
+                                        u16::try_from(OVERFLOW_POPUP_Z.saturating_add(2).max(0))
+                                            .unwrap_or(u16::MAX),
+                                    );
+                                let hint_layout = hint_desc.compute_layout(None);
+                                if !hint_layout.is_hidden() {
+                                    let hint_w = hint_layout.bounds.width();
+                                    let hint_h = KbdSize::Xs.height();
+                                    let hint_x =
+                                        (popup_width - OVERFLOW_ITEM_INSET_X - 12.0 - hint_w)
+                                            .max(0.0);
+                                    let hint_y = (MENU_ITEM_HEIGHT - hint_h) * 0.5;
+                                    let hint_node_layout = RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(hint_x, hint_y, hint_w, hint_h);
+                                    row.add_with_layout(
+                                        mix_key(item_key, 0x5c07),
+                                        hint_node_layout,
+                                        OverflowShortcutHintWidget(hint_desc),
+                                    );
+                                }
+                            }
+                        });
                     }
-                });
-            }
+                },
+            );
         });
         self.parent = parent_saved;
 

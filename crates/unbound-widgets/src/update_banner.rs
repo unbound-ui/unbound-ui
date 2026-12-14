@@ -5,7 +5,7 @@
 //! 即可跨应用复用一致的 Fluent 2 紧凑四态更新横幅（`Available` / `Downloading` /
 //! `ReadyToRestart` / `Failed`）。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -572,7 +572,9 @@ pub fn emit_update_banner(
         }
         sub_a11y.push((
             sec_node,
-            A11yNode::new(Role::Button, sec_label.to_owned(), sec_rect).disabled(sec_disabled),
+            A11yNode::new(Role::Button, sec_label.to_owned(), sec_rect)
+                .clickable()
+                .disabled(sec_disabled),
         ));
     }
 
@@ -637,6 +639,7 @@ pub fn emit_update_banner(
             desc.primary_label().to_owned(),
             layout.primary_button_rect,
         )
+        .clickable()
         .disabled(pri_disabled),
     ));
 
@@ -693,6 +696,7 @@ pub fn emit_update_banner(
         sub_a11y.push((
             dismiss_node,
             A11yNode::new(Role::Button, desc.labels.action_dismiss.clone(), close_r)
+                .clickable()
                 .disabled(close_disabled),
         ));
     }
@@ -713,7 +717,12 @@ pub fn emit_update_banner(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Default)
     });
+    let live = match desc.state {
+        UpdateBannerState::Failed { .. } => Live::Assertive,
+        _ => Live::Polite,
+    };
     let a11y = A11yNode::new(Role::Alert, desc.headline_text(), desc.rect)
+        .with_live(live)
         .disabled(states.container.disabled);
 
     WidgetOutput {

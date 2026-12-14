@@ -48,28 +48,37 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKDROP_STRENGTH,
-    DEFAULT_BACKGROUND_BLUR_STRENGTH, DisplaySettings, FontSettings, JsonSettingsStore,
-    LanguageSettings, Locale, LocaleOption, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
-    NoopSettingsHooks, PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
-    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual,
-    PromptActionOption, PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry,
-    PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
-    PromptsAndBehaviorSettings, ReducedMotionMode, SETTINGS_DEVTOOLS_OPEN_KEY,
-    SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
-    SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
-    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
-    SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
+    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, DEFAULT_BACKDROP_STRENGTH,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
+    FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, FontSettings, JsonSettingsStore, LanguageSettings, Locale,
+    LocaleOption, LocalizedText, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
+    NARROW_SETTINGS_SIDEBAR_WIDTH, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
+    PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
+    PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings, ReducedMotionMode,
+    SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY,
+    SETTINGS_PAGE_TRANSITION_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
+    SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsBadge, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
-    SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard,
-    SettingsListToolbar, SettingsModuleDescriptor, SettingsModuleId, SettingsPage,
-    SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
-    SettingsSearchIndex, SettingsSection, SettingsState, SettingsStrings, SettingsUpdateHero,
-    SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, apply_settings_to_facade_context,
+    SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsKeyOutcome,
+    SettingsListItemCard, SettingsListToolbar, SettingsModuleDescriptor, SettingsModuleId,
+    SettingsModuleKind, SettingsModulePlacement, SettingsPage, SettingsPreviewCardDesc,
+    SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex,
+    SettingsSearchResultMode, SettingsSection, SettingsSidebarSurface, SettingsState,
+    SettingsStrings, SettingsUpdateHero, SettingsViewBuilderExt, SettingsViewConfig,
+    SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    apply_event, apply_settings_to_context, apply_settings_to_facade_context,
     background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
-    format_settings_metadata, resolve_effective_backdrop_preference, sanitize_backdrop_strength,
+    emit_corner_preview, format_settings_metadata, render_settings_preview_card,
+    render_settings_view, render_theme_preview_card_selector,
+    resolve_effective_backdrop_preference, sanitize_backdrop_strength,
     settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
     window_close_prompt_descriptor,
 };
@@ -96,13 +105,14 @@ pub use welcome::{
 };
 
 pub use unbound_app::{
-    ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
-    FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, OperationSilenceGuard,
-    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
-    ResourceRegistry, ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion,
+    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause,
+    FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
+    FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions,
+    LayoutDirection, Live, OperationSilenceGuard, PathPickerDialogOptions, ResourceKey,
+    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent, SemanticRegion,
     SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode,
-    TextOverflow, WrappedTextDesc, app_args, is_headless_requested, launch_options,
+    TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested, launch_options,
     path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
@@ -327,6 +337,29 @@ mod reexport_tests {
     }
 
     #[test]
+    fn facade_reexports_unified_declarative_settings_center_api() {
+        let label = super::LocalizedText::bilingual("Appearance", "Appearance ZH")
+            .with(super::Locale::JaJp, "Appearance JA");
+        assert_eq!(label.resolve(super::Locale::JaJp), "Appearance JA");
+        assert_eq!(
+            super::SettingsSidebarSurface::default(),
+            super::SettingsSidebarSurface::Transparent
+        );
+        assert_eq!(
+            super::SettingsSearchResultMode::default(),
+            super::SettingsSearchResultMode::DropdownOnly
+        );
+        assert_eq!(
+            super::SettingsModulePlacement::default(),
+            super::SettingsModulePlacement::Primary
+        );
+        let badge = super::SettingsBadge::Count(3);
+        assert_eq!(badge, super::SettingsBadge::Count(3));
+        let _cfg = super::SettingsViewConfig::new(super::Locale::EnUs);
+        let _entry = super::render_settings_view;
+    }
+
+    #[test]
     fn facade_reexports_collapsible_pane_animator_and_split_helpers() {
         let mut animator = super::CollapsiblePaneAnimator::settled(0.0);
         animator.trigger(super::CollapsiblePaneTransition::Appear);
@@ -337,5 +370,27 @@ mod reexport_tests {
         let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
         assert!(geom.mount_first);
         assert!(geom.transitioning);
+    }
+}
+
+#[cfg(test)]
+mod a11y_facade_tests {
+    use crate::{
+        A11yAction, A11yActions, Live, Role, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+        Toggled,
+    };
+
+    #[test]
+    fn facade_reexports_all_core_a11y_types() {
+        let mut actions = A11yActions::single(A11yAction::Click);
+        actions.insert(A11yAction::Focus);
+        let intent = SemanticIntent::new(Role::Switch, "Dark Mode")
+            .with_toggled(Toggled::True)
+            .with_live(Live::Polite)
+            .with_actions(actions);
+        assert_eq!(intent.role, Some(Role::Switch));
+        let region = SemanticRegion::new(42, Role::Region, "Preview", crate::Rect::ZERO)
+            .with_space(SemanticRegionSpace::Viewport);
+        assert_eq!(region.key, 42);
     }
 }

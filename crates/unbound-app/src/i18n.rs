@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use rustc_hash::FxHashMap;
 
 /// 内置标准语言区域预设（默认 `English`）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Locale {
     /// 英语（美国，`en-US`）—— 默认语言。
@@ -19,6 +19,12 @@ pub enum Locale {
     EnUs = 0,
     /// 简体中文（中国大陆，`zh-CN`）。
     ZhCn = 1,
+    /// 繁体中文（台湾，`zh-TW`）。
+    ZhTw = 2,
+    /// 日语（日本，`ja-JP`）。
+    JaJp = 3,
+    /// 韩语（韩国，`ko-KR`）。
+    KoKr = 4,
 }
 
 static GLOBAL_LOCALE: AtomicU8 = AtomicU8::new(0);
@@ -35,14 +41,17 @@ pub fn set_global_locale(locale: Locale) {
 }
 
 impl Locale {
-    /// 全部内置预设语言列表（顺序：`English`、`简体中文`）。
-    pub const ALL: [Self; 2] = [Self::EnUs, Self::ZhCn];
+    /// 全部内置预设语言列表（顺序：`English`、`简体中文`、`繁體中文`、`日本語`、`한국어`）。
+    pub const ALL: [Self; 5] = [Self::EnUs, Self::ZhCn, Self::ZhTw, Self::JaJp, Self::KoKr];
 
     /// 按索引还原 [`Locale`]，超出范围时回退至默认 [`Self::EnUs`]。
     #[must_use]
     pub const fn from_index(index: usize) -> Self {
         match index {
             1 => Self::ZhCn,
+            2 => Self::ZhTw,
+            3 => Self::JaJp,
+            4 => Self::KoKr,
             _ => Self::EnUs,
         }
     }
@@ -53,12 +62,15 @@ impl Locale {
         self as usize
     }
 
-    /// 标准 BCP-47 语言标签（如 `"en-US"`、`"zh-CN"`）。
+    /// 标准 BCP-47 语言标签（如 `"en-US"`、`"zh-CN"`、`"zh-TW"`、`"ja-JP"`、`"ko-KR"`）。
     #[must_use]
     pub const fn tag(self) -> &'static str {
         match self {
             Self::EnUs => "en-US",
             Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
+            Self::JaJp => "ja-JP",
+            Self::KoKr => "ko-KR",
         }
     }
 
@@ -68,6 +80,9 @@ impl Locale {
         match self {
             Self::EnUs => "English",
             Self::ZhCn => "简体中文",
+            Self::ZhTw => "繁體中文",
+            Self::JaJp => "日本語",
+            Self::KoKr => "한국어",
         }
     }
 
@@ -77,41 +92,58 @@ impl Locale {
         match self {
             Self::EnUs => "EN",
             Self::ZhCn => "中文",
+            Self::ZhTw => "繁中",
+            Self::JaJp => "JA",
+            Self::KoKr => "KO",
         }
     }
 
-    /// 从任意 BCP-47 标签字符串解析内置 [`Locale`]（不区分大小写，如 `"zh"`、`"zh-CN"`、`"en"`、`"en-US"`）。
+    /// 从任意 BCP-47 标签字符串解析内置 [`Locale`]（不区分大小写与 `_`/`-` 分隔符）。
+    ///
+    /// 支持 `zh-TW` / `zh-HK` / `zh-MO` / `zh-Hant` 映射至 [`Self::ZhTw`]，
+    /// 其余 `zh*` 映射至 [`Self::ZhCn`]，`ja*` 映射至 [`Self::JaJp`]，
+    /// `ko*` 映射至 [`Self::KoKr`]，其余未知标签统一回退至 [`Self::EnUs`]。
     #[must_use]
     pub fn from_tag(tag: &str) -> Self {
-        let lower = tag.trim().to_ascii_lowercase();
-        if lower.starts_with("zh") {
+        let lower = tag.trim().to_ascii_lowercase().replace('_', "-");
+        if lower.starts_with("zh-hant")
+            || lower.starts_with("zh-tw")
+            || lower.starts_with("zh-hk")
+            || lower.starts_with("zh-mo")
+        {
+            Self::ZhTw
+        } else if lower == "zh" || lower.starts_with("zh-") {
             Self::ZhCn
+        } else if lower == "ja" || lower.starts_with("ja-") {
+            Self::JaJp
+        } else if lower == "ko" || lower.starts_with("ko-") {
+            Self::KoKr
         } else {
             Self::EnUs
         }
     }
 
-    /// 是否为简体中文。
+    /// 是否为中文（简体中文或繁体中文）。
     #[must_use]
     pub const fn is_zh(self) -> bool {
-        matches!(self, Self::ZhCn)
+        matches!(self, Self::ZhCn | Self::ZhTw)
     }
 
-    /// 在两种内置语言之间快速切换。
+    /// 在英文与简体中文之间快速切换（其他语言切回英文）。
     #[must_use]
     pub const fn toggled(self) -> Self {
         match self {
             Self::EnUs => Self::ZhCn,
-            Self::ZhCn => Self::EnUs,
+            Self::ZhCn | Self::ZhTw | Self::JaJp | Self::KoKr => Self::EnUs,
         }
     }
 
-    /// 双语内联选择辅助方法：英文返回 `en`，简体中文返回 `zh`。
+    /// 双语内联选择辅助方法：中文（简/繁）返回 `zh`，其余语种回退返回 `en`。
     #[must_use]
     pub const fn pick<'a>(self, en: &'a str, zh: &'a str) -> &'a str {
         match self {
-            Self::EnUs => en,
-            Self::ZhCn => zh,
+            Self::ZhCn | Self::ZhTw => zh,
+            Self::EnUs | Self::JaJp | Self::KoKr => en,
         }
     }
 }
@@ -428,6 +460,46 @@ pub fn path_picker_labels(locale: Locale) -> unbound_widgets::PathPickerLabels {
             error_trailing_dot_or_space: "路径分段不能以空格或点号结尾".to_owned(),
             error_reserved_device_name: "路径包含保留设备名“{name}”".to_owned(),
         },
+        Locale::ZhTw => unbound_widgets::PathPickerLabels {
+            placeholder_directory: "選擇資料夾...".to_owned(),
+            placeholder_file: "選擇檔案...".to_owned(),
+            placeholder_save_file: "另存新檔...".to_owned(),
+            browse_label: "瀏覽...".to_owned(),
+            browse_tooltip: "瀏覽...".to_owned(),
+            error_empty: "路徑不能為空".to_owned(),
+            error_control_character: "路徑包含控制字元".to_owned(),
+            error_invalid_character: "路徑包含無效字元「{ch}」".to_owned(),
+            error_trailing_dot_or_space: "路徑區段不能以空白或句點結尾".to_owned(),
+            error_reserved_device_name: "路徑包含保留裝置名稱「{name}」".to_owned(),
+        },
+        Locale::JaJp => unbound_widgets::PathPickerLabels {
+            placeholder_directory: "フォルダーを選択...".to_owned(),
+            placeholder_file: "ファイルを選択...".to_owned(),
+            placeholder_save_file: "名前を付けて保存...".to_owned(),
+            browse_label: "参照...".to_owned(),
+            browse_tooltip: "参照...".to_owned(),
+            error_empty: "パスを入力してください".to_owned(),
+            error_control_character: "パスに制御文字が含まれています".to_owned(),
+            error_invalid_character: "パスに無効な文字「{ch}」が含まれています".to_owned(),
+            error_trailing_dot_or_space: "パスセグメントの末尾に空白またはピリオドは使用できません"
+                .to_owned(),
+            error_reserved_device_name: "パスに予約済みデバイス名「{name}」が含まれています"
+                .to_owned(),
+        },
+        Locale::KoKr => unbound_widgets::PathPickerLabels {
+            placeholder_directory: "폴더 선택...".to_owned(),
+            placeholder_file: "파일 선택...".to_owned(),
+            placeholder_save_file: "다른 이름으로 저장...".to_owned(),
+            browse_label: "찾아보기...".to_owned(),
+            browse_tooltip: "찾아보기...".to_owned(),
+            error_empty: "경로는 비워 둘 수 없습니다".to_owned(),
+            error_control_character: "경로에 제어 문자가 포함되어 있습니다".to_owned(),
+            error_invalid_character: "경로에 잘못된 문자 '{ch}'이(가) 포함되어 있습니다".to_owned(),
+            error_trailing_dot_or_space: "경로 세그먼트는 공백이나 마침표로 끝날 수 없습니다"
+                .to_owned(),
+            error_reserved_device_name: "경로에 예약된 장치 이름 '{name}'이(가) 포함되어 있습니다"
+                .to_owned(),
+        },
     }
 }
 
@@ -483,5 +555,66 @@ mod tests {
         assert_eq!(bundle.format_plural("items", 0), "未选中任何项");
         assert_eq!(bundle.format_plural("items", 5), "已选中 5 项");
         assert_eq!(bundle.t_ns("nav", "home"), "首页");
+    }
+
+    #[test]
+    fn five_locales_index_tag_labels_and_fallback_are_complete() {
+        assert_eq!(
+            Locale::ALL,
+            [
+                Locale::EnUs,
+                Locale::ZhCn,
+                Locale::ZhTw,
+                Locale::JaJp,
+                Locale::KoKr,
+            ]
+        );
+        for (expected_idx, locale) in Locale::ALL.into_iter().enumerate() {
+            assert_eq!(locale.index(), expected_idx);
+            assert_eq!(Locale::from_index(expected_idx), locale);
+            assert_eq!(Locale::from_tag(locale.tag()), locale);
+            assert!(!locale.native_name().is_empty());
+            assert!(!locale.short_label().is_empty());
+            let labels = path_picker_labels(locale);
+            assert!(!labels.browse_label.is_empty());
+            assert!(!labels.error_empty.is_empty());
+        }
+        assert_eq!(Locale::from_index(99), Locale::EnUs);
+
+        // BCP-47 变体解析与回退
+        assert_eq!(Locale::from_tag("en"), Locale::EnUs);
+        assert_eq!(Locale::from_tag("EN_us"), Locale::EnUs);
+        assert_eq!(Locale::from_tag("zh"), Locale::ZhCn);
+        assert_eq!(Locale::from_tag("zh-Hans"), Locale::ZhCn);
+        assert_eq!(Locale::from_tag("zh_CN"), Locale::ZhCn);
+        assert_eq!(Locale::from_tag("zh-TW"), Locale::ZhTw);
+        assert_eq!(Locale::from_tag("zh_HK"), Locale::ZhTw);
+        assert_eq!(Locale::from_tag("zh-Hant-TW"), Locale::ZhTw);
+        assert_eq!(Locale::from_tag("ja"), Locale::JaJp);
+        assert_eq!(Locale::from_tag("JA_jp"), Locale::JaJp);
+        assert_eq!(Locale::from_tag("ko"), Locale::KoKr);
+        assert_eq!(Locale::from_tag("ko-KR"), Locale::KoKr);
+        assert_eq!(Locale::from_tag("fr-FR"), Locale::EnUs);
+        assert_eq!(Locale::from_tag(""), Locale::EnUs);
+
+        // 稳定标签与名称
+        assert_eq!(Locale::ZhTw.tag(), "zh-TW");
+        assert_eq!(Locale::ZhTw.native_name(), "繁體中文");
+        assert_eq!(Locale::ZhTw.short_label(), "繁中");
+        assert_eq!(Locale::JaJp.tag(), "ja-JP");
+        assert_eq!(Locale::JaJp.native_name(), "日本語");
+        assert_eq!(Locale::JaJp.short_label(), "JA");
+        assert_eq!(Locale::KoKr.tag(), "ko-KR");
+        assert_eq!(Locale::KoKr.native_name(), "한국어");
+        assert_eq!(Locale::KoKr.short_label(), "KO");
+
+        // 全局语言切换支持全部 5 语种
+        let mut bundle = I18nBundle::with_locale(Locale::EnUs);
+        for locale in Locale::ALL {
+            bundle.set_locale_enum(locale);
+            assert_eq!(bundle.active_locale_enum(), locale);
+            assert_eq!(bundle.locale(), locale.tag());
+        }
+        bundle.set_locale_enum(Locale::EnUs);
     }
 }

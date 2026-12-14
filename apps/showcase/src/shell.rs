@@ -9,7 +9,7 @@ use accesskit::Role;
 use unbound_anim::{CubicBezier, MotionPolicy};
 use unbound_app::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState, MountPolicy,
-    PageTransitionTransform, TransitionMode, WidgetStateStore,
+    PageTransitionTransform, WidgetStateStore,
 };
 use unbound_backdrop::{BackdropCombination, BackdropPlan, BackdropSource, MaterialKind};
 use unbound_headless::{Frame, FrameBuilder, NodeKind};
@@ -774,7 +774,6 @@ impl GalleryApp {
             .with_completion(CompletionMode::None)
             .with_search_config(SearchConfig::new())
             .with_collapse_below_width(Some(100.0))
-            .with_max_popup_height(320.0)
             .with_items(items);
         desc.font_size = Self::editor_font_size(EditorId::Search);
         desc.min_popup_width = 380.0;
@@ -7273,24 +7272,16 @@ fn draw_shell_update_badge(
     canvas.control_output(node, &out);
 }
 
-/// 为展厅顶层导航构造方向自适应内容切换宿主描述符（重型视口页自动降级为 `SingleEnter`）。
+/// 为展厅顶层导航构造方向自适应内容切换宿主描述符（默认采用 `SingleEnter` 单页入场）。
 fn build_shell_content_host_desc(
     state: &GalleryState,
     pane_mode: NavigationViewPaneDisplayMode,
 ) -> ContentTransitionHostDesc {
     let pages: Vec<ContentPageSpec> = PageId::ALL
         .iter()
-        .map(|&page| {
-            let mut spec = ContentPageSpec::new(page.index() as u64 + 1);
-            if matches!(page, PageId::Viewport | PageId::Parity) {
-                // 重型视口与对照检视页显式采用单页入场，守住帧预算。
-                spec = spec.with_transition_mode(TransitionMode::SingleEnter);
-            }
-            spec
-        })
+        .map(|&page| ContentPageSpec::new(page.index() as u64 + 1))
         .collect();
     ContentTransitionHostDesc::navigation(pages, state.active_page.index() as u64 + 1, pane_mode)
-        .with_transition_mode(TransitionMode::DualSlide)
         .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(8)))
 }
 
@@ -8271,10 +8262,7 @@ fn emit_showcase_search_box(
         let single_row_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0;
         let natural_popup_height =
             (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(single_row_h);
-        let popup_height = match desc.max_popup_height {
-            Some(limit) => natural_popup_height.min(limit.max(single_row_h)),
-            None => natural_popup_height,
-        };
+        let popup_height = natural_popup_height;
         let min_popup_height = (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0).min(popup_height);
         let popup_width = desc.rect.width().max(desc.min_popup_width);
         let placed: unbound_widgets::PlacedPopup = unbound_widgets::place_adaptive_popup(

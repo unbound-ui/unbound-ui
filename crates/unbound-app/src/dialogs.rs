@@ -48,8 +48,6 @@ use crate::{ViewBuilder, mix_key};
 
 /// 标准确认弹窗默认目标宽度（逻辑像素）。
 pub const DEFAULT_ALERT_DIALOG_WIDTH: f32 = 440.0;
-/// 标准确认弹窗默认最大高度（逻辑像素）。
-pub const DEFAULT_ALERT_DIALOG_MAX_HEIGHT: f32 = 520.0;
 /// 视口安全留白（左右/上下合计 32px，即单边 16px）。
 pub const DIALOG_VIEWPORT_INSET: f32 = 32.0;
 
@@ -626,8 +624,6 @@ pub struct StandardAlertDialog {
     pub scrim_dismissible: bool,
     /// 目标卡片宽度（逻辑像素，默认 `440.0`，自动受 `viewport.x - 32.0` 钳制）。
     pub max_width: f32,
-    /// 最大卡片高度（逻辑像素，默认 `520.0`，自动受 `viewport.y - 32.0` 钳制）。
-    pub max_height: f32,
     /// 显式初始焦点偏好（高危 `Destructive` 时强制纠偏为 [`AlertFocus::Cancel`]）。
     pub initial_focus: Option<AlertFocus>,
     /// 显式覆盖弹窗安全默认动作策略（高危 `Destructive` 默认 `CancelSafe`，严禁设为 `Confirm`）。
@@ -656,7 +652,6 @@ impl StandardAlertDialog {
             escape_dismissible: true,
             scrim_dismissible: false,
             max_width: DEFAULT_ALERT_DIALOG_WIDTH,
-            max_height: DEFAULT_ALERT_DIALOG_MAX_HEIGHT,
             initial_focus: None,
             default_action: None,
             escape_policy: None,
@@ -672,9 +667,6 @@ impl StandardAlertDialog {
             .confirm_action(alert_confirm_node(key), desc.confirm_label.clone());
         if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
             out.max_width = desc.rect.width();
-        }
-        if desc.rect.height() > 0.0 && desc.rect.height().is_finite() {
-            out.max_height = desc.rect.height();
         }
         out
     }
@@ -904,13 +896,6 @@ impl StandardAlertDialog {
         self
     }
 
-    /// 设置弹窗最大高度（逻辑像素）。
-    #[must_use]
-    pub fn max_height(mut self, height: f32) -> Self {
-        self.max_height = height;
-        self
-    }
-
     /// 设置非高危场景下的初始焦点偏好。
     ///
     /// 注意：当弹窗为 `Destructive` 时，[`Self::resolved_initial_focus`] 仍强制返回 [`AlertFocus::Cancel`]。
@@ -1077,20 +1062,53 @@ impl StandardAlertDialog {
         scope
     }
 
-    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 的卡片矩形。
+    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 安全区的最大卡片边界矩形。
+    ///
+    /// 确认弹窗运行时按内容自适应高度，此处返回的高度为视口安全区允许的最大高度上限。
     #[must_use]
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
         let vp_w = viewport.x.max(0.0);
         let vp_h = viewport.y.max(0.0);
-        let max_w = (vp_w - DIALOG_VIEWPORT_INSET)
-            .max(200.0)
-            .min(vp_w.max(200.0));
-        let max_h = (vp_h - DIALOG_VIEWPORT_INSET)
-            .max(160.0)
-            .min(vp_h.max(160.0));
+        let max_w = (vp_w - DIALOG_VIEWPORT_INSET).max(200.0).min(vp_w.max(0.0));
+        let max_h = (vp_h - DIALOG_VIEWPORT_INSET).max(160.0).min(vp_h.max(0.0));
         let w = self.max_width.max(240.0).min(max_w);
-        let h = self.max_height.max(180.0).min(max_h);
+        let h = max_h;
         Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
+    }
+
+    /// 依据标题、正文与可选勾选框估算首帧紧凑卡片矩形（避免首帧回退为整屏安全区高度）。
+    #[must_use]
+    pub fn estimate_first_frame_rect(&self, viewport: Vec2) -> Rect {
+        let bounds = self.resolve_card_rect(viewport);
+        let content_w = (bounds.width() - DIALOG_PADDING * 2.0).max(80.0);
+        let title_cpl = ((content_w - DIALOG_ICON - 12.0).max(60.0) / 10.0)
+            .floor()
+            .max(1.0) as usize;
+        let title_lines = self.title.chars().count().max(1).div_ceil(title_cpl);
+        let header_h = (title_lines as f32 * 24.0).max(DIALOG_ICON);
+        let msg_cpl = (content_w / 8.0).floor().max(1.0) as usize;
+        let msg_lines: usize = self
+            .message
+            .split('\n')
+            .map(|line| line.chars().count().max(1).div_ceil(msg_cpl))
+            .sum::<usize>()
+            .max(1);
+        let msg_h = msg_lines as f32 * 20.0;
+        let checkbox_h = if self.effective_checkbox().is_some() {
+            28.0 + 14.0
+        } else {
+            0.0
+        };
+        let estimated_h =
+            DIALOG_PADDING * 2.0 + header_h + 14.0 + msg_h + checkbox_h + 14.0 + 1.0 + 14.0 + 36.0;
+        let min_h = 140.0_f32.min(bounds.height());
+        let h = estimated_h.clamp(min_h, bounds.height());
+        Rect::new(
+            bounds.origin.x,
+            (viewport.y.max(0.0) - h) * 0.5,
+            bounds.width(),
+            h,
+        )
     }
 }
 
@@ -1142,8 +1160,10 @@ pub struct StandardModal {
     pub close_key: Option<u64>,
     /// 标准尺寸档位（`Sm` / `Md` / `Lg` / `Xl` / `Full`）。
     pub size: ModalSizePreset,
-    /// 可选自定义宽高覆盖（仍自动受 `viewport - 32px` 钳制）。
-    pub custom_size: Option<Vec2>,
+    /// 可选自定义宽度（高度随内容自适应至 `viewport.y - 32px` 安全区上限）。
+    pub custom_width: Option<f32>,
+    /// 可选显式固定宽高覆盖（仅供固定画布场景显式选用，仍受 `viewport - 32px` 钳制）。
+    pub fixed_size: Option<Vec2>,
     /// 可选标题栏文本。
     pub title: Option<String>,
     /// 无障碍标签（为空时自动回退到 `title`）。
@@ -1184,7 +1204,8 @@ impl StandardModal {
             card_key: None,
             close_key: None,
             size,
-            custom_size: None,
+            custom_width: None,
+            fixed_size: None,
             title: None,
             label: String::new(),
             show_close_button: true,
@@ -1219,7 +1240,7 @@ impl StandardModal {
             && desc.rect.width().is_finite()
             && desc.rect.height().is_finite()
         {
-            out.custom_size = Some(Vec2::new(desc.rect.width(), desc.rect.height()));
+            out.fixed_size = Some(Vec2::new(desc.rect.width(), desc.rect.height()));
         }
         out
     }
@@ -1246,15 +1267,41 @@ impl StandardModal {
     #[must_use]
     pub fn size(mut self, size: ModalSizePreset) -> Self {
         self.size = size;
-        self.custom_size = None;
+        self.custom_width = None;
+        self.fixed_size = None;
         self
     }
 
-    /// 覆盖为自定义宽高（仍受 `viewport - 32px` 钳制）。
+    /// 设置自定义目标宽度并保持高度随内容自适应（受 `viewport - 32px` 安全区钳制）。
     #[must_use]
-    pub fn custom_size(mut self, width: f32, height: f32) -> Self {
-        self.custom_size = Some(Vec2::new(width, height));
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.custom_width = Some(width);
+        self.fixed_size = None;
         self
+    }
+
+    /// 显式覆盖为固定宽高（仅供固定画布场景选用，仍受 `viewport - 32px` 钳制）。
+    #[must_use]
+    pub fn fixed_size(mut self, width: f32, height: f32) -> Self {
+        self.fixed_size = Some(Vec2::new(width, height));
+        self.custom_width = None;
+        self
+    }
+
+    /// 判断当前模态框在运行时是否采用内容自适应高度模型。
+    ///
+    /// - 显式指定 [`Self::fixed_size`]、使用 [`ModalSizePreset::Full`] 或非居中定位
+    ///   （如 `DockedLeft` / `DockedRight` 全高拉满）时返回 `false`；
+    /// - 居中定位的 `Sm / Md / Lg / Xl` 档位与 [`Self::with_width`] 返回 `true`。
+    #[must_use]
+    pub const fn uses_adaptive_height(&self) -> bool {
+        if self.fixed_size.is_some() {
+            return false;
+        }
+        if !matches!(self.placement, ModalPlacement::Center) {
+            return false;
+        }
+        self.custom_width.is_some() || self.size.is_adaptive_height()
     }
 
     /// 控制是否显示标题栏关闭按钮。
@@ -1416,21 +1463,40 @@ impl StandardModal {
         }
     }
 
+    /// 估算自适应高度模态框首帧卡片矩形（首帧布局完成前避免按整屏安全区高度估算遮罩命中与 A11y 边界）。
+    #[must_use]
+    pub fn estimate_first_frame_rect(&self, viewport: Vec2) -> Rect {
+        let bounds = self.resolve_card_rect(viewport);
+        if !self.uses_adaptive_height() {
+            return bounds;
+        }
+        let est_h = (bounds.width() * 0.75)
+            .clamp(240.0, 560.0)
+            .min(bounds.height());
+        let vp_h = viewport.y.max(0.0);
+        Rect::new(
+            bounds.origin.x,
+            ((vp_h - est_h) * 0.5).max(0.0),
+            bounds.width(),
+            est_h,
+        )
+    }
+
     /// 在给定视口尺寸下按 [`ModalPlacement`] 计算钳制于视口安全区内的卡片矩形。
     #[must_use]
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
         let vp_w = viewport.x.max(0.0);
         let vp_h = viewport.y.max(0.0);
         let vp_rect = Rect::new(0.0, 0.0, vp_w, vp_h);
-        let centered = if let Some(custom) = self.custom_size {
-            let w = custom
-                .x
-                .max(200.0)
-                .min((vp_w - DIALOG_VIEWPORT_INSET).max(200.0));
-            let h = custom
-                .y
-                .max(160.0)
-                .min((vp_h - DIALOG_VIEWPORT_INSET).max(160.0));
+        let safe_max_w = (vp_w - DIALOG_VIEWPORT_INSET).max(200.0).min(vp_w.max(0.0));
+        let safe_max_h = (vp_h - DIALOG_VIEWPORT_INSET).max(160.0).min(vp_h.max(0.0));
+        let centered = if let Some(fixed) = self.fixed_size {
+            let w = fixed.x.max(200.0).min(safe_max_w);
+            let h = fixed.y.max(160.0).min(safe_max_h);
+            Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
+        } else if let Some(custom_w) = self.custom_width {
+            let w = custom_w.max(200.0).min(safe_max_w);
+            let h = safe_max_h;
             Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
         } else {
             self.size.resolve_centered_rect(vp_rect)
@@ -1748,16 +1814,25 @@ impl<'a> ViewBuilder<'a> {
     /// 声明标准确认弹窗（全屏遮罩、严重级别图标、可滚动折行正文、2~3 操作按钮、可选勾选槽位、
     /// `Esc` 控制与高危安全默认焦点）。
     pub fn alert_dialog(&mut self, dialog: StandardAlertDialog) -> NodeId {
-        let card_rect = dialog.resolve_card_rect(self.ctx.viewport);
+        let card_bounds = dialog.resolve_card_rect(self.ctx.viewport);
         let raw_scope = dialog.focus_scope();
         let scoped_focus: Vec<u64> = raw_scope.iter().map(|&k| self.scoped_key(k)).collect();
         let card_key = dialog.resolved_card_key();
+        let effective_card_rect = self
+            .widget_rect(card_key)
+            .filter(|r| {
+                r.width() > 0.0
+                    && r.height() > 0.0
+                    && r.max().x <= self.ctx.viewport.x + 0.5
+                    && r.max().y <= self.ctx.viewport.y + 0.5
+            })
+            .unwrap_or_else(|| dialog.estimate_first_frame_rect(self.ctx.viewport));
         let is_destructive = dialog.is_destructive();
         // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上（由 `resolved_initial_focus_key` 强制纠偏）。
         let spec = ModalScrimSpec {
             overlay_key: dialog.key,
             scrim_key: dialog.resolved_scrim_key(),
-            card_rect,
+            card_rect: effective_card_rect,
             scoped_focus,
             initial_focus_key: dialog.resolved_initial_focus_key(),
             escape_dismissible: dialog.escape_dismissible,
@@ -1768,15 +1843,17 @@ impl<'a> ViewBuilder<'a> {
         };
 
         self.open_modal_scrim_layer(spec, |overlay| {
-            let card_desc = RawNodeDesc::container()
+            let mut card_desc = RawNodeDesc::container()
                 .column()
-                .width(Dim::px(card_rect.width()))
-                .height(Dim::px(card_rect.height()))
+                .width(Dim::px(card_bounds.width()))
+                .height(Dim::AUTO)
                 .padding(Edges::all(DIALOG_PADDING))
                 .gap(14.0)
                 .radius(DIALOG_RADIUS)
                 .flags(NodeFlags::CLIP)
                 .cursor_icon(NodeCursorIcon::Default);
+            card_desc.min_height = Dim::px(140.0_f32.min(card_bounds.height()));
+            card_desc.max_height = Dim::px(card_bounds.height());
             let surface_insert_idx = overlay.pending.len();
             let card_z = overlay.z_base;
             let effective_card_key = overlay.scoped_key(card_key);
@@ -1808,17 +1885,20 @@ impl<'a> ViewBuilder<'a> {
                     });
                 });
 
-                // 正文：自动折行 + 窄视口/长文案垂直滚动。
-                let mut body_scroll_desc =
-                    RawNodeDesc::container().column().width(Dim::percent(100.0));
-                body_scroll_desc.flex_grow = 1.0;
-                body_scroll_desc.flex_shrink = 1.0;
-                body_scroll_desc.flex_basis = Dim::px(0.0);
-                body_scroll_desc.min_width = Dim::px(0.0);
-                body_scroll_desc.min_height = Dim::px(0.0);
-                card.scroll_view_with(mix_key(dialog.key, 5), body_scroll_desc, true, |body| {
-                    body.text_wrapped_muted(mix_key(dialog.key, 6), dialog.message.as_str(), 14.0);
-                });
+                // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
+                let body_scroll_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
+                card.adaptive_scroll_view_with(
+                    mix_key(dialog.key, 5),
+                    body_scroll_desc,
+                    unbound_widgets::ScrollPersistence::Ephemeral,
+                    |body| {
+                        body.text_wrapped_muted(
+                            mix_key(dialog.key, 6),
+                            dialog.message.as_str(),
+                            14.0,
+                        );
+                    },
+                );
 
                 // 可选底部勾选槽位（受 `NeverSuppress` 安全护栏保护）。
                 if let Some(cb) = dialog.effective_checkbox() {
@@ -1928,7 +2008,8 @@ impl<'a> ViewBuilder<'a> {
 
             // 为卡片补充 AlertDialog 无障碍语义标注。
             let scoped_card = overlay.scoped_key(card_key);
-            let mut a11y = A11yNode::new(Role::AlertDialog, dialog.title.clone(), card_rect);
+            let mut a11y =
+                A11yNode::new(Role::AlertDialog, dialog.title.clone(), effective_card_rect);
             a11y.description = dialog.message.clone();
             overlay.push(
                 mix_key(scoped_card, 0x4131_3159),
@@ -1946,10 +2027,23 @@ impl<'a> ViewBuilder<'a> {
     /// 统一提供全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
     /// 内容区闭包以及 `Esc` / 遮罩点击控制；保留 [`Self::modal_scrim`] 兼容老代码。
     pub fn modal(&mut self, modal: StandardModal, build: impl FnOnce(&mut Self)) -> NodeId {
-        let card_rect = modal.resolve_card_rect(self.ctx.viewport);
+        let card_bounds = modal.resolve_card_rect(self.ctx.viewport);
         let card_key = modal.resolved_card_key();
         let close_key = modal.resolved_close_key();
         let is_centered = matches!(modal.placement, ModalPlacement::Center);
+        let adaptive_height = modal.uses_adaptive_height();
+        let effective_card_rect = if adaptive_height {
+            self.widget_rect(card_key)
+                .filter(|r| {
+                    r.width() > 0.0
+                        && r.height() > 0.0
+                        && r.max().x <= self.ctx.viewport.x + 0.5
+                        && r.max().y <= self.ctx.viewport.y + 0.5
+                })
+                .unwrap_or_else(|| modal.estimate_first_frame_rect(self.ctx.viewport))
+        } else {
+            card_bounds
+        };
 
         let mut scoped_focus: Vec<u64> = modal
             .focus_scope
@@ -1973,7 +2067,7 @@ impl<'a> ViewBuilder<'a> {
         let spec = ModalScrimSpec {
             overlay_key: modal.key,
             scrim_key: modal.resolved_scrim_key(),
-            card_rect,
+            card_rect: effective_card_rect,
             scoped_focus,
             initial_focus_key: None,
             escape_dismissible: modal.escape_dismissible,
@@ -1992,16 +2086,24 @@ impl<'a> ViewBuilder<'a> {
                 .flags(NodeFlags::CLIP)
                 .cursor_icon(NodeCursorIcon::Default);
             if is_centered {
-                card_desc = card_desc
-                    .width(Dim::px(card_rect.width()))
-                    .height(Dim::px(card_rect.height()));
+                if adaptive_height {
+                    card_desc = card_desc
+                        .width(Dim::px(card_bounds.width()))
+                        .height(Dim::AUTO);
+                    card_desc.min_height = Dim::px(120.0_f32.min(card_bounds.height()));
+                    card_desc.max_height = Dim::px(card_bounds.height());
+                } else {
+                    card_desc = card_desc
+                        .width(Dim::px(card_bounds.width()))
+                        .height(Dim::px(card_bounds.height()));
+                }
             } else {
-                // 非居中定位直接按 `card_rect` 绝对落点，保证与 `OverlayEntry::modal` 坐标完全一致。
+                // 非居中定位直接按 `card_bounds` 绝对落点，保证与 `OverlayEntry::modal` 坐标完全一致。
                 card_desc = card_desc.absolute().bounds(
-                    card_rect.origin.x,
-                    card_rect.origin.y,
-                    card_rect.width(),
-                    card_rect.height(),
+                    card_bounds.origin.x,
+                    card_bounds.origin.y,
+                    card_bounds.width(),
+                    card_bounds.height(),
                 );
             }
             let surface_insert_idx = overlay.pending.len();
@@ -2056,12 +2158,22 @@ impl<'a> ViewBuilder<'a> {
                     .padding(Edges::all(modal.content_padding.max(0.0)))
                     .gap(modal.content_gap.max(0.0))
                     .flags(NodeFlags::CLIP);
-                body_desc.flex_grow = 1.0;
-                body_desc.flex_shrink = 1.0;
-                body_desc.flex_basis = Dim::px(0.0);
-                body_desc.min_width = Dim::px(0.0);
-                body_desc.min_height = Dim::px(0.0);
-                card.container(mix_key(modal.key, 6), body_desc, build);
+                if adaptive_height {
+                    // 自适应高度模态框正文接入按需纵向滚动容器（遵循 ADR-0062 显式声明瞬态策略）。
+                    card.adaptive_scroll_view_with(
+                        mix_key(modal.key, 6),
+                        body_desc,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        build,
+                    );
+                } else {
+                    body_desc.flex_grow = 1.0;
+                    body_desc.flex_shrink = 1.0;
+                    body_desc.flex_basis = Dim::px(0.0);
+                    body_desc.min_width = Dim::px(0.0);
+                    body_desc.min_height = Dim::px(0.0);
+                    card.container(mix_key(modal.key, 6), body_desc, build);
+                }
             });
 
             let modal_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
@@ -2084,7 +2196,7 @@ impl<'a> ViewBuilder<'a> {
             overlay.push(
                 mix_key(scoped_card, 0x4131_315A),
                 WidgetOutput {
-                    a11y: Some(A11yNode::new(Role::Dialog, a11y_label, card_rect)),
+                    a11y: Some(A11yNode::new(Role::Dialog, a11y_label, effective_card_rect)),
                     ..Default::default()
                 },
             );

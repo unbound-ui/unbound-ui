@@ -124,7 +124,7 @@ impl NavigationShell {
         self
     }
 
-    /// 以链式方式设置内置内容转场模式（默认 [`TransitionMode::DualSlide`]）。
+    /// 以链式方式设置内置内容转场模式（默认 [`TransitionMode::SingleEnter`]）。
     #[must_use]
     pub fn with_transition_mode(mut self, mode: TransitionMode) -> Self {
         self.page_transition.set_mode(mode);
@@ -492,16 +492,17 @@ mod tests {
             .with_pane_display_mode(NavigationViewPaneDisplayMode::Top)
             .with_selected(1);
 
-        // 顶部导航向右切换推导 SlideFromRight，双轨退场槽位保留旧路由 1。
+        // 顶部导航向右切换推导 SlideFromRight，默认采用 SingleEnter 无退场页叠影。
         shell.select(2);
         assert_eq!(
             shell.page_transition().transition(),
             NavigationTransitionInfo::SlideFromRight
         );
         let frame = shell.current_transition_frame();
-        assert_eq!(frame.effective_mode, TransitionMode::DualSlide);
+        assert_eq!(frame.effective_mode, TransitionMode::SingleEnter);
         assert_eq!(frame.incoming_route_id, 2);
-        assert_eq!(frame.outgoing_route_id, Some(1));
+        assert_eq!(frame.outgoing_route_id, None);
+        assert_eq!(frame.outgoing, None);
         assert!(shell.is_animating());
 
         // 推进至收敛后必须返回 false 并停止动画请求。

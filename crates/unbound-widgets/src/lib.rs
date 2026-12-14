@@ -175,11 +175,11 @@ pub use surface_fill::{
 };
 pub use tab_actions_flyout::{
     CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry,
-    TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_MAX_HEIGHT, TAB_ACTIONS_FLYOUT_PADDING,
-    TAB_ACTIONS_FLYOUT_RADIUS, TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT,
-    TAB_ACTIONS_ROW_HEIGHT, TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT,
-    TabActionsFlyoutGeometry, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
-    TabFlyoutRow, TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
+    TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_PADDING, TAB_ACTIONS_FLYOUT_RADIUS,
+    TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT, TAB_ACTIONS_ROW_HEIGHT,
+    TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT, TabActionsFlyoutGeometry,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
 };
@@ -255,8 +255,7 @@ pub use workspace_chrome::{
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 pub use workspace_spaces_flyout::{
-    WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR,
-    WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT, WORKSPACE_SPACES_FLYOUT_PADDING,
+    WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR, WORKSPACE_SPACES_FLYOUT_PADDING,
     WORKSPACE_SPACES_FLYOUT_RADIUS, WORKSPACE_SPACES_FLYOUT_WIDTH, WORKSPACE_SPACES_FOOTER_HEIGHT,
     WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT, WorkspaceSpaceEditMode,
     WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry, WorkspaceSpacesFlyoutState,
@@ -451,6 +450,7 @@ define_widget_catalog! {
         settings_card,
         settings_expander,
         settings_preview_card,
+        corner_preview,
         theme_mode_toggle,
         media_transport_controls,
         markdown_text_block,
@@ -775,6 +775,7 @@ define_widget_catalog! {
         LiveChartsSuite => livecharts_suite,
         ShortcutKeyVisual => shortcut_key_visual,
         ShortcutHint => shortcut_hint,
+        CornerPreview => corner_preview,
     ],
 }
 
@@ -1203,17 +1204,13 @@ pub use descriptions::{
 };
 pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
-    DockDrag, DockHover, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
-    emit_dock_pane, emit_dock_preview, emit_dock_tab,
+    DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
 pub use docking_overlay::{
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockCandidatePane,
-    DockCandidateWindow, DockDragProxy, DockDragSource, DockDropKind, DockDropSemantic,
-    DockDropTarget, DockEdge, DockOverlayState, DockOverlayTokens, HINT_PILL_HEIGHT,
-    HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH,
-    REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, clamp_rect_to_bounds, elide_hint_label,
-    emit_docking_overlay, emit_docking_overlay_with_text, emit_drag_proxy,
-    emit_drag_proxy_with_text, layout_hint_pill, resolve_candidates,
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy, DockDropKind,
+    DockDropSemantic, DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET,
+    NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH, clamp_rect_to_bounds, elide_hint_label, emit_drag_proxy,
+    emit_drag_proxy_with_text, layout_hint_pill,
 };
 pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
@@ -1252,7 +1249,6 @@ pub use image::{
 };
 pub use input_dropdown::{
     INPUT_DROPDOWN_BODY_FONT_SIZE, INPUT_DROPDOWN_CAPTION_FONT_SIZE,
-    INPUT_DROPDOWN_DEFAULT_MAX_HEIGHT, INPUT_DROPDOWN_DEFAULT_MAX_VISIBLE_ROWS,
     INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT, INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
     INPUT_DROPDOWN_FOOTER_HEIGHT, INPUT_DROPDOWN_INDICATOR_HEIGHT, INPUT_DROPDOWN_INDICATOR_RADIUS,
     INPUT_DROPDOWN_INDICATOR_WIDTH, INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, INPUT_DROPDOWN_PADDING,
@@ -1337,9 +1333,9 @@ pub use overlay::{
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
     FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
     OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
-    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, PopupPlacement,
+    OverlayLayerKind, OverlayStack, POPUP_GAP, PlacedPopup, Placement, PopupPlacement,
     TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, nested_hover_bridge_rect,
-    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -1398,15 +1394,14 @@ pub use scroll::{
 };
 pub use search_box::{
     CompletionMode, ResolvedSearchItem, SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH,
-    SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
-    SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX, SEARCH_BOX_POPUP_PADDING,
-    SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT, SearchBoxDesc,
-    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
-    SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
-    SearchSelectionMode, SearchSource, SearchVisibility, build_search_row_rich_text,
-    emit_search_box, emit_search_box_with_shaper, reduce_search_box, search_box_clear_node,
-    search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
-    search_box_scroll_node,
+    SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX,
+    SEARCH_BOX_POPUP_PADDING, SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT,
+    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxOutcome, SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem,
+    SearchItemKind, SearchSelectionMode, SearchSource, SearchVisibility,
+    build_search_row_rich_text, emit_search_box, emit_search_box_with_shaper, reduce_search_box,
+    search_box_clear_node, search_box_history_delete_node, search_box_overlay_key,
+    search_box_row_node, search_box_scroll_node,
 };
 pub use segmented::{
     SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,
@@ -1763,6 +1758,11 @@ pub type BorderDesc = CardDesc;
 pub type TableViewDesc = TableDesc;
 /// Community Toolkit `TokenizingTextBox` 的规范名别名。
 pub type TokenizingTextBoxDesc = TagInputDesc;
+pub use corner_preview::{
+    CORNER_PREVIEW_FRAME_RADIUS, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_HERO_BASE_RADIUS,
+    CORNER_PREVIEW_REFERENCE_MIN_RADIUS, CORNER_PREVIEW_REFERENCE_N_EPSILON, CORNER_PREVIEW_WIDTH,
+    CornerPreviewDesc, emit_corner_preview,
+};
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,
     SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
@@ -2936,7 +2936,7 @@ pub struct SceneCollector {
     /// `rebuild_semantic_hierarchy` 复用缓冲区：暂存旧子列表以规避借用冲突。
     sem_existing_scratch: Vec<u64>,
     /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
-    focus_tree: FocusTree,
+    pub focus_tree: FocusTree,
     /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
     pub scroll_areas: Vec<ScrollableArea>,
     /// 按控件标识索引的各自图元区间。
@@ -3473,13 +3473,19 @@ impl SceneCollector {
         self.semantic_hierarchy_initialized = false;
         self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
-        // 若根节点缺席，读取方会收到一棵没有根的树，路径也会缺掉窗口这一段。
-        //
+        // 若根节点已存在则保留其元数据（标题/窗口边界），仅在缺席时补建默认窗口根。
         // 根不登记进 `semantic_nodes`：它是语义树本身的根，不是某个控件。
-        self.semantics.upsert(
-            root,
-            A11yNode::new(accesskit::Role::Window, String::new(), Rect::ZERO),
-        );
+        if self.semantics.get(root).is_none() {
+            self.semantics.upsert(
+                root,
+                A11yNode::new(accesskit::Role::Window, String::new(), Rect::ZERO),
+            );
+        }
+    }
+
+    /// 结束当前帧的语义增量 Diff，裁剪本帧未再访问的失活语义节点。
+    pub fn end_semantic_frame(&mut self) {
+        let _ = self.semantics.end_frame();
     }
 
     /// 开启新一帧的增量场景收集：清空渲染与命中缓冲，但保留 `Semantics` 树状态以支持真增量更新。
@@ -3595,6 +3601,7 @@ impl SceneCollector {
             let children = &mut self.sem_groups_scratch[idx].1;
             for &child in &self.sem_existing_scratch {
                 if !self.sem_moved_scratch.contains(&child)
+                    && self.semantics.is_frame_alive(child)
                     && self.semantics.get(child).is_some()
                     && self.sem_seen_extra_scratch.insert(child)
                 {
@@ -5957,6 +5964,88 @@ mod tests {
             .expect("adorner slot retained");
         assert!((hidden[0].opacity() - 0.0).abs() < 1e-3);
         assert!((hidden[1].opacity() - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scene_collector_incremental_semantic_diff_across_frames() {
+        let mut collector = SceneCollector::default();
+
+        // 第 1 帧：首次建立语义树并发出完整快照（带 TreeInfo）。
+        collector.begin_frame(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.upsert_semantic(
+            11,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Cancel",
+                Rect::new(90.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        let u1 = collector
+            .semantics
+            .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+            .expect("frame 1 full tree");
+        assert!(u1.tree.is_some());
+        assert_eq!(u1.nodes.len(), 3);
+
+        // 第 2 帧：节点完全未变，reset 不应清空语义树，导出应返回 None。
+        collector.begin_frame(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.upsert_semantic(
+            11,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Cancel",
+                Rect::new(90.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        assert!(
+            collector
+                .semantics
+                .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+                .is_none()
+        );
+
+        // 第 3 帧：仅保留节点 10，节点 11 失活裁剪，仅下发父节点增量（不带 TreeInfo）。
+        collector.begin_frame(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        assert!(collector.semantics.get(11).is_none());
+        let u3 = collector
+            .semantics
+            .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+            .expect("frame 3 parent delta");
+        assert!(u3.tree.is_none());
+        assert_eq!(u3.nodes.len(), 1);
+        assert_eq!(u3.nodes[0].0, accesskit::NodeId(1));
     }
 
     #[test]

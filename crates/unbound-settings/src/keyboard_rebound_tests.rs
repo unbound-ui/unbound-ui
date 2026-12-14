@@ -14,7 +14,7 @@ use crate::{
     BuiltinSettingsModule, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsEvent, SettingsRegistry,
     SettingsState, SettingsViewConfig, SettingsViewState, apply_event, encode_action_key,
-    render_builtin_module_cards, view::SETTINGS_EXPANDER_ACCENT_KEY,
+    view::{SETTINGS_EXPANDER_ACCENT_KEY, render_builtin_module_cards},
 };
 
 struct SettingsKeyboardState {
@@ -45,7 +45,7 @@ impl Application for AppearanceSettingsApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         let prev_n = state.view_state.corner_custom_n_input;
-        SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state);
+        SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry);
         if (state.view_state.corner_custom_n_input - prev_n).abs() > 1e-4 {
             let ev = SettingsEvent::CornerCustomNChanged(state.view_state.corner_custom_n_input);
             apply_event(&mut state.settings, &ev);

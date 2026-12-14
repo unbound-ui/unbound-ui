@@ -1,7 +1,7 @@
 //! 左上角「命名工作空间切换与管理」浮层控件（`WorkspaceSpacesFlyout`，ADR-0060 / ADR-0062 / ADR-0069 / ADR-0070）。
 //!
 //! 锚定于左上角工作空间按钮（或由「标签操作与搜索」浮层中的 `Manage workspaces` 入口唤起），
-//! 采用 `OverlaySurface::popover`（`ZBand::Popup`）+ `place_anchored_popup` +
+//! 采用 `OverlaySurface::popover`（`ZBand::Popup`）+ `place_adaptive_popup` +
 //! 应用内亚克力 `BackdropRequest` 承载：
 //! - 空间列表区：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 展示所有命名工作空间
 //!   （图标、强调色点、名称、标签计数、当前激活勾选标记，以及新窗打开/编辑/删除动作）；
@@ -31,8 +31,6 @@ use crate::{
 
 /// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;
-/// 浮层最大高度（逻辑像素）。
-pub const WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT: f32 = 440.0;
 /// 浮层圆角半径（对齐 WinUI `OverlayCornerRadius`）。
 pub const WORKSPACE_SPACES_FLYOUT_RADIUS: f32 = 8.0;
 /// 浮层内边距（逻辑像素）。
@@ -540,7 +538,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                         Role::Button,
                         format!("Delete workspace {}", entry.name),
                         del_r,
-                    ),
+                    )
+                    .clickable(),
                 ));
                 right_cursor -= 2.0;
             }
@@ -564,7 +563,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::Button,
                     format!("Edit workspace {}", entry.name),
                     edit_r,
-                ),
+                )
+                .clickable(),
             ));
             right_cursor -= 2.0;
 
@@ -586,7 +586,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::Button,
                     format!("Open workspace {} in new window", entry.name),
                     win_r,
-                ),
+                )
+                .clickable(),
             ));
             right_cursor -= 4.0;
 
@@ -672,7 +673,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::MenuItem,
                     format!("Switch to workspace {}", entry.name),
                     row_main_r,
-                ),
+                )
+                .clickable(),
             ));
             overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
                 item_node,
@@ -767,7 +769,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 );
                 overlay.a11y.push((
                     icon_node,
-                    A11yNode::new(Role::Button, format!("Icon {}", icon.label()), icon_btn_r),
+                    A11yNode::new(Role::Button, format!("Icon {}", icon.label()), icon_btn_r)
+                        .clickable(),
                 ));
             }
 
@@ -826,7 +829,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 save_node,
-                A11yNode::new(Role::Button, save_label.to_owned(), save_r),
+                A11yNode::new(Role::Button, save_label.to_owned(), save_r).clickable(),
             ));
 
             overlay.primitives.push(outlined(
@@ -860,7 +863,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 cancel_node,
-                A11yNode::new(Role::Button, "Cancel".to_owned(), cancel_r),
+                A11yNode::new(Role::Button, "Cancel".to_owned(), cancel_r).clickable(),
             ));
         }
 
@@ -918,7 +921,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 Role::Button,
                 "New workspace".to_owned(),
                 geom.new_space_rect,
-            ),
+            )
+            .clickable(),
         ));
         overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
             new_btn_node,

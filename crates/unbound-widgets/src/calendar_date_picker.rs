@@ -15,6 +15,7 @@ use unbound_theme::Token;
 use crate::date_picker::{
     CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar_view,
 };
+use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
@@ -65,6 +66,8 @@ pub struct CalendarDatePickerDesc {
     pub radius: f32,
     /// 字号（供调用方塑形时使用）。
     pub font_size: f32,
+    /// 可选窗口逻辑视口矩形（供弹出日历经 [`place_adaptive_popup`] 自适应翻转与矮窗压缩）。
+    pub viewport: Option<Rect>,
 }
 
 impl CalendarDatePickerDesc {
@@ -79,6 +82,7 @@ impl CalendarDatePickerDesc {
             z: 711,
             radius: CALENDAR_DATE_PICKER_RADIUS,
             font_size: CALENDAR_DATE_PICKER_FONT_SIZE,
+            viewport: None,
         }
     }
 
@@ -131,6 +135,13 @@ impl CalendarDatePickerDesc {
         self
     }
 
+    /// 设置弹出日历定位所依据的窗口视口矩形。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
+        self
+    }
+
     /// 右侧日历图标触发器矩形。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
@@ -143,24 +154,51 @@ impl CalendarDatePickerDesc {
         )
     }
 
-    /// 弹出日历面板矩形（按默认视口高度贴底自动向上翻转）。
+    /// 弹出日历面板矩形（优先使用 [`Self::viewport`]，未提供时回退至默认逻辑视口尺寸）。
     #[must_use]
     pub fn panel_rect(&self) -> Rect {
-        self.panel_rect_in_viewport(crate::DEFAULT_VIEWPORT.1)
+        let vp = self.viewport.unwrap_or_else(|| {
+            Rect::new(
+                0.0,
+                0.0,
+                crate::DEFAULT_VIEWPORT.0.max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
+                crate::DEFAULT_VIEWPORT.1.max(self.rect.max().y + 16.0),
+            )
+        });
+        self.panel_rect_in_viewport_rect(vp)
     }
 
-    /// 在指定视口高度下计算弹出日历面板矩形；若向下展开超出视口底边且上方空间足够，自动向上翻转。
+    /// 在指定视口高度下计算弹出日历面板矩形（经 [`place_adaptive_popup`] 参与安全区翻转与矮窗压缩）。
     #[must_use]
     pub fn panel_rect_in_viewport(&self, viewport_height: f32) -> Rect {
+        let vp = match self.viewport {
+            Some(v) => Rect::new(v.origin.x, v.origin.y, v.width(), viewport_height.max(0.0)),
+            None => Rect::new(
+                0.0,
+                0.0,
+                crate::DEFAULT_VIEWPORT.0.max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
+                viewport_height.max(0.0),
+            ),
+        };
+        self.panel_rect_in_viewport_rect(vp)
+    }
+
+    /// 在指定视口矩形内经 [`place_adaptive_popup`] 计算弹出日历面板矩形：
+    /// 高窗下保持 6×7 月历固有高度（不虚撑），矮窗下自动翻转并在安全区内压缩零溢出。
+    #[must_use]
+    pub fn panel_rect_in_viewport_rect(&self, viewport: Rect) -> Rect {
         let w = self.rect.size.x.max(CALENDAR_DATE_PICKER_PANEL_WIDTH);
         let h = CALENDAR_DATE_PICKER_PANEL_HEIGHT;
-        let below_y = self.rect.max().y + 4.0;
-        let y = if below_y + h > viewport_height && self.rect.origin.y >= h + 4.0 {
-            self.rect.origin.y - h - 4.0
-        } else {
-            below_y
-        };
-        Rect::new(self.rect.origin.x, y, w, h)
+        let min_size = Vec2::new(w.min(200.0), h.min(160.0));
+        place_adaptive_popup(
+            self.rect,
+            Vec2::new(w, h),
+            min_size,
+            viewport,
+            Placement::BottomStart,
+            TOOLTIP_VIEWPORT_MARGIN,
+        )
+        .rect
     }
 }
 

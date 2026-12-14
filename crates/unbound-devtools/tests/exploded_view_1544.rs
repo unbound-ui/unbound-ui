@@ -67,6 +67,7 @@ fn make_selected(
         ),
         style_groups: Vec::new(),
         a11y: None,
+        missing_a11y_reason: None,
         primitive_count: 3,
         exploded_layer,
         z_band,

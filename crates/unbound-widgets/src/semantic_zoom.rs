@@ -288,7 +288,17 @@ pub fn emit_semantic_zoom_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(
-            A11yNode::new(Role::Group, desc.group_header.clone(), desc.rect).disabled(disabled),
+            A11yNode::new(
+                Role::Region,
+                if desc.group_header.trim().is_empty() {
+                    "Semantic zoom".to_owned()
+                } else {
+                    desc.group_header.clone()
+                },
+                desc.rect,
+            )
+            .clickable()
+            .disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

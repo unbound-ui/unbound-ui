@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -569,7 +569,10 @@ pub fn emit_tree_table_with_glyphs(
             .with_cursor(CursorKind::Pointer)
     });
 
-    let mut a11y = A11yNode::new(Role::TreeGrid, "TreeTable", rect).disabled(control.disabled);
+    let mut a11y = A11yNode::new(Role::TreeGrid, "Tree table", rect)
+        .disabled(control.disabled)
+        .with_focusable(!control.disabled)
+        .with_size_of_set(desc.rows.len());
     if let Some((col_idx, dir)) = state.sort_column {
         if let Some(col) = desc.columns.get(col_idx) {
             let dir_label = match dir {
@@ -578,6 +581,72 @@ pub fn emit_tree_table_with_glyphs(
             };
             a11y = a11y.with_description(format!("Sorted by {} ({dir_label})", col.title));
         }
+    }
+
+    let mut active_row_key = None;
+    if !control.disabled {
+        let mut col_x = rect.origin.x;
+        let col_count = desc.columns.len();
+        for (col_idx, col) in desc.columns.iter().enumerate() {
+            let col_w = col.width.max(24.0);
+            let col_r = Rect::new(col_x, header_rect.origin.y, col_w, header_rect.height());
+            let h_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5100 + col_idx as u64);
+            let h_label = if col.title.trim().is_empty() {
+                format!("Column {}", col_idx + 1)
+            } else {
+                col.title.clone()
+            };
+            let mut h_a11y = A11yNode::new(Role::ColumnHeader, h_label, col_r)
+                .with_position_in_set(col_idx + 1, col_count);
+            if col.sortable {
+                h_a11y = h_a11y.clickable();
+            }
+            if state.sort_column.is_some_and(|(idx, _)| idx == col_idx) {
+                let dir_label = match state.sort_column.map(|(_, d)| d) {
+                    Some(SortDir::Descending) => "descending",
+                    _ => "ascending",
+                };
+                h_a11y = h_a11y.with_description(format!("Sorted {dir_label}"));
+            }
+            out.sub_a11y.push((h_key, h_a11y));
+            col_x += col_w;
+        }
+
+        let row_total = desc.rows.len();
+        for (row_idx, row) in desc.rows.iter().take(4).enumerate() {
+            let y = rect.origin.y + header_rect.height() + row_idx as f32 * row_h;
+            let row_rect = Rect::new(rect.origin.x, y, rect.width(), row_h.max(0.0));
+            let row_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5200 + row.id);
+            let is_selected = state.selected == Some(row.id);
+            if is_selected {
+                active_row_key = Some(row_key);
+            }
+            let row_label = row
+                .cells
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map_or_else(|| format!("Row {}", row_idx + 1), str::to_owned);
+            let mut row_a11y = A11yNode::new(Role::Row, row_label, row_rect)
+                .clickable()
+                .selected(is_selected)
+                .with_level(u32::try_from(row.depth).unwrap_or(u32::MAX).saturating_add(1))
+                .with_position_in_set(row_idx + 1, row_total);
+            if row.has_children {
+                let expanded = state.is_expanded(row.id);
+                row_a11y = row_a11y.expanded(expanded);
+                row_a11y.actions.insert(if expanded {
+                    A11yAction::Collapse
+                } else {
+                    A11yAction::Expand
+                });
+            }
+            out.sub_a11y.push((row_key, row_a11y));
+        }
+    }
+    if let Some(active_key) = active_row_key {
+        a11y = a11y.with_active_descendant(active_key);
     }
     out.a11y = Some(a11y);
     out.focusable = !control.disabled;

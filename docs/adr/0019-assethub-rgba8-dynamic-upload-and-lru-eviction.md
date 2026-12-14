@@ -46,3 +46,20 @@
 | `AssetId` 寻址 | `ExternalTextureHandle` 寻址（`ExternalTextureState` 状态机 + `ExternalTextureOp` 每帧队列） |
 
 每帧的上传/释放指令由运行器在 `frame_report` 中排空（`AssetHub::commit_external_texture_slot` 回填槽位）。
+
+## VRAM 治理修订（2026-12-13，#1581 / #1585）
+
+为消除多窗口启动显存冗余、全链路重复上传与主渲染线程同步管线停顿，本 ADR 补充并固化以下不变量：
+
+1. **全链路内容寻址去重与 COW 防踩踏**：
+   - `AssetHub` 对 PNG、BC7、瓦片及不可变 `ExternalTexture` 基于 128-bit 内容哈希维护共享引用计数，重复提交复用单一物理纹理与 Bindless 槽位；
+   - 对共享句柄调用 `update_external_rgba8` / `update_external_bgra8` 时触发写时复制（COW），拆离为独立物理槽位并保护原共享句柄像素不被踩踏；所有引用释放后物理槽位归零。
+2. **`ShelfAtlas < 40` 层号硬红线与空页释放**：
+   - `ShelfAtlas` 严格受限于层号 `< 40`（禁止越界覆盖 `40..48` 区间内的 `IconAtlas`），满载时安全拒收并在释放后复用空闲槽位；
+   - `AtlasTexture` 第 0 页改为按需懒分配，消除冷启动空置 20 MiB（4 MiB R8 + 16 MiB RGBA8），并支持空页释放。
+3. **帧初主命令缓冲区异步 Staging 环上传**：
+   - `ExternalTextureManager`（`upload_texture*` / `update_*`）与 `AtlasSet::upload_batch`（经 `Renderer::install_atlases` 开启异步模式后）全面移除热路径 `end_single_time` 同步等待，迁入帧初主命令缓冲区 + 按 `frames_in_flight` 分槽的异步 Staging 环；
+   - 扩容与缩容退役的旧 Staging 缓冲统一交由 `DeferredDestroyQueue` 在围栏退役后释放，并同步入账至 `GpuMemoryLedger::staging_bytes` 与 `VramStagingBreakdown`。
+4. **窗口模式离屏目标懒分配与深度附件异步缩容**：
+   - `Renderer::target` 改为 `Option<RenderTarget>`，窗口化路径初始化保持 `None`（仅无头 `render()` / `read_pixels()` 时懒分配），1080p 单窗初始化较基线立省 `>= 18 MiB`；
+   - `Renderer::ensure_depth_size` 移除 `gpu.wait_idle()`，对窗口扩缩容退役的旧 `DepthAttachment` 走 `DeferredDestroyQueue` 异步延迟销毁，并在窗口大幅缩小（`>= 2×` 面积滞后阈值）后安全缩容。

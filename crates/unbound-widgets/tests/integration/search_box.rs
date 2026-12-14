@@ -320,7 +320,6 @@ fn page_down_and_page_up_clamp_without_wrapping() {
     let desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_row_height(32.0)
-        .with_max_popup_height(160.0)
         .with_items(items);
     let mut state = SearchBoxState::new();
 
@@ -932,11 +931,10 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
 
 #[test]
 fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
-    // 场景 A：内容未超过 max_popup_height 时（Non-Necessary-No-Scrollbar），不激活溢出滚动条。
+    // 场景 A：短内容在充裕视口下紧贴内容自然高度（Non-Necessary-No-Scrollbar），不激活溢出滚动条。
     let small_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_row_height(32.0)
-        .with_max_popup_height(240.0)
         .with_items(sample_items());
     let mut small_state = SearchBoxState::new();
     reduce_search_box(
@@ -973,7 +971,6 @@ fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
     let large_desc = SearchBoxDesc::new(base_rect())
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_row_height(32.0)
-        .with_max_popup_height(240.0)
         .with_items(large_items);
     let mut large_state = SearchBoxState::new();
     reduce_search_box(
@@ -1044,7 +1041,6 @@ fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scro
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_row_height(32.0)
         .with_items(items);
-    assert_eq!(desc.max_popup_height, None);
 
     let mut state = SearchBoxState::new();
     reduce_search_box(

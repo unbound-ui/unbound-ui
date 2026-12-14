@@ -1,6 +1,6 @@
 //! 模块化设置系统核心引擎。
 //!
-//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置双语全局搜索
+//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置多语种全局搜索
 //! （[`search`]）、强类型事件流与视图状态（[`event`]）、Release Notes 渲染净化器
 //! （[`release_notes`]）以及内置本地化文案表（[`i18n`]）
 //! 组织为高内聚、零磁盘 I/O 的纯内存引擎，供设置渲染层与宿主应用直接组装复用。
@@ -19,13 +19,14 @@ mod keyboard_rebound_tests;
 mod tests;
 
 pub use event::{
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsViewState, apply_event, apply_settings_to_context,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
+    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsViewState, apply_event,
+    apply_settings_to_context,
 };
-pub use i18n::SettingsStrings;
+pub use i18n::{LocalizedText, SettingsStrings};
 pub use module::{
     BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry,
+    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
@@ -53,28 +54,31 @@ pub use unbound_widgets::PreviewBackdropVisual;
 pub use view::{
     ANIMATION_SPEED_PRESETS, BG_BLUR_PRESETS, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, FONT_SCALE_PRESETS,
-    MONO_FONT_PRESETS, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks,
+    MONO_FONT_PRESETS, NARROW_SETTINGS_SIDEBAR_WIDTH, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks,
     SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
     SETTINGS_BG_PICTURE_PICKER_KEY, SETTINGS_BG_SLIDESHOW_PICKER_KEY, SETTINGS_BG_VIDEO_PICKER_KEY,
-    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY,
-    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
+    SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+    SETTINGS_EXPANDER_RELEASE_NOTES_KEY, SETTINGS_PAGE_TRANSITION_KEY,
     SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY,
-    SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
+    SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
     SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
     SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
     SETTINGS_SELECT_MIRROR_ROUTING_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
     SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
     SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
-    SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
-    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
-    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
-    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsExtensionSlot, SettingsRenderHooks,
-    SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb,
-    mirror_rule_section_key, parse_hex_rgb, render_builtin_module_cards,
-    render_builtin_module_cards_with_hooks, render_settings_preview_card, render_settings_view,
-    render_theme_preview_card_selector, settings_mirror_rule_expander_key,
-    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
+    SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+    SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
+    SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+    SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
+    SettingsBadge, SettingsExtensionSlot, SettingsKeyOutcome, SettingsRenderHooks,
+    SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt, SettingsViewConfig,
+    UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,
+    encode_action_key, format_hex_rgb, mirror_rule_section_key, parse_hex_rgb,
+    render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
+    settings_mirror_rule_expander_key, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key,
 };

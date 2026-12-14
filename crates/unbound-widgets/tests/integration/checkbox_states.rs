@@ -110,7 +110,7 @@ fn an_indeterminate_box_paints_a_dash_and_reports_mixed() {
     let a11y = output.a11y.expect("a checkbox is always reachable");
     assert_eq!(a11y.role, Role::CheckBox);
     assert!(!a11y.selected, "mixed is not checked");
-    assert_eq!(a11y.value, "mixed");
+    assert_eq!(a11y.toggled, Some(Toggled::Mixed));
     assert_eq!(CheckState::Indeterminate.toggled(), Toggled::Mixed);
     assert_eq!(CheckState::Checked.toggled(), Toggled::True);
     assert_eq!(CheckState::Unchecked.toggled(), Toggled::False);

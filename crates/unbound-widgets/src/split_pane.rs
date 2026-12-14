@@ -11,7 +11,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
@@ -780,9 +780,15 @@ fn draw_split_pane_with_gutter(
                 .with_cursor(desc.cursor())
         });
     let percent = (state.effective_ratio(desc) * 100.0).round();
-    let mut a11y = A11yNode::new(Role::Splitter, "", interactive_gutter)
+    let mut a11y = A11yNode::new(Role::Splitter, "Split pane divider", interactive_gutter)
         .clickable()
-        .disabled(disabled);
+        .disabled(disabled)
+        .with_numeric_value(f64::from(percent))
+        .with_numeric_range(0.0, 100.0, Some(5.0));
+    if !disabled {
+        a11y.actions.insert(A11yAction::Increment);
+        a11y.actions.insert(A11yAction::Decrement);
+    }
     a11y.value = format!("{percent:.0}%");
 
     WidgetOutput {

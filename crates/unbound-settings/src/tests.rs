@@ -14,9 +14,10 @@ use unbound_app::i18n::Locale;
 use super::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB, DisplaySettings, LocaleOption,
-    MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSearchIndex,
-    SettingsState, SettingsStrings, SettingsViewState, apply_event,
+    LocalizedText, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
+    SettingsModulePlacement, SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewState, apply_event,
 };
 
 #[test]
@@ -42,8 +43,12 @@ fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
 
     for module in registry.modules() {
         assert!(!module.items.is_empty());
-        assert!(!module.title_en.is_empty());
-        assert!(!module.title_zh.is_empty());
+        assert_eq!(module.placement, SettingsModulePlacement::Primary);
+        assert!(module.group_header.is_none());
+        for locale in Locale::ALL {
+            assert!(!module.title_for(locale).is_empty());
+            assert!(!module.description_for(locale).is_empty());
+        }
     }
 
     let locales = registry.locales();
@@ -76,28 +81,27 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
 
     // 注册自定义业务模块并插入到指定位置。
     let custom_id = SettingsModuleId::from("shortcuts");
-    let custom_desc = SettingsModuleDescriptor {
-        id: custom_id.clone(),
-        title_en: "Shortcuts".to_owned(),
-        title_zh: "快捷键".to_owned(),
-        description_en: "Customize keyboard bindings".to_owned(),
-        description_zh: "自定义键盘快捷键绑定".to_owned(),
-        icon: FluentIcon::Keyboard.into(),
-        items: vec![SettingsItemMeta {
-            item_id: "shortcuts.keymap".to_owned(),
-            module_id: custom_id.clone(),
-            subpage_id: None,
-            title_en: "Keymap preset".to_owned(),
-            title_zh: "键位预设".to_owned(),
-            description_en: "Switch between standard and studio keymaps".to_owned(),
-            description_zh: "在标准与专业键位方案间切换".to_owned(),
-            keywords: vec![
-                "hotkey".to_owned(),
-                "keymap".to_owned(),
-                "快捷键".to_owned(),
-            ],
-        }],
-    };
+    let custom_desc = SettingsModuleDescriptor::new(
+        custom_id.clone(),
+        LocalizedText::bilingual("Shortcuts", "快捷键"),
+        LocalizedText::bilingual("Customize keyboard bindings", "自定义键盘快捷键绑定"),
+        FluentIcon::Keyboard,
+    )
+    .with_items(vec![SettingsItemMeta {
+        item_id: "shortcuts.keymap".to_owned(),
+        module_id: custom_id.clone(),
+        subpage_id: None,
+        title: LocalizedText::bilingual("Keymap preset", "键位预设"),
+        description: LocalizedText::bilingual(
+            "Switch between standard and studio keymaps",
+            "在标准与专业键位方案间切换",
+        ),
+        keywords: vec![
+            "hotkey".to_owned(),
+            "keymap".to_owned(),
+            "快捷键".to_owned(),
+        ],
+    }]);
     registry.insert_module_at(1, custom_desc);
     assert_eq!(registry.modules()[1].id, custom_id);
 
@@ -127,10 +131,11 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             item_id: "appearance.compact_density".to_owned(),
             module_id: SettingsModuleId::Custom("ignored_and_normalized".to_owned()),
             subpage_id: Some("density".to_owned()),
-            title_en: "Compact density".to_owned(),
-            title_zh: "紧凑布局密度".to_owned(),
-            description_en: "Tighten padding for data-heavy panels".to_owned(),
-            description_zh: "收紧数据密集型面板的内边距".to_owned(),
+            title: LocalizedText::bilingual("Compact density", "紧凑布局密度"),
+            description: LocalizedText::bilingual(
+                "Tighten padding for data-heavy panels",
+                "收紧数据密集型面板的内边距",
+            ),
             keywords: vec!["compact".to_owned(), "紧凑".to_owned()],
         }],
     );
@@ -1057,10 +1062,8 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
     // 验证单槽构造器兼容 FluentIcon / FluentColorIcon / DuotonePreset。
     let fluent_mod = SettingsModuleDescriptor::new(
         "plugins",
-        "Plugins",
-        "插件",
-        "Manage extensions",
-        "管理扩展插件",
+        LocalizedText::bilingual("Plugins", "插件"),
+        LocalizedText::bilingual("Manage extensions", "管理扩展插件"),
         FluentIcon::Keyboard,
     );
     assert_eq!(fluent_mod.icon, WidgetIcon::fluent(FluentIcon::Keyboard));
@@ -2288,13 +2291,17 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
         fn render_slot(
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
-            slot: SettingsExtensionSlot,
+            slot: SettingsExtensionSlot<'_>,
         ) {
             match slot {
-                SettingsExtensionSlot::PromptsAndBehaviorExtraOptions => {
+                SettingsExtensionSlot::ModuleExtraOptions(
+                    BuiltinSettingsModule::PromptsAndBehavior,
+                ) => {
                     view.text_muted(EXTRA_SLOT_KEY, "Host extra option", 12.0);
                 }
-                SettingsExtensionSlot::PromptsAndBehaviorFooterSections => {
+                SettingsExtensionSlot::ModuleFooterSections(
+                    BuiltinSettingsModule::PromptsAndBehavior,
+                ) => {
                     view.text_muted(FOOTER_SLOT_KEY, "Host footer section", 12.0);
                 }
                 _ => {}
@@ -2365,11 +2372,11 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     );
     assert!(
         rt_hidden.widget_rect(EXTRA_SLOT_KEY).is_some(),
-        "PromptsAndBehaviorExtraOptions extension slot must render"
+        "ModuleExtraOptions(PromptsAndBehavior) extension slot must render"
     );
     assert!(
         rt_hidden.widget_rect(FOOTER_SLOT_KEY).is_some(),
-        "PromptsAndBehaviorFooterSections extension slot must render"
+        "ModuleFooterSections(PromptsAndBehavior) extension slot must render"
     );
 
     // 2. 宿主声明支持关窗策略且 DevTools 为 Disabled：展示关窗 Select，隐藏「打开 (F12)」按钮。
@@ -3210,6 +3217,63 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
 }
 
 #[test]
+fn corner_system_section_is_expanded_by_default_and_has_bilingual_preview_strings() {
+    use super::event::DEFAULT_EXPANDED_SECTIONS;
+
+    assert!(
+        DEFAULT_EXPANDED_SECTIONS.contains(&"appearance.corner_system"),
+        "appearance.corner_system must be included in DEFAULT_EXPANDED_SECTIONS"
+    );
+    let view_state = SettingsViewState::default();
+    assert!(
+        view_state.is_section_expanded("appearance.corner_system"),
+        "appearance.corner_system must be expanded by default"
+    );
+
+    let en = SettingsStrings::for_locale(Locale::EnUs);
+    let zh = SettingsStrings::for_locale(Locale::ZhCn);
+    for (label, en_val, zh_val) in [
+        (
+            "corner_preview_title",
+            en.corner_preview_title,
+            zh.corner_preview_title,
+        ),
+        (
+            "corner_preview_sharp_readout",
+            en.corner_preview_sharp_readout,
+            zh.corner_preview_sharp_readout,
+        ),
+        (
+            "corner_preview_reference_legend",
+            en.corner_preview_reference_legend,
+            zh.corner_preview_reference_legend,
+        ),
+        (
+            "corner_preview_reference_exact",
+            en.corner_preview_reference_exact,
+            zh.corner_preview_reference_exact,
+        ),
+        (
+            "corner_preview_pill_exempt_note",
+            en.corner_preview_pill_exempt_note,
+            zh.corner_preview_pill_exempt_note,
+        ),
+        (
+            "corner_preview_a11y_label",
+            en.corner_preview_a11y_label,
+            zh.corner_preview_a11y_label,
+        ),
+    ] {
+        assert!(!en_val.is_empty(), "{label} (en-US) must not be empty");
+        assert!(!zh_val.is_empty(), "{label} (zh-CN) must not be empty");
+        assert_ne!(
+            en_val, zh_val,
+            "{label} should have distinct English and Chinese translations"
+        );
+    }
+}
+
+#[test]
 fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
     use super::{MirrorRoutingMode, SETTINGS_SELECT_MIRROR_ROUTING_KEY, SettingsActionDecoder};
     use unbound_app::settings::select_option_key;
@@ -3243,6 +3307,138 @@ fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
         assert!(!strings.network_mirror_routing_direct.is_empty());
         assert!(!strings.network_mirror_routing_mirror_first.is_empty());
     }
+}
+
+#[test]
+fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() {
+    use super::NoopSettingsHooks;
+    use super::view::{
+        SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+        SETTINGS_SLIDER_CORNER_N_KEY, SettingsViewConfig, render_settings_view,
+    };
+    use accesskit::Role;
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x9201_1527;
+
+    struct CornerPreviewSettingsApp {
+        locale: Locale,
+    }
+
+    impl Application for CornerPreviewSettingsApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let vs = SettingsViewState {
+                active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                ..Default::default()
+            };
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(self.locale)
+                .with_sidebar(false)
+                .with_sticky_preview_card(false);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 宽视口（1000px）：默认展开圆角卡片，左侧控件与右侧大尺寸预览画布左右并排，且只读 Role::Image 无障碍节点就绪。
+    let mut wide_rt = AppRuntime::new(
+        CornerPreviewSettingsApp {
+            locale: Locale::EnUs,
+        },
+        Vec2::new(1000.0, 1200.0),
+    );
+    let _ = wide_rt.frame(0.0);
+
+    let wide_slider = wide_rt
+        .widget_rect(SETTINGS_SLIDER_CORNER_N_KEY)
+        .expect("corner curvature slider must render when expanded by default");
+    let wide_scale = wide_rt
+        .widget_rect(SETTINGS_SELECT_CORNER_SCALE_KEY)
+        .expect("corner radius scale dropdown must render when expanded by default");
+    let wide_preview = wide_rt
+        .widget_rect(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview canvas must render in wide viewport");
+
+    assert!(
+        wide_preview.size.x >= 279.0 && wide_preview.size.y >= 195.0,
+        "wide preview canvas must preserve ~280x196 size, got {:?}",
+        wide_preview.size
+    );
+    assert!(
+        wide_preview.origin.x >= wide_slider.origin.x + wide_slider.size.x - 1.0,
+        "wide layout must place preview to the right of controls: slider={wide_slider:?}, preview={wide_preview:?}"
+    );
+    assert!(
+        wide_preview.origin.x + wide_preview.size.x <= 1000.0 + 0.5,
+        "wide preview must not overflow viewport right edge: {wide_preview:?}"
+    );
+    assert!(
+        wide_scale.size.x > 0.0 && wide_scale.size.y > 0.0,
+        "corner scale selector must have positive bounds"
+    );
+
+    let a11y_node = wide_rt
+        .semantics()
+        .get(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview must emit an A11yNode");
+    assert_eq!(a11y_node.role, Role::Image);
+    assert!(
+        a11y_node.read_only,
+        "corner preview A11yNode must be read-only"
+    );
+    assert!(
+        !a11y_node.focusable,
+        "corner preview A11yNode must not enter keyboard focus tab order"
+    );
+    assert!(
+        !a11y_node.label.is_empty(),
+        "corner preview A11yNode must carry a non-empty label"
+    );
+
+    // 2. 窄视口（480px < 640px 断点）：自动切换为上下堆叠，预览位于滑块下方且不发生水平溢出或裁切。
+    let mut narrow_rt = AppRuntime::new(
+        CornerPreviewSettingsApp {
+            locale: Locale::ZhCn,
+        },
+        Vec2::new(480.0, 1400.0),
+    );
+    let _ = narrow_rt.frame(0.0);
+
+    let narrow_slider = narrow_rt
+        .widget_rect(SETTINGS_SLIDER_CORNER_N_KEY)
+        .expect("corner slider must render in narrow viewport");
+    let narrow_preview = narrow_rt
+        .widget_rect(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview must render in narrow viewport");
+
+    assert!(
+        narrow_preview.origin.y >= narrow_slider.origin.y + narrow_slider.size.y - 1.0,
+        "narrow layout must stack preview below controls: slider={narrow_slider:?}, preview={narrow_preview:?}"
+    );
+    assert!(
+        narrow_preview.origin.x >= 0.0
+            && narrow_preview.origin.x + narrow_preview.size.x <= 480.0 + 0.5,
+        "narrow preview must not overflow 480px viewport: {narrow_preview:?}"
+    );
+    assert!(
+        narrow_preview.size.x > 0.0 && narrow_preview.size.y > 0.0,
+        "narrow preview must keep non-zero positive bounds: {narrow_preview:?}"
+    );
 }
 
 #[test]
@@ -3350,7 +3546,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
 
     use super::{
         SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SettingsActionDecoder, SettingsViewConfig,
-        render_builtin_module_cards,
+        view::render_builtin_module_cards,
     };
 
     struct BackdropStrengthSliderState {
@@ -3384,7 +3580,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             event: AppEvent,
             ctx: &mut AppContext,
         ) -> EventOutcome {
-            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state);
+            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry);
             let node = match event {
                 AppEvent::DragStart { node, .. }
                 | AppEvent::Drag { node, .. }
@@ -3561,4 +3757,1477 @@ fn settings_action_decoder_identifies_draggable_controls_and_excludes_buttons() 
     assert!(!SettingsActionDecoder::is_draggable_control_key(
         SETTINGS_THEME_CARD_DARK_KEY
     ));
+}
+
+#[test]
+fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll() {
+    use super::NoopSettingsHooks;
+    use super::view::{SettingsViewConfig, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x9201_4ead;
+
+    struct StaticHeaderSettingsApp {
+        active_module: SettingsModuleId,
+    }
+
+    impl Application for StaticHeaderSettingsApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = self.active_module.clone();
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            _: &mut Self::State,
+            event: AppEvent,
+            _: &mut AppContext,
+        ) -> EventOutcome {
+            let dirty = match event {
+                AppEvent::Resize { .. } => DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT),
+                _ => DirtyFlags::NONE,
+            };
+            EventOutcome::new(dirty)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(false);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        StaticHeaderSettingsApp {
+            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let header_wrap_key = mix_key(ROOT_KEY, 0xc017_a001);
+    let header_col_key = mix_key(ROOT_KEY, 0xc017_a002);
+    let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
+    let body_col_key = mix_key(ROOT_KEY, 0xc017_c010);
+
+    let Some(header_wrap_rect) = rt.widget_rect(header_wrap_key) else {
+        panic!("static header wrapper must exist even when sticky_preview_card is false");
+    };
+    let Some(header_col_rect) = rt.widget_rect(header_col_key) else {
+        panic!("static header readable column must exist");
+    };
+    let Some(host_rect) = rt.widget_rect(host_key) else {
+        panic!("content_transition_host must exist below static header");
+    };
+    let Some(body_col_rect) = rt.widget_rect(body_col_key) else {
+        panic!("body readable column must exist inside content_transition_host");
+    };
+
+    // 1. 静态 Header 严格位于 content_transition_host 上方外部，且阅读列左缘像素对齐。
+    assert!(
+        header_wrap_rect.origin.y + header_wrap_rect.size.y <= host_rect.origin.y + 0.5,
+        "static header ({header_wrap_rect:?}) must sit above transition host ({host_rect:?})"
+    );
+    assert!(
+        (header_col_rect.origin.x - body_col_rect.origin.x).abs() < 1.0,
+        "header column left ({}) must align with body column left ({})",
+        header_col_rect.origin.x,
+        body_col_rect.origin.x
+    );
+
+    // 2. 切换模块触发默认 SingleEnter 入场动画，期间静态 Header 位置不变并最终收敛至静止零脏标。
+    rt.state_mut().1.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Motion);
+    let _ = rt.resize(Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert_ne!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
+    let _ = rt.frame(1.0 / 60.0);
+    let Some(header_during) = rt.widget_rect(header_wrap_key) else {
+        panic!("static header must remain mounted during module switch");
+    };
+    assert!(
+        (header_during.origin.y - header_wrap_rect.origin.y).abs() < 0.5,
+        "static header origin.y must remain stationary during transition"
+    );
+
+    let mut settled = false;
+    for _ in 0..80 {
+        let d = rt.tick(0.05);
+        let _ = rt.frame(0.05);
+        if d == DirtyFlags::NONE {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "settings content transition must settle to idle");
+}
+
+#[test]
+fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_works() {
+    // 1. 默认注册表维持平铺全部 8 个内置模块。
+    let default_registry = SettingsRegistry::with_default_modules();
+    assert_eq!(default_registry.modules().len(), 8);
+    for builtin in BuiltinSettingsModule::ALL {
+        let id = SettingsModuleId::Builtin(builtin);
+        assert!(default_registry.module_contains_builtin(&id, builtin));
+        for other in BuiltinSettingsModule::ALL {
+            if other != builtin {
+                assert!(!default_registry.module_contains_builtin(&id, other));
+            }
+        }
+    }
+
+    // 2. 复合模块按声明顺序聚合任意多个内置模块，自动去重且保留声明顺序。
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("general_appearance".to_owned());
+    let composite = SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::Display,
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Motion,
+        ],
+        LocalizedText::bilingual("General & Appearance", "常规与外观"),
+        LocalizedText::bilingual(
+            "Theme, wallpaper, display scaling, and motion preferences",
+            "主题、背景、显示缩放与动效偏好",
+        ),
+        FluentIcon::Palette,
+    );
+    assert_eq!(
+        composite.kind,
+        SettingsModuleKind::Composite {
+            builtins: vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+                BuiltinSettingsModule::Motion,
+            ],
+        }
+    );
+    registry.register_module(composite);
+
+    let custom_id = SettingsModuleId::Custom("about".to_owned());
+    registry.register_module(SettingsModuleDescriptor::new(
+        custom_id.clone(),
+        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::bilingual("Application version and licenses", "应用版本与开源许可"),
+        FluentIcon::Info,
+    ));
+
+    // 3. module_contains_builtin 准确识别复合模块、自定义模块与未注册模块。
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Appearance));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Background));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Display));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Motion));
+    assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Network));
+    assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Updates));
+    assert!(!registry.module_contains_builtin(&custom_id, BuiltinSettingsModule::Appearance));
+    assert!(!registry.module_contains_builtin(
+        &SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        BuiltinSettingsModule::Appearance,
+    ));
+}
+
+#[test]
+fn builtin_eight_modules_and_items_have_complete_five_locale_metadata() {
+    let registry = SettingsRegistry::with_default_modules();
+    assert_eq!(registry.modules().len(), 8);
+
+    for module in registry.modules() {
+        for locale in Locale::ALL {
+            let title = module.title_for(locale);
+            let desc = module.description_for(locale);
+            assert!(
+                !title.is_empty(),
+                "module {:?} missing title for {locale:?}",
+                module.id
+            );
+            assert!(
+                !desc.is_empty(),
+                "module {:?} missing description for {locale:?}",
+                module.id
+            );
+        }
+        // 非英文语种至少应有独立本地化译文（不全部退化为英文）。
+        assert_ne!(
+            module.title_for(Locale::ZhTw),
+            module.title_for(Locale::EnUs)
+        );
+        assert_ne!(
+            module.title_for(Locale::JaJp),
+            module.title_for(Locale::EnUs)
+        );
+        assert_ne!(
+            module.title_for(Locale::KoKr),
+            module.title_for(Locale::EnUs)
+        );
+
+        for item in &module.items {
+            for locale in Locale::ALL {
+                assert!(
+                    !item.title_for(locale).is_empty(),
+                    "item {} missing title for {locale:?}",
+                    item.item_id
+                );
+                assert!(
+                    !item.description_for(locale).is_empty(),
+                    "item {} missing description for {locale:?}",
+                    item.item_id
+                );
+            }
+            assert_ne!(
+                item.description_for(Locale::JaJp),
+                item.description_for(Locale::EnUs),
+                "item {} must provide Japanese description",
+                item.item_id
+            );
+            assert_ne!(
+                item.description_for(Locale::KoKr),
+                item.description_for(Locale::EnUs),
+                "item {} must provide Korean description",
+                item.item_id
+            );
+        }
+    }
+}
+
+#[test]
+fn module_descriptor_supports_optional_group_header_and_pinned_bottom_placement() {
+    let primary = SettingsModuleDescriptor::new(
+        "workspace",
+        LocalizedText::bilingual("Workspace", "工作区"),
+        LocalizedText::bilingual("Workspace paths and defaults", "工作区路径与默认项"),
+        FluentIcon::Settings,
+    )
+    .with_group_header(
+        LocalizedText::bilingual("Preferences", "偏好设置")
+            .with(Locale::ZhTw, "偏好設定")
+            .with(Locale::JaJp, "環境設定")
+            .with(Locale::KoKr, "환경 설정"),
+    );
+
+    assert_eq!(primary.placement, SettingsModulePlacement::Primary);
+    assert_eq!(primary.group_header_for(Locale::EnUs), Some("Preferences"));
+    assert_eq!(primary.group_header_for(Locale::ZhCn), Some("偏好设置"));
+    assert_eq!(primary.group_header_for(Locale::ZhTw), Some("偏好設定"));
+    assert_eq!(primary.group_header_for(Locale::JaJp), Some("環境設定"));
+    assert_eq!(primary.group_header_for(Locale::KoKr), Some("환경 설정"));
+
+    let pinned = SettingsModuleDescriptor::new(
+        "about",
+        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::bilingual("Version and diagnostics", "版本与诊断"),
+        FluentIcon::Info,
+    )
+    .with_placement(SettingsModulePlacement::PinnedBottom);
+
+    assert_eq!(pinned.placement, SettingsModulePlacement::PinnedBottom);
+    assert!(pinned.group_header_for(Locale::EnUs).is_none());
+}
+
+#[test]
+fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_composite_entry() {
+    use super::PromptDescriptor;
+
+    // 1. 默认注册表全五语种检索命中验证。
+    let default_registry = SettingsRegistry::with_default_modules();
+    let five_locale_queries = [
+        (Locale::EnUs, "Accent color", "appearance.accent"),
+        (Locale::ZhCn, "应用主题", "appearance.theme"),
+        (Locale::ZhTw, "視窗背景材質", "appearance.backdrop"),
+        (Locale::JaJp, "アクセントカラー", "appearance.accent"),
+        (Locale::KoKr, "부드러운 스크롤", "motion.smooth_scrolling"),
+    ];
+    for (locale, query, expected_item) in five_locale_queries {
+        let hits = SettingsSearchIndex::search(&default_registry, query, locale, 10);
+        assert!(
+            hits.first().is_some_and(|h| h.item_id == expected_item),
+            "locale {locale:?} query `{query}` must rank {expected_item} first, got: {hits:?}"
+        );
+        // 跨语种兜底：英文界面下也能搜到日文/韩文/繁中词条。
+        let cross_hits = SettingsSearchIndex::search(&default_registry, query, Locale::EnUs, 10);
+        assert!(
+            cross_hits.iter().any(|h| h.item_id == expected_item),
+            "cross-locale query `{query}` must match {expected_item}, got: {cross_hits:?}"
+        );
+    }
+
+    // 2. 复合模块聚合多个内置模块（含 PromptsAndBehavior）及额外扩展项。
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("general_bundle".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::PromptsAndBehavior,
+        ],
+        LocalizedText::bilingual("General Bundle", "常规聚合")
+            .with(Locale::JaJp, "一般バンドル")
+            .with(Locale::KoKr, "일반 번들"),
+        LocalizedText::bilingual("Aggregated core settings", "聚合核心设置"),
+        FluentIcon::Palette,
+    ));
+    registry.register_extra_items(
+        BuiltinSettingsModule::Appearance,
+        vec![SettingsItemMeta::new(
+            "appearance.custom_density",
+            BuiltinSettingsModule::Appearance,
+            LocalizedText::bilingual("Compact card density", "紧凑卡片密度")
+                .with(Locale::JaJp, "コンパクトカード密度"),
+            LocalizedText::bilingual("Tighten card padding", "收紧卡片内边距"),
+        )],
+    );
+    registry.register_prompt_decision(PromptDescriptor::new(
+        "composite_confirm_delete",
+        "Confirm batch deletion",
+        "批量删除确认",
+    ));
+
+    // 所含内置模块设置项（含五语种检索）均归属至复合模块入口。
+    let backdrop_hits = SettingsSearchIndex::search(&registry, "視窗背景材質", Locale::ZhTw, 10);
+    assert_eq!(
+        backdrop_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.backdrop")
+    );
+    assert_eq!(backdrop_hits[0].module_id, composite_id);
+    assert_eq!(backdrop_hits[0].module_title, "General Bundle");
+
+    let theme_hits = SettingsSearchIndex::search(&registry, "アプリテーマ", Locale::JaJp, 10);
+    assert_eq!(
+        theme_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.theme")
+    );
+    assert_eq!(theme_hits[0].module_id, composite_id);
+    assert_eq!(theme_hits[0].module_title, "一般バンドル");
+
+    // 复合模块内动态 PromptDescriptor 与通过 BuiltinSettingsModule 注册的扩展项也归属至复合模块。
+    let prompt_hits = SettingsSearchIndex::search(&registry, "批量删除确认", Locale::ZhCn, 10);
+    assert!(prompt_hits.iter().any(|h| {
+        h.item_id == "prompts_and_behavior.decision.composite_confirm_delete"
+            && h.module_id == composite_id
+    }));
+
+    let extra_hits =
+        SettingsSearchIndex::search(&registry, "コンパクトカード密度", Locale::JaJp, 10);
+    assert_eq!(
+        extra_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.custom_density")
+    );
+    assert_eq!(extra_hits[0].module_id, composite_id);
+}
+
+#[test]
+fn sync_text_inputs_works_when_composite_module_is_active() {
+    use super::{
+        SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_PICTURE_PICKER_KEY,
+        SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+        SettingsActionDecoder,
+    };
+    use unbound_app::AppContext;
+    use unbound_math::Vec2;
+
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("unified_all".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::Network,
+            BuiltinSettingsModule::Updates,
+        ],
+        LocalizedText::bilingual("Unified", "统一聚合"),
+        LocalizedText::bilingual("All-in-one composite page", "一体化复合页"),
+        FluentIcon::Settings,
+    ));
+
+    let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+    ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "accent");
+    ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, "#336699");
+    ctx.set_slider_value(SETTINGS_SLIDER_CORNER_N_KEY, 4.5);
+    ctx.set_path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY, "/wallpapers/hero.png");
+    ctx.set_text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY, "127.0.0.1");
+    ctx.set_path_picker_value(
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+        "/tmp/release.tar.gz",
+    );
+    ctx.set_text_input_value(SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, "deadbeef");
+
+    let mut view_state = SettingsViewState {
+        active_module: composite_id,
+        ..SettingsViewState::default()
+    };
+
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+
+    assert_eq!(view_state.search_query, "accent");
+    assert!(view_state.search_dropdown_open);
+    assert_eq!(view_state.hex_input, "#336699");
+    assert!((view_state.corner_custom_n_input - 4.5).abs() < 1e-4);
+    assert_eq!(
+        view_state.background_picture_path_input,
+        "/wallpapers/hero.png"
+    );
+    assert_eq!(view_state.proxy_host_input, "127.0.0.1");
+    assert_eq!(view_state.local_package_path_input, "/tmp/release.tar.gz");
+    assert_eq!(view_state.local_package_sha256_input, "deadbeef");
+}
+
+#[test]
+fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsExtensionSlot, SettingsRenderHooks,
+        SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A100;
+    const TOP_BANNER_KEY: u64 = 0x5E77_A101;
+    const APPEARANCE_EXTRA_KEY: u64 = 0x5E77_A102;
+    const APPEARANCE_FOOTER_KEY: u64 = 0x5E77_A103;
+    const DISPLAY_EXTRA_KEY: u64 = 0x5E77_A104;
+    const DISPLAY_FOOTER_KEY: u64 = 0x5E77_A105;
+    const COMPOSITE_FOOTER_KEY: u64 = 0x5E77_A106;
+
+    let recorded_slots: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+    struct CompositeSlotHooks {
+        recorded: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl SettingsRenderHooks for CompositeSlotHooks {
+        fn render_slot(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            slot: SettingsExtensionSlot<'_>,
+        ) {
+            let tag = match slot {
+                SettingsExtensionSlot::ContentTopBanner => {
+                    view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
+                    "banner".to_owned()
+                }
+                SettingsExtensionSlot::ModuleExtraOptions(m) => {
+                    if m == BuiltinSettingsModule::Appearance {
+                        view.text_muted(APPEARANCE_EXTRA_KEY, "Appearance extra", 12.0);
+                    } else if m == BuiltinSettingsModule::Display {
+                        view.text_muted(DISPLAY_EXTRA_KEY, "Display extra", 12.0);
+                    }
+                    format!("extra:{}", m.id())
+                }
+                SettingsExtensionSlot::ModuleFooterSections(m) => {
+                    if m == BuiltinSettingsModule::Appearance {
+                        view.text_muted(APPEARANCE_FOOTER_KEY, "Appearance footer", 12.0);
+                    } else if m == BuiltinSettingsModule::Display {
+                        view.text_muted(DISPLAY_FOOTER_KEY, "Display footer", 12.0);
+                    }
+                    format!("footer:{}", m.id())
+                }
+                SettingsExtensionSlot::CompositeFooterSections(id) => {
+                    view.text_muted(COMPOSITE_FOOTER_KEY, "Composite footer", 12.0);
+                    format!("composite:{id}")
+                }
+            };
+            self.recorded.borrow_mut().push(tag);
+        }
+    }
+
+    struct CompositeApp {
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+        recorded: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Application for CompositeApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(true);
+            let mut vs = state.1.clone();
+            let mut hooks = CompositeSlotHooks {
+                recorded: Rc::clone(&self.recorded),
+            };
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("visual_bundle".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Display,
+        ],
+        LocalizedText::new("Visual Bundle"),
+        LocalizedText::new("Combined appearance and display settings"),
+        FluentIcon::Palette,
+    ));
+
+    let mut vs = SettingsViewState::new();
+    vs.navigate_to(composite_id, None);
+
+    let mut rt = AppRuntime::new(
+        CompositeApp {
+            registry,
+            view_state: vs,
+            recorded: Rc::clone(&recorded_slots),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 验证复合模块按声明顺序触发全部 4 类结构化插槽。
+    assert_eq!(
+        *recorded_slots.borrow(),
+        vec![
+            "banner",
+            "extra:appearance",
+            "footer:appearance",
+            "extra:display",
+            "footer:display",
+            "composite:visual_bundle",
+        ]
+    );
+
+    // 验证内容顶栏、吸顶预览卡、内置模块控件与复合页脚均实际渲染并保持纵向顺序。
+    let banner_rect = rt
+        .widget_rect(TOP_BANNER_KEY)
+        .expect("ContentTopBanner must render");
+    let sticky_preview_rect = rt
+        .widget_rect(unbound_app::mix_key(
+            unbound_app::mix_key(ROOT_KEY, 0xc017_a003),
+            0x1,
+        ))
+        .expect("Composite module containing Appearance must render sticky preview card");
+    let theme_card_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+        .expect("Appearance cards must render inside composite page");
+    let display_extra_rect = rt
+        .widget_rect(DISPLAY_EXTRA_KEY)
+        .expect("Display extra slot must render inside composite page");
+    let composite_footer_rect = rt
+        .widget_rect(COMPOSITE_FOOTER_KEY)
+        .expect("CompositeFooterSections must render at end of composite page");
+
+    assert!(banner_rect.origin.y < sticky_preview_rect.origin.y);
+    assert!(sticky_preview_rect.origin.y < theme_card_rect.origin.y);
+    assert!(theme_card_rect.origin.y < display_extra_rect.origin.y);
+    assert!(display_extra_rect.origin.y < composite_footer_rect.origin.y);
+}
+
+#[test]
+fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
+    use unbound_abi::{Dim, Position, RawNodeDesc};
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A200;
+    const OVERLAY_KEY: u64 = 0x5E77_A201;
+    const SUBPAGE_BODY_KEY: u64 = 0x5E77_A202;
+
+    struct SubpageOverlayHooks {
+        take_over: bool,
+    }
+
+    impl SettingsRenderHooks for SubpageOverlayHooks {
+        fn render_overlays(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            _state: &SettingsState,
+            _view_state: &SettingsViewState,
+        ) {
+            let mut overlay_desc = RawNodeDesc::container()
+                .width(Dim::px(240.0))
+                .height(Dim::px(120.0));
+            overlay_desc.position = Position::Absolute as u8;
+            view.container(OVERLAY_KEY, overlay_desc, |_| {});
+        }
+
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            (subpage_id == "accent_editor").then(|| "Accent Editor".to_owned())
+        }
+
+        fn render_subpage(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+        ) -> bool {
+            if self.take_over && subpage_id == "accent_editor" {
+                view.text_muted(SUBPAGE_BODY_KEY, "Custom subpage body", 14.0);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    struct SubpageApp {
+        view_state: SettingsViewState,
+        take_over: bool,
+    }
+
+    impl Application for SubpageApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                self.view_state.clone(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = SubpageOverlayHooks {
+                take_over: self.take_over,
+            };
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut vs = SettingsViewState::new();
+    vs.navigate_to(
+        BuiltinSettingsModule::Appearance,
+        Some("accent_editor".to_owned()),
+    );
+
+    // 1. 宿主接管子页（返回 true）：渲染自定义子页体与脚手架外浮层，跳过默认外观卡片。
+    let mut rt_taken = AppRuntime::new(
+        SubpageApp {
+            view_state: vs.clone(),
+            take_over: true,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_taken.frame(0.0);
+    assert!(
+        rt_taken.widget_rect(OVERLAY_KEY).is_some(),
+        "render_overlays must render outside scaffold"
+    );
+    assert!(
+        rt_taken.widget_rect(SUBPAGE_BODY_KEY).is_some(),
+        "render_subpage returning true must render host subpage body"
+    );
+    assert!(
+        rt_taken.widget_rect(SETTINGS_THEME_CARD_DARK_KEY).is_none(),
+        "Default builtin cards must be skipped when render_subpage takes over"
+    );
+
+    // 2. 宿主不接管子页（返回 false）：回退至默认外观模块渲染，但仍保留顶层浮层。
+    let mut rt_fallback = AppRuntime::new(
+        SubpageApp {
+            view_state: vs,
+            take_over: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_fallback.frame(0.0);
+    assert!(rt_fallback.widget_rect(OVERLAY_KEY).is_some());
+    assert!(rt_fallback.widget_rect(SUBPAGE_BODY_KEY).is_none());
+    assert!(
+        rt_fallback
+            .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+            .is_some(),
+        "Default builtin cards must render when render_subpage returns false"
+    );
+
+    // 3. 验证 subpage_title 解析与未知子页回退语义。
+    let hooks = SubpageOverlayHooks { take_over: true };
+    let appearance = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+    assert_eq!(
+        hooks.subpage_title(&appearance, "accent_editor", Locale::EnUs),
+        Some("Accent Editor".to_owned())
+    );
+    assert_eq!(
+        hooks.subpage_title(&appearance, "unknown", Locale::EnUs),
+        None
+    );
+}
+
+#[test]
+fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        DEFAULT_SETTINGS_SIDEBAR_WIDTH, NARROW_SETTINGS_SIDEBAR_WIDTH, SettingsBadge,
+        SettingsModulePlacement, SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig,
+        encode_action_key, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A300;
+    const KIND_NAV_MODULE: u16 = 0x0001;
+
+    // 1. 验证默认材质为 Transparent 及响应式宽度断点（宽屏 260px、< 760px 缩至 240px）。
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.sidebar_surface,
+        SettingsSidebarSurface::Transparent
+    );
+    assert!((default_cfg.sidebar_width - DEFAULT_SETTINGS_SIDEBAR_WIDTH).abs() < 1e-4);
+    assert!((DEFAULT_SETTINGS_SIDEBAR_WIDTH - 260.0).abs() < 1e-4);
+    assert!((NARROW_SETTINGS_SIDEBAR_WIDTH - 240.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(1280.0) - 260.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(820.0) - 260.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(720.0) - 240.0).abs() < 1e-4);
+
+    struct BadgeHooks;
+    impl SettingsRenderHooks for BadgeHooks {
+        fn module_badge(&self, module_id: &SettingsModuleId) -> Option<SettingsBadge> {
+            match module_id {
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Updates) => {
+                    Some(SettingsBadge::Dot)
+                }
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Network) => {
+                    Some(SettingsBadge::Count(3))
+                }
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance) => {
+                    Some(SettingsBadge::Count(0))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    struct SidebarShellApp {
+        registry: SettingsRegistry,
+        surface: SettingsSidebarSurface,
+        drawer_open: bool,
+    }
+
+    impl Application for SidebarShellApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.nav_drawer_open = self.drawer_open;
+            (SettingsState::default(), vs, self.registry.clone())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sidebar_surface(self.surface);
+            let mut vs = state.1.clone();
+            let mut hooks = BadgeHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut registry = SettingsRegistry::empty();
+    registry.register_module(
+        SettingsModuleDescriptor::new(
+            BuiltinSettingsModule::Appearance,
+            LocalizedText::new("Appearance"),
+            LocalizedText::new("Theme and colors"),
+            FluentIcon::Palette,
+        )
+        .with_group_header(LocalizedText::new("Personalization")),
+    );
+    registry.register_module(SettingsModuleDescriptor::new(
+        BuiltinSettingsModule::Network,
+        LocalizedText::new("Network"),
+        LocalizedText::new("Proxy and mirrors"),
+        FluentIcon::Cloud,
+    ));
+    registry.register_module(
+        SettingsModuleDescriptor::new(
+            BuiltinSettingsModule::Updates,
+            LocalizedText::new("Updates"),
+            LocalizedText::new("App updates"),
+            FluentIcon::Sync,
+        )
+        .with_placement(SettingsModulePlacement::PinnedBottom),
+    );
+
+    // 2. 宽屏（1280px）下渲染固定侧栏（260px）、分组头、置底区与红点/数字徽标。
+    let mut rt_wide = AppRuntime::new(
+        SidebarShellApp {
+            registry: registry.clone(),
+            surface: SettingsSidebarSurface::NavBg,
+            drawer_open: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_wide.frame(0.0);
+
+    let sidebar_key = unbound_app::mix_key(ROOT_KEY, 0x51de_ba20);
+    let sidebar_rect = rt_wide
+        .widget_rect(sidebar_key)
+        .expect("Wide viewport must render fixed sidebar");
+    assert!(
+        (sidebar_rect.size.x - 260.0).abs() < 1.0,
+        "Wide sidebar must be 260px, got {}",
+        sidebar_rect.size.x
+    );
+
+    let appearance_key = encode_action_key(KIND_NAV_MODULE, 0);
+    let network_key = encode_action_key(KIND_NAV_MODULE, 1);
+    let updates_key = encode_action_key(KIND_NAV_MODULE, 2);
+
+    let appearance_rect = rt_wide.widget_rect(appearance_key).unwrap();
+    let updates_rect = rt_wide.widget_rect(updates_key).unwrap();
+    assert!(
+        updates_rect.origin.y > appearance_rect.origin.y + 400.0,
+        "PinnedBottom module must be anchored at bottom of sidebar"
+    );
+
+    // 红点徽标、数字徽标与 Count(0) 隐藏校验。
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(updates_key, 0xbad9_0001))
+            .is_some(),
+        "Dot badge must render on Updates"
+    );
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(network_key, 0xbad9_0002))
+            .is_some(),
+        "Numeric badge must render on Network"
+    );
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(appearance_key, 0xbad9_0002))
+            .is_none(),
+        "Zero count badge must stay hidden"
+    );
+
+    // 3. 窄屏（< 760px）关闭抽屉时侧栏折叠隐藏；打开抽屉时宽度收敛至 240px。
+    let mut rt_narrow_closed = AppRuntime::new(
+        SidebarShellApp {
+            registry: registry.clone(),
+            surface: SettingsSidebarSurface::Transparent,
+            drawer_open: false,
+        },
+        Vec2::new(720.0, 900.0),
+    );
+    let _ = rt_narrow_closed.frame(0.0);
+    assert!(
+        rt_narrow_closed.widget_rect(sidebar_key).is_none(),
+        "Sidebar must collapse below 900px when drawer is closed"
+    );
+
+    let mut rt_narrow_open = AppRuntime::new(
+        SidebarShellApp {
+            registry,
+            surface: SettingsSidebarSurface::Transparent,
+            drawer_open: true,
+        },
+        Vec2::new(720.0, 900.0),
+    );
+    let _ = rt_narrow_open.frame(0.0);
+    let drawer_key = unbound_app::mix_key(ROOT_KEY, 0xd2a3_0001);
+    let drawer_rect = rt_narrow_open
+        .widget_rect(drawer_key)
+        .expect("Drawer must render when drawer_open is true");
+    assert!(
+        (drawer_rect.size.x - 240.0).abs() < 0.5,
+        "Drawer width below 760px must shrink to 240px, got {}",
+        drawer_rect.size.x
+    );
+    assert!(
+        rt_narrow_open.widget_rect(sidebar_key).is_some(),
+        "Sidebar must render inside drawer when drawer_open is true"
+    );
+}
+
+#[test]
+fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+    use unbound_widgets::{PersistKey, ScrollPersistence};
+
+    use super::{
+        CONTENT_SCROLL_PERSIST_KEY, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SettingsViewConfig,
+        encode_action_key, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A400;
+    const KIND_RESET_MODULE: u16 = 0x0060;
+
+    // 1. 默认无前缀兼容既有键；配置前缀时带命名空间隔离。
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.nav_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(NAV_SCROLL_PERSIST_KEY))
+    );
+    assert_eq!(
+        default_cfg.content_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY))
+    );
+
+    let prefixed_cfg = SettingsViewConfig::default().with_scroll_persist_prefix(Some("host_app"));
+    assert_eq!(
+        prefixed_cfg.nav_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "host_app.{NAV_SCROLL_PERSIST_KEY}"
+        )))
+    );
+    assert_eq!(
+        prefixed_cfg.content_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "host_app.{CONTENT_SCROLL_PERSIST_KEY}"
+        )))
+    );
+
+    // 2. 验证内置重置按钮显隐开关。
+    struct ResetToggleApp {
+        show_reset: bool,
+    }
+
+    impl Application for ResetToggleApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_scroll_persist_prefix(Some("host_app"))
+                .with_reset_button(self.show_reset);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let reset_key = encode_action_key(KIND_RESET_MODULE, 0);
+
+    let mut rt_shown = AppRuntime::new(
+        ResetToggleApp { show_reset: true },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_shown.frame(0.0);
+    assert!(
+        rt_shown.widget_rect(reset_key).is_some(),
+        "Reset button must render when show_reset_button is true"
+    );
+
+    let mut rt_hidden = AppRuntime::new(
+        ResetToggleApp { show_reset: false },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_hidden.frame(0.0);
+    assert!(
+        rt_hidden.widget_rect(reset_key).is_none(),
+        "Reset button must be hidden when show_reset_button is false"
+    );
+}
+
+#[test]
+fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::{
+        InputDropdownState, ScrollPersistence, input_dropdown_row_node, input_dropdown_scroll_node,
+    };
+
+    use super::view::{
+        NoopSettingsHooks, SETTINGS_SEARCH_DROPDOWN_KEY, SETTINGS_SEARCH_INPUT_KEY,
+        SettingsActionDecoder, SettingsKeyOutcome, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0001;
+
+    struct SearchDropdownApp;
+    impl Application for SearchDropdownApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(SearchDropdownApp, Vec2::new(1280.0, 860.0));
+    let _ = rt.frame(0.0);
+
+    // 聚焦搜索框并输入查询，触发 InputDropdown 浮层渲染（含 Ephemeral 滚动区与行热区）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "theme".to_owned());
+    let mut vs = rt.state().1.clone();
+    let registry = rt.state().2.clone();
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    assert!(rt.state().1.search_dropdown_open);
+    assert_eq!(rt.state().1.search_highlighted_index, Some(0));
+
+    let _ = rt.frame(0.0);
+    let scroll_node = input_dropdown_scroll_node(SETTINGS_SEARCH_DROPDOWN_KEY);
+    assert!(
+        rt.scroll_areas()
+            .iter()
+            .any(|area| area.id == scroll_node && area.persistence == ScrollPersistence::Ephemeral),
+        "InputDropdown overlay list must explicitly register Ephemeral ScrollPersistence (ADR-0062)"
+    );
+    assert!(
+        rt.context()
+            .state_store()
+            .get::<InputDropdownState>(SETTINGS_SEARCH_DROPDOWN_KEY)
+            .is_some(),
+        "SettingsSearchDropdownWidget must store InputDropdownState"
+    );
+
+    // 键盘 ArrowDown / ArrowUp 切换高亮项，Enter 跳转并清空搜索态。
+    let hits = SettingsSearchIndex::search(&registry, "theme", Locale::EnUs, 8);
+    assert!(!hits.is_empty());
+
+    let mut vs = rt.state().1.clone();
+    let down_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Down,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(down_outcome, SettingsKeyOutcome::Consumed);
+    let expected_after_down = if hits.len() > 1 { 1 } else { 0 };
+    assert_eq!(vs.search_highlighted_index, Some(expected_after_down));
+
+    let up_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Up,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(up_outcome, SettingsKeyOutcome::Consumed);
+    assert_eq!(vs.search_highlighted_index, Some(0));
+
+    let enter_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Enter,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(
+        enter_outcome,
+        SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+            module_id: hits[0].module_id.clone(),
+            subpage_id: hits[0].subpage_id.clone(),
+        })
+    );
+    assert!(vs.search_query.is_empty());
+    assert!(!vs.search_dropdown_open);
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+
+    // 再次输入查询后按 Esc 清空并收起搜索浮层。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    assert!(vs.search_dropdown_open);
+    let esc_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Escape,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(esc_outcome, SettingsKeyOutcome::Consumed);
+    assert!(vs.search_query.is_empty());
+    assert!(!vs.search_dropdown_open);
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+
+    // 验证点击 InputDropdown 行节点键（input_dropdown_row_node）也可直接解码跳转并回写清空输入框。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    let row0_key = input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, 0);
+    let settings_state = rt.state().0.clone();
+    let decoded = SettingsActionDecoder::decode_with_locale(
+        row0_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert!(matches!(
+        decoded,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+            ..
+        })
+    ));
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    assert!(vs.search_query.is_empty());
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, const_fnv1a_hash,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::{PersistKey, ScrollPersistence};
+
+    use super::event::FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY;
+    use super::view::{
+        NoopSettingsHooks, SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
+        SettingsActionDecoder, SettingsSearchResultMode, SettingsViewConfig, encode_action_key,
+        render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0002;
+    const KIND_SEARCH_HIT: u16 = 0x0002;
+
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.search_result_mode,
+        SettingsSearchResultMode::DropdownOnly
+    );
+    assert_eq!(
+        default_cfg.search_results_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY))
+    );
+    let prefixed_cfg = SettingsViewConfig::default()
+        .with_scroll_persist_prefix(Some("custom_host"))
+        .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage);
+    assert_eq!(
+        prefixed_cfg.search_results_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}"
+        )))
+    );
+
+    struct FullPageSearchApp;
+    impl Application for FullPageSearchApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+                .with_scroll_persist_prefix(Some("custom_host"));
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(FullPageSearchApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_none(),
+        "Hit-count badge must stay hidden when query is empty"
+    );
+
+    // 输入非空查询：右侧切换全页搜索结果列表，侧栏展示命中计数徽标，且全页滚动区声明 Persist。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    let mut vs = rt.state().1.clone();
+    let registry = rt.state().2.clone();
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_some(),
+        "DropdownAndFullPage mode must display sidebar hit-count badge for non-empty query"
+    );
+    let expected_scroll_key = format!("custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}");
+    let expected_scroll_id = const_fnv1a_hash(&expected_scroll_key, 0, 0);
+    assert!(
+        rt.scroll_areas().iter().any(|area| {
+            area.id == expected_scroll_id
+                && area.persistence
+                    == ScrollPersistence::Persist(PersistKey::new(expected_scroll_key.clone()))
+        }),
+        "Full-page search results must register explicit Persist ScrollPersistence (ADR-0062)"
+    );
+    let first_card_key = encode_action_key(KIND_SEARCH_HIT, 0);
+    assert!(
+        rt.widget_rect(first_card_key).is_some(),
+        "Full-page search results must render clickable hit cards"
+    );
+
+    // 点击全页搜索结果卡：跳转至 Network 模块并清空/收起搜索态，右侧恢复模块视图。
+    let settings_state = rt.state().0.clone();
+    let mut vs = rt.state().1.clone();
+    let ev = SettingsActionDecoder::decode_with_locale(
+        first_card_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert!(matches!(
+        ev,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+            ..
+        })
+    ));
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(rt.state().1.search_query.is_empty());
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_none(),
+        "Clearing search after hit click must hide hit-count badge"
+    );
+}
+
+#[test]
+fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
+    use unbound_anim::MotionPolicy;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        win11_breadcrumb_segment_key,
+    };
+    use unbound_math::Vec2;
+
+    use super::view::{
+        SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_PAGE_TRANSITION_KEY, SettingsActionDecoder,
+        SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0003;
+    const SUBPAGE_BODY_KEY: u64 = 0x5E77_1564_BEEF;
+
+    struct SubpageHooks;
+    impl SettingsRenderHooks for SubpageHooks {
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            match subpage_id {
+                "installed" => Some("Installed extensions".to_owned()),
+                "detail" => Some("Extension details".to_owned()),
+                _ => None,
+            }
+        }
+
+        fn render_subpage(
+            &mut self,
+            view: &mut ViewBuilder<'_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+        ) -> bool {
+            view.unscoped(|ui| {
+                ui.text_primary(
+                    SUBPAGE_BODY_KEY,
+                    format!("Subpage: {subpage_id}"),
+                    14.0,
+                    400,
+                );
+            });
+            true
+        }
+    }
+
+    struct BreadcrumbApp;
+    impl Application for BreadcrumbApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = SubpageHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(BreadcrumbApp, Vec2::new(1280.0, 860.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_PAGE_TRANSITION_KEY).is_some(),
+        "Settings content pane must mount page_transition_container"
+    );
+    assert!(!rt.state().1.page_transition.is_animating());
+
+    // 钻入两级子页，触发 DrillIn 转场并渲染标准 win11_breadcrumb_header。
+    rt.state_mut().1.push_subpage("installed");
+    assert!(rt.state().1.page_transition.is_animating());
+    let drill_in_tf = rt.state().1.page_transition_transform();
+    assert!(drill_in_tf.active);
+
+    rt.state_mut().1.push_subpage("detail");
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_BREADCRUMB_HEADER_KEY).is_some(),
+        "Nested subpage must render standard win11_breadcrumb_header"
+    );
+    let seg0_key = win11_breadcrumb_segment_key(SETTINGS_BREADCRUMB_HEADER_KEY, 0);
+    let seg1_key = win11_breadcrumb_segment_key(SETTINGS_BREADCRUMB_HEADER_KEY, 1);
+    assert!(
+        rt.widget_rect(seg0_key).is_some() && rt.widget_rect(seg1_key).is_some(),
+        "Breadcrumb ancestor segments 0 and 1 must be clickable hit targets"
+    );
+    assert!(
+        rt.widget_rect(SUBPAGE_BODY_KEY).is_some(),
+        "render_subpage hook must take over subpage body rendering"
+    );
+
+    // 点击第 1 段面包屑（"Installed extensions"）：回退至第一层子页并触发 DrillOut 转场。
+    let settings_state = rt.state().0.clone();
+    let registry = rt.state().2.clone();
+    let mut vs = rt.state().1.clone();
+    let ev_seg1 = SettingsActionDecoder::decode_with_locale(
+        seg1_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        ev_seg1,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            subpage_id: Some("installed".to_owned()),
+        })
+    );
+    assert_eq!(vs.subpage_stack, vec!["installed".to_owned()]);
+    assert!(vs.page_transition.is_animating());
+
+    // 点击第 0 段面包屑（模块根标题）：回退至模块顶层并清空子页栈。
+    let ev_seg0 = SettingsActionDecoder::decode_with_locale(
+        seg0_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        ev_seg0,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            subpage_id: None,
+        })
+    );
+    assert!(vs.subpage_stack.is_empty());
+    assert!(vs.page_transition.is_animating());
+
+    // 减弱动效策略下转场单步收敛，零残留重绘。
+    let still_anim = vs.tick_page_transition_with_policy(0.016, MotionPolicy::reduced());
+    assert!(!still_anim);
+    assert!(!vs.page_transition.is_animating());
+    assert!(!vs.page_transition_transform().active);
 }

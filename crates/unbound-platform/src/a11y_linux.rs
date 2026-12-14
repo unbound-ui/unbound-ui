@@ -16,6 +16,22 @@ use unbound_a11y::Semantics;
 
 use crate::a11y_bridge::{A11yBridge, A11yRequest, A11yTransport, engine_action};
 
+/// Linux 初始激活回调占位根节点 ID，与运行时语义根 `ROOT(1)` 对齐，确保首次真实更新无缝覆写树根。
+pub const LINUX_INITIAL_ROOT_NODE_ID: u64 = 1;
+
+/// 构造与运行时语义根 `ROOT(1)` 对齐的 Linux 初始激活占位树。
+#[must_use]
+pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
+    let root_id = NodeId(LINUX_INITIAL_ROOT_NODE_ID);
+    let root = Node::new(Role::Window);
+    TreeUpdate {
+        nodes: vec![(root_id, root)],
+        tree: Some(TreeInfo::new(root_id)),
+        tree_id: TreeId::ROOT,
+        focus: root_id,
+    }
+}
+
 /// 跨平台窗口几何矩形（屏幕逻辑/物理边界，供 AT-SPI 同步窗口位置与尺寸）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct A11yWindowBounds {
@@ -68,14 +84,7 @@ mod unix_impl {
             if let Some(wake) = &self.wake {
                 wake();
             }
-            let root_id = NodeId(0);
-            let root = Node::new(Role::Window);
-            Some(TreeUpdate {
-                nodes: vec![(root_id, root)],
-                tree: Some(TreeInfo::new(root_id)),
-                tree_id: TreeId::ROOT,
-                focus: root_id,
-            })
+            Some(initial_placeholder_tree())
         }
     }
 
@@ -316,6 +325,7 @@ impl LinuxA11y {
             if let Some(action) = engine_action(request.action) {
                 let value = match &request.data {
                     Some(accesskit::ActionData::Value(value)) => Some(value.as_ref().to_owned()),
+                    Some(accesskit::ActionData::NumericValue(value)) => Some(value.to_string()),
                     _ => None,
                 };
                 out.push(A11yRequest {
@@ -332,5 +342,47 @@ impl LinuxA11y {
     #[must_use]
     pub const fn published(&self) -> u64 {
         self.published
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_a11y::A11yNode;
+    use unbound_math::Rect as MathRect;
+
+    #[test]
+    fn linux_initial_placeholder_tree_aligns_with_runtime_root_id_1() {
+        let placeholder = initial_placeholder_tree();
+        assert_eq!(placeholder.focus, NodeId(LINUX_INITIAL_ROOT_NODE_ID));
+        assert_eq!(
+            placeholder.tree.as_ref().map(|t| t.root),
+            Some(NodeId(LINUX_INITIAL_ROOT_NODE_ID))
+        );
+        assert_eq!(placeholder.nodes.len(), 1);
+        assert_eq!(placeholder.nodes[0].0, NodeId(LINUX_INITIAL_ROOT_NODE_ID));
+        assert_eq!(placeholder.nodes[0].1.role(), Role::Window);
+
+        // 首次真实语义更新以 ROOT(1) 下发时，根 ID 完全一致，可直接覆写树根且无孤立节点。
+        let mut semantics = Semantics::new(LINUX_INITIAL_ROOT_NODE_ID);
+        semantics.begin_frame(LINUX_INITIAL_ROOT_NODE_ID);
+        semantics.upsert(
+            10,
+            A11yNode::new(Role::Button, "Open", MathRect::new(4.0, 8.0, 64.0, 24.0)).clickable(),
+        );
+        semantics.set_children(LINUX_INITIAL_ROOT_NODE_ID, &[10]);
+        semantics.end_frame();
+
+        let real = semantics
+            .take_accessibility_update(1.0, "Main Window", (800.0, 600.0))
+            .expect("initial real update");
+        assert_eq!(
+            real.tree.as_ref().map(|t| t.root),
+            Some(NodeId(LINUX_INITIAL_ROOT_NODE_ID))
+        );
+        assert_eq!(real.nodes.len(), 2);
+        assert!(real.nodes.iter().any(|(id, node)| {
+            *id == NodeId(LINUX_INITIAL_ROOT_NODE_ID) && node.label() == Some("Main Window")
+        }));
     }
 }

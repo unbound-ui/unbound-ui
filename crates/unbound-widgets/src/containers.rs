@@ -5,6 +5,8 @@
 //! 直接根据布局重新计算，无需经过事件循环往返。
 
 use unbound_abi::desc::NodeFlags;
+use accesskit::Role;
+use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -229,7 +231,7 @@ pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
         primitives,
         payloads: Vec::<GpuPayload>::new(),
         hit: None,
-        a11y: None,
+        a11y: Some(A11yNode::new(Role::Group, "Card", desc.rect)),
         focusable: false,
         ..Default::default()
     }
@@ -253,7 +255,7 @@ pub fn emit_border(desc: &CardDesc, surface: Token, border: Token) -> WidgetOutp
         )],
         payloads: Vec::new(),
         hit: None,
-        a11y: None,
+        a11y: Some(A11yNode::new(Role::Group, "Border", desc.rect)),
         focusable: false,
         ..Default::default()
     }
@@ -399,7 +401,7 @@ pub fn emit_stack(desc: &StackDesc, fill: Token) -> WidgetOutput {
         },
         payloads: Vec::new(),
         hit: None,
-        a11y: None,
+        a11y: Some(A11yNode::new(Role::Group, "Stack", desc.rect)),
         focusable: false,
         ..Default::default()
     }

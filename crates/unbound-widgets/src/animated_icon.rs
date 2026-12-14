@@ -248,7 +248,11 @@ pub fn emit_animated_icon(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Button, "AnimatedIcon", desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(Role::Button, "Animated icon", desc.rect)
+                .clickable()
+                .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual: (state.focus_visible && !disabled)
             .then(|| crate::FocusVisualSpec::standard(desc.rect, ICON_RADIUS)),

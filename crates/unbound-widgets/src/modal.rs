@@ -38,35 +38,100 @@ pub const MODAL_ACTION_GAP: f32 = 8.0;
 /// 底部栏水平内边距。对齐 WinUI `ContentDialogPadding = 24`。
 pub const MODAL_FOOTER_PADDING: f32 = 24.0;
 
-/// 标准模态框尺寸档位（`sm`/`md`/`lg`/`xl`/`full` 五档规格）。
+/// 模态框与视口边界之间的默认安全留白总和（上下 / 左右各 16px，合计 32px）。
+pub const MODAL_VIEWPORT_INSET: f32 = 32.0;
+
+/// 标准模态框尺寸档位（`sm`/`md`/`lg`/`xl` 为宽度预设加自适应高度，`full` 为近全屏工作台）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ModalSizePreset {
-    /// 小尺寸弹窗（420 × 280）。
+    /// 小宽弹窗（宽度 420dp，高度随内容自适应至视口安全区上限）。
     Sm,
-    /// 默认中等尺寸弹窗（560 × 380）。
+    /// 默认中宽弹窗（宽度 560dp，高度随内容自适应至视口安全区上限）。
     #[default]
     Md,
-    /// 大尺寸弹窗（760 × 520）。
+    /// 大宽弹窗（宽度 760dp，高度随内容自适应至视口安全区上限）。
     Lg,
-    /// 超大尺寸弹窗（960 × 640）。
+    /// 超宽弹窗（宽度 960dp，高度随内容自适应至视口安全区上限）。
     Xl,
-    /// 近全屏工作台弹窗（占视口 92%）。
+    /// 近全屏工作台弹窗（占视口 92% × 90%）。
     Full,
 }
 
 impl ModalSizePreset {
-    /// 在给定视口内解析居中模态框矩形。
+    /// 返回宽度预设值；[`Self::Full`] 按视口比例计算故返回 `None`。
+    #[must_use]
+    pub const fn preset_width(self) -> Option<f32> {
+        match self {
+            Self::Sm => Some(420.0),
+            Self::Md => Some(560.0),
+            Self::Lg => Some(760.0),
+            Self::Xl => Some(960.0),
+            Self::Full => None,
+        }
+    }
+
+    /// 判断当前档位是否采用内容自适应高度模型（`Full` 除外）。
+    #[must_use]
+    pub const fn is_adaptive_height(self) -> bool {
+        !matches!(self, Self::Full)
+    }
+
+    /// 在给定视口内解析目标宽度（受视口扣除安全留白后的上限钳制）。
+    #[must_use]
+    pub fn resolve_width(self, viewport: Rect) -> f32 {
+        let target_w = match self.preset_width() {
+            Some(w) => w,
+            None => viewport.width() * 0.92,
+        };
+        let max_w = (viewport.width() - MODAL_VIEWPORT_INSET).max(200.0);
+        target_w.min(max_w).min(viewport.width().max(0.0))
+    }
+
+    /// 在给定视口内解析允许的最大高度上限（`Sm/Md/Lg/Xl` 为 `vp_h - 32dp`，`Full` 为 `90%` 视口高）。
+    #[must_use]
+    pub fn resolve_max_height(self, viewport: Rect) -> f32 {
+        let safe_max_h = (viewport.height() - MODAL_VIEWPORT_INSET)
+            .max(160.0)
+            .min(viewport.height().max(0.0));
+        match self {
+            Self::Full => (viewport.height() * 0.90).min(safe_max_h),
+            Self::Sm | Self::Md | Self::Lg | Self::Xl => safe_max_h,
+        }
+    }
+
+    /// 按内容自然高度在给定视口内解析自适应居中模态框矩形。
+    ///
+    /// - `Sm / Md / Lg / Xl`：采用对应宽度预设，高度紧贴 `natural_content_height`（最小 120dp），
+    ///   高窗下可自然伸展直至 `vp_h - 32dp`，矮窗下严格不超出安全区；
+    /// - `Full`：保持 `92% × 90%` 近全屏工作台比例。
+    #[must_use]
+    pub fn resolve_adaptive_rect(self, viewport: Rect, natural_content_height: f32) -> Rect {
+        let w = self.resolve_width(viewport);
+        let max_h = self.resolve_max_height(viewport);
+        let h = match self {
+            Self::Full => max_h,
+            Self::Sm | Self::Md | Self::Lg | Self::Xl => {
+                let desired = if natural_content_height.is_finite() {
+                    natural_content_height.max(120.0)
+                } else {
+                    max_h
+                };
+                desired.min(max_h)
+            }
+        };
+        Rect::new(
+            viewport.origin.x + (viewport.width() - w) * 0.5,
+            viewport.origin.y + (viewport.height() - h) * 0.5,
+            w,
+            h,
+        )
+    }
+
+    /// 在给定视口内解析居中模态框最大可用边界矩形（无内容测量值时以视口安全区上限为高度）。
     #[must_use]
     pub fn resolve_centered_rect(self, viewport: Rect) -> Rect {
-        let (target_w, target_h) = match self {
-            Self::Sm => (420.0, 280.0),
-            Self::Md => (560.0, 380.0),
-            Self::Lg => (760.0, 520.0),
-            Self::Xl => (960.0, 640.0),
-            Self::Full => (viewport.width() * 0.92, viewport.height() * 0.90),
-        };
-        let w = target_w.min((viewport.width() - 32.0).max(200.0));
-        let h = target_h.min((viewport.height() - 32.0).max(160.0));
+        let w = self.resolve_width(viewport);
+        let h = self.resolve_max_height(viewport);
         Rect::new(
             viewport.origin.x + (viewport.width() - w) * 0.5,
             viewport.origin.y + (viewport.height() - h) * 0.5,
@@ -339,8 +404,23 @@ pub fn emit_modal(
 
     let card_hit = HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), rect);
     let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);
-    let a11y = unbound_a11y::A11yNode::new(Role::Dialog, desc.label.clone(), rect)
+    let modal_label = if desc.label.is_empty() {
+        "Dialog".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = unbound_a11y::A11yNode::new(Role::Dialog, modal_label, rect)
+        .with_modal(true)
         .disabled(state.disabled);
+    let mut sub_a11y = smallvec::SmallVec::new();
+    if let Some(button) = desc.close_button_rect() {
+        sub_a11y.push((
+            node ^ 0x4D4F_444C_434C,
+            unbound_a11y::A11yNode::new(Role::Button, "Close", button)
+                .clickable()
+                .disabled(state.disabled),
+        ));
+    }
     let entry = OverlayEntry::modal(node, rect, focus_scope);
     let backdrop = BackdropRequest::new(node, viewport, desc.backdrop_blur);
 
@@ -350,6 +430,7 @@ pub fn emit_modal(
             payloads,
             hit: Some(card_hit),
             a11y: Some(a11y),
+            sub_a11y,
             focusable: false,
             ..Default::default()
         }
@@ -504,5 +585,21 @@ mod tests {
             ControlState::default(),
         );
         assert_eq!(output.backdrop.map(|request| request.blur), Some(12.0));
+    }
+
+    #[test]
+    fn modal_exposes_dialog_role_and_modal_flag() {
+        let desc = ModalDesc::new(Rect::new(100.0, 100.0, 400.0, 240.0));
+        let out = emit_modal(
+            1,
+            viewport(),
+            &desc,
+            ScopeId::from_raw(1),
+            ControlState::default(),
+        );
+        let a11y = out.output.a11y.expect("modal a11y");
+        assert_eq!(a11y.role, Role::Dialog);
+        assert!(a11y.modal);
+        assert!(!a11y.label.is_empty());
     }
 }

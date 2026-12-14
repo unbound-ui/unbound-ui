@@ -776,8 +776,9 @@ pub fn emit_schema_form(
                 let sub_id = schema_form_trailing_action_node(node, row.index);
                 let hit = HitRegion::new(sub_id, LAYER, u32::from(z + 2), action_r)
                     .with_cursor(CursorKind::Pointer);
-                let a11y =
-                    A11yNode::new(Role::Button, action_label.clone(), action_r).disabled(!enabled);
+                let a11y = A11yNode::new(Role::Button, action_label.clone(), action_r)
+                    .clickable()
+                    .disabled(!enabled);
                 pending_sub_controls.push((sub_id, hit, a11y, enabled));
             }
         }

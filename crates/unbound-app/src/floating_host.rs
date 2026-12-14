@@ -96,7 +96,7 @@ pub struct DragProxyGhostState {
     pub visible: bool,
     /// Whether a native ghost window creation request is currently in flight.
     pub spawn_pending: bool,
-    /// 当前拖拽代理幽灵窗的结构化用途标识（例如 `DragProxy` 或 `TearOutPreview`）。
+    /// 当前拖拽代理幽灵窗的结构化用途标识（例如 `DragProxy` 或 `Custom(_)`）。
     pub purpose: GhostPurpose,
     /// 建窗请求配对令牌，用于在并发建窗场景下精确绑定目标幽灵窗。
     pub launch_token: Option<WindowLaunchToken>,
@@ -419,7 +419,7 @@ impl FloatingHost {
     /// 将新建的拖拽代理幽灵窗绑定到待定拖拽代理状态。
     ///
     /// 仅允许绑定 `WindowRole::Ghost` 且用途为 `Some(GhostPurpose::DragProxy)` 或未指定用途
-    /// （兼容旧调用）的幽灵窗；其他明确用途（如 `TearOutPreview`、`Custom(_)`）将被拒绝，
+    /// （兼容旧调用）的幽灵窗；其他明确用途（如 `Custom(_)`、`Custom(_)`）将被拒绝，
     /// 确保不同用途的幽灵窗绝不互相劫持。
     pub fn bind_drag_proxy_window(&mut self, id: WindowId) -> bool {
         let Some(proxy_purpose) = self.drag_proxy.as_ref().map(|proxy| proxy.purpose) else {
@@ -522,7 +522,7 @@ impl FloatingHost {
     /// Hides a bound `GhostPurpose::DragProxy` window into the persistent pool (`SW_HIDE`)
     /// instead of destroying it, returning the pooled `WindowId` when hidden.
     ///
-    /// Returns `None` for non-`DragProxy` purposes (e.g. `TearOutPreview`) or unbound proxies.
+    /// Returns `None` for non-`DragProxy` purposes (e.g. `Custom(_)`) or unbound proxies.
     pub fn hide_pooled_drag_proxy(&mut self) -> Option<WindowId> {
         let should_pool = self
             .drag_proxy
@@ -862,7 +862,7 @@ mod tests {
         host.register(
             tear_id,
             WindowRole::Ghost,
-            FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::TearOutPreview),
+            FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::Custom(77)),
             tear_rect,
             false,
         );
@@ -875,7 +875,7 @@ mod tests {
         );
 
         let _ = host.begin_drag_proxy(source, "Drag Proxy", proxy_rect, true);
-        // 拖拽代理不得绑定到 TearOutPreview 或 Custom 用途的幽灵窗。
+        // 拖拽代理不得绑定到 Custom 或 Custom 用途的幽灵窗。
         assert!(!host.bind_drag_proxy_window(tear_id));
         assert!(!host.bind_drag_proxy_window(custom_id));
         assert_eq!(host.get(tear_id).unwrap().outer_rect, tear_rect);
@@ -897,7 +897,7 @@ mod tests {
             Some(proxy_id)
         );
         assert_eq!(
-            host.find_ghost_by_purpose(GhostPurpose::TearOutPreview),
+            host.find_ghost_by_purpose(GhostPurpose::Custom(77)),
             Some(tear_id)
         );
         assert_eq!(
@@ -908,7 +908,7 @@ mod tests {
         // 跨用途定向修改位置与可见性必须被拒绝。
         assert!(
             host.set_ghost_rect_for_purpose(
-                GhostPurpose::TearOutPreview,
+                GhostPurpose::Custom(77),
                 custom_id,
                 ScreenRect::new(0, 0, 10, 10)
             )

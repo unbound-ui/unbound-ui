@@ -6,7 +6,7 @@
 //! - 支持纯图标按钮（`show_label = false`）与图标 + 短文本胶囊（`show_label = true`）；
 //! - 跨 24 种 [`ControlState`] 组合保持恒定图元数，支持稳定局部修补。
 
-use accesskit::Role;
+use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -308,9 +308,16 @@ pub fn emit_theme_mode_toggle(
             .with_cursor(CursorKind::Pointer)
     });
 
+    let toggled = match desc.preference {
+        ThemePreference::Dark => Toggled::True,
+        ThemePreference::Light => Toggled::False,
+        ThemePreference::System | ThemePreference::HighContrast => Toggled::Mixed,
+    };
     let mut a11y = A11yNode::new(Role::Button, desc.tooltip_text(), rect)
         .clickable()
-        .disabled(state.disabled);
+        .disabled(state.disabled)
+        .with_toggled(toggled)
+        .with_value(desc.short_label());
     a11y.focusable = !state.disabled;
     if !state.disabled {
         a11y.actions = A11yActions::from_iter([A11yAction::Click, A11yAction::Focus]);

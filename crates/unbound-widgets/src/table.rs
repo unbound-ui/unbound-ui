@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use accesskit::Role;
 use rustc_hash::FxHashSet;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -781,9 +781,25 @@ pub fn emit_table(
     let bar_out = emit_scrollbar(node, &bar);
     primitives.extend(bar_out.output.primitives);
 
-    let mut a11y = A11yNode::new(Role::Grid, desc.label.clone(), desc.rect).clickable();
+    let grid_label = if desc.label.trim().is_empty() {
+        "Table".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Grid, grid_label, desc.rect)
+        .clickable()
+        .with_size_of_set(rows.len());
     a11y.description = format!("{} × {} grid", rows.len(), desc.columns.len());
     a11y.disabled = control.disabled;
+    if let Some(active_row) = state
+        .selected
+        .iter()
+        .next()
+        .copied()
+        .filter(|&i| i < rows.len())
+    {
+        a11y = a11y.with_active_descendant(table_row_node(node, active_row));
+    }
 
     let mut out = WidgetOutput {
         primitives,
@@ -813,20 +829,44 @@ pub fn emit_table(
             let w = col.width;
             let header_r = Rect::new(col_x, header_y, (w - 4.0).max(4.0), header_h);
             let h_key = column_header_node(node, col_idx);
+            let col_title = if col.title.trim().is_empty() {
+                format!("Column {}", col_idx + 1)
+            } else {
+                col.title.clone()
+            };
+            let mut header_a11y = A11yNode::new(Role::ColumnHeader, col_title.clone(), header_r)
+                .clickable()
+                .with_position_in_set(col_idx + 1, desc.columns.len());
+            if let Some((sorted_col, dir)) = state.sort
+                && sorted_col == col_idx
+            {
+                let dir_text = match dir {
+                    SortDir::Ascending => "Sorted ascending",
+                    SortDir::Descending => "Sorted descending",
+                };
+                header_a11y = header_a11y.with_description(dir_text);
+            }
             out.with_sub_control(
                 h_key,
                 HitRegion::new(h_key, CONTROL_LAYER, u32::from(desc.z) + 2, header_r)
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::ColumnHeader, col.title.clone(), header_r).clickable(),
+                header_a11y,
                 false,
             );
             let resize_r = Rect::new(col_x + w - 4.0, header_y, 8.0, header_h);
             let r_key = column_resize_node(node, col_idx);
+            let splitter_a11y = A11yNode::new(Role::Splitter, format!("Resize {col_title}"), resize_r)
+                .with_focusable(true)
+                .with_actions(A11yActions::from_iter([
+                    A11yAction::Focus,
+                    A11yAction::Increment,
+                    A11yAction::Decrement,
+                ]));
             out.with_sub_control(
                 r_key,
                 HitRegion::new(r_key, CONTROL_LAYER, u32::from(desc.z) + 3, resize_r)
                     .with_cursor(CursorKind::ResizeEastWest),
-                A11yNode::new(Role::Splitter, format!("Resize {}", col.title), resize_r),
+                splitter_a11y,
                 false,
             );
             col_x += w;
@@ -839,8 +879,9 @@ pub fn emit_table(
                 continue;
             }
             let row_key = table_row_node(node, row.index);
-            let mut row_a11y =
-                A11yNode::new(Role::Row, format!("Row {}", row.index + 1), rect).clickable();
+            let mut row_a11y = A11yNode::new(Role::Row, format!("Row {}", row.index + 1), rect)
+                .clickable()
+                .with_position_in_set(row.index + 1, rows.len());
             row_a11y.selected = state.is_selected(row.index);
             out.with_sub_control(
                 row_key,

@@ -6,7 +6,7 @@
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{OverlayEntry, OverlayStack, PlacedPopup};
 use unbound_widgets::{
-    ControlState, Placement, TOOLTIP_VIEWPORT_MARGIN, TooltipDesc, place_anchored_popup,
+    ControlState, Placement, TOOLTIP_VIEWPORT_MARGIN, TooltipDesc, place_adaptive_popup,
     place_tooltip_in_window,
 };
 
@@ -40,7 +40,8 @@ fn every_corner_and_edge_anchor_stays_inside_the_viewport() {
     for size in sizes {
         for anchor in anchors {
             for placement in placements {
-                let popup = place_anchored_popup(anchor, size, viewport(), placement);
+                let popup: Rect =
+                    place_adaptive_popup(anchor, size, size, viewport(), placement, 0.0).into();
                 assert!(
                     viewport().contains_rect(&popup),
                     "{placement:?} at {anchor:?} produced {popup:?}"
@@ -53,12 +54,9 @@ fn every_corner_and_edge_anchor_stays_inside_the_viewport() {
 #[test]
 fn a_preferred_side_is_kept_when_it_fits() {
     let anchor = Rect::new(400.0, 300.0, 100.0, 30.0);
-    let popup: Rect = place_anchored_popup(
-        anchor,
-        Vec2::new(200.0, 120.0),
-        viewport(),
-        Placement::BottomStart,
-    );
+    let size = Vec2::new(200.0, 120.0);
+    let popup: Rect =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomStart, 0.0).into();
     assert_eq!(popup.origin, Vec2::new(400.0, 334.0));
 }
 
@@ -67,12 +65,9 @@ fn flipping_only_happens_when_the_other_side_fits() {
     // 高于上下可用空间的弹窗无法翻转，而是被平移回视口内。
     //
     let anchor = Rect::new(400.0, 20.0, 100.0, 30.0);
-    let popup: Rect = place_anchored_popup(
-        anchor,
-        Vec2::new(200.0, 700.0),
-        viewport(),
-        Placement::BottomStart,
-    );
+    let size = Vec2::new(200.0, 700.0);
+    let popup: Rect =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomStart, 0.0).into();
     assert_eq!(popup.origin.y, 20.0);
     assert_eq!(popup.height(), 700.0);
     assert!(viewport().contains_rect(&popup));
@@ -81,12 +76,9 @@ fn flipping_only_happens_when_the_other_side_fits() {
 #[test]
 fn a_popup_larger_than_the_viewport_is_clipped_to_it() {
     let anchor = Rect::new(10.0, 10.0, 20.0, 20.0);
-    let popup: Rect = place_anchored_popup(
-        anchor,
-        Vec2::new(4096.0, 4096.0),
-        viewport(),
-        Placement::BottomEnd,
-    );
+    let size = Vec2::new(4096.0, 4096.0);
+    let popup: Rect =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomEnd, 0.0).into();
     assert_eq!(popup, viewport());
 }
 
@@ -116,10 +108,11 @@ fn all_twelve_placements_stay_inside_the_viewport() {
         Placement::LeftEnd,
         Placement::Left,
     ];
+    let size = Vec2::new(240.0, 180.0);
     for anchor in anchors {
         for placement in placements {
             let placed: PlacedPopup =
-                place_anchored_popup(anchor, Vec2::new(240.0, 180.0), viewport(), placement);
+                place_adaptive_popup(anchor, size, size, viewport(), placement, 0.0);
             assert!(
                 viewport().contains_rect(&placed.rect),
                 "{placement:?} at {anchor:?} produced {:?}",
@@ -132,17 +125,14 @@ fn all_twelve_placements_stay_inside_the_viewport() {
 #[test]
 fn a_centred_side_centres_on_the_anchor() {
     let anchor = Rect::new(400.0, 300.0, 100.0, 40.0);
-    let below: PlacedPopup = place_anchored_popup(
-        anchor,
-        Vec2::new(200.0, 100.0),
-        viewport(),
-        Placement::Bottom,
-    );
+    let size = Vec2::new(200.0, 100.0);
+    let below: PlacedPopup =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
     assert_eq!(below.rect.center().x, anchor.center().x);
     assert_eq!(below.chosen_placement, Placement::Bottom);
 
     let left: PlacedPopup =
-        place_anchored_popup(anchor, Vec2::new(200.0, 100.0), viewport(), Placement::Left);
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::Left, 0.0);
     assert_eq!(left.rect.center().y, anchor.center().y);
     assert_eq!(left.chosen_placement, Placement::Left);
 }
@@ -150,23 +140,16 @@ fn a_centred_side_centres_on_the_anchor() {
 #[test]
 fn the_arrow_tip_sits_on_the_chosen_edge_and_points_at_the_anchor() {
     let anchor = Rect::new(100.0, 650.0, 120.0, 36.0);
-    let placed: PlacedPopup = place_anchored_popup(
-        anchor,
-        Vec2::new(200.0, 160.0),
-        viewport(),
-        Placement::Bottom,
-    );
+    let size = Vec2::new(200.0, 160.0);
+    let placed: PlacedPopup =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
     // 下方空间不足，因此向上翻转，箭头位于底边。
     assert_eq!(placed.chosen_placement, Placement::Top);
     assert_eq!(placed.arrow_tip.y, placed.rect.max().y);
     assert_eq!(placed.arrow_tip.x, anchor.center().x);
 
-    let side: PlacedPopup = place_anchored_popup(
-        anchor,
-        Vec2::new(200.0, 160.0),
-        viewport(),
-        Placement::Right,
-    );
+    let side: PlacedPopup =
+        place_adaptive_popup(anchor, size, size, viewport(), Placement::Right, 0.0);
     assert_eq!(side.arrow_tip.x, side.rect.origin.x);
 }
 

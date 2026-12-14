@@ -275,6 +275,17 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     }
 
 
+    let group_label = if desc.header.is_empty() {
+        "Radio group".to_owned()
+    } else {
+        desc.header.clone()
+    };
+    let mut group_a11y = A11yNode::new(Role::RadioGroup, group_label, desc.rect)
+        .disabled(disabled)
+        .with_size_of_set(desc.items.len());
+    if !desc.items.is_empty() {
+        group_a11y = group_a11y.with_active_descendant(radio_button_item_node(node, active_index));
+    }
     let mut out = WidgetOutput {
         primitives,
         payloads,
@@ -286,14 +297,28 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::RadioGroup, desc.header.clone(), desc.rect).disabled(disabled),
-        ),
+        a11y: Some(group_a11y),
         focusable: !disabled,
         focus_visual: (state.focus_visible && !disabled)
             .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
     };
+    let item_count = desc.items.len();
+    for (index, label) in desc.items.iter().enumerate() {
+        let row_y = list_top + index as f32 * row_h;
+        let row_rect = Rect::new(inner_x, row_y, (desc.rect.width() - (inner_x - desc.rect.origin.x) * 2.0).max(0.0), row_h);
+        let item_label = if label.is_empty() {
+            format!("Option {}", index + 1)
+        } else {
+            label.clone()
+        };
+        let item_a11y = A11yNode::new(Role::RadioButton, item_label, row_rect)
+            .clickable()
+            .disabled(disabled)
+            .selected(index == active_index)
+            .with_position_in_set(index + 1, item_count);
+        out.sub_a11y.push((radio_button_item_node(node, index), item_a11y));
+    }
     let scope = FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
         .with_roving(

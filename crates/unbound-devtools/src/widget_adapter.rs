@@ -16,7 +16,7 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, TRANSFORM_INDEX_MASK};
 use unbound_gpu::{CLIP_NONE, TRANSFORM_ANIMATED_BIT};
-use unbound_input::{ClipRect, DEBUG_LAYER};
+use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, FocusTree};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -33,11 +33,12 @@ use unbound_widgets::select::{emit_select_with_glyphs, shape_and_emit_select};
 use unbound_widgets::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
 use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, MenuDesc, MenuState, OverlayEntry, PointerPhase,
-    SelectDesc, SelectState, TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc,
-    TextInputVisual, ToastEntry, ToggleButtonDesc, ToggleButtonState, TooltipDesc, WidgetOutput,
-    emit_badge, emit_menu, emit_tabs_strip, emit_tabs_with_control_states, emit_text_input,
-    emit_toast, emit_toggle_button, emit_toggle_button_with_glyphs, emit_tooltip,
+    BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualSpec, MenuDesc, MenuState,
+    OverlayEntry, PointerPhase, SelectDesc, SelectState, TabsDesc, TabsState, TabsTokens,
+    TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, ToggleButtonState,
+    TooltipDesc, WidgetOutput, emit_badge, emit_menu, emit_tabs_strip,
+    emit_tabs_with_control_states, emit_text_input, emit_toast, emit_toggle_button,
+    emit_toggle_button_with_glyphs, emit_tooltip,
 };
 
 use super::emit::{DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX};
@@ -327,6 +328,128 @@ pub fn map_devtools_panel_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
         .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX)
 }
 
+/// 检查视图无头焦点视觉条目（将焦点节点标识、视觉规格与可选裁剪矩形绑定，供 Focus Adorner Pass 消费）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DevToolsFocusVisualEntry {
+    /// 声明该焦点环的节点稳定标识（与 [`FocusTree`] 中节点键一致）。
+    pub focus_id: FocusId,
+    /// 双层焦点环视觉规格（几何矩形、圆角与外扩/内缩边距）。
+    pub spec: FocusVisualSpec,
+    /// 可选滚动或面板裁剪矩形（为空时采用 `CLIP_NONE`）。
+    pub clip_rect: Option<Rect>,
+}
+
+/// 检查视图无头焦点合流载荷（编译期 `#[must_use]` 防静默丢弃，遵循 ADR-0087）。
+#[must_use = "FocusPayload must be consumed by the focus tree replay and Focus Adorner pass"]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FocusPayload {
+    /// 声明式焦点树发射指令（`BeginScope` / `Node` / `EndScope`）。
+    pub focus_emits: Vec<FocusEmit>,
+    /// 本次合流产出的控件焦点视觉规格列表。
+    pub focus_visuals: Vec<DevToolsFocusVisualEntry>,
+}
+
+impl FocusPayload {
+    /// 构造空的无头焦点合流载荷。
+    pub const fn new() -> Self {
+        Self {
+            focus_emits: Vec::new(),
+            focus_visuals: Vec::new(),
+        }
+    }
+
+    /// 返回载荷是否同时不含焦点树指令与焦点视觉条目。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.focus_emits.is_empty() && self.focus_visuals.is_empty()
+    }
+
+    /// 追加单条焦点树发射指令。
+    pub fn push_emit(&mut self, emit: FocusEmit) {
+        self.focus_emits.push(emit);
+    }
+
+    /// 打开一个焦点作用域。
+    pub fn begin_scope(&mut self, scope: FocusScope) {
+        self.focus_emits.push(FocusEmit::BeginScope(scope));
+    }
+
+    /// 关闭当前栈顶焦点作用域。
+    pub fn end_scope(&mut self) {
+        self.focus_emits.push(FocusEmit::EndScope);
+    }
+
+    /// 追加一个焦点节点。
+    pub fn push_node(&mut self, node: FocusNode) {
+        self.focus_emits.push(FocusEmit::Node(node));
+    }
+
+    /// 登记一条焦点视觉规格（若同 `focus_id` 已存在则覆盖为最新规格）。
+    pub fn push_visual(
+        &mut self,
+        focus_id: FocusId,
+        spec: FocusVisualSpec,
+        clip_rect: Option<Rect>,
+    ) {
+        if let Some(existing) = self
+            .focus_visuals
+            .iter_mut()
+            .find(|entry| entry.focus_id == focus_id)
+        {
+            existing.spec = spec;
+            existing.clip_rect = clip_rect;
+        } else {
+            self.focus_visuals.push(DevToolsFocusVisualEntry {
+                focus_id,
+                spec,
+                clip_rect,
+            });
+        }
+    }
+
+    /// 合并另一份 [`FocusPayload`]（按顺序追加指令并去重更新视觉规格）。
+    pub fn extend(&mut self, other: Self) {
+        self.focus_emits.extend(other.focus_emits);
+        for visual in other.focus_visuals {
+            self.push_visual(visual.focus_id, visual.spec, visual.clip_rect);
+        }
+    }
+
+    /// 按声明顺序将 `focus_emits` 回放写入目标 [`FocusTree`]，并自动闭合未配对作用域。
+    pub fn replay_into(&self, tree: &mut FocusTree) {
+        let mut scope_depth = 0usize;
+        for emit in &self.focus_emits {
+            match *emit {
+                FocusEmit::BeginScope(scope) => {
+                    tree.begin_scope(scope);
+                    scope_depth = scope_depth.saturating_add(1);
+                }
+                FocusEmit::EndScope => {
+                    if scope_depth > 0 {
+                        tree.end_scope();
+                        scope_depth -= 1;
+                    }
+                }
+                FocusEmit::Node(node) => {
+                    tree.push_node(node);
+                }
+            }
+        }
+        while scope_depth > 0 {
+            tree.end_scope();
+            scope_depth -= 1;
+        }
+    }
+
+    /// 查询指定焦点节点对应的视觉规格条目。
+    #[must_use]
+    pub fn find_visual(&self, focus_id: FocusId) -> Option<&DevToolsFocusVisualEntry> {
+        self.focus_visuals
+            .iter()
+            .find(|entry| entry.focus_id == focus_id)
+    }
+}
+
 /// DevTools 原生组件适配器：零 `UiWorld` 污染（ADR-0080）合流 `unbound-widgets` 纯发射器输出。
 pub struct DevToolsWidgetAdapter<'a, 't> {
     target: &'a mut WidgetOutput,
@@ -439,19 +562,42 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
     /// 3. 将所有图元、图标与浮层 `z` 平移映射进 `65_200..=65_535`；
     /// 4. 将 `hit` / `sub_hits` / 浮层热区统一抬升至 [`DEBUG_LAYER`]（`255`）；
     /// 5. 将 `scroll_areas` 统一标记为 [`DEBUG_LAYER`] 与 [`ScrollPersistence::Ephemeral`]。
-    pub fn merge_output(&mut self, child: WidgetOutput, z_base: u16) {
-        self.merge_output_clipped(child, z_base, None);
+    pub fn merge_output(&mut self, child: WidgetOutput, z_base: u16) -> FocusPayload {
+        self.merge_output_clipped(child, z_base, None)
     }
 
     /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出，
     /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时将声明式 [`SurfaceChrome`] 以不透明
-    /// `SurfaceStyle::Solid` 实体化为底板图元，彻底杜绝下拉菜单/浮层透底穿字。
+    /// `SurfaceStyle::Solid` 实体化为底板图元，彻底杜绝下拉菜单/浮层透底穿字；
+    /// 强制提取并返回 `#[must_use]` [`FocusPayload`]（包含 `focus_emits` 与 `focus_visual`），
+    /// 严禁静默丢弃焦点元数据（ADR-0087）。
     pub fn merge_output_clipped(
         &mut self,
         mut child: WidgetOutput,
         z_base: u16,
         hit_clip: Option<ClipRect>,
-    ) {
+    ) -> FocusPayload {
+        let mut focus_payload = FocusPayload::new();
+        let child_clip_rect = hit_clip.map(|clip| clip.rect);
+        let primary_focus_id = child
+            .hit
+            .as_ref()
+            .map(|h| FocusId::new(h.node))
+            .or_else(|| {
+                child.focus_emits.iter().find_map(|emit| match *emit {
+                    FocusEmit::Node(node) => Some(node.id),
+                    _ => None,
+                })
+            })
+            .or_else(|| child.sub_hits.first().map(|h| FocusId::new(h.node)));
+        focus_payload
+            .focus_emits
+            .extend(child.focus_emits.drain(..));
+        if let Some(spec) = child.focus_visual.take()
+            && let Some(fid) = primary_focus_id
+        {
+            focus_payload.push_visual(fid, spec, child_clip_rect);
+        }
         let base_z = z_base.clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
         let payload_base = u32::try_from(self.target.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.target.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -628,6 +774,11 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                         u32::from(DEVTOOLS_PANEL_Z_MAX),
                     );
             }
+            focus_payload.focus_emits.extend(ov.focus_emits.drain(..));
+            if let Some(ov_spec) = ov.focus_visual.take() {
+                let ov_fid = FocusId::new(ov.key);
+                focus_payload.push_visual(ov_fid, ov_spec, None);
+            }
             self.target.overlays.push(ov);
         }
 
@@ -648,6 +799,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.target.clips.extend(child.clips);
         self.target.transforms.extend(child.transforms);
         self.target.icons.extend(child.icons);
+        focus_payload
     }
 
     /// 发射框架原生 `Button` 并合流至 DevTools 输出。
@@ -661,7 +813,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         font_size: f32,
         weight: u16,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let mut glyphs = self.shape_line(
             label,
             Rect::new(
@@ -676,7 +828,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             AlignY::Top,
         );
         let out = emit_button(node, desc, state, &mut glyphs);
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `ToggleButton` 并合流至 DevTools 输出。
@@ -691,7 +843,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         font_size: f32,
         weight: u16,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let out = if let Some(text) = label {
             let glyphs = self.shape_line(
                 text,
@@ -705,7 +857,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         } else {
             emit_toggle_button(node, desc, state, control)
         };
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Tabs` 背景条与指示器并合流至 DevTools 输出。
@@ -715,9 +867,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         state: &TabsState,
         tokens: TabsTokens,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let out = emit_tabs_strip(desc, state, tokens);
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Tabs`（含各标签页控制态）并合流至 DevTools 输出。
@@ -731,7 +883,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         resolve_close_control: impl FnMut(usize) -> ControlState,
         add_control: ControlState,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let out = if let Some(ctx) = self.text_ctx.as_deref_mut() {
             emit_tabs_with_control_states(
                 node,
@@ -745,7 +897,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         } else {
             emit_tabs_strip(desc, state, TabsTokens::standard())
         };
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `TextInput` 并合流至 DevTools 输出。
@@ -761,7 +913,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         font_size: f32,
         weight: u16,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let mut glyphs = self.shape_line(
             display_text,
             Rect::new(
@@ -776,7 +928,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             AlignY::Middle,
         );
         let out = emit_text_input(node, desc, state, edit, visual, &mut glyphs);
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Select`（有 `TextCtx` 时自动走 `shape_and_emit_select`）并合流至 DevTools 输出。
@@ -787,13 +939,13 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         state: &SelectState,
         control: ControlState,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let out = if let Some(ctx) = self.text_ctx.as_deref_mut() {
             shape_and_emit_select(node, desc, state, control, ctx)
         } else {
             emit_select_with_glyphs(node, desc, state, control, &[])
         };
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Menu` / 上下文菜单并合流至 DevTools 输出，返回伴随 [`OverlayEntry`]。
@@ -808,7 +960,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         row_phases: &[PointerPhase],
         label_font_size: f32,
         z_base: u16,
-    ) -> OverlayEntry {
+    ) -> (OverlayEntry, FocusPayload) {
         let (out, entry) = if let Some(ctx) = self.text_ctx.as_deref_mut() {
             emit_menu_with_text_ctx(
                 node,
@@ -823,8 +975,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         } else {
             emit_menu(node, anchor_node, desc, state, control)
         };
-        self.merge_output(out, z_base);
-        entry
+        let fp = self.merge_output(out, z_base);
+        (entry, fp)
     }
 
     /// 发射框架原生 `Badge` 并合流至 DevTools 输出。
@@ -835,7 +987,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         font_size: f32,
         weight: u16,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let glyphs = self.shape_line(
             label,
             desc.rect,
@@ -845,7 +997,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             AlignY::Middle,
         );
         let out = emit_badge(desc, &glyphs);
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Tooltip` 并合流至 DevTools 输出，返回伴随 [`OverlayEntry`]。
@@ -856,10 +1008,10 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         desc: &TooltipDesc,
         state: ControlState,
         z_base: u16,
-    ) -> OverlayEntry {
+    ) -> (OverlayEntry, FocusPayload) {
         let (out, entry) = emit_tooltip(node, anchor_node, desc, state);
-        self.merge_output(out, z_base);
-        entry
+        let fp = self.merge_output(out, z_base);
+        (entry, fp)
     }
 
     /// 发射框架原生 `Toast` 并合流至 DevTools 输出。
@@ -874,10 +1026,10 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         weight: u16,
         control: ControlState,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let glyphs = self.shape_line(text, rect, font_size, weight, AlignX::Left, AlignY::Middle);
         let toast_out = emit_toast(node, entry, rect, &glyphs, control);
-        self.merge_output(toast_out.output, z_base);
+        self.merge_output(toast_out.output, z_base)
     }
 
     /// 以调用方预塑形字形发射框架原生 `Toast` 并合流至 DevTools 输出。
@@ -889,9 +1041,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         glyphs: &[GlyphQuad],
         control: ControlState,
         z_base: u16,
-    ) {
+    ) -> FocusPayload {
         let toast_out = emit_toast(node, entry, rect, glyphs, control);
-        self.merge_output(toast_out.output, z_base);
+        self.merge_output(toast_out.output, z_base)
     }
 
     /// 发射框架原生按需叠加 `ScrollBar`（[`emit_scrollbar`]）并合流至 DevTools 输出，
@@ -901,15 +1053,15 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         owner_node: u64,
         desc: &ScrollBarDesc,
         z_base: u16,
-    ) -> ScrollBarOutput {
+    ) -> (ScrollBarOutput, FocusPayload) {
         let mut bar_out = emit_scrollbar(owner_node, desc);
         if bar_out.is_empty() {
-            return bar_out;
+            return (bar_out, FocusPayload::new());
         }
         let mut out = core::mem::take(&mut bar_out.output);
         out.sub_hits.extend(bar_out.hits.iter().cloned());
-        self.merge_output(out, z_base);
-        bar_out
+        let fp = self.merge_output(out, z_base);
+        (bar_out, fp)
     }
 
     /// 以调用方预塑形字形发射框架原生 `Button`（兼容 `TextCtx` 与测试 `shaper` 探针）。
@@ -921,9 +1073,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         glyphs: &mut [GlyphQuad],
         z_base: u16,
         hit_clip: Option<ClipRect>,
-    ) {
+    ) -> FocusPayload {
         let out = emit_button(node, desc, state, glyphs);
-        self.merge_output_clipped(out, z_base, hit_clip);
+        self.merge_output_clipped(out, z_base, hit_clip)
     }
 
     /// 以显式颜色令牌与调用方预塑形字形发射框架原生 `Button`（用于激活态软主色等语义覆写）。
@@ -937,9 +1089,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         glyphs: &mut [GlyphQuad],
         z_base: u16,
         hit_clip: Option<ClipRect>,
-    ) {
+    ) -> FocusPayload {
         let out = emit_button_with_tokens(node, desc, state, tokens, glyphs);
-        self.merge_output_clipped(out, z_base, hit_clip);
+        self.merge_output_clipped(out, z_base, hit_clip)
     }
 
     /// 以调用方预塑形字形发射框架原生 `ToggleButton`（兼容 `TextCtx` 与测试 `shaper` 探针）。
@@ -953,15 +1105,20 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         glyphs: &[GlyphQuad],
         z_base: u16,
         hit_clip: Option<ClipRect>,
-    ) {
+    ) -> FocusPayload {
         let out = emit_toggle_button_with_glyphs(node, desc, state, control, glyphs);
-        self.merge_output_clipped(out, z_base, hit_clip);
+        self.merge_output_clipped(out, z_base, hit_clip)
     }
 
     /// 以调用方预塑形字形发射框架原生 `Badge`（兼容 `TextCtx` 与测试 `shaper` 探针）。
-    pub fn emit_badge_with_glyphs(&mut self, desc: &BadgeDesc, glyphs: &[GlyphQuad], z_base: u16) {
+    pub fn emit_badge_with_glyphs(
+        &mut self,
+        desc: &BadgeDesc,
+        glyphs: &[GlyphQuad],
+        z_base: u16,
+    ) -> FocusPayload {
         let out = emit_badge(desc, glyphs);
-        self.merge_output(out, z_base);
+        self.merge_output(out, z_base)
     }
 
     /// 以调用方预塑形字形发射框架原生 `TextInput`（兼容 `TextCtx` 与测试 `shaper` 探针）。
@@ -976,9 +1133,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         glyphs: &mut [GlyphQuad],
         z_base: u16,
         hit_clip: Option<ClipRect>,
-    ) {
+    ) -> FocusPayload {
         let out = emit_text_input(node, desc, state, edit, visual, glyphs);
-        self.merge_output_clipped(out, z_base, hit_clip);
+        self.merge_output_clipped(out, z_base, hit_clip)
     }
 
     /// 以调用方预塑形行字形与 DevTools 稳定热区键发射框架原生不透明 `Menu`。
@@ -993,7 +1150,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         rows: &[MenuItemRenderRow<'_>],
         item_keys: &[Option<u64>],
         z_base: u16,
-    ) -> OverlayEntry {
+    ) -> (OverlayEntry, FocusPayload) {
         let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, rows);
         for sub in &mut out.sub_hits {
             for (idx, custom_key) in item_keys.iter().enumerate() {
@@ -1005,8 +1162,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                 }
             }
         }
-        self.merge_output(out, z_base);
-        entry
+        let fp = self.merge_output(out, z_base);
+        (entry, fp)
     }
 
     /// 通过框架原生 [`emit_tooltip`] + 自动软折行发射多行不越框 `Tooltip`。
@@ -1020,7 +1177,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         text: &str,
         z_base: u16,
         mut shape_line: impl FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-    ) -> Option<(Rect, OverlayEntry)> {
+    ) -> Option<(Rect, OverlayEntry, FocusPayload)> {
         if text.is_empty() || bounds.size.x <= 8.0 || bounds.size.y <= 8.0 {
             return None;
         }
@@ -1049,7 +1206,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             .with_max_width(max_bubble_w);
         let layout = desc.layout();
         let (out, entry) = emit_tooltip(node, anchor_node, &desc, ControlState::default());
-        self.merge_output(out, z_base);
+        let fp = self.merge_output(out, z_base);
 
         let text_z = z_base
             .saturating_add(4)
@@ -1082,7 +1239,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                 );
             }
         }
-        Some((layout.outer_rect, entry))
+        Some((layout.outer_rect, entry, fp))
     }
 }
 
@@ -1175,7 +1332,8 @@ mod tests {
         child.overlays.push(ov);
 
         let mut adapter = DevToolsWidgetAdapter::headless(&mut target);
-        adapter.merge_output(child, DEVTOOLS_PANEL_Z_BASE + 20);
+        let focus_payload = adapter.merge_output(child, DEVTOOLS_PANEL_Z_BASE + 20);
+        assert!(focus_payload.is_empty());
 
         assert_eq!(target.payloads.len(), 4);
         assert_eq!(target.clips.len(), 2);
@@ -1220,7 +1378,7 @@ mod tests {
         let mut adapter = DevToolsWidgetAdapter::headless(&mut target);
 
         let btn = ButtonDesc::new(Rect::new(8.0, 8.0, 80.0, 26.0), "Refresh");
-        adapter.emit_button(
+        let _btn_fp = adapter.emit_button(
             0xDEAD_7001_0000_0001,
             &btn,
             ControlState::default(),
@@ -1231,11 +1389,11 @@ mod tests {
         );
 
         let badge = BadgeDesc::new(Rect::new(96.0, 10.0, 50.0, 20.0), "INFO");
-        adapter.emit_badge(&badge, "SW", 10.0, 600, DEVTOOLS_PANEL_Z_BASE + 12);
+        let _badge_fp = adapter.emit_badge(&badge, "SW", 10.0, 600, DEVTOOLS_PANEL_Z_BASE + 12);
 
         let owner = 0xDEAD_7001_0000_0089;
         let bar = ScrollBarDesc::vertical(Rect::new(0.0, 40.0, 200.0, 120.0), 600.0, 20.0);
-        let bar_out = adapter.emit_scrollbar(owner, &bar, DEVTOOLS_PANEL_Z_BASE + 36);
+        let (bar_out, _bar_fp) = adapter.emit_scrollbar(owner, &bar, DEVTOOLS_PANEL_Z_BASE + 36);
         assert!(!bar_out.is_empty());
 
         let has_thumb = target.sub_hits.iter().any(|h| {

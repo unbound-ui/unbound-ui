@@ -18,6 +18,8 @@
 use std::ops::Range;
 
 use unbound_abi::Edges;
+use accesskit::Role;
+use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -640,7 +642,11 @@ pub fn emit_virtual_row(
         primitives,
         payloads,
         hit: None,
-        a11y: None,
+        a11y: Some(
+            A11yNode::new(Role::ListItem, "Virtual row", rect)
+                .selected(selected)
+                .clickable(),
+        ),
         focusable: false,
         ..Default::default()
     }
@@ -770,7 +776,9 @@ mod tests {
             100,
         );
         assert_eq!(output.primitives.len(), 3);
-        assert!(output.a11y.is_none());
+        let a11y = output.a11y.expect("virtual row must emit a11y node");
+        assert_eq!(a11y.role, Role::ListItem);
+        assert!(!a11y.label.is_empty());
     }
 
     #[test]

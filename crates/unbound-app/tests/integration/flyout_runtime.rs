@@ -5,7 +5,7 @@ use core::cell::Cell;
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, AvoidanceSession, DirtyFlags, EventOutcome,
-    FlyoutDesc, FlyoutExtent, FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing,
+    FlyoutDesc, FlyoutExtent, FlyoutPadding, FlyoutScrollBody, FlyoutSizing,
     MAX_FLYOUT_BACKDROP_TIERS, ViewBuilder, collect_backdrops,
 };
 use unbound_gpu::plan_frame_backdrop_stats;
@@ -156,11 +156,7 @@ impl Application for FlyoutTestApp {
         match state.mode {
             FlyoutTestMode::SingleAnchored => {
                 let desc = FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
-                    .with_sizing(FlyoutSizing::fixed_width_auto_height(
-                        240.0,
-                        60.0,
-                        f32::INFINITY,
-                    ))
+                    .with_sizing(FlyoutSizing::fixed_width_auto_height(240.0, 60.0))
                     .with_padding(FlyoutPadding::Comfortable)
                     .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
                 ui.flyout(FLYOUT_A_KEY, desc, |slots| {
@@ -204,14 +200,16 @@ impl Application for FlyoutTestApp {
             }
             FlyoutTestMode::ExclusivePair { open_a, open_b } => {
                 if open_a {
-                    let desc_a = FlyoutDesc::floating(Rect::new(40.0, 100.0, 220.0, 160.0))
+                    let desc_a = FlyoutDesc::floating(Vec2::new(40.0, 100.0), 220.0)
+                        .with_height(FlyoutExtent::fixed(160.0))
                         .with_exclusive_group(GROUP_SIDE);
                     ui.flyout_simple(FLYOUT_A_KEY, desc_a, |body| {
                         body.text_wrapped(31_001, "Panel A", 13.0, 500);
                     });
                 }
                 if open_b {
-                    let desc_b = FlyoutDesc::floating(Rect::new(60.0, 120.0, 220.0, 160.0))
+                    let desc_b = FlyoutDesc::floating(Vec2::new(60.0, 120.0), 220.0)
+                        .with_height(FlyoutExtent::fixed(160.0))
                         .with_exclusive_group(GROUP_SIDE);
                     ui.flyout_simple(FLYOUT_B_KEY, desc_b, |body| {
                         body.text_wrapped(31_002, "Panel B", 13.0, 500);
@@ -219,11 +217,9 @@ impl Application for FlyoutTestApp {
                 }
             }
             FlyoutTestMode::NonOverlappingSiblings => {
-                let desc_a = FlyoutDesc::floating(Rect::new(20.0, 100.0, 220.0, 180.0))
-                    .with_width(FlyoutExtent::fixed(220.0))
+                let desc_a = FlyoutDesc::floating(Vec2::new(20.0, 100.0), 220.0)
                     .with_height(FlyoutExtent::fixed(180.0));
-                let desc_b = FlyoutDesc::floating(Rect::new(460.0, 100.0, 220.0, 180.0))
-                    .with_width(FlyoutExtent::fixed(220.0))
+                let desc_b = FlyoutDesc::floating(Vec2::new(460.0, 100.0), 220.0)
                     .with_height(FlyoutExtent::fixed(180.0));
                 ui.flyout_simple(FLYOUT_A_KEY, desc_a, |body| {
                     body.text_wrapped(32_001, "Left Flyout", 13.0, 500);
@@ -233,9 +229,10 @@ impl Application for FlyoutTestApp {
                 });
             }
             FlyoutTestMode::OverlappingSiblings => {
-                let desc_a = FlyoutDesc::floating(Rect::new(100.0, 100.0, 240.0, 180.0))
-                    .with_placement_rect(Rect::new(100.0, 100.0, 240.0, 180.0));
-                let desc_b = FlyoutDesc::floating(Rect::new(200.0, 140.0, 240.0, 180.0));
+                let desc_a = FlyoutDesc::floating(Vec2::new(100.0, 100.0), 240.0)
+                    .with_height(FlyoutExtent::fixed(180.0));
+                let desc_b = FlyoutDesc::floating(Vec2::new(200.0, 140.0), 240.0)
+                    .with_height(FlyoutExtent::fixed(180.0));
                 ui.flyout_simple(FLYOUT_A_KEY, desc_a, |body| {
                     body.text_wrapped(33_001, "Back Flyout", 13.0, 500);
                 });
@@ -267,8 +264,7 @@ impl Application for FlyoutTestApp {
                     ),
                 ];
                 for (idx, (key, rect, label)) in placements.into_iter().enumerate() {
-                    let desc = FlyoutDesc::floating(rect)
-                        .with_width(FlyoutExtent::fixed(rect.width()))
+                    let desc = FlyoutDesc::floating(rect.origin, rect.width())
                         .with_height(FlyoutExtent::fixed(rect.height()));
                     ui.flyout_simple(key, desc, |body| {
                         body.text_wrapped(34_000 + idx as u64, label, 13.0, 500);
@@ -309,8 +305,7 @@ impl Application for FlyoutTestApp {
                     ),
                 ];
                 for (idx, (key, parent, rect, label)) in chain.into_iter().enumerate() {
-                    let mut desc = FlyoutDesc::floating(rect)
-                        .with_width(FlyoutExtent::fixed(rect.width()))
+                    let mut desc = FlyoutDesc::floating(rect.origin, rect.width())
                         .with_height(FlyoutExtent::fixed(rect.height()));
                     if let Some(p) = parent {
                         desc = desc.with_parent_overlay(p);
@@ -321,7 +316,8 @@ impl Application for FlyoutTestApp {
                 }
             }
             FlyoutTestMode::NativePopupSingle => {
-                let desc = FlyoutDesc::floating(Rect::new(80.0, 80.0, 260.0, 180.0))
+                let desc = FlyoutDesc::floating(Vec2::new(80.0, 80.0), 260.0)
+                    .with_height(FlyoutExtent::fixed(180.0))
                     .with_prefer_native_popup(true);
                 ui.flyout_simple(FLYOUT_A_KEY, desc, |body| {
                     body.text_wrapped(36_001, "Native Popup Host", 13.0, 500);
@@ -332,7 +328,8 @@ impl Application for FlyoutTestApp {
                 dragging_or_resizing,
                 surface_override,
             } => {
-                let mut desc = FlyoutDesc::floating(Rect::new(80.0, 80.0, 260.0, 180.0))
+                let mut desc = FlyoutDesc::floating(Vec2::new(80.0, 80.0), 260.0)
+                    .with_height(FlyoutExtent::fixed(180.0))
                     .with_prefer_native_popup(prefer_native_popup)
                     .with_dragging_or_resizing(dragging_or_resizing);
                 if let Some(override_val) = surface_override {
@@ -343,8 +340,7 @@ impl Application for FlyoutTestApp {
                 });
             }
             FlyoutTestMode::VirtualTenThousandList => {
-                let desc = FlyoutDesc::floating(Rect::new(60.0, 80.0, 320.0, 320.0))
-                    .with_width(FlyoutExtent::fixed(320.0))
+                let desc = FlyoutDesc::floating(Vec2::new(60.0, 80.0), 320.0)
                     .with_height(FlyoutExtent::fixed(320.0))
                     .with_padding(FlyoutPadding::Compact)
                     .with_scroll(FlyoutScrollBody::virtual_fixed_row(
@@ -374,11 +370,11 @@ impl Application for FlyoutTestApp {
                 });
             }
             FlyoutTestMode::AdaptiveAutoAxis => {
-                let desc = FlyoutDesc::floating(Rect::new(24.0, 24.0, 260.0, 180.0))
+                let desc = FlyoutDesc::floating_at(Vec2::new(24.0, 24.0))
                     .with_sizing(
                         FlyoutSizing::default()
-                            .with_width(FlyoutExtent::auto(140.0, 380.0))
-                            .with_height(FlyoutExtent::auto(80.0, f32::INFINITY)),
+                            .with_width(FlyoutExtent::capped(140.0, 380.0))
+                            .with_height(FlyoutExtent::auto(80.0)),
                     )
                     .with_padding(FlyoutPadding::Comfortable)
                     .with_scroll(
@@ -403,8 +399,7 @@ impl Application for FlyoutTestApp {
                 });
             }
             FlyoutTestMode::StackedScrollablePair => {
-                let bottom_desc = FlyoutDesc::floating(Rect::new(80.0, 80.0, 260.0, 220.0))
-                    .with_width(FlyoutExtent::fixed(260.0))
+                let bottom_desc = FlyoutDesc::floating(Vec2::new(80.0, 80.0), 260.0)
                     .with_height(FlyoutExtent::fixed(220.0))
                     .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
                 ui.flyout(FLYOUT_A_KEY, bottom_desc, |slots| {
@@ -421,8 +416,7 @@ impl Application for FlyoutTestApp {
                     });
                 });
 
-                let top_desc = FlyoutDesc::floating(Rect::new(140.0, 120.0, 260.0, 220.0))
-                    .with_width(FlyoutExtent::fixed(260.0))
+                let top_desc = FlyoutDesc::floating(Vec2::new(140.0, 120.0), 260.0)
                     .with_height(FlyoutExtent::fixed(220.0))
                     .with_parent_overlay(FLYOUT_A_KEY)
                     .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
@@ -443,7 +437,7 @@ impl Application for FlyoutTestApp {
             FlyoutTestMode::TwoColumnAdaptiveNone => {
                 let desc = FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
                     .with_width(FlyoutExtent::fixed(520.0))
-                    .with_height(FlyoutExtent::auto(80.0, f32::INFINITY))
+                    .with_height(FlyoutExtent::auto(80.0))
                     .with_padding(FlyoutPadding::None)
                     .with_scroll(FlyoutScrollBody::None);
                 ui.flyout(FLYOUT_A_KEY, desc, |slots| {
@@ -492,8 +486,8 @@ impl Application for FlyoutTestApp {
                 let desc = FlyoutDesc::anchored(ANCHOR_KEY, state.side_placement)
                     .with_sizing(
                         FlyoutSizing::default()
-                            .with_width(FlyoutExtent::auto(120.0, 420.0))
-                            .with_height(FlyoutExtent::auto(60.0, f32::INFINITY)),
+                            .with_width(FlyoutExtent::capped(120.0, 420.0))
+                            .with_height(FlyoutExtent::auto(60.0)),
                     )
                     .with_padding(FlyoutPadding::Comfortable)
                     .with_scroll(
@@ -527,17 +521,6 @@ impl Application for FlyoutTestApp {
                 });
             }
         }
-    }
-}
-
-trait FlyoutDescExt {
-    fn with_placement_rect(self, rect: Rect) -> Self;
-}
-
-impl FlyoutDescExt for FlyoutDesc {
-    fn with_placement_rect(mut self, rect: Rect) -> Self {
-        self.placement = FlyoutPlacement::Floating { desired_rect: rect };
-        self
     }
 }
 
@@ -2084,7 +2067,7 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
             .auto_focus_on_open
     );
     assert!(
-        !FlyoutDesc::floating(Rect::new(0.0, 0.0, 120.0, 60.0))
+        !FlyoutDesc::floating(Vec2::ZERO, 120.0)
             .with_kind(OverlayKind::WindowOverlay)
             .auto_focus_on_open
     );
@@ -2215,7 +2198,8 @@ fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_fo
                     FocusCase::WindowOverlay => {
                         ui.flyout_simple(
                             FLYOUT_KEY,
-                            FlyoutDesc::floating(Rect::new(240.0, 240.0, 180.0, 80.0))
+                            FlyoutDesc::floating(Vec2::new(240.0, 240.0), 180.0)
+                                .with_height(FlyoutExtent::fixed(80.0))
                                 .with_kind(OverlayKind::WindowOverlay),
                             |body| {
                                 body.button(
@@ -2477,4 +2461,441 @@ fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
     rt.invalidate();
     let _ = rt.frame(0.016);
     assert_eq!(rt.context().focused_raw(), Some(ADDR_KEY));
+}
+
+#[test]
+fn flyout_three_tier_viewport_height_contract() {
+    const ROOT_KEY: u64 = 0x1575_0001;
+    const ANCHOR_KEY_LOCAL: u64 = 0x1575_0002;
+    const FLYOUT_KEY: u64 = 0x1575_0003;
+
+    struct TierState {
+        row_count: usize,
+    }
+
+    struct TierApp;
+    impl Application for TierApp {
+        type State = TierState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            TierState { row_count: 3 }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0)),
+                |_| {},
+            );
+            ui.container(
+                ANCHOR_KEY_LOCAL,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(40.0, 40.0, 120.0, 32.0),
+                |_| {},
+            );
+            let desc = FlyoutDesc::anchored(ANCHOR_KEY_LOCAL, Placement::BottomStart)
+                .with_sizing(FlyoutSizing::fixed_width_auto_height(280.0, 60.0))
+                .with_padding(FlyoutPadding::Comfortable)
+                .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
+            ui.flyout(FLYOUT_KEY, desc, |slots| {
+                slots.body(|body| {
+                    for idx in 0..state.row_count {
+                        body.container(
+                            0x1575_1000 + idx as u64,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(36.0)),
+                            |_| {},
+                        );
+                    }
+                });
+            });
+        }
+    }
+
+    // 1. 短内容 + 高窗（1920x1080）：紧贴内容自然高度，不虚撑留白，不激活滚动条。
+    let mut tall_rt = AppRuntime::new(TierApp, Vec2::new(1920.0, 1080.0));
+    tall_rt.state_mut().row_count = 3;
+    tall_rt.invalidate();
+    let _ = tall_rt.frame(0.016);
+
+    let short_bounds = tall_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("short flyout entry")
+        .bounds;
+    assert!(
+        short_bounds.height() < 260.0,
+        "short content in tall viewport must hug content tightly, got height={}",
+        short_bounds.height()
+    );
+    let short_scroll = tall_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("short flyout scroll area")
+        .clone();
+    assert!(
+        short_scroll.content_size.y <= short_scroll.viewport.height() + 0.5,
+        "short content must not overflow vertically: content={} viewport={}",
+        short_scroll.content_size.y,
+        short_scroll.viewport.height()
+    );
+    assert!(
+        tall_rt
+            .scrollbar_thumb_rect(short_scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "short content must not activate vertical scrollbar thumb"
+    );
+
+    // 2. 长内容 + 高窗（1920x1080）：突破旧 600dp 经验上限伸展至安全区并激活按需滚动条。
+    tall_rt.state_mut().row_count = 40;
+    tall_rt.invalidate();
+    let _ = tall_rt.frame(0.016);
+
+    let long_tall_bounds = tall_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("long tall flyout entry")
+        .bounds;
+    assert!(
+        long_tall_bounds.height() > 600.0,
+        "long content in 1920x1080 must expand past 600dp, got height={}",
+        long_tall_bounds.height()
+    );
+    assert!(
+        long_tall_bounds.max().y <= 1080.0 - 8.0 + 0.5,
+        "long flyout must stay within bottom safe margin, got max.y={}",
+        long_tall_bounds.max().y
+    );
+    let long_tall_scroll = tall_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("long tall flyout scroll area")
+        .clone();
+    assert!(
+        long_tall_scroll.content_size.y > long_tall_scroll.viewport.height() + 1.0,
+        "long content exceeding safe viewport must trigger vertical overflow"
+    );
+    assert!(
+        tall_rt
+            .scrollbar_thumb_rect(long_tall_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "long content exceeding safe viewport must activate vertical scrollbar thumb"
+    );
+
+    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出，并自动激活按需滚动条。
+    let mut short_rt = AppRuntime::new(TierApp, Vec2::new(1280.0, 360.0));
+    short_rt.state_mut().row_count = 40;
+    short_rt.invalidate();
+    let _ = short_rt.frame(0.016);
+
+    let long_short_bounds = short_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("long short flyout entry")
+        .bounds;
+    assert!(
+        long_short_bounds.origin.y >= 8.0 - 0.5 && long_short_bounds.max().y <= 360.0 - 8.0 + 0.5,
+        "short viewport flyout must stay inside safe margins, got {long_short_bounds:?}"
+    );
+    let long_short_scroll = short_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("long short flyout scroll area")
+        .clone();
+    assert!(
+        short_rt
+            .scrollbar_thumb_rect(long_short_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "long content in short viewport must activate vertical scrollbar thumb"
+    );
+}
+
+#[test]
+fn flyout_floating_defaults_to_adaptive_height_without_silent_fixed_cap() {
+    const FLYOUT_KEY: u64 = 0x1575_0011;
+
+    struct FloatingAdaptiveState {
+        rows: usize,
+    }
+
+    struct FloatingAdaptiveApp;
+    impl Application for FloatingAdaptiveApp {
+        type State = FloatingAdaptiveState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            FloatingAdaptiveState { rows: 2 }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 仅提供位置与宽度：高度自动保持 Auto 无显式上限。
+            let desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 280.0)
+                .with_padding(FlyoutPadding::Comfortable)
+                .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
+            ui.flyout(FLYOUT_KEY, desc, |slots| {
+                slots.body(|body| {
+                    for idx in 0..state.rows {
+                        body.container(
+                            0x1575_2000 + idx as u64,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(36.0)),
+                            |_| {},
+                        );
+                    }
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(FloatingAdaptiveApp, Vec2::new(1920.0, 1080.0));
+    rt.state_mut().rows = 2;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let short_h = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("short floating entry")
+        .bounds
+        .height();
+    assert!(
+        short_h < 200.0,
+        "floating flyout must hug short content, got {short_h}"
+    );
+
+    rt.state_mut().rows = 30;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let tall_bounds = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("tall floating entry")
+        .bounds;
+    assert!(
+        tall_bounds.height() > 600.0,
+        "floating flyout must expand past 600dp in tall viewport, got {}",
+        tall_bounds.height()
+    );
+    assert!(
+        tall_bounds.max().y <= 1080.0 - 8.0 + 0.5,
+        "floating flyout must respect viewport safe margin, got max.y={}",
+        tall_bounds.max().y
+    );
+}
+
+#[test]
+fn flyout_body_virtual_first_frame_uses_safe_viewport_instead_of_360dp_cap() {
+    const FLYOUT_KEY: u64 = 0x1575_0021;
+
+    struct VirtualFirstFrameState {
+        first_frame_visible_count: Cell<usize>,
+    }
+
+    struct VirtualFirstFrameApp;
+    impl Application for VirtualFirstFrameApp {
+        type State = VirtualFirstFrameState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            VirtualFirstFrameState {
+                first_frame_visible_count: Cell::new(0),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
+                .with_padding(FlyoutPadding::Compact)
+                .with_scroll(FlyoutScrollBody::virtual_fixed_row(
+                    32.0,
+                    100,
+                    ScrollPersistence::Ephemeral,
+                ));
+            ui.flyout(FLYOUT_KEY, desc, |slots| {
+                slots.body_virtual(|body, window| {
+                    state
+                        .first_frame_visible_count
+                        .set(window.end_visible.saturating_sub(window.first_visible));
+                    for row_idx in window.first_visible..window.end_visible {
+                        body.container(
+                            0x1575_3000 + row_idx as u64,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(window.row_height)),
+                            |_| {},
+                        );
+                    }
+                });
+            });
+        }
+    }
+
+    // 1920x1080 视口下，若首帧仍被硬编码 360dp 截断则仅渲染 ~13 行（360/32 + overscan）；
+    // 修复后按安全区高度（1064dp）估算，首帧可见切片行数必然显著高于 25 行。
+    let mut rt = AppRuntime::new(VirtualFirstFrameApp, Vec2::new(1920.0, 1080.0));
+    let _ = rt.frame(0.016);
+    let visible_rows = rt.state().first_frame_visible_count.get();
+    assert!(
+        visible_rows >= 25,
+        "first-frame virtual window in 1920x1080 must follow safe viewport height instead of 360dp cap, got {visible_rows} rows"
+    );
+}
+
+#[test]
+fn flyout_anchored_exclusion_zone_has_no_double_safe_margin_subtraction() {
+    const ANCHOR_KEY_LOCAL: u64 = 0x1575_0031;
+    const FLYOUT_KEY: u64 = 0x1575_0032;
+
+    struct ExclMarginState {
+        top_bar: bool,
+    }
+
+    struct ExclMarginApp;
+    impl Application for ExclMarginApp {
+        type State = ExclMarginState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ExclMarginState { top_bar: false }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let (anchor_rect, placement) = if state.top_bar {
+                // 顶部 48dp 贴边排除区（gap=6dp -> 顶安全边界应为 54.0，而非双重扣减后的 62.0）。
+                ui.register_avoidance_exclusion_zone(
+                    ExclusionZone::new(Rect::new(0.0, 0.0, 1280.0, 48.0)).with_gap(6.0),
+                );
+                (Rect::new(40.0, 650.0, 120.0, 32.0), Placement::TopStart)
+            } else {
+                // 底部 60dp 贴边排除区（y=660..720，gap=8dp -> 底安全边界应为 652.0，而非双重扣减后的 644.0）。
+                ui.register_avoidance_exclusion_zone(
+                    ExclusionZone::new(Rect::new(0.0, 660.0, 1280.0, 60.0)).with_gap(8.0),
+                );
+                (Rect::new(40.0, 40.0, 120.0, 32.0), Placement::BottomStart)
+            };
+
+            ui.container(
+                ANCHOR_KEY_LOCAL,
+                RawNodeDesc::container().absolute().bounds(
+                    anchor_rect.origin.x,
+                    anchor_rect.origin.y,
+                    anchor_rect.width(),
+                    anchor_rect.height(),
+                ),
+                |_| {},
+            );
+
+            let desc = FlyoutDesc::anchored(ANCHOR_KEY_LOCAL, placement)
+                .with_sizing(FlyoutSizing::fixed_width_auto_height(260.0, 60.0))
+                .with_safe_margin(8.0)
+                .with_padding(FlyoutPadding::Comfortable)
+                .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral));
+            ui.flyout(FLYOUT_KEY, desc, |slots| {
+                slots.body(|body| {
+                    for idx in 0..30u64 {
+                        body.container(
+                            0x1575_4000 + idx,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(36.0)),
+                            |_| {},
+                        );
+                    }
+                });
+            });
+        }
+    }
+
+    // 1. 底部贴边排除区场景：底边精准贴齐 652.0（660 - 8），绝不再额外扣减 8dp 至 644.0。
+    let mut rt = AppRuntime::new(ExclMarginApp, Vec2::new(1280.0, 720.0));
+    rt.state_mut().top_bar = false;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+
+    let bottom_bounds = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("bottom exclusion flyout entry")
+        .bounds;
+    assert!(
+        (bottom_bounds.max().y - 652.0).abs() <= 1.0,
+        "bottom exclusion edge must be 652.0 without double margin subtraction, got max.y={}",
+        bottom_bounds.max().y
+    );
+
+    // 2. 顶部贴边排除区场景：顶边精准贴齐 54.0（48 + 6），绝不再额外扣减 8dp 至 62.0。
+    rt.state_mut().top_bar = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+
+    let top_bounds = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_KEY)
+        .expect("top exclusion flyout entry")
+        .bounds;
+    assert!(
+        (top_bounds.origin.y - 54.0).abs() <= 1.0,
+        "top exclusion edge must be 54.0 without double margin subtraction, got origin.y={}",
+        top_bounds.origin.y
+    );
 }

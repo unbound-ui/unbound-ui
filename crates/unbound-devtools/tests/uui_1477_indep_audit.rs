@@ -123,6 +123,7 @@ fn make_style_snapshot() -> DevToolsSnapshot {
             box_model: BoxModelMetrics::default(),
             style_groups,
             a11y: None,
+            missing_a11y_reason: None,
             primitive_count: 2,
             exploded_layer: 0,
             z_band: unbound_devtools::ExplodedZBand::default(),

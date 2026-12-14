@@ -342,9 +342,19 @@ pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput
         || "In progress".to_owned(),
         |value| format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0),
     );
-    let mut a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect);
-    a11y.value = value;
-    a11y.description = "Progress".to_owned();
+    let a11y_label = if desc.label.is_empty() {
+        "Progress".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::ProgressIndicator, a11y_label, desc.rect)
+        .with_value(value)
+        .with_description("Progress");
+    if let Some(progress) = desc.value {
+        a11y = a11y
+            .with_numeric_value(f64::from(progress.clamp(0.0, 1.0) * 100.0))
+            .with_numeric_range(0.0, 100.0, None);
+    }
 
     WidgetOutput {
         primitives,

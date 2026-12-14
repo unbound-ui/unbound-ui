@@ -67,6 +67,30 @@ impl ImageAssetResolver for ProbeImageResolver {
     }
 }
 
+/// 纯装饰/底绘视觉原语模块白名单（单一真相源，供无障碍覆盖率静态门禁消费）。
+///
+/// 这些模块仅承担遮罩、背景纹理、网格参考线、标尺、占位骨架或底层绘制辅助，
+/// 不承载独立交互语义，因此不强行产出空壳 `Role::Group` 无障碍节点。
+pub const DECORATIVE_PRIMITIVE_MODULES: &[&str] = &[
+    "docking_overlay",
+    "drag_hud",
+    "draw_list",
+    "icon_renderer",
+    "marquee",
+    "procedural_grid",
+    "ruler",
+    "skeleton",
+    "slot_fixture",
+    "surface_fill",
+    "tiling",
+];
+
+/// 判断指定模块名是否登记在纯装饰/底绘视觉原语白名单内。
+#[must_use]
+pub fn is_decorative_primitive_module(module: &str) -> bool {
+    DECORATIVE_PRIMITIVE_MODULES.contains(&module)
+}
+
 /// 标准探针矩形，尺寸充裕且高于最小目标尺寸。
 const RECT: Rect = Rect::new(40.0, 40.0, 220.0, 36.0);
 
@@ -1434,22 +1458,6 @@ where
                 12.5,
             );
             push_glyphs(&mut out, &body_g, Token::TEXT_SECONDARY, 12);
-            let preview_zone = Rect::new(
-                rect.origin.x + rect.size.x * 0.58,
-                rect.origin.y + 34.0,
-                (rect.size.x * 0.42 - 6.0).max(24.0),
-                (rect.size.y - 40.0).max(16.0),
-            );
-            let preview = crate::dock::emit_dock_preview(
-                crate::dock::DockHover {
-                    target: 0,
-                    zone: crate::dock::DockZone::Right,
-                    preview: preview_zone,
-                },
-                DockTokens::standard(),
-                12,
-            );
-            merge_output(&mut out, preview);
             out
         }
         WidgetCatalogId::SplitView => {
@@ -1780,14 +1788,18 @@ where
             crate::number_input::emit_number_input(node, &desc, &number, state, &mut glyphs)
         }
         WidgetCatalogId::Overlay => {
-            // 通过真实 `place_anchored_popup` 计算浮层堆叠并在舞台中可视化锚点与弹出层关系。
+            // 通过真实 `place_adaptive_popup` 计算浮层堆叠并在舞台中可视化锚点与弹出层关系。
             let anchor_r = Rect::new(o.x + 12.0, o.y + 8.0, 132.0, 30.0);
-            let placed = crate::overlay::place_anchored_popup(
+            let popup_sz = Vec2::new(220.0_f32.min(rect.size.x), 56.0);
+            let placed = crate::overlay::place_adaptive_popup(
                 anchor_r,
-                Vec2::new(220.0_f32.min(rect.size.x), 56.0),
+                popup_sz,
+                popup_sz,
                 rect,
                 crate::overlay::Placement::BottomStart,
-            );
+                crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
+            )
+            .rect;
             let mut out = WidgetOutput::default();
             out.primitives.push(crate::primitive::outlined(
                 anchor_r,
@@ -5137,6 +5149,15 @@ where
             let desc = crate::shortcut_hint::ShortcutHintDesc::default_parity(rect);
             crate::shortcut_hint::emit_shortcut_hint_with_shaper(node, &desc, state, &mut shape)
         }
+        WidgetCatalogId::CornerPreview => {
+            let settings = unbound_theme::CornerSettings {
+                preset: unbound_theme::CornerPreset::XiaomiAlive,
+                radius_scale: unbound_theme::CornerRadiusScale::Standard,
+                custom_n: 3.0,
+            };
+            let desc = crate::corner_preview::CornerPreviewDesc::new(settings);
+            crate::corner_preview::emit_corner_preview(&desc, rect)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
@@ -5377,6 +5398,32 @@ mod interactive_tests {
                 "{id:?} must expose a fallback hit region for showcase interaction"
             );
         }
+    }
+
+    #[test]
+    fn decorative_primitive_whitelist_contains_exact_eleven_sorted_modules() {
+        assert_eq!(DECORATIVE_PRIMITIVE_MODULES.len(), 11);
+        assert!(DECORATIVE_PRIMITIVE_MODULES.windows(2).all(|w| w[0] < w[1]));
+        for module in [
+            "docking_overlay",
+            "drag_hud",
+            "draw_list",
+            "icon_renderer",
+            "marquee",
+            "procedural_grid",
+            "ruler",
+            "skeleton",
+            "slot_fixture",
+            "surface_fill",
+            "tiling",
+        ] {
+            assert!(
+                is_decorative_primitive_module(module),
+                "expected {module} in DECORATIVE_PRIMITIVE_MODULES"
+            );
+        }
+        assert!(!is_decorative_primitive_module("tree_view"));
+        assert!(!is_decorative_primitive_module("code_editor"));
     }
 
     #[test]

@@ -227,7 +227,7 @@ pub fn emit_map_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Region, desc.location_label.clone(), desc.rect).disabled(disabled),
+            A11yNode::new(Role::Region, if desc.location_label.trim().is_empty() { "Map".to_owned() } else { desc.location_label.clone() }, desc.rect).with_focusable(!disabled).disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

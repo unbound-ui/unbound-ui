@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::{DurationToken, EasingToken, MotionPolicy, MotionToken};
+use unbound_anim::{CubicBezier, DurationToken, EasingToken, MotionPolicy, MotionToken};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -311,8 +311,8 @@ pub fn emit_frame_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 const SLIDE_OFFSET_DP: f32 = 56.0;
 /// 双轨左右滑动转场的退场反方向水平微移（逻辑像素）。
 const EXIT_SLIDE_OFFSET_DP: f32 = 28.0;
-/// 上下滑动转场的默认入场垂直位移（逻辑像素）。
-const VERTICAL_SLIDE_OFFSET_DP: f32 = 28.0;
+/// 上下滑动转场的默认入场垂直位移（逻辑像素，与 `ENTRANCE_OFFSET_Y_DP` 收紧对齐为 `20.0`）。
+const VERTICAL_SLIDE_OFFSET_DP: f32 = 20.0;
 /// 双轨上下滑动转场的退场反方向垂直微移（逻辑像素）。
 const EXIT_VERTICAL_OFFSET_DP: f32 = 14.0;
 /// 钻入/钻出转场的默认水平微移量（逻辑像素）。
@@ -333,16 +333,24 @@ const ENTRANCE_OFFSET_Y_DP: f32 = 20.0;
 const EXIT_ENTRANCE_OFFSET_Y_DP: f32 = 10.0;
 /// 入场透明度在前 65% 转场时长内完成淡入至 `1.0`，避免后半段发虚。
 const OPACITY_FADE_PORTION: f32 = 0.65;
+/// 页面/标签平滑减速入场曲线（`CubicBezier(0.0, 0.0, 0.2, 1.0)`）：
+/// 在 200ms 转场首帧（16ms，`t = 0.08`）推进约 `25.6%`，避免陡峭悬崖跳变与末段爬行。
+const SMOOTH_PAGE_DECELERATE: CubicBezier = CubicBezier {
+    x1: 0.0,
+    y1: 0.0,
+    x2: 0.2,
+    y2: 1.0,
+};
 
-/// 页面内容切换的双轨转场模式。
+/// 页面内容切换的转场模式（默认 [`TransitionMode::SingleEnter`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransitionMode {
-    /// 单页入场：仅构建与渲染当前激活页并执行方向入场，供重型 GPU 视图或退场页不可渲染时使用。
-    SingleEnter,
-    /// 双页同框滑出翻页：退场旧页向反方向微移并快速淡出，入场新页从目标方向滑入。
+    /// 单页入场（默认）：仅构建与渲染当前激活页并执行方向入场，无退场页叠影并守住帧预算。
     #[default]
+    SingleEnter,
+    /// 双页同框滑出翻页（显式 opt-in）：退场旧页向反方向微移并快速淡出，入场新页从目标方向滑入。
     DualSlide,
-    /// 纯交叉淡入淡出：旧页原地淡出、新页原地淡入，适用于纯淡变与加载态到真实内容衔接。
+    /// 纯交叉淡入淡出（显式 opt-in）：旧页原地淡出、新页原地淡入，适用于纯淡变与加载态到真实内容衔接。
     CrossFade,
 }
 
@@ -533,7 +541,7 @@ pub struct PageTransitionFrame {
 }
 
 /// Win11 双轨页面转场状态机：追踪入场/退场路由、转场模式与全局 [`MotionPolicy`]，静止时零重绘开销。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageTransitionState {
     active_route_id: u64,
     outgoing_route_id: Option<u64>,
@@ -546,14 +554,14 @@ pub struct PageTransitionState {
 }
 
 impl PageTransitionState {
-    /// 以初始路由标识创建静止状态的页面转场控制器（默认 [`TransitionMode::DualSlide`] 与常速 [`MotionPolicy`]）。
+    /// 以初始路由标识创建静止状态的页面转场控制器（默认 [`TransitionMode::SingleEnter`] 与常速 [`MotionPolicy`]）。
     #[must_use]
     pub const fn new(initial_route_id: u64) -> Self {
         Self {
             active_route_id: initial_route_id,
             outgoing_route_id: None,
             outgoing_renderable: false,
-            mode: TransitionMode::DualSlide,
+            mode: TransitionMode::SingleEnter,
             transition: NavigationTransitionInfo::Suppress,
             elapsed_s: 0.0,
             duration_s: 0.0,
@@ -706,7 +714,14 @@ impl PageTransitionState {
         }
         let t = self.progress();
         let easing = self.transition.easing_token();
-        let eased = easing.sample(t).clamp(0.0, 1.0);
+        let eased = match self.transition {
+            NavigationTransitionInfo::SlideFromRight
+            | NavigationTransitionInfo::SlideFromLeft
+            | NavigationTransitionInfo::SlideFromBottom
+            | NavigationTransitionInfo::SlideFromTop
+            | NavigationTransitionInfo::Entrance => SMOOTH_PAGE_DECELERATE.sample(t).clamp(0.0, 1.0),
+            _ => easing.sample(t).clamp(0.0, 1.0),
+        };
 
         if self.effective_mode() == TransitionMode::CrossFade {
             return PageTransitionTransform {
@@ -720,7 +735,16 @@ impl PageTransitionState {
 
         let remaining = 1.0 - eased;
         let alpha_t = (t / OPACITY_FADE_PORTION).clamp(0.0, 1.0);
-        let opacity = easing.sample(alpha_t).clamp(0.0, 1.0);
+        let opacity = match self.transition {
+            NavigationTransitionInfo::SlideFromRight
+            | NavigationTransitionInfo::SlideFromLeft
+            | NavigationTransitionInfo::SlideFromBottom
+            | NavigationTransitionInfo::SlideFromTop
+            | NavigationTransitionInfo::Entrance => {
+                SMOOTH_PAGE_DECELERATE.sample(alpha_t).clamp(0.0, 1.0)
+            }
+            _ => easing.sample(alpha_t).clamp(0.0, 1.0),
+        };
 
         let (offset_x, offset_y, scale) = match self.transition {
             NavigationTransitionInfo::SlideFromRight => (SLIDE_OFFSET_DP * remaining, 0.0, 1.0),
@@ -1057,16 +1081,14 @@ mod tests {
 
     #[test]
     fn single_enter_and_cross_fade_produce_expected_transforms() {
+        assert_eq!(TransitionMode::default(), TransitionMode::SingleEnter);
         let mut state = PageTransitionState::new(1);
-        state.navigate_with_mode(
-            2,
-            NavigationTransitionInfo::SlideFromBottom,
-            TransitionMode::SingleEnter,
-            true,
-        );
+        assert_eq!(state.mode(), TransitionMode::SingleEnter);
+        state.navigate(2, NavigationTransitionInfo::SlideFromBottom);
         assert_eq!(state.effective_mode(), TransitionMode::SingleEnter);
+        assert_eq!(state.outgoing_route_id(), None);
         assert!(state.outgoing_transform().is_none());
-        assert!(state.current_transform().offset_y > 0.0);
+        assert!((state.current_transform().offset_y - 20.0).abs() < 1e-4);
 
         state.navigate_with_mode(
             3,
@@ -1113,5 +1135,20 @@ mod tests {
         assert!(!slow.is_animating());
         assert!(slow.outgoing_route_id().is_none());
         assert_eq!(slow.current_transform(), PageTransitionTransform::identity());
+    }
+
+    #[test]
+    fn slide_and_entrance_curve_avoids_first_frame_cliff_jump() {
+        let mut state = PageTransitionState::new(1);
+        state.navigate(2, NavigationTransitionInfo::SlideFromRight);
+        let initial_offset = state.current_transform().offset_x;
+        // 推进约 1 帧（16ms / 200ms = 0.08）：平滑减速曲线进度应落在 20%..=30% 区间。
+        assert!(state.tick(DurationToken::PageSlide.secs() * 0.08));
+        let after_one_frame = state.current_transform().offset_x;
+        let moved_ratio = 1.0 - (after_one_frame / initial_offset);
+        assert!(
+            (0.20..=0.30).contains(&moved_ratio),
+            "expected smooth first-frame progress in 0.20..=0.30, got {moved_ratio:.4}"
+        );
     }
 }

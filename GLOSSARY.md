@@ -608,7 +608,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：扁平单标签栈、常驻活体页面缓存
 
 **结构化幽灵窗用途（GhostPurpose）**：
-多窗配置中用于显式区分框架拖拽代理（`DragProxy`，按 ADR-0105 服务于跨窗口数据/元素拖拽）与宿主自定义幽灵窗（`Custom`）的强类型枚举，取代易冲突的标题字符串前缀路由；历史枚举值 `TearOutPreview` 已由 ADR-0054 与 ADR-0067 废除，工作区标签拖出统一直接生成或移动 100% 不透明真窗（`DetachedLiveWindow`）。
+多窗配置中用于显式区分框架跨窗元素拖拽代理（`DragProxy`，按 ADR-0105 服务于跨窗口数据/元素拖拽）与宿主自定义幽灵窗（`Custom`）的强类型枚举，取代易冲突的标题字符串前缀路由；历史枚举值 `TearOutPreview` 已由 ADR-0054、ADR-0067 与 Spec #1448 废除清退，工作区标签拖出统一直接生成或移动 100% 不透明真窗（`DetachedLiveWindow`）。
 *避免使用*：标题前缀分流、无类型 Ghost 窗、空壳轮廓框代替真窗、`TearOutPreview` 幽灵预览窗
 
 **单标签拖出升级整窗移动（UpgradeToWindowMove）**：
@@ -888,7 +888,7 @@ GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Tr
 *避免使用*：拆窗瞬间强抢焦点导致失捕脱手、跨 HWND 强行转交捕获
 
 **试停期隐藏复用（Trial-Dock Hide-and-Reuse）**：
-单次拖拽生命周期内，拆出临时窗与单标签源窗在被实时试停靠吸回目标窗口期间仅隐藏挂起复用而不销毁图形交换链，指针移出目标窗时即刻复显，直至最终提交或取消后再统一清理回收；期间的试停变更与取消回滚不污染撤销栈与关闭标签历史。
+单次拖拽生命周期内，拆出临时窗、单标签源窗以及整窗（含多标签与分屏）在被实时试停靠吸回目标窗口期间仅隐藏挂起复用而不销毁图形交换链，指针移出目标窗 `12dp` 滞回带时即刻复显，直至最终提交或取消后再统一按单窗围栏异步回收；期间的试停变更与取消回滚不污染撤销栈与关闭标签历史。
 *避免使用*：单次拖拽内反复创建与销毁原生窗口、试停期间即刻销毁源窗
 
 **标签栏槽位精确合并（Tab-Bar Slot Merge）**：
@@ -1086,11 +1086,27 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079。`unbound-ui` 框架内置的 Win11 Fluent 2 风格模块化应用设置系统，由五层协同构成：
+定义于 ADR-0079 与 ADR-0114。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
-- **设置模块注册表（SettingsRegistry）**：默认装配外观与颜色、背景与材质、显示与字体、语言与区域、动效与辅助五大内置模块并开启全局双语设置搜索（`SettingsSearchIndex`），允许下游应用自由裁剪内置模块、注册自定义业务模块或向内置模块注入行级插槽。
-- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器仅由 `unbound-ui` 高层门面按需提供。
+- **设置模块注册表（SettingsRegistry）**：默认平铺装配 8 大内置模块（外观与颜色 `Appearance`、背景与材质 `Background`、显示与字体 `Display`、语言与区域 `Language`、动效与辅助 `Motion`、网络与代理 `Network`、软件更新 `Updates`、提示与行为 `PromptsAndBehavior`）并开启全语种全局设置搜索（`SettingsSearchIndex`，配合标准 `InputDropdown` 浮层与可选全页搜索视图）；支持侧栏轻量分组头、置底固定布局（`SettingsModulePlacement::PinnedBottom`）、模块徽标（`SettingsBadge`）、自由裁剪内置模块、注册自定义业务模块与复合模块。
+- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器（如 `JsonSettingsStore`）仅由 `unbound-ui` 高层门面按需提供，与声明式渲染解耦。
+
+**多语种本地化文本（`LocalizedText`）**：
+面向 5 语种内置 `Locale`（`EnUs` / `ZhCn` / `ZhTw` / `JaJp` / `KoKr`）及扩展语种的纯数据本地化值类型，必含英文回退与多语种映射表，统一承载设置模块、设置项与侧栏分组头文案，并直接供 `SettingsSearchIndex` 执行跨语种全局检索；配合 `SettingsViewConfig::strings_override` 支持宿主覆写自定义文案。
+*避免使用*：硬编码中英双语字段、在渲染钩子中覆写多语种标题导致搜索脱离索引
+
+**复合设置模块（Composite Settings Module / `SettingsModuleKind::Composite`）**：
+将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续吸顶预览、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。
+*避免使用*：绕开 `render_settings_view` 散调内置卡片函数拼装自定义页面、仅靠侧栏折叠组拆散单页连续阅读体验
+
+**语义扩展插槽（Semantic Extension Slot / `SettingsExtensionSlot`）**：
+编译期受控的对称结构化扩展位点枚举，覆盖内容区固定顶栏（`ContentTopBanner`）、内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），并与 `SettingsRenderHooks` 的 `render_overlays`、`subpage_title`、`render_subpage`、`module_badge` 共同组成完备扩展闭环。
+*避免使用*：无位点约束的旧版兜底钩子 `render_module_extra`、侵入框架内部源码追加业务卡片
+
+**全出血设置宿主契约（Full-Bleed Settings Host Contract）**：
+宿主应用挂载统一设置中心时必须遵守的布局红线：外层容器须以零内边距、零冗余页头全出血承载 `render_settings_view`；已具备外层主导航栏（`NavigationView` / `NavigationShell`）的宿主切入设置页时必须将外层主导航折叠为紧凑图标轨，由设置中心独占唯一展开侧栏（支持 `Transparent` / `NavBg` 材质与响应式汉堡抽屉），严禁双宽侧栏并排与双标题叠层。
+*避免使用*：双宽侧栏并排、在设置中心外再套冗余标题头与内边距边框、保留命令式遗留设置视图
 
 **语义化设置容器族（Semantic Settings Container Family）**：
 按交互职责与视觉层级划分的一组标准设置布局原语，涵盖钻入卡、静态承载卡、折叠展开卡、开关钻入复合卡、三点菜单列表卡与分节容器，统一封装卡片几何、内部分隔与对齐契约。
@@ -1227,12 +1243,20 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 ## 统一浮层与分层自动避让
 
 **弹出浮层（`Flyout`）**：
-锚定于触发控件或视口区域的非模态瞬态交互浮层，可承载富内容、列表或操作表单，并在视口空间不足时自动翻转、适配尺寸与触发轻关闭；其声明式滚动主体（`FlyoutScrollBody::Scrollable`）支持按 `ScrollAxis`（默认 `Vertical`，可选 `Horizontal` / `Both`）配置滚动轴，配合 `FlyoutExtent::Auto` 在宽或高任一维度超出安全区时按溢出维度自动激活对应方向按需滚动条，短/窄内容下紧贴收缩且不截断内容。它区别于阻塞主窗口交互的模态对话框（`Modal`）与纯展示且鼠标穿透的工具提示（`ToolTip`）。
-*避免使用*：手写绝对定位弹窗、非模态 Dialog、仅支持单一纵向滚动的硬编码浮层滚动区
+锚定于触发控件或视口区域的非模态瞬态交互浮层，可承载富内容、列表或操作表单，并通过 `place_adaptive_popup` 在视口安全区（扣除 `ExclusionZone` 且不双重扣减 `safe_margin`）内自动翻转、自适应伸展/收缩与触发轻关闭；其尺寸由类型防呆枚举 `FlyoutExtent::{Auto { min }, Capped { min, max }, Fixed(f32)}` 声明（默认 `Auto { min }` 无显式经验像素上限），配合 `FlyoutScrollBody::Scrollable` 的 `ScrollAxis`（默认 `Vertical`，可选 `Horizontal` / `Both`）在宽或高任一维度超出安全区时按溢出维度自动激活按需滚动条，短/窄内容下紧贴收缩且不截断内容。它区别于阻塞主窗口交互的模态对话框（`Modal`）与纯展示且鼠标穿透的工具提示（`ToolTip`）。
+*避免使用*：手写绝对定位弹窗、非模态 Dialog、仅支持单一纵向滚动或硬编码经验像素高度上限的浮层
+
+**弹窗自适应高度契约（Adaptive Popup Height Contract）**：
+按 ADR-0106 在全框架弹层与模态框统一执行的垂直高度单一真源约束：除固有几何控件与显式 `FlyoutExtent::Capped` / `Fixed`、`StandardModal::fixed_size` 外，垂直最大高度唯一来源于当前视口扣除安全边距与 `ExclusionZone` 后的可用高度，严禁在控件或宿主中写死经验像素上限（`*_MAX_HEIGHT`）或固定行数封顶；所有锚定弹层统一经 `place_adaptive_popup` 落位，并由编译期私有化旧定位原语与 CI 静态审计脚本（`scripts/check_popup_adaptive_height.py`）双轨防回退守护。
+*避免使用*：`place_anchored_popup`、`with_max_popup_height`、经验像素高度上限常量
+
+**模态框自适应高度模型（Adaptive Modal Height Model）**：
+`StandardAlertDialog` 与 `StandardModal`（居中 `Sm` / `Md` / `Lg` / `Xl` 档位与 `.with_width(w)`）统一的「宽度预设 + 内容自适应高度（`Dim::AUTO`）+ 视口安全区上限（`vp_h - DIALOG_VIEWPORT_INSET`）+ `adaptive_scroll_view` 按需滚动」布局契约：短内容紧贴收缩零留白且无滚动条，长内容在高窗自然突破旧经验上限伸展至安全区、在矮窗零溢出压缩并激活滚动条；`ModalSizePreset::Full`、`DockedLeft` / `DockedRight` 与显式 `.fixed_size(w, h)` 保留既有近全屏/全高/固定画布语义。
+*避免使用*：默认固定像素高度模态框、`DEFAULT_ALERT_DIALOG_MAX_HEIGHT`、`StandardModal::custom_size`
 
 **自适应滚动容器（`adaptive_scroll_view`）**：
-`ViewBuilder` 提供的语义化纵向自适应滚动容器原语（含 `adaptive_scroll_view` / `adaptive_scroll_view_with` / `adaptive_scroll_view_with_visibility`），其外层视口与内层内容容器的弹性约束与 `FlyoutScrollBody::Scrollable` 严格同构（外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层 `flex_shrink: 0.0`、`height: Dim::AUTO`），并显式要求传入 `ScrollPersistence` 以遵守 ADR-0062。它用于在 `FlyoutScrollBody::None` 多栏浮层等组合布局中让单个内容分栏参与两趟自适应测量：空间充足时自然撑开且不激活滚动条，空间受限时收缩并按需启用垂直滚动条；区别于默认满高且禁止收缩的常规 `scroll_view`。
-*避免使用*：在多栏 `Flyout` 分栏中直接套用满高 `scroll_view` 或手写散落的 `min_height: 0` / `flex_shrink` 滚动样板
+`ViewBuilder` 提供的语义化纵向自适应滚动容器原语（含 `adaptive_scroll_view` / `adaptive_scroll_view_with` / `adaptive_scroll_view_with_visibility`），其外层视口与内层内容容器的弹性约束与 `FlyoutScrollBody::Scrollable` 严格同构（外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层 `flex_shrink: 0.0`、`height: Dim::AUTO`），并显式要求传入 `ScrollPersistence` 以遵守 ADR-0062。它用于在 `FlyoutScrollBody::None` 多栏浮层与自适应模态对话框正文等组合布局中让内容区参与两趟自适应测量：空间充足时自然撑开且不激活滚动条，空间受限时收缩并按需启用垂直滚动条；区别于默认满高且禁止收缩的常规 `scroll_view`。
+*避免使用*：在多栏 `Flyout` 分栏或自适应模态框正文中直接套用满高 `scroll_view` 或手写散落的 `min_height: 0` / `flex_shrink` 滚动样板
 
 **浮层互斥组（`OverlayGroupId`）**：
 用于归类同区域互斥瞬态浮层的语义分组标识；同一互斥组内打开新浮层时会自动替换关闭旧浮层，避免多个同位瞬态浮层相互叠压。
@@ -1327,7 +1351,7 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 ## 提示与行为及净帧隐藏（ADR-0092）
 
 **提示与行为设置模块（`BuiltinSettingsModule::PromptsAndBehavior`）**：
-模块化设置系统的第 8 个内置模块，集中治理用户已记忆的通用弹窗决策、关闭主窗口行为与 UI 调试工具策略，并支持中英双语全局搜索及宿主扩展行。
+模块化设置系统的第 8 个内置模块，集中治理用户已记忆的通用弹窗决策、关闭主窗口行为与 UI 调试工具策略，并支持多语种全局搜索及宿主扩展行。
 *避免使用*：把弹窗记忆散落在通用/高级设置页、为关窗策略与已记忆弹窗维护两套割裂入口
 
 **弹窗决策存储（`PromptDecisionStore`）**：
@@ -1515,3 +1539,33 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **双通道射线求交（Dual-Channel Layer Raycast）**：
 爆炸视图下由 `ExplodedRaycastResolver` 提供的统一 3D 射线按层求交协议，与渲染管线共享同一份压实层表、分组模式、可见层范围、层间距与正反视线遍历序，但按消费者分流穿透语义：宿主真实事件通道仅检测非 `DEBUG_LAYER` 的 `HitRegion` 以天然穿透透明布局壳，检查器悬停/拾取通道则逐层联合判定 `HitRegion` 与实际发射可见图元且通过有效 `clip` 校验的节点 `world_rect`。
 *避免使用*：检查器沿用 2D 全树 `HitRegion` 优先两阶段拾取、渲染层表与射线层表各自独立计算
+
+## 全链路无障碍架构与语义契约（ADR-0047 / ADR-0087 / ADR-0113）
+
+**完整语义属性集（Extended `A11yNode` Attributes）**：
+`unbound_a11y::A11yNode` 与 `SemanticIntent` 直接承载的原生 WCAG / UIA / AT-SPI 协议属性，覆盖三态开关 `toggled`（`Toggled::False/True/Mixed`）、数值范围 `RangeValue`（`numeric_value` / `min_numeric_value` / `max_numeric_value` / `numeric_value_step`）、实时播报区 `LiveRegion`（`Live::Polite` / `Live::Assertive`）、虚拟列表活动后代 `active_descendant`、集合位置 `pos_in_set` / `size_of_set`、模态对话框标记 `modal`、输入框占位符 `placeholder` 与文本选区 `text_selection`，以及滚动范围 `scroll_x/y`。
+*避免使用*：用 `selected` 或 `value = "mixed"` 模拟复选框/开关三态、在控件层拼装第二套平行无障碍结构体
+
+**帧级增量语义 Diff（Frame-Level Incremental Semantics Diff）**：
+`Semantics` 通过 `begin_frame(root)` → 帧内 `upsert`/`mark_frame_alive` → `end_frame()` 追踪每帧存活节点并自动裁剪失活节点的增量更新机制；仅在节点属性或父子结构实际发生变化时标脏，配合传输层 `wants_update()` 惰性门禁，保证首次激活下发完整树、静止帧零冗余更新、变更帧仅下发最小增量 `TreeUpdate`。
+*避免使用*：每帧调用 `Semantics::reset` 清空整树导致屏幕阅读器频繁全量重刷与播报打断
+
+**出口 DPI 物理像素换算（Export-Time DPI Physical Scaling）**：
+框架内部 `A11yNode::bounds` 统一保持窗口内逻辑像素（与 `UiWorld` / DevTools / 控制面同基准），仅在 `take_accessibility_update(scale_factor, window_title, logical_size)` 跨出 AccessKit 边界时统一乘以 `scale_factor` 换算为窗口物理像素，并回填根 `Role::Window` 节点的标题与窗口物理尺寸。
+*避免使用*：在控件发射期混存屏幕物理像素、让根 `Role::Window` 节点保持 `Rect::ZERO` 或空标题
+
+**入站动作两级回流（Two-Tier Inbound `ActionRequest` Routing）**：
+操作系统辅助技术经 `PlatformApp::accessibility_action` 投递至 `AppRuntime::a11y` 的闭环分派机制：`Focus`/`Blur` 严守 ADR-0087 经由 `FocusManager` 单一真相源仲裁；第一级对内置托管控件（`button_action`/`bind_action`、`checkbox`、`switch_bound`、`slider_bound`、`text_input_bound`、`number_input`、`select_bound`、`settings_expander`）与 `ScrollIntoView` 自动执行状态更新与滚动；第二级将未命中托管控件的自定义节点动作及 `ShowContextMenu` 透传为 `AppEvent::A11y` 交由应用归约。
+*避免使用*：在平台运行器中静默丢弃 `accessibility_action`、绕过 `FocusManager` 直接修改语义树焦点
+
+**声明式语义容器与地标（`container_semantic` / `landmark`）**：
+`ViewBuilder` 提供的内联无障碍容器 API，允许调用方在构造自定义布局容器与页面地标（`Main` / `Navigation` / `Banner` / `Complementary` / `ContentInfo`）时同步绑定 `SemanticIntent`，免去手工维护容器与 `declare_semantics` 双重键同步。
+*避免使用*：为未标注的 `NodeFlags::INTERACTIVE` 容器自动伪造匿名空壳 `Role::Button("")`
+
+**无障碍语义缺口诊断（Missing-Semantics Diagnostics / `A11yGapKind`）**：
+`unbound-devtools` 检查器在发现可见节点声明了 `NodeFlags::INTERACTIVE` 或 `NodeFlags::FOCUSABLE` 却未注册 `A11yNode` 时，在选中详情的 `missing_a11y_reason` 与诊断列表（规则 `a11y_missing_semantics`）中显式标红的防盲区机制；它只提示修复，严禁伪造空壳节点掩盖问题。
+*避免使用*：静默忽略缺失语义节点的交互容器、通过伪造占位节点消除告警
+
+**纯装饰原语白名单与静态覆盖率门禁（`DECORATIVE_PRIMITIVE_MODULES` & `check_a11y_coverage.py`）**：
+在 `crates/unbound-widgets/src/catalog.rs` 登记的 11 个纯视觉/底绘原语模块唯一真相源，配合接入 `.github/workflows/gate.yml` 的 `scripts/check_a11y_coverage.py` 静态门禁，强制校验所有非白名单内置控件模块必须在生产代码中产出 `A11yNode` 且严禁出现空标签交互节点。
+*避免使用*：为纯装饰绘制原语强塞空壳 `Role::Group`、新增内置交互控件而不接入无障碍语义

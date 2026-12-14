@@ -3,8 +3,10 @@
 //! 将多个集成测试模块聚合到单一测试二进制中，减少重复链接开销；
 //! 可通过 `cargo test -p unbound-app --test integration <模块名>` 按模块过滤。
 
+mod a11y_full_pipeline;
 mod adr0061_framework_contract;
 mod animation_keepalive_regression;
+mod app_overlay_host_adaptive_contract;
 mod appearance_ledger;
 mod asset_pipeline;
 mod atomic_window_bounds;
@@ -26,6 +28,7 @@ mod ctl_cli;
 mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod declarative_ergonomics;
+mod devtools_focus_a11y_gates;
 mod devtools_inspector_l2;
 #[cfg(feature = "offscreen-test")]
 mod devtools_inspector_l3;

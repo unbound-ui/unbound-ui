@@ -4,7 +4,7 @@
 //! 该状态驻留在描述符中，而指针阶段与焦点环仍由路由器提供。
 //!
 
-use accesskit::Role;
+use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
@@ -443,10 +443,14 @@ pub fn emit_switch(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Switch, desc.label.clone(), desc.rect)
+    let a11y = A11yNode::new(Role::Switch, desc.label.clone(), desc.rect)
         .clickable()
-        .disabled(state.disabled);
-    a11y.selected = desc.on;
+        .disabled(state.disabled)
+        .with_toggled(if desc.on {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
 
     let mut out = WidgetOutput {
         primitives,
@@ -576,7 +580,8 @@ mod tests {
         );
         let a11y = output.a11y.expect("a switch is always reachable");
         assert_eq!(a11y.role, Role::Switch);
-        assert!(a11y.selected);
+        assert_eq!(a11y.toggled, Some(Toggled::True));
+        assert!(!a11y.selected);
     }
 
     #[test]

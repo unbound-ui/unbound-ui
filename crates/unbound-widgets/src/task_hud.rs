@@ -10,8 +10,8 @@
 //! - 24 态恒定图元数发射器（[`emit_task_hud`]）与 `ZBand::WindowOverlay` 浮层封装
 //!   （[`emit_task_hud_overlay`]），内置展开/收起、取消、重试、关闭、清除与跳转独立子热区。
 
-use accesskit::Role;
-use unbound_a11y::A11yNode;
+use accesskit::{Live, Role};
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -1312,12 +1312,16 @@ pub fn emit_task_hud(
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         sub_hits,
-        a11y: Some(
-            A11yNode::new(Role::Status, "Active Tasks", r)
+        a11y: Some({
+            let mut node = A11yNode::new(Role::Status, "Active Tasks", r)
                 .with_value(desc.summary_text.clone())
+                .with_live(Live::Polite)
                 .expanded(!desc.collapsed)
-                .disabled(control.disabled),
-        ),
+                .disabled(control.disabled);
+            node.actions.insert(A11yAction::Expand);
+            node.actions.insert(A11yAction::Collapse);
+            node
+        }),
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()

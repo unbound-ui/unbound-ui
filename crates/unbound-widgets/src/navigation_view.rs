@@ -33,7 +33,7 @@ use crate::frame::{
     NavigationTransitionInfo, infer_horizontal_transition, infer_vertical_transition,
 };
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
+use crate::overlay::{BackdropRequest, FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::scroll::{SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar};
@@ -665,6 +665,10 @@ pub struct NavigationViewState {
     pub open_flyout_parent_id: Option<u64>,
     /// `Top` 模式下溢出下拉菜单是否打开。
     pub overflow_menu_open: bool,
+    /// `Top` 模式溢出下拉菜单纵向滚动偏移（逻辑像素）。
+    pub overflow_scroll_y: f32,
+    /// 子菜单 Flyout 纵向滚动偏移（逻辑像素）。
+    pub flyout_scroll_y: f32,
     /// 主菜单区独立垂直滚动偏移（逻辑像素）。
     pub scroll_offset: f32,
     /// 主菜单区最大滚动偏移（由布局回写）。
@@ -708,6 +712,8 @@ impl Default for NavigationViewState {
             expanded_item_ids: Vec::new(),
             open_flyout_parent_id: None,
             overflow_menu_open: false,
+            overflow_scroll_y: 0.0,
+            flyout_scroll_y: 0.0,
             scroll_offset: 0.0,
             scroll_max: 0.0,
             pane_hovered: false,
@@ -1185,6 +1191,67 @@ impl NavigationViewState {
         }
     }
 
+    /// 滚动顶部溢出下拉菜单（仅在溢出菜单打开且存在溢出项时生效）。
+    pub fn scroll_overflow_by(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
+        if !self.overflow_menu_open || !delta_y.is_finite() {
+            return false;
+        }
+        let Some(popup_r) = layout.overflow_popup_rect else {
+            return false;
+        };
+        let list_vp_h = (popup_r.height() - 8.0).max(0.0);
+        let total_h = (layout.overflow_rows.len().max(1) as f32) * NAVIGATION_VIEW_ITEM_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        let current = if self.overflow_scroll_y.is_finite() {
+            self.overflow_scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let next = (current + delta_y).clamp(0.0, max_scroll);
+        if (next - self.overflow_scroll_y).abs() > f32::EPSILON {
+            self.overflow_scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 滚动子菜单 Flyout（仅在子菜单 Flyout 打开时生效）。
+    pub fn scroll_flyout_by(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
+        if self.open_flyout_parent_id.is_none() || !delta_y.is_finite() {
+            return false;
+        }
+        let Some(flyout_r) = layout.flyout_rect else {
+            return false;
+        };
+        let list_vp_h = (flyout_r.height() - 8.0).max(0.0);
+        let total_h = (layout.flyout_rows.len().max(1) as f32) * NAVIGATION_VIEW_ITEM_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        let current = if self.flyout_scroll_y.is_finite() {
+            self.flyout_scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let next = (current + delta_y).clamp(0.0, max_scroll);
+        if (next - self.flyout_scroll_y).abs() > f32::EPSILON {
+            self.flyout_scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 分发滚轮事件：优先路由至已打开的子菜单 Flyout 或顶部溢出菜单，否则滚动主菜单列表。
+    pub fn handle_wheel(&mut self, layout: &NavigationViewLayout, delta_y: f32) -> bool {
+        if self.open_flyout_parent_id.is_some() && layout.flyout_rect.is_some() {
+            return self.scroll_flyout_by(layout, delta_y);
+        }
+        if self.overflow_menu_open && layout.overflow_popup_rect.is_some() {
+            return self.scroll_overflow_by(layout, delta_y);
+        }
+        self.scroll_by(delta_y)
+    }
+
     /// 更新 Left 窗格（含 Overlay 浮层）悬停状态（状态变化时返回 `true`）。
     pub fn set_pane_hovered(&mut self, hovered: bool) -> bool {
         if self.pane_hovered != hovered {
@@ -1299,6 +1366,8 @@ impl NavigationViewState {
     fn close_transient_surfaces(&mut self, desc: &NavigationViewDesc) {
         self.open_flyout_parent_id = None;
         self.overflow_menu_open = false;
+        self.overflow_scroll_y = 0.0;
+        self.flyout_scroll_y = 0.0;
         if self.is_overlay_open(desc) {
             self.set_pane_open(false, desc);
         }
@@ -2494,13 +2563,17 @@ impl NavigationViewDesc {
             if state.overflow_menu_open {
                 let popup_w = 200.0;
                 let popup_h = overflow_items.len() as f32 * NAVIGATION_VIEW_ITEM_HEIGHT + 8.0;
-                let placed = place_anchored_popup_detailed(
+                let min_h = (NAVIGATION_VIEW_ITEM_HEIGHT * 3.0 + 8.0).min(popup_h);
+                let placed = place_adaptive_popup(
                     ov_btn,
                     Vec2::new(popup_w, popup_h),
+                    Vec2::new(popup_w.min(160.0), min_h),
                     rect,
                     Placement::BottomEnd,
+                    TOOLTIP_VIEWPORT_MARGIN,
                 );
                 layout.overflow_popup_rect = Some(placed.rect);
+                let inner_w = (placed.rect.width() - 8.0).max(0.0);
                 for (idx, item) in overflow_items.into_iter().enumerate() {
                     layout.overflow_rows.push(NavigationViewRow {
                         kind: NavigationViewRowKind::Item {
@@ -2511,7 +2584,7 @@ impl NavigationViewDesc {
                         rect: Rect::new(
                             placed.rect.origin.x + 4.0,
                             placed.rect.origin.y + 4.0 + idx as f32 * NAVIGATION_VIEW_ITEM_HEIGHT,
-                            popup_w - 8.0,
+                            inner_w,
                             NAVIGATION_VIEW_ITEM_HEIGHT,
                         ),
                     });
@@ -2585,13 +2658,17 @@ impl NavigationViewDesc {
         }
         let flyout_w = 216.0;
         let flyout_h = child_items.len() as f32 * NAVIGATION_VIEW_ITEM_HEIGHT + 8.0;
-        let placed = place_anchored_popup_detailed(
+        let min_h = (NAVIGATION_VIEW_ITEM_HEIGHT * 3.0 + 8.0).min(flyout_h);
+        let placed = place_adaptive_popup(
             anchor,
             Vec2::new(flyout_w, flyout_h),
+            Vec2::new(flyout_w.min(160.0), min_h),
             self.rect,
             preferred,
+            TOOLTIP_VIEWPORT_MARGIN,
         );
         layout.flyout_rect = Some(placed.rect);
+        let inner_w = (placed.rect.width() - 8.0).max(0.0);
         for (idx, item) in child_items.into_iter().enumerate() {
             layout.flyout_rows.push(NavigationViewRow {
                 kind: NavigationViewRowKind::Item {
@@ -2602,7 +2679,7 @@ impl NavigationViewDesc {
                 rect: Rect::new(
                     placed.rect.origin.x + 4.0,
                     placed.rect.origin.y + 4.0 + idx as f32 * NAVIGATION_VIEW_ITEM_HEIGHT,
-                    flyout_w - 8.0,
+                    inner_w,
                     NAVIGATION_VIEW_ITEM_HEIGHT,
                 ),
             });
@@ -2835,7 +2912,15 @@ pub fn emit_navigation_view(
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_PANE_TOGGLE_ID);
         let mut a11y = A11yNode::new(Role::Button, "Toggle navigation", toggle_r)
             .expanded(state.is_pane_open)
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                if state.is_pane_open {
+                    A11yAction::Collapse
+                } else {
+                    A11yAction::Expand
+                },
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -2945,9 +3030,19 @@ pub fn emit_navigation_view(
             }
         }
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
-        let mut a11y = A11yNode::new(Role::Search, &desc.auto_suggest_placeholder, search_r)
+        let search_label = if desc.auto_suggest_placeholder.trim().is_empty() {
+            "Search"
+        } else {
+            desc.auto_suggest_placeholder.as_str()
+        };
+        let mut a11y = A11yNode::new(Role::Search, search_label, search_r)
             .with_value(state.search_box.query())
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_placeholder(&desc.auto_suggest_placeholder)
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                A11yAction::SetValue,
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -3220,7 +3315,15 @@ pub fn emit_navigation_view(
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
         let mut a11y = A11yNode::new(Role::Button, "More", ov_btn)
             .expanded(state.overflow_menu_open)
-            .with_actions(A11yActions::single(A11yAction::Click));
+            .with_actions(A11yActions::from_iter([
+                A11yAction::Click,
+                A11yAction::Focus,
+                if state.overflow_menu_open {
+                    A11yAction::Collapse
+                } else {
+                    A11yAction::Expand
+                },
+            ]));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
         out.with_sub_control(
@@ -3233,6 +3336,21 @@ pub fn emit_navigation_view(
 
     if let Some(popup_r) = layout.overflow_popup_rect {
         let overlay_key = node ^ 0x4E56_4F56_0001;
+        let list_vp = Rect::new(
+            popup_r.origin.x + 4.0,
+            popup_r.origin.y + 4.0,
+            (popup_r.width() - 8.0).max(0.0),
+            (popup_r.height() - 8.0).max(0.0),
+        );
+        let vwin = FixedRowVirtualWindow::new(
+            list_vp,
+            NAVIGATION_VIEW_ITEM_HEIGHT,
+            layout.overflow_rows.len(),
+            state.overflow_scroll_y,
+        );
+        // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
+        vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, popup_r, &mut out);
+
         let mut popup_out = WidgetOutput::default();
         popup_out.primitives.push(outlined(
             popup_r,
@@ -3246,14 +3364,26 @@ pub fn emit_navigation_view(
         popup_out.sub_hits.push(
             HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
         );
-        for row in &layout.overflow_rows {
+        let row_prim_start = popup_out.primitives.len();
+        let row_icon_start = popup_out.icons.len();
+        for row_idx in vwin.visible_range() {
+            let Some(row) = layout.overflow_rows.get(row_idx) else {
+                continue;
+            };
+            let shifted = NavigationViewRow {
+                kind: row.kind.clone(),
+                rect: vwin.row_rect(row_idx),
+            };
+            if !vwin.is_row_visible(shifted.rect) {
+                continue;
+            }
             emit_navigation_row(
                 node,
-                row,
+                &shifted,
                 false,
                 1.0,
                 None,
-                None,
+                Some(list_vp),
                 effective_selected,
                 hovered_id,
                 state.focused_item_id,
@@ -3269,15 +3399,37 @@ pub fn emit_navigation_view(
             popup_r,
             popup_out,
         );
+        let clip_idx = vwin.push_viewport_clip(&mut surface);
+        for prim in &mut surface.primitives[row_prim_start..] {
+            prim.clip_idx = clip_idx;
+        }
+        for icon in &mut surface.icons[row_icon_start..] {
+            icon.clip_idx = clip_idx;
+        }
         if let Some(bd) = BackdropRequest::new(overlay_key, popup_r, NAVIGATION_VIEW_OVERLAY_BLUR) {
             surface.backdrop = Some(bd);
         }
         out.overlays.push(surface);
     }
 
-    // 9. Compact / Top 子菜单 Flyout（统一浮层通道 + 原生毛玻璃 + 防越界定位）。
+    // 9. Compact / Top 子菜单 Flyout（统一浮层通道 + 原生毛玻璃 + 防越界定位 + 按需滚动）。
     if let Some(flyout_r) = layout.flyout_rect {
         let overlay_key = node ^ 0x4E56_4F56_0002;
+        let list_vp = Rect::new(
+            flyout_r.origin.x + 4.0,
+            flyout_r.origin.y + 4.0,
+            (flyout_r.width() - 8.0).max(0.0),
+            (flyout_r.height() - 8.0).max(0.0),
+        );
+        let vwin = FixedRowVirtualWindow::new(
+            list_vp,
+            NAVIGATION_VIEW_ITEM_HEIGHT,
+            layout.flyout_rows.len(),
+            state.flyout_scroll_y,
+        );
+        // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
+        vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, flyout_r, &mut out);
+
         let mut flyout_out = WidgetOutput::default();
         flyout_out.primitives.push(outlined(
             flyout_r,
@@ -3292,14 +3444,26 @@ pub fn emit_navigation_view(
             HitRegion::new(overlay_key, CONTROL_LAYER, 0, flyout_r)
                 .with_cursor(CursorKind::Default),
         );
-        for row in &layout.flyout_rows {
+        let row_prim_start = flyout_out.primitives.len();
+        let row_icon_start = flyout_out.icons.len();
+        for row_idx in vwin.visible_range() {
+            let Some(row) = layout.flyout_rows.get(row_idx) else {
+                continue;
+            };
+            let shifted = NavigationViewRow {
+                kind: row.kind.clone(),
+                rect: vwin.row_rect(row_idx),
+            };
+            if !vwin.is_row_visible(shifted.rect) {
+                continue;
+            }
             emit_navigation_row(
                 node,
-                row,
+                &shifted,
                 false,
                 1.0,
                 None,
-                None,
+                Some(list_vp),
                 effective_selected,
                 hovered_id,
                 state.focused_item_id,
@@ -3315,6 +3479,13 @@ pub fn emit_navigation_view(
             flyout_r,
             flyout_out,
         );
+        let clip_idx = vwin.push_viewport_clip(&mut surface);
+        for prim in &mut surface.primitives[row_prim_start..] {
+            prim.clip_idx = clip_idx;
+        }
+        for icon in &mut surface.icons[row_icon_start..] {
+            icon.clip_idx = clip_idx;
+        }
         if let Some(bd) = BackdropRequest::new(overlay_key, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR)
         {
             surface.backdrop = Some(bd);
@@ -3856,9 +4027,19 @@ fn emit_interactive_nav_item(
     let mut a11y = A11yNode::new(role, label, rect)
         .selected(selected)
         .with_level((depth + 1) as u32)
-        .with_actions(A11yActions::single(A11yAction::Click));
+        .with_actions(A11yActions::from_iter([
+            A11yAction::Click,
+            A11yAction::Focus,
+        ]));
     if has_children {
         a11y = a11y.expanded(is_expanded);
+        if !disabled {
+            a11y.actions.insert(if is_expanded {
+                A11yAction::Collapse
+            } else {
+                A11yAction::Expand
+            });
+        }
     }
     a11y.disabled = disabled;
     a11y.focusable = !disabled;
@@ -3942,7 +4123,7 @@ impl UiWidget for NavigationViewDesc {
                     state.handle_pointer_drag(&laid, &layout, *pos)
                 }
                 WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
-                WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
+                WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
                 WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
                 WidgetInputEvent::TextInput(text) if state.search_focused => {
                     state
@@ -5082,6 +5263,62 @@ mod tests {
         assert_eq!(
             reduced.pane_width_spring.value,
             desc.compact_pane_length
+        );
+    }
+
+    #[test]
+    fn wheel_routes_to_overflow_popup_and_flyout_when_open() {
+        // 1. Top 溢出菜单打开时，滚轮写入 `overflow_scroll_y` 而非主窗格 `scroll_offset`。
+        let top_items: Vec<NavigationViewMenuItem> = (1..=20u64)
+            .map(|id| NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Section {id}"))))
+            .collect();
+        let top_rect = Rect::new(0.0, 0.0, 320.0, 220.0);
+        let top_desc = NavigationViewDesc::new(top_rect, top_items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::Top);
+        let mut top_state = NavigationViewState::from_desc(&top_desc);
+        top_state.overflow_menu_open = true;
+        let outcome = top_desc.reduce(
+            &mut top_state,
+            top_rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -48.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert!(outcome.consumed, "wheel over open overflow menu must be consumed");
+        assert!(
+            top_state.overflow_scroll_y > 0.0,
+            "overflow_scroll_y must advance, got {}",
+            top_state.overflow_scroll_y
+        );
+        assert_eq!(top_state.scroll_offset, 0.0);
+
+        // 2. 子菜单 Flyout 打开时，滚轮写入 `flyout_scroll_y`。
+        let children: Vec<NavigationViewMenuItem> = (100..120u64)
+            .map(|id| {
+                NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Child {id}")))
+            })
+            .collect();
+        let parent = NavigationViewItem::new(1, "Parent").with_children(children);
+        let fly_rect = Rect::new(0.0, 0.0, 360.0, 220.0);
+        let fly_desc = NavigationViewDesc::new(fly_rect, vec![NavigationViewMenuItem::item(parent)])
+            .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+            .is_pane_open(false);
+        let mut fly_state = NavigationViewState::from_desc(&fly_desc);
+        fly_state.open_flyout_parent_id = Some(1);
+        let fly_outcome = fly_desc.reduce(
+            &mut fly_state,
+            fly_rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -48.0),
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert!(fly_outcome.consumed, "wheel over open flyout must be consumed");
+        assert!(
+            fly_state.flyout_scroll_y > 0.0,
+            "flyout_scroll_y must advance, got {}",
+            fly_state.flyout_scroll_y
         );
     }
 }

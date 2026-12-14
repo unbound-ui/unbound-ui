@@ -6,12 +6,14 @@
 //! 横幅本身不持有状态。关闭控件作为单一命中区域上报；点击后的处理由 reducer 决定。
 //!
 
-use accesskit::Role;
+use core::ops::Range;
+
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
-use unbound_math::Rect;
-use unbound_text::GlyphQuad;
+use unbound_math::{Rect, Vec2};
+use unbound_text::{GlyphQuad, TextEngine, TextStyle};
 use unbound_theme::Token;
 
 use crate::copy_button::{
@@ -37,6 +39,24 @@ const ALERT_CLOSE_MARGIN: f32 = 5.0;
 const ALERT_CLOSE_INSET: f32 = 11.0;
 /// 横幅圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const ALERT_RADIUS: f32 = 4.0;
+/// 提示横幅标题字号（逻辑像素）。
+pub const ALERT_TITLE_FONT_SIZE: f32 = 13.5;
+/// 提示横幅标题字重。
+pub const ALERT_TITLE_WEIGHT: u16 = 600;
+/// 提示横幅标题单行高度（逻辑像素）。
+pub const ALERT_TITLE_LINE_HEIGHT: f32 = 18.0;
+/// 提示横幅正文字号（逻辑像素）。
+pub const ALERT_MESSAGE_FONT_SIZE: f32 = 12.0;
+/// 提示横幅正文字重。
+pub const ALERT_MESSAGE_WEIGHT: u16 = 400;
+/// 提示横幅正文单行高度（逻辑像素）。
+pub const ALERT_MESSAGE_LINE_HEIGHT: f32 = 18.0;
+/// 提示横幅标题与正文块之间的垂直间距（逻辑像素）。
+pub const ALERT_SECTION_GAP: f32 = 4.0;
+/// 提示横幅上下对称内边距（逻辑像素）。
+pub const ALERT_VERTICAL_PADDING: f32 = 12.0;
+/// 提示横幅局部裁剪表中文本内容区裁剪节点的固定索引。
+pub const ALERT_CONTENT_CLIP_IDX: u32 = 0;
 
 /// 返回指定提示横幅节点对应的内置复制按钮子命中节点键。
 #[must_use]
@@ -243,13 +263,300 @@ impl AlertDesc {
         } else {
             self.rect.max().x - ALERT_PADDING
         };
-        let pad_y = ALERT_PADDING.min((self.rect.height() * 0.25).max(0.0));
+        let pad_y = ALERT_VERTICAL_PADDING.min((self.rect.height() * 0.25).max(0.0));
         Rect::new(
             left,
             self.rect.origin.y + pad_y,
             (right - left).max(0.0),
             (self.rect.size.y - pad_y * 2.0).max(0.0),
         )
+    }
+
+    /// 返回横幅左右非文本装饰区（强调条、图标、间距与右侧 `Copy`/`Close` 按钮）占用的水平总宽度。
+    #[must_use]
+    pub fn chrome_horizontal_inset(&self) -> f32 {
+        let right_inset = match (self.copyable, self.dismissible) {
+            (true, true) => {
+                ALERT_CLOSE_MARGIN + ALERT_CLOSE_SIZE + 4.0 + NOTICE_COPY_BUTTON_SIZE + 8.0
+            }
+            (true, false) => ALERT_PADDING + NOTICE_COPY_BUTTON_SIZE + 8.0,
+            (false, true) => ALERT_CLOSE_MARGIN + ALERT_CLOSE_SIZE + 6.0,
+            (false, false) => ALERT_PADDING,
+        };
+        ALERT_ACCENT_WIDTH + ALERT_PADDING + ALERT_ICON_SIZE + 10.0 + right_inset
+    }
+
+    /// 计算横幅在给定外部总宽度 `total_width` 下可供文本折行排版的可用宽度。
+    #[must_use]
+    pub fn content_width_for(&self, total_width: f32) -> f32 {
+        let mut probe = self.clone();
+        probe.rect = Rect::new(0.0, 0.0, total_width.max(1.0), 48.0);
+        probe.content_rect().width()
+    }
+
+    /// 在给定外部最大宽度 `max_width` 下对标题与正文执行自动折行测量，返回横幅所需宽高。
+    #[must_use]
+    pub fn measure_for_width(&self, max_width: f32, engine: &mut TextEngine) -> Vec2 {
+        let outer_w = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            max_width.max(1.0)
+        };
+        let avail_w = self.content_width_for(outer_w).max(1.0);
+        let (title_ranges, title_w) = if self.title.is_empty() {
+            (Vec::new(), 0.0)
+        } else {
+            wrap_text_ranges(
+                engine,
+                &self.title,
+                ALERT_TITLE_FONT_SIZE,
+                ALERT_TITLE_WEIGHT,
+                avail_w,
+            )
+        };
+        let (msg_ranges, msg_w) = if self.message.is_empty() {
+            (Vec::new(), 0.0)
+        } else {
+            wrap_text_ranges(
+                engine,
+                &self.message,
+                ALERT_MESSAGE_FONT_SIZE,
+                ALERT_MESSAGE_WEIGHT,
+                avail_w,
+            )
+        };
+        let title_h = (title_ranges.len() as f32) * ALERT_TITLE_LINE_HEIGHT;
+        let msg_h = (msg_ranges.len() as f32) * ALERT_MESSAGE_LINE_HEIGHT;
+        let gap = if !title_ranges.is_empty() && !msg_ranges.is_empty() {
+            ALERT_SECTION_GAP
+        } else {
+            0.0
+        };
+        let block_h = title_h + gap + msg_h;
+        let min_h = if self.message.is_empty() { 48.0 } else { 68.0 };
+        let total_h = (block_h + ALERT_VERTICAL_PADDING * 2.0)
+            .max(min_h)
+            .max(self.rect.height())
+            .ceil();
+        let measured_w = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            (title_w.max(msg_w) + self.chrome_horizontal_inset())
+                .min(outer_w)
+                .max(220.0_f32.min(outer_w))
+                .ceil()
+        };
+        Vec2::new(measured_w, total_h)
+    }
+
+    /// 按 `content_r.width()` 将标题与正文自动折行并构造与 [`Self::copy_text`] 对齐的可选行列表。
+    #[must_use]
+    pub fn wrapped_selectable_lines(
+        &self,
+        rect: Rect,
+        content_r: Rect,
+        engine: &mut TextEngine,
+    ) -> Vec<crate::selectable_text::SelectableTextLine> {
+        let avail_w = content_r.width().max(1.0);
+        let (title_ranges, _) = if self.title.is_empty() {
+            (Vec::new(), 0.0)
+        } else {
+            wrap_text_ranges(
+                engine,
+                &self.title,
+                ALERT_TITLE_FONT_SIZE,
+                ALERT_TITLE_WEIGHT,
+                avail_w,
+            )
+        };
+        let (msg_ranges, _) = if self.message.is_empty() {
+            (Vec::new(), 0.0)
+        } else {
+            wrap_text_ranges(
+                engine,
+                &self.message,
+                ALERT_MESSAGE_FONT_SIZE,
+                ALERT_MESSAGE_WEIGHT,
+                avail_w,
+            )
+        };
+        let title_h = (title_ranges.len() as f32) * ALERT_TITLE_LINE_HEIGHT;
+        let msg_h = (msg_ranges.len() as f32) * ALERT_MESSAGE_LINE_HEIGHT;
+        let gap = if !title_ranges.is_empty() && !msg_ranges.is_empty() {
+            ALERT_SECTION_GAP
+        } else {
+            0.0
+        };
+        let block_h = title_h + gap + msg_h;
+        let top = if block_h <= content_r.height() {
+            rect.origin.y + (rect.height() - block_h) * 0.5
+        } else {
+            content_r.origin.y
+        };
+        let mut lines = Vec::with_capacity(title_ranges.len() + msg_ranges.len());
+        let mut y = top;
+        for range in title_ranges {
+            lines.push(crate::selectable_text::SelectableTextLine::new(
+                range,
+                Rect::new(
+                    content_r.origin.x,
+                    y,
+                    content_r.width(),
+                    ALERT_TITLE_LINE_HEIGHT,
+                ),
+                ALERT_TITLE_FONT_SIZE,
+                ALERT_TITLE_WEIGHT,
+            ));
+            y += ALERT_TITLE_LINE_HEIGHT;
+        }
+        if !self.title.is_empty() && !msg_ranges.is_empty() {
+            y += ALERT_SECTION_GAP;
+        }
+        let msg_base = if !self.title.is_empty() {
+            self.title.len() + 1
+        } else {
+            0
+        };
+        for range in msg_ranges {
+            lines.push(crate::selectable_text::SelectableTextLine::new(
+                (msg_base + range.start)..(msg_base + range.end),
+                Rect::new(
+                    content_r.origin.x,
+                    y,
+                    content_r.width(),
+                    ALERT_MESSAGE_LINE_HEIGHT,
+                ),
+                ALERT_MESSAGE_FONT_SIZE,
+                ALERT_MESSAGE_WEIGHT,
+            ));
+            y += ALERT_MESSAGE_LINE_HEIGHT;
+        }
+        lines
+    }
+}
+
+/// 将单段纯文本按 `max_width` 自动折行，并对超宽无空格长串（如长中文句、长路径/URL）执行字符级兜底硬折行，
+/// 返回每行相对于 `text` 的合法 UTF-8 字节范围及最大行宽。
+fn wrap_text_ranges(
+    engine: &mut TextEngine,
+    text: &str,
+    size: f32,
+    weight: u16,
+    max_width: f32,
+) -> (Vec<Range<usize>>, f32) {
+    let limit = if max_width.is_finite() && max_width > 1.0 {
+        max_width
+    } else {
+        1.0
+    };
+    if text.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let mut style = TextStyle::sized(size);
+    style.weight = weight;
+    let wrapped = engine.wrap(text, &style, limit);
+    let mut ranges = Vec::with_capacity(wrapped.lines.len().max(1));
+    let mut max_line_w = 0.0_f32;
+    if wrapped.lines.is_empty() {
+        hard_break_byte_ranges(
+            engine,
+            text,
+            0..text.len(),
+            &style,
+            limit,
+            &mut ranges,
+            &mut max_line_w,
+        );
+        return (ranges, max_line_w.min(limit));
+    }
+    for line in &wrapped.lines {
+        let start = (line.start as usize).min(text.len());
+        let mut end = (line.end as usize).min(text.len()).max(start);
+        while end > start && matches!(text.as_bytes()[end - 1], b'\n' | b'\r') {
+            end -= 1;
+        }
+        if start == end {
+            continue;
+        }
+        let Some(slice) = text.get(start..end) else {
+            continue;
+        };
+        let measured = engine.shape(slice, &style).width;
+        if line.width > limit || measured > limit {
+            hard_break_byte_ranges(
+                engine,
+                text,
+                start..end,
+                &style,
+                limit,
+                &mut ranges,
+                &mut max_line_w,
+            );
+        } else {
+            max_line_w = max_line_w.max(measured.max(line.width));
+            ranges.push(start..end);
+        }
+    }
+    if ranges.is_empty() {
+        hard_break_byte_ranges(
+            engine,
+            text,
+            0..text.len(),
+            &style,
+            limit,
+            &mut ranges,
+            &mut max_line_w,
+        );
+    }
+    (ranges, max_line_w.min(limit))
+}
+
+/// 按字符边界贪心切分超过 `limit` 的无空格文本段，确保任意单行宽度不超过 `limit`（至少消费一个字符）。
+fn hard_break_byte_ranges(
+    engine: &mut TextEngine,
+    text: &str,
+    range: Range<usize>,
+    style: &TextStyle,
+    limit: f32,
+    out: &mut Vec<Range<usize>>,
+    max_line_w: &mut f32,
+) {
+    let mut seg_start = range.start;
+    while seg_start < range.end {
+        let Some(rest) = text.get(seg_start..range.end) else {
+            break;
+        };
+        let mut char_ends: Vec<usize> = rest
+            .char_indices()
+            .map(|(i, ch)| seg_start + i + ch.len_utf8())
+            .collect();
+        if char_ends.is_empty() {
+            break;
+        }
+        // 二分查找不超过 `limit` 的最长前缀（至少保留 1 个字符避免死循环）。
+        let mut lo = 1usize;
+        let mut hi = char_ends.len();
+        let mut best_len = 1usize;
+        let mut best_w = engine.shape(&text[seg_start..char_ends[0]], style).width;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cand_end = char_ends[mid - 1];
+            let w = engine.shape(&text[seg_start..cand_end], style).width;
+            if w <= limit {
+                best_len = mid;
+                best_w = w;
+                lo = mid + 1;
+            } else {
+                if mid == 1 {
+                    break;
+                }
+                hi = mid - 1;
+            }
+        }
+        let seg_end = char_ends.swap_remove(best_len - 1);
+        *max_line_w = (*max_line_w).max(best_w);
+        out.push(seg_start..seg_end);
+        seg_start = seg_end;
     }
 }
 
@@ -301,6 +608,28 @@ pub fn emit_alert(
         );
     }
 
+    let content_r = desc.content_rect();
+    let clip_left = (content_r.origin.x - 2.0).max(desc.rect.origin.x + ALERT_ACCENT_WIDTH);
+    let clip_right = (content_r.max().x + 2.0)
+        .min(
+            desc.copy_rect()
+                .map_or(desc.rect.max().x - 2.0, |r| r.origin.x - 2.0),
+        )
+        .min(
+            desc.close_rect()
+                .map_or(desc.rect.max().x - 2.0, |r| r.origin.x - 2.0),
+        )
+        .max(clip_left);
+    let clip_top = (desc.rect.origin.y + 4.0).min(desc.rect.max().y);
+    let clip_bottom = (desc.rect.max().y - 4.0).max(clip_top);
+    let clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
+
+    let glyph_start = primitives.len();
     crate::primitive::glyphs(
         alert_glyphs,
         Token::TEXT_PRIMARY,
@@ -308,6 +637,9 @@ pub fn emit_alert(
         &mut primitives,
         &mut payloads,
     );
+    for prim in &mut primitives[glyph_start..] {
+        prim.clip_idx = ALERT_CONTENT_CLIP_IDX;
+    }
 
     let mut hit = None;
     if let Some(close) = desc.close_rect() {
@@ -349,19 +681,26 @@ pub fn emit_alert(
         );
     }
 
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
-    let mut a11y = A11yNode::new(
+    let live = match desc.severity {
+        Severity::Error | Severity::Warning => Live::Assertive,
+        Severity::Info | Severity::Success => Live::Polite,
+    };
+    let a11y = A11yNode::new(
         Role::Alert,
         format!("{}: {}", desc.severity.label(), desc.title),
         desc.rect,
-    );
-    a11y.description = desc.message.clone();
+    )
+    .with_description(desc.message.clone())
+    .with_live(live)
+    .disabled(control.disabled);
 
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        clips,
         icons,
         hit,
         a11y: Some(a11y),
@@ -742,5 +1081,126 @@ mod tests {
         assert!(no_copy.copy_rect().is_none());
         let out = emit_alert(9, &no_copy, &[], ControlState::default());
         assert!(out.sub_hits.is_empty());
+    }
+
+    #[test]
+    fn long_chinese_spaceless_body_wraps_before_copy_and_close_buttons_and_expands_height() {
+        use crate::ergonomics::{TextCtx, UiWidget};
+        use unbound_gpu::CLIP_NONE;
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let long_cn = "高影响（仅只读扫描来源库，未在源库写入备份）：库级元数据1处包含未识别字段，对应字段未能导入目标库·本次扫描检测到1个未适配字段（累计覆盖1个元数据来源，受影响条目0个）；源库保持原状未被修改，且所有目录索引完整保留。"; // lang-ok: CJK spaceless wrapping fixture
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        // 1. copyable=true, dismissible=false（与 Win11 QA 实机复现一致的窄/中等卡片宽度）
+        let alert_copy = AlertDesc::new(
+            Rect::ZERO,
+            Severity::Warning,
+            "检测到未识别的源库字段", // lang-ok: CJK spaceless wrapping fixture
+        )
+        .with_message(long_cn)
+        .copyable(true);
+
+        let outer_w = 520.0;
+        let measured = alert_copy.measure_for_width(outer_w, text_ctx.engine);
+        assert!(
+            measured.y > 68.0,
+            "wrapped multi-line Chinese alert height ({}) must expand beyond single-line 68px",
+            measured.y
+        );
+        let laid_out_rect = Rect::new(140.0, 100.0, outer_w, measured.y);
+        let state = alert_copy.initial_state();
+        let out = alert_copy.emit_laid_out(
+            42,
+            laid_out_rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        let mut probe = alert_copy.clone();
+        probe.rect = laid_out_rect;
+        let copy_rect = probe.copy_rect().expect("copy button must exist");
+
+        let glyph_prims: Vec<&GpuPrimitiveInstance> = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert!(
+            !glyph_prims.is_empty(),
+            "wrapped alert must emit visible glyph primitives"
+        );
+        let max_glyph_x = glyph_prims
+            .iter()
+            .map(|p| p.local_pos[0] + p.size[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let max_glyph_y = glyph_prims
+            .iter()
+            .map(|p| p.local_pos[1] + p.size[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_glyph_x < copy_rect.origin.x,
+            "alert glyphs max_x ({max_glyph_x}) must stay strictly left of Copy button ({})",
+            copy_rect.origin.x
+        );
+        assert!(
+            max_glyph_x < laid_out_rect.max().x,
+            "alert glyphs max_x ({max_glyph_x}) must not overflow banner right edge ({})",
+            laid_out_rect.max().x
+        );
+        assert!(
+            max_glyph_y <= laid_out_rect.max().y,
+            "alert wrapped glyphs max_y ({max_glyph_y}) must fit inside expanded banner bottom ({})",
+            laid_out_rect.max().y
+        );
+        assert!(
+            glyph_prims
+                .iter()
+                .all(|p| p.clip_idx == ALERT_CONTENT_CLIP_IDX && p.clip_idx != CLIP_NONE),
+            "every alert glyph primitive must bind to ALERT_CONTENT_CLIP_IDX"
+        );
+
+        // 2. copyable=true + dismissible=true（同时含 Copy 与 Close 双按钮）
+        let alert_both = alert_copy.dismissible();
+        let measured_both = alert_both.measure_for_width(outer_w, text_ctx.engine);
+        assert!(
+            measured_both.y >= measured.y,
+            "dismissible + copyable has narrower content width so height ({}) must be >= copyable-only ({})",
+            measured_both.y,
+            measured.y
+        );
+        let rect_both = Rect::new(140.0, 260.0, outer_w, measured_both.y);
+        let out_both = alert_both.emit_laid_out(
+            43,
+            rect_both,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        let mut probe_both = alert_both.clone();
+        probe_both.rect = rect_both;
+        let copy_both = probe_both.copy_rect().expect("copy rect");
+        let close_both = probe_both.close_rect().expect("close rect");
+        let max_x_both = out_both
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .map(|p| p.local_pos[0] + p.size[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_x_both < copy_both.origin.x && copy_both.max().x < close_both.origin.x,
+            "glyphs ({max_x_both}) must stay left of Copy ({}) and Close ({})",
+            copy_both.origin.x,
+            close_both.origin.x
+        );
     }
 }

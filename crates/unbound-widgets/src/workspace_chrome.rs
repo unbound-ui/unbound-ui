@@ -5,7 +5,7 @@
 //! `ALLOWED_BARE_MODS`），供 `unbound-app::WorkspaceWindowShell` 及无头集成测试直接复用。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
@@ -1949,6 +1949,19 @@ impl UiWidget for WorkspaceTabStripWidget {
                         .with_cursor(CursorKind::Pointer),
                 );
             }
+            let tab_label = if item.title.trim().is_empty() {
+                format!("Tab {}", index + 1)
+            } else {
+                item.title.clone()
+            };
+            out.sub_a11y.push((
+                card_key,
+                A11yNode::new(Role::Tab, tab_label, card_rect)
+                    .clickable()
+                    .selected(item.active)
+                    .disabled(self.interaction_blocked)
+                    .with_position_in_set(index + 1, self.items.len()),
+            ));
 
             // 独立 `×` 关闭钮：热区 Z 值高于 Tab 卡片主体，保证悬停/按下 `×` 严格屏蔽 Tab 起拖；
             // 使用双交叉几何描边绘制清晰 `×` 字形，彻底替代旧版空方框。
@@ -1974,6 +1987,17 @@ impl UiWidget for WorkspaceTabStripWidget {
                             .with_cursor(CursorKind::Pointer),
                     );
                 }
+                let close_label = if item.title.trim().is_empty() {
+                    format!("Close Tab {}", index + 1)
+                } else {
+                    format!("Close {}", item.title)
+                };
+                out.sub_a11y.push((
+                    close_key,
+                    A11yNode::new(Role::Button, close_label, close_rect)
+                        .clickable()
+                        .disabled(self.interaction_blocked),
+                ));
             }
         }
 
@@ -2015,6 +2039,12 @@ impl UiWidget for WorkspaceTabStripWidget {
                         .with_cursor(CursorKind::Pointer),
                 );
             }
+            out.sub_a11y.push((
+                ov_key,
+                A11yNode::new(Role::Button, "More tabs".to_owned(), ov_rect)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
+            ));
         }
 
         // 左上角「标签操作与搜索」触发按钮（仅在预留左侧空间足够时渲染）。
@@ -2055,7 +2085,9 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
             out.sub_a11y.push((
                 act_key,
-                A11yNode::new(Role::Button, "Tab actions".to_owned(), btn_rect),
+                A11yNode::new(Role::Button, "Tab actions".to_owned(), btn_rect)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
             ));
         }
 
@@ -2089,13 +2121,25 @@ impl UiWidget for WorkspaceTabStripWidget {
                         .with_cursor(CursorKind::Pointer),
                 );
             }
+            out.sub_a11y.push((
+                add_key,
+                A11yNode::new(Role::Button, "New Tab".to_owned(), add_rect)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
+            ));
         }
 
-        out.a11y = Some(A11yNode::new(
-            Role::TabList,
-            "Workspace Tabs".to_owned(),
-            rect,
-        ));
+        let mut tab_list_a11y = A11yNode::new(Role::TabList, "Workspace Tabs".to_owned(), rect)
+            .disabled(self.interaction_blocked)
+            .with_focusable(!self.interaction_blocked)
+            .with_size_of_set(self.items.len());
+        if let Some(active_item) = self.items.iter().find(|it| it.active) {
+            tab_list_a11y = tab_list_a11y.with_active_descendant(workspace_tab_card_node(
+                self.group_key,
+                active_item.slot_id,
+            ));
+        }
+        out.a11y = Some(tab_list_a11y);
         out
     }
 }
@@ -2241,11 +2285,9 @@ impl UiWidget for WorkspaceContentOverlayScrim {
             u32::from(z),
             rect,
         ));
-        out.a11y = Some(A11yNode::new(
-            Role::Dialog,
-            "Window Content Overlay".to_owned(),
-            rect,
-        ));
+        out.a11y = Some(
+            A11yNode::new(Role::Dialog, "Window Content Overlay".to_owned(), rect).with_modal(true),
+        );
         out
     }
 }
@@ -2500,7 +2542,15 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         focus_order.push(input_key);
         a11y.push((
             input_key,
-            A11yNode::new(Role::TextInput, "Group Name".to_owned(), geom.input_rect),
+            A11yNode::new(Role::TextInput, "Group Name".to_owned(), geom.input_rect)
+                .with_value(self.title_draft.clone())
+                .with_placeholder("Group Name")
+                .with_focusable(true)
+                .with_actions(A11yActions::from_iter([
+                    A11yAction::Click,
+                    A11yAction::Focus,
+                    A11yAction::SetValue,
+                ])),
         ));
 
         // 2. 9 色 Fluent 语义色块行。
@@ -2538,7 +2588,10 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                     Role::Button,
                     workspace_color_group_preset_name(idx).to_owned(),
                     swatch_r,
-                ),
+                )
+                .clickable()
+                .selected(idx == self.selected_color_index)
+                .with_position_in_set(idx + 1, geom.swatch_rects.len()),
             ));
         }
 
@@ -2594,7 +2647,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             focus_order.push(action_key);
             a11y.push((
                 action_key,
-                A11yNode::new(Role::Button, label.to_owned(), action_rect),
+                A11yNode::new(Role::Button, label.to_owned(), action_rect).clickable(),
             ));
         }
 

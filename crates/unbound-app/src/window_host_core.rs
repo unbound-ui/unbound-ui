@@ -57,6 +57,28 @@ impl crate::AppWaker for SignalWaker {
     }
 }
 
+/// 计算本帧传入 `tick_with_clock` 的动画推进时长（秒）。
+///
+/// 窗口处于连续动画态（`was_animating == true`）时沿用 `0.1s` 上限防止卡顿帧过冲；
+/// 窗口从静息态（`was_animating == false`）被点击或键盘事件唤醒重绘时，`raw_dt` 可能达数秒，
+/// 将其钳制在单帧 `1.0 / 60.0` 秒以内，避免首帧直接吃掉短时长过渡动画的大半行程，
+/// 同时保留 `raw_dt > 0.0` 时 `dt > 0.0` 以确保 `tick_with_clock` 正确置位 `last_tick_app_animating`。
+#[must_use]
+pub(crate) fn resolve_frame_anim_dt(raw_dt: f32, was_animating: bool) -> f32 {
+    const ACTIVE_MAX_DT: f32 = 0.1;
+    const IDLE_WAKE_MAX_DT: f32 = 1.0 / 60.0;
+    let limit = if was_animating {
+        ACTIVE_MAX_DT
+    } else {
+        IDLE_WAKE_MAX_DT
+    };
+    if raw_dt.is_nan() {
+        0.0
+    } else {
+        raw_dt.clamp(0.0, limit)
+    }
+}
+
 /// 按表面能力解析交换链合成方式。
 ///
 /// 请求预乘 alpha 但驱动不支持时回退为不透明：宁可窗口不透明，也不能让内容以
@@ -2519,5 +2541,61 @@ mod tests {
         assert!(!is_dark_window_icon_theme(ThemeKind::Light));
         assert!(is_dark_window_icon_theme(ThemeKind::Dark));
         assert!(is_dark_window_icon_theme(ThemeKind::HighContrast));
+    }
+
+    #[test]
+    fn resolve_frame_anim_dt_clamps_idle_wake_to_single_frame() {
+        use super::resolve_frame_anim_dt;
+
+        let frame_cap = 1.0_f32 / 60.0;
+        // 空闲唤醒时，超长间隔与 0.1s 均钳制至 1/60s，避免首帧吃掉短动画行程。
+        assert!((resolve_frame_anim_dt(2.5, false) - frame_cap).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.1, false) - frame_cap).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(frame_cap, false) - frame_cap).abs() < f32::EPSILON);
+
+        // 小于 1/60s 的正常高刷间隔应原样保留，确保 > 0.0 的有效推进。
+        let sub_frame = resolve_frame_anim_dt(0.008, false);
+        assert!((sub_frame - 0.008).abs() < f32::EPSILON);
+        assert!(sub_frame > 0.0 && sub_frame < frame_cap);
+
+        // 零步长原样返回 0.0。
+        assert_eq!(resolve_frame_anim_dt(0.0, false), 0.0);
+    }
+
+    #[test]
+    fn resolve_frame_anim_dt_preserves_and_caps_continuous_animation() {
+        use super::resolve_frame_anim_dt;
+
+        // 持续动画态保留 0.1s 以内的真实步长，超过 0.1s 钳制至 0.1s 防止卡顿帧过冲。
+        assert!((resolve_frame_anim_dt(0.05, true) - 0.05).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.1, true) - 0.1).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.25, true) - 0.1).abs() < f32::EPSILON);
+        assert_eq!(resolve_frame_anim_dt(0.0, true), 0.0);
+    }
+
+    #[test]
+    fn resolve_frame_anim_dt_guards_negative_and_non_finite_inputs() {
+        use super::resolve_frame_anim_dt;
+
+        let frame_cap = 1.0_f32 / 60.0;
+        for was_animating in [false, true] {
+            for bad in [-0.1_f32, -0.0_f32, f32::NAN, f32::NEG_INFINITY] {
+                let dt = resolve_frame_anim_dt(bad, was_animating);
+                assert!(
+                    dt.is_finite() && dt >= 0.0,
+                    "expected finite non-negative dt for input {bad} (was_animating={was_animating}), got {dt}"
+                );
+                assert_eq!(dt, 0.0);
+            }
+        }
+
+        // 正无穷应按当前模式钳制到合法上限，不产生 NaN 或无穷大。
+        let idle_inf = resolve_frame_anim_dt(f32::INFINITY, false);
+        assert!(idle_inf.is_finite());
+        assert!((idle_inf - frame_cap).abs() < f32::EPSILON);
+
+        let active_inf = resolve_frame_anim_dt(f32::INFINITY, true);
+        assert!(active_inf.is_finite());
+        assert!((active_inf - 0.1).abs() < f32::EPSILON);
     }
 }

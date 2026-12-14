@@ -309,7 +309,19 @@ pub fn emit_tabbed_command_bar_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Toolbar, desc.label.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(
+                Role::Toolbar,
+                if desc.label.trim().is_empty() {
+                    "Command bar".to_owned()
+                } else {
+                    desc.label.clone()
+                },
+                desc.rect,
+            )
+            .clickable()
+            .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

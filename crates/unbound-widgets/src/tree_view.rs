@@ -8,7 +8,7 @@
 
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_gpu::data::{PrimType, SubElement};
@@ -105,6 +105,8 @@ pub struct TreeRowOptions {
     pub border_highlight: Option<Token>,
     /// 行背景叠加的可选低透明度语义微底色令牌。
     pub tint_fill: Option<Token>,
+    /// 行级无障碍可读名称（为空时回退至基于索引的兜底名称）。
+    pub label: Option<String>,
     /// 展开/折叠箭头旋转角度覆盖（度，`0.0` 朝右折叠，`90.0` 朝下展开；`None` 时沿用 `row.expanded` 静态角度）。
     pub chevron_angle_deg: Option<f32>,
 }
@@ -130,8 +132,16 @@ impl TreeRowOptions {
             trailing_icon_color: None,
             border_highlight: None,
             tint_fill: None,
+            label: None,
             chevron_angle_deg: None,
         }
+    }
+
+    /// 设置行级无障碍可读名称。
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// 配置右侧尾缀图标。
@@ -717,6 +727,7 @@ impl TreeViewState {
             trailing_icon_color: self.row_trailing_icon_color(occurrence_key),
             border_highlight: self.row_border_highlight(occurrence_key),
             tint_fill: self.row_tint_fill(occurrence_key),
+            label: None,
             chevron_angle_deg: self.chevron_animations.get(&occurrence_key).map(Tween::value),
         }
     }
@@ -1083,6 +1094,24 @@ impl TreeViewState {
         self.tree.set_expanded(id, expanded);
         self.start_chevron_animation(id, expanded);
         self.rebuild(roots, children_of);
+        true
+    }
+
+    /// 由外部状态模型同步单个节点的展开/折叠态，并在节点已可见时启动箭头旋转过渡。
+    ///
+    /// - 若当前展开态与 `expanded` 一致，直接返回 `false`，绝不打断或重置正在进行的箭头补间；
+    /// - 仅当写入前该节点已存在于当前扁平化行列表中时才启动 `chevron_animations`，避免冷初始化
+    ///   或新展开揭示的子节点触发误动画；
+    /// - 不发射 [`TreeViewEvent`]，也不调用 [`Self::rebuild`]，便于调用方批量同步后统一重建。
+    pub fn sync_expanded_animated(&mut self, occurrence_key: u64, expanded: bool) -> bool {
+        if self.tree.is_expanded(occurrence_key) == expanded {
+            return false;
+        }
+        let existed = self.row(occurrence_key).is_some();
+        self.tree.set_expanded(occurrence_key, expanded);
+        if existed {
+            self.start_chevron_animation(occurrence_key, expanded);
+        }
         true
     }
 
@@ -2206,9 +2235,16 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::TreeItem, "", rect)
+    let row_label = options
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("Tree item {}", row.item + 1), str::to_owned);
+    let mut a11y = A11yNode::new(Role::TreeItem, row_label, rect)
         .clickable()
-        .disabled(disabled);
+        .disabled(disabled)
+        .with_pos_in_set(row.item + 1);
     if !shortcut_a11y.is_empty() {
         a11y.description = shortcut_a11y;
     }
@@ -2216,6 +2252,13 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     a11y.level = u32::from(row.row.depth) + 1;
     if show_chevron {
         a11y.expanded = Some(row.row.expanded);
+        if !disabled {
+            a11y.actions.insert(if row.row.expanded {
+                A11yAction::Collapse
+            } else {
+                A11yAction::Expand
+            });
+        }
     }
 
     // 遵循 #1120 虚拟化大集合单焦点实体约束：单行不注册独立 FocusNode，由容器级焦点节点统一承载键盘导航。
@@ -2389,6 +2432,7 @@ pub fn emit_tree_background_with_hit(
         u32::from(desc.z),
         desc.rect,
     ));
+    out.a11y = Some(A11yNode::new(Role::Tree, "Tree view", desc.rect).with_focusable(true));
     out.focusable = true;
     out
 }
@@ -2406,6 +2450,17 @@ pub fn emit_tree_background_with_state(
     disabled: bool,
 ) -> WidgetOutput {
     let mut out = emit_tree_background_with_hit(node, desc, tokens);
+    let mut tree_a11y = A11yNode::new(Role::Tree, "Tree view", desc.rect)
+        .disabled(disabled)
+        .with_focusable(!disabled)
+        .with_size_of_set(state.tree.row_count());
+    if let Some(active) = state
+        .focused
+        .or_else(|| state.selected.iter().next().copied())
+    {
+        tree_a11y = tree_a11y.with_active_descendant(active);
+    }
+    out.a11y = Some(tree_a11y);
     out.focusable = !disabled;
     out.text_input_mode = if !disabled && state.rename_editor().is_some() {
         unbound_input::TextInputMode::active_with_cursor_area(
@@ -4030,6 +4085,44 @@ mod tests {
     }
 
     #[test]
+    fn tree_row_and_background_expose_full_a11y_semantics() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0));
+        let mut state = TreeViewState::new(TREE_ROW);
+        state.rebuild(&[root(10), root(11)], |_| Vec::new());
+        state.focused = Some(10);
+        let bg =
+            emit_tree_background_with_state(1, &desc, &state, TreeViewTokens::standard(), false);
+        let tree_a11y = bg.a11y.expect("tree background a11y");
+        assert_eq!(tree_a11y.role, Role::Tree);
+        assert_eq!(tree_a11y.size_of_set, Some(2));
+        assert_eq!(tree_a11y.active_descendant, Some(10));
+
+        let row = TreeViewRow {
+            row: TreeRow::new(10, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, 36.0),
+        };
+        let opts = TreeRowOptions::new().with_label("Documents");
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            opts,
+            true,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        let row_a11y = out.a11y.expect("tree row a11y");
+        assert_eq!(row_a11y.role, Role::TreeItem);
+        assert_eq!(row_a11y.label, "Documents");
+        assert_eq!(row_a11y.level, 1);
+        assert_eq!(row_a11y.pos_in_set, Some(1));
+        assert_eq!(row_a11y.expanded, Some(false));
+        assert!(row_a11y.actions.contains(A11yAction::Expand));
+    }
+
+    #[test]
     fn tree_row_border_highlight_emits_outset_outline_outside_background() {
         let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
             .with_density(TreeViewDensity::Compact);
@@ -4387,5 +4480,176 @@ mod tests {
         assert!((st.chevron_angle_deg(2) - 0.0).abs() < f32::EPSILON);
         // 后续步进返回 false，保证静息 0 空转。
         assert!(!st.step_chevron_animations(0.016, MotionPolicy::normal()));
+    }
+
+    #[test]
+    fn sync_expanded_animated_skips_animation_for_cold_or_unseen_rows() {
+        let normal = MotionPolicy::normal();
+
+        // 冷初始化场景：尚未 rebuild（行列表为空）时同步展开态，应写入状态返回 true，但不启动箭头动画。
+        let mut cold = TreeViewState::new(TREE_ROW);
+        assert!(cold.sync_expanded_animated(1, true));
+        assert!(cold.tree.is_expanded(1));
+        assert_eq!(cold.active_chevron_animation_count(), 0);
+        assert!(!cold.has_active_chevron_animations());
+        assert!((cold.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(cold.drain_events().is_empty());
+        assert!(!cold.step_chevron_animations(0.016, normal));
+
+        // 相同展开态再次同步返回 false，且保持静息。
+        assert!(!cold.sync_expanded_animated(1, true));
+        assert_eq!(cold.active_chevron_animation_count(), 0);
+
+        // 已构建树但目标节点尚未出现在当前扁平化行列表中（如未展开的子节点 11 或未知节点 999）。
+        let mut st = state();
+        let _ = st.drain_events();
+        assert!(st.row(11).is_none());
+        assert!(st.sync_expanded_animated(11, true));
+        assert!(st.tree.is_expanded(11));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!(!st.has_active_chevron_animations());
+        assert!(st.drain_events().is_empty());
+
+        // 未存在节点同步为默认折叠态（无变化）返回 false，不启动动画。
+        assert!(!st.sync_expanded_animated(999, false));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+    }
+
+    #[test]
+    fn sync_expanded_animated_animates_existing_row_without_emitting_events() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 已存在行从未展开同步为展开：返回 true，启动 0°→90° 动画，且不发射 TreeViewEvent。
+        assert!(st.row(1).is_some());
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+
+        // 中间 tick 角度严格落在 (0°, 90°) 之间。
+        assert!(st.step_chevron_animations(0.09, normal));
+        let expand_mid = st.chevron_angle_deg(1);
+        assert!(
+            expand_mid > 0.0 && expand_mid < 90.0,
+            "expected mid-flight expand angle in (0, 90), got {expand_mid}"
+        );
+        assert!(st.has_active_chevron_animations());
+
+        // 步进收敛后立即清理活跃表，后续 step 返回 false（静息零唤醒）。
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+
+        // 反向同步折叠：返回 true，启动 90°→0° 动画，同样不产生 TreeViewEvent。
+        assert!(st.sync_expanded_animated(1, false));
+        assert!(!st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+
+        assert!(st.step_chevron_animations(0.09, normal));
+        let collapse_mid = st.chevron_angle_deg(1);
+        assert!(
+            collapse_mid > 0.0 && collapse_mid < 90.0,
+            "expected mid-flight collapse angle in (0, 90), got {collapse_mid}"
+        );
+
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn sync_expanded_animated_same_state_mid_flight_preserves_ongoing_tween() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 启动展开动画并推进至中途。
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.step_chevron_animations(0.045, normal));
+        let angle_before = st.chevron_angle_deg(1);
+        assert!(
+            angle_before > 0.0 && angle_before < 90.0,
+            "expected mid-flight angle in (0, 90), got {angle_before}"
+        );
+
+        // 模拟异步子节点加载完成后的二次相同状态同步：返回 false 且不重置/不清空进行中的补间。
+        assert!(!st.sync_expanded_animated(1, true));
+        assert!(st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(
+            (st.chevron_angle_deg(1) - angle_before).abs() < f32::EPSILON,
+            "redundant same-state sync must preserve current angle {angle_before}, got {}",
+            st.chevron_angle_deg(1)
+        );
+        assert!(st.drain_events().is_empty());
+
+        // 后续步进继续从原进度单调推进并正常收敛。
+        assert!(st.step_chevron_animations(0.045, normal));
+        let angle_after = st.chevron_angle_deg(1);
+        assert!(
+            angle_after > angle_before && angle_after < 90.0,
+            "expected continued angle progress beyond {angle_before}, got {angle_after}"
+        );
+
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn sync_expanded_animated_reverses_mid_flight_with_proportional_duration() {
+        let mut st = state();
+        let normal = MotionPolicy::normal();
+        let _ = st.drain_events();
+
+        // 启动展开动画并推进至 1/4 基准时长。
+        assert!(st.sync_expanded_animated(1, true));
+        assert!(st.step_chevron_animations(0.045, normal));
+        let mid = st.chevron_angle_deg(1);
+        assert!(
+            mid > 0.0 && mid < 90.0,
+            "expected partial expand angle in (0, 90), got {mid}"
+        );
+
+        // 中途反向同步折叠：起始角度连续承接当前中间角，且不发射事件。
+        assert!(st.sync_expanded_animated(1, false));
+        assert!(!st.tree.is_expanded(1));
+        assert!(st.drain_events().is_empty());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(
+            (st.chevron_angle_deg(1) - mid).abs() < 1e-4,
+            "mid-flight reversal must keep angle continuity at {mid}, got {}",
+            st.chevron_angle_deg(1)
+        );
+
+        // 剩余行程对应时长应严格短于完整基准时长，并在等比缩放时长内收敛至 0°。
+        let full_duration = TREE_CHEVRON_MOTION.duration().secs();
+        let scaled_duration = full_duration * (mid / 90.0);
+        assert!(scaled_duration < full_duration);
+
+        assert!(st.step_chevron_animations(scaled_duration * 0.5, normal));
+        let reverse_mid = st.chevron_angle_deg(1);
+        assert!(
+            reverse_mid > 0.0 && reverse_mid < mid,
+            "expected reverse progress in (0, {mid}), got {reverse_mid}"
+        );
+        assert!(st.has_active_chevron_animations());
+
+        assert!(st.step_chevron_animations(scaled_duration * 0.5 + 0.001, normal));
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
     }
 }

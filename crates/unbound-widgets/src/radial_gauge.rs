@@ -294,11 +294,20 @@ pub fn emit_radial_gauge(
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect).with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::ProgressIndicator, desc.label.clone(), rect)
+        a11y: Some({
+            let a11y_label = if desc.label.is_empty() {
+                "Gauge".to_owned()
+            } else {
+                desc.label.clone()
+            };
+            let pct = f64::from(desc.value_norm.clamp(0.0, 1.0) * 100.0);
+            A11yNode::new(Role::ProgressIndicator, a11y_label, rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled)
+                .with_value(format!("{pct:.0}%"))
+                .with_numeric_value(pct)
+                .with_numeric_range(0.0, 100.0, None)
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

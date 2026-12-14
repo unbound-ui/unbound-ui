@@ -74,9 +74,54 @@ pub use exploded_hud::{
     emit_exploded_hud_with_text_ctx, is_exploded_hud_key, z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
-    DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, is_cjk_wide_char,
-    measure_text_line,
+    DevToolsFocusVisualEntry, DevToolsWidgetAdapter, FocusPayload, ellipsize_text_line,
+    estimate_headless_text_width, is_cjk_wide_char, measure_text_line,
 };
+
+/// DevTools 面板顶层焦点作用域与各面板搜索/过滤输入框的稳定焦点标识。
+pub const DEVTOOLS_FOCUS_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0001);
+/// DevTools 面板容器自身焦点标识（与 [`DEVTOOLS_FOCUS_SCOPE_ID`] 同源）。
+pub const DEVTOOLS_PANEL_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0001);
+/// Elements 面板搜索框焦点标识。
+pub const DEVTOOLS_SEARCH_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0002);
+/// Elements Styles 子页签样式过滤框焦点标识。
+pub const DEVTOOLS_STYLE_FILTER_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0003);
+/// Console 面板日志搜索框焦点标识。
+pub const DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0004);
+/// VRAM 面板显存搜索框焦点标识。
+pub const DEVTOOLS_VRAM_SEARCH_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0005);
+
+/// 判断指定焦点标识是否归属 DevTools 面板或其任一子控件。
+#[must_use]
+pub const fn is_devtools_focus_id(id: unbound_input::FocusId) -> bool {
+    let raw = id.raw();
+    matches!(
+        id,
+        DEVTOOLS_PANEL_FOCUS_ID
+            | DEVTOOLS_SEARCH_FOCUS_ID
+            | DEVTOOLS_STYLE_FILTER_FOCUS_ID
+            | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
+            | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+    ) || ((raw & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE)
+}
+
+/// 判断指定焦点标识是否为 DevTools 4 个搜索/过滤文本输入框之一。
+#[must_use]
+pub const fn is_devtools_text_input_focus_id(id: unbound_input::FocusId) -> bool {
+    matches!(
+        id,
+        DEVTOOLS_SEARCH_FOCUS_ID
+            | DEVTOOLS_STYLE_FILTER_FOCUS_ID
+            | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
+            | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+    )
+}
 
 /// DevTools 面板热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7001`）。
 pub const DEVTOOLS_KEY_BASE: u64 = 0xDEAD_7001_0000_0000;
@@ -2774,6 +2819,17 @@ pub struct A11yNodeInfo {
     pub semantic_path: String,
 }
 
+/// 可交互或可聚焦节点缺失无障碍语义节点的诊断原因。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum A11yGapKind {
+    /// 节点声明了 `NodeFlags::INTERACTIVE` 但未在 `Semantics` 中注册语义节点。
+    Interactive,
+    /// 节点声明了 `NodeFlags::FOCUSABLE` 但未在 `Semantics` 中注册语义节点。
+    Focusable,
+    /// 节点同时声明了 `NodeFlags::INTERACTIVE` 与 `NodeFlags::FOCUSABLE` 但缺失语义节点。
+    InteractiveAndFocusable,
+}
+
 /// 当前选中节点的完整只读检视详情。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsSelectedDetail {
@@ -2799,6 +2855,8 @@ pub struct DevToolsSelectedDetail {
     pub style_groups: Vec<StylePropertyGroup>,
     /// 无障碍语义投影（若节点存在语义信息）。
     pub a11y: Option<A11yNodeInfo>,
+    /// 若节点可交互/可聚焦却缺失语义节点，记录缺口原因供 A11y 页签标红告警。
+    pub missing_a11y_reason: Option<A11yGapKind>,
     /// 该节点发射的 GPU 图元数量。
     pub primitive_count: u32,
     /// 节点在 3D 爆炸视图中的压实逻辑层号（常规 2D 模式默认为 `0`）。

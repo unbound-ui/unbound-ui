@@ -10,12 +10,17 @@ use std::collections::HashMap;
 use ash::vk;
 
 use crate::deferred_destroy::DeferredDestroyQueue;
-use crate::device::{Gpu, GpuError, MemoryKind};
+use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
+use crate::frame::align_up;
 use crate::inspector::{ExternalHeapCache, HeapLeaseId, ImportedExternalTexture};
 use crate::pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, ExternalTextureSlots,
     MAX_RGBA_BINDLESS_SLOTS, Pipelines, TextureAddressMode,
 };
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
+
+/// 每个在飞帧槽位持久化外部纹理 Staging 缓冲区的最小常驻保底容量（512 KiB）。
+const DEFAULT_EXTERNAL_STAGING_MIN_RESIDENT_BYTES: u64 = 512 << 10;
 
 /// 托管外部纹理的像素格式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -388,6 +393,8 @@ struct ManagedExternalTexture {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     storage_capable: bool,
+    /// 当前底层图像布局（新建为 `UNDEFINED`，帧初异步拷贝完成后转为 `SHADER_READ_ONLY_OPTIMAL`）。
+    layout: vk::ImageLayout,
     /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
     /// 可选语义调试标签（由带标签上传入口写入，不破坏 `ManagedExternalTextureDesc` 的 `Copy` 约束）。
@@ -588,23 +595,48 @@ fn create_managed_external_image_with_usage(
             memory,
             view,
             storage_capable,
+            layout: vk::ImageLayout::UNDEFINED,
             allocation_bytes: requirements.size,
             debug_label: None,
         })
     }
 }
 
-/// 经临时 Staging 缓冲区将紧凑像素数据（含完整 Mipmap 链）上传至目标图像并转换为 `SHADER_READ_ONLY_OPTIMAL`。
-fn upload_pixels_to_image(
-    gpu: &Gpu,
+/// 排队等待在帧初主命令缓冲区录制的异步外部纹理像素上传任务。
+#[derive(Debug)]
+struct PendingExternalUpload {
+    slot: u32,
     desc: ManagedExternalTextureDesc,
-    image: vk::Image,
-    old_layout: vk::ImageLayout,
-    data: &[u8],
-) -> Result<(), GpuError> {
-    desc.validate_bytes(data)?;
+    data: Vec<u8>,
+}
+
+/// 单个在飞帧槽位独占的持久化外部纹理 Staging 缓冲与自适应缩容状态。
+#[derive(Debug)]
+struct ExternalStagingSlot {
+    buffer: Option<Buffer>,
+    tracker: AdaptiveStagingTracker,
+    used_this_frame: bool,
+}
+
+impl ExternalStagingSlot {
+    fn new() -> Self {
+        Self {
+            buffer: None,
+            tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
+                DEFAULT_EXTERNAL_STAGING_MIN_RESIDENT_BYTES,
+            )),
+            used_this_frame: false,
+        }
+    }
+}
+
+/// 为指定外部纹理描述构建覆盖全部 Mipmap 层级的 `VkBufferImageCopy` 区域列表。
+fn build_mip_copy_regions(
+    desc: ManagedExternalTextureDesc,
+    base_offset: u64,
+) -> Result<Vec<vk::BufferImageCopy>, GpuError> {
     let mut regions = Vec::with_capacity(desc.mip_levels as usize);
-    let mut offset = 0u64;
+    let mut offset = base_offset;
     for level in 0..desc.mip_levels {
         let Some((mip_w, mip_h)) = desc.mip_extent(level) else {
             return Err(GpuError::InvalidArgument(format!(
@@ -633,72 +665,7 @@ fn upload_pixels_to_image(
         );
         offset = offset.saturating_add(level_bytes);
     }
-
-    let staging = gpu.create_buffer(
-        data.len() as u64,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-        MemoryKind::HostVisible,
-        "managed-external-staging",
-    )?;
-    // SAFETY: `staging` 由本次调用独占，写入并刷写后经一次性命令缓冲区拷贝并等待完成再释放。
-    let upload_result = unsafe {
-        if !gpu.write_host(&staging, 0, data) {
-            Err(GpuError::Allocation(
-                "managed external staging buffer is not host mapped".into(),
-            ))
-        } else {
-            let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
-                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
-            } else {
-                (
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                    vk::AccessFlags2::SHADER_SAMPLED_READ,
-                )
-            };
-            let to_copy = [external_image_barrier(
-                image,
-                old_layout,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                src_stage,
-                src_access,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_WRITE,
-                desc.mip_levels,
-            )];
-            let to_shader_read = [external_image_barrier(
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_WRITE,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                desc.mip_levels,
-            )];
-            let cmd = gpu.begin_single_time()?;
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
-            );
-            gpu.device.cmd_copy_buffer_to_image(
-                *cmd,
-                staging.raw,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &regions,
-            );
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_shader_read),
-            );
-            gpu.end_single_time(cmd)
-        }
-    };
-    // SAFETY: `end_single_time` 已等待图形队列完成或命令从未提交，暂存缓冲区可安全销毁。
-    unsafe {
-        gpu.destroy_buffer(&staging);
-    }
-    upload_result
+    Ok(regions)
 }
 
 /// 将 RGBA8 像素上传命令直接录制到启动合并批次中（零中间 `queue_wait_idle`）。
@@ -815,8 +782,8 @@ pub(crate) fn record_upload_rgba8_to_image(
     Ok(())
 }
 
-/// 托管外部纹理子管理器：维护活跃纹理表、Win32 导入纹理表与按帧代次延迟销毁队列。
-#[derive(Debug, Default)]
+/// 托管外部纹理子管理器：维护活跃纹理表、Win32 导入纹理表、帧初异步 Staging 环与延迟销毁队列。
+#[derive(Debug)]
 pub(crate) struct ExternalTextureManager {
     managed: HashMap<u32, ManagedExternalTexture>,
     imported: HashMap<u32, OwnedImportedTexture>,
@@ -825,12 +792,39 @@ pub(crate) struct ExternalTextureManager {
     deferred_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
     deferred_imported_destroys: DeferredDestroyQueue<OwnedImportedTexture>,
     pending_imported_transitions: Vec<PendingImportedTransition>,
+    /// 按 `frames_in_flight` 分槽隔离的持久化异步 Staging 环（懒分配显存）。
+    staging_slots: Vec<ExternalStagingSlot>,
+    /// 待在帧初主命令缓冲区批量录制的外部纹理像素上传队列。
+    pending_uploads: Vec<PendingExternalUpload>,
+    /// 因扩容/缩容/一次性大图退役的旧 Staging 缓冲延迟销毁队列。
+    deferred_staging: DeferredDestroyQueue<Buffer>,
+    /// 同步阻塞上传计数（帧初异步化后恒为 0）。
+    sync_upload_count: u64,
+    /// 已通过帧初主命令缓冲区异步录制的外部纹理上传累计次数。
+    async_upload_count: u64,
+}
+
+impl Default for ExternalTextureManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ExternalTextureManager {
-    /// 创建空的托管外部纹理管理器。
+    /// 创建空的托管外部纹理管理器（默认 2 个在飞帧 Staging 槽位，懒分配显存）。
     #[must_use]
     pub(crate) fn new() -> Self {
+        Self::new_with_frames(2)
+    }
+
+    /// 按在飞帧数创建托管外部纹理管理器（各槽位 Staging 缓冲按需懒分配）。
+    #[must_use]
+    pub(crate) fn new_with_frames(frames_in_flight: usize) -> Self {
+        let slot_count = frames_in_flight.max(1);
+        let mut staging_slots = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            staging_slots.push(ExternalStagingSlot::new());
+        }
         Self {
             managed: HashMap::new(),
             imported: HashMap::new(),
@@ -839,6 +833,59 @@ impl ExternalTextureManager {
             deferred_destroys: DeferredDestroyQueue::new(),
             deferred_imported_destroys: DeferredDestroyQueue::new(),
             pending_imported_transitions: Vec::new(),
+            staging_slots,
+            pending_uploads: Vec::new(),
+            deferred_staging: DeferredDestroyQueue::new(),
+            sync_upload_count: 0,
+            async_upload_count: 0,
+        }
+    }
+
+    /// 返回当前排队待在帧初录制的外部纹理上传任务数量。
+    #[must_use]
+    pub(crate) fn pending_upload_count(&self) -> usize {
+        self.pending_uploads.len()
+    }
+
+    /// 返回同步阻塞上传次数（异步化后恒为 0）。
+    #[must_use]
+    pub(crate) const fn sync_upload_count(&self) -> u64 {
+        self.sync_upload_count
+    }
+
+    /// 返回通过帧初主命令缓冲区异步录制的外部纹理上传累计次数。
+    #[must_use]
+    pub(crate) const fn async_upload_count(&self) -> u64 {
+        self.async_upload_count
+    }
+
+    /// 返回外部纹理异步 Staging 环及延迟销毁队列占用的宿主可见总字节数。
+    #[must_use]
+    pub(crate) fn staging_bytes(&self) -> u64 {
+        let active = self
+            .staging_slots
+            .iter()
+            .filter_map(|s| s.buffer.as_ref().map(|b| b.size))
+            .fold(0u64, u64::saturating_add);
+        active.saturating_add(self.deferred_staging_bytes())
+    }
+
+    /// 返回处于延迟销毁队列等待围栏退役的外部纹理 Staging 缓冲字节数。
+    #[must_use]
+    pub(crate) fn deferred_staging_bytes(&self) -> u64 {
+        self.deferred_staging
+            .iter()
+            .fold(0u64, |acc, buf| acc.saturating_add(buf.size))
+    }
+
+    /// 将像素上传任务推入帧初异步队列；若同一槽位已有未录制任务则原地覆写合批。
+    fn enqueue_upload(&mut self, slot: u32, desc: ManagedExternalTextureDesc, data: Vec<u8>) {
+        if let Some(existing) = self.pending_uploads.iter_mut().find(|u| u.slot == slot) {
+            existing.desc = desc;
+            existing.data = data;
+        } else {
+            self.pending_uploads
+                .push(PendingExternalUpload { slot, desc, data });
         }
     }
 
@@ -1063,14 +1110,6 @@ impl ExternalTextureManager {
                 return Err(error);
             }
         };
-        if let Err(error) =
-            upload_pixels_to_image(gpu, desc, texture.image, vk::ImageLayout::UNDEFINED, data)
-        {
-            // SAFETY: 图像尚未绑定到任何描述符集，可立即销毁。
-            unsafe { texture.destroy(gpu) };
-            external_slots.release(slot);
-            return Err(error);
-        }
         let effective_filter = resolve_effective_filter(
             desc.format,
             desc.filter,
@@ -1090,6 +1129,8 @@ impl ExternalTextureManager {
             .map(str::to_owned);
         self.managed.insert(slot, texture);
         self.bump_slot_generation(slot);
+        // 像素拷贝推入帧初异步队列，由 `record_pending_uploads` 统一经 Staging 环录制，零同步阻塞。
+        self.enqueue_upload(slot, desc, data.to_vec());
         Ok(slot)
     }
 
@@ -1155,8 +1196,13 @@ impl ExternalTextureManager {
         )))
     }
 
-    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写。
-    pub(crate) fn update_texture(&self, gpu: &Gpu, slot: u32, data: &[u8]) -> Result<(), GpuError> {
+    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写（排入帧初异步 Staging 队列）。
+    pub(crate) fn update_texture(
+        &mut self,
+        _gpu: &Gpu,
+        slot: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError> {
         if !ExternalTextureSlots::owns(slot) {
             return Err(GpuError::InvalidArgument(format!(
                 "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
@@ -1167,20 +1213,16 @@ impl ExternalTextureManager {
                 "bindless slot {slot} is not a managed external texture"
             )));
         };
-        texture.desc.validate_bytes(data)?;
-        upload_pixels_to_image(
-            gpu,
-            texture.desc,
-            texture.image,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            data,
-        )
+        let desc = texture.desc;
+        desc.validate_bytes(data)?;
+        self.enqueue_upload(slot, desc, data.to_vec());
+        Ok(())
     }
 
-    /// 对已托管外部纹理槽按逐级 Mipmap 切片执行原地像素覆写。
+    /// 对已托管外部纹理槽按逐级 Mipmap 切片执行原地像素覆写（排入帧初异步 Staging 队列）。
     pub(crate) fn update_texture_mips(
-        &self,
-        gpu: &Gpu,
+        &mut self,
+        _gpu: &Gpu,
         slot: u32,
         mips: &[&[u8]],
     ) -> Result<(), GpuError> {
@@ -1194,18 +1236,19 @@ impl ExternalTextureManager {
                 "bindless slot {slot} is not a managed external texture"
             )));
         };
-        let packed = texture.desc.pack_mip_slices(mips)?;
-        upload_pixels_to_image(
-            gpu,
-            texture.desc,
-            texture.image,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            &packed,
-        )
+        let desc = texture.desc;
+        let packed = desc.pack_mip_slices(mips)?;
+        self.enqueue_upload(slot, desc, packed);
+        Ok(())
     }
 
-    /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
-    pub(crate) fn update_rgba8(&self, gpu: &Gpu, slot: u32, rgba: &[u8]) -> Result<(), GpuError> {
+    /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写（排入帧初异步 Staging 队列）。
+    pub(crate) fn update_rgba8(
+        &mut self,
+        gpu: &Gpu,
+        slot: u32,
+        rgba: &[u8],
+    ) -> Result<(), GpuError> {
         if !ExternalTextureSlots::owns(slot) {
             return Err(GpuError::InvalidArgument(format!(
                 "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
@@ -1220,8 +1263,13 @@ impl ExternalTextureManager {
         self.update_texture(gpu, slot, rgba)
     }
 
-    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写。
-    pub(crate) fn update_bgra8(&self, gpu: &Gpu, slot: u32, bgra: &[u8]) -> Result<(), GpuError> {
+    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写（排入帧初异步 Staging 队列）。
+    pub(crate) fn update_bgra8(
+        &mut self,
+        gpu: &Gpu,
+        slot: u32,
+        bgra: &[u8],
+    ) -> Result<(), GpuError> {
         if !ExternalTextureSlots::owns(slot) {
             return Err(GpuError::InvalidArgument(format!(
                 "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
@@ -1258,6 +1306,7 @@ impl ExternalTextureManager {
             }
             self.slot_generations.remove(&slot);
             external_slots.release(slot);
+            self.pending_uploads.retain(|u| u.slot != slot);
             self.deferred_destroys
                 .defer(frame_index, frames_in_flight, texture);
             return Ok(());
@@ -1339,12 +1388,274 @@ impl ExternalTextureManager {
         Ok(slot)
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁外部纹理。
+    /// 将当前排队的所有外部纹理像素上传任务写入 `frame_slot` 对应的持久化异步 Staging 环，
+    /// 并录制非阻塞屏障转换与 `vkCmdCopyBufferToImage` 命令（零 `end_single_time` 同步等待）。
+    pub(crate) fn record_pending_uploads(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        self.record_pending_uploads_inner(
+            gpu,
+            cmd,
+            Some(frame_slot),
+            current_frame,
+            frames_in_flight,
+        )
+    }
+
+    /// 使用一次性延迟回收 Staging 缓冲将排队中的外部纹理像素上传录制到外部命令缓冲区（供非主帧读回路径复用，零 `end_single_time`）。
+    pub(crate) fn record_pending_uploads_oneshot(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        self.record_pending_uploads_inner(gpu, cmd, None, current_frame, frames_in_flight)
+    }
+
+    fn record_pending_uploads_inner(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: Option<usize>,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        if self.pending_uploads.is_empty() {
+            return Ok(());
+        }
+        let copy_align = gpu
+            .properties
+            .limits
+            .optimal_buffer_copy_offset_alignment
+            .max(16);
+
+        // 先计算存活上传任务的偏移排布与总 Staging 字节数，确保扩容失败时不丢失批次。
+        let mut plan: Vec<(usize, u64, Vec<vk::BufferImageCopy>)> =
+            Vec::with_capacity(self.pending_uploads.len());
+        let mut total_bytes = 0u64;
+        for (idx, upload) in self.pending_uploads.iter().enumerate() {
+            if !self.managed.contains_key(&upload.slot) || upload.data.is_empty() {
+                continue;
+            }
+            let offset = align_up(total_bytes, copy_align);
+            let regions = build_mip_copy_regions(upload.desc, offset)?;
+            total_bytes = offset.saturating_add(upload.data.len() as u64);
+            plan.push((idx, offset, regions));
+        }
+        if plan.is_empty() || total_bytes == 0 {
+            self.pending_uploads.clear();
+            return Ok(());
+        }
+
+        let mut oneshot_buffer: Option<Buffer> = None;
+        let staging_raw: vk::Buffer;
+        let mapped_base: *mut u8;
+        let slot_idx_used: Option<usize>;
+
+        if let Some(slot_hint) = frame_slot {
+            let required_slots = (frames_in_flight.max(1) as usize).max(slot_hint + 1);
+            while self.staging_slots.len() < required_slots {
+                self.staging_slots.push(ExternalStagingSlot::new());
+            }
+            let slot_idx = slot_hint % self.staging_slots.len();
+            let old_cap = self.staging_slots[slot_idx]
+                .buffer
+                .as_ref()
+                .map_or(0, |b| b.size);
+            let decision = self.staging_slots[slot_idx]
+                .tracker
+                .evaluate(old_cap, total_bytes);
+            match decision {
+                StagingDecision::Reuse => {
+                    let buf = self.staging_slots[slot_idx]
+                        .buffer
+                        .as_ref()
+                        .ok_or_else(|| {
+                            GpuError::Allocation("external texture staging slot missing".into())
+                        })?;
+                    mapped_base = buf.host_ptr(0).ok_or_else(|| {
+                        GpuError::Allocation("external texture staging buffer not mapped".into())
+                    })?;
+                    staging_raw = buf.raw;
+                    slot_idx_used = Some(slot_idx);
+                }
+                StagingDecision::Grow { target_bytes }
+                | StagingDecision::Shrink { target_bytes } => {
+                    let new_buf = gpu.create_buffer(
+                        target_bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "external-texture-async-staging",
+                    )?;
+                    let Some(ptr) = new_buf.host_ptr(0) else {
+                        // SAFETY: 新建缓冲区尚未提交至任何命令缓冲区。
+                        unsafe { gpu.destroy_buffer(&new_buf) };
+                        return Err(GpuError::Allocation(
+                            "external texture staging buffer not mapped".into(),
+                        ));
+                    };
+                    staging_raw = new_buf.raw;
+                    mapped_base = ptr;
+                    if let Some(old_buf) = self.staging_slots[slot_idx].buffer.replace(new_buf) {
+                        self.deferred_staging
+                            .defer(current_frame, frames_in_flight, old_buf);
+                    }
+                    slot_idx_used = Some(slot_idx);
+                }
+                StagingDecision::OneShot { bytes } => {
+                    let tmp = gpu.create_buffer(
+                        bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "external-texture-oneshot-staging",
+                    )?;
+                    let Some(ptr) = tmp.host_ptr(0) else {
+                        // SAFETY: 一次性缓冲区尚未提交至任何命令缓冲区。
+                        unsafe { gpu.destroy_buffer(&tmp) };
+                        return Err(GpuError::Allocation(
+                            "external texture oneshot staging buffer not mapped".into(),
+                        ));
+                    };
+                    staging_raw = tmp.raw;
+                    mapped_base = ptr;
+                    oneshot_buffer = Some(tmp);
+                    slot_idx_used = None;
+                }
+            }
+        } else {
+            let tmp = gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryKind::HostVisible,
+                "external-texture-readback-staging",
+            )?;
+            let Some(ptr) = tmp.host_ptr(0) else {
+                // SAFETY: 一次性缓冲区尚未提交至任何命令缓冲区。
+                unsafe { gpu.destroy_buffer(&tmp) };
+                return Err(GpuError::Allocation(
+                    "external texture readback staging buffer not mapped".into(),
+                ));
+            };
+            staging_raw = tmp.raw;
+            mapped_base = ptr;
+            oneshot_buffer = Some(tmp);
+            slot_idx_used = None;
+        }
+
+        let pending = core::mem::take(&mut self.pending_uploads);
+        // SAFETY: 所有偏移均在 `[0, total_bytes)` 范围内，且目标 Staging 槽位在当前帧独占。
+        unsafe {
+            for &(idx, offset, _) in &plan {
+                let data = &pending[idx].data;
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    mapped_base.add(offset as usize),
+                    data.len(),
+                );
+            }
+        }
+        if let Some(ref tmp) = oneshot_buffer {
+            // SAFETY: 本次写入区间 `[0..total_bytes)` 位于已映射的宿主可见 Staging 缓冲范围内。
+            unsafe { gpu.flush(tmp, 0, total_bytes) };
+        } else if let Some(slot_idx) = slot_idx_used
+            && let Some(ref buf) = self.staging_slots[slot_idx].buffer
+        {
+            // SAFETY: 本次写入区间 `[0..total_bytes)` 位于已映射的宿主可见 Staging 缓冲范围内。
+            unsafe { gpu.flush(buf, 0, total_bytes) };
+            self.staging_slots[slot_idx].used_this_frame = true;
+        }
+
+        let mut to_copy: Vec<vk::ImageMemoryBarrier2<'static>> = Vec::with_capacity(plan.len());
+        let mut to_read: Vec<vk::ImageMemoryBarrier2<'static>> = Vec::with_capacity(plan.len());
+        let mut copy_ops: Vec<(vk::Image, Vec<vk::BufferImageCopy>)> =
+            Vec::with_capacity(plan.len());
+
+        for (idx, _, regions) in plan {
+            let upload = &pending[idx];
+            let Some(tex) = self.managed.get_mut(&upload.slot) else {
+                continue;
+            };
+            let (src_stage, src_access) = if tex.layout == vk::ImageLayout::UNDEFINED {
+                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
+            } else {
+                (
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                )
+            };
+            to_copy.push(external_image_barrier(
+                tex.image,
+                tex.layout,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                src_stage,
+                src_access,
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_WRITE,
+                tex.desc.mip_levels,
+            ));
+            to_read.push(external_image_barrier(
+                tex.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                tex.desc.mip_levels,
+            ));
+            tex.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            copy_ops.push((tex.image, regions));
+        }
+
+        if !copy_ops.is_empty() {
+            // SAFETY: `cmd` 处于帧初录制状态，所有源缓冲与目标图像均存活至该帧围栏退役。
+            unsafe {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
+                );
+                for (image, regions) in &copy_ops {
+                    gpu.device.cmd_copy_buffer_to_image(
+                        cmd,
+                        staging_raw,
+                        *image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        regions,
+                    );
+                }
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                );
+            }
+            self.async_upload_count = self
+                .async_upload_count
+                .saturating_add(copy_ops.len() as u64);
+        }
+
+        if let Some(tmp) = oneshot_buffer {
+            self.deferred_staging
+                .defer(current_frame, frames_in_flight, tmp);
+        }
+        Ok(())
+    }
+
+    /// 回收已完成全部在飞帧引用的延迟销毁外部纹理与 Staging 缓冲，并在持续低水位时弹性缩容。
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
         heap_cache: &mut ExternalHeapCache,
         completed_generation: u64,
+        retired_frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
     ) {
         self.deferred_destroys
             .drain_ready_with(completed_generation, |texture| {
@@ -1356,15 +1667,55 @@ impl ExternalTextureManager {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该导入纹理。
                 unsafe { imported.destroy(gpu, heap_cache) };
             });
+        self.deferred_staging
+            .drain_ready_with(completed_generation, |buffer| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再读取该 Staging 缓冲。
+                unsafe { gpu.destroy_buffer(&buffer) };
+            });
+        if !self.staging_slots.is_empty() {
+            let slot_idx = retired_frame_slot % self.staging_slots.len();
+            let slot = &mut self.staging_slots[slot_idx];
+            if !slot.used_this_frame {
+                let old_cap = slot.buffer.as_ref().map_or(0, |b| b.size);
+                if old_cap > 0
+                    && let StagingDecision::Shrink { target_bytes } =
+                        slot.tracker.evaluate(old_cap, 0)
+                    && let Ok(new_buf) = gpu.create_buffer(
+                        target_bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "external-texture-async-staging",
+                    )
+                    && let Some(old_buf) = slot.buffer.replace(new_buf)
+                {
+                    self.deferred_staging
+                        .defer(current_frame, frames_in_flight, old_buf);
+                }
+            }
+            slot.used_this_frame = false;
+        }
     }
 
-    /// 销毁全部存活及延迟销毁队列中的托管外部纹理。
+    /// 销毁全部存活及延迟销毁队列中的托管外部纹理与异步 Staging 缓冲。
     ///
     /// # Safety
     /// 调用方须确保设备已空闲且引用这些视图的描述符集已销毁。
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         self.slot_generations.clear();
         self.pending_imported_transitions.clear();
+        self.pending_uploads.clear();
+        for slot in &mut self.staging_slots {
+            if let Some(buf) = slot.buffer.take() {
+                // SAFETY: 设备已空闲，可直接销毁 Staging 缓冲。
+                unsafe { gpu.destroy_buffer(&buf) };
+            }
+            slot.tracker.reset();
+            slot.used_this_frame = false;
+        }
+        self.deferred_staging.drain_all_with(|buffer| {
+            // SAFETY: 设备已空闲，可立即排空全部延迟销毁 Staging 缓冲。
+            unsafe { gpu.destroy_buffer(&buffer) };
+        });
         for (_, texture) in self.managed.drain() {
             // SAFETY: 设备已空闲，可直接销毁托管外部纹理。
             unsafe { texture.destroy(gpu) };

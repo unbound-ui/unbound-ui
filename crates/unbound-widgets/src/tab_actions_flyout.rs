@@ -1,7 +1,7 @@
 //! 左上角「标签操作与跨空间搜索」浮层控件（`TabActionsFlyout`，ADR-0060 / ADR-0064 / ADR-0069 / ADR-0070）。
 //!
 //! 锚定于标签栏左上角触发按钮（或由 `Ctrl+Shift+A` 唤起），采用 `OverlaySurface::popover`
-//! （`ZBand::Popup`）+ `place_anchored_popup` + 应用内亚克力 `BackdropRequest` 承载：
+//! （`ZBand::Popup`）+ `place_adaptive_popup` + 应用内亚克力 `BackdropRequest` 承载：
 //! - 顶区标准动作：`Turn on/off vertical tabs`（接入 `ShortcutHint` 显示 `Ctrl+Shift+,`）、
 //!   可选 `Organize tabs`（仅当 `can_organize_tabs` 为 `true` 时显示）与 `Manage workspaces`；
 //! - 搜索区：直接复用 [`SearchBoxState`] + [`SearchMatcher`]（完整支持 `TextEditState`、
@@ -46,8 +46,6 @@ use crate::{
 
 /// 浮层默认宽度（逻辑像素）。
 pub const TAB_ACTIONS_FLYOUT_WIDTH: f32 = 336.0;
-/// 浮层最大高度（逻辑像素）。
-pub const TAB_ACTIONS_FLYOUT_MAX_HEIGHT: f32 = 460.0;
 /// 浮层圆角半径（对齐 WinUI `OverlayCornerRadius`）。
 pub const TAB_ACTIONS_FLYOUT_RADIUS: f32 = 8.0;
 /// 浮层内边距（逻辑像素）。
@@ -664,7 +662,7 @@ pub struct TabActionsFlyoutWidget {
     pub base_key: u64,
     /// 锚定目标矩形（标签栏左上角按钮矩形）。
     pub anchor_rect: Rect,
-    /// 窗口视口矩形（供 `place_anchored_popup` 防越界翻转与钳制）。
+    /// 窗口视口矩形（供 `place_adaptive_popup` 防越界翻转与自适应伸缩）。
     pub viewport: Rect,
     /// 当前是否处于垂直标签栏布局。
     pub vertical_tabs: bool,

@@ -4,7 +4,7 @@
 //! [`eval_simple_expression`]，搭配上下步进按钮，在 24 态下维持恒定图元数。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -386,9 +386,19 @@ pub fn emit_expression_number_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<G
                 })
                 .with_cursor(CursorKind::Text)
         }),
-        a11y: Some(
-            A11yNode::new(Role::Group, desc.expression.clone(), desc.rect).disabled(disabled),
-        ),
+        a11y: Some({
+            let mut node = A11yNode::new(Role::SpinButton, "Expression", desc.rect)
+                .clickable()
+                .disabled(disabled)
+                .with_value(desc.expression.clone());
+            node.actions.insert(A11yAction::Increment);
+            node.actions.insert(A11yAction::Decrement);
+            node.actions.insert(A11yAction::SetValue);
+            if let Some(val) = eval_simple_expression(&desc.expression) {
+                node = node.with_numeric_value(val);
+            }
+            node
+        }),
         focusable: !disabled,
         text_input_mode: if !disabled {
             unbound_input::TextInputMode::active_with_cursor_area(

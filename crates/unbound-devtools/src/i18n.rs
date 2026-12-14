@@ -111,6 +111,14 @@ pub struct DevToolsStrings {
     pub tree_path: &'static str,
     /// A11y 页签：无节点提示。
     pub no_a11y_node: &'static str,
+    /// A11y 页签：可交互/可聚焦节点缺失语义告警标题。
+    pub a11y_missing_warning_title: &'static str,
+    /// A11y 页签：可交互节点缺失语义提示。
+    pub a11y_missing_interactive_hint: &'static str,
+    /// A11y 页签：可聚焦节点缺失语义提示。
+    pub a11y_missing_focusable_hint: &'static str,
+    /// A11y 页签：可交互且可聚焦节点缺失语义提示。
+    pub a11y_missing_both_hint: &'static str,
     /// A11y 页签：区块标题。
     pub a11y_section: &'static str,
     /// A11y 字段：角色。
@@ -703,6 +711,10 @@ impl DevToolsStrings {
         i18n_key: "i18n Key",
         tree_path: "Tree Path",
         no_a11y_node: "No accessibility node",
+        a11y_missing_warning_title: "Missing accessibility semantics",
+        a11y_missing_interactive_hint: "Interactive node has no A11yNode. Use container_semantic() or declare_semantics().",
+        a11y_missing_focusable_hint: "Focusable node has no A11yNode. Use container_semantic() or declare_semantics().",
+        a11y_missing_both_hint: "Interactive & focusable node has no A11yNode. Use container_semantic() or declare_semantics().",
         a11y_section: "Accessibility Node",
         a11y_role: "Role",
         a11y_label: "Label",
@@ -1018,6 +1030,10 @@ impl DevToolsStrings {
         i18n_key: "i18n 键",
         tree_path: "树路径",
         no_a11y_node: "无无障碍语义节点",
+        a11y_missing_warning_title: "缺失无障碍语义节点",
+        a11y_missing_interactive_hint: "可交互节点缺少语义节点，请使用 container_semantic() 或 declare_semantics() 标注。",
+        a11y_missing_focusable_hint: "可聚焦节点缺少语义节点，请使用 container_semantic() 或 declare_semantics() 标注。",
+        a11y_missing_both_hint: "可交互且可聚焦节点缺少语义节点，请使用 container_semantic() 或 declare_semantics() 标注。",
         a11y_section: "无障碍节点",
         a11y_role: "角色",
         a11y_label: "标签",

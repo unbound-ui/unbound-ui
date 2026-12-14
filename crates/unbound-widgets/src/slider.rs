@@ -6,7 +6,7 @@
 //!
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -656,10 +656,24 @@ pub fn emit_slider(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Slider, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Slider".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Slider, a11y_label, desc.rect)
         .clickable()
-        .disabled(state.disabled);
-    a11y.value = format!("{}", desc.value);
+        .disabled(state.disabled)
+        .with_value(format!("{}", desc.value))
+        .with_numeric_value(f64::from(desc.value))
+        .with_numeric_range(
+            f64::from(desc.min),
+            f64::from(desc.max),
+            (desc.step > 0.0).then_some(f64::from(desc.step)),
+        );
+    a11y.actions.insert(A11yAction::Increment);
+    a11y.actions.insert(A11yAction::Decrement);
+    a11y.actions.insert(A11yAction::SetValue);
 
     WidgetOutput {
         primitives,

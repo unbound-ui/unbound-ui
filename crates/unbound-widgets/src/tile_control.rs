@@ -245,7 +245,7 @@ pub fn emit_tile_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.label.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(A11yNode::new(Role::Button, if desc.label.trim().is_empty() { "Tile".to_owned() } else { desc.label.clone() }, desc.rect).clickable().disabled(disabled)),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

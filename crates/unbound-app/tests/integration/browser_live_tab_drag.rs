@@ -21,8 +21,8 @@ use unbound_app::testing::VirtualDesktopHarness;
 use unbound_app::{
     AppContext, AppEvent, Application, DirtyFlags, DragCancelReason, DropEffect, EventOutcome,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
-    LiveWindowEntry, ViewBuilder, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers,
+    LiveWindowEntry, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers,
 };
 use unbound_platform::{
     GhostPurpose, PlatformApp, WindowConfig, WindowId as PlatformWindowId, WindowRole,
@@ -207,7 +207,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.window_ids().len(), 2);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -234,7 +234,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.ghost_purpose(live_plat_id), None);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -370,15 +370,11 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
     // 标题栏空白区拖拽分流对齐 resolve_title_bar_drag_mode 唯一真源：单窗 OS 原生移动，多窗整窗停靠。
     assert_eq!(
         coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 1),
-        unbound_app::MultiWindowTitleBarDragMode::OsNativeMove
+        TitleBarDragAction::OsNativeMove
     );
     assert_eq!(
         coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(2), 2),
-        unbound_app::MultiWindowTitleBarDragMode::WholeWindowDockDrag
-    );
-    assert_eq!(
-        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 2),
-        unbound_app::resolve_title_bar_drag_mode(2)
+        TitleBarDragAction::LiveWholeWindowDock
     );
 
     // 内层嵌套标签栏拆出 -> 变独立真窗 -> 吸回外层标签栏
@@ -607,7 +603,7 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
     );
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -928,4 +924,49 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
             roomy_vp.y
         );
     }
+}
+
+#[test]
+fn app_context_monitor_work_areas_feeds_drag_dpi_converter_from_monitors() {
+    use unbound_app::DragDpiConverter;
+    use unbound_platform::{MonitorWorkArea, ScreenRect};
+
+    let primary_cfg = make_secondary_config(
+        WorkspaceWindowId::new(1),
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+    );
+    let mut mw = unbound_app::MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        |_: PlatformWindowId, _: &WindowConfig| BrowserWindowApp::default(),
+    );
+    let monitors = vec![
+        MonitorWorkArea {
+            monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
+            work_area: ScreenRect::new(0, 0, 1920, 1040),
+            scale_factor: 1.0,
+            is_primary: true,
+        },
+        MonitorWorkArea {
+            monitor_bounds: ScreenRect::new(1920, 0, 2880, 1620),
+            work_area: ScreenRect::new(1920, 0, 2880, 1560),
+            scale_factor: 1.5,
+            is_primary: false,
+        },
+    ];
+    mw.set_headless_work_areas(monitors.clone());
+    let win_id = unbound_platform::WindowId(1);
+    mw.register_headless_window(win_id, primary_cfg);
+
+    let cached = mw
+        .registry()
+        .get(win_id)
+        .expect("registered window context")
+        .runtime
+        .context()
+        .monitor_work_areas();
+    assert_eq!(cached, monitors.as_slice());
+
+    let converter = DragDpiConverter::from_monitors(cached);
+    assert!((converter.scale_for_screen_px(Point2D::new(500.0, 500.0)) - 1.0).abs() < 1e-6);
+    assert!((converter.scale_for_screen_px(Point2D::new(2500.0, 500.0)) - 1.5).abs() < 1e-6);
 }
