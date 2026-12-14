@@ -444,6 +444,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 以目标节点中心（无矩形时回退当前指针坐标）合成一次标准 `AppEvent::Click` 冒泡。
     pub(crate) fn synthesize_keyboard_click(&mut self, target_key: u64) -> DirtyFlags {
+        if let Some(perf_dirty) = self.handle_perf_monitor_control_action(target_key) {
+            return perf_dirty;
+        }
         let pos = self.widget_rect(target_key).map_or(self.ctx.pointer, |r| {
             Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
         });
@@ -549,6 +552,15 @@ impl<A: Application> AppRuntime<A> {
             unbound_input::builtin_commands::PERF_MONITOR_TOGGLE => {
                 if self.performance.toggle_overlay_if_enabled() {
                     self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
+                    if !self.performance.is_overlay_visible()
+                        && self
+                            .focus
+                            .focused()
+                            .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                    {
+                        let _ = self
+                            .restore_perf_monitor_return_focus(unbound_input::FocusCause::Keyboard);
+                    }
                     self.force_rebuild = true;
                     self.dirty |= DirtyFlags::PAINT;
                     return Some(DirtyFlags::PAINT);
@@ -1083,6 +1095,20 @@ impl<A: Application> AppRuntime<A> {
                     }
                     crate::overlay_manager::OverlayEscapeResult::PassThrough => {}
                 }
+                if self.performance.managed_overlay
+                    && self.performance.is_overlay_visible()
+                    && !self.performance.click_through
+                    && self
+                        .focus
+                        .focused()
+                        .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                {
+                    let _ =
+                        self.restore_perf_monitor_return_focus(unbound_input::FocusCause::Keyboard);
+                    flags = flags.merge(DirtyFlags::PAINT);
+                    self.mark(flags);
+                    return (flags, true);
+                }
                 if self.ctx.is_scale_osd_visible() {
                     self.ctx.dismiss_scale_osd();
                     self.force_rebuild = true;
@@ -1098,6 +1124,16 @@ impl<A: Application> AppRuntime<A> {
                     .focus
                     .handle_key(self.collector.focus_tree(), focus_key);
                 if let Some(ref fc) = changed {
+                    self.record_perf_monitor_return_focus(fc.from, fc.to);
+                    if fc
+                        .from
+                        .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                        || fc
+                            .to
+                            .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                    {
+                        self.force_rebuild = true;
+                    }
                     if let Some(next_fid) = fc.to {
                         self.request_bring_into_view(next_fid.raw());
                     }
@@ -1115,6 +1151,16 @@ impl<A: Application> AppRuntime<A> {
             if let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers) {
                 match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
                     F6Result::Moved(fc) => {
+                        self.record_perf_monitor_return_focus(fc.from, fc.to);
+                        if fc
+                            .from
+                            .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                            || fc
+                                .to
+                                .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                        {
+                            self.force_rebuild = true;
+                        }
                         if let Some(next_fid) = fc.to {
                             self.request_bring_into_view(next_fid.raw());
                         }
@@ -1130,7 +1176,54 @@ impl<A: Application> AppRuntime<A> {
                         self.mark(flags);
                         return (flags, true);
                     }
-                    F6Result::PassThrough => {}
+                    F6Result::PassThrough => {
+                        // 当宿主未显式声明独立 Landmark 且 F9 性能浮层在 `!click_through` 下作为唯一地标存在时，
+                        // 支持 `F6` / `Shift+F6` 在宿主区域与 F9 性能浮层地标之间双向切入与切出。
+                        if self.performance.managed_overlay
+                            && self.performance.is_overlay_visible()
+                            && !self.performance.click_through
+                            && self.focus.active_modal_scope().is_none()
+                            && let Some(perf_first) = self
+                                .collector
+                                .focus_tree()
+                                .first_focusable_in_scope(crate::PERF_MONITOR_FOCUS_SCOPE_ID)
+                        {
+                            let prev_focus = self.focus.focused();
+                            let in_perf = prev_focus
+                                .is_some_and(crate::performance::is_perf_monitor_focus_id);
+                            let next_target = if in_perf {
+                                self.perf_monitor_return_focus
+                                    .take()
+                                    .filter(|&id| {
+                                        !crate::performance::is_perf_monitor_focus_id(id)
+                                            && self.collector.focus_tree().is_focusable(id)
+                                    })
+                                    .or_else(|| {
+                                        self.collector
+                                            .focus_tree()
+                                            .first_focusable_in_scope(ScopeId::ROOT)
+                                            .filter(|&id| {
+                                                !crate::performance::is_perf_monitor_focus_id(id)
+                                            })
+                                    })
+                            } else {
+                                Some(perf_first)
+                            };
+                            if let Some(target) = next_target {
+                                self.record_perf_monitor_return_focus(prev_focus, Some(target));
+                                let _ = self.focus.request_focus_in_tree(
+                                    self.collector.focus_tree(),
+                                    target,
+                                    unbound_input::FocusCause::Keyboard,
+                                );
+                                self.force_rebuild = true;
+                                self.sync_focus_context();
+                                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                                self.mark(flags);
+                                return (flags, true);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1161,6 +1254,15 @@ impl<A: Application> AppRuntime<A> {
                         self.focus.active_modal_scope(),
                         &changed,
                     );
+                    if changed
+                        .from
+                        .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                        || changed
+                            .to
+                            .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                    {
+                        self.force_rebuild = true;
+                    }
                     if let Some(next_fid) = changed.to {
                         self.request_bring_into_view(next_fid.raw());
                     }

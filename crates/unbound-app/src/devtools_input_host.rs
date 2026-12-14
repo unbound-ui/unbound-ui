@@ -240,18 +240,19 @@ fn step_enabled_index(enabled: &[bool], current: Option<usize>, delta: isize) ->
 /// 3. 仅当当前聚焦节点归属 DevTools 且 `show_focus_ring == true`（`focus_visible` 激活）时，
 ///    调用无头 [`unbound_widgets::build_focus_adorner_primitives`] 发射双层 `SubElement::FocusRing`；
 /// 4. 返回当前聚焦 DevTools 节点的逻辑矩形（供平台层同步 `set_ime_cursor_area`）。
-pub(crate) fn replay_devtools_focus_and_emit_adorner(
+fn replay_focus_payload_and_emit_adorner(
     focus_payload: FocusPayload,
     focus_tree: &mut FocusTree,
     focus_manager: &mut FocusManager,
     dst_primitives: &mut Vec<GpuPrimitiveInstance>,
     dst_clips: &mut Vec<GpuClipNode>,
+    owns_focus: impl FnOnce(FocusId) -> bool,
 ) -> Option<Rect> {
     focus_payload.replay_into(focus_tree);
     let _ = focus_manager.reconcile(focus_tree);
 
     let focused = focus_manager.focused()?;
-    if !is_devtools_focus_id(focused) {
+    if !owns_focus(focused) {
         return None;
     }
 
@@ -287,6 +288,41 @@ pub(crate) fn replay_devtools_focus_and_emit_adorner(
     }
 
     Some(visual_entry.spec.rect)
+}
+
+pub(crate) fn replay_devtools_focus_and_emit_adorner(
+    focus_payload: FocusPayload,
+    focus_tree: &mut FocusTree,
+    focus_manager: &mut FocusManager,
+    dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+    dst_clips: &mut Vec<GpuClipNode>,
+) -> Option<Rect> {
+    replay_focus_payload_and_emit_adorner(
+        focus_payload,
+        focus_tree,
+        focus_manager,
+        dst_primitives,
+        dst_clips,
+        is_devtools_focus_id,
+    )
+}
+
+/// 在 `DEBUG_LAYER` 阶段为 `F9` 独立性能监测器回放 [`FocusPayload`] 并发射双层 `SubElement::FocusRing`。
+pub(crate) fn replay_perf_monitor_focus_and_emit_adorner(
+    focus_payload: FocusPayload,
+    focus_tree: &mut FocusTree,
+    focus_manager: &mut FocusManager,
+    dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+    dst_clips: &mut Vec<GpuClipNode>,
+) -> Option<Rect> {
+    replay_focus_payload_and_emit_adorner(
+        focus_payload,
+        focus_tree,
+        focus_manager,
+        dst_primitives,
+        dst_clips,
+        crate::performance::is_perf_monitor_focus_id,
+    )
 }
 
 impl<A: Application> AppRuntime<A> {
