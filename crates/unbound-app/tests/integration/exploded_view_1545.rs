@@ -935,3 +935,56 @@ fn exploded_3d_pick_mode_hud_auto_open_and_no_uiworld_hitregion_fallback() {
     assert_eq!(sel.key, DIRECT_POPUP_KEY);
     assert_eq!(sel.exploded_layer, 3);
 }
+
+#[test]
+fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
+    use unbound_app::exploded_view::{
+        ExplodedGroupingMode, RawLayerTag, compact_exploded_layers_unified,
+        unpack_exploded_layer_index,
+    };
+    use unbound_devtools::ExplodedZBand;
+    use unbound_gpu::{GpuPrimitiveInstance, RectPrimitive};
+    use unbound_input::HitRegion;
+    use unbound_math::Rect;
+    use unbound_world::NodeId;
+
+    let tagged_prim =
+        GpuPrimitiveInstance::from_rect(RectPrimitive::solid(Rect::new(0.0, 0.0, 100.0, 100.0), 0))
+            .with_depth(10);
+    let untagged_tail_prim = GpuPrimitiveInstance::from_rect(RectPrimitive::solid(
+        Rect::new(20.0, 20.0, 80.0, 80.0),
+        0,
+    ))
+    .with_depth(55000);
+    let raw_prim_tags = vec![RawLayerTag {
+        z_band: ExplodedZBand::Flow,
+        z_base: 10,
+        depth: 0,
+        node: NodeId::default(),
+    }];
+    let regions = vec![
+        HitRegion::ui(1, 10, Rect::new(0.0, 0.0, 100.0, 100.0)),
+        HitRegion::ui(2, 55000, Rect::new(20.0, 20.0, 80.0, 80.0)),
+    ];
+
+    let res = compact_exploded_layers_unified(
+        &raw_prim_tags,
+        &[],
+        &[],
+        &[tagged_prim, untagged_tail_prim],
+        &[],
+        &regions,
+        ExplodedGroupingMode::TreeDepth,
+    );
+    assert_eq!(res.layer_count, 2);
+    assert_eq!(res.prim_layers.len(), 2);
+    assert_eq!(res.region_layers.len(), 2);
+    let l0 = unpack_exploded_layer_index(res.prim_layers[0]);
+    let l1 = unpack_exploded_layer_index(res.prim_layers[1]);
+    assert!(
+        l1 > l0,
+        "tail untagged popup primitive must sit above flow layer"
+    );
+    assert_eq!(res.active_layers, vec![l0, l1]);
+    assert_eq!(res.region_layers, vec![l0, l1]);
+}

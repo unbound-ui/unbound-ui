@@ -19384,7 +19384,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut flags = DirtyFlags::PAINT;
         let event = if exploded_resolved {
-            self.router.pointer_move_resolved(pos, host_pos)
+            self.router.pointer_move_resolved(pos, effective_pos)
         } else {
             self.router.pointer_move(pos)
         };
@@ -19573,21 +19573,23 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_exploded_camera_pointer_down(pos, button) {
             return flags;
         }
-        let (exploded_resolved, exploded_host_pos, exploded_down_plane) =
+        let (exploded_resolved, effective_pos, exploded_host_pos, exploded_down_plane) =
             match self.resolve_exploded_host_pointer(pos, true) {
                 crate::exploded_host::ExplodedHostPointer::PassThrough2D => {
-                    (false, self.to_host_pointer(pos), None)
+                    (false, pos, self.to_host_pointer(pos), None)
                 }
                 crate::exploded_host::ExplodedHostPointer::Blocked => {
                     self.suppress_pointer_up_button = Some(button);
                     return DirtyFlags::NONE;
                 }
                 crate::exploded_host::ExplodedHostPointer::Mapped {
-                    host_pos, plane, ..
-                } => (true, host_pos, plane),
+                    window_pos,
+                    host_pos,
+                    plane,
+                } => (true, window_pos, host_pos, plane),
             };
         if button == PointerButton::Right {
-            self.last_right_click_pos = Some(pos);
+            self.last_right_click_pos = Some(effective_pos);
             if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
                 self.ctx.pointer = pos;
                 let _ = self.inspect_at(pos);
@@ -19849,11 +19851,11 @@ impl<A: Application> AppRuntime<A> {
         if button == PointerButton::Left
             && !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
-            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
             let pass_through = self.overlays.stack().top_pass_through_outside_pointer();
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
-                pos,
+                effective_pos,
                 &mut self.focus,
                 self.collector.focus_tree(),
                 pass_through,
@@ -19885,7 +19887,7 @@ impl<A: Application> AppRuntime<A> {
         // 命中的目标节点也不属于该模态（或其上方浮层）子树，则阻断底层指针事件穿透。
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
-            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
             && let Some((top_modal_node, top_modal_bounds)) = self
                 .overlays
                 .stack()
@@ -19895,8 +19897,12 @@ impl<A: Application> AppRuntime<A> {
                 .find(|entry| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
                 .map(|entry| (entry.node, entry.bounds))
         {
-            let picked_node = self.router.pick(pos).map(|hit| hit.node);
-            let hit_modal_or_above = top_modal_bounds.contains_point(pos)
+            let picked_node = if exploded_resolved {
+                self.router.pick_resolved(effective_pos).map(|hit| hit.node)
+            } else {
+                self.router.pick(effective_pos).map(|hit| hit.node)
+            };
+            let hit_modal_or_above = top_modal_bounds.contains_point(effective_pos)
                 || picked_node
                     .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
                 || self
@@ -19907,13 +19913,13 @@ impl<A: Application> AppRuntime<A> {
                     .rev()
                     .take_while(|entry| entry.node != top_modal_node)
                     .any(|entry| {
-                        entry.bounds.contains_point(pos)
+                        entry.bounds.contains_point(effective_pos)
                             || picked_node.is_some_and(|node| {
                                 self.is_node_descendant_of_overlay(node, entry.node)
                             })
                     });
             if !hit_modal_or_above {
-                self.ctx.pointer = pos;
+                self.ctx.pointer = exploded_host_pos;
                 self.suppress_pointer_up_button = Some(button);
                 self.mark(flags);
                 return flags;
@@ -19922,7 +19928,7 @@ impl<A: Application> AppRuntime<A> {
         let event = if exploded_resolved {
             self.router.pointer_down_button_resolved(
                 pos,
-                exploded_host_pos,
+                effective_pos,
                 exploded_down_plane.map(|plane| plane.layer),
                 button,
                 self.time,
@@ -20128,8 +20134,9 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         let events = if let Some(host_pos) = exploded_up_host_pos {
+            let window_pos = host_pos + self.devtools_content_viewport().origin;
             self.router
-                .pointer_up_button_resolved(pos, host_pos, button, self.time)
+                .pointer_up_button_resolved(pos, window_pos, button, self.time)
         } else {
             self.router.pointer_up_button(pos, button, self.time)
         };
@@ -20283,16 +20290,19 @@ impl<A: Application> AppRuntime<A> {
         if let Some(res) = self.handle_exploded_camera_wheel(pos, delta) {
             return res;
         }
-        let pos = if self.exploded_view.is_active() {
-            match self.resolve_exploded_host_pointer(pos, false) {
-                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
+        let screen_pos = pos;
+        let (exploded_wheel_resolved, pos) = if self.exploded_view.is_active() {
+            match self.resolve_exploded_host_pointer(screen_pos, false) {
+                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => {
+                    (true, window_pos)
+                }
                 crate::exploded_host::ExplodedHostPointer::Blocked => {
                     return (DirtyFlags::NONE, true);
                 }
-                crate::exploded_host::ExplodedHostPointer::PassThrough2D => pos,
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => (false, screen_pos),
             }
         } else {
-            pos
+            (false, screen_pos)
         };
         if self.auto_scroll.is_some() {
             return (DirtyFlags::NONE, true);
@@ -20302,7 +20312,12 @@ impl<A: Application> AppRuntime<A> {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         let mut pre_dispatched_wheel_node: Option<u64> = None;
-        if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
+        let wheel_top_hit = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos)
+        } else {
+            self.router.pick(pos)
+        };
+        if let Some(hit_node) = wheel_top_hit.map(|hit| hit.node) {
             if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
                 if policy.interactive {
                     self.ctx.scroll_consumed = Vec2::ZERO;
@@ -20336,10 +20351,12 @@ impl<A: Application> AppRuntime<A> {
                 });
         // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
         // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
-        let top_hit_path = self
-            .router
-            .pick(pos)
-            .map(|hit| hit.node)
+        let top_hit_path = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos)
+        } else {
+            self.router.pick(pos)
+        }
+        .map(|hit| hit.node)
             .filter(|top| self.resolves_to_world_node(*top))
             .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
@@ -20453,12 +20470,19 @@ impl<A: Application> AppRuntime<A> {
         }
         // 路由器的命中路径借用 `self.router`，先物化为节点键以结束可变借用，
         // 才能继续查询世界树并沿逻辑父链展开冒泡路径。
-        let hit_nodes: Vec<u64> = self
-            .router
-            .wheel(delta, pos)
-            .iter()
-            .map(|region| region.node)
-            .collect();
+        let hit_nodes: Vec<u64> = if exploded_wheel_resolved {
+            self.router
+                .wheel_resolved(delta, screen_pos, pos)
+                .iter()
+                .map(|region| region.node)
+                .collect()
+        } else {
+            self.router
+                .wheel(delta, pos)
+                .iter()
+                .map(|region| region.node)
+                .collect()
+        };
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
                 let mut path = self.ancestors_for_wheel(top);
@@ -22773,6 +22797,10 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let has_any_host_prims = !self.collector.primitives.is_empty()
                     || !self.collector.canvas_primitives.is_empty();
+                let has_untagged_tail = self.exploded_raw_prim_tags.len()
+                    < self.collector.primitives.len()
+                    || self.exploded_raw_canvas_tags.len()
+                        < self.collector.canvas_primitives.len();
                 let need_z16_fallback = (self.exploded_raw_prim_tags.is_empty()
                     && has_any_host_prims)
                     || (compaction.layer_count <= 1
@@ -22787,6 +22815,18 @@ impl<A: Application> AppRuntime<A> {
                         &regions,
                         self.exploded_view.grouping,
                     );
+                } else if has_untagged_tail {
+                    // 混合场景存在尾部未打标图元时，将已打标与未打标项归入同一键空间统一压实，
+                    // 确保 GPU 侧表、HUD 层计数、active_layers 与 HitRegion 射线层号 100% 同源。
+                    compaction = crate::exploded_view::compact_exploded_layers_unified(
+                        &self.exploded_raw_prim_tags,
+                        &self.exploded_raw_canvas_tags,
+                        &self.exploded_raw_region_tags,
+                        &self.collector.primitives,
+                        &self.collector.canvas_primitives,
+                        &regions,
+                        self.exploded_view.grouping,
+                    );
                 }
                 for (idx, region) in regions.iter_mut().enumerate() {
                     if region.layer != unbound_input::DEBUG_LAYER {
@@ -22796,24 +22836,9 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 exploded_layer_table = compaction.prim_layers.clone();
+                exploded_layer_table.truncate(self.collector.primitives.len());
                 exploded_canvas_layers = compaction.canvas_prim_layers.clone();
-                if exploded_layer_table.len() < self.collector.primitives.len() {
-                    // 严禁以 0 覆盖未打标图元：对尾部未打标图元按 z16 回退压实并映射至有效层表。
-                    let tail_compaction = crate::exploded_view::compact_exploded_layers_from_z16(
-                        &self.collector.primitives,
-                        &self.collector.canvas_primitives,
-                        &regions,
-                        self.exploded_view.grouping,
-                    );
-                    let start = exploded_layer_table.len();
-                    if tail_compaction.prim_layers.len() >= self.collector.primitives.len() {
-                        exploded_layer_table.extend_from_slice(
-                            &tail_compaction.prim_layers[start..self.collector.primitives.len()],
-                        );
-                    }
-                } else {
-                    exploded_layer_table.truncate(self.collector.primitives.len());
-                }
+                exploded_canvas_layers.truncate(self.collector.canvas_primitives.len());
                 let popup_layer = compaction.popup_layer;
                 let compacted_layer_count = compaction.layer_count;
                 let max_compacted_layer = compaction.active_layers.last().copied().unwrap_or(0);
@@ -23190,6 +23215,7 @@ impl<A: Application> AppRuntime<A> {
                                         box_model,
                                         style_groups: Vec::new(),
                                         a11y: None,
+                                        missing_a11y_reason: None,
                                         primitive_count: 0,
                                         exploded_layer: region.exploded_layer,
                                         z_band,

@@ -861,3 +861,50 @@ fn router_3d_resolved_api_avoids_double_projection_and_2d_zero_regression() {
         "2D click must pass raw coordinates through verbatim: {up_2d:?}"
     );
 }
+
+#[test]
+fn router_wheel_resolved_preserves_screen_last_position_and_layer_visibility() {
+    let vp = Rect::new(320.0, 0.0, 800.0, 600.0);
+    let mut cam = ExplodedCamera::default();
+    cam.apply_preset(ExplodedCameraPreset::Iso);
+    cam.set_z_spacing(24.0);
+    let mut resolver = ExplodedRaycastResolver::new(cam, vp, vec![0, 2]);
+    resolver.visible_layer_min = 0;
+    resolver.visible_layer_max = 0;
+
+    let r0 = HitRegion::ui(10, 10, Rect::new(vp.origin.x + 250.0, 150.0, 300.0, 300.0))
+        .with_exploded_layer(0);
+    let r2 = HitRegion::ui(20, 20, Rect::new(vp.origin.x + 250.0, 150.0, 300.0, 300.0))
+        .with_exploded_layer(2);
+
+    let mut router = Router::default();
+    router.set_regions(vec![r0, r2]);
+    router.set_exploded_resolver(Some(resolver));
+
+    let host_pt = Vec2::new(400.0, 300.0);
+    let window_pt = host_pt + vp.origin;
+    let screen_pt = cam
+        .project_host_point(host_pt, 0.0, vp)
+        .expect("layer 0 center must project");
+
+    let hit_nodes: Vec<u64> = router
+        .wheel_resolved(Vec2::new(0.0, -1.0), screen_pt, window_pt)
+        .iter()
+        .map(|r| r.node)
+        .collect();
+    assert_eq!(
+        hit_nodes,
+        vec![10],
+        "wheel_resolved must filter out hidden layer 2"
+    );
+
+    // 紧接 set_regions 重放时，last_position 仍保持原始屏幕坐标，不会触发二次投影错位。
+    let r0_again = HitRegion::ui(10, 10, Rect::new(vp.origin.x + 250.0, 150.0, 300.0, 300.0))
+        .with_exploded_layer(0);
+    router.set_regions(vec![r0_again]);
+    assert_eq!(
+        router.hover(),
+        Some(10),
+        "set_regions after wheel_resolved must keep hover on layer 0 without double projection"
+    );
+}
