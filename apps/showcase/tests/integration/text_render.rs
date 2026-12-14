@@ -78,6 +78,11 @@ impl App {
             self.viewport = viewport;
             self.runtime.resize(Vec2::new(viewport.0, viewport.1));
         }
+        // 经 `AppRuntime::tick` 派发多步 50ms Tick（总计 1.5s）使 ContentTransitionHost
+        // 切页转场与 NavigationView 选中指示条弹簧均完全收敛至稳态，避免过渡帧偏移。
+        for _ in 0..30 {
+            let _ = self.runtime.tick(0.05);
+        }
         self.runtime.invalidate();
         self.paint(1.0 / 60.0);
     }
