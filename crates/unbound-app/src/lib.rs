@@ -349,11 +349,12 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
-    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
-    SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
-    SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
-    overflow_menu_popup_key, select_option_key, select_popup_key,
+    ReorderableItemMeta, ReorderableSettingsCardGroup, SettingsCard, SettingsCardDensity,
+    SettingsCardGroup, SettingsCardIconPolicy, SettingsExpandableListItem, SettingsExpanderBody,
+    SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget, SettingsListItemCard,
+    SettingsListToolbar, SettingsPage, SettingsSection, SettingsUpdateHero,
+    format_settings_metadata, overflow_menu_item_key, overflow_menu_popup_key,
+    reduce_reorderable_list_event, select_option_key, select_popup_key,
 };
 pub use startup_trace::{
     ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
@@ -2056,6 +2057,13 @@ enum MarqueeDragRequest {
     Cancel,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemReorderDragRequest {
+    Begin { list_id: u64, item_id: u64 },
+    Finish { list_id: u64, item_id: u64 },
+    Cancel,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -2222,6 +2230,10 @@ pub struct AppContext {
     active_drag_kind: ActiveDragKind,
     /// 本次回调期间请求的框选拖拽锁变更。
     marquee_drag_request: Option<MarqueeDragRequest>,
+    /// 本次回调期间请求的可重排卡片拖拽锁变更。
+    item_reorder_drag_request: Option<ItemReorderDragRequest>,
+    /// 请求运行时在下次布局求解后将指定节点自动滚入安全视口（`BringIntoView`）。
+    pub request_bring_into_view: Option<u64>,
     /// 局部状态池，与渲染它的视图共享。
     widget_state: Rc<RefCell<WidgetStateStore>>,
     /// 本次归约期间请求的定时器，由运行时排空。
@@ -2293,6 +2305,8 @@ pub struct AppContext {
     mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
     /// 上一帧布局树具名节点父键映射快照（含子热区归属，跨 `PORTAL` 截断，供 `is_hovered_in_subtree` O(depth) 回溯）。
     layout_parent_keys: Rc<RefCell<FxHashMap<u64, u64>>>,
+    /// 上一帧布局树具名节点的视口矩形快照（供 `widget_rect` 只读查询）。
+    layout_widget_rects: Rc<RefCell<FxHashMap<u64, Rect>>>,
     /// 当前快捷键作用域是否为 `"TextInput"`（由 `AppRuntime::set_key_context` 同步）。
     text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
@@ -2455,6 +2469,8 @@ impl AppContext {
             edge_autoscroll_request: None,
             active_drag_kind: ActiveDragKind::None,
             marquee_drag_request: None,
+            item_reorder_drag_request: None,
+            request_bring_into_view: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
             timer_cancels: Vec::new(),
@@ -2496,6 +2512,7 @@ impl AppContext {
             overlay_rects: Rc::new(RefCell::new(Vec::new())),
             mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
             layout_parent_keys: Rc::new(RefCell::new(FxHashMap::default())),
+            layout_widget_rects: Rc::new(RefCell::new(FxHashMap::default())),
             text_input_key_context: false,
             widget_consumed: false,
             pointer_propagation_stopped: false,
@@ -2645,6 +2662,12 @@ impl AppContext {
             steps += 1;
         }
         false
+    }
+
+    /// 查询上一帧具名节点在视口坐标系下的布局矩形（未挂载时返回 `None`）。
+    #[must_use]
+    pub fn widget_rect(&self, key: u64) -> Option<Rect> {
+        self.layout_widget_rects.borrow().get(&key).copied()
     }
 
     #[must_use]
@@ -4544,6 +4567,62 @@ impl AppContext {
         } else {
             false
         }
+    }
+
+    /// 请求开启 `ActiveDragKind::ItemReorder` 可重排卡片拖拽会话锁。
+    ///
+    /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`DragConflict`]。
+    pub fn begin_item_reorder(&mut self, list_id: u64, item_id: u64) -> Result<(), DragConflict> {
+        let requested = ActiveDragKind::ItemReorder {
+            window_id: unbound_workspace::WindowId::new(0),
+            list_id,
+            item_id,
+        };
+        if self.active_drag_kind.is_active() {
+            return Err(DragConflict {
+                active: self.active_drag_kind,
+                requested,
+            });
+        }
+        self.active_drag_kind = requested;
+        self.item_reorder_drag_request = Some(ItemReorderDragRequest::Begin { list_id, item_id });
+        Ok(())
+    }
+
+    /// 请求正常提交结束与 `(list_id, item_id)` 匹配的可重排卡片拖拽会话锁。
+    pub fn finish_item_reorder(&mut self, list_id: u64, item_id: u64) -> bool {
+        if matches!(
+            self.active_drag_kind,
+            ActiveDragKind::ItemReorder {
+                list_id: active_list,
+                item_id: active_item,
+                ..
+            } if active_list == list_id && active_item == item_id
+        ) {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.item_reorder_drag_request =
+                Some(ItemReorderDragRequest::Finish { list_id, item_id });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 请求立即取消当前活跃的可重排卡片拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_item_reorder(&mut self) -> bool {
+        if self.active_drag_kind.is_item_reorder() {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.item_reorder_drag_request = Some(ItemReorderDragRequest::Cancel);
+            self.clear_edge_autoscroll();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 请求运行时在布局求解后将 `target` 自动滚入所属滚动容器的安全视口（`BringIntoView`）。
+    pub fn request_bring_into_view(&mut self, target: u64) {
+        self.request_bring_into_view = Some(target);
     }
 
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
@@ -20989,6 +21068,7 @@ impl<A: Application> AppRuntime<A> {
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
+        let _ = self.cancel_item_reorder();
         let cancelled = self.router.cancel();
         self.sync_router_context();
         let mut flags = DirtyFlags::LAYOUT;
@@ -25065,6 +25145,42 @@ impl<A: Application> AppRuntime<A> {
         cancelled
     }
 
+    /// 开启 `ActiveDragKind::ItemReorder` 可重排卡片拖拽会话锁（同时退出活跃的中键自动滚动）。
+    pub fn begin_item_reorder(&mut self, list_id: u64, item_id: u64) -> Result<(), DragConflict> {
+        self.drag_arbitrator.begin_item_reorder(
+            unbound_workspace::WindowId::new(0),
+            list_id,
+            item_id,
+        )?;
+        self.exit_auto_scroll();
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.item_reorder_drag_request = None;
+        Ok(())
+    }
+
+    /// 正常提交结束与 `(list_id, item_id)` 匹配的可重排卡片拖拽会话锁。
+    pub fn finish_item_reorder(&mut self, list_id: u64, item_id: u64) -> bool {
+        let ended = self.drag_arbitrator.finish_item_reorder(
+            unbound_workspace::WindowId::new(0),
+            list_id,
+            item_id,
+        );
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.item_reorder_drag_request = None;
+        ended
+    }
+
+    /// 取消当前活跃的可重排卡片拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_item_reorder(&mut self) -> bool {
+        let cancelled = self.drag_arbitrator.cancel_item_reorder();
+        if cancelled {
+            self.clear_edge_autoscroll();
+        }
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.item_reorder_drag_request = None;
+        cancelled
+    }
+
     fn sync_marquee_drag_request(&mut self) {
         if let Some(req) = self.ctx.marquee_drag_request.take() {
             match req {
@@ -25076,6 +25192,19 @@ impl<A: Application> AppRuntime<A> {
                 }
                 MarqueeDragRequest::Cancel => {
                     let _ = self.cancel_marquee_select();
+                }
+            }
+        }
+        if let Some(req) = self.ctx.item_reorder_drag_request.take() {
+            match req {
+                ItemReorderDragRequest::Begin { list_id, item_id } => {
+                    let _ = self.begin_item_reorder(list_id, item_id);
+                }
+                ItemReorderDragRequest::Finish { list_id, item_id } => {
+                    let _ = self.finish_item_reorder(list_id, item_id);
+                }
+                ItemReorderDragRequest::Cancel => {
+                    let _ = self.cancel_item_reorder();
                 }
             }
         }
@@ -26127,6 +26256,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.clear_edge_autoscroll();
                 let _ = self.cancel_marquee_select();
+                let _ = self.cancel_item_reorder();
                 if cleared_press {
                     self.mark(DirtyFlags::PAINT);
                     return DirtyFlags::PAINT;
@@ -28034,6 +28164,7 @@ impl<A: Application> AppRuntime<A> {
         self.last_pointer_down_target = None;
         self.last_pointer_down_path.clear();
         let _ = self.cancel_marquee_select();
+        let _ = self.cancel_item_reorder();
         {
             let mut store = self.widget_state.borrow_mut();
             for area in &self.scroll_areas {
@@ -30175,11 +30306,15 @@ impl<A: Application> AppRuntime<A> {
             self.pending_focus_request = None;
         }
         self.sync_edge_autoscroll_request();
+        if let Some(target) = self.ctx.request_bring_into_view.take() {
+            self.request_bring_into_view(target);
+        }
         self.sync_marquee_drag_request();
         if core::mem::take(&mut self.ctx.request_cancel_drag) {
             self.ctx.request_capture = None;
             self.clear_edge_autoscroll();
             let _ = self.cancel_marquee_select();
+            let _ = self.cancel_item_reorder();
             let cancelled = self.router.cancel();
             self.sync_router_context();
             if let Some(ev) = cancelled {
@@ -30829,6 +30964,8 @@ impl<A: Application> AppRuntime<A> {
     fn sync_layout_parents_context(&mut self) {
         let mut parents = self.ctx.layout_parent_keys.borrow_mut();
         parents.clear();
+        let mut rects = self.ctx.layout_widget_rects.borrow_mut();
+        rects.clear();
         for (&key, &node_id) in &self.node_keys {
             if key == 0 {
                 continue;
@@ -30836,6 +30973,7 @@ impl<A: Application> AppRuntime<A> {
             let Some(node) = self.world.get(node_id) else {
                 continue;
             };
+            rects.insert(key, node.world_rect);
             if node.state.contains(unbound_world::NodeState::PORTAL) {
                 continue;
             }

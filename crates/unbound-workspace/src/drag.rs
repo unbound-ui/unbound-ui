@@ -92,6 +92,15 @@ pub enum ActiveDragKind {
         /// 发起框选的区域或容器稳定标识。
         region_id: u64,
     },
+    /// 正交可重排卡片/列表项拖拽会话（例如设置卡或自定义列表抓手拖拽排序）。
+    ItemReorder {
+        /// 所属窗口标识。
+        window_id: WindowId,
+        /// 所属可重排容器的稳定标识。
+        list_id: u64,
+        /// 被拖拽条目的稳定业务 ID（非列表索引）。
+        item_id: u64,
+    },
 }
 
 impl ActiveDragKind {
@@ -120,6 +129,12 @@ impl ActiveDragKind {
     #[must_use]
     pub const fn is_marquee_select(self) -> bool {
         matches!(self, Self::MarqueeSelect { .. })
+    }
+
+    /// 是否处于可重排卡片/列表项拖拽会话。
+    #[must_use]
+    pub const fn is_item_reorder(self) -> bool {
+        matches!(self, Self::ItemReorder { .. })
     }
 }
 
@@ -238,6 +253,39 @@ impl DragSessionArbitrator {
         }
     }
 
+    /// 开启可重排卡片/列表项拖拽会话；若已有其他拖拽会话占据槽位则返回 [`DragConflict`]。
+    pub fn begin_item_reorder(
+        &mut self,
+        window_id: WindowId,
+        list_id: u64,
+        item_id: u64,
+    ) -> Result<(), DragConflict> {
+        self.try_begin(ActiveDragKind::ItemReorder {
+            window_id,
+            list_id,
+            item_id,
+        })
+    }
+
+    /// 正常结束与 `(window_id, list_id, item_id)` 匹配的可重排拖拽会话；若不匹配或未激活则返回 `false`。
+    pub fn finish_item_reorder(&mut self, window_id: WindowId, list_id: u64, item_id: u64) -> bool {
+        self.end(ActiveDragKind::ItemReorder {
+            window_id,
+            list_id,
+            item_id,
+        })
+    }
+
+    /// 取消当前活跃的可重排拖拽会话（不影响其他拖拽类别），若实际释放了锁则返回 `true`。
+    pub fn cancel_item_reorder(&mut self) -> bool {
+        if self.active.is_item_reorder() {
+            self.active = ActiveDragKind::None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// 无条件强制取消当前拖拽会话（用于 `Esc`、窗口失焦或异常中断），返回先前的会话类别。
     pub fn force_cancel(&mut self) -> ActiveDragKind {
         let prev = self.active;
@@ -245,7 +293,7 @@ impl DragSessionArbitrator {
         prev
     }
 
-    /// 当前是否允许文件/数据投放区响应（仅 `None` 或 `DataDrag` 为真，工作区拖拽与框选期间强制静默）。
+    /// 当前是否允许文件/数据投放区响应（仅 `None` 或 `DataDrag` 为真，工作区拖拽、框选与卡片重排期间强制静默）。
     #[must_use]
     pub const fn allows_file_drop_zone(&self) -> bool {
         matches!(
@@ -254,19 +302,24 @@ impl DragSessionArbitrator {
         )
     }
 
-    /// 当前是否允许工作区停靠与分屏预览（`DataDrag` 与 `MarqueeSelect` 期间强制屏蔽）。
+    /// 当前是否允许工作区停靠与分屏预览（`DataDrag`、`MarqueeSelect` 与 `ItemReorder` 期间强制屏蔽）。
     #[must_use]
     pub const fn allows_workspace_docking(&self) -> bool {
         !matches!(
             self.active,
-            ActiveDragKind::DataDrag { .. } | ActiveDragKind::MarqueeSelect { .. }
+            ActiveDragKind::DataDrag { .. }
+                | ActiveDragKind::MarqueeSelect { .. }
+                | ActiveDragKind::ItemReorder { .. }
         )
     }
 
-    /// 当前是否允许中键自动滚动（`MarqueeSelect` 期间严格互斥禁止）。
+    /// 当前是否允许中键自动滚动（`MarqueeSelect` 与 `ItemReorder` 期间严格互斥禁止）。
     #[must_use]
     pub const fn allows_middle_auto_scroll(&self) -> bool {
-        !matches!(self.active, ActiveDragKind::MarqueeSelect { .. })
+        !matches!(
+            self.active,
+            ActiveDragKind::MarqueeSelect { .. } | ActiveDragKind::ItemReorder { .. }
+        )
     }
 }
 
