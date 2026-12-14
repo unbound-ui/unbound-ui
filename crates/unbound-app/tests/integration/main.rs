@@ -27,6 +27,7 @@ mod ctl_cli;
 mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod declarative_ergonomics;
+mod devtools_focus_a11y_gates;
 mod devtools_inspector_l2;
 #[cfg(feature = "offscreen-test")]
 mod devtools_inspector_l3;

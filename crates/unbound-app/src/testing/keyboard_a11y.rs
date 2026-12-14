@@ -468,3 +468,240 @@ fn assert_rect_within_safe_viewport(
         "target rect {target:?} (margin={m}) is outside safe viewport [{v_left}, {v_top}]..[{v_right}, {v_bottom}] of ScrollableArea {area_id}"
     );
 }
+
+/// DevTools 测试驱动模式（供参数化双态门禁复用同一套断言逻辑）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DevToolsHarnessMode {
+    /// 停靠在宿主窗口右侧（共享宿主 `FocusTree` / `FocusManager`，图元合流至 `DEBUG_LAYER`）。
+    Docked,
+    /// 独立原生窗口（独立 `DevToolsUndockedFrame` 与独立无头焦点管理器）。
+    Undocked,
+}
+
+impl<A: Application> KeyboardA11yHarness<A> {
+    /// 打开 DevTools 并切换到指定的停靠/独立窗模式，推进一帧完成布局与无头焦点合流。
+    pub fn open_devtools(&mut self, mode: DevToolsHarnessMode) {
+        let rt = self.runtime_mut();
+        if !rt.inspector().enabled() {
+            rt.toggle_inspector();
+        }
+        let side = match mode {
+            DevToolsHarnessMode::Docked => unbound_devtools::DevToolsDockSide::Right,
+            DevToolsHarnessMode::Undocked => unbound_devtools::DevToolsDockSide::Undocked,
+        };
+        let vp = rt.context().viewport;
+        rt.dispatch_devtools_action(unbound_devtools::DevToolsAction::SetDockSide(side), vp);
+        if mode == DevToolsHarnessMode::Undocked {
+            rt.set_devtools_undocked_window_focused(true);
+        }
+        self.settle_frame();
+    }
+
+    /// 热切换 DevTools 停靠/独立窗模式并推进一帧。
+    pub fn switch_devtools_mode(&mut self, mode: DevToolsHarnessMode) {
+        let side = match mode {
+            DevToolsHarnessMode::Docked => unbound_devtools::DevToolsDockSide::Right,
+            DevToolsHarnessMode::Undocked => unbound_devtools::DevToolsDockSide::Undocked,
+        };
+        let vp = self.runtime().context().viewport;
+        self.runtime_mut()
+            .dispatch_devtools_action(unbound_devtools::DevToolsAction::SetDockSide(side), vp);
+        if mode == DevToolsHarnessMode::Undocked {
+            self.runtime_mut()
+                .set_devtools_undocked_window_focused(true);
+        }
+        self.settle_frame();
+    }
+
+    /// 切换 DevTools 顶层面板并推进一帧。
+    pub fn select_devtools_panel(&mut self, panel: unbound_devtools::DevToolsPanel) {
+        let vp = self.runtime().context().viewport;
+        self.runtime_mut()
+            .dispatch_devtools_action(unbound_devtools::DevToolsAction::SelectPanel(panel), vp);
+        self.settle_frame();
+    }
+
+    /// 渲染当前模式下的 DevTools 图元列表（停靠态取宿主帧图元；独立窗取 `DevToolsUndockedFrame` 图元）。
+    pub fn render_devtools_primitives(
+        &mut self,
+        mode: DevToolsHarnessMode,
+        undocked_viewport: Vec2,
+    ) -> Vec<unbound_gpu::data::GpuPrimitiveInstance> {
+        match mode {
+            DevToolsHarnessMode::Docked => {
+                self.settle_frame();
+                self.runtime().scene().primitives.clone()
+            }
+            DevToolsHarnessMode::Undocked => {
+                self.settle_frame();
+                let mut text_engine = unbound_text::TextEngine::new();
+                let mut glyph_cache = unbound_text::GlyphCache::new();
+                self.runtime_mut()
+                    .render_undocked_devtools_frame(
+                        undocked_viewport,
+                        1.0,
+                        &mut text_engine,
+                        &mut glyph_cache,
+                    )
+                    .primitives
+            }
+        }
+    }
+
+    /// 筛选图元集合中全部 `SubElement::FocusRing` 焦点环图元。
+    #[must_use]
+    pub fn filter_focus_ring_primitives(
+        primitives: &[unbound_gpu::data::GpuPrimitiveInstance],
+    ) -> Vec<unbound_gpu::data::GpuPrimitiveInstance> {
+        primitives
+            .iter()
+            .copied()
+            .filter(|p| {
+                let sub = ((p.prim_type_and_flags >> 16) as u16
+                    & unbound_gpu::data::PrimFlags::SUB_ELEMENT_MASK.bits())
+                    as u8;
+                sub == unbound_gpu::data::SubElement::FocusRing as u8
+                    && p.size[0] > 0.0
+                    && p.size[1] > 0.0
+            })
+            .collect()
+    }
+
+    /// 向指定模式下的 DevTools 派发一次完整按键敲击（按下 + 抬起）。
+    pub fn send_devtools_key_tap(
+        &mut self,
+        mode: DevToolsHarnessMode,
+        key: AppKey,
+        modifiers: Modifiers,
+        undocked_viewport: Vec2,
+    ) {
+        match mode {
+            DevToolsHarnessMode::Docked => {
+                let _ = self.runtime_mut().key(key, true, modifiers);
+                let _ = self.runtime_mut().key(key, false, modifiers);
+            }
+            DevToolsHarnessMode::Undocked => {
+                let platform_key = app_key_to_platform_key(key);
+                let mods_evt = unbound_platform::PlatformEvent::ModifiersChanged(
+                    unbound_platform::Modifiers {
+                        shift: modifiers.shift,
+                        control: modifiers.ctrl,
+                        alt: modifiers.alt,
+                        meta: modifiers.meta,
+                    },
+                );
+                let down = unbound_platform::PlatformEvent::KeyInput {
+                    state: unbound_platform::ButtonState::Pressed,
+                    key: platform_key.clone(),
+                    repeat: false,
+                    scan_code: 0,
+                    physical_key: Some(platform_key.clone()),
+                };
+                let up = unbound_platform::PlatformEvent::KeyInput {
+                    state: unbound_platform::ButtonState::Released,
+                    key: platform_key.clone(),
+                    repeat: false,
+                    scan_code: 0,
+                    physical_key: Some(platform_key),
+                };
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&mods_evt, undocked_viewport);
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&down, undocked_viewport);
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&up, undocked_viewport);
+            }
+        }
+    }
+
+    /// 向指定模式下的 DevTools 派发 IME `Preedit` 预编辑态事件。
+    pub fn send_devtools_ime_preedit(
+        &mut self,
+        mode: DevToolsHarnessMode,
+        preedit: &str,
+        undocked_viewport: Vec2,
+    ) {
+        match mode {
+            DevToolsHarnessMode::Docked => {
+                let _ = self.runtime_mut().ime(ImeUpdate {
+                    enabled: true,
+                    preedit: preedit.to_string(),
+                    commit: None,
+                    cancelled: false,
+                    ..ImeUpdate::default()
+                });
+            }
+            DevToolsHarnessMode::Undocked => {
+                let evt =
+                    unbound_platform::PlatformEvent::Ime(unbound_platform::ImeEvent::Preedit(
+                        preedit.to_string(),
+                        Some((0, preedit.len())),
+                    ));
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&evt, undocked_viewport);
+            }
+        }
+    }
+
+    /// 向指定模式下的 DevTools 派发 IME `Commit` 提交事件。
+    pub fn send_devtools_ime_commit(
+        &mut self,
+        mode: DevToolsHarnessMode,
+        text: &str,
+        undocked_viewport: Vec2,
+    ) {
+        match mode {
+            DevToolsHarnessMode::Docked => {
+                let _ = self.runtime_mut().ime(ImeUpdate {
+                    enabled: true,
+                    preedit: String::new(),
+                    commit: Some(text.to_string()),
+                    cancelled: false,
+                    ..ImeUpdate::default()
+                });
+            }
+            DevToolsHarnessMode::Undocked => {
+                let evt = unbound_platform::PlatformEvent::Ime(unbound_platform::ImeEvent::Commit(
+                    text.to_string(),
+                ));
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&evt, undocked_viewport);
+            }
+        }
+    }
+
+    /// 返回宿主应用 `UiWorld` 当前节点总数（用于断言 DevTools 零污染宿主世界）。
+    #[must_use]
+    pub fn host_world_node_count(&self) -> usize {
+        self.runtime().world().len()
+    }
+}
+
+/// 将测试使用的 [`AppKey`] 转换为平台层 [`unbound_platform::Key`] 以驱动独立窗口事件入口。
+fn app_key_to_platform_key(key: AppKey) -> unbound_platform::PlatformKey {
+    use unbound_platform::PlatformKey as PK;
+    match key {
+        AppKey::Character(c) => PK::Character(c.to_string()),
+        AppKey::Enter => PK::Named("Enter".to_string()),
+        AppKey::Tab => PK::Named("Tab".to_string()),
+        AppKey::Backspace => PK::Named("Backspace".to_string()),
+        AppKey::Delete => PK::Named("Delete".to_string()),
+        AppKey::Escape => PK::Named("Escape".to_string()),
+        AppKey::Space => PK::Named("Space".to_string()),
+        AppKey::Left => PK::Named("ArrowLeft".to_string()),
+        AppKey::Right => PK::Named("ArrowRight".to_string()),
+        AppKey::Up => PK::Named("ArrowUp".to_string()),
+        AppKey::Down => PK::Named("ArrowDown".to_string()),
+        AppKey::Home => PK::Named("Home".to_string()),
+        AppKey::End => PK::Named("End".to_string()),
+        AppKey::PageUp => PK::Named("PageUp".to_string()),
+        AppKey::PageDown => PK::Named("PageDown".to_string()),
+        AppKey::F(n) => PK::Named(format!("F{n}")),
+        _ => PK::Other(0),
+    }
+}

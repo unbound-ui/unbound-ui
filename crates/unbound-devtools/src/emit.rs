@@ -43,8 +43,8 @@ use super::console_emit::{
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
 use super::widget_adapter::{
-    DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, measure_text_line,
-    shape_text_line,
+    DevToolsFocusVisualEntry, DevToolsWidgetAdapter, FocusPayload, ellipsize_text_line,
+    estimate_headless_text_width, measure_text_line, shape_text_line,
 };
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
@@ -208,6 +208,161 @@ pub struct DevToolsPanelOutput {
     pub vram_preview_binding: Option<VramPreviewBinding>,
     /// VRAM 面板预览 `PrimType::Image` 图元在 `output.primitives` 中的下标（供宿主回填瞬态槽位）。
     pub vram_preview_primitive_index: Option<usize>,
+    /// 本帧当前激活面板动态发射的无头焦点树指令与焦点环视觉规格（编译期 `#[must_use]` 防丢弃）。
+    pub focus_payload: FocusPayload,
+}
+
+/// 按当前激活面板动态组装 DevTools 焦点作用域与可见控件的 [`FocusPayload`]。
+///
+/// 严禁为隐藏面板静态注入搜索框节点：仅当前激活面板动态发射其可见搜索/过滤框 `FocusNode`
+/// 及对应的 [`unbound_widgets::FocusVisualSpec`]，同时保留子控件通过 [`DevToolsWidgetAdapter`]
+/// 合流上来的焦点视觉规格。
+pub(super) fn finalize_devtools_focus_payload(
+    layout: &DevToolsPanelLayout,
+    state: &DevToolsState,
+    out: &WidgetOutput,
+    child_payload: FocusPayload,
+) -> FocusPayload {
+    let mut payload = FocusPayload::new();
+    if layout.panel_rect.size.x <= 1.0 || layout.panel_rect.size.y <= 1.0 {
+        return payload;
+    }
+
+    payload.begin_scope(
+        unbound_input::FocusScope::new(super::DEVTOOLS_FOCUS_SCOPE_ID)
+            .with_self_focusable(true)
+            .with_landmark(true),
+    );
+    payload.push_visual(
+        super::DEVTOOLS_PANEL_FOCUS_ID,
+        unbound_widgets::FocusVisualSpec::new(layout.panel_rect, 0.0),
+        None,
+    );
+
+    let find_hit_rect = |key: u64| -> Option<Rect> {
+        out.sub_hits
+            .iter()
+            .find(|h| h.node == key)
+            .map(|h| h.bounds)
+            .filter(|r| r.size.x > 1.0 && r.size.y > 1.0)
+    };
+
+    let mut declared_ids = vec![super::DEVTOOLS_PANEL_FOCUS_ID];
+    let mut push_search_node = |payload: &mut FocusPayload,
+                                focus_id: unbound_input::FocusId,
+                                rect: Option<Rect>,
+                                clip_rect: Option<Rect>| {
+        declared_ids.push(focus_id);
+        payload.push_node(
+            unbound_input::FocusNode::new(focus_id)
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
+        if let Some(r) = rect {
+            payload.push_visual(
+                focus_id,
+                unbound_widgets::FocusVisualSpec::new(r, 4.0),
+                clip_rect,
+            );
+        }
+    };
+
+    match state.active_panel {
+        DevToolsPanel::Elements => {
+            let search_rect = find_hit_rect(super::devtools_search_box_key()).or_else(|| {
+                (layout.search_rect.size.x > 1.0 && layout.search_rect.size.y > 1.0)
+                    .then_some(layout.search_rect)
+            });
+            push_search_node(
+                &mut payload,
+                super::DEVTOOLS_SEARCH_FOCUS_ID,
+                search_rect,
+                None,
+            );
+
+            if state.active_tab == DevToolsTab::StylesAndLayout
+                && let Some(filter_rect) = find_hit_rect(super::devtools_style_filter_box_key())
+            {
+                let clip = (layout.detail_rect.size.x > 1.0 && layout.detail_rect.size.y > 1.0)
+                    .then_some(layout.detail_rect);
+                push_search_node(
+                    &mut payload,
+                    super::DEVTOOLS_STYLE_FILTER_FOCUS_ID,
+                    Some(filter_rect),
+                    clip,
+                );
+            }
+        }
+        DevToolsPanel::Console => {
+            let console_search_rect = find_hit_rect(super::devtools_console_search_box_key());
+            push_search_node(
+                &mut payload,
+                super::DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
+                console_search_rect,
+                None,
+            );
+        }
+        DevToolsPanel::Vram => {
+            let vram_search_rect = find_hit_rect(super::devtools_vram_search_box_key());
+            push_search_node(
+                &mut payload,
+                super::DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
+                vram_search_rect,
+                None,
+            );
+        }
+        DevToolsPanel::Performance => {
+            // Performance 面板无专属搜索框，严禁发射其他隐藏面板的搜索框节点。
+        }
+    }
+
+    // 完整消费并透传子控件适配器合流上来的 focus_emits（去重已声明节点，过滤重复根作用域）。
+    let mut skipped_root_scope_depth = 0usize;
+    let mut child_scope_depth = 0usize;
+    for emit in child_payload.focus_emits {
+        match emit {
+            unbound_widgets::FocusEmit::BeginScope(scope) => {
+                if scope.id == super::DEVTOOLS_FOCUS_SCOPE_ID {
+                    skipped_root_scope_depth = skipped_root_scope_depth.saturating_add(1);
+                } else {
+                    child_scope_depth = child_scope_depth.saturating_add(1);
+                    payload.begin_scope(scope);
+                }
+            }
+            unbound_widgets::FocusEmit::EndScope => {
+                if skipped_root_scope_depth > 0 {
+                    skipped_root_scope_depth -= 1;
+                } else if child_scope_depth > 0 {
+                    child_scope_depth -= 1;
+                    payload.end_scope();
+                }
+            }
+            unbound_widgets::FocusEmit::Node(node) => {
+                if !declared_ids.contains(&node.id) {
+                    declared_ids.push(node.id);
+                    payload.push_node(node);
+                }
+            }
+        }
+    }
+    while child_scope_depth > 0 {
+        payload.end_scope();
+        child_scope_depth -= 1;
+    }
+
+    // 保留子控件适配器合流上来的额外视觉规格（不覆盖已显式绑定的焦点节点）。
+    for DevToolsFocusVisualEntry {
+        focus_id,
+        spec,
+        clip_rect,
+    } in child_payload.focus_visuals
+    {
+        if payload.find_visual(focus_id).is_none() {
+            payload.push_visual(focus_id, spec, clip_rect);
+        }
+    }
+
+    payload.end_scope();
+    payload
 }
 
 /// 计算 DevTools 面板的确定性区域切分。
@@ -652,6 +807,7 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            focus_payload: FocusPayload::new(),
         };
     }
 
@@ -737,15 +893,17 @@ fn emit_devtools_panel_inner(
         } else {
             state.console_scroll.offset().y
         };
-        emit_devtools_vertical_scrollbar(
-            &mut out,
-            devtools_console_scroll_key(),
-            layout.detail_rect,
-            console_content_height,
-            console_scroll_y,
-            state.hovered_key,
-            z_content_text + 6,
-        );
+        emitter
+            .focus_payload
+            .extend(emit_devtools_vertical_scrollbar(
+                &mut out,
+                devtools_console_scroll_key(),
+                layout.detail_rect,
+                console_content_height,
+                console_scroll_y,
+                state.hovered_key,
+                z_content_text + 6,
+            ));
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -800,6 +958,8 @@ fn emit_devtools_panel_inner(
             );
         }
 
+        let focus_payload =
+            finalize_devtools_focus_payload(&layout, state, &out, emitter.focus_payload);
         return DevToolsPanelOutput {
             output: out,
             layout,
@@ -814,6 +974,7 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects,
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            focus_payload,
         };
     }
 
@@ -871,15 +1032,17 @@ fn emit_devtools_panel_inner(
             layout.detail_rect,
             perf_content_height,
         ));
-        emit_devtools_vertical_scrollbar(
-            &mut out,
-            devtools_perf_scroll_key(),
-            layout.detail_rect,
-            perf_content_height,
-            state.perf_scroll_y,
-            state.hovered_key,
-            z_content_text + 6,
-        );
+        emitter
+            .focus_payload
+            .extend(emit_devtools_vertical_scrollbar(
+                &mut out,
+                devtools_perf_scroll_key(),
+                layout.detail_rect,
+                perf_content_height,
+                state.perf_scroll_y,
+                state.hovered_key,
+                z_content_text + 6,
+            ));
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -921,6 +1084,8 @@ fn emit_devtools_panel_inner(
             );
         }
 
+        let focus_payload =
+            finalize_devtools_focus_payload(&layout, state, &out, emitter.focus_payload);
         return DevToolsPanelOutput {
             output: out,
             layout,
@@ -935,6 +1100,7 @@ fn emit_devtools_panel_inner(
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            focus_payload,
         };
     }
 
@@ -986,15 +1152,17 @@ fn emit_devtools_panel_inner(
         &mut emitter,
     );
     let tree_end = out.primitives.len();
-    emit_devtools_vertical_scrollbar(
-        &mut out,
-        devtools_tree_scroll_key(),
-        layout.tree_rect,
-        tree_content_height,
-        state.tree_scroll.offset().y,
-        state.hovered_key,
-        z_content_text + 6,
-    );
+    emitter
+        .focus_payload
+        .extend(emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_tree_scroll_key(),
+            layout.tree_rect,
+            tree_content_height,
+            state.tree_scroll.offset().y,
+            state.hovered_key,
+            z_content_text + 6,
+        ));
 
     // 7. 树区与详情区分隔拖拽手柄。
     emit_splitter(&layout, state, z_handle, &mut out);
@@ -1028,15 +1196,17 @@ fn emit_devtools_panel_inner(
         &mut emitter,
     );
     let detail_end = out.primitives.len();
-    emit_devtools_vertical_scrollbar(
-        &mut out,
-        devtools_detail_scroll_key(),
-        layout.detail_rect,
-        detail_content_height,
-        state.detail_scroll.offset().y,
-        state.hovered_key,
-        z_content_text + 6,
-    );
+    emitter
+        .focus_payload
+        .extend(emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_detail_scroll_key(),
+            layout.detail_rect,
+            detail_content_height,
+            state.detail_scroll.offset().y,
+            state.hovered_key,
+            z_content_text + 6,
+        ));
 
     // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中，并注册可选中文本跨度）。
     emit_breadcrumb_bar(
@@ -1105,6 +1275,8 @@ fn emit_devtools_panel_inner(
         );
     }
 
+    let focus_payload =
+        finalize_devtools_focus_payload(&layout, state, &out, emitter.focus_payload);
     DevToolsPanelOutput {
         output: out,
         layout,
@@ -1119,6 +1291,7 @@ fn emit_devtools_panel_inner(
         context_menu_item_rects,
         vram_preview_binding: None,
         vram_preview_primitive_index: None,
+        focus_payload,
     }
 }
 
@@ -2252,8 +2425,11 @@ pub(super) fn emit_native_button(
             AlignY::Top,
         )
     };
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_button_with_glyphs(key, desc, state, &mut glyphs, z_base, hit_clip);
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_button_with_glyphs(key, desc, state, &mut glyphs, z_base, hit_clip)
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 以显式颜色令牌发射框架原生 `Button`。
@@ -2288,16 +2464,19 @@ pub(super) fn emit_native_button_with_tokens(
             AlignY::Top,
         )
     };
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_button_with_tokens_and_glyphs(
-        key,
-        desc,
-        state,
-        tokens,
-        &mut glyphs,
-        z_base,
-        hit_clip,
-    );
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_button_with_tokens_and_glyphs(
+            key,
+            desc,
+            state,
+            tokens,
+            &mut glyphs,
+            z_base,
+            hit_clip,
+        )
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `ToggleButton`。
@@ -2328,16 +2507,19 @@ pub(super) fn emit_native_toggle_button(
         )
     };
     let toggle_state = ToggleButtonState::new(pressed);
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_toggle_button_with_glyphs(
-        key,
-        desc,
-        &toggle_state,
-        control,
-        &glyphs,
-        z_base,
-        hit_clip,
-    );
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_toggle_button_with_glyphs(
+            key,
+            desc,
+            &toggle_state,
+            control,
+            &glyphs,
+            z_base,
+            hit_clip,
+        )
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Badge`（自动居中字形并按真实宽度渲染）。
@@ -2362,8 +2544,11 @@ pub(super) fn emit_native_badge(
             AlignY::Middle,
         )
     };
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_badge_with_glyphs(desc, &glyphs, z_base);
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_badge_with_glyphs(desc, &glyphs, z_base)
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `TextInput`。
@@ -2395,17 +2580,20 @@ pub(super) fn emit_native_text_input(
             AlignY::Middle,
         )
     };
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_text_input_with_glyphs(
-        key,
-        desc,
-        control,
-        edit,
-        visual,
-        &mut glyphs,
-        z_base,
-        hit_clip,
-    );
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_text_input_with_glyphs(
+            key,
+            desc,
+            control,
+            edit,
+            visual,
+            &mut glyphs,
+            z_base,
+            hit_clip,
+        )
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Toast`（不透明浮层底板、严重级别状态条与预塑形字形）。
@@ -2436,8 +2624,11 @@ pub(super) fn emit_native_toast(
             AlignY::Middle,
         )
     };
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    adapter.emit_toast_with_glyphs(node, entry, rect, &glyphs, ControlState::default(), z_base);
+    let fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_toast_with_glyphs(node, entry, rect, &glyphs, ControlState::default(), z_base)
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生自动换行且不越框的 `Tooltip`。
@@ -2480,16 +2671,18 @@ pub(super) fn emit_native_tooltip(
             .with_placement(unbound_widgets::overlay::Placement::Bottom)
             .with_max_width(max_bubble_w);
     let layout = desc.layout();
-    {
+    let tip_fp = {
         let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-        let _ = adapter.emit_tooltip(
+        let (_entry, fp) = adapter.emit_tooltip(
             tooltip_node,
             anchor_key,
             &desc,
             ControlState::default(),
             z_tip,
         );
-    }
+        fp
+    };
+    emitter.focus_payload.extend(tip_fp);
     let text_z = z_tip
         .saturating_add(4)
         .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
@@ -3017,8 +3210,11 @@ fn emit_toolbar(
             strip_tokens.tab_active = Token::NONE;
             strip_tokens.tab = Token::NONE;
             strip_tokens.indicator = Token::PRIMARY;
-            let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-            adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3);
+            let fp = {
+                let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+                adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3)
+            };
+            emitter.focus_payload.extend(fp);
         }
 
         let text_color = if active || hovered {
@@ -3358,17 +3554,21 @@ pub(super) fn emit_toolbar_dropdown_list_with_enabled(
             },
         })
         .collect();
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    let _ = adapter.emit_menu_with_rows_and_keys(
-        bg_key,
-        bg_key,
-        &desc,
-        &state,
-        ControlState::default(),
-        &rows,
-        &item_keys,
-        z_menu,
-    );
+    let menu_fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let (_entry, fp) = adapter.emit_menu_with_rows_and_keys(
+            bg_key,
+            bg_key,
+            &desc,
+            &state,
+            ControlState::default(),
+            &rows,
+            &item_keys,
+            z_menu,
+        );
+        fp
+    };
+    emitter.focus_payload.extend(menu_fp);
 }
 
 /// 发射 Fluent 2 内联搜索过滤栏（前置搜索图标 + 聚焦底边强调线 + Subtle 上/下/清除图标按钮）。
@@ -3964,15 +4164,16 @@ fn emit_tab_bar(
     strip_tokens.tab_active = Token::PRIMARY_SOFT;
     strip_tokens.tab = Token::NONE;
     strip_tokens.indicator = Token::PRIMARY;
-    {
+    let tabs_fp = {
         let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
         adapter.emit_tabs_strip(
             &strip_desc,
             &TabsState::new(active_idx),
             strip_tokens,
             z_bg + 1,
-        );
-    }
+        )
+    };
+    emitter.focus_payload.extend(tabs_fp);
 
     for (i, tab) in DevToolsTab::ALL.iter().copied().enumerate() {
         let x = tab_bar_rect.origin.x + (i as f32) * tab_w;
@@ -5744,12 +5945,12 @@ pub(super) fn emit_devtools_vertical_scrollbar(
     scroll_offset_y: f32,
     hovered_key: Option<u64>,
     z_scrollbar: u16,
-) {
+) -> FocusPayload {
     if viewport_rect.size.x <= 4.0
         || viewport_rect.size.y <= 4.0
         || content_height <= viewport_rect.size.y + 0.5
     {
-        return;
+        return FocusPayload::default();
     }
     let thumb_key = scrollbar_thumb_node(owner_key, ScrollbarAxis::Vertical);
     let track_key = scrollbar_track_node(owner_key, ScrollbarAxis::Vertical);
@@ -5759,7 +5960,8 @@ pub(super) fn emit_devtools_vertical_scrollbar(
     desc.layer = DEBUG_LAYER;
     desc.hovered = hovered;
     let mut adapter = DevToolsWidgetAdapter::headless(out);
-    let _ = adapter.emit_scrollbar(owner_key, &desc, z_scrollbar);
+    let (_bar_out, bar_fp) = adapter.emit_scrollbar(owner_key, &desc, z_scrollbar);
+    bar_fp
 }
 
 /// DevTools 文本整形回调类型别名（仅供 `emit_console_panel_standalone` 兼容入口与单元测试使用）。
@@ -5775,6 +5977,7 @@ enum TextBackend<'a, 't> {
 /// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
 pub(super) struct SpanTextEmitter<'a, 't> {
     pub(super) spans: Vec<DevToolsSelectableSpan>,
+    pub(super) focus_payload: FocusPayload,
     selection: Option<DevToolsTextSelection>,
     backend: TextBackend<'a, 't>,
 }
@@ -5787,6 +5990,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
     ) -> Self {
         Self {
             spans: Vec::new(),
+            focus_payload: FocusPayload::new(),
             selection,
             backend: TextBackend::TextCtx(text_ctx),
         }
@@ -5796,6 +6000,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
     pub(super) fn headless(selection: Option<DevToolsTextSelection>) -> Self {
         Self {
             spans: Vec::new(),
+            focus_payload: FocusPayload::new(),
             selection,
             backend: TextBackend::Headless,
         }
@@ -5808,6 +6013,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
     ) -> Self {
         Self {
             spans: Vec::new(),
+            focus_payload: FocusPayload::new(),
             selection,
             backend: TextBackend::Shaper(shaper),
         }
@@ -6226,17 +6432,21 @@ fn emit_context_menu(
         .iter()
         .map(|&m_idx| desc.item_rect(m_idx))
         .collect();
-    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-    let _ = adapter.emit_menu_with_rows_and_keys(
-        devtools_context_menu_key(),
-        devtools_context_menu_key(),
-        &desc,
-        &state,
-        ControlState::default(),
-        &rows,
-        &item_keys,
-        z_menu,
-    );
+    let ctx_fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let (_entry, fp) = adapter.emit_menu_with_rows_and_keys(
+            devtools_context_menu_key(),
+            devtools_context_menu_key(),
+            &desc,
+            &state,
+            ControlState::default(),
+            &rows,
+            &item_keys,
+            z_menu,
+        );
+        fp
+    };
+    emitter.focus_payload.extend(ctx_fp);
     (menu_rect, item_rects)
 }
 

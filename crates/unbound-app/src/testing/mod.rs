@@ -6,7 +6,7 @@ mod layout_invariants;
 mod offscreen;
 mod virtual_desktop;
 
-pub use keyboard_a11y::KeyboardA11yHarness;
+pub use keyboard_a11y::{DevToolsHarnessMode, KeyboardA11yHarness};
 pub use layout_invariants::{
     LayoutInvariantConfig, LayoutInvariantReport, LayoutViolation,
     assert_headless_layout_invariants, assert_headless_layout_invariants_with_config,

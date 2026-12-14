@@ -327,7 +327,7 @@ fn native_tooltip_wraps_long_text_and_stays_within_panel_bounds() {
         "切换几何违规红框叠层显示并高亮所有越界、零尺寸或重叠的布局节点（快捷键 Ctrl+Shift+V）";
 
     let mut adapter = DevToolsWidgetAdapter::headless(&mut target);
-    let (bubble_rect, _entry) = adapter
+    let (bubble_rect, _entry, _tip_fp) = adapter
         .emit_tooltip_wrapped(
             0xDEAD_7001_0000_00F0,
             devtools_pick_button_key(),

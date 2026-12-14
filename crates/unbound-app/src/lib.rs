@@ -101,6 +101,7 @@ pub use dialogs::{
 };
 pub mod avoidance_session;
 mod devtools_host;
+mod devtools_input_host;
 pub mod devtools_window;
 mod exploded_host;
 pub mod exploded_view;
@@ -15891,6 +15892,14 @@ pub struct AppRuntime<A: Application> {
     devtools_undocked_focus_tree: unbound_input::FocusTree,
     /// 独立 DevTools 窗口专属的增量语义树（与主窗语义树严格隔离）。
     devtools_undocked_semantics: unbound_a11y::Semantics,
+    /// 独立 DevTools 窗口当前是否处于 IME 预编辑组合态。
+    devtools_undocked_ime_preedit_active: bool,
+    /// 独立 DevTools 窗口当前 IME 预编辑文本快照。
+    devtools_undocked_ime_preedit: String,
+    /// 独立 DevTools 窗口当前聚焦节点的逻辑矩形（用于 `set_ime_cursor_area`）。
+    devtools_undocked_focused_rect: Option<Rect>,
+    /// 停靠态 DevTools 当前聚焦节点的逻辑矩形（用于宿主窗口 `set_ime_cursor_area`）。
+    devtools_docked_focused_rect: Option<Rect>,
     /// 独立 DevTools 窗口最近指针逻辑坐标。
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
@@ -16237,6 +16246,10 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_focus: FocusManager::default(),
             devtools_undocked_focus_tree: unbound_input::FocusTree::new(),
             devtools_undocked_semantics: unbound_a11y::Semantics::new(ROOT),
+            devtools_undocked_ime_preedit_active: false,
+            devtools_undocked_ime_preedit: String::new(),
+            devtools_undocked_focused_rect: None,
+            devtools_docked_focused_rect: None,
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
@@ -20828,14 +20841,8 @@ impl<A: Application> AppRuntime<A> {
 
     /// 处理 IME 更新。
     pub fn ime(&mut self, update: ImeUpdate) -> DirtyFlags {
-        if self.is_devtools_text_input_focused() {
-            self.ctx.ime_preedit_active = false;
-            if let Some(commit) = update.commit.as_deref() {
-                if let Some(flags) = self.handle_devtools_text(commit) {
-                    return flags;
-                }
-            }
-            return DirtyFlags::NONE;
+        if let Some(flags) = self.handle_docked_devtools_ime(&update) {
+            return flags;
         }
         self.ctx.ime_preedit_active = update.enabled && !update.preedit.is_empty();
         let blink_flags = self.reset_caret_blink_on_interaction();
@@ -22504,7 +22511,6 @@ impl<A: Application> AppRuntime<A> {
             self.reconcile_managed_tooltip_after_view();
             // 原生越界弹出窗检测放在 `layout_pending` 之后，确保直接使用本帧单帧自适应测量落位后的精确边界。
             self.sync_native_popups();
-            self.register_docked_devtools_focus_scope();
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             let focus_reconciled = self.reconcile_focus_tree();
             let bring_into_view_moved = self.process_pending_bring_into_view();
@@ -23072,7 +23078,12 @@ impl<A: Application> AppRuntime<A> {
                         &mut self.collector.payloads,
                         &mut self.collector.clips,
                         &mut regions,
+                        &mut self.collector.focus_tree,
+                        &mut self.focus,
                     );
+                    self.devtools_docked_focused_rect = merged.focused_rect;
+                    self.sync_focus_context();
+                    self.sync_devtools_focus_mirrors();
                     if let (Some(abs_idx), Some(binding)) = (
                         merged.vram_preview_primitive_index,
                         merged.vram_preview_binding,
@@ -29001,7 +29012,23 @@ impl<A: Application> AppRuntime<A> {
                 self.focus.request_focus(target, FocusCause::Programmatic);
             }
         }
-        let changed = self.focus.reconcile(self.collector.focus_tree());
+        // 停靠态 DevTools 面板的 `FocusPayload` 在本帧后续 `DEBUG_LAYER` 合流阶段回放并对账；
+        // 当焦点位于 DevTools 域内且停靠态激活时，跳过主树阶段的过早失焦，避免每帧清空 DevTools 焦点。
+        let defer_docked_devtools_reconcile = self.inspector.enabled()
+            && self.inspector.devtools().dock.is_docked()
+            && (self
+                .focus
+                .focused()
+                .is_some_and(unbound_devtools::is_devtools_focus_id)
+                || self
+                    .focus
+                    .pending_focus()
+                    .is_some_and(|(id, _)| unbound_devtools::is_devtools_focus_id(id)));
+        let changed = if defer_docked_devtools_reconcile {
+            None
+        } else {
+            self.focus.reconcile(self.collector.focus_tree())
+        };
         if let Some(ref fc) = changed
             && matches!(fc.cause, FocusCause::Keyboard | FocusCause::Programmatic)
             && let Some(next) = fc.to

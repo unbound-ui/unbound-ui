@@ -1338,15 +1338,17 @@ pub(super) fn emit_vram_panel(
         list_viewport,
         tree_content_height,
     ));
-    super::emit::emit_devtools_vertical_scrollbar(
-        &mut out,
-        devtools_vram_list_scroll_key(),
-        list_viewport,
-        tree_content_height,
-        state.vram.list_scroll.offset().y,
-        state.hovered_key,
-        z_content_text + 6,
-    );
+    emitter
+        .focus_payload
+        .extend(super::emit::emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_vram_list_scroll_key(),
+            list_viewport,
+            tree_content_height,
+            state.vram.list_scroll.offset().y,
+            state.hovered_key,
+            z_content_text + 6,
+        ));
 
     // 3. 分隔条。
     if layout.splitter_rect.size.x > 0.0 && layout.splitter_rect.size.y > 0.0 {
@@ -1404,15 +1406,17 @@ pub(super) fn emit_vram_panel(
         props_viewport,
         props_content_height,
     ));
-    super::emit::emit_devtools_vertical_scrollbar(
-        &mut out,
-        devtools_vram_props_scroll_key(),
-        props_viewport,
-        props_content_height,
-        state.vram.props_scroll.offset().y,
-        state.hovered_key,
-        z_content_text + 6,
-    );
+    emitter
+        .focus_payload
+        .extend(super::emit::emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_vram_props_scroll_key(),
+            props_viewport,
+            props_content_height,
+            state.vram.props_scroll.offset().y,
+            state.hovered_key,
+            z_content_text + 6,
+        ));
 
     // 5. 顶栏与 VRAM 下拉菜单。
     if state.dock_menu_open {
@@ -1508,6 +1512,8 @@ pub(super) fn emit_vram_panel(
 
     let _ = build_visible_rows;
 
+    let focus_payload =
+        super::emit::finalize_devtools_focus_payload(layout, state, &out, emitter.focus_payload);
     DevToolsPanelOutput {
         output: out,
         layout: *layout,
@@ -1522,6 +1528,7 @@ pub(super) fn emit_vram_panel(
         context_menu_item_rects: Vec::new(),
         vram_preview_binding: preview_binding,
         vram_preview_primitive_index: preview_prim_idx,
+        focus_payload,
     }
 }
 

@@ -702,6 +702,15 @@ impl FocusManager {
         removed
     }
 
+    /// 清空全部作用域焦点陷阱并重置虚拟活动后代（用于停靠↔独立窗热切换原子清栈）。
+    pub fn clear_traps(&mut self) {
+        if !self.trap_stack.is_empty() {
+            self.trap_stack.clear();
+            self.active_descendant = None;
+            self.reconcile_dirty = true;
+        }
+    }
+
     /// 返回当前陷阱栈切片（由底到顶）。
     #[must_use]
     pub fn trap_stack(&self) -> &[FocusTrapEntry] {
@@ -758,6 +767,16 @@ impl FocusManager {
     #[must_use]
     pub fn return_focus_stack(&self) -> &[ReturnFocusEntry] {
         &self.return_focus_stack
+    }
+
+    /// 清空全部焦点恢复栈条目（用于停靠↔独立窗热切换原子清栈）。
+    pub fn clear_return_focus_stack(&mut self) {
+        self.return_focus_stack.clear();
+    }
+
+    /// 按谓词剪枝焦点恢复栈（用于切面板或卸载作用域时清除失效条目）。
+    pub fn retain_return_focus(&mut self, mut predicate: impl FnMut(&ReturnFocusEntry) -> bool) {
+        self.return_focus_stack.retain(|entry| predicate(entry));
     }
 
     /// 浮层关闭时从恢复栈弹出对应条目并还原焦点。
