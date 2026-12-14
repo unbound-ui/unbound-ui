@@ -36,6 +36,7 @@ mod devtools_inspector_l3;
 mod devtools_perf_suite;
 mod devtools_vram_suite;
 mod dnd_modifiers_and_proxy_regression;
+mod drawer_and_overlay_hosts_contract;
 mod edge_vertical_tabs_and_workspaces;
 mod event_bubbling;
 mod exploded_view_1545;

@@ -9,11 +9,14 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 气泡圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip / Flyout 浮层）。
 const TOUR_BUBBLE_RADIUS: f32 = 8.0;
+/// 气泡海拔阴影模糊半径。
+const TOUR_BUBBLE_SHADOW: f32 = 16.0;
 /// 气泡内容内边距。WinUI `TeachingTipContentMargin` 为 12，此处统一到 Fluent 2 浮层的 16px 档。
 const TOUR_BUBBLE_PADDING: f32 = 16.0;
 /// 主按钮高度。对齐 WinUI 按钮的 `MinHeight = 32`（`DefaultButtonStyle`）。
@@ -77,6 +80,8 @@ pub struct TourDesc {
     pub total_steps: usize,
     /// 基础 z-index。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl TourDesc {
@@ -90,7 +95,15 @@ impl TourDesc {
             step: 1,
             total_steps: 3,
             z: 900,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 }
 
@@ -197,16 +210,12 @@ pub fn emit_tour(
         below_y
     };
     let bubble_r = Rect::new(bubble_x, bubble_y, bubble_w, bubble_h);
-    // 气泡圆角 `OverlayCornerRadius = 8`，1px 描边沿用卡片边框档。
-    primitives.push(outlined(
-        bubble_r,
-        TOUR_BUBBLE_RADIUS,
-        Token::SURFACE_RAISED,
-        Token::CARD_BORDER,
-        1.0,
-        6.0,
-        desc.z + 2,
-    ));
+    // 气泡底板统一经 `SurfaceChrome::overlay` 解析（圆角 `OverlayCornerRadius = 8`）。
+    let bubble_chrome = SurfaceChrome::overlay(bubble_r, desc.z + 2)
+        .with_node(node)
+        .with_radius(TOUR_BUBBLE_RADIUS)
+        .with_shadow(TOUR_BUBBLE_SHADOW)
+        .with_override_opt(desc.surface_override);
 
     let button_y = bubble_r.max().y - TOUR_BUBBLE_PADDING - TOUR_BUTTON_HEIGHT;
     let skip_r = Rect::new(
@@ -271,7 +280,9 @@ pub fn emit_tour(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z + 2), bubble_r)
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Dialog, desc.title.clone(), bubble_r).disabled(state.disabled);
+    let a11y = A11yNode::new(Role::Dialog, desc.title.clone(), bubble_r)
+        .with_modal(true)
+        .disabled(state.disabled);
 
     let mut out = WidgetOutput {
         primitives,
@@ -281,7 +292,8 @@ pub fn emit_tour(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
-    };
+    }
+    .with_surface(bubble_chrome);
 
     if !state.disabled {
         for (sub_key, r_btn, label_str) in [
@@ -300,4 +312,50 @@ pub fn emit_tour(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tour_bubble_uses_overlay_surface_chrome_and_responds_to_surface_style() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let target = Rect::new(120.0, 100.0, 120.0, 40.0);
+        let desc = TourDesc::new(viewport, target, "Step 1");
+        let out = emit_tour(42, &desc, ControlState::default(), &[]);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Overlay);
+        assert!(out.a11y.as_ref().is_some_and(|node| node.modal));
+
+        // Acrylic：产出 Transient 档亚克力模糊请求
+        let mut acrylic = crate::SceneCollector::new(0);
+        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.push(42, out.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert_eq!(
+            acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Transient
+        );
+
+        // Solid：关闭模糊
+        let mut solid = crate::SceneCollector::new(0);
+        solid.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Solid,
+            system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
+        });
+        solid.push(42, out.clone());
+        assert!(solid.backdrops.is_empty());
+
+        // SurfaceOverride::Style(Solid)：局部锁定纯色不产出模糊
+        let locked_desc =
+            desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked = emit_tour(43, &locked_desc, ControlState::default(), &[]);
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(43, locked);
+        assert!(locked_col.backdrops.is_empty());
+    }
 }

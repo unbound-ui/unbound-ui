@@ -113,13 +113,14 @@ pub use crate::{
     ManagedExternalTextureOp, ModalPlacement, Modifiers, NodeDebugMeta, OcclusionCullingStats,
     OverlayManager, OverlayMotionKind, OverlayPaddingPreset, PendingWidget, Propagation, ROOT,
     ResolvedOverlayMotion, TabHitTarget, TextOverflow, TextureBlurRequest, ThemeSnapshotKey,
-    ThemeSyncOutcome, ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
-    VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
-    ViewContext, VirtualViewportConfig, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
+    ThemeSyncOutcome, ThemeTransitionDriver, TitleBarSlots, ToastHostDesc, VideoSurfaceDesc,
+    VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier,
+    ViewBuilder, ViewContext, VirtualViewportConfig, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
     WindowCloseDialogKeys, WindowClosePolicy, WindowCommand, WindowContentOverlayDesc,
     WindowContentOverlayMode, WindowContentOverlayState, WindowResidencyState, ZBandOverflowRecord,
-    const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
-    set_global_locale, should_exit_windowless, ui_key,
+    command_palette_input_key, const_fnv1a_hash, cursor_icon_from_kind, decide_window_close,
+    global_locale, mix_key, set_global_locale, should_exit_windowless, toast_host_item_key,
+    tour_widget_key, ui_key,
 };
 pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 
@@ -268,8 +269,9 @@ pub use unbound_widgets::{
     TerminalViewState, TextEditState, TextInputDesc, ThemeSettingsState, TiledImageDesc,
     TilingBasis, TilingMode, TilingRange, TimelineTrackDesc, TimelineTrackState,
     TitleBarBackdropMode, TitleBarDesc, TitleBarHeight, ToggleButtonDesc, ToggleButtonState,
-    ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey, ToggleSplitPart, TooltipDesc,
-    TooltipLayout, TooltipPadding, TooltipState, TourDesc, TransferDesc, TransferState,
+    TOAST_WIDTH, ToastAnchor, ToastEntry, ToastLayout, ToastStack, ToggleSplitButtonDesc,
+    ToggleSplitButtonState, ToggleSplitKey, ToggleSplitPart, TooltipDesc, TooltipLayout,
+    TooltipPadding, TooltipState, TourDesc, TourState, TourStep, TransferDesc, TransferState,
     TreeRowIcon, TreeTableDesc, TreeTableState, TreeViewDensity, TreeViewDesc, TreeViewEvent,
     TreeViewState, UpsertOutcome, VirtualMasonryDesc, VirtualMasonryState,
     WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
@@ -293,8 +295,10 @@ pub use unbound_widgets::{
     reorder_item_scope_key, reorder_item_wrapper_key, reorder_live_region_key,
     schema_form_trailing_action_node, scrollbar_thumb_node, scrollbar_track_node,
     segmented_slot_node, stable_reorder_item_id, synthesize_scrollable_area_scrollbars,
-    tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node, toggle_split_dropdown_node,
-    toggle_split_main_node, triangulate_polygon, validate_path, workspace_overflow_item_node,
+    tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node, toast_action_node,
+    toast_close_node, toast_copy_node, toast_details_node, toast_expand_node,
+    toggle_split_dropdown_node, toggle_split_main_node, triangulate_polygon, validate_path,
+    workspace_overflow_item_node,
     workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
     workspace_tab_overflow_node,
 };
@@ -419,4 +423,5 @@ pub use unbound_widgets::{
 
 pub use crate::i18n::path_picker_labels;
 pub use crate::path_picker_dialog::PathPickerDialogOptions;
+pub use unbound_widgets::tour::{tour_next_node, tour_prev_node, tour_skip_node};
 pub use unbound_widgets::{normalize_path_input, resolve_path_picker_compact};

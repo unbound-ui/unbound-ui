@@ -101,7 +101,8 @@ mod dialogs;
 pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
     ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement,
-    ModalSizePreset, StandardAlertDialog, StandardModal, WindowCloseDialogKeys, WrappedTextDesc,
+    ModalSizePreset, StandardAlertDialog, StandardModal, ToastHostDesc, WindowCloseDialogKeys,
+    WrappedTextDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
     wrap_text_lines,
 };
 pub mod avoidance_session;
@@ -11110,7 +11111,9 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式命令面板模态浮层：打开时自动接入 [`OverlayManager`] 焦点陷阱与 `Esc` 关闭。
+    /// 声明式命令面板托管浮层：打开时自动接入 [`OverlayManager`] 模态焦点陷阱、
+    /// 自动入焦、`Esc` 退栈与关闭后焦点归还，表面统一经由 `SurfaceChrome::overlay` 渲染。
+    #[track_caller]
     pub fn command_palette(
         &mut self,
         key: u64,
@@ -11121,6 +11124,7 @@ impl<'a> ViewBuilder<'a> {
             return self.world.root();
         }
         let effective_key = self.scoped_key(key);
+        let was_open = self.overlays.stack().contains(effective_key);
         if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
             let vp = self.viewport_rect();
             let preferred_w = if desc.rect.width() > 0.0 {
@@ -11135,14 +11139,16 @@ impl<'a> ViewBuilder<'a> {
                 vp,
             );
         }
+        let scope_id = ScopeId::from_raw(effective_key);
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
             effective_key,
             desc.rect,
-            ScopeId::from_raw(effective_key),
-        );
+            scope_id,
+        )
+        .with_escape_policy(unbound_input::EscapePolicy::Dismiss);
+        let cp_key = command_palette_input_key(effective_key);
         let state_snapshot = state.clone();
-        self.overlay_layer(key, entry, |ov| {
-            let cp_key = mix_key(effective_key, 0x434D_4450);
+        let overlay_node = self.overlay_layer(key, entry, |ov| {
             let cp_node_desc = RawNodeDesc::container().absolute().bounds(
                 0.0,
                 0.0,
@@ -11157,7 +11163,21 @@ impl<'a> ViewBuilder<'a> {
                     state: state_snapshot,
                 })),
             );
-        })
+        });
+        if !self.overlays.is_dismissed(effective_key) {
+            let scoped_cp_key = self.scoped_key(cp_key);
+            let focus_inside = self.focus.focused().is_some_and(|focused| {
+                focused.raw() == scoped_cp_key
+                    || self
+                        .focus
+                        .is_focus_within(self.collector.focus_tree(), scope_id)
+            });
+            if !was_open || !focus_inside {
+                self.focus
+                    .request_focus(FocusId::new(scoped_cp_key), FocusCause::Programmatic);
+            }
+        }
+        overlay_node
     }
 
     /// 自定义子项构建闭包的可变行高虚拟列表容器。
@@ -11786,7 +11806,8 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::Modal` 浮层、左侧半透明遮罩与 `Escape` 轻闭）。
+    /// 声明右侧滑出抽屉浮层容器（[`StandardModal::drawer_right`] 的语义化薄包装，
+    /// 统一走 `SurfaceChrome::overlay`、`FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -11795,53 +11816,11 @@ impl<'a> ViewBuilder<'a> {
         width: f32,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let vp = self.ctx.viewport;
-        let effective_scrim = self.scoped_key(scrim_key);
-        let w = width.min((vp.x - 48.0).max(280.0));
-        let drawer_bounds = Rect::new((vp.x - w).max(0.0), 0.0, w, vp.y.max(1.0));
-        let modal_scope_id = ScopeId::from_raw(effective_scrim);
-        let entry = unbound_widgets::overlay::OverlayEntry::modal(
-            effective_scrim,
-            drawer_bounds,
-            modal_scope_id,
-        );
-        self.declared_overlays.insert(effective_scrim);
-        if self.overlays.is_dismissed(effective_scrim) {
-            return self.world.root();
-        }
-        let _ = self
-            .overlays
-            .open_declared_with_escape(entry, true, self.focus);
-        let modal_z = self.resolve_modal_z_index(effective_scrim);
-        let scrim_desc = RawNodeDesc::container()
-            .row()
-            .absolute()
-            .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
-            .portal_root()
-            .justify(unbound_abi::Justify::FlexEnd)
-            .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
-        self.container(scrim_key, scrim_desc, |overlay| {
-            let mut drawer_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::px(w))
-                .height(Dim::percent(100.0))
-                .padding(unbound_abi::Edges::all(18.0))
-                .gap(12.0)
-                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
-            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
-            drawer_desc.shadow_blur = 24.0;
-            overlay.focus_scope(
-                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
-                |vb| {
-                    vb.container(drawer_key, drawer_desc, build);
-                },
-            );
-        })
+        self.modal(StandardModal::drawer_right(scrim_key, drawer_key, width), build)
     }
 
-    /// 声明左侧滑出抽屉浮层容器（与 [`Self::drawer_right`] 对称，挂 `portal_root()` + `ZBand::Modal` + `SCRIM` 外部点击关闭 + `Escape` 轻闭）。
+    /// 声明左侧滑出抽屉浮层容器（[`StandardModal::drawer_left`] 的语义化薄包装，
+    /// 与 [`Self::drawer_right`] 在材质、内边距、焦点陷阱与退栈策略上完全对称）。
     #[track_caller]
     pub fn drawer_left(
         &mut self,
@@ -11850,55 +11829,7 @@ impl<'a> ViewBuilder<'a> {
         width: f32,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let vp = self.ctx.viewport;
-        let effective_scrim = self.scoped_key(scrim_key);
-        let w = width.min((vp.x - 48.0).max(240.0)).max(200.0);
-        let drawer_bounds = Rect::new(0.0, 0.0, w, vp.y.max(1.0));
-        let modal_scope_id = ScopeId::from_raw(effective_scrim);
-        let entry = unbound_widgets::overlay::OverlayEntry::modal(
-            effective_scrim,
-            drawer_bounds,
-            modal_scope_id,
-        );
-        self.declared_overlays.insert(effective_scrim);
-        if self.overlays.is_dismissed(effective_scrim) {
-            return self.world.root();
-        }
-        let _ = self.overlays.open_declared(entry, self.focus);
-        let modal_z = self.resolve_modal_z_index(effective_scrim);
-        let scrim_desc = RawNodeDesc::container()
-            .row()
-            .absolute()
-            .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
-            .portal_root()
-            .justify(unbound_abi::Justify::FlexStart)
-            .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
-            .flags(NodeFlags::INTERACTIVE);
-        let scrim_intent = SemanticIntent::new(Role::Button, "Dismiss navigation drawer")
-            .with_actions(A11yActions::single(A11yAction::Click));
-        self.container_semantic(scrim_key, scrim_desc, scrim_intent, |overlay| {
-            let mut drawer_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::px(w))
-                .height(Dim::percent(100.0))
-                .padding(unbound_abi::Edges::all(0.0))
-                .gap(0.0)
-                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0)
-                .flags(NodeFlags::INTERACTIVE)
-                .stop_pointer_bubble();
-            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
-            drawer_desc.shadow_blur = 24.0;
-            let drawer_intent =
-                SemanticIntent::new(Role::Dialog, "Navigation drawer").with_modal(true);
-            overlay.focus_scope(
-                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
-                |vb| {
-                    vb.container_semantic(drawer_key, drawer_desc, drawer_intent, build);
-                },
-            );
-        })
+        self.modal(StandardModal::drawer_left(scrim_key, drawer_key, width), build)
     }
 
     /// 声明式响应式导航壳层（宽屏左侧常驻侧栏，窄屏自动折叠为顶部汉堡菜单按钮 + 左侧浮层抽屉）。

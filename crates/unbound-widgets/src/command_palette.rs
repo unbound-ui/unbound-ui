@@ -22,6 +22,7 @@ use crate::menu::arbitrate_row_shortcut;
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::search_box::SearchBoxState;
 use crate::shortcut_hint::emit_shortcut_hint;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
@@ -180,6 +181,8 @@ pub struct CommandPaletteDesc {
     pub max_rows: usize,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl CommandPaletteDesc {
@@ -192,7 +195,15 @@ impl CommandPaletteDesc {
             row_height: COMMAND_ROW,
             max_rows: usize::MAX,
             z: 900,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 依据条目数、单行高度与窗口视口安全区自适应计算居中顶部命令面板矩形（无固定像素或行数上限）。
@@ -662,11 +673,11 @@ pub struct CommandPaletteTokens {
 }
 
 impl CommandPaletteTokens {
-    /// 标准配色方案。
+    /// 标准配色方案（面板底板与描边由 `SurfaceChrome::overlay` 统一解析，此处保留回退令牌兼容旧字段）。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            surface: Token::OVERLAY_BG,
+            surface: Token::ACRYLIC_FALLBACK,
             border: Token::OUTLINE,
             // 搜索框底色对齐 WinUI `ControlFillColorDefault`（AutoSuggestBox）。
             input: Token::CONTROL_FILL,
@@ -680,27 +691,23 @@ impl CommandPaletteTokens {
     }
 }
 
-/// 发射面板外壳：表面、边框、搜索框与聚焦强调条。
+/// 发射面板外壳：经由 `SurfaceChrome::overlay` 解析的表面底板、搜索框与聚焦强调条。
 #[must_use]
 pub fn emit_command_palette(
     desc: &CommandPaletteDesc,
     state: &CommandPaletteState,
     tokens: CommandPaletteTokens,
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(4);
-    // 面板圆角 `OverlayCornerRadius = 8`，1px 描边对齐浮层边框。
-    primitives.push(outlined(
-        desc.rect,
-        PALETTE_RADIUS,
-        tokens.surface,
-        tokens.border,
-        1.0,
-        24.0,
-        desc.z,
-    ));
+    let mut primitives = Vec::with_capacity(3);
+    // 面板底板统一经 `SurfaceChrome::overlay` 解析（圆角 `OverlayCornerRadius = 8`）。
+    let panel_chrome = SurfaceChrome::overlay(desc.rect, desc.z)
+        .with_radius(PALETTE_RADIUS)
+        .with_shadow(24.0)
+        .with_override_opt(desc.surface_override);
+    let content_z = desc.z.saturating_add(1);
     let input = desc.input_rect();
     // 搜索框圆角 `ControlCornerRadius = 4`，底色 `ControlFillColorDefault`。
-    primitives.push(surface(input, INPUT_RADIUS, tokens.input, desc.z));
+    primitives.push(surface(input, INPUT_RADIUS, tokens.input, content_z));
     // 描边 `ControlStrokeColorDefault`：1px（`TextControlBorderThemeThickness = 1`）。
     primitives.push(outlined(
         input,
@@ -709,14 +716,14 @@ pub fn emit_command_palette(
         Token::CONTROL_STROKE,
         1.0,
         0.0,
-        desc.z,
+        content_z,
     ));
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     // 图元始终存在，用不透明度表达“面板打开即有焦点”，保证图元数恒定。
     primitives.push(focus_underline(
         input,
         INPUT_RADIUS,
-        desc.z,
+        content_z,
         if state.open { 1.0 } else { 0.0 },
     ));
     let list_viewport = desc.list_rect();
@@ -740,10 +747,11 @@ pub fn emit_command_palette(
         payloads: Vec::new(),
         hit: None,
         a11y: None,
-        focusable: false,
+        focusable: true,
         scroll_areas: scroll_areas.into(),
         ..Default::default()
     }
+    .with_surface(panel_chrome)
 }
 
 /// 发射单条结果行。
@@ -1185,5 +1193,48 @@ mod tests {
         state.set_query("Command");
         assert_eq!(state.scroll_y, 0.0);
         assert_eq!(state.first_visible_row(&desc), 0);
+    }
+
+    #[test]
+    fn command_palette_surface_chrome_uses_overlay_and_responds_to_surface_style() {
+        let desc = CommandPaletteDesc::new(Rect::new(100.0, 60.0, 560.0, 260.0));
+        let mut st = state();
+        st.open();
+        let out = emit_command_palette(&desc, &st, CommandPaletteTokens::standard());
+        assert!(out.focusable);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Overlay);
+
+        // Acrylic：产出 Transient 档模糊请求
+        let mut acrylic = crate::SceneCollector::new(0);
+        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.push(11, out.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert_eq!(
+            acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Transient
+        );
+
+        // Flat：关闭模糊且阴影归零
+        let mut flat = crate::SceneCollector::new(0);
+        flat.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
+        });
+        flat.push(11, out);
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+
+        // SurfaceOverride::Style(Solid)：局部锁定纯色不产出模糊
+        let locked_desc =
+            desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked = emit_command_palette(&locked_desc, &st, CommandPaletteTokens::standard());
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(12, locked);
+        assert!(locked_col.backdrops.is_empty());
     }
 }
