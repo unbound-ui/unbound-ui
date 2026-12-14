@@ -2,7 +2,7 @@
 
 use unbound_app::{AppContext, AppEvent, AppKey};
 
-use super::model::{WelcomeCardInteraction, WelcomePageModel};
+use super::model::{WelcomeCardInteraction, WelcomePageModel, WelcomeQuickAction, WelcomeSection};
 use super::state::WelcomeViewState;
 
 /// 确定性动作键高 16 位魔数标记（`"WE"`），避免与宿主或设置系统动作键碰撞。
@@ -18,6 +18,11 @@ const KIND_SHOW_ON_STARTUP: u16 = 0x0005;
 const KIND_PRIMARY_ACTION: u16 = 0x0006;
 const KIND_SECONDARY_ACTION: u16 = 0x0007;
 const KIND_CLOSE: u16 = 0x0008;
+const KIND_WIZARD_PREV: u16 = 0x0009;
+const KIND_WIZARD_NEXT: u16 = 0x000A;
+const KIND_WIZARD_STEP: u16 = 0x000B;
+const KIND_WIZARD_FINISH: u16 = 0x000C;
+const KIND_STEP_EXTRA_LINK: u16 = 0x000D;
 
 /// 「下次启动时显示」勾选框确定性动作键。
 pub const WELCOME_SHOW_ON_STARTUP_KEY: u64 = encode_action_key(KIND_SHOW_ON_STARTUP, 0);
@@ -27,6 +32,12 @@ pub const WELCOME_PRIMARY_ACTION_KEY: u64 = encode_action_key(KIND_PRIMARY_ACTIO
 pub const WELCOME_SECONDARY_ACTION_KEY: u64 = encode_action_key(KIND_SECONDARY_ACTION, 0);
 /// 独立关闭按钮确定性动作键。
 pub const WELCOME_CLOSE_BUTTON_KEY: u64 = encode_action_key(KIND_CLOSE, 0);
+/// 向导模式「上一步」按钮确定性动作键。
+pub const WELCOME_WIZARD_PREV_KEY: u64 = encode_action_key(KIND_WIZARD_PREV, 0);
+/// 向导模式「下一步」按钮确定性动作键。
+pub const WELCOME_WIZARD_NEXT_KEY: u64 = encode_action_key(KIND_WIZARD_NEXT, 0);
+/// 向导模式末步「完成 / 开始使用」按钮确定性动作键。
+pub const WELCOME_WIZARD_FINISH_KEY: u64 = encode_action_key(KIND_WIZARD_FINISH, 0);
 
 /// 将动作分类码与 32 位负载编码为确定性节点动作键。
 #[must_use]
@@ -88,6 +99,10 @@ pub enum WelcomeEvent {
     SecondaryActionTriggered(String),
     /// 请求关闭当前开始页。
     CloseRequested,
+    /// 向导模式切换至指定步骤索引（`0..step_count`）。
+    StepChanged(usize),
+    /// 激活当前步骤底部的附加链接（负载为目标标识/URI）。
+    ExtraLinkActivated(String),
 }
 
 /// 开始页确定性动作键编解码器。
@@ -119,6 +134,18 @@ impl WelcomeActionDecoder {
         encode_action_key(KIND_QUICK_ACTION, action_idx as u32)
     }
 
+    /// 生成向导模式 `PipsPager` 第 `step_idx` 个圆点的确定性跳转动作键（`step:<idx>`）。
+    #[must_use]
+    pub const fn step_key(step_idx: usize) -> u64 {
+        encode_action_key(KIND_WIZARD_STEP, step_idx as u32)
+    }
+
+    /// 生成第 `step_idx` 步附加链接的确定性动作键。
+    #[must_use]
+    pub const fn step_extra_link_key(step_idx: usize) -> u64 {
+        encode_action_key(KIND_STEP_EXTRA_LINK, step_idx as u32)
+    }
+
     /// 将命中的控件节点键解码为强类型 [`WelcomeEvent`]。
     ///
     /// - 对越界索引、已禁用控件或非开始页动作键安全返回 `None`；
@@ -132,7 +159,7 @@ impl WelcomeActionDecoder {
         let (kind, payload) = decode_action_key(key)?;
         match kind {
             KIND_SECTION_TOGGLE => {
-                let section = model.sections.get(payload as usize)?;
+                let section = active_sections(model, view_state).get(payload as usize)?;
                 if !section.collapsible {
                     return None;
                 }
@@ -144,7 +171,10 @@ impl WelcomeActionDecoder {
             }
             KIND_CARD_ACTIVATE => {
                 let (section_idx, card_idx) = unpack_card_index(payload);
-                let card = model.sections.get(section_idx)?.cards.get(card_idx)?;
+                let card = active_sections(model, view_state)
+                    .get(section_idx)?
+                    .cards
+                    .get(card_idx)?;
                 if card.disabled {
                     return None;
                 }
@@ -162,7 +192,10 @@ impl WelcomeActionDecoder {
             }
             KIND_CARD_TOGGLE => {
                 let (section_idx, card_idx) = unpack_card_index(payload);
-                let card = model.sections.get(section_idx)?.cards.get(card_idx)?;
+                let card = active_sections(model, view_state)
+                    .get(section_idx)?
+                    .cards
+                    .get(card_idx)?;
                 if card.disabled {
                     return None;
                 }
@@ -175,7 +208,7 @@ impl WelcomeActionDecoder {
                 }
             }
             KIND_QUICK_ACTION => {
-                let action = model.quick_actions.get(payload as usize)?;
+                let action = active_quick_actions(model, view_state).get(payload as usize)?;
                 if action.disabled {
                     return None;
                 }
@@ -198,6 +231,40 @@ impl WelcomeActionDecoder {
                 Some(WelcomeEvent::SecondaryActionTriggered(action_id.clone()))
             }
             KIND_CLOSE => Some(WelcomeEvent::CloseRequested),
+            KIND_WIZARD_PREV => {
+                if !model.is_wizard() || view_state.current_step == 0 {
+                    return None;
+                }
+                Some(WelcomeEvent::StepChanged(view_state.current_step - 1))
+            }
+            KIND_WIZARD_NEXT => {
+                if !model.is_wizard() || view_state.current_step + 1 >= model.steps.len() {
+                    return None;
+                }
+                Some(WelcomeEvent::StepChanged(view_state.current_step + 1))
+            }
+            KIND_WIZARD_STEP => {
+                let target = payload as usize;
+                if !model.is_wizard() || target >= model.steps.len() {
+                    return None;
+                }
+                Some(WelcomeEvent::StepChanged(target))
+            }
+            KIND_WIZARD_FINISH => {
+                if !model.is_wizard() {
+                    return None;
+                }
+                let action_id = model
+                    .footer
+                    .primary_action_id
+                    .clone()
+                    .unwrap_or_else(|| "finish".to_owned());
+                Some(WelcomeEvent::PrimaryActionTriggered(action_id))
+            }
+            KIND_STEP_EXTRA_LINK => {
+                let link = model.steps.get(payload as usize)?.extra_link.as_ref()?;
+                Some(WelcomeEvent::ExtraLinkActivated(link.target.clone()))
+            }
             _ => None,
         }
     }
@@ -281,8 +348,51 @@ pub fn apply_welcome_event(
             view_state.focused_item_id = Some(action_id.clone());
             false
         }
+        WelcomeEvent::StepChanged(step) => {
+            view_state.step_count = model.steps.len();
+            view_state.set_step(*step)
+        }
         WelcomeEvent::PrimaryActionTriggered(_)
         | WelcomeEvent::SecondaryActionTriggered(_)
-        | WelcomeEvent::CloseRequested => false,
+        | WelcomeEvent::CloseRequested
+        | WelcomeEvent::ExtraLinkActivated(_) => false,
+    }
+}
+
+/// 返回当前视口生效的引导分组切片（向导模式取当前步骤分组，单页模式取根分组）。
+#[must_use]
+fn active_sections<'a>(
+    model: &'a WelcomePageModel,
+    view_state: &WelcomeViewState,
+) -> &'a [WelcomeSection] {
+    if model.is_wizard() {
+        let clamped = view_state
+            .current_step
+            .min(model.steps.len().saturating_sub(1));
+        model
+            .steps
+            .get(clamped)
+            .map_or(&[], |step| step.sections.as_slice())
+    } else {
+        model.sections.as_slice()
+    }
+}
+
+/// 返回当前视口生效的快捷操作切片（向导模式取当前步骤快捷项，单页模式取根快捷项）。
+#[must_use]
+fn active_quick_actions<'a>(
+    model: &'a WelcomePageModel,
+    view_state: &WelcomeViewState,
+) -> &'a [WelcomeQuickAction] {
+    if model.is_wizard() {
+        let clamped = view_state
+            .current_step
+            .min(model.steps.len().saturating_sub(1));
+        model
+            .steps
+            .get(clamped)
+            .map_or(&[], |step| step.quick_actions.as_slice())
+    } else {
+        model.quick_actions.as_slice()
     }
 }

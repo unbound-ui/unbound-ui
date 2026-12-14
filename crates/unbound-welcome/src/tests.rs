@@ -10,6 +10,7 @@ use super::{
     WELCOME_SECONDARY_ACTION_KEY, WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder,
     WelcomeBadgeTone, WelcomeCardInteraction, WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig,
     WelcomeHero, WelcomeLayoutMode, WelcomePageModel, WelcomeQuickAction, WelcomeSection,
+    WelcomeStep,
     WelcomeStrings, WelcomeViewState, apply_welcome_event, decode_action_key, encode_action_key,
 };
 
@@ -308,8 +309,15 @@ fn bilingual_strings_are_complete_and_support_host_overrides() {
     }
 
     assert_eq!(en.primary_action_label, "Get started");
-    assert_eq!(zh.primary_action_label, "立即开始");
-    assert_eq!(zh.show_on_startup_label, "下次启动时显示开始页");
+    assert_eq!(en.page_landmark_label, "Onboarding");
+    assert_eq!(en.show_on_startup_label, "Show onboarding on startup");
+    assert_eq!(zh.page_landmark_label, "引导页");
+    assert_eq!(zh.primary_action_label, "开始使用");
+    assert_eq!(zh.show_on_startup_label, "下次启动时显示引导页");
+    assert_eq!(zh.skip_label, "跳过引导");
+    assert_eq!(zh.back_label, "上一步");
+    assert_eq!(zh.next_label, "下一步");
+    assert_eq!(zh.finish_label, "开始使用");
 
     let custom = en
         .with_primary_action_label("Launch workspace")
@@ -602,5 +610,305 @@ fn headless_hooks_pointer_hit_keyboard_focus_and_a11y_semantics_work_end_to_end(
         .get(ROOT_KEY)
         .expect("a11y semantics tree must contain welcome page root Region");
     assert_eq!(root_sem.role, Role::Region);
-    assert_eq!(root_sem.label.as_str(), "开始页");
+    assert_eq!(root_sem.label.as_str(), "引导页");
+}
+
+fn sample_wizard_model() -> WelcomePageModel {
+    WelcomePageModel::new(
+        WelcomeHero::new("Studio Onboarding", "Set up your creative workspace")
+            .with_badge("v2.0")
+            .with_icon(FluentIcon::Home),
+    )
+    .with_step(
+        WelcomeStep::new("step.welcome", "Welcome")
+            .with_subtitle("Get oriented in a few quick steps.")
+            .with_highlight("GPU-accelerated zero-copy rendering")
+            .with_quick_action(
+                WelcomeQuickAction::new("qa.new", "New Project")
+                    .with_subtitle("Blank canvas")
+                    .with_icon(FluentIcon::Folder),
+            )
+            .with_quick_action(
+                WelcomeQuickAction::new("qa.open", "Open Workspace")
+                    .with_subtitle("Browse recent")
+                    .with_icon(FluentIcon::Folder),
+            )
+            .with_quick_action(
+                WelcomeQuickAction::new("qa.import", "Import Assets")
+                    .with_subtitle("From local disk")
+                    .with_icon(FluentIcon::Settings),
+            )
+            .with_quick_action(
+                WelcomeQuickAction::new("qa.docs", "Documentation")
+                    .with_subtitle("Read guides")
+                    .with_icon(FluentIcon::Info),
+            )
+            .with_footer_note("You can revisit this onboarding anytime.")
+            .with_extra_link("Release notes", "https://example.com/releases"),
+    )
+    .with_step(
+        WelcomeStep::new("step.prefs", "Preferences")
+            .with_subtitle("Configure synchronization and appearance.")
+            .with_section(
+                WelcomeSection::new("prefs.sec", "Behavior")
+                    .with_card(
+                        WelcomeCardItem::toggle(
+                            "prefs.sync",
+                            "Automatic workspace sync",
+                            "Keep preferences synchronized across sessions.",
+                            false,
+                        )
+                        .with_icon(FluentIcon::Sync),
+                    )
+                    .with_card(
+                        WelcomeCardItem::action(
+                            "prefs.theme",
+                            "Appearance",
+                            "Pick light or dark Fluent theme.",
+                        )
+                        .with_icon(FluentIcon::Settings),
+                    ),
+            ),
+    )
+    .with_step(
+        WelcomeStep::new("step.ready", "All set")
+            .with_subtitle("Everything is ready to launch.")
+            .with_highlight("Press Get started to begin."),
+    )
+}
+
+#[test]
+fn wizard_model_state_and_action_decoder_handle_steps_and_boundaries() {
+    use super::{
+        WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY, WELCOME_WIZARD_PREV_KEY,
+    };
+
+    let mut model = sample_wizard_model();
+    assert!(model.is_wizard());
+    assert_eq!(model.step_count(), 3);
+
+    // Serde roundtrip preserves steps.
+    let json = serde_json::to_string(&model).expect("serialize wizard model");
+    let restored: WelcomePageModel = serde_json::from_str(&json).expect("deserialize wizard model");
+    assert_eq!(restored.steps.len(), 3);
+    assert_eq!(restored.steps[0].quick_actions.len(), 4);
+
+    let mut state = WelcomeViewState::from_model(&model);
+    assert_eq!(state.current_step, 0);
+    assert_eq!(state.step_count(), 3);
+
+    // Step 0: prev -> None, next -> StepChanged(1), step_key(2) -> StepChanged(2), out-of-range -> None.
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_PREV_KEY, &model, &state),
+        None
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_NEXT_KEY, &model, &state),
+        Some(WelcomeEvent::StepChanged(1))
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WelcomeActionDecoder::step_key(2), &model, &state),
+        Some(WelcomeEvent::StepChanged(2))
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WelcomeActionDecoder::step_key(99), &model, &state),
+        None
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(
+            WelcomeActionDecoder::step_extra_link_key(0),
+            &model,
+            &state
+        ),
+        Some(WelcomeEvent::ExtraLinkActivated(
+            "https://example.com/releases".to_owned()
+        ))
+    );
+
+    // Boundary clamping on set_step & apply_welcome_event.
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::StepChanged(1)
+    ));
+    assert_eq!(state.current_step, 1);
+
+    // Step 1 toggle card decoding & reduction inside wizard step.
+    let toggle_ev = WelcomeActionDecoder::decode(
+        WelcomeActionDecoder::card_toggle_key(0, 0),
+        &model,
+        &state,
+    )
+    .expect("step 1 card toggle must decode");
+    assert_eq!(
+        toggle_ev,
+        WelcomeEvent::CardToggled {
+            card_id: "prefs.sync".to_owned(),
+            enabled: true,
+        }
+    );
+    assert!(apply_welcome_event(&mut model, &mut state, &toggle_ev));
+
+    // Jump to last step (clamped if >= len).
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::StepChanged(10)
+    ));
+    assert_eq!(state.current_step, 2);
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_NEXT_KEY, &model, &state),
+        None
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_PREV_KEY, &model, &state),
+        Some(WelcomeEvent::StepChanged(1))
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &model, &state),
+        Some(WelcomeEvent::PrimaryActionTriggered("get_started".to_owned()))
+    );
+}
+
+#[test]
+fn headless_wizard_layout_switch_a11y_tiles_and_footer_navigation_work_end_to_end() {
+    use super::{
+        DEFAULT_WELCOME_MAX_WIDTH_WIZARD, NoopWelcomeHooks, WELCOME_WIZARD_FINISH_KEY,
+        WELCOME_WIZARD_NEXT_KEY, WELCOME_WIZARD_PREV_KEY, WelcomeViewConfig, render_welcome_view,
+    };
+    use accesskit::Role;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5745_9900;
+
+    struct WizardApp;
+    impl Application for WizardApp {
+        type State = (WelcomePageModel, WelcomeViewState, Vec<WelcomeEvent>);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let model = sample_wizard_model();
+            let state = WelcomeViewState::from_model(&model)
+                .with_layout_mode(WelcomeLayoutMode::StandaloneCentered);
+            (model, state, Vec::new())
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let Some(ev) =
+                WelcomeActionDecoder::decode_app_event(&event, ctx, &state.0, &state.1)
+            {
+                apply_welcome_event(&mut state.0, &mut state.1, &ev);
+                state.2.push(ev);
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(WizardApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 居中单列限宽 680-720px。
+    let surface_rect = rt
+        .widget_rect(mix_key(ROOT_KEY, 0x5745_c001))
+        .expect("wizard surface must lay out");
+    assert!(
+        surface_rect.size.x <= DEFAULT_WELCOME_MAX_WIDTH_WIZARD + 1.0,
+        "wizard surface width {} must be <= {}",
+        surface_rect.size.x,
+        DEFAULT_WELCOME_MAX_WIDTH_WIZARD
+    );
+
+    // 2. Step 0：2x2 整卡可点击快捷瓷贴，零重叠且等高；底栏有 Skip + Next，无 Back / Close。
+    let qa0 = rt
+        .widget_rect(WelcomeActionDecoder::quick_action_key(0))
+        .expect("qa0 tile");
+    let qa1 = rt
+        .widget_rect(WelcomeActionDecoder::quick_action_key(1))
+        .expect("qa1 tile");
+    let qa2 = rt
+        .widget_rect(WelcomeActionDecoder::quick_action_key(2))
+        .expect("qa2 tile");
+    assert!(qa1.origin.x >= qa0.max().x - 0.5, "qa0 and qa1 must not overlap");
+    assert!(qa2.origin.y >= qa0.max().y - 0.5, "qa2 must sit below qa0");
+    assert!((qa0.size.y - qa1.size.y).abs() < 1.0, "row tiles must have equal height");
+
+    // 点击瓷贴整卡触发 QuickActionTriggered。
+    let qa0_center = Vec2::new(qa0.center().x, qa0.center().y);
+    let _ = rt.pointer_move(qa0_center);
+    let _ = rt.pointer_down(qa0_center, PointerButton::Left);
+    let _ = rt.pointer_up(qa0_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.state()
+            .2
+            .contains(&WelcomeEvent::QuickActionTriggered("qa.new".to_owned()))
+    );
+
+    assert!(rt.widget_rect(WELCOME_WIZARD_PREV_KEY).is_none());
+    assert!(rt.widget_rect(WELCOME_CLOSE_BUTTON_KEY).is_none());
+    assert!(rt.widget_rect(WELCOME_SECONDARY_ACTION_KEY).is_some());
+    let next_rect = rt
+        .widget_rect(WELCOME_WIZARD_NEXT_KEY)
+        .expect("next button on step 0");
+
+    // 3. 点击「下一步」进入 Step 1（卡片流 + 隐藏视觉标签开关 + AccessKit 完整名称）。
+    let next_center = Vec2::new(next_rect.center().x, next_rect.center().y);
+    let _ = rt.pointer_move(next_center);
+    let _ = rt.pointer_down(next_center, PointerButton::Left);
+    let _ = rt.pointer_up(next_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().1.current_step, 1);
+
+    // Step 1 单列卡片，min_height >= 69px，互不重叠。
+    let c0 = rt
+        .widget_rect(mix_key(ROOT_KEY, 0x5745_3000))
+        .expect("step 1 card 0");
+    let c1 = rt
+        .widget_rect(mix_key(ROOT_KEY, 0x5745_3001))
+        .expect("step 1 card 1");
+    assert!(c0.size.y >= 69.0, "SettingsCard min height must be >= 69px, got {}", c0.size.y);
+    assert!(c1.origin.y >= c0.max().y - 0.5, "single-column cards must not overlap");
+
+    // SwitchDesc 安全包围盒 >= 42x22px，且 AccessKit 语义节点保留完整卡片标题。
+    let toggle_key = WelcomeActionDecoder::card_toggle_key(0, 0);
+    let sw_rect = rt.widget_rect(toggle_key).expect("step 1 switch rect");
+    assert!(sw_rect.size.x >= 42.0 && sw_rect.size.y >= 22.0);
+    let sem = rt.semantics();
+    let sw_sem = sem.get(toggle_key).expect("switch must emit a11y node");
+    assert_eq!(sw_sem.role, Role::Switch);
+    assert_eq!(sw_sem.label.as_str(), "Automatic workspace sync");
+
+    // Step 1 底部应同时存在 Back、Skip、Next。
+    assert!(rt.widget_rect(WELCOME_WIZARD_PREV_KEY).is_some());
+    assert!(rt.widget_rect(WELCOME_SECONDARY_ACTION_KEY).is_some());
+    let next_rect_1 = rt
+        .widget_rect(WELCOME_WIZARD_NEXT_KEY)
+        .expect("next button on step 1");
+
+    // 4. 点击「下一步」进入末步 Step 2：隐藏 Skip，显示 Back + Finish。
+    let next1_center = Vec2::new(next_rect_1.center().x, next_rect_1.center().y);
+    let _ = rt.pointer_move(next1_center);
+    let _ = rt.pointer_down(next1_center, PointerButton::Left);
+    let _ = rt.pointer_up(next1_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().1.current_step, 2);
+    assert!(rt.widget_rect(WELCOME_SECONDARY_ACTION_KEY).is_none());
+    assert!(rt.widget_rect(WELCOME_WIZARD_PREV_KEY).is_some());
+    assert!(rt.widget_rect(WELCOME_WIZARD_FINISH_KEY).is_some());
 }
