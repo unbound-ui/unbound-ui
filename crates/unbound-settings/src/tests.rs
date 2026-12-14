@@ -2757,9 +2757,11 @@ fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions()
 fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
     use super::state::{MirrorRewriteMode, MirrorRuleView};
     use super::view::{
-        SettingsActionDecoder, encode_action_key, mirror_rule_section_key,
-        settings_mirror_rule_expander_key,
+        SETTINGS_MIRROR_UNDO_REMOVE_KEY, SettingsActionDecoder, encode_action_key,
+        mirror_rule_section_key, settings_mirror_rule_expander_key_for_id,
+        settings_mirror_rule_mode_select_key,
     };
+    use unbound_app::settings::select_option_key;
 
     let mut state = SettingsState::default();
     state.network.mirror_rules = vec![
@@ -2796,9 +2798,9 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
     let sec_key = mirror_rule_section_key("rule-alpha", 0);
     assert!(!view_state.is_section_expanded(&sec_key));
 
-    // 第一次点击头卡展开
+    // 第一次点击头卡展开（按稳定规则 ID 派生键）
     let ev = SettingsActionDecoder::decode(
-        settings_mirror_rule_expander_key(0),
+        settings_mirror_rule_expander_key_for_id("rule-alpha"),
         &state,
         &mut view_state,
         &registry,
@@ -2808,7 +2810,7 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
 
     // 第二次点击头卡收起
     let ev2 = SettingsActionDecoder::decode(
-        settings_mirror_rule_expander_key(0),
+        settings_mirror_rule_expander_key_for_id("rule-alpha"),
         &state,
         &mut view_state,
         &registry,
@@ -2816,10 +2818,15 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
     assert!(ev2.is_none());
     assert!(!view_state.is_section_expanded(&sec_key));
 
-    // 模式切换、绕过代理、失败回退、测速、上移/下移、删除均正常解码
+    // 模式切换（含 PathTemplate）、绕过代理、失败回退、测速、删除与撤销恢复均正常解码；旧上移/下移键已彻底移除
     assert!(matches!(
-        SettingsActionDecoder::decode(encode_action_key(0x00A1, 0), &state, &mut view_state, &registry),
-        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules[0].mode == MirrorRewriteMode::HostReplace
+        SettingsActionDecoder::decode(
+            select_option_key(settings_mirror_rule_mode_select_key(0), 2),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules[0].mode == MirrorRewriteMode::PathTemplate
     ));
     assert!(matches!(
         SettingsActionDecoder::decode(encode_action_key(0x00A4, 0), &state, &mut view_state, &registry),
@@ -2840,27 +2847,48 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
             "rule-alpha".to_owned()
         ))
     );
-    assert_eq!(
-        SettingsActionDecoder::decode(
-            encode_action_key(0x00A3, 0),
-            &state,
-            &mut view_state,
-            &registry
-        ),
-        Some(SettingsEvent::MirrorRuleReordered { from: 0, to: 1 })
-    );
-    assert_eq!(
+    assert!(
         SettingsActionDecoder::decode(
             encode_action_key(0x00A2, 1),
             &state,
             &mut view_state,
             &registry
-        ),
-        Some(SettingsEvent::MirrorRuleReordered { from: 1, to: 0 })
+        )
+        .is_none(),
+        "legacy move-up key must be removed"
+    );
+    assert!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A3, 0),
+            &state,
+            &mut view_state,
+            &registry
+        )
+        .is_none(),
+        "legacy move-down key must be removed"
+    );
+    let removed_ev = SettingsActionDecoder::decode(
+        encode_action_key(0x00A7, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    match removed_ev {
+        Some(ref e @ SettingsEvent::NetworkSettingsDraftChanged(ref draft)) => {
+            assert_eq!(draft.mirror_rules.len(), 1);
+            super::event::apply_event(&mut state, e);
+        }
+        other => panic!("expected NetworkSettingsDraftChanged after remove, got {other:?}"),
+    }
+    let undo_ev = SettingsActionDecoder::decode(
+        SETTINGS_MIRROR_UNDO_REMOVE_KEY,
+        &state,
+        &mut view_state,
+        &registry,
     );
     assert!(matches!(
-        SettingsActionDecoder::decode(encode_action_key(0x00A7, 1), &state, &mut view_state, &registry),
-        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules.len() == 1
+        undo_ev,
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules.len() == 2 && draft.mirror_rules[1].id == "rule-beta"
     ));
 }
 

@@ -264,6 +264,18 @@ pub enum ProxyProtocol {
     Socks5,
 }
 
+/// `PathTemplate` 模式支持的全部标准 URL 占位符名称（不含花括号）。
+pub const SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS: &[&str] = &[
+    "url",
+    "url_no_scheme",
+    "scheme",
+    "host",
+    "path",
+    "path_trim",
+    "query",
+    "path_and_query",
+];
+
 /// URL 镜像重写模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MirrorRewriteMode {
@@ -272,6 +284,420 @@ pub enum MirrorRewriteMode {
     PrefixWrap,
     /// 域名替换模式（将原始主机名替换为 `<target>`，完整保留 `path` 与 `query`）。
     HostReplace,
+    /// 自定义路径模板模式（支持 `{url}` / `{url_no_scheme}` / `{scheme}` / `{host}` / `{path}` / `{path_trim}` / `{query}` / `{path_and_query}`）。
+    PathTemplate,
+}
+
+impl MirrorRewriteMode {
+    /// 返回稳定的模式标识字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PrefixWrap => "prefix_wrap",
+            Self::HostReplace => "host_replace",
+            Self::PathTemplate => "path_template",
+        }
+    }
+}
+
+/// 镜像规则校验失败对应的字段归属（供设置界面精准高亮对应输入行）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRuleValidationField {
+    /// 规则名称。
+    Name,
+    /// 匹配源域名/前缀列表。
+    MatchPatterns,
+    /// 目标地址或路径模板。
+    Target,
+    /// 重写模式。
+    Mode,
+}
+
+/// 镜像规则校验失败的结构化错误码。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRuleValidationCode {
+    /// 目标地址或模板为空。
+    EmptyTarget,
+    /// 未配置任何有效匹配域名或 URL 前缀。
+    EmptyMatchPatterns,
+    /// 目标地址不是合法 URL。
+    InvalidTargetUrl,
+    /// 目标地址协议不受支持（仅允许 `http` / `https`，内置规则仅允许 `https`）。
+    UnsupportedScheme,
+    /// 目标 URL 缺少有效主机名。
+    MissingHost,
+    /// 路径模板中存在未闭合或孤立的 `{` / `}` 花括号。
+    UnbalancedTemplateBraces,
+    /// 路径模板中存在空占位符 `{}`。
+    EmptyTemplatePlaceholder,
+    /// 路径模板中包含未定义的占位符变量。
+    UnknownTemplatePlaceholder,
+    /// `PathTemplate` 模式模板未包含任何标准占位符。
+    MissingTemplatePlaceholder,
+    /// 路径模板展开后无法组成合法的 `http(s)` URL。
+    InvalidExpandedTemplateUrl,
+    /// 预览输入的示例 URL 非法。
+    InvalidSampleUrl,
+}
+
+/// 面向设置界面的结构化镜像规则校验错误。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorRuleValidationError {
+    /// 出错字段。
+    pub field: MirrorRuleValidationField,
+    /// 稳定错误码。
+    pub code: MirrorRuleValidationCode,
+    /// 面向用户的诊断文案。
+    pub message: String,
+    /// 可选补充明细（例如未知占位符名或非法协议名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl MirrorRuleValidationError {
+    /// 构造无补充明细的校验错误。
+    #[must_use]
+    pub fn new(
+        field: MirrorRuleValidationField,
+        code: MirrorRuleValidationCode,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            field,
+            code,
+            message: message.into(),
+            detail: None,
+        }
+    }
+
+    /// 构造附带补充明细的校验错误。
+    #[must_use]
+    pub fn with_detail(
+        field: MirrorRuleValidationField,
+        code: MirrorRuleValidationCode,
+        message: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            field,
+            code,
+            message: message.into(),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+impl std::fmt::Display for MirrorRuleValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MirrorRuleValidationError {}
+
+/// 多源镜像预设分类（供设置界面分组展示与筛选）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorPresetCategory {
+    /// GitHub Releases 与多线路加速镜像。
+    GitHubReleases,
+    /// GitHub Raw 静态文件镜像。
+    GitHubRaw,
+    /// HuggingFace 模型与数据集镜像。
+    HuggingFace,
+    /// PyPI Python 包源镜像。
+    PyPi,
+    /// Crates.io Rust 包源镜像。
+    CratesIo,
+    /// 自定义规则骨架。
+    Custom,
+}
+
+/// 可供设置界面一键添加的多源/多版本镜像预设定义。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorSourcePreset {
+    /// 预设稳定唯一标识符。
+    pub preset_id: &'static str,
+    /// 所属源分类。
+    pub category: MirrorPresetCategory,
+    /// 面向 UI 菜单的预设名称。
+    pub label: &'static str,
+    /// 预设适用场景与模式说明。
+    pub description: &'static str,
+    /// 推荐用于实时重写预览的示例原始 URL。
+    pub sample_origin_url: &'static str,
+    /// 是否为需要用户自填目标地址的空白骨架。
+    pub is_skeleton: bool,
+    /// 预设对应的规则模板。
+    pub rule: MirrorRuleView,
+}
+
+impl MirrorSourcePreset {
+    /// 基于现有规则 ID 集合实例化一条不冲突的新规则，并设置指定优先级。
+    #[must_use]
+    pub fn instantiate_rule(
+        &self,
+        existing_ids: &std::collections::HashSet<String>,
+        priority: u32,
+    ) -> MirrorRuleView {
+        let mut rule = self.rule.clone();
+        rule.priority = priority;
+        if existing_ids.contains(&rule.id) {
+            let base = rule.id.clone();
+            let mut suffix = 2u32;
+            loop {
+                let candidate = format!("{base}-{suffix}");
+                if !existing_ids.contains(&candidate) {
+                    rule.id = candidate;
+                    break;
+                }
+                suffix = suffix.saturating_add(1);
+            }
+        }
+        rule
+    }
+}
+
+/// 拆分并校验 `http://` 或 `https://` URL（零外部依赖纯内存解析）。
+fn split_http_url(raw: &str) -> Option<(&str, &str, &str, &str)> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else {
+        let r = trimmed.strip_prefix("http://")?;
+        ("http", r)
+    };
+    if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.starts_with(':') || authority.contains('@') {
+        return None;
+    }
+    let (path_only, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (
+            if p.is_empty() { "/" } else { p },
+            q.split('#').next().unwrap_or(q),
+        ),
+        None => {
+            let p = path_and_query.split('#').next().unwrap_or(path_and_query);
+            (if p.is_empty() { "/" } else { p }, "")
+        }
+    };
+    Some((scheme, authority, path_only, query))
+}
+
+/// 解析并展开 `PathTemplate` 模板为目标 URL 字符串。
+pub fn expand_path_template(
+    template: &str,
+    sample_url: &str,
+) -> Result<String, MirrorRuleValidationError> {
+    let tpl = template.trim();
+    if tpl.is_empty() {
+        return Err(MirrorRuleValidationError::new(
+            MirrorRuleValidationField::Target,
+            MirrorRuleValidationCode::EmptyTarget,
+            "Mirror target URL or template must not be empty.",
+        ));
+    }
+    let (scheme, host, path, query) = split_http_url(sample_url).ok_or_else(|| {
+        MirrorRuleValidationError::new(
+            MirrorRuleValidationField::Target,
+            MirrorRuleValidationCode::InvalidSampleUrl,
+            "Sample URL for rewrite preview must be a valid http:// or https:// URL.",
+        )
+    })?;
+    let url_no_scheme = sample_url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| sample_url.trim().strip_prefix("http://"))
+        .unwrap_or(sample_url.trim());
+    let path_trim = path.trim_start_matches('/');
+    let path_and_query = if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{query}")
+    };
+
+    let mut out = String::with_capacity(tpl.len() + sample_url.len());
+    let mut placeholder_count = 0usize;
+    let bytes = tpl.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                let Some(rel_end) = tpl[i + 1..].find('}') else {
+                    return Err(MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::UnbalancedTemplateBraces,
+                        "Unclosed `{` in path template.",
+                    ));
+                };
+                let name = &tpl[i + 1..i + 1 + rel_end];
+                if name.is_empty() {
+                    return Err(MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::EmptyTemplatePlaceholder,
+                        "Empty `{}` placeholder in path template.",
+                    ));
+                }
+                if name.contains('{') {
+                    return Err(MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::UnbalancedTemplateBraces,
+                        "Nested `{` inside placeholder is not allowed.",
+                    ));
+                }
+                if !SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS.contains(&name) {
+                    return Err(MirrorRuleValidationError::with_detail(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::UnknownTemplatePlaceholder,
+                        format!("Unknown template placeholder `{{{name}}}`."),
+                        name,
+                    ));
+                }
+                placeholder_count += 1;
+                match name {
+                    "url" => out.push_str(sample_url.trim()),
+                    "url_no_scheme" => out.push_str(url_no_scheme),
+                    "scheme" => out.push_str(scheme),
+                    "host" => out.push_str(host),
+                    "path" => out.push_str(path),
+                    "path_trim" => out.push_str(path_trim),
+                    "query" => out.push_str(query),
+                    "path_and_query" => out.push_str(&path_and_query),
+                    _ => {}
+                }
+                i += 1 + rel_end + 1;
+            }
+            b'}' => {
+                return Err(MirrorRuleValidationError::new(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::UnbalancedTemplateBraces,
+                    "Unexpected `}` in path template.",
+                ));
+            }
+            _ => {
+                let ch = tpl[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    if placeholder_count == 0 {
+        return Err(MirrorRuleValidationError::new(
+            MirrorRuleValidationField::Target,
+            MirrorRuleValidationCode::MissingTemplatePlaceholder,
+            "PathTemplate must include at least one placeholder such as {url} or {path}.",
+        ));
+    }
+
+    // 剥离空查询尾部的孤立 `?`（例如 `https://rsproxy.cn{path}?{query}` 在无 query 时）。
+    let cleaned = if query.is_empty() && out.ends_with('?') {
+        out.trim_end_matches('?').to_owned()
+    } else {
+        out
+    };
+
+    if split_http_url(&cleaned).is_none() {
+        return Err(MirrorRuleValidationError::new(
+            MirrorRuleValidationField::Target,
+            MirrorRuleValidationCode::InvalidExpandedTemplateUrl,
+            "Expanded path template must produce a valid http:// or https:// URL.",
+        ));
+    }
+    Ok(cleaned)
+}
+
+/// 校验指定重写模式下的目标地址或路径模板合法性。
+pub fn validate_mirror_target(
+    mode: MirrorRewriteMode,
+    target: &str,
+    require_https: bool,
+) -> Result<(), MirrorRuleValidationError> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(MirrorRuleValidationError::new(
+            MirrorRuleValidationField::Target,
+            MirrorRuleValidationCode::EmptyTarget,
+            "Mirror target URL or template must not be empty.",
+        ));
+    }
+
+    match mode {
+        MirrorRewriteMode::PrefixWrap | MirrorRewriteMode::HostReplace => {
+            if trimmed.chars().any(char::is_whitespace) {
+                return Err(MirrorRuleValidationError::new(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::InvalidTargetUrl,
+                    "Mirror target URL must not contain whitespace.",
+                ));
+            }
+            let Some((scheme, rest)) = trimmed.split_once("://") else {
+                if mode == MirrorRewriteMode::HostReplace
+                    && !require_https
+                    && !trimmed.contains(['/', '?', '#'])
+                    && !trimmed.starts_with(':')
+                {
+                    return Ok(());
+                }
+                return Err(MirrorRuleValidationError::new(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::InvalidTargetUrl,
+                    "Mirror target must be a valid http:// or https:// URL.",
+                ));
+            };
+            if require_https {
+                if !scheme.eq_ignore_ascii_case("https") {
+                    return Err(MirrorRuleValidationError::with_detail(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::UnsupportedScheme,
+                        "Built-in mirror rules must use https:// targets.",
+                        scheme,
+                    ));
+                }
+            } else if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")
+            {
+                return Err(MirrorRuleValidationError::with_detail(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::UnsupportedScheme,
+                    format!(
+                        "Mirror target scheme `{scheme}` is not supported; use http:// or https://."
+                    ),
+                    scheme,
+                ));
+            }
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() || authority.starts_with(':') {
+                return Err(MirrorRuleValidationError::new(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::MissingHost,
+                    "Mirror target URL must include a valid host.",
+                ));
+            }
+            Ok(())
+        }
+        MirrorRewriteMode::PathTemplate => {
+            let expanded = expand_path_template(
+                trimmed,
+                "https://origin.example.com/org/repo/v1/app.zip?sig=1",
+            )?;
+            if require_https && !expanded.to_ascii_lowercase().starts_with("https://") {
+                return Err(MirrorRuleValidationError::new(
+                    MirrorRuleValidationField::Target,
+                    MirrorRuleValidationCode::UnsupportedScheme,
+                    "Built-in mirror rules must use https:// targets.",
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 /// 单条镜像规则的手动测速状态（纯内存视图态，不落盘）。
@@ -378,48 +804,415 @@ impl MirrorRuleView {
         }
     }
 
-    /// 对示例 URL 执行纯内存改写预览（不触发任何网络请求）。
+    /// 返回适用于当前规则源站主机的默认示例原始 URL。
     #[must_use]
-    pub fn preview_rewrite(&self, sample_url: &str) -> Option<String> {
-        let target = self.target.trim();
-        if target.is_empty() {
-            return None;
+    pub fn sample_origin_url(&self) -> String {
+        let first = self
+            .source_hosts
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("github.com");
+        if first.starts_with("http://") || first.starts_with("https://") {
+            return format!(
+                "{}/releases/download/v1.0.0/app.zip",
+                first.trim_end_matches('/')
+            );
         }
+        let host = first.trim_start_matches("*.").to_ascii_lowercase();
+        if host == "raw.githubusercontent.com" {
+            "https://raw.githubusercontent.com/github/gitignore/main/README.md".to_owned()
+        } else if host.contains("huggingface.co") {
+            "https://huggingface.co/bert-base-uncased/resolve/main/config.json".to_owned()
+        } else if host == "pypi.org" || host == "files.pythonhosted.org" {
+            "https://pypi.org/simple/requests/".to_owned()
+        } else if host == "crates.io" || host == "static.crates.io" {
+            "https://crates.io/api/v1/crates/serde/1.0.210/download".to_owned()
+        } else if host == "github.com"
+            || host == "objects.githubusercontent.com"
+            || host == "release-assets.githubusercontent.com"
+        {
+            "https://github.com/unbound-ui/unbound-ui/releases/download/v1.0.0/app.zip".to_owned()
+        } else {
+            format!("https://{host}/releases/v1.0.0/app.zip")
+        }
+    }
+
+    /// 严格校验当前规则配置（匹配模式、目标地址/模板语法与协议安全约束）。
+    pub fn validate(&self) -> Result<(), MirrorRuleValidationError> {
+        let has_valid_pattern = self.source_hosts.iter().any(|p| !p.trim().is_empty());
+        if !has_valid_pattern {
+            return Err(MirrorRuleValidationError::new(
+                MirrorRuleValidationField::MatchPatterns,
+                MirrorRuleValidationCode::EmptyMatchPatterns,
+                "At least one source host or URL prefix pattern is required.",
+            ));
+        }
+        validate_mirror_target(self.mode, &self.target, self.builtin)
+    }
+
+    /// 保存前校验：允许已禁用且目标留空的草稿骨架，对所有已启用或已填写目标的规则执行严格校验。
+    pub fn validate_for_save(&self) -> Result<(), MirrorRuleValidationError> {
+        if !self.enabled && self.target.trim().is_empty() {
+            return Ok(());
+        }
+        self.validate()
+    }
+
+    /// 对示例 URL 执行纯内存改写预览（不触发任何网络请求），失败时返回结构化校验错误。
+    pub fn preview_rewrite_checked(
+        &self,
+        sample_url: &str,
+    ) -> Result<String, MirrorRuleValidationError> {
+        validate_mirror_target(self.mode, &self.target, self.builtin)?;
+        let target = self.target.trim();
         let sample = sample_url.trim();
-        if sample.is_empty() {
-            return None;
+        if split_http_url(sample).is_none() {
+            return Err(MirrorRuleValidationError::new(
+                MirrorRuleValidationField::Target,
+                MirrorRuleValidationCode::InvalidSampleUrl,
+                "Sample URL for rewrite preview must be a valid http:// or https:// URL.",
+            ));
         }
         match self.mode {
             MirrorRewriteMode::PrefixWrap => {
                 let prefix = target.trim_end_matches('/');
-                Some(format!("{prefix}/{sample}"))
+                Ok(format!("{prefix}/{sample}"))
             }
             MirrorRewriteMode::HostReplace => {
-                let (scheme, rest) = sample.split_once("://")?;
+                let (scheme, rest) = sample.split_once("://").ok_or_else(|| {
+                    MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::InvalidSampleUrl,
+                        "Sample URL must include scheme.",
+                    )
+                })?;
                 let (host_port, tail) = match rest.find('/') {
                     Some(idx) => (&rest[..idx], &rest[idx..]),
                     None => (rest, ""),
                 };
                 let host = host_port.split(':').next().unwrap_or(host_port);
                 if !self.source_hosts.is_empty()
-                    && !self
-                        .source_hosts
-                        .iter()
-                        .any(|h| h.eq_ignore_ascii_case(host))
+                    && !self.source_hosts.iter().any(|h| {
+                        let pat = h.trim();
+                        if let Some(suffix) = pat.strip_prefix("*.") {
+                            host.eq_ignore_ascii_case(suffix)
+                                || host
+                                    .to_ascii_lowercase()
+                                    .ends_with(&format!(".{}", suffix.to_ascii_lowercase()))
+                        } else {
+                            pat.eq_ignore_ascii_case(host)
+                        }
+                    })
                 {
-                    return None;
+                    return Err(MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::MatchPatterns,
+                        MirrorRuleValidationCode::EmptyMatchPatterns,
+                        "Sample URL host does not match configured source hosts.",
+                    ));
                 }
                 let replacement = target
                     .strip_prefix("https://")
                     .or_else(|| target.strip_prefix("http://"))
                     .unwrap_or(target)
                     .trim_end_matches('/');
+                let target_scheme = if target.starts_with("http://") {
+                    "http"
+                } else if target.starts_with("https://") {
+                    "https"
+                } else {
+                    scheme
+                };
                 if replacement.is_empty() {
-                    return None;
+                    return Err(MirrorRuleValidationError::new(
+                        MirrorRuleValidationField::Target,
+                        MirrorRuleValidationCode::MissingHost,
+                        "Mirror target URL must include a valid host.",
+                    ));
                 }
-                Some(format!("{scheme}://{replacement}{tail}"))
+                Ok(format!("{target_scheme}://{replacement}{tail}"))
             }
+            MirrorRewriteMode::PathTemplate => expand_path_template(target, sample),
         }
+    }
+
+    /// 对示例 URL 执行纯内存改写预览（不触发任何网络请求）。
+    #[must_use]
+    pub fn preview_rewrite(&self, sample_url: &str) -> Option<String> {
+        self.preview_rewrite_checked(sample_url).ok()
+    }
+
+    /// 返回面向设置界面的多源/多版本预设库（涵盖 GitHub 多线路、Raw/Release、HuggingFace、PyPI、Crates.io 与自定义骨架）。
+    #[must_use]
+    pub fn multi_source_presets() -> Vec<MirrorSourcePreset> {
+        let github_hosts = vec![
+            "github.com".to_owned(),
+            "objects.githubusercontent.com".to_owned(),
+            "release-assets.githubusercontent.com".to_owned(),
+            "raw.githubusercontent.com".to_owned(),
+        ];
+        let release_hosts = vec![
+            "github.com".to_owned(),
+            "objects.githubusercontent.com".to_owned(),
+            "release-assets.githubusercontent.com".to_owned(),
+        ];
+        let github_sample =
+            "https://github.com/unbound-ui/unbound-ui/releases/download/v1.0.0/app.zip";
+        vec![
+            MirrorSourcePreset {
+                preset_id: "preset-github-hk",
+                category: MirrorPresetCategory::GitHubReleases,
+                label: "GitHub Releases · HK Direct (gh-proxy.org)",
+                description: "Hong Kong direct route for GitHub Releases and Raw via PrefixWrap.",
+                sample_origin_url: github_sample,
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-hk".to_owned(),
+                    name: "GitHub Mirror (HK Direct · gh-proxy.org)".to_owned(),
+                    enabled: true,
+                    source_hosts: github_hosts.clone(),
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://hk.gh-proxy.org/".to_owned(),
+                    priority: 10,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-github-edgeone",
+                category: MirrorPresetCategory::GitHubReleases,
+                label: "GitHub Releases · EdgeOne (gh-proxy.org)",
+                description: "EdgeOne CDN route for GitHub Releases and Archives via PrefixWrap.",
+                sample_origin_url: github_sample,
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-edgeone".to_owned(),
+                    name: "GitHub Mirror (EdgeOne · gh-proxy.org)".to_owned(),
+                    enabled: true,
+                    source_hosts: release_hosts,
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://edgeone.gh-proxy.org/".to_owned(),
+                    priority: 20,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-github-cdn",
+                category: MirrorPresetCategory::GitHubReleases,
+                label: "GitHub Releases · Fastly CDN (gh-proxy.org)",
+                description: "Fastly global CDN route for GitHub Releases and Raw via PrefixWrap.",
+                sample_origin_url: github_sample,
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-cdn".to_owned(),
+                    name: "GitHub Mirror (Fastly · gh-proxy.org)".to_owned(),
+                    enabled: true,
+                    source_hosts: github_hosts.clone(),
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://cdn.gh-proxy.org/".to_owned(),
+                    priority: 30,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-github-ghfast",
+                category: MirrorPresetCategory::GitHubReleases,
+                label: "GitHub Releases · ghfast.top",
+                description: "Independent third-party GitHub mirror via PrefixWrap.",
+                sample_origin_url: github_sample,
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-ghfast".to_owned(),
+                    name: "GitHub Mirror (ghfast.top)".to_owned(),
+                    enabled: true,
+                    source_hosts: github_hosts.clone(),
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://ghfast.top/".to_owned(),
+                    priority: 40,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-github-cloudflare",
+                category: MirrorPresetCategory::GitHubReleases,
+                label: "GitHub Releases · Cloudflare (gh-proxy.org)",
+                description: "Cloudflare fallback route for GitHub Releases and Raw via PrefixWrap.",
+                sample_origin_url: github_sample,
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-cloudflare".to_owned(),
+                    name: "GitHub Mirror (Cloudflare · gh-proxy.org)".to_owned(),
+                    enabled: true,
+                    source_hosts: github_hosts,
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://gh-proxy.org/".to_owned(),
+                    priority: 50,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-github-raw-template",
+                category: MirrorPresetCategory::GitHubRaw,
+                label: "GitHub Raw · Path Template (gh-proxy.org)",
+                description: "PathTemplate mirror for raw.githubusercontent.com using {url} placeholder.",
+                sample_origin_url: "https://raw.githubusercontent.com/github/gitignore/main/README.md",
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-github-raw-template".to_owned(),
+                    name: "GitHub Raw (PathTemplate)".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["raw.githubusercontent.com".to_owned()],
+                    mode: MirrorRewriteMode::PathTemplate,
+                    target: "https://hk.gh-proxy.org/{url}".to_owned(),
+                    priority: 60,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-huggingface-hf-mirror",
+                category: MirrorPresetCategory::HuggingFace,
+                label: "HuggingFace · hf-mirror.com",
+                description: "HostReplace mirror for HuggingFace Hub models and datasets.",
+                sample_origin_url: "https://huggingface.co/bert-base-uncased/resolve/main/config.json",
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-huggingface-hf-mirror".to_owned(),
+                    name: "HuggingFace Mirror (hf-mirror.com)".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["huggingface.co".to_owned(), "*.huggingface.co".to_owned()],
+                    mode: MirrorRewriteMode::HostReplace,
+                    target: "https://hf-mirror.com".to_owned(),
+                    priority: 70,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-pypi-tuna",
+                category: MirrorPresetCategory::PyPi,
+                label: "PyPI · Tsinghua TUNA",
+                description: "HostReplace mirror for PyPI package index via Tsinghua TUNA.",
+                sample_origin_url: "https://pypi.org/simple/requests/",
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-pypi-tuna".to_owned(),
+                    name: "PyPI Mirror (Tsinghua TUNA)".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["pypi.org".to_owned(), "files.pythonhosted.org".to_owned()],
+                    mode: MirrorRewriteMode::HostReplace,
+                    target: "https://pypi.tuna.tsinghua.edu.cn".to_owned(),
+                    priority: 80,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-crates-rsproxy",
+                category: MirrorPresetCategory::CratesIo,
+                label: "Crates.io · rsproxy.cn",
+                description: "PathTemplate mirror for crates.io crate downloads via rsproxy.cn.",
+                sample_origin_url: "https://crates.io/api/v1/crates/serde/1.0.210/download",
+                is_skeleton: false,
+                rule: Self {
+                    id: "preset-crates-rsproxy".to_owned(),
+                    name: "Crates.io Mirror (rsproxy.cn)".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["crates.io".to_owned(), "static.crates.io".to_owned()],
+                    mode: MirrorRewriteMode::PathTemplate,
+                    target: "https://rsproxy.cn{path}?{query}".to_owned(),
+                    priority: 90,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-custom-prefix-skeleton",
+                category: MirrorPresetCategory::Custom,
+                label: "Custom PrefixWrap Rule",
+                description: "Blank PrefixWrap skeleton; fill in your mirror prefix before enabling.",
+                sample_origin_url: github_sample,
+                is_skeleton: true,
+                rule: Self {
+                    id: "custom-prefix-mirror".to_owned(),
+                    name: "Custom Prefix Mirror".to_owned(),
+                    enabled: false,
+                    source_hosts: vec!["github.com".to_owned()],
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: String::new(),
+                    priority: 100,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-custom-host-skeleton",
+                category: MirrorPresetCategory::Custom,
+                label: "Custom HostReplace Rule",
+                description: "Blank HostReplace skeleton; fill in your mirror host before enabling.",
+                sample_origin_url: "https://assets.example.org/releases/v1.0.0/app.zip",
+                is_skeleton: true,
+                rule: Self {
+                    id: "custom-host-mirror".to_owned(),
+                    name: "Custom Host Replace Mirror".to_owned(),
+                    enabled: false,
+                    source_hosts: vec!["assets.example.org".to_owned()],
+                    mode: MirrorRewriteMode::HostReplace,
+                    target: String::new(),
+                    priority: 110,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+            MirrorSourcePreset {
+                preset_id: "preset-custom-template-skeleton",
+                category: MirrorPresetCategory::Custom,
+                label: "Custom PathTemplate Rule",
+                description: "Blank PathTemplate skeleton supporting {url}, {scheme}, {host}, {path}, {query}, and {url_no_scheme}.",
+                sample_origin_url: github_sample,
+                is_skeleton: true,
+                rule: Self {
+                    id: "custom-template-mirror".to_owned(),
+                    name: "Custom Path Template Mirror".to_owned(),
+                    enabled: false,
+                    source_hosts: vec!["github.com".to_owned()],
+                    mode: MirrorRewriteMode::PathTemplate,
+                    target: String::new(),
+                    priority: 120,
+                    bypass_proxy: true,
+                    fallback_to_origin: true,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                },
+            },
+        ]
     }
 }
 
@@ -540,15 +1333,23 @@ impl NetworkSettingsState {
         self.renumber_mirror_priorities();
     }
 
-    /// 追加一条目标地址留空的常见源骨架规则。
+    /// 追加一条目标地址留空的常见源骨架规则（自动保证 ID 唯一）。
     pub fn add_common_source_skeleton(
         &mut self,
         name: impl Into<String>,
         source_hosts: Vec<String>,
     ) {
-        let next_idx = self.mirror_rules.len() + 1;
-        let id = format!("mirror-rule-{next_idx}");
-        let priority = (next_idx as u32) * 10;
+        let existing: std::collections::HashSet<String> =
+            self.mirror_rules.iter().map(|r| r.id.clone()).collect();
+        let mut suffix = self.mirror_rules.len() + 1;
+        let id = loop {
+            let candidate = format!("mirror-rule-{suffix}");
+            if !existing.contains(&candidate) {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        let priority = ((self.mirror_rules.len() + 1) as u32) * 10;
         self.mirror_rules.push(MirrorRuleView::blank_skeleton(
             id,
             name,
@@ -557,8 +1358,38 @@ impl NetworkSettingsState {
         ));
     }
 
+    /// 从多源镜像预设实例化一条新规则并追加至列表末尾，返回新规则索引。
+    pub fn add_mirror_rule_from_preset(&mut self, preset: &MirrorSourcePreset) -> usize {
+        let existing: std::collections::HashSet<String> =
+            self.mirror_rules.iter().map(|r| r.id.clone()).collect();
+        let priority = ((self.mirror_rules.len() + 1) as u32) * 10;
+        let rule = preset.instantiate_rule(&existing, priority);
+        self.mirror_rules.push(rule);
+        self.renumber_mirror_priorities();
+        self.is_dirty = true;
+        self.mirror_rules.len() - 1
+    }
+
+    /// 校验全部规则用于保存前拦截，返回所有不合法规则的索引与结构化错误。
+    #[must_use]
+    pub fn validate_mirror_rules_for_save(&self) -> Vec<(usize, MirrorRuleValidationError)> {
+        self.mirror_rules
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, rule)| rule.validate_for_save().err().map(|err| (idx, err)))
+            .collect()
+    }
+
+    /// 是否存在保存前必须拦截的非法镜像规则。
+    #[must_use]
+    pub fn has_invalid_mirror_rules_for_save(&self) -> bool {
+        self.mirror_rules
+            .iter()
+            .any(|rule| rule.validate_for_save().is_err())
+    }
+
     /// 按当前列表顺序重新写入连续优先级（`10, 20, 30, ...`）。
-    fn renumber_mirror_priorities(&mut self) {
+    pub fn renumber_mirror_priorities(&mut self) {
         for (idx, rule) in self.mirror_rules.iter_mut().enumerate() {
             rule.priority = ((idx + 1) as u32) * 10;
         }

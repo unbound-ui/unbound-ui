@@ -627,3 +627,129 @@ fn settings_card_embedded_path_picker_zero_layout_shift_and_responsive_hysteresi
         "expected 32px compact button inside narrow SettingsCard, got {compact_btn_w}"
     );
 }
+
+#[test]
+fn win11_settings_reorderable_expander_with_text_inputs_conformance() {
+    use unbound_abi::Dim;
+    use unbound_app::settings::{
+        ReorderableItemMeta, SettingsIconSlot, reduce_reorderable_list_event,
+    };
+    use unbound_icons::FluentIcon;
+    use unbound_math::Rect;
+    use unbound_widgets::{ReorderableListController, reorder_handle_key};
+    use unbound_widgets::{SwitchDesc, TextInputDesc};
+
+    const GROUP_KEY: u64 = 0x1665_A100;
+    const LIST_KEY: u64 = 0x1665_A101;
+    const EXP0_KEY: u64 = 0x1665_A102;
+    const INPUT0_KEY: u64 = 0x1665_A103;
+    const SUBROW0_KEY: u64 = 0x1665_A104;
+    const ITEM0_ID: u64 = 0x1665_0001;
+
+    struct ReorderExpanderState {
+        controller: ReorderableListController,
+        expanded: bool,
+    }
+
+    struct ReorderExpanderApp;
+    impl Application for ReorderExpanderApp {
+        type State = ReorderExpanderState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            ReorderExpanderState {
+                controller: ReorderableListController::new(),
+                expanded: true,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let metas = [ReorderableItemMeta::new(
+                ITEM0_ID,
+                "Mirror 1",
+                state.expanded,
+            )];
+            let _ =
+                reduce_reorderable_list_event(LIST_KEY, &mut state.controller, &metas, &event, ctx);
+            if let AppEvent::Click { node, .. } = event {
+                if node == EXP0_KEY {
+                    state.expanded = !state.expanded;
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.settings_card_group(GROUP_KEY, |group| {
+                group.reorderable(LIST_KEY, &state.controller, 1, |list| {
+                    list.expander_with_header_control(
+                        ITEM0_ID,
+                        EXP0_KEY,
+                        SettingsIconSlot::fluent(FluentIcon::Link),
+                        "GitHub Mirror",
+                        "#10 · https://mirror.example.invalid/",
+                        state.expanded,
+                        |header_right| {
+                            header_right.switch(0x1665_A105, SwitchDesc::on(true));
+                        },
+                        |body| {
+                            body.row(SUBROW0_KEY, "Target URL", "", |right, _| {
+                                right.unscoped(|u| {
+                                    u.text_input(
+                                        INPUT0_KEY,
+                                        TextInputDesc::new(Rect::ZERO).placeholder("https://..."),
+                                    );
+                                });
+                            });
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut harness = HeadlessTestHarness::new(ReorderExpanderApp, 900, 600);
+    harness.step_frames(1, 1.0 / 60.0);
+
+    let rt = harness.runtime();
+    let header_rect = rt.widget_rect(EXP0_KEY).expect("expander header rect");
+    let handle_rect = rt
+        .widget_rect(reorder_handle_key(LIST_KEY, ITEM0_ID))
+        .expect("reorder handle rect");
+    assert!(
+        (handle_rect.origin.x - header_rect.origin.x - 17.0).abs() <= 2.5,
+        "handle slot must be inset at dx=17px"
+    );
+
+    let sub_node = rt
+        .world()
+        .get(rt.world().find_key(SUBROW0_KEY).expect("subrow node"))
+        .expect("subrow node data");
+    assert_eq!(sub_node.desc.min_height, Dim::px(50.0));
+    assert_eq!(sub_node.desc.padding.left, 59.0);
+    assert_eq!(sub_node.desc.padding.right, 45.0);
+
+    // 聚焦展开体内 TextInput 并发送 Esc / Enter，外层折叠卡保持展开态。
+    harness.runtime_mut().context_mut().request_focus =
+        Some((INPUT0_KEY, unbound_input::FocusCause::Keyboard));
+    harness.runtime_mut().dispatch(AppEvent::Key {
+        key: unbound_app::AppKey::Escape,
+        pressed: true,
+        modifiers: unbound_app::Modifiers::default(),
+    });
+    harness.runtime_mut().dispatch(AppEvent::Key {
+        key: unbound_app::AppKey::Enter,
+        pressed: true,
+        modifiers: unbound_app::Modifiers::default(),
+    });
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(
+        harness.runtime().state().expanded,
+        "Esc/Enter inside TextInput must not collapse SettingsExpander"
+    );
+}
