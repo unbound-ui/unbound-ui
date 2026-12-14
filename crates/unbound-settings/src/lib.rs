@@ -85,7 +85,7 @@ pub use view::{
     mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card, render_settings_view,
     render_theme_preview_card_selector, settings_mirror_rule_expander_key,
     settings_mirror_rule_expander_key_for_id, settings_mirror_rule_hosts_input_key,
-    settings_mirror_rule_mode_select_key, settings_mirror_rule_name_input_key,
-    settings_mirror_rule_target_input_key, settings_prompt_decision_clear_key,
-    settings_prompt_decision_select_key,
+    settings_mirror_rule_mode_select_key, settings_mirror_rule_mode_select_key_for_id,
+    settings_mirror_rule_name_input_key, settings_mirror_rule_target_input_key,
+    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
 };

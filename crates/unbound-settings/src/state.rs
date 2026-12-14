@@ -583,7 +583,9 @@ pub fn expand_path_template(
                 ));
             }
             _ => {
-                let ch = tpl[i..].chars().next().unwrap_or(' ');
+                let Some(ch) = tpl[i..].chars().next() else {
+                    break;
+                };
                 out.push(ch);
                 i += ch.len_utf8();
             }

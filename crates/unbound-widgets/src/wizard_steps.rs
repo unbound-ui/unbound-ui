@@ -26,7 +26,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
+};
 use crate::primitive::{curve_stroke, outlined_exempt};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
@@ -349,11 +352,7 @@ impl WizardStepsDesc {
 
             // 末尾槽位在步骤溢出时折叠为 `+N` 摘要节点。
             let is_summary = hidden_steps > 0 && slot_index + 1 == budget;
-            let index = if is_summary {
-                None
-            } else {
-                Some(slot_index)
-            };
+            let index = if is_summary { None } else { Some(slot_index) };
             let label = if is_summary {
                 format!("+{hidden_steps}")
             } else {
@@ -514,6 +513,55 @@ impl WizardStepsState {
             .collect()
     }
 
+    fn move_cursor(&mut self, candidates: &[usize], forward: bool) -> WizardStepsKeyOutcome {
+        let current_pos = self
+            .keyboard_cursor
+            .and_then(|cursor| candidates.iter().position(|&idx| idx == cursor));
+        let next_pos = match (current_pos, forward) {
+            (Some(pos), true) => (pos + 1).min(candidates.len() - 1),
+            (Some(pos), false) => pos.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => candidates.len() - 1,
+        };
+        self.keyboard_cursor = Some(candidates[next_pos]);
+        WizardStepsKeyOutcome::Moved(candidates[next_pos])
+    }
+
+    fn activate_cursor(&mut self, candidates: &[usize]) -> WizardStepsKeyOutcome {
+        let target = self
+            .keyboard_cursor
+            .filter(|cursor| candidates.contains(cursor))
+            .unwrap_or(candidates[0]);
+        self.last_activated = Some(target);
+        WizardStepsKeyOutcome::Activated(target)
+    }
+
+    fn exit_group(&mut self) -> WizardStepsKeyOutcome {
+        self.keyboard_cursor = None;
+        self.exit_requested = true;
+        WizardStepsKeyOutcome::ExitGroup
+    }
+
+    /// 归约内置导航命令（`NAV_LEFT` / `NAV_RIGHT` / `NAV_CONFIRM` / `NAV_CANCEL`）。
+    pub fn reduce_command(
+        &mut self,
+        desc: &WizardStepsDesc,
+        id: &unbound_input::commands::CommandId,
+    ) -> WizardStepsKeyOutcome {
+        use unbound_input::commands::builtin_commands as bc;
+        let candidates = Self::interactive_indices(desc);
+        if candidates.is_empty() {
+            return WizardStepsKeyOutcome::Ignored;
+        }
+        match id.as_str() {
+            bc::NAV_LEFT => self.move_cursor(&candidates, false),
+            bc::NAV_RIGHT => self.move_cursor(&candidates, true),
+            bc::NAV_CONFIRM => self.activate_cursor(&candidates),
+            bc::NAV_CANCEL => self.exit_group(),
+            _ => WizardStepsKeyOutcome::Ignored,
+        }
+    }
+
     /// 归约键盘输入；返回是否消费该事件。
     ///
     /// `←/→` 在可回跳节点间移动游标，`Enter/Space` 激活游标节点，`Esc` 请求退出该组。
@@ -522,34 +570,16 @@ impl WizardStepsState {
         if candidates.is_empty() {
             return WizardStepsKeyOutcome::Ignored;
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 reduce_command
         match chord.key {
             KeyName::Named("ArrowLeft") | KeyName::Named("ArrowRight") => {
                 let forward = matches!(chord.key, KeyName::Named("ArrowRight"));
-                let current_pos = self
-                    .keyboard_cursor
-                    .and_then(|cursor| candidates.iter().position(|&idx| idx == cursor));
-                let next_pos = match (current_pos, forward) {
-                    (Some(pos), true) => (pos + 1).min(candidates.len() - 1),
-                    (Some(pos), false) => pos.saturating_sub(1),
-                    (None, true) => 0,
-                    (None, false) => candidates.len() - 1,
-                };
-                self.keyboard_cursor = Some(candidates[next_pos]);
-                WizardStepsKeyOutcome::Moved(candidates[next_pos])
+                self.move_cursor(&candidates, forward)
             }
             KeyName::Named("Enter") | KeyName::Named("Space") | KeyName::Char(' ') => {
-                let target = self
-                    .keyboard_cursor
-                    .filter(|cursor| candidates.contains(cursor))
-                    .unwrap_or(candidates[0]);
-                self.last_activated = Some(target);
-                WizardStepsKeyOutcome::Activated(target)
+                self.activate_cursor(&candidates)
             }
-            KeyName::Named("Escape") => {
-                self.keyboard_cursor = None;
-                self.exit_requested = true;
-                WizardStepsKeyOutcome::ExitGroup
-            }
+            KeyName::Named("Escape") => self.exit_group(),
             _ => WizardStepsKeyOutcome::Ignored,
         }
     }
@@ -576,10 +606,8 @@ pub const fn wizard_step_node(node: u64, index: usize) -> u64 {
 
 /// 把不透明度写入图元（保持 24 态图元数恒定）。
 fn apply_opacity(primitive: &mut GpuPrimitiveInstance, opacity: f32) {
-    primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-        primitive.depth_u16(),
-        opacity.clamp(0.0, 1.0),
-    );
+    primitive.z_and_opacity =
+        GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), opacity.clamp(0.0, 1.0));
 }
 
 /// 发射向导步数组件（不排字：序号与标题由调用方改用 [`emit_wizard_steps_with_shaper`]）。
@@ -722,10 +750,7 @@ where
             slot.node_rect.origin.x + slot.node_rect.width() * 0.5,
             slot.node_rect.origin.y + slot.node_rect.height() * 0.5,
         );
-        let mark_opacity = if matches!(
-            status,
-            WizardStepStatus::Done | WizardStepStatus::Error
-        ) {
+        let mark_opacity = if matches!(status, WizardStepStatus::Done | WizardStepStatus::Error) {
             global_opacity
         } else {
             0.0
@@ -775,10 +800,7 @@ where
         }
 
         // 3. 序号/摘要文字：已完成与失败由勾/感叹号替代。
-        let show_number = !matches!(
-            status,
-            WizardStepStatus::Done | WizardStepStatus::Error
-        );
+        let show_number = !matches!(status, WizardStepStatus::Done | WizardStepStatus::Error);
         if show_number && !slot.label.is_empty() {
             let number = match slot.index {
                 Some(idx) => (idx + 1).to_string(),
@@ -855,9 +877,7 @@ where
         crate::FocusVisualSpec::standard(rect, 4.0)
     });
 
-    let current_node_key = desc
-        .current_index()
-        .map(|idx| wizard_step_node(node, idx));
+    let current_node_key = desc.current_index().map(|idx| wizard_step_node(node, idx));
     let mut container = A11yNode::new(Role::List, desc.label.clone(), desc.rect)
         .disabled(disabled || locked)
         .with_description(desc.compact_summary())
@@ -881,7 +901,10 @@ where
         ..Default::default()
     };
     if out.focusable {
-        out.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(node)));
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        );
     }
 
     let total_steps = desc.steps.len();
@@ -1004,7 +1027,7 @@ impl UiWidget for WizardStepsDesc {
                     _ => WidgetReduceOutcome::ignored(),
                 }
             }
-            WidgetInputEvent::KeyDown(chord) => match state.reduce_key(self, *chord) {
+            WidgetInputEvent::Command { id, .. } => match state.reduce_command(self, id) {
                 WizardStepsKeyOutcome::Moved(_) | WizardStepsKeyOutcome::ExitGroup => {
                     WidgetReduceOutcome::consumed()
                 }
@@ -1013,6 +1036,17 @@ impl UiWidget for WizardStepsDesc {
                 }
                 WizardStepsKeyOutcome::Ignored => WidgetReduceOutcome::ignored(),
             },
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+            WidgetInputEvent::KeyDown(chord)
+                if matches!(chord.key, KeyName::Named("Space") | KeyName::Char(' ')) =>
+            {
+                match state.reduce_key(self, *chord) {
+                    WizardStepsKeyOutcome::Activated(index) => {
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(index))
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
             _ => WidgetReduceOutcome::ignored(),
         }
     }
@@ -1084,7 +1118,12 @@ mod tests {
         locked.steps[3].status = WizardStepStatus::Locked;
         assert!(locked.is_locked());
         assert!(!locked.step_is_interactive(0));
-        let out = emit_wizard_steps(1, &locked, ControlState::default(), WizardStepInteraction::default());
+        let out = emit_wizard_steps(
+            1,
+            &locked,
+            ControlState::default(),
+            WizardStepInteraction::default(),
+        );
         assert!(out.hit.is_none());
         assert!(!out.focusable);
     }
@@ -1097,10 +1136,7 @@ mod tests {
         let compact = WizardStepsDesc::new(Rect::new(0.0, 0.0, 600.0, 56.0), many.clone());
         let layout = compact.layout();
         assert_eq!(layout.slots.len(), WIZARD_STEPS_MAX_SLOTS);
-        assert_eq!(
-            layout.hidden_steps,
-            9 - (WIZARD_STEPS_MAX_SLOTS - 1)
-        );
+        assert_eq!(layout.hidden_steps, 9 - (WIZARD_STEPS_MAX_SLOTS - 1));
         assert_eq!(layout.slots.last().unwrap().label, "+4");
         assert!(layout.slots.last().unwrap().index.is_none());
 
@@ -1202,6 +1238,47 @@ mod tests {
         assert_eq!(state.reduce_key(&d, esc), WizardStepsKeyOutcome::ExitGroup);
         assert!(state.take_exit_request());
         assert!(!state.take_exit_request());
+    }
+
+    #[test]
+    fn command_pipeline_moves_activates_and_exits_with_list_context() {
+        use unbound_input::commands::{CommandId, builtin_commands as bc, builtin_contexts};
+
+        let d = desc();
+        let out = emit_wizard_steps(
+            11,
+            &d,
+            ControlState::default(),
+            WizardStepInteraction::default(),
+        );
+        assert_eq!(out.focus_emits.len(), 1);
+        assert!(matches!(
+            &out.focus_emits[0],
+            crate::FocusEmit::Node(node) if node.shortcut_context == Some(builtin_contexts::LIST)
+        ));
+
+        let mut state = WizardStepsState::new();
+        assert_eq!(
+            state.reduce_command(&d, &CommandId::new(bc::NAV_RIGHT)),
+            WizardStepsKeyOutcome::Moved(0)
+        );
+        assert_eq!(
+            state.reduce_command(&d, &CommandId::new(bc::NAV_RIGHT)),
+            WizardStepsKeyOutcome::Moved(1)
+        );
+        assert_eq!(
+            state.reduce_command(&d, &CommandId::new(bc::NAV_LEFT)),
+            WizardStepsKeyOutcome::Moved(0)
+        );
+        assert_eq!(
+            state.reduce_command(&d, &CommandId::new(bc::NAV_CONFIRM)),
+            WizardStepsKeyOutcome::Activated(0)
+        );
+        assert_eq!(
+            state.reduce_command(&d, &CommandId::new(bc::NAV_CANCEL)),
+            WizardStepsKeyOutcome::ExitGroup
+        );
+        assert!(state.take_exit_request());
     }
 
     #[test]

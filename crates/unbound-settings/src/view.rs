@@ -151,6 +151,7 @@ const KIND_MIRROR_RULE_NAME_INPUT: u16 = 0x00AA;
 const KIND_MIRROR_RULE_HOSTS_INPUT: u16 = 0x00AB;
 const KIND_MIRROR_RULE_TARGET_INPUT: u16 = 0x00AC;
 const KIND_MIRROR_TOGGLE_EXPANDED_ID: u16 = 0x00AD;
+const KIND_MIRROR_RULE_MODE_SELECT_ID: u16 = 0x00AE;
 const KIND_PROMPT_DECISION_CLEAR_ONE: u16 = 0x00B0;
 const KIND_PROMPT_DECISION_CLEAR_ALL: u16 = 0x00B1;
 const KIND_DEVTOOLS_OPEN: u16 = 0x00B2;
@@ -352,10 +353,17 @@ pub fn settings_mirror_rule_target_input_key(rule_id: &str) -> u64 {
     encode_action_key(KIND_MIRROR_RULE_TARGET_INPUT, h)
 }
 
-/// 计算指定索引镜像规则重写模式 `Select` 的确定性节点键。
+/// 计算指定索引镜像规则重写模式 `Select` 的确定性节点键（兼容旧按索引查询）。
 #[must_use]
 pub const fn settings_mirror_rule_mode_select_key(idx: usize) -> u64 {
     encode_action_key(KIND_SELECT_DROPDOWN, (200_u32 + (idx as u32)) << 16)
+}
+
+/// 根据镜像规则稳定 `id` 计算重写模式 `Select` 的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_mode_select_key_for_id(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_RULE_MODE_SELECT_ID, h)
 }
 
 fn parse_mirror_hosts_csv(raw: &str) -> Vec<String> {
@@ -1504,8 +1512,13 @@ impl SettingsActionDecoder {
             view_state.network_save_error = None;
             return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
-        for idx in 0..state.network.mirror_rules.len() {
-            if let Some(mode_idx) = match_idx(settings_mirror_rule_mode_select_key(idx), 3) {
+        for (idx, existing_rule) in state.network.mirror_rules.iter().enumerate() {
+            let mode_idx = match_idx(
+                settings_mirror_rule_mode_select_key_for_id(&existing_rule.id),
+                3,
+            )
+            .or_else(|| match_idx(settings_mirror_rule_mode_select_key(idx), 3));
+            if let Some(mode_idx) = mode_idx {
                 let mut draft = state.network.clone();
                 let rule = draft.mirror_rules.get_mut(idx)?;
                 rule.mode = match mode_idx {
@@ -5812,7 +5825,14 @@ fn render_network_module(
                 },
             );
 
-            if let Some((_, deleted)) = view_state.last_deleted_mirror_rule.as_ref() {
+            if let Some((deleted_idx, deleted)) = view_state.last_deleted_mirror_rule.as_ref() {
+                let mut restored_draft = net.clone();
+                let insert_at = (*deleted_idx).min(restored_draft.mirror_rules.len());
+                restored_draft
+                    .mirror_rules
+                    .insert(insert_at, deleted.clone());
+                restored_draft.renumber_mirror_priorities();
+                restored_draft.is_dirty = true;
                 card.row(
                     mix_key(mod_key, 0x312),
                     strings.network_mirror_undo_banner,
@@ -5825,7 +5845,7 @@ fn render_network_module(
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Sm)
                                     .shell_icon(FluentIcon::Restore),
-                                SettingsEvent::NetworkSettingsDraftChanged(net.clone()),
+                                SettingsEvent::NetworkSettingsDraftChanged(restored_draft),
                             );
                         });
                     },
@@ -6056,6 +6076,9 @@ fn render_network_module(
                             let mut mode_desc = SelectDesc::new(Rect::ZERO, mode_options);
                             mode_desc.initial_selection = Some(selected_mode);
                             let base_net_mode = net.clone();
+                            let mode_rule_id = rule.id.clone();
+                            let mode_select_key =
+                                settings_mirror_rule_mode_select_key_for_id(&rule.id);
                             body.row(
                                 mix_key(row_key, 0x13),
                                 strings.network_mirror_mode_label,
@@ -6063,11 +6086,15 @@ fn render_network_module(
                                 |right, _| {
                                     right.unscoped(|u| {
                                         u.select_action(
-                                            settings_mirror_rule_mode_select_key(idx),
+                                            mode_select_key,
                                             mode_desc,
                                             move |mode_idx| {
                                                 let mut draft = base_net_mode.clone();
-                                                if let Some(r) = draft.mirror_rules.get_mut(idx) {
+                                                if let Some(r) = draft
+                                                    .mirror_rules
+                                                    .iter_mut()
+                                                    .find(|r| r.id == mode_rule_id)
+                                                {
                                                     r.mode = match mode_idx {
                                                         1 => MirrorRewriteMode::HostReplace,
                                                         2 => MirrorRewriteMode::PathTemplate,
@@ -8546,8 +8573,10 @@ mod tests {
                     .is_none()
             );
             assert!(
-                rt.widget_rect(super::settings_mirror_rule_mode_select_key(0))
-                    .is_none()
+                rt.widget_rect(super::settings_mirror_rule_mode_select_key_for_id(
+                    "builtin-gh-proxy"
+                ))
+                .is_none()
             );
 
             // 相邻两条规则折叠卡组间距为 3px（SETTINGS_CARD_STACK_GAP）。
@@ -8608,8 +8637,10 @@ mod tests {
                 .is_some()
             );
             assert!(
-                rt.widget_rect(super::settings_mirror_rule_mode_select_key(0))
-                    .is_some()
+                rt.widget_rect(super::settings_mirror_rule_mode_select_key_for_id(
+                    "builtin-gh-proxy"
+                ))
+                .is_some()
             );
             assert!(
                 rt.widget_rect(super::settings_mirror_rule_target_input_key(
