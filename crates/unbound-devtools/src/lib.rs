@@ -83,8 +83,8 @@ pub use exploded_hud::{
     EXPLODED_HUD_NARROW_BREAKPOINT, EXPLODED_HUD_TOP_HEIGHT, EXPLODED_HUD_Z_BASE,
     EXPLODED_HUD_Z_MAX, EXPLODED_Z_SPACING_FINE_STEP, EXPLODED_Z_SPACING_MAX,
     EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode,
-    ExplodedHudControl, ExplodedHudLayout, ExplodedHudOutput, ExplodedHudState,
-    ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
+    ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudOutput,
+    ExplodedHudState, ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
     emit_exploded_hud_with_text_ctx, is_exploded_hud_key, z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
