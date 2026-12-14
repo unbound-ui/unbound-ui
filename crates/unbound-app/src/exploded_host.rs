@@ -716,7 +716,7 @@ impl<A: Application> AppRuntime<A> {
         let mut flags = DirtyFlags::NONE;
         if let Some(down_ev) = self.router.pointer_down_button_resolved(
             pos,
-            mapped_host_pos,
+            mapped_window_pos,
             locked_layer,
             PointerButton::Right,
             self.time,
@@ -725,7 +725,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let up_evs = self.router.pointer_up_button_resolved(
             pos,
-            mapped_host_pos,
+            mapped_window_pos,
             PointerButton::Right,
             self.time,
         );

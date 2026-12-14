@@ -259,15 +259,66 @@ impl Router {
         pick_stack(&self.regions, point)
     }
 
+    /// 按 2D 宿主逻辑坐标拾取最顶层命中区域（3D 爆炸模式下若已解析宿主坐标，
+    /// 直接命中对应层，同时过滤不可见层）。
+    #[must_use]
+    pub fn pick_resolved(&self, host_point: Vec2) -> Option<&HitRegion> {
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            pick_stack(&self.regions, host_point)
+                .into_iter()
+                .find(|r| resolver.is_layer_visible(r.exploded_layer))
+        } else {
+            pick(&self.regions, host_point)
+        }
+    }
+
     /// 将滚轮事件路由到指针下方的区域。
     ///
     /// 返回的路径按从顶层到底层排序，宿主可沿其向上查找最近的可滚动祖先
-    /// 并执行滚动。
+    /// 并执行滚动。3D 爆炸模式下保持 `last_position` 为原始屏幕坐标并按层可见性拾取。
     pub fn wheel(&mut self, delta: Vec2, point: Vec2) -> Vec<&HitRegion> {
         self.last_wheel = delta;
         self.last_position = Some(point);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let stack = resolver.pick_host_stack(
+                &self.regions,
+                self.exploded_layer_index.as_ref(),
+                point,
+            );
+            let host_pt = stack
+                .first()
+                .map(|(_, pt)| *pt)
+                .or_else(|| self.exploded_last_host_position)
+                .unwrap_or(point);
+            self.exploded_last_host_position = Some(host_pt);
+            self.pointer.on_move(host_pt);
+            return stack.into_iter().map(|(r, _)| r).collect();
+        }
         self.pointer.on_move(point);
         self.pick_all(point)
+    }
+
+    /// 3D 爆炸视图下已由宿主单次射线解析的滚轮路由入口：
+    /// `screen_point` 写入 `last_position` 供后续 `set_regions` 重放避免二次投影，
+    /// `host_point` 直接按可见层执行 2D 拾取栈查询。
+    pub fn wheel_resolved(
+        &mut self,
+        delta: Vec2,
+        screen_point: Vec2,
+        host_point: Vec2,
+    ) -> Vec<&HitRegion> {
+        self.last_wheel = delta;
+        self.last_position = Some(screen_point);
+        self.exploded_last_host_position = Some(host_point);
+        self.pointer.on_move(host_point);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            pick_stack(&self.regions, host_point)
+                .into_iter()
+                .filter(|r| resolver.is_layer_visible(r.exploded_layer))
+                .collect()
+        } else {
+            self.pick_all(host_point)
+        }
     }
 
     /// 路由器最近一次收到的滚轮增量。

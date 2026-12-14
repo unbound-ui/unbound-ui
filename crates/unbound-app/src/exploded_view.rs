@@ -268,6 +268,164 @@ const fn z16_sort_key(z16: u16, mode: ExplodedGroupingMode) -> (u8, u16) {
 /// 按 `(ZBand, z16)`（`ZBandOnly` 按 `ZBand`）去重压实生成 `prim_layers`、`active_layers`、
 /// `zband_boundary_layers` 并保留相邻 `ZBand` `+1` 空档；同步按 `HitRegion::z` 映射全部
 /// 非 `DEBUG_LAYER` 宿主 `HitRegion::exploded_layer`，确保 GPU、HUD 与 3D 射线 100% 同源。
+/// 混合场景统一压实（`ViewBuilder` 已打标前缀 + 尾部未打标 `z16` 图元/画布/热区）：
+/// 将已打标项与尾部未打标项归入同一 `(band_rank, z_base, depth)` 离散键空间统一排序压实，
+/// 同步产出 `prim_layers`、`canvas_prim_layers`、`region_layers`、`active_layers` 与 `layer_count`，
+/// 保证 GPU、CPU、HUD 与 3D 射线 100% 同源。
+#[must_use]
+pub fn compact_exploded_layers_unified(
+    raw_prim_tags: &[RawLayerTag],
+    raw_canvas_tags: &[RawLayerTag],
+    raw_region_tags: &[RawLayerTag],
+    primitives: &[GpuPrimitiveInstance],
+    canvas_primitives: &[GpuPrimitiveInstance],
+    regions: &[HitRegion],
+    mode: ExplodedGroupingMode,
+) -> LayerCompactionResult {
+    let mut keys: Vec<(u8, u16, u16)> = Vec::with_capacity(
+        primitives
+            .len()
+            .saturating_add(canvas_primitives.len())
+            .saturating_add(regions.len())
+            .min(512),
+    );
+    let z16_to_key = |z16: u16| -> (u8, u16, u16) {
+        let (band, z_ord) = z16_sort_key(z16, mode);
+        (band, z_ord, 0)
+    };
+    for (idx, prim) in primitives.iter().enumerate() {
+        let k = raw_prim_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        keys.push(k);
+    }
+    for (idx, prim) in canvas_primitives.iter().enumerate() {
+        let k = raw_canvas_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        keys.push(k);
+    }
+    for (idx, region) in regions.iter().enumerate() {
+        if region.layer == unbound_input::DEBUG_LAYER {
+            continue;
+        }
+        let k = raw_region_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(u16::try_from(region.z).unwrap_or(u16::MAX)));
+        keys.push(k);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+
+    let mut key_to_layer: FxHashMap<(u8, u16, u16), u16> =
+        FxHashMap::with_capacity_and_hasher(keys.len(), Default::default());
+    let mut active_layers: Vec<u16> = Vec::with_capacity(keys.len());
+    let mut zband_boundary_layers: Vec<u16> = Vec::new();
+    let mut current_layer: u16 = 0;
+    let mut prev_band: Option<u8> = None;
+
+    for (idx, &k) in keys.iter().enumerate() {
+        if idx > 0 {
+            if prev_band.is_some_and(|b| b != k.0) {
+                current_layer = current_layer.saturating_add(2);
+                zband_boundary_layers.push(current_layer);
+            } else {
+                current_layer = current_layer.saturating_add(1);
+            }
+        }
+        prev_band = Some(k.0);
+        key_to_layer.insert(k, current_layer);
+        active_layers.push(current_layer);
+    }
+
+    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)> = FxHashMap::default();
+    let mut node_has_visible_prims: FxHashSet<NodeId> = FxHashSet::default();
+    let fallback_layer = active_layers.first().copied().unwrap_or(0);
+
+    let mut prim_layers = Vec::with_capacity(primitives.len());
+    for (idx, prim) in primitives.iter().enumerate() {
+        let k = raw_prim_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        prim_layers.push(pack_exploded_layer_entry(layer, 0));
+        if let Some(tag) = raw_prim_tags.get(idx) {
+            node_has_visible_prims.insert(tag.node);
+            node_layers
+                .entry(tag.node)
+                .and_modify(|e| {
+                    if layer > e.0 {
+                        *e = (layer, tag.z_band);
+                    }
+                })
+                .or_insert((layer, tag.z_band));
+        }
+    }
+
+    let mut canvas_prim_layers = Vec::with_capacity(canvas_primitives.len());
+    for (idx, prim) in canvas_primitives.iter().enumerate() {
+        let k = raw_canvas_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        canvas_prim_layers.push(pack_exploded_layer_entry(layer, 0));
+        if let Some(tag) = raw_canvas_tags.get(idx) {
+            node_has_visible_prims.insert(tag.node);
+            node_layers
+                .entry(tag.node)
+                .and_modify(|e| {
+                    if layer > e.0 {
+                        *e = (layer, tag.z_band);
+                    }
+                })
+                .or_insert((layer, tag.z_band));
+        }
+    }
+
+    let mut region_layers = Vec::with_capacity(regions.len());
+    for (idx, region) in regions.iter().enumerate() {
+        if region.layer == unbound_input::DEBUG_LAYER {
+            region_layers.push(0);
+            continue;
+        }
+        let k = raw_region_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(u16::try_from(region.z).unwrap_or(u16::MAX)));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        region_layers.push(layer);
+        if let Some(tag) = raw_region_tags.get(idx) {
+            node_layers.entry(tag.node).or_insert((layer, tag.z_band));
+        }
+    }
+
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
+    let popup_layer = keys
+        .iter()
+        .filter(|k| k.0 == popup_rank)
+        .filter_map(|k| key_to_layer.get(k).copied())
+        .next()
+        .unwrap_or_else(|| active_layers.last().copied().unwrap_or(0).saturating_add(2));
+
+    let layer_count = u16::try_from(active_layers.len()).unwrap_or(u16::MAX);
+    LayerCompactionResult {
+        prim_layers,
+        canvas_prim_layers,
+        region_layers,
+        node_layers,
+        node_has_visible_prims,
+        active_layers,
+        zband_boundary_layers,
+        layer_count,
+        popup_layer,
+    }
+}
+
 #[must_use]
 pub fn compact_exploded_layers_from_z16(
     primitives: &[GpuPrimitiveInstance],
