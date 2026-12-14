@@ -2395,7 +2395,6 @@ impl<'a> ViewBuilder<'a> {
         if !subtitle.is_empty() {
             header_intent = header_intent.with_description(subtitle.clone());
         }
-        self.declare_semantics(key, header_intent);
 
         let node = self.container(card_key, card_desc, |ui| {
             let has_icon = icon_slot.has_icon();
@@ -2464,7 +2463,7 @@ impl<'a> ViewBuilder<'a> {
             }
             chevron_box.flex_shrink = 0.0;
 
-            ui.container(key, header_desc, |header| {
+            ui.container_semantic(key, header_desc, header_intent, |header| {
                 let (inline_ctrl, deferred_ctrl) = if narrow {
                     (None, header_control)
                 } else {

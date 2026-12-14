@@ -13,7 +13,7 @@
 //!   可选标题栏与关闭按钮、内容区闭包以及 `Esc` / 遮罩点击控制。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
 use unbound_abi::{Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
@@ -1697,7 +1697,13 @@ impl<'a> ViewBuilder<'a> {
         let scope = unbound_input::FocusScope::new(modal_scope_id)
             .with_navigation(unbound_input::TabNavigationMode::Cycle);
         self.focus_scope(scope, |vb| {
-            vb.container(spec.scrim_key, scrim_desc, build);
+            if spec.scrim_dismissible {
+                let scrim_intent = SemanticIntent::new(Role::Button, "Dismiss dialog")
+                    .with_actions(A11yActions::single(A11yAction::Click));
+                vb.container_semantic(spec.scrim_key, scrim_desc, scrim_intent, build);
+            } else {
+                vb.container(spec.scrim_key, scrim_desc, build);
+            }
         });
         self.node_keys
             .get(&self.scoped_key(spec.scrim_key))

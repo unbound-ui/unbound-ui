@@ -3331,3 +3331,251 @@ fn gateway_supports_custom_business_tool_provider_and_call_guard() {
     drop(gateway);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn inspect_detects_a11y_missing_semantics_and_ignores_annotated_and_builtin_containers() {
+    use accesskit::Role;
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+    use unbound_app::prelude::{SelectDesc, SemanticIntent};
+    use unbound_app::{ModalSizePreset, StandardModal};
+    use unbound_input::PointerButton;
+    use unbound_widgets::WidgetIcon;
+
+    const KEY_UNANNOTATED_INTERACTIVE: u64 = 0xAA11_0001;
+    const KEY_UNANNOTATED_FOCUSABLE: u64 = 0xAA11_0002;
+    const KEY_ANNOTATED_CARD: u64 = 0xAA11_0003;
+    const KEY_EXPANDER: u64 = 0xAA11_0010;
+    const KEY_NAV_ITEM: u64 = 0xAA11_0011;
+    const KEY_DRILL_CARD: u64 = 0xAA11_0012;
+    const KEY_SELECT: u64 = 0xAA11_0013;
+    const KEY_DRAWER_SCRIM: u64 = 0xAA11_0020;
+    const KEY_DRAWER_BODY: u64 = 0xAA11_0021;
+    const KEY_MODAL_SCRIM: u64 = 0xAA11_0030;
+
+    struct A11yInspectApp {
+        include_unannotated: bool,
+        show_drawer: bool,
+        show_modal: bool,
+    }
+
+    impl Application for A11yInspectApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .gap(8.0)
+                .padding(unbound_abi::Edges::all(16.0));
+            ui.container(0xAA11_0000, root_desc, |root| {
+                if self.include_unannotated {
+                    let bad_interactive = RawNodeDesc::container()
+                        .size(120.0, 40.0)
+                        .flags(NodeFlags::INTERACTIVE);
+                    root.container(KEY_UNANNOTATED_INTERACTIVE, bad_interactive, |_| {});
+
+                    let bad_focusable = RawNodeDesc::container()
+                        .size(120.0, 40.0)
+                        .flags(NodeFlags::FOCUSABLE);
+                    root.container(KEY_UNANNOTATED_FOCUSABLE, bad_focusable, |_| {});
+                }
+
+                let good_desc = RawNodeDesc::container()
+                    .size(120.0, 40.0)
+                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                root.container_semantic(
+                    KEY_ANNOTATED_CARD,
+                    good_desc,
+                    SemanticIntent::new(Role::Button, "Annotated Action").with_focusable(true),
+                    |_| {},
+                );
+
+                root.settings_expander(
+                    KEY_EXPANDER,
+                    None,
+                    "Appearance",
+                    "Theme settings",
+                    false,
+                    |_| {},
+                );
+                root.win11_nav_sidebar_item(KEY_NAV_ITEM, WidgetIcon::None, "General", true);
+                root.win11_drill_in_card(KEY_DRILL_CARD, None, "Advanced", "More options", None);
+
+                let mut select_desc =
+                    SelectDesc::new(Rect::ZERO, vec!["Light".into(), "Dark".into()]);
+                select_desc.label = "Theme".to_owned();
+                select_desc.initial_selection = Some(0);
+                root.select(KEY_SELECT, select_desc);
+
+                if self.show_drawer {
+                    root.drawer_left(KEY_DRAWER_SCRIM, KEY_DRAWER_BODY, 260.0, |drawer| {
+                        drawer.text_primary(0xAA11_0022, "Drawer content", 14.0, 400);
+                    });
+                }
+
+                if self.show_modal {
+                    let modal = StandardModal::new(KEY_MODAL_SCRIM, ModalSizePreset::Sm)
+                        .title("Confirm")
+                        .scrim_dismissible(true);
+                    root.modal(modal, |body| {
+                        body.text_primary(0xAA11_0031, "Modal body", 14.0, 400);
+                    });
+                }
+            });
+        }
+    }
+
+    fn run_inspect(app: A11yInspectApp, open_select: bool) -> Value {
+        let dir = temp_runtime_dir("inspect_a11y_gaps");
+        let cfg = ControlPlaneConfig::default()
+            .with_app_name("inspect-a11y-gaps-app")
+            .with_policy(ControlPlanePolicy::Enabled)
+            .with_http_loopback(true)
+            .with_headless(true)
+            .with_test_injectors(true)
+            .with_runtime_dir(dir.clone());
+        let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+        let addr = gw.tcp_addr().expect("tcp addr").to_string();
+        let auth = format!("Bearer {}", gw.token().expect("token"));
+
+        let handle = gw.register_window(WindowSummary {
+            id: 1,
+            title: "A11y Inspect Window".to_owned(),
+            is_main: true,
+            is_focused: true,
+            width: 800,
+            height: 600,
+        });
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_ui = Arc::clone(&stop);
+        let ui_thread = std::thread::spawn(move || {
+            let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
+            let _ = rt.frame(0.0);
+            if open_select {
+                if let Some(rect) = rt.widget_rect(KEY_SELECT) {
+                    let center = rect.center();
+                    let _ = rt.pointer_move(center);
+                    let _ = rt.pointer_down(center, PointerButton::Left);
+                    let _ = rt.pointer_up(center, PointerButton::Left);
+                    let _ = rt.frame(0.016);
+                }
+            }
+            while !stop_ui.load(Ordering::Relaxed) {
+                handle.drain(&mut rt, 1, None, None, None);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let (st, inspect_body) =
+            raw_http_request(&addr, "GET", "/inspect", Some(&addr), Some(&auth), None);
+        assert_eq!(st, 200, "GET /inspect failed: {inspect_body}");
+        let inspect_json: Value = serde_json::from_str(&inspect_body).expect("parse inspect json");
+
+        stop.store(true, Ordering::Relaxed);
+        ui_thread.join().expect("join ui thread");
+        drop(gw);
+        let _ = std::fs::remove_dir_all(dir);
+        inspect_json
+    }
+
+    // 1. 存在未标注交互/可聚焦节点时，GET /inspect 必须检出 a11y_missing_semantics 并置 clean=false，
+    //    同时对已标注容器与框架内置组件零误报。
+    let dirty_json = run_inspect(
+        A11yInspectApp {
+            include_unannotated: true,
+            show_drawer: false,
+            show_modal: false,
+        },
+        true,
+    );
+    assert_eq!(dirty_json["clean"], json!(false));
+    let diags = dirty_json["diagnostics"].as_array().expect("diagnostics");
+    let a11y_diags: Vec<&Value> = diags
+        .iter()
+        .filter(|d| d["rule"] == json!("a11y_missing_semantics"))
+        .collect();
+    assert_eq!(
+        a11y_diags.len(),
+        2,
+        "expected exactly 2 a11y_missing_semantics violations, got: {a11y_diags:?}"
+    );
+    assert!(
+        a11y_diags
+            .iter()
+            .any(|d| d["node"] == json!(KEY_UNANNOTATED_INTERACTIVE)
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Interactive node has no A11yNode"))
+                && d["rect"].as_array().is_some_and(|r| r.len() == 4)
+                && d["path"].as_str().is_some_and(|p| !p.is_empty())),
+        "missing expected interactive violation: {a11y_diags:?}"
+    );
+    assert!(
+        a11y_diags
+            .iter()
+            .any(|d| d["node"] == json!(KEY_UNANNOTATED_FOCUSABLE)
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Focusable node has no A11yNode"))),
+        "missing expected focusable violation: {a11y_diags:?}"
+    );
+    assert!(
+        !a11y_diags
+            .iter()
+            .any(|d| d["node"] == json!(KEY_ANNOTATED_CARD)),
+        "annotated container_semantic must not trigger a11y_missing_semantics"
+    );
+
+    // 2. 仅包含已标注容器、drawer_left、Select 展开弹层等内置组件时，a11y_missing_semantics 必须清零。
+    let drawer_json = run_inspect(
+        A11yInspectApp {
+            include_unannotated: false,
+            show_drawer: true,
+            show_modal: false,
+        },
+        true,
+    );
+    let drawer_a11y: Vec<&Value> = drawer_json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["rule"] == json!("a11y_missing_semantics"))
+        .collect();
+    assert!(
+        drawer_a11y.is_empty(),
+        "builtin drawer/select/settings/nav containers must have zero a11y_missing_semantics: {drawer_a11y:?}"
+    );
+
+    // 3. 带可点击遮罩（scrim_dismissible=true）的模态框也不应触发 a11y_missing_semantics。
+    let modal_json = run_inspect(
+        A11yInspectApp {
+            include_unannotated: false,
+            show_drawer: false,
+            show_modal: true,
+        },
+        false,
+    );
+    let modal_a11y: Vec<&Value> = modal_json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["rule"] == json!("a11y_missing_semantics"))
+        .collect();
+    assert!(
+        modal_a11y.is_empty(),
+        "dismissible modal scrim must have zero a11y_missing_semantics: {modal_a11y:?}"
+    );
+}
