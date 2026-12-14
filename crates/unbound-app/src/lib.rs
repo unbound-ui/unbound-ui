@@ -9663,6 +9663,27 @@ impl<'a> ViewBuilder<'a> {
         self.widget(key, layout_desc, WidgetSpec::SettingsPreviewCard(desc))
     }
 
+    /// 声明式超椭圆圆角实时预览控件（默认只读指针穿透，不截获滚轮与焦点）。
+    #[track_caller]
+    pub fn corner_preview(&mut self, key: u64, desc: unbound_widgets::CornerPreviewDesc) -> NodeId {
+        let size = desc.effective_size();
+        let layout = RawNodeDesc::container()
+            .size(size.x, size.y)
+            .pointer_through();
+        self.corner_preview_with_layout(key, layout, desc)
+    }
+
+    /// 声明式超椭圆圆角实时预览控件（允许传入自定义布局约束，并强制开启只读指针穿透）。
+    #[track_caller]
+    pub fn corner_preview_with_layout(
+        &mut self,
+        key: u64,
+        layout_desc: RawNodeDesc,
+        desc: unbound_widgets::CornerPreviewDesc,
+    ) -> NodeId {
+        self.add_with_layout(key, layout_desc.pointer_through(), desc)
+    }
+
     /// 声明式轻量级 2D 批量绘制列表（单 Taffy 节点承载高频 2D 矢量图元，默认启用容器 AABB 裁剪）。
     pub fn canvas_draw_list(
         &mut self,

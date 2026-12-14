@@ -31,9 +31,10 @@ pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
 pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
 
 /// 默认展开的核心设置折叠卡标识列表。
-pub const DEFAULT_EXPANDED_SECTIONS: [&str; 5] = [
+pub const DEFAULT_EXPANDED_SECTIONS: [&str; 6] = [
     "appearance.theme",
     "appearance.accent",
+    "appearance.corner_system",
     "background.mode",
     "display.scale",
     "motion.effects",

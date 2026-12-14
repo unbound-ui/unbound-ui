@@ -3302,6 +3302,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::LiveChartsSuite
         | WidgetCatalogId::ShortcutKeyVisual
         | WidgetCatalogId::ShortcutHint
+        | WidgetCatalogId::CornerPreview
         | WidgetCatalogId::ColorSwatch
         | WidgetCatalogId::Skeleton
         | WidgetCatalogId::CodeBlock => false,

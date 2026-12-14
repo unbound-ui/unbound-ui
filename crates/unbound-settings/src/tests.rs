@@ -3210,6 +3210,63 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
 }
 
 #[test]
+fn corner_system_section_is_expanded_by_default_and_has_bilingual_preview_strings() {
+    use super::event::DEFAULT_EXPANDED_SECTIONS;
+
+    assert!(
+        DEFAULT_EXPANDED_SECTIONS.contains(&"appearance.corner_system"),
+        "appearance.corner_system must be included in DEFAULT_EXPANDED_SECTIONS"
+    );
+    let view_state = SettingsViewState::default();
+    assert!(
+        view_state.is_section_expanded("appearance.corner_system"),
+        "appearance.corner_system must be expanded by default"
+    );
+
+    let en = SettingsStrings::for_locale(Locale::EnUs);
+    let zh = SettingsStrings::for_locale(Locale::ZhCn);
+    for (label, en_val, zh_val) in [
+        (
+            "corner_preview_title",
+            en.corner_preview_title,
+            zh.corner_preview_title,
+        ),
+        (
+            "corner_preview_sharp_readout",
+            en.corner_preview_sharp_readout,
+            zh.corner_preview_sharp_readout,
+        ),
+        (
+            "corner_preview_reference_legend",
+            en.corner_preview_reference_legend,
+            zh.corner_preview_reference_legend,
+        ),
+        (
+            "corner_preview_reference_exact",
+            en.corner_preview_reference_exact,
+            zh.corner_preview_reference_exact,
+        ),
+        (
+            "corner_preview_pill_exempt_note",
+            en.corner_preview_pill_exempt_note,
+            zh.corner_preview_pill_exempt_note,
+        ),
+        (
+            "corner_preview_a11y_label",
+            en.corner_preview_a11y_label,
+            zh.corner_preview_a11y_label,
+        ),
+    ] {
+        assert!(!en_val.is_empty(), "{label} (en-US) must not be empty");
+        assert!(!zh_val.is_empty(), "{label} (zh-CN) must not be empty");
+        assert_ne!(
+            en_val, zh_val,
+            "{label} should have distinct English and Chinese translations"
+        );
+    }
+}
+
+#[test]
 fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
     use super::{MirrorRoutingMode, SETTINGS_SELECT_MIRROR_ROUTING_KEY, SettingsActionDecoder};
     use unbound_app::settings::select_option_key;
@@ -3243,6 +3300,138 @@ fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
         assert!(!strings.network_mirror_routing_direct.is_empty());
         assert!(!strings.network_mirror_routing_mirror_first.is_empty());
     }
+}
+
+#[test]
+fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() {
+    use super::NoopSettingsHooks;
+    use super::view::{
+        SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+        SETTINGS_SLIDER_CORNER_N_KEY, SettingsViewConfig, render_settings_view,
+    };
+    use accesskit::Role;
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x9201_1527;
+
+    struct CornerPreviewSettingsApp {
+        locale: Locale,
+    }
+
+    impl Application for CornerPreviewSettingsApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let vs = SettingsViewState {
+                active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                ..Default::default()
+            };
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(self.locale)
+                .with_sidebar(false)
+                .with_sticky_preview_card(false);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 宽视口（1000px）：默认展开圆角卡片，左侧控件与右侧大尺寸预览画布左右并排，且只读 Role::Image 无障碍节点就绪。
+    let mut wide_rt = AppRuntime::new(
+        CornerPreviewSettingsApp {
+            locale: Locale::EnUs,
+        },
+        Vec2::new(1000.0, 1200.0),
+    );
+    let _ = wide_rt.frame(0.0);
+
+    let wide_slider = wide_rt
+        .widget_rect(SETTINGS_SLIDER_CORNER_N_KEY)
+        .expect("corner curvature slider must render when expanded by default");
+    let wide_scale = wide_rt
+        .widget_rect(SETTINGS_SELECT_CORNER_SCALE_KEY)
+        .expect("corner radius scale dropdown must render when expanded by default");
+    let wide_preview = wide_rt
+        .widget_rect(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview canvas must render in wide viewport");
+
+    assert!(
+        wide_preview.size.x >= 279.0 && wide_preview.size.y >= 195.0,
+        "wide preview canvas must preserve ~280x196 size, got {:?}",
+        wide_preview.size
+    );
+    assert!(
+        wide_preview.origin.x >= wide_slider.origin.x + wide_slider.size.x - 1.0,
+        "wide layout must place preview to the right of controls: slider={wide_slider:?}, preview={wide_preview:?}"
+    );
+    assert!(
+        wide_preview.origin.x + wide_preview.size.x <= 1000.0 + 0.5,
+        "wide preview must not overflow viewport right edge: {wide_preview:?}"
+    );
+    assert!(
+        wide_scale.size.x > 0.0 && wide_scale.size.y > 0.0,
+        "corner scale selector must have positive bounds"
+    );
+
+    let a11y_node = wide_rt
+        .semantics()
+        .get(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview must emit an A11yNode");
+    assert_eq!(a11y_node.role, Role::Image);
+    assert!(
+        a11y_node.read_only,
+        "corner preview A11yNode must be read-only"
+    );
+    assert!(
+        !a11y_node.focusable,
+        "corner preview A11yNode must not enter keyboard focus tab order"
+    );
+    assert!(
+        !a11y_node.label.is_empty(),
+        "corner preview A11yNode must carry a non-empty label"
+    );
+
+    // 2. 窄视口（480px < 640px 断点）：自动切换为上下堆叠，预览位于滑块下方且不发生水平溢出或裁切。
+    let mut narrow_rt = AppRuntime::new(
+        CornerPreviewSettingsApp {
+            locale: Locale::ZhCn,
+        },
+        Vec2::new(480.0, 1400.0),
+    );
+    let _ = narrow_rt.frame(0.0);
+
+    let narrow_slider = narrow_rt
+        .widget_rect(SETTINGS_SLIDER_CORNER_N_KEY)
+        .expect("corner slider must render in narrow viewport");
+    let narrow_preview = narrow_rt
+        .widget_rect(SETTINGS_CORNER_PREVIEW_KEY)
+        .expect("corner preview must render in narrow viewport");
+
+    assert!(
+        narrow_preview.origin.y >= narrow_slider.origin.y + narrow_slider.size.y - 1.0,
+        "narrow layout must stack preview below controls: slider={narrow_slider:?}, preview={narrow_preview:?}"
+    );
+    assert!(
+        narrow_preview.origin.x >= 0.0
+            && narrow_preview.origin.x + narrow_preview.size.x <= 480.0 + 0.5,
+        "narrow preview must not overflow 480px viewport: {narrow_preview:?}"
+    );
+    assert!(
+        narrow_preview.size.x > 0.0 && narrow_preview.size.y > 0.0,
+        "narrow preview must keep non-zero positive bounds: {narrow_preview:?}"
+    );
 }
 
 #[test]

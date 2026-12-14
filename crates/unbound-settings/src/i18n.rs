@@ -147,6 +147,18 @@ pub struct SettingsStrings {
     pub corner_curvature_label: &'static str,
     /// 超椭圆与 OS 窗口 DWM 离散档位说明文案。
     pub corner_curvature_note: &'static str,
+    /// 圆角实时预览区标题。
+    pub corner_preview_title: &'static str,
+    /// 圆角实时预览直角状态读数。
+    pub corner_preview_sharp_readout: &'static str,
+    /// 圆角实时预览叠加 CSS n=2 参考轮廓线图例。
+    pub corner_preview_reference_legend: &'static str,
+    /// 圆角实时预览与 CSS n=2 标准圆弧重合时的图例。
+    pub corner_preview_reference_exact: &'static str,
+    /// 圆角实时预览直角模式下正圆胶囊控件豁免提示。
+    pub corner_preview_pill_exempt_note: &'static str,
+    /// 圆角实时预览无障碍描述名称。
+    pub corner_preview_a11y_label: &'static str,
 
     // ── 背景模块选项标签 ──
     /// 背景模式标题。
@@ -579,6 +591,12 @@ impl SettingsStrings {
         corner_scale_generous: "Generous",
         corner_curvature_label: "Superellipse curvature (n)",
         corner_curvature_note: "Rendered via superellipse |x|^n + |y|^n = 1. Native OS window frame corners remain bounded by discrete DWM tiers (sharp / small / round).",
+        corner_preview_title: "Live corner preview",
+        corner_preview_sharp_readout: "Sharp · 0px",
+        corner_preview_reference_legend: "Outer muted contour shows standard CSS n = 2.0 arc",
+        corner_preview_reference_exact: "Matches standard CSS n = 2.0 arc",
+        corner_preview_pill_exempt_note: "Pill controls remain circular",
+        corner_preview_a11y_label: "Live superellipse corner preview",
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
@@ -831,6 +849,12 @@ impl SettingsStrings {
         corner_scale_generous: "宽松",
         corner_curvature_label: "连续曲率 (n)",
         corner_curvature_note: "基于超椭圆方程 |x|^n + |y|^n = 1 渲染。OS 原生窗口边框受 DWM 离散档位（直角 / 小圆角 / 标准圆角）限制。",
+        corner_preview_title: "圆角实时预览",
+        corner_preview_sharp_readout: "直角 · 0px",
+        corner_preview_reference_legend: "叠加细线为标准 CSS n = 2.0 圆弧参考轮廓",
+        corner_preview_reference_exact: "当前与标准 CSS n = 2.0 圆弧重合",
+        corner_preview_pill_exempt_note: "胶囊控件保持正圆不受影响",
+        corner_preview_a11y_label: "超椭圆圆角实时预览",
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",

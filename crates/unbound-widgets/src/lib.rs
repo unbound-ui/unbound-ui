@@ -450,6 +450,7 @@ define_widget_catalog! {
         settings_card,
         settings_expander,
         settings_preview_card,
+        corner_preview,
         theme_mode_toggle,
         media_transport_controls,
         markdown_text_block,
@@ -774,6 +775,7 @@ define_widget_catalog! {
         LiveChartsSuite => livecharts_suite,
         ShortcutKeyVisual => shortcut_key_visual,
         ShortcutHint => shortcut_hint,
+        CornerPreview => corner_preview,
     ],
 }
 
@@ -1756,6 +1758,11 @@ pub type BorderDesc = CardDesc;
 pub type TableViewDesc = TableDesc;
 /// Community Toolkit `TokenizingTextBox` 的规范名别名。
 pub type TokenizingTextBoxDesc = TagInputDesc;
+pub use corner_preview::{
+    CORNER_PREVIEW_FRAME_RADIUS, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_HERO_BASE_RADIUS,
+    CORNER_PREVIEW_REFERENCE_MIN_RADIUS, CORNER_PREVIEW_REFERENCE_N_EPSILON, CORNER_PREVIEW_WIDTH,
+    CornerPreviewDesc, emit_corner_preview,
+};
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,
     SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,

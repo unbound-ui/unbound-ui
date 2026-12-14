@@ -22,6 +22,7 @@ use unbound_input::{
     TabNavigationMode,
 };
 use unbound_math::{Color, Rect, Vec2};
+use unbound_text::TextStyle;
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale, CornerRole,
     FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, SurfaceStyle,
@@ -30,12 +31,13 @@ use unbound_theme::{
 };
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
-    AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
-    ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec,
-    NavigationViewPaneDisplayMode, PathPickerDesc, PointerPhase, PreviewBackdropVisual,
-    PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc, Severity, ShellIconDesc,
-    SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
-    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
+    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
+    ControlState, CornerPreviewDesc, FocusVisualSpec, NavigationViewPaneDisplayMode,
+    PathPickerDesc, PointerPhase, PreviewBackdropVisual, PreviewThemeMode, ProgressDesc,
+    SelectDesc, SettingsPreviewCardDesc, Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx,
+    TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use unbound_app::i18n::Locale;
@@ -166,6 +168,10 @@ pub const SETTINGS_BG_SLIDESHOW_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_F
 pub const SETTINGS_BG_VIDEO_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 13);
 /// 窗口后景效果强度滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
 pub const SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 14);
+/// 圆角系统大尺寸超椭圆实时预览画布（`CornerPreviewDesc`）确定性节点键。
+pub const SETTINGS_CORNER_PREVIEW_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 15);
+/// 圆角系统展开体双栏改上下堆叠的响应式内容区宽度断点（逻辑像素）。
+const CORNER_PREVIEW_STACK_BREAKPOINT: f32 = 640.0;
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -2835,12 +2841,53 @@ fn render_appearance_module(
         );
     });
 
-    // 圆角系统可动画折叠卡片（Win11 规范：折叠头内置曲率预设下拉框，展开体提供尺度、超椭圆曲率滑块与 DWM 档位说明）。
+    // 圆角系统可动画折叠卡片（Win11 规范：保留 68px 折叠头与 28px 双基线 + 1px 分隔线，
+    // 展开体内宽屏左控右预览双栏、窄屏 < 640px 自动上下堆叠）。
     let corner_settings = state.appearance.corner;
     let corner_expanded = view_state.is_section_expanded("appearance.corner_system")
         || hl("appearance.corner_system");
     let effective_n = corner_settings.effective_n();
     let css_k = corner_settings.css_k();
+    let viewport_w = col.viewport_rect().size.x;
+    let sidebar_occupied = if config.show_sidebar
+        && viewport_w >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
+    {
+        config.sidebar_width
+    } else {
+        0.0
+    };
+    let available_content_w = (viewport_w - sidebar_occupied)
+        .min(config.max_content_width)
+        .max(0.0);
+    let stacked_preview = available_content_w < CORNER_PREVIEW_STACK_BREAKPOINT;
+    let preview_w = if stacked_preview {
+        (available_content_w - 136.0).clamp(0.0, CORNER_PREVIEW_WIDTH)
+    } else {
+        CORNER_PREVIEW_WIDTH
+    };
+    let preview_h = (CORNER_PREVIEW_HEIGHT * (preview_w / CORNER_PREVIEW_WIDTH)).round();
+    let preview_readout = if corner_settings.is_sharp() {
+        strings.corner_preview_sharp_readout.to_owned()
+    } else {
+        format!(
+            "n = {:.2} · K = {:.2} · ×{:.2}",
+            effective_n,
+            css_k,
+            corner_settings.effective_radius_scale()
+        )
+    };
+    let preview_a11y_label = format!("{}: {}", strings.corner_preview_a11y_label, preview_readout);
+    let preview_desc = CornerPreviewDesc::new(corner_settings)
+        .with_size(preview_w, preview_h)
+        .with_label(preview_a11y_label);
+    let preview_rect = Rect::new(0.0, 0.0, preview_w, preview_h);
+    let preview_legend = if corner_settings.is_sharp() {
+        None
+    } else if preview_desc.shows_css_reference_for_rect(preview_rect) {
+        Some(strings.corner_preview_reference_legend)
+    } else {
+        Some(strings.corner_preview_reference_exact)
+    };
     col.unscoped(|ui| {
         ui.settings_expander_with_header_control_and_icon_slot(
             SETTINGS_EXPANDER_CORNER_KEY,
@@ -2879,73 +2926,181 @@ fn render_appearance_module(
                 });
             },
             |card| {
-                // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
-                card.row(
-                    mix_key(mod_key, 0x31),
-                    strings.corner_radius_scale_label,
-                    strings.corner_radius_scale_description,
-                    |right, _| {
-                        let options = vec![
-                            strings.corner_scale_none.to_owned(),
-                            strings.corner_scale_compact.to_owned(),
-                            strings.corner_scale_standard.to_owned(),
-                            strings.corner_scale_generous.to_owned(),
-                        ];
-                        let selected = match corner_settings.radius_scale {
-                            CornerRadiusScale::None => 0,
-                            CornerRadiusScale::Compact => 1,
-                            CornerRadiusScale::Standard => 2,
-                            CornerRadiusScale::Generous => 3,
-                        };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_CORNER_SCALE_KEY, desc, |idx| {
-                                let scale = match idx {
-                                    0 => CornerRadiusScale::None,
-                                    1 => CornerRadiusScale::Compact,
-                                    3 => CornerRadiusScale::Generous,
-                                    _ => CornerRadiusScale::Standard,
-                                };
-                                SettingsEvent::CornerRadiusScaleChanged(scale)
-                            });
-                        });
-                    },
-                );
+                card.custom_row(mix_key(mod_key, 0x31), |row| {
+                    let mut split_desc = if stacked_preview {
+                        RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .gap(16.0)
+                            .align(Align::Stretch)
+                    } else {
+                        RawNodeDesc::container()
+                            .row()
+                            .width(Dim::percent(100.0))
+                            .gap(24.0)
+                            .align(Align::FlexStart)
+                    };
+                    split_desc.min_width = Dim::px(0.0);
 
-                // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
-                card.custom_row(mix_key(mod_key, 0x32), |row| {
-                    row.col_stretch(mix_key(mod_key, 0x320), 6.0, |inner| {
-                        let readout = format!(
-                            "{} — n = {:.2} · CSS superellipse({:.2})",
-                            strings.corner_curvature_label, effective_n, css_k
-                        );
-                        inner.text_muted(
-                            mix_key(mod_key, 0x321),
-                            readout,
-                            typography::font_size::CAPTION,
-                        );
-                        inner.unscoped(|u| {
-                            let slider = SliderDesc::new(
-                                Rect::ZERO,
-                                strings.corner_curvature_label,
-                                effective_n,
-                                1.0,
-                                10.0,
-                            )
-                            .with_step(0.1);
-                            u.slider(SETTINGS_SLIDER_CORNER_N_KEY, slider);
+                    row.container(mix_key(mod_key, 0x310), split_desc, |split| {
+                        // 左列（窄屏为上方）：圆角尺度下拉框 + 连续曲率滑块 + DWM 档位说明。
+                        let mut controls_desc = RawNodeDesc::container()
+                            .column()
+                            .gap(12.0)
+                            .align(Align::Stretch);
+                        if stacked_preview {
+                            controls_desc = controls_desc.width(Dim::percent(100.0));
+                        } else {
+                            controls_desc.flex_grow = 1.0;
+                            controls_desc.flex_shrink = 1.0;
+                        }
+                        controls_desc.min_width = Dim::px(0.0);
+
+                        split.container(mix_key(mod_key, 0x311), controls_desc, |controls| {
+                            // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
+                            let mut scale_row_desc = RawNodeDesc::container()
+                                .row()
+                                .width(Dim::percent(100.0))
+                                .gap(12.0)
+                                .align(Align::Center);
+                            scale_row_desc.min_width = Dim::px(0.0);
+                            controls.container(
+                                mix_key(mod_key, 0x312),
+                                scale_row_desc,
+                                |scale_row| {
+                                    let mut text_col_desc = RawNodeDesc::container()
+                                        .column()
+                                        .gap(2.0)
+                                        .align(Align::Stretch);
+                                    text_col_desc.flex_grow = 1.0;
+                                    text_col_desc.flex_shrink = 1.0;
+                                    text_col_desc.min_width = Dim::px(0.0);
+                                    scale_row.container(
+                                        mix_key(mod_key, 0x313),
+                                        text_col_desc,
+                                        |text_col| {
+                                            text_col.text_primary(
+                                                mix_key(mod_key, 0x314),
+                                                strings.corner_radius_scale_label,
+                                                typography::font_size::BODY,
+                                                typography::weight::REGULAR,
+                                            );
+                                            text_col.text_muted_wrap(
+                                                mix_key(mod_key, 0x315),
+                                                strings.corner_radius_scale_description,
+                                                TextStyle::sized(typography::font_size::CAPTION),
+                                            );
+                                        },
+                                    );
+                                    let options = vec![
+                                        strings.corner_scale_none.to_owned(),
+                                        strings.corner_scale_compact.to_owned(),
+                                        strings.corner_scale_standard.to_owned(),
+                                        strings.corner_scale_generous.to_owned(),
+                                    ];
+                                    let selected = match corner_settings.radius_scale {
+                                        CornerRadiusScale::None => 0,
+                                        CornerRadiusScale::Compact => 1,
+                                        CornerRadiusScale::Standard => 2,
+                                        CornerRadiusScale::Generous => 3,
+                                    };
+                                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                    desc.initial_selection = Some(selected);
+                                    scale_row.unscoped(|u| {
+                                        u.select_action(
+                                            SETTINGS_SELECT_CORNER_SCALE_KEY,
+                                            desc,
+                                            |idx| {
+                                                let scale = match idx {
+                                                    0 => CornerRadiusScale::None,
+                                                    1 => CornerRadiusScale::Compact,
+                                                    3 => CornerRadiusScale::Generous,
+                                                    _ => CornerRadiusScale::Standard,
+                                                };
+                                                SettingsEvent::CornerRadiusScaleChanged(scale)
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+
+                            // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
+                            controls.col_stretch(mix_key(mod_key, 0x320), 6.0, |inner| {
+                                let readout = format!(
+                                    "{} — n = {:.2} · CSS superellipse({:.2})",
+                                    strings.corner_curvature_label, effective_n, css_k
+                                );
+                                inner.text_muted_wrap(
+                                    mix_key(mod_key, 0x321),
+                                    readout,
+                                    TextStyle::sized(typography::font_size::CAPTION),
+                                );
+                                inner.unscoped(|u| {
+                                    let slider = SliderDesc::new(
+                                        Rect::ZERO,
+                                        strings.corner_curvature_label,
+                                        effective_n,
+                                        1.0,
+                                        10.0,
+                                    )
+                                    .with_step(0.1);
+                                    u.slider(SETTINGS_SLIDER_CORNER_N_KEY, slider);
+                                });
+                            });
+
+                            // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
+                            controls.text_muted_wrap(
+                                mix_key(mod_key, 0x330),
+                                strings.corner_curvature_note,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                        });
+
+                        // 右列（窄屏为下方）：大尺寸超椭圆实时预览画布 + 实时参数读数与 n=2.0 参考线图例。
+                        let mut preview_col_desc = RawNodeDesc::container()
+                            .column()
+                            .gap(6.0)
+                            .align(Align::Stretch);
+                        if stacked_preview {
+                            preview_col_desc = preview_col_desc.width(Dim::percent(100.0));
+                        } else {
+                            preview_col_desc = preview_col_desc.width(Dim::px(preview_w));
+                            preview_col_desc.flex_shrink = 0.0;
+                        }
+                        preview_col_desc.min_width = Dim::px(0.0);
+
+                        split.container(mix_key(mod_key, 0x340), preview_col_desc, |preview_col| {
+                            preview_col.text_primary(
+                                mix_key(mod_key, 0x341),
+                                strings.corner_preview_title,
+                                typography::font_size::CAPTION,
+                                typography::weight::SEMIBOLD,
+                            );
+                            preview_col.unscoped(|u| {
+                                let mut preview_layout = RawNodeDesc::container()
+                                    .size(preview_w, preview_h)
+                                    .pointer_through();
+                                preview_layout.flex_shrink = 0.0;
+                                u.corner_preview_with_layout(
+                                    SETTINGS_CORNER_PREVIEW_KEY,
+                                    preview_layout,
+                                    preview_desc,
+                                );
+                            });
+                            preview_col.text_muted_wrap(
+                                mix_key(mod_key, 0x342),
+                                preview_readout,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                            if let Some(legend) = preview_legend {
+                                preview_col.text_muted_wrap(
+                                    mix_key(mod_key, 0x343),
+                                    legend,
+                                    TextStyle::sized(typography::font_size::CAPTION),
+                                );
+                            }
                         });
                     });
-                });
-
-                // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
-                card.custom_row(mix_key(mod_key, 0x33), |row| {
-                    row.text_muted(
-                        mix_key(mod_key, 0x330),
-                        strings.corner_curvature_note,
-                        typography::font_size::CAPTION,
-                    );
                 });
             },
         );

@@ -71,8 +71,8 @@ pub use unbound_theme::{
     resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
-    SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,
-    emit_theme_mode_toggle,
+    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, SettingsPreviewCardDesc,
+    ThemeModeToggleDesc, emit_corner_preview, emit_settings_preview_card, emit_theme_mode_toggle,
 };
 
 use crate::app::{AppContext, BackdropPreference};
@@ -1015,86 +1015,8 @@ impl SettingsCanvasView {
             )),
         );
 
-        // 圆角系统曲率预设选择行。
-        y = self.draw_option_card(
-            canvas,
-            x,
-            y,
-            w,
-            strings.corner_label,
-            Some("appearance.corner_system"),
-            &[
-                (
-                    strings.corner_preset_sharp,
-                    self.state.appearance.corner.preset == CornerPreset::Sharp,
-                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Sharp)),
-                ),
-                (
-                    strings.corner_preset_css_round,
-                    self.state.appearance.corner.preset == CornerPreset::CssRound,
-                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::CssRound)),
-                ),
-                (
-                    strings.corner_preset_xiaomi,
-                    self.state.appearance.corner.preset == CornerPreset::XiaomiAlive,
-                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
-                        CornerPreset::XiaomiAlive,
-                    )),
-                ),
-                (
-                    strings.corner_preset_ios,
-                    self.state.appearance.corner.preset == CornerPreset::IosSquircle,
-                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
-                        CornerPreset::IosSquircle,
-                    )),
-                ),
-                (
-                    strings.corner_preset_custom,
-                    self.state.appearance.corner.preset == CornerPreset::Custom,
-                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Custom)),
-                ),
-            ],
-        );
-
-        // 圆角尺度选择行。
-        y = self.draw_option_card(
-            canvas,
-            x,
-            y,
-            w,
-            strings.corner_radius_scale_label,
-            Some("appearance.corner_system"),
-            &[
-                (
-                    strings.corner_scale_none,
-                    self.state.appearance.corner.radius_scale == CornerRadiusScale::None,
-                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
-                        CornerRadiusScale::None,
-                    )),
-                ),
-                (
-                    strings.corner_scale_compact,
-                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Compact,
-                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
-                        CornerRadiusScale::Compact,
-                    )),
-                ),
-                (
-                    strings.corner_scale_standard,
-                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Standard,
-                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
-                        CornerRadiusScale::Standard,
-                    )),
-                ),
-                (
-                    strings.corner_scale_generous,
-                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Generous,
-                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
-                        CornerRadiusScale::Generous,
-                    )),
-                ),
-            ],
-        );
+        // 圆角系统曲率预设、尺度与大尺寸实时超椭圆预览区块（宽屏并排，窄屏上下堆叠）。
+        y = self.draw_corner_section(canvas, x, y, w, strings);
         y
     }
 
@@ -1915,6 +1837,186 @@ impl SettingsCanvasView {
         y + size.y + 14.0
     }
 
+    /// 构建圆角系统大尺寸实时预览描述符（相对深度归零以在 `UiCanvas::widget` 保留层序）。
+    fn build_corner_preview_desc(&self, width: f32, height: f32) -> CornerPreviewDesc {
+        CornerPreviewDesc::new(self.state.appearance.corner)
+            .with_size(width, height)
+            .with_z(0)
+    }
+
+    /// 绘制圆角预设、圆角尺度与实时超椭圆预览区块（宽屏 `>= 640px` 左右并排，窄屏上下堆叠）。
+    fn draw_corner_section(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let side_by_side = w >= CORNER_PREVIEW_STACK_BREAKPOINT;
+        let (controls_w, preview_x, preview_w) = if side_by_side {
+            let panel_w = (CORNER_PREVIEW_WIDTH + CORNER_PREVIEW_CARD_PAD * 2.0)
+                .min((w - CORNER_PREVIEW_COLUMN_GAP) * 0.44)
+                .max(220.0);
+            let left_w = (w - CORNER_PREVIEW_COLUMN_GAP - panel_w).max(0.0);
+            (left_w, x + left_w + CORNER_PREVIEW_COLUMN_GAP, panel_w)
+        } else {
+            (w, x, w)
+        };
+
+        let mut left_y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            controls_w,
+            strings.corner_label,
+            Some("appearance.corner_system"),
+            &[
+                (
+                    strings.corner_preset_sharp,
+                    self.state.appearance.corner.preset == CornerPreset::Sharp,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Sharp)),
+                ),
+                (
+                    strings.corner_preset_css_round,
+                    self.state.appearance.corner.preset == CornerPreset::CssRound,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::CssRound)),
+                ),
+                (
+                    strings.corner_preset_xiaomi,
+                    self.state.appearance.corner.preset == CornerPreset::XiaomiAlive,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
+                        CornerPreset::XiaomiAlive,
+                    )),
+                ),
+                (
+                    strings.corner_preset_ios,
+                    self.state.appearance.corner.preset == CornerPreset::IosSquircle,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
+                        CornerPreset::IosSquircle,
+                    )),
+                ),
+                (
+                    strings.corner_preset_custom,
+                    self.state.appearance.corner.preset == CornerPreset::Custom,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Custom)),
+                ),
+            ],
+        );
+
+        left_y = self.draw_option_card(
+            canvas,
+            x,
+            left_y,
+            controls_w,
+            strings.corner_radius_scale_label,
+            Some("appearance.corner_system"),
+            &[
+                (
+                    strings.corner_scale_none,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::None,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::None,
+                    )),
+                ),
+                (
+                    strings.corner_scale_compact,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Compact,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Compact,
+                    )),
+                ),
+                (
+                    strings.corner_scale_standard,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Standard,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Standard,
+                    )),
+                ),
+                (
+                    strings.corner_scale_generous,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Generous,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Generous,
+                    )),
+                ),
+            ],
+        );
+
+        if side_by_side {
+            let right_y = self.draw_corner_preview_card(canvas, preview_x, y, preview_w, strings);
+            left_y.max(right_y)
+        } else {
+            self.draw_corner_preview_card(canvas, preview_x, left_y, preview_w, strings)
+        }
+    }
+
+    /// 绘制大尺寸实时圆角预览卡片（复用 `emit_corner_preview` 与双语实时参数读数）。
+    fn draw_corner_preview_card(
+        &self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        if !w.is_finite() || w <= 1.0 {
+            return y;
+        }
+
+        let pad = CORNER_PREVIEW_CARD_PAD.min(w * 0.2);
+        let inner_w = (w - pad * 2.0).max(0.0);
+        let canvas_w = inner_w.min(CORNER_PREVIEW_MAX_CANVAS_WIDTH);
+        let aspect = CORNER_PREVIEW_HEIGHT / CORNER_PREVIEW_WIDTH;
+        let canvas_h = if canvas_w < CORNER_PREVIEW_WIDTH {
+            (canvas_w * aspect).clamp(112.0, CORNER_PREVIEW_HEIGHT)
+        } else {
+            CORNER_PREVIEW_HEIGHT
+        };
+
+        let readout_gap = 8.0;
+        let primary_line_h = 18.0;
+        let secondary_line_h = 16.0;
+        let line_gap = 2.0;
+        let card_h =
+            pad + canvas_h + readout_gap + primary_line_h + line_gap + secondary_line_h + pad;
+
+        let card_rect = Rect::new(x, y, w, card_h);
+        let (border, border_w) = self.card_border_style(Some("appearance.corner_system"));
+        canvas.outlined(card_rect, 4.0, Token::CARD_BG, border, border_w);
+
+        let desc = self.build_corner_preview_desc(canvas_w, canvas_h);
+        let canvas_x = x + pad + (inner_w - canvas_w) * 0.5;
+        let preview_rect = Rect::new(canvas_x, y + pad, canvas_w, canvas_h);
+        canvas.widget(emit_corner_preview(&desc, preview_rect));
+
+        let shows_css_ref = desc.shows_css_reference_for_rect(preview_rect);
+        let (primary, secondary) =
+            format_corner_preview_readout(self.state.appearance.corner, shows_css_ref, strings);
+
+        let text_x = x + pad;
+        let primary_y = preview_rect.max().y + readout_gap;
+        canvas.text_elided(
+            Rect::new(text_x, primary_y, inner_w, primary_line_h),
+            &primary,
+            typography::font_size::CAPTION,
+            Token::TEXT_PRIMARY,
+        );
+        canvas.text_elided(
+            Rect::new(
+                text_x,
+                primary_y + primary_line_h + line_gap,
+                inner_w,
+                secondary_line_h,
+            ),
+            secondary,
+            typography::font_size::CAPTION,
+            Token::TEXT_SECONDARY,
+        );
+
+        y + card_h + 8.0
+    }
+
     /// 判断指定设置项 ID 是否命中当前搜索定位高亮。
     fn is_highlighted(&self, item_id: &str) -> bool {
         self.view_state.highlighted_item_id.as_deref() == Some(item_id)
@@ -2346,6 +2448,50 @@ impl SettingsCanvasView {
     }
 }
 
+/// 圆角设置区块宽屏并排 / 窄屏堆叠的响应式断点宽度（逻辑像素，与声明式设置页保持一致）。
+const CORNER_PREVIEW_STACK_BREAKPOINT: f32 = 640.0;
+
+/// 圆角实时预览卡片内边距（逻辑像素）。
+const CORNER_PREVIEW_CARD_PAD: f32 = 12.0;
+
+/// 圆角设置双栏并排时的栏间距（逻辑像素）。
+const CORNER_PREVIEW_COLUMN_GAP: f32 = 12.0;
+
+/// 窄屏通栏堆叠时圆角预览画布的最大居中宽度（逻辑像素）。
+const CORNER_PREVIEW_MAX_CANVAS_WIDTH: f32 = 360.0;
+
+/// 按当前语言包的双语 `SettingsStrings` 格式化圆角实时预览卡片底部的实时参数读数与参考线图例。
+fn format_corner_preview_readout(
+    settings: CornerSettings,
+    shows_css_ref: bool,
+    strings: &SettingsStrings,
+) -> (String, &'static str) {
+    let preset_label = match settings.preset {
+        CornerPreset::Sharp => strings.corner_preset_sharp,
+        CornerPreset::CssRound => strings.corner_preset_css_round,
+        CornerPreset::XiaomiAlive => strings.corner_preset_xiaomi,
+        CornerPreset::IosSquircle => strings.corner_preset_ios,
+        CornerPreset::Custom => strings.corner_preset_custom,
+    };
+    let primary = if settings.is_sharp() {
+        format!("{preset_label} · {}", strings.corner_preview_sharp_readout)
+    } else {
+        format!(
+            "{preset_label} · n = {:.2} · {:.2}x",
+            settings.effective_n(),
+            settings.effective_radius_scale(),
+        )
+    };
+    let secondary = if shows_css_ref {
+        strings.corner_preview_reference_legend
+    } else if settings.is_sharp() {
+        strings.corner_preview_pill_exempt_note
+    } else {
+        strings.corner_preview_reference_exact
+    };
+    (primary, secondary)
+}
+
 /// 将 [`SettingsState`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度与界面缩放
 /// 统一同步至门面 [`AppContext`]（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
 pub fn apply_settings_to_facade_context(
@@ -2645,6 +2791,353 @@ mod tests {
                 has_blur_hit,
                 "custom media mode {mode:?} must render draw_blur_card with blur preset hits"
             );
+        }
+    }
+
+    #[test]
+    fn appearance_corner_preview_updates_with_presets_scales_and_exempts_pill() {
+        use unbound_gpu::data::PrimType;
+        use unbound_math::corner::{CORNER_N_BEVEL, CORNER_N_IOS_SQUIRCLE, CORNER_N_ROUND};
+        use unbound_math::f16;
+        use unbound_theme::{
+            CornerContext, CornerPreset, CornerRadiusScale, CornerSettings, Token,
+        };
+
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        let cases = [
+            (
+                CornerSettings {
+                    preset: CornerPreset::CssRound,
+                    radius_scale: CornerRadiusScale::Standard,
+                    custom_n: CORNER_N_ROUND,
+                },
+                false,
+                false,
+            ),
+            (
+                CornerSettings {
+                    preset: CornerPreset::XiaomiAlive,
+                    radius_scale: CornerRadiusScale::Standard,
+                    custom_n: 3.0,
+                },
+                true,
+                false,
+            ),
+            (
+                CornerSettings {
+                    preset: CornerPreset::IosSquircle,
+                    radius_scale: CornerRadiusScale::Generous,
+                    custom_n: CORNER_N_IOS_SQUIRCLE,
+                },
+                true,
+                false,
+            ),
+            (
+                CornerSettings {
+                    preset: CornerPreset::Custom,
+                    radius_scale: CornerRadiusScale::Standard,
+                    custom_n: CORNER_N_BEVEL,
+                },
+                true,
+                false,
+            ),
+            (
+                CornerSettings {
+                    preset: CornerPreset::Sharp,
+                    radius_scale: CornerRadiusScale::Generous,
+                    custom_n: CORNER_N_IOS_SQUIRCLE,
+                },
+                false,
+                true,
+            ),
+            (
+                CornerSettings {
+                    preset: CornerPreset::IosSquircle,
+                    radius_scale: CornerRadiusScale::None,
+                    custom_n: CORNER_N_IOS_SQUIRCLE,
+                },
+                false,
+                true,
+            ),
+        ];
+
+        for (corner, expect_css_ref, expect_sharp) in cases {
+            let mut view = SettingsCanvasView::with_defaults();
+            view.state.appearance.corner = corner;
+
+            // 故意注入不同的画布全局 CornerContext，验证预览图元全部 CORNER_EXEMPT 不被二次覆写。
+            let foreign_ctx = CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                radius_scale: CornerRadiusScale::None,
+                custom_n: CORNER_N_BEVEL,
+            });
+            let mut canvas =
+                UiCanvas::new(&mut text, &mut icon_atlas, 1.0).with_corner_context(foreign_ctx);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 1500.0),
+                Locale::EnUs,
+            );
+
+            let frame = canvas
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                        && p.is_corner_exempt()
+                        && p.size[0] >= 180.0
+                })
+                .expect("corner preview frame must be emitted in appearance view");
+            let frame_x0 = frame.local_pos[0];
+            let frame_y0 = frame.local_pos[1];
+            let frame_x1 = frame_x0 + frame.size[0];
+            let frame_y1 = frame_y0 + frame.size[1];
+
+            let preview_prims: Vec<_> = canvas
+                .primitives
+                .iter()
+                .filter(|p| {
+                    p.is_corner_exempt()
+                        && p.local_pos[0] >= frame_x0 - 0.5
+                        && p.local_pos[1] >= frame_y0 - 0.5
+                        && p.local_pos[0] + p.size[0] <= frame_x1 + 0.5
+                        && p.local_pos[1] + p.size[1] <= frame_y1 + 0.5
+                })
+                .collect();
+            assert!(
+                preview_prims.len() >= 6,
+                "corner={corner:?} must emit composite preview primitives"
+            );
+
+            let hero = preview_prims
+                .iter()
+                .find(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY_SOFT.raw()))
+                .expect("hero specimen must be emitted inside preview frame");
+            let hero_radii = f16::unpack_radii(hero.corner_radii);
+            if expect_sharp {
+                assert_eq!(hero_radii, [0.0; 4]);
+            } else {
+                assert!(
+                    hero_radii[0] > 8.0,
+                    "non-sharp hero radius must be prominent"
+                );
+                assert!(
+                    (hero.corner_n() - corner.effective_n()).abs() < 1e-4,
+                    "hero specimen must encode effective_n={}",
+                    corner.effective_n()
+                );
+            }
+
+            let css_strokes: Vec<_> = preview_prims
+                .iter()
+                .filter(|p| {
+                    p.prim_type() == PrimType::Stroke
+                        && p.border_token_or_tex == u32::from(Token::ON_SURFACE_MUTED.raw())
+                })
+                .collect();
+            if expect_css_ref {
+                assert_eq!(css_strokes.len(), 1);
+                assert!((css_strokes[0].corner_n() - CORNER_N_ROUND).abs() < 1e-4);
+            } else {
+                assert!(css_strokes.is_empty());
+            }
+
+            // 微缩 Pill 开关滑块在任意模式（含 Sharp / None）下均保持正圆豁免。
+            let pill_knob = preview_prims
+                .iter()
+                .find(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_THUMB_ON.raw()))
+                .expect("pill switch thumb must be emitted inside preview frame");
+            assert!(f16::unpack_radii(pill_knob.corner_radii)[0] > 1.5);
+            assert!((pill_knob.corner_n() - CORNER_N_ROUND).abs() < 1e-4);
+
+            // 预览区域为纯只读展示：点击预览中心不得产生设置事件。
+            let center = Vec2::new((frame_x0 + frame_x1) * 0.5, (frame_y0 + frame_y1) * 0.5);
+            assert!(view.handle_click(center).is_empty());
+        }
+    }
+
+    #[test]
+    fn appearance_corner_section_switches_side_by_side_and_stacked_without_overflow() {
+        use unbound_theme::Token;
+
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        // 1. 宽屏（内容列宽度 >= 640px）：左侧控制选项与右侧预览卡片并排排布且零溢出。
+        let mut wide_view = SettingsCanvasView::with_defaults();
+        let wide_viewport = Rect::new(0.0, 0.0, 1080.0, 1500.0);
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            wide_view.render(&mut canvas, wide_viewport, Locale::EnUs);
+
+            let corner_hits: Vec<Rect> = wide_view
+                .router
+                .targets()
+                .iter()
+                .filter_map(|(r, action)| match action {
+                    super::CanvasAction::Emit(
+                        SettingsEvent::CornerPresetChanged(_)
+                        | SettingsEvent::CornerRadiusScaleChanged(_),
+                    ) => Some(*r),
+                    _ => None,
+                })
+                .collect();
+            assert!(!corner_hits.is_empty());
+            let max_ctrl_right = corner_hits
+                .iter()
+                .map(|r| r.max().x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let min_ctrl_top = corner_hits
+                .iter()
+                .map(|r| r.origin.y)
+                .fold(f32::INFINITY, f32::min);
+            let max_ctrl_bottom = corner_hits
+                .iter()
+                .map(|r| r.max().y)
+                .fold(f32::NEG_INFINITY, f32::max);
+
+            let frame = canvas
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                        && p.is_corner_exempt()
+                        && p.size[0] >= 180.0
+                })
+                .expect("wide layout must emit corner preview frame");
+            assert!(
+                frame.local_pos[0] > max_ctrl_right,
+                "wide layout must place corner preview to the right of controls"
+            );
+            assert!(
+                frame.local_pos[1] < max_ctrl_bottom
+                    && frame.local_pos[1] + frame.size[1] > min_ctrl_top,
+                "wide layout corner preview must align side-by-side with corner controls"
+            );
+            assert!(frame.local_pos[0] + frame.size[0] <= wide_viewport.max().x);
+        }
+
+        // 2. 窄屏（内容列宽度 < 640px）：预览卡片自动堆叠到圆角控制卡片下方且不越出视口。
+        let mut narrow_view = SettingsCanvasView::with_defaults();
+        let narrow_viewport = Rect::new(0.0, 0.0, 520.0, 1800.0);
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            narrow_view.render(&mut canvas, narrow_viewport, Locale::EnUs);
+
+            let max_ctrl_bottom = narrow_view
+                .router
+                .targets()
+                .iter()
+                .filter_map(|(r, action)| match action {
+                    super::CanvasAction::Emit(
+                        SettingsEvent::CornerPresetChanged(_)
+                        | SettingsEvent::CornerRadiusScaleChanged(_),
+                    ) => Some(r.max().y),
+                    _ => None,
+                })
+                .fold(f32::NEG_INFINITY, f32::max);
+
+            let frame = canvas
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                        && p.is_corner_exempt()
+                        && p.size[0] >= 120.0
+                })
+                .expect("narrow layout must emit corner preview frame");
+            assert!(
+                frame.local_pos[1] >= max_ctrl_bottom,
+                "narrow layout must stack corner preview below corner controls"
+            );
+            assert!(frame.local_pos[0] >= narrow_viewport.origin.x);
+            assert!(frame.local_pos[0] + frame.size[0] <= narrow_viewport.max().x);
+        }
+    }
+
+    #[test]
+    fn appearance_corner_preview_renders_across_dark_light_and_high_contrast_themes() {
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings, Token};
+
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        for (theme, high_contrast) in [
+            (ThemePreference::Dark, false),
+            (ThemePreference::Light, false),
+            (ThemePreference::HighContrast, true),
+        ] {
+            let mut view = SettingsCanvasView::with_defaults();
+            view.state.appearance.theme = theme;
+            view.state.appearance.corner = CornerSettings {
+                preset: CornerPreset::XiaomiAlive,
+                radius_scale: CornerRadiusScale::Generous,
+                custom_n: 3.0,
+            };
+
+            let mut canvas =
+                UiCanvas::new(&mut text, &mut icon_atlas, 1.0).with_high_contrast(high_contrast);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 1500.0),
+                Locale::ZhCn,
+            );
+
+            assert!(
+                canvas.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                        && p.is_corner_exempt()
+                }),
+                "theme={theme:?} must emit token-based corner preview frame"
+            );
+        }
+
+        let en = super::SettingsStrings::for_locale(Locale::EnUs);
+        let zh = super::SettingsStrings::for_locale(Locale::ZhCn);
+
+        for strings in [en, zh] {
+            let (sharp_primary, sharp_secondary) = super::format_corner_preview_readout(
+                CornerSettings {
+                    preset: CornerPreset::Sharp,
+                    radius_scale: CornerRadiusScale::Standard,
+                    custom_n: 2.0,
+                },
+                false,
+                &strings,
+            );
+            assert!(sharp_primary.contains(strings.corner_preset_sharp));
+            assert!(sharp_primary.contains(strings.corner_preview_sharp_readout));
+            assert_eq!(sharp_secondary, strings.corner_preview_pill_exempt_note);
+
+            let (xiaomi_primary, xiaomi_secondary) = super::format_corner_preview_readout(
+                CornerSettings {
+                    preset: CornerPreset::XiaomiAlive,
+                    radius_scale: CornerRadiusScale::Generous,
+                    custom_n: 3.0,
+                },
+                true,
+                &strings,
+            );
+            assert!(xiaomi_primary.contains(strings.corner_preset_xiaomi));
+            assert!(xiaomi_primary.contains("3.00"));
+            assert!(xiaomi_primary.contains("1.50x"));
+            assert_eq!(xiaomi_secondary, strings.corner_preview_reference_legend);
+
+            let (_, css_secondary) = super::format_corner_preview_readout(
+                CornerSettings {
+                    preset: CornerPreset::CssRound,
+                    radius_scale: CornerRadiusScale::Standard,
+                    custom_n: 2.0,
+                },
+                false,
+                &strings,
+            );
+            assert_eq!(css_secondary, strings.corner_preview_reference_exact);
         }
     }
 
