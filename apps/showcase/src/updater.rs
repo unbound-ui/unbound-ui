@@ -202,9 +202,16 @@ impl ShowcaseUpdater {
     }
 
     /// 返回当前主壳层全局 `UpdateBanner` 的纯视图状态（若已收起或 `Hidden` 返回 `None`）。
+    ///
+    /// 「仅发现可用更新」不是需要打断用户的阶段：该阶段由侧边栏 `UpdateStatusBadge` 的
+    /// 克制提示接管，全宽横幅只在用户已发起下载、更新包就绪待重启或更新失败等
+    /// 需要行动的阶段出现（ADR-0121）。
     #[must_use]
     pub fn active_banner_state(&self) -> Option<UpdateBannerState> {
         let snapshot = self.bridge.banner_snapshot();
+        if matches!(snapshot, UpdateBannerSnapshot::Available { .. }) {
+            return None;
+        }
         let sig = banner_signature(&snapshot)?;
         if self.banner_dismissed_signature.as_deref() == Some(sig.as_str()) {
             return None;
@@ -216,6 +223,21 @@ impl ShowcaseUpdater {
     #[must_use]
     pub fn active_badge_state(&self, anim_phase: f32) -> UpdateStatusBadgeState {
         badge_snapshot_to_widget_state(&self.bridge.badge_snapshot(), anim_phase)
+    }
+
+    /// 返回当前可用更新提示的版本标签（非「可用更新」阶段返回 `None`）。
+    ///
+    /// 供侧边栏 `UpdateStatusBadge` 的悬停 Tooltip 展示具体版本，避免用户在只看到
+    /// 一枚小圆点时无从判断这条提示到底意味着什么。返回值复用 [`format_version_tag`]，
+    /// 与横幅保持同一种 `vX.Y.Z` 写法，禁止在调用方二次拼接前缀。
+    #[must_use]
+    pub fn available_version_tag(&self) -> Option<String> {
+        match self.bridge.banner_snapshot() {
+            UpdateBannerSnapshot::Available { target_version, .. } => {
+                Some(format_version_tag(&target_version))
+            }
+            _ => None,
+        }
     }
 
     /// 处理主壳层全局 `UpdateBanner` 的主/次/关闭按钮点击。
@@ -449,6 +471,22 @@ fn format_version_tag(version: &str) -> String {
     } else {
         format!("v{trimmed}")
     }
+}
+
+/// 构造更新提示徽标的悬停 Tooltip 文案。
+///
+/// 可用更新阶段带出已格式化的版本标签，让用户在看不清小圆点含义时也能一眼知道
+/// 「有什么新东西」；其它阶段回退为通用提示文案（ADR-0121）。
+#[must_use]
+pub fn update_hint_tooltip_text(
+    version_tag: Option<&str>,
+    available_label: &str,
+    idle_label: &str,
+) -> String {
+    version_tag.map_or_else(
+        || idle_label.to_owned(),
+        |tag| format!("{tag} · {available_label}"),
+    )
 }
 
 fn format_compact_bytes(bytes: u64) -> String {

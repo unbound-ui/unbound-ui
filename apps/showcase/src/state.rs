@@ -1313,6 +1313,16 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "展开或折叠侧边导航栏",
         ),
         (
+            "tooltip.update_available",
+            "Update available — click to review",
+            "有新版本可用 — 点击查看更新说明",
+        ),
+        (
+            "tooltip.update_badge",
+            "Update status — click to review",
+            "更新状态 — 点击查看更新说明",
+        ),
+        (
             "tooltip.theme.to_light",
             "Switch to Light theme",
             "切换为浅色主题",

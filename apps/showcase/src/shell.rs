@@ -2154,6 +2154,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 state,
+                updater,
                 &layout,
                 &resolved_nav_layout,
                 Some(&page_layout),
@@ -2172,6 +2173,7 @@ impl GalleryApp {
             draw_top_bar_tooltip(
                 &mut canvas,
                 state,
+                updater,
                 &layout,
                 &resolved_nav_layout,
                 Some(&page_layout),
@@ -2286,6 +2288,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 &self.state,
+                &self.updater,
                 &self.layout,
                 &self.nav_layout,
                 self.page_layout.as_ref(),
@@ -2345,6 +2348,7 @@ impl GalleryApp {
         {
             tooltip_target_of(
                 &self.state,
+                &self.updater,
                 &self.layout,
                 &self.nav_layout,
                 self.page_layout.as_ref(),
@@ -6383,8 +6387,10 @@ struct ShellTooltipTarget {
 }
 
 /// 解析当前悬停节点对应的壳层 Tooltip 锚点、双语文案、快捷键徽章与放置方向。
+#[expect(clippy::too_many_arguments)]
 fn tooltip_target_of(
     state: &GalleryState,
+    updater: &crate::updater::ShowcaseUpdater,
     layout: &ShellLayout,
     nav_layout: &NavigationViewLayout,
     page_layout: Option<&PageLayout>,
@@ -6595,6 +6601,12 @@ fn tooltip_target_of(
                 placement: Placement::Top,
             }
         }
+        Target::ShellUpdateBadge => ShellTooltipTarget {
+            anchor: shell_update_badge_rect(layout, nav_layout),
+            text: shell_update_badge_tooltip_text(updater, state),
+            shortcut: &[],
+            placement: Placement::Top,
+        },
         _ => return None,
     };
     if resolved.anchor.size.x <= 0.0 || resolved.anchor.size.y <= 0.0 {
@@ -6604,9 +6616,11 @@ fn tooltip_target_of(
 }
 
 /// 壳层全部交互入口的悬停 Tooltip（统一走 Win11 默认纯文本或 `Kbd` 富内容桥接）。
+#[expect(clippy::too_many_arguments)]
 fn draw_top_bar_tooltip(
     canvas: &mut Canvas<'_>,
     state: &GalleryState,
+    updater: &crate::updater::ShowcaseUpdater,
     layout: &ShellLayout,
     nav_layout: &NavigationViewLayout,
     page_layout: Option<&PageLayout>,
@@ -6618,6 +6632,7 @@ fn draw_top_bar_tooltip(
     };
     let Some(target) = tooltip_target_of(
         state,
+        updater,
         layout,
         nav_layout,
         page_layout,
@@ -7398,7 +7413,53 @@ fn draw_shell_update_banner(
     canvas.control_output(node, &out);
 }
 
-/// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽章旁）绘制主壳层全局真实更新状态徽标。
+/// 更新提示徽标的命中槽位尺寸（逻辑像素）。
+///
+/// 槽位放大到 20dp 既给悬停光环留出每侧 3dp 的外扩空间，也把纯视图命中区从
+/// 14dp 抬到更易命中的尺寸（ADR-0121）。
+const SHELL_UPDATE_BADGE_SIZE: f32 = 20.0;
+
+/// 计算主壳层全局更新提示徽标的绘制矩形：优先贴在侧边栏 Settings 页脚右内侧，
+/// 页脚在当前导航布局中不可见（折叠 / 极窄）时回退到顶栏品牌徽标右侧。
+fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayout) -> Rect {
+    let settings_footer_id = target::id(Target::Footer(1));
+    nav_layout
+        .rows
+        .iter()
+        .find(|row| row.item_id() == Some(settings_footer_id))
+        .map(|row| {
+            Rect::new(
+                (row.rect.max().x - SHELL_UPDATE_BADGE_SIZE - 10.0).max(row.rect.origin.x + 4.0),
+                row.rect.center().y - SHELL_UPDATE_BADGE_SIZE * 0.5,
+                SHELL_UPDATE_BADGE_SIZE,
+                SHELL_UPDATE_BADGE_SIZE,
+            )
+        })
+        .unwrap_or_else(|| {
+            Rect::new(
+                layout.top_bar.origin.x + 72.0,
+                layout.top_bar.origin.y + (layout.top_bar.size.y - SHELL_UPDATE_BADGE_SIZE) * 0.5,
+                SHELL_UPDATE_BADGE_SIZE,
+                SHELL_UPDATE_BADGE_SIZE,
+            )
+        })
+}
+
+/// 构造更新提示徽标的悬停 Tooltip 文案：版本标签与徽标状态同源头（更新运行时快照），
+/// 避免「圆点已亮但 Tooltip 还是通用文案」的时序窗口。
+fn shell_update_badge_tooltip_text(
+    updater: &crate::updater::ShowcaseUpdater,
+    state: &GalleryState,
+) -> String {
+    let version_tag = updater.available_version_tag();
+    crate::updater::update_hint_tooltip_text(
+        version_tag.as_deref(),
+        state.t("tooltip.update_available"),
+        state.t("tooltip.update_badge"),
+    )
+}
+
+/// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽标旁）绘制主壳层全局真实更新状态徽标。
 fn draw_shell_update_badge(
     canvas: &mut Canvas<'_>,
     layout: &ShellLayout,
@@ -7410,28 +7471,7 @@ fn draw_shell_update_badge(
     if matches!(badge_state, unbound_widgets::UpdateStatusBadgeState::Hidden) {
         return;
     }
-    let settings_footer_id = target::id(Target::Footer(1));
-    let badge_rect = nav_layout
-        .rows
-        .iter()
-        .find(|row| row.item_id() == Some(settings_footer_id))
-        .map(|row| {
-            let size = 14.0;
-            Rect::new(
-                (row.rect.max().x - size - 10.0).max(row.rect.origin.x + 4.0),
-                row.rect.center().y - size * 0.5,
-                size,
-                size,
-            )
-        })
-        .unwrap_or_else(|| {
-            Rect::new(
-                layout.top_bar.origin.x + 72.0,
-                layout.top_bar.origin.y + 10.0,
-                14.0,
-                14.0,
-            )
-        });
+    let badge_rect = shell_update_badge_rect(layout, nav_layout);
     let node = target::id(Target::ShellUpdateBadge);
     let desc = unbound_widgets::UpdateStatusBadgeDesc::new(badge_rect, badge_state)
         .with_compact_dot(true)

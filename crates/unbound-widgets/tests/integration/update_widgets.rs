@@ -3,7 +3,7 @@
 //! 覆盖：
 //! - `UpdateBanner` 四态（`Available` / `Downloading` / `ReadyToRestart` / `Failed`）渲染与进度几何；
 //! - 多部件命中区域（主动作、次动作、关闭）与 `update_banner_action_for_hit` 动作派发；
-//! - `UpdateStatusBadge` 隐藏态、红点提醒态、解析圆弧进度态与就绪/失败态；
+//! - `UpdateStatusBadge` 隐藏态、克制强调色圆点、解析圆弧进度态与就绪/失败态；
 //! - `unbound-widgets` 严守零 I/O 与零 `unbound-updater` 反向依赖契约。
 
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use accesskit::Role;
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
+use unbound_theme::Token;
 use unbound_widgets::{
     ControlState, PointerPhase, Severity, UPDATE_BANNER_DEFAULT_HEIGHT,
     UPDATE_STATUS_BADGE_DEFAULT_SIZE, UpdateBannerAction, UpdateBannerDesc, UpdateBannerPartStates,
@@ -200,13 +201,43 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
     assert!(out_hidden.hit.is_none());
     assert!(out_hidden.a11y.is_none());
 
-    // AvailableDot 红点态
+    // AvailableDot 克制态：强调色小圆点 + 强调色光环，严禁错误红（ADR-0121）
     let dot = UpdateStatusBadgeDesc::new(rect, UpdateStatusBadgeState::AvailableDot)
         .with_compact_dot(true);
     let out_dot = emit_update_status_badge(201, &dot, state, &[]);
-    assert!(out_dot.primitives.len() >= 2);
+    assert_eq!(out_dot.primitives.len(), 2);
     assert_eq!(out_dot.a11y.as_ref().map(|a| a.role), Some(Role::Status));
     assert!(out_dot.hit.is_some());
+    let fills: Vec<u16> = out_dot
+        .primitives
+        .iter()
+        .map(|p| p.fill_token_or_uv as u16)
+        .collect();
+    assert!(
+        fills.contains(&Token::ACCENT.raw()) && fills.contains(&Token::ACCENT_SOFT.raw()),
+        "available dot must use calm accent tokens, got {fills:?}"
+    );
+    assert!(
+        !fills
+            .iter()
+            .any(|f| *f == Token::ERROR.raw() || *f == Token::ERROR_SOFT.raw()),
+        "available dot must never use error tokens, got {fills:?}"
+    );
+
+    // 悬停只让光环每侧外扩 3dp，不改变图元数量与命中区域，保持「安静但可发现」的克制提示
+    let hovered = ControlState {
+        phase: PointerPhase::Hovered,
+        ..ControlState::default()
+    };
+    let out_hover = emit_update_status_badge(201, &dot, hovered, &[]);
+    assert_eq!(out_hover.primitives.len(), out_dot.primitives.len());
+    let halo_growth = out_hover.primitives[0].size[0] - out_dot.primitives[0].size[0];
+    assert!(
+        (halo_growth - 6.0).abs() < 1e-4,
+        "hover must inflate the halo by exactly 3dp per side, got {halo_growth}"
+    );
+    assert!(out_hover.primitives[0].size[0] <= rect.width() + 1e-4);
+    assert!(out_hover.hit.is_some());
 
     // Downloading 态必须使用解析圆弧 PrimType::Arc（遵守解析矢量描边红线）
     let dl = UpdateStatusBadgeDesc::new(
