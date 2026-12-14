@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use unbound_app::i18n::Locale;
 use unbound_settings::{
-    BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry,
+    BuiltinSettingsModule, LocalizedText, SettingsItemMeta, SettingsModuleId, SettingsRegistry,
     SettingsSearchIndex,
 };
 use unbound_text::pinyin::{
@@ -48,10 +48,11 @@ fn registry_with_security_item() -> SettingsRegistry {
             item_id: "appearance.security_policy".to_owned(),
             module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
             subpage_id: None,
-            title_en: "Security policy".to_owned(),
-            title_zh: "安全策略".to_owned(),
-            description_en: "Configure security policy presets".to_owned(),
-            description_zh: "配置安全策略预设".to_owned(),
+            title: LocalizedText::bilingual("Security policy", "安全策略"),
+            description: LocalizedText::bilingual(
+                "Configure security policy presets",
+                "配置安全策略预设",
+            ),
             keywords: vec!["security".to_owned(), "策略".to_owned()],
         }],
     );

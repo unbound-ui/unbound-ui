@@ -1,10 +1,154 @@
-//! lang-allow: 内置中英双语设置文案
-//! 模块化设置系统内置中英双语（`en-US` / `zh-CN`）静态文案表。
+//! lang-allow: 内置五语种设置文案与多语种本地化文本值类型
+//! 模块化设置系统内置五语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）静态文案表
+//! 与纯数据多语种本地化文本模型（[`LocalizedText`]）。
 //!
-//! 覆盖全部七大内置模块（外观、背景、显示与字体、语言、动效、网络、更新）的标题、
+//! 覆盖全部八大内置模块（外观、背景、显示与字体、语言、动效、网络、更新、提示与行为）的标题、
 //! 简介、选项标签、操作按钮与搜索占位符，零堆分配，供渲染层与宿主设置壳直接消费。
 
+use std::collections::BTreeMap;
+
 use unbound_app::i18n::Locale;
+
+/// 纯数据多语种本地化文本值类型（必含英文回退，支持按 [`Locale`] 与自定义 BCP-47 标签扩展）。
+///
+/// 供设置模块标题、简介、侧栏分组头与设置项检索元数据作为单一事实源使用：
+/// - 英文回退文本（`en`）始终存在，确保任意缺失语种确定性回退至英文；
+/// - 可通过 [`Self::with`] 附加内置 [`Locale`] 译文，或通过 [`Self::with_tag`]
+///   附加任意额外 BCP-47 语种译文；
+/// - [`Self::resolve`] 按 [`Locale`] 返回译文（缺失或为空时回退至英文），
+///   [`Self::all_texts`] 按确定顺序迭代全部非空已注册文本（供多语种搜索引擎索引）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalizedText {
+    /// 英文回退文本（`en-US`）。
+    en: String,
+    /// 非英文内置语种译文映射（按 [`Locale`] 确定性排序）。
+    translations: BTreeMap<Locale, String>,
+    /// 额外自定义 BCP-47 标签译文映射（键统一规范化为小写连字符形式，如 `"fr-fr"`）。
+    extra_tags: BTreeMap<String, String>,
+}
+
+impl LocalizedText {
+    /// 创建仅含英文回退文本的 [`LocalizedText`]。
+    #[must_use]
+    pub fn new(en: impl Into<String>) -> Self {
+        Self {
+            en: en.into(),
+            translations: BTreeMap::new(),
+            extra_tags: BTreeMap::new(),
+        }
+    }
+
+    /// 创建包含英文与简体中文的双语 [`LocalizedText`] 便捷构造器。
+    #[must_use]
+    pub fn bilingual(en: impl Into<String>, zh_cn: impl Into<String>) -> Self {
+        Self::new(en).with(Locale::ZhCn, zh_cn)
+    }
+
+    /// 为指定内置 [`Locale`] 附加或覆盖译文。
+    #[must_use]
+    pub fn with(mut self, locale: Locale, text: impl Into<String>) -> Self {
+        let value = text.into();
+        if locale == Locale::EnUs {
+            self.en = value;
+        } else {
+            self.translations.insert(locale, value);
+        }
+        self
+    }
+
+    /// 为任意 BCP-47 语种标签附加或覆盖译文（如 `"fr-FR"`、`"de-DE"`）。
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl AsRef<str>, text: impl Into<String>) -> Self {
+        let normalized = normalize_bcp47_tag(tag.as_ref());
+        let value = text.into();
+        match normalized.as_str() {
+            "en-us" => self.en = value,
+            "zh-cn" => {
+                self.translations.insert(Locale::ZhCn, value);
+            }
+            "zh-tw" => {
+                self.translations.insert(Locale::ZhTw, value);
+            }
+            "ja-jp" => {
+                self.translations.insert(Locale::JaJp, value);
+            }
+            "ko-kr" => {
+                self.translations.insert(Locale::KoKr, value);
+            }
+            _ => {
+                if !normalized.is_empty() {
+                    self.extra_tags.insert(normalized, value);
+                }
+            }
+        }
+        self
+    }
+
+    /// 返回必选英文回退文本。
+    #[must_use]
+    pub fn en(&self) -> &str {
+        self.en.as_str()
+    }
+
+    /// 按 [`Locale`] 解析本地化文本；目标语种缺失或为空字符串时确定性回退至英文。
+    #[must_use]
+    pub fn resolve(&self, locale: Locale) -> &str {
+        if locale == Locale::EnUs {
+            return self.en.as_str();
+        }
+        self.translations
+            .get(&locale)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.en.as_str())
+    }
+
+    /// 按任意 BCP-47 语种标签解析本地化文本：
+    /// 先精确匹配自定义扩展标签，再回退至内置 [`Locale::from_tag`] 解析与英文回退。
+    #[must_use]
+    pub fn resolve_tag(&self, tag: &str) -> &str {
+        let normalized = normalize_bcp47_tag(tag);
+        if let Some(found) = self
+            .extra_tags
+            .get(&normalized)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return found;
+        }
+        self.resolve(Locale::from_tag(tag))
+    }
+
+    /// 按确定性顺序迭代全部非空已注册语种文本（英文 → 内置语种 → 额外 BCP-47 标签）。
+    pub fn all_texts(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.en.as_str())
+            .chain(self.translations.values().map(String::as_str))
+            .chain(self.extra_tags.values().map(String::as_str))
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 是否所有语种文本均为空。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.all_texts().next().is_none()
+    }
+}
+
+impl From<&str> for LocalizedText {
+    fn from(en: &str) -> Self {
+        Self::new(en)
+    }
+}
+
+impl From<String> for LocalizedText {
+    fn from(en: String) -> Self {
+        Self::new(en)
+    }
+}
+
+fn normalize_bcp47_tag(tag: &str) -> String {
+    tag.trim().to_ascii_lowercase().replace('_', "-")
+}
 
 /// 设置系统静态本地化文案集。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -15,6 +159,18 @@ pub struct SettingsStrings {
     pub search_placeholder: &'static str,
     /// 搜索无命中结果时的空态文案。
     pub search_no_results: &'static str,
+    /// 全页搜索结果视图主标题。
+    pub search_results_title: &'static str,
+    /// 搜索下拉浮层底部快捷键提示说明文案。
+    pub search_shortcut_footer_caption: &'static str,
+    /// 搜索下拉浮层二级快捷键列表弹窗标题。
+    pub search_shortcut_popover_title: &'static str,
+    /// 快捷键说明：上下切换命中项。
+    pub search_shortcut_navigate: &'static str,
+    /// 快捷键说明：打开当前高亮命中项。
+    pub search_shortcut_open: &'static str,
+    /// 快捷键说明：清空并收起搜索。
+    pub search_shortcut_clear: &'static str,
     /// 重置当前模块按钮标签。
     pub reset_module: &'static str,
     /// 重置全部设置按钮标签。
@@ -525,6 +681,12 @@ impl SettingsStrings {
         settings_title: "Settings",
         search_placeholder: "Find a setting",
         search_no_results: "No matching settings found",
+        search_results_title: "Search results",
+        search_shortcut_footer_caption: "Use arrow keys to navigate",
+        search_shortcut_popover_title: "Search shortcuts",
+        search_shortcut_navigate: "Move selection",
+        search_shortcut_open: "Open setting",
+        search_shortcut_clear: "Clear search",
         reset_module: "Reset section",
         reset_all: "Reset all defaults",
         back: "Back",
@@ -783,6 +945,12 @@ impl SettingsStrings {
         settings_title: "设置",
         search_placeholder: "查找设置",
         search_no_results: "未找到匹配的设置项",
+        search_results_title: "搜索结果",
+        search_shortcut_footer_caption: "使用方向键切换结果",
+        search_shortcut_popover_title: "搜索快捷键",
+        search_shortcut_navigate: "切换选中项",
+        search_shortcut_open: "打开设置项",
+        search_shortcut_clear: "清空搜索",
         reset_module: "重置本页",
         reset_all: "恢复全部默认设置",
         back: "返回",
@@ -1036,12 +1204,923 @@ impl SettingsStrings {
         prompts_devtools_btn_open: "打开 (F12)",
     };
 
+    /// 繁体中文（`zh-TW`）静态文案表。
+    pub const ZH_TW: Self = Self {
+        settings_title: "設定",
+        search_placeholder: "尋找設定",
+        search_no_results: "找不到相符的設定項目",
+        search_results_title: "搜尋結果",
+        search_shortcut_footer_caption: "使用方向鍵切換結果",
+        search_shortcut_popover_title: "搜尋快速鍵",
+        search_shortcut_navigate: "切換選取項目",
+        search_shortcut_open: "開啟設定項目",
+        search_shortcut_clear: "清除搜尋",
+        reset_module: "重設本頁",
+        reset_all: "還原全部預設值",
+        back: "返回",
+        system_default: "跟隨系統預設",
+        toggle_on: "開",
+        toggle_off: "關",
+
+        appearance_title: "外觀",
+        appearance_description: "主題模式、表面材質與強調色",
+        background_title: "背景",
+        background_description: "桌面後景材質、背景圖片、純色、投影片、動態視訊、背景模糊與可讀性薄紗",
+        display_title: "顯示與字型",
+        display_description: "介面縮放比例、介面字型、等寬字型與文字大小縮放",
+        language_title: "語言",
+        language_description: "介面顯示語言與地區格式偏好",
+        motion_title: "動效",
+        motion_description: "動畫速度倍率、減少動態效果與平滑捲動",
+        network_title: "網路",
+        network_description: "共用網路設定檔、Proxy 設定與 URL 鏡像加速規則",
+        updates_title: "更新",
+        updates_description: "檢查更新、增量差分下載、更新日誌與重新啟動交接",
+        prompts_behavior_title: "提示與行為",
+        prompts_behavior_description: "管理已記住的確認提示、主視窗關閉行為與 UI 偵錯工具原則",
+
+        theme_label: "應用程式主題",
+        theme_description: "選擇應用程式顯示的淺色、深色或系統主題模式",
+        theme_system: "使用系統設定",
+        theme_light: "淺色",
+        theme_dark: "深色",
+        theme_high_contrast: "高對比",
+        surface_style_label: "表面材質",
+        surface_style_description: "選擇卡片、側欄面板與浮層的表面材質風格",
+        surface_style_acrylic: "毛玻璃 (Acrylic)",
+        surface_style_solid: "不透明純色 (Solid)",
+        surface_style_translucent: "半透明薄紗 (Translucent)",
+        surface_style_flat: "極簡扁平 (Flat)",
+        accent_label: "強調色",
+        accent_system: "跟隨系統",
+        accent_manual: "手動",
+        accent_brand: "品牌預設",
+        accent_custom: "自訂色彩",
+        accent_recent: "最近使用的色彩",
+        accent_title_bar_label: "在標題列與視窗框線顯示強調色",
+        backdrop_label: "後景材質",
+        backdrop_description: "選擇視窗底層雲母、壓克力或純色後景材質",
+        backdrop_mica: "雲母 (Mica)",
+        backdrop_tabbed: "雲母替代 (Tabbed)",
+        backdrop_acrylic: "壓克力 (Acrylic)",
+        backdrop_none: "無（純色）",
+        backdrop_strength_label: "後景效果強度",
+        backdrop_strength_description: "調整雲母、Tabbed 或壓克力後景材質的透出強弱",
+        corner_label: "圓角系統",
+        corner_description: "調整全域圓角曲率預設、圓角尺度或超橢圓連續曲率",
+        corner_preset_sharp: "無圓角（直角）",
+        corner_preset_css_round: "標準圓角 (CSS n=2)",
+        corner_preset_xiaomi: "小米超橢圓 (n=3)",
+        corner_preset_ios: "iOS 連續圓角 (n=4.5)",
+        corner_preset_custom: "自訂",
+        corner_radius_scale_label: "圓角尺度",
+        corner_radius_scale_description: "縮放卡片、控制項與浮層的全域圓角半徑",
+        corner_scale_none: "無",
+        corner_scale_compact: "緊湊",
+        corner_scale_standard: "標準",
+        corner_scale_generous: "寬鬆",
+        corner_curvature_label: "連續曲率 (n)",
+        corner_curvature_note: "以超橢圓方程式 |x|^n + |y|^n = 1 繪製。作業系統原生視窗框線仍受限於離散 DWM 檔位（直角 / 小圓角 / 標準圓角）。",
+
+        background_mode_label: "個人化您的背景",
+        background_follow_desktop: "跟隨桌面",
+        background_follow_desktop_description: "與桌面桌布及雲母 / 壓克力後景材質同步",
+        background_no_picture_selected: "尚未選擇圖片",
+        background_no_album_folder_selected: "尚未選擇相簿資料夾",
+        background_no_video_selected: "尚未選擇視訊",
+        action_apply: "套用",
+        background_picture: "圖片",
+        background_solid_color: "純色",
+        background_slideshow: "投影片放映",
+        background_video: "視訊",
+        background_browse_picture: "瀏覽相片",
+        background_browse_folder: "瀏覽資料夾",
+        background_browse_video: "瀏覽視訊",
+        background_fit_label: "選擇契合方式",
+        background_fit_fill: "填滿",
+        background_fit_fit: "適合",
+        background_fit_stretch: "延展",
+        background_fit_tile: "並排",
+        background_fit_center: "置中",
+        background_fit_span: "跨螢幕",
+        background_blur_label: "背景模糊強度",
+        background_opacity_label: "背景不透明度",
+        background_scrim_label: "可讀性薄紗強度",
+        background_slideshow_interval_label: "圖片變更頻率",
+        background_slideshow_shuffle_label: "隨機播放圖片",
+
+        ui_scale_label: "介面縮放",
+        ui_font_label: "介面字型",
+        mono_font_label: "等寬字型",
+        font_scale_label: "文字縮放",
+
+        display_language_label: "顯示語言",
+
+        animation_speed_label: "動畫速度",
+        reduced_motion_label: "減少動態效果",
+        reduced_motion_system: "跟隨系統",
+        reduced_motion_on: "一律開啟",
+        reduced_motion_off: "一律關閉",
+        smooth_scrolling_label: "平滑捲動",
+
+        network_unsaved_banner: "目前網路設定有尚未儲存的變更",
+        network_btn_save: "儲存並套用",
+        network_btn_discard: "捨棄變更",
+        network_profile_label: "設定來源",
+        network_profile_shared: "共用網路設定檔",
+        network_profile_override: "本應用程式獨立覆寫",
+        network_btn_import: "匯入設定",
+        network_btn_export: "匯出設定",
+        network_proxy_section: "Proxy 設定",
+        network_proxy_mode_label: "Proxy 模式",
+        network_proxy_auto: "自動（系統 Proxy）",
+        network_proxy_manual: "手動設定",
+        network_proxy_direct: "直連（不使用 Proxy）",
+        network_proxy_detected_label: "已偵測系統 Proxy",
+        network_proxy_none_detected: "直連 / 未偵測到系統 Proxy",
+        network_proxy_redetect: "重新偵測",
+        network_proxy_protocol_label: "通訊協定",
+        network_proxy_host_label: "Proxy 主機",
+        network_proxy_port_label: "連接埠",
+        network_proxy_bypass_label: "略過清單",
+        network_proxy_timeout_label: "請求逾時",
+        network_btn_test_connectivity: "連線能力測試",
+        network_mirrors_section: "URL 鏡像重寫規則",
+        network_mirror_routing_label: "鏡像路由原則",
+        network_mirror_routing_desc: "依地區與延遲自動選取、僅直連原站或優先使用鏡像",
+        network_mirror_routing_auto: "自動（地區與測速）",
+        network_mirror_routing_direct: "僅直連原站",
+        network_mirror_routing_mirror_first: "鏡像優先",
+        network_mirrors_empty: "尚未設定鏡像規則，可新增常見來源範本或匯入規則。",
+        network_mirrors_add_skeleton: "新增常見來源範本",
+        network_mirrors_probe_all: "手動測速",
+        network_mirrors_sort_latency: "依延遲排序",
+        network_mirror_mode_prefix: "前綴封裝",
+        network_mirror_mode_host: "網域替換",
+        network_mirror_bypass_proxy: "鏡像略過 Proxy",
+        network_mirror_fallback: "失敗回退原站",
+        network_mirror_probe_one: "測速",
+        network_mirror_target_empty: "未設定目標鏡像網址",
+        network_mirror_move_up: "上移",
+        network_mirror_move_down: "下移",
+        network_mirror_remove: "移除",
+        network_mirrors_restore_builtin: "還原內建鏡像預設",
+        network_mirror_builtin_badge: "內建",
+        network_mirror_custom_badge: "自訂",
+        network_mirror_status_unreachable: "無法連線",
+        network_mirror_status_probing: "測速中...",
+        network_mirror_overview_label: "規則概覽",
+        network_mirror_hosts_any: "全部符合網域",
+        network_mirror_probe_detail_failed: "測速失敗",
+        network_mirror_mode_label: "重寫模式",
+        network_mirror_actions_label: "順序與操作",
+
+        updates_status_idle: "準備檢查更新",
+        updates_status_checking: "正在檢查更新...",
+        updates_status_up_to_date: "已是最新版本",
+        updates_status_available: "發現可用更新",
+        updates_status_downloading: "正在下載更新...",
+        updates_status_verifying: "正在驗證完整性與簽章...",
+        updates_status_staging: "正在準備更新暫存套件...",
+        updates_status_ready_restart: "已就緒，重新啟動以完成更新",
+        updates_status_failed: "更新檢查或下載失敗",
+        updates_status_cancelled: "已取消更新",
+        updates_status_managed: "由外部套件管理員託管",
+        updates_btn_check: "檢查更新",
+        updates_btn_download: "下載並安裝",
+        updates_btn_cancel: "取消",
+        updates_btn_restart_now: "立即重新啟動並更新",
+        updates_btn_retry: "重試",
+        updates_btn_open_network: "前往網路設定",
+        updates_current_version_label: "目前版本",
+        updates_last_checked_label: "上次檢查",
+        updates_never_checked: "從未",
+        updates_delta_title: "增量差分更新",
+        updates_delta_full_title: "完整安裝套件更新",
+        updates_release_notes_title: "更新內容",
+        updates_release_notes_subtitle: "檢視本次更新的變更摘要",
+        updates_release_notes_empty: "包含穩定性改進與錯誤修正。",
+        updates_uac_hint: "重新啟動套用更新時將要求系統管理員權限（UAC）。",
+        updates_readonly_hint: "目前安裝於唯讀或外部託管目錄中，已停用應用程式內更新。",
+        updates_more_options_section: "更多選項",
+        updates_channel_label: "發佈通道",
+        updates_channel_stable: "穩定版 (Stable)",
+        updates_channel_beta: "測試版 (Beta)",
+        updates_channel_nightly: "每日建置 (Nightly)",
+        updates_auto_check_label: "自動檢查更新",
+        updates_apply_on_exit_label: "結束應用程式時自動套用已就緒更新",
+        updates_status_paused: "下載已暫停",
+        updates_status_paused_hint: "已保留磁碟斷點，可隨時繼續下載",
+        updates_btn_pause: "暫停",
+        updates_btn_resume: "繼續下載",
+        updates_btn_retry_download: "繼續/重試下載",
+        updates_btn_retry_check: "重試檢查",
+        updates_progress_title: "正在下載更新",
+        updates_progress_paused_title: "更新下載已暫停",
+        updates_metric_speed: "速度",
+        updates_metric_eta: "預計剩餘",
+        updates_metric_mirror: "鏡像",
+        updates_mirror_direct: "直連原站",
+        updates_failed_retry_count: "重試次數",
+        updates_failed_can_resume_hint: "已保留斷點檔案，可直接繼續下載",
+        updates_manual_download_title: "手動下載引導",
+        updates_manual_download_subtitle: "複製或以瀏覽器開啟鏡像直連、原始直連與發佈頁連結",
+        updates_manual_download_empty: "請先檢查更新以取得可用的下載連結。",
+        updates_link_mirror_label: "鏡像直連",
+        updates_link_direct_label: "原始直連",
+        updates_link_release_page_label: "發佈頁連結",
+        updates_btn_copy_link: "複製連結",
+        updates_btn_open_link: "於瀏覽器開啟",
+        updates_local_package_title: "從本機安裝套件更新",
+        updates_local_package_subtitle: "匯入本機 .zip 或 .tar.gz / .tgz 封存檔以離線驗證並暫存",
+        updates_local_package_path_placeholder: "選擇或貼上本機 .zip / .tar.gz / .tgz 套件路徑...",
+        updates_local_package_browse_tooltip: "瀏覽本機套件...",
+        updates_local_package_sha256_placeholder: "選填 SHA-256 校驗碼",
+        updates_btn_verify_install: "驗證並安裝",
+        updates_local_unverified_title: "本機手動匯入（未驗證遠端雜湊）",
+        updates_local_unverified_desc: "封存檔結構已通過安全檢查，但未提供遠端或手動 SHA-256 參考雜湊，請確認來源可信後再重新啟動更新。",
+
+        prompts_section_remembered_title: "已記住的提示決策",
+        prompts_section_remembered_subtitle: "檢視、變更或移除於確認對話方塊中記住的「不再詢問」選擇",
+        prompts_empty_state: "尚無已記住的提示決策",
+        prompts_action_ask_every_time: "每次詢問（移除記憶）",
+        prompts_btn_clear_one: "清除",
+        prompts_btn_clear_all: "清除全部決策",
+        prompts_badge_session_only: "僅本次工作階段",
+        prompts_badge_unregistered: "未註冊的舊有鍵值",
+        prompts_section_behavior_title: "視窗與偵錯行為",
+        prompts_window_close_label: "關閉主視窗行為",
+        prompts_window_close_description: "選擇關閉主視窗時的預設行為",
+        prompts_window_close_ask: "每次詢問",
+        prompts_window_close_minimize_to_tray: "最小化至系統匣",
+        prompts_window_close_exit: "結束應用程式",
+        prompts_devtools_label: "UI 偵錯工具 (DevTools)",
+        prompts_devtools_description: "控制 F12 快速鍵與右鍵檢查工具的啟用原則",
+        prompts_devtools_enabled: "完整啟用",
+        prompts_devtools_hotkey_only: "僅快速鍵啟用 (F12)",
+        prompts_devtools_disabled: "停用",
+        prompts_devtools_btn_open: "開啟 (F12)",
+    };
+
+    /// 日语（`ja-JP`）静态文案表。
+    pub const JA: Self = Self {
+        settings_title: "設定",
+        search_placeholder: "設定の検索",
+        search_no_results: "一致する設定が見つかりません",
+        search_results_title: "検索結果",
+        search_shortcut_footer_caption: "矢印キーで候補を選択",
+        search_shortcut_popover_title: "検索ショートカット",
+        search_shortcut_navigate: "選択を移動",
+        search_shortcut_open: "設定を開く",
+        search_shortcut_clear: "検索をクリア",
+        reset_module: "このセクションをリセット",
+        reset_all: "すべての既定値を復元",
+        back: "戻る",
+        system_default: "システム既定",
+        toggle_on: "オン",
+        toggle_off: "オフ",
+
+        appearance_title: "外観",
+        appearance_description: "テーマモード、サーフェスマテリアル、アクセントカラー",
+        background_title: "背景",
+        background_description: "デスクトップ背景マテリアル、画像、単色、スライドショー、動画、ぼかし、スクリム",
+        display_title: "表示とフォント",
+        display_description: "UI スケール、インターフェースフォント、等幅フォント、文字サイズ",
+        language_title: "言語",
+        language_description: "表示言語と地域フォーマットの設定",
+        motion_title: "モーション",
+        motion_description: "アニメーション速度、視差効果の軽減、スムーズスクロール",
+        network_title: "ネットワーク",
+        network_description: "共有ネットワークプロファイル、プロキシ設定、URL ミラー高速化ルール",
+        updates_title: "更新",
+        updates_description: "更新の確認、差分ダウンロード、リリースノート、再起動による適用",
+        prompts_behavior_title: "確認と動作",
+        prompts_behavior_description: "記憶済みの確認ダイアログ、ウィンドウを閉じる動作、UI DevTools ポリシー",
+
+        theme_label: "アプリテーマ",
+        theme_description: "アプリに表示するテーマモードを選択します",
+        theme_system: "システム設定を使用",
+        theme_light: "ライト",
+        theme_dark: "ダーク",
+        theme_high_contrast: "ハイコントラスト",
+        surface_style_label: "サーフェスマテリアル",
+        surface_style_description: "カード、パネル、オーバーレイの質感を選択します",
+        surface_style_acrylic: "アクリル (すりガラス)",
+        surface_style_solid: "ソリッド (不透明)",
+        surface_style_translucent: "半透明 (Translucent)",
+        surface_style_flat: "フラット (Flat)",
+        accent_label: "アクセントカラー",
+        accent_system: "システムに従う",
+        accent_manual: "手動",
+        accent_brand: "ブランドプリセット",
+        accent_custom: "カスタムカラー",
+        accent_recent: "最近使用した色",
+        accent_title_bar_label: "タイトルバーとウィンドウ境界線にアクセントカラーを表示",
+        backdrop_label: "背景マテリアル",
+        backdrop_description: "ウィンドウの背景マテリアルを選択します",
+        backdrop_mica: "Mica",
+        backdrop_tabbed: "Mica Alt (Tabbed)",
+        backdrop_acrylic: "Acrylic",
+        backdrop_none: "なし (単色)",
+        backdrop_strength_label: "背景マテリアルの強さ",
+        backdrop_strength_description: "Mica、Tabbed、Acrylic 背景マテリアルのブレンド強度を調整します",
+        corner_label: "角丸システム",
+        corner_description: "全体の角丸プリセット、半径スケール、スーパー楕円曲率を調整します",
+        corner_preset_sharp: "なし (直角)",
+        corner_preset_css_round: "標準 (CSS n=2)",
+        corner_preset_xiaomi: "Xiaomi スーパー楕円 (n=3)",
+        corner_preset_ios: "iOS 連続角丸 (n=4.5)",
+        corner_preset_custom: "カスタム",
+        corner_radius_scale_label: "角丸スケール",
+        corner_radius_scale_description: "カード、コントロール、オーバーレイの角丸半径を拡大縮小します",
+        corner_scale_none: "なし",
+        corner_scale_compact: "コンパクト",
+        corner_scale_standard: "標準",
+        corner_scale_generous: "大きめ",
+        corner_curvature_label: "スーパー楕円曲率 (n)",
+        corner_curvature_note: "スーパー楕円 |x|^n + |y|^n = 1 で描画されます。OS ネイティブウィンドウ枠は DWM の離散段階（直角 / 小 / 標準）に制限されます。",
+
+        background_mode_label: "背景をカスタマイズ",
+        background_follow_desktop: "デスクトップに従う",
+        background_follow_desktop_description: "デスクトップ壁紙および Mica / Acrylic 背景マテリアルと同期します",
+        background_no_picture_selected: "画像が選択されていません",
+        background_no_album_folder_selected: "アルバムフォルダーが選択されていません",
+        background_no_video_selected: "動画が選択されていません",
+        action_apply: "適用",
+        background_picture: "画像",
+        background_solid_color: "単色",
+        background_slideshow: "スライドショー",
+        background_video: "動画",
+        background_browse_picture: "写真を参照",
+        background_browse_folder: "フォルダーを参照",
+        background_browse_video: "動画を参照",
+        background_fit_label: "調整方法を選択",
+        background_fit_fill: "ページ幅に合わせる",
+        background_fit_fit: "ページに合わせる",
+        background_fit_stretch: "拡大して表示",
+        background_fit_tile: "並べて表示",
+        background_fit_center: "中央に表示",
+        background_fit_span: "スパン",
+        background_blur_label: "背景のぼかし",
+        background_opacity_label: "背景の不透明度",
+        background_scrim_label: "可読性スクリム",
+        background_slideshow_interval_label: "画像の切り替え間隔",
+        background_slideshow_shuffle_label: "画像をシャッフル再生",
+
+        ui_scale_label: "UI スケール",
+        ui_font_label: "インターフェースフォント",
+        mono_font_label: "等幅フォント",
+        font_scale_label: "文字スケール",
+
+        display_language_label: "表示言語",
+
+        animation_speed_label: "アニメーション速度",
+        reduced_motion_label: "視差効果を減らす",
+        reduced_motion_system: "システムに従う",
+        reduced_motion_on: "常にオン",
+        reduced_motion_off: "常にオフ",
+        smooth_scrolling_label: "スムーズスクロール",
+
+        network_unsaved_banner: "未保存のネットワーク変更があります",
+        network_btn_save: "保存して適用",
+        network_btn_discard: "破棄",
+        network_profile_label: "構成ソース",
+        network_profile_shared: "共有プロファイル",
+        network_profile_override: "アプリ個別上書き",
+        network_btn_import: "インポート",
+        network_btn_export: "エクスポート",
+        network_proxy_section: "プロキシ設定",
+        network_proxy_mode_label: "プロキシモード",
+        network_proxy_auto: "自動 (システム)",
+        network_proxy_manual: "手動",
+        network_proxy_direct: "直接接続 (プロキシなし)",
+        network_proxy_detected_label: "検出されたシステムプロキシ",
+        network_proxy_none_detected: "直接接続 / 未検出",
+        network_proxy_redetect: "再検出",
+        network_proxy_protocol_label: "プロトコル",
+        network_proxy_host_label: "プロキシホスト",
+        network_proxy_port_label: "ポート",
+        network_proxy_bypass_label: "バイパスリスト",
+        network_proxy_timeout_label: "リクエストタイムアウト",
+        network_btn_test_connectivity: "接続テスト",
+        network_mirrors_section: "URL ミラー書き換えルール",
+        network_mirror_routing_label: "ミラールーティングポリシー",
+        network_mirror_routing_desc: "地域とレイテンシによる自動選択、直接接続のみ、またはミラー優先を制御します",
+        network_mirror_routing_auto: "自動 (地域と速度)",
+        network_mirror_routing_direct: "直接接続のみ (オリジン)",
+        network_mirror_routing_mirror_first: "ミラー優先",
+        network_mirrors_empty: "ミラールールが設定されていません。一般的なソース雛形を追加するかルールをインポートしてください。",
+        network_mirrors_add_skeleton: "一般的なソース雛形を追加",
+        network_mirrors_probe_all: "レイテンシ計測",
+        network_mirrors_sort_latency: "レイテンシ順に並べ替え",
+        network_mirror_mode_prefix: "プレフィックス付与",
+        network_mirror_mode_host: "ホスト置換",
+        network_mirror_bypass_proxy: "プロキシをバイパス",
+        network_mirror_fallback: "失敗時はオリジンへフォールバック",
+        network_mirror_probe_one: "計測",
+        network_mirror_target_empty: "対象ミラー URL 未設定",
+        network_mirror_move_up: "上へ",
+        network_mirror_move_down: "下へ",
+        network_mirror_remove: "削除",
+        network_mirrors_restore_builtin: "組み込みプリセットを復元",
+        network_mirror_builtin_badge: "組み込み",
+        network_mirror_custom_badge: "カスタム",
+        network_mirror_status_unreachable: "到達不可",
+        network_mirror_status_probing: "計測中...",
+        network_mirror_overview_label: "ルール概要",
+        network_mirror_hosts_any: "すべての一致ホスト",
+        network_mirror_probe_detail_failed: "計測失敗",
+        network_mirror_mode_label: "書き換えモード",
+        network_mirror_actions_label: "順序と操作",
+
+        updates_status_idle: "更新を確認できます",
+        updates_status_checking: "更新を確認しています...",
+        updates_status_up_to_date: "最新の状態です",
+        updates_status_available: "利用可能な更新があります",
+        updates_status_downloading: "更新をダウンロードしています...",
+        updates_status_verifying: "整合性と署名を検証しています...",
+        updates_status_staging: "更新パッケージを準備しています...",
+        updates_status_ready_restart: "再起動して更新する準備ができました",
+        updates_status_failed: "更新に失敗しました",
+        updates_status_cancelled: "更新をキャンセルしました",
+        updates_status_managed: "外部パッケージマネージャー管理",
+        updates_btn_check: "更新を確認",
+        updates_btn_download: "ダウンロードしてインストール",
+        updates_btn_cancel: "キャンセル",
+        updates_btn_restart_now: "今すぐ再起動",
+        updates_btn_retry: "再試行",
+        updates_btn_open_network: "ネットワーク設定を開く",
+        updates_current_version_label: "現在のバージョン",
+        updates_last_checked_label: "最終確認",
+        updates_never_checked: "未確認",
+        updates_delta_title: "差分アップデート",
+        updates_delta_full_title: "フルパッケージアップデート",
+        updates_release_notes_title: "新機能・変更点",
+        updates_release_notes_subtitle: "リリースノートを表示",
+        updates_release_notes_empty: "安定性の向上と不具合の修正が含まれます。",
+        updates_uac_hint: "再起動時に管理者権限 (UAC) の許可が求められます。",
+        updates_readonly_hint: "読み取り専用または外部管理フォルダーにインストールされているため、アプリ内更新は無効です。",
+        updates_more_options_section: "その他のオプション",
+        updates_channel_label: "リリースチャネル",
+        updates_channel_stable: "安定版 (Stable)",
+        updates_channel_beta: "ベータ版 (Beta)",
+        updates_channel_nightly: "ナイトリー (Nightly)",
+        updates_auto_check_label: "更新を自動的に確認する",
+        updates_apply_on_exit_label: "アプリ終了時に準備済みの更新を適用する",
+        updates_status_paused: "ダウンロードを一時停止しました",
+        updates_status_paused_hint: "途中までダウンロードしたデータは保存されており、再開できます",
+        updates_btn_pause: "一時停止",
+        updates_btn_resume: "ダウンロードを再開",
+        updates_btn_retry_download: "再開 / 再試行",
+        updates_btn_retry_check: "確認を再試行",
+        updates_progress_title: "更新をダウンロード中",
+        updates_progress_paused_title: "更新のダウンロードを一時停止中",
+        updates_metric_speed: "速度",
+        updates_metric_eta: "残り時間",
+        updates_metric_mirror: "ミラー",
+        updates_mirror_direct: "直接接続",
+        updates_failed_retry_count: "再試行回数",
+        updates_failed_can_resume_hint: "再開用の部分ダウンロードを保持しています",
+        updates_manual_download_title: "手動ダウンロード",
+        updates_manual_download_subtitle: "直接ダウンロードリンクやリリースページをコピーまたはブラウザーで開きます",
+        updates_manual_download_empty: "ダウンロードリンクを取得するには、先に更新を確認してください。",
+        updates_link_mirror_label: "ミラー直リンク",
+        updates_link_direct_label: "オリジナル直リンク",
+        updates_link_release_page_label: "リリースページ",
+        updates_btn_copy_link: "リンクをコピー",
+        updates_btn_open_link: "ブラウザーで開く",
+        updates_local_package_title: "ローカルパッケージから更新",
+        updates_local_package_subtitle: "ローカルの .zip または .tar.gz / .tgz アーカイブをオフラインで検証・準備します",
+        updates_local_package_path_placeholder: ".zip / .tar.gz / .tgz パッケージのパスを選択または貼り付け...",
+        updates_local_package_browse_tooltip: "ローカルパッケージを参照...",
+        updates_local_package_sha256_placeholder: "任意の SHA-256 チェックサム",
+        updates_btn_verify_install: "検証してインストール",
+        updates_local_unverified_title: "ローカル手動インポート (リモートハッシュ未検証)",
+        updates_local_unverified_desc: "アーカイブ構造の安全性チェックは通過しましたが、リモートまたは手動の SHA-256 参照値が指定されていません。",
+
+        prompts_section_remembered_title: "記憶済みの確認設定",
+        prompts_section_remembered_subtitle: "「次回から表示しない」で記憶された確認ダイアログの選択を確認・変更・削除します",
+        prompts_empty_state: "記憶済みの確認設定はありません",
+        prompts_action_ask_every_time: "毎回確認する (記憶を解除)",
+        prompts_btn_clear_one: "クリア",
+        prompts_btn_clear_all: "すべてクリア",
+        prompts_badge_session_only: "このセッションのみ",
+        prompts_badge_unregistered: "未登録の旧キー",
+        prompts_section_behavior_title: "ウィンドウとデバッグの動作",
+        prompts_window_close_label: "ウィンドウを閉じる動作",
+        prompts_window_close_description: "メインウィンドウを閉じたときの動作を選択します",
+        prompts_window_close_ask: "毎回確認する",
+        prompts_window_close_minimize_to_tray: "トレイに最小化",
+        prompts_window_close_exit: "アプリを終了",
+        prompts_devtools_label: "UI DevTools",
+        prompts_devtools_description: "F12 ショートカットとコンテキストメニューの検査ツールを制御します",
+        prompts_devtools_enabled: "有効",
+        prompts_devtools_hotkey_only: "ホットキーのみ (F12)",
+        prompts_devtools_disabled: "無効",
+        prompts_devtools_btn_open: "開く (F12)",
+    };
+
+    /// 韩语（`ko-KR`）静态文案表。
+    pub const KO: Self = Self {
+        settings_title: "설정",
+        search_placeholder: "설정 찾기",
+        search_no_results: "일치하는 설정을 찾을 수 없습니다",
+        search_results_title: "검색 결과",
+        search_shortcut_footer_caption: "방향키로 결과 이동",
+        search_shortcut_popover_title: "검색 단축키",
+        search_shortcut_navigate: "선택 이동",
+        search_shortcut_open: "설정 열기",
+        search_shortcut_clear: "검색 지우기",
+        reset_module: "섹션 초기화",
+        reset_all: "모든 기본값 복원",
+        back: "뒤로",
+        system_default: "시스템 기본값",
+        toggle_on: "켬",
+        toggle_off: "끔",
+
+        appearance_title: "모양",
+        appearance_description: "테마 모드, 표면 재질 및 강조 색",
+        background_title: "배경",
+        background_description: "데스크톱 배경 재질, 사진, 단색, 슬라이드 쇼, 비디오, 흐림 및 스크림",
+        display_title: "디스플레이 및 글꼴",
+        display_description: "인터페이스 배율, UI 글꼴, 고정폭 글꼴 및 텍스트 크기",
+        language_title: "언어",
+        language_description: "표시 언어 및 지역 서식 기본 설정",
+        motion_title: "모션",
+        motion_description: "애니메이션 속도, 동작 줄이기 접근성 및 부드러운 스크롤",
+        network_title: "네트워크",
+        network_description: "공유 네트워크 프로필, 프록시 구성 및 URL 미러 가속 규칙",
+        updates_title: "업데이트",
+        updates_description: "업데이트 확인, 증분 델타 다운로드, 릴리스 정보 및 재시작 적용",
+        prompts_behavior_title: "프롬프트 및 동작",
+        prompts_behavior_description: "기억된 확인 프롬프트, 창 닫기 동작 및 UI DevTools 정책",
+
+        theme_label: "앱 테마",
+        theme_description: "이 앱에 표시할 모드를 선택합니다",
+        theme_system: "시스템 설정 사용",
+        theme_light: "라이트",
+        theme_dark: "다크",
+        theme_high_contrast: "고대비",
+        surface_style_label: "표면 재질",
+        surface_style_description: "카드, 패널 및 오버레이의 렌더링 재질을 선택합니다",
+        surface_style_acrylic: "아크릴 (반투명 흐림)",
+        surface_style_solid: "단색 (Solid)",
+        surface_style_translucent: "반투명 (Translucent)",
+        surface_style_flat: "플랫 (Flat)",
+        accent_label: "강조 색",
+        accent_system: "시스템 따르기",
+        accent_manual: "수동",
+        accent_brand: "브랜드 프리셋",
+        accent_custom: "사용자 지정 색",
+        accent_recent: "최근 사용한 색",
+        accent_title_bar_label: "제목 표시줄 및 창 테두리에 강조 색 표시",
+        backdrop_label: "배경 재질",
+        backdrop_description: "창 배경 재질을 선택합니다",
+        backdrop_mica: "Mica",
+        backdrop_tabbed: "Mica Alt (Tabbed)",
+        backdrop_acrylic: "Acrylic",
+        backdrop_none: "없음 (단색)",
+        backdrop_strength_label: "배경 재질 강도",
+        backdrop_strength_description: "Mica, Tabbed 또는 Acrylic 배경 재질의 혼합 강도를 조절합니다",
+        corner_label: "모서리 시스템",
+        corner_description: "전역 모서리 곡선 프리셋, 반경 배율 또는 초타원 곡률을 조정합니다",
+        corner_preset_sharp: "없음 (직각)",
+        corner_preset_css_round: "표준 (CSS n=2)",
+        corner_preset_xiaomi: "Xiaomi 초타원 (n=3)",
+        corner_preset_ios: "iOS 연속 모서리 (n=4.5)",
+        corner_preset_custom: "사용자 지정",
+        corner_radius_scale_label: "모서리 반경 배율",
+        corner_radius_scale_description: "카드, 컨트롤 및 오버레이의 모서리 반경을 조정합니다",
+        corner_scale_none: "없음",
+        corner_scale_compact: "좁게",
+        corner_scale_standard: "표준",
+        corner_scale_generous: "넓게",
+        corner_curvature_label: "초타원 곡률 (n)",
+        corner_curvature_note: "초타원 |x|^n + |y|^n = 1 수식으로 렌더링됩니다. 네이티브 OS 창 테두리는 이산 DWM 단계(직각 / 작게 / 둥글게)로 제한됩니다.",
+
+        background_mode_label: "배경 개인 설정",
+        background_follow_desktop: "데스크톱 따르기",
+        background_follow_desktop_description: "데스크톱 배경 화면 및 Mica / Acrylic 배경 재질과 동기화합니다",
+        background_no_picture_selected: "선택된 사진 없음",
+        background_no_album_folder_selected: "선택된 앨범 폴더 없음",
+        background_no_video_selected: "선택된 비디오 없음",
+        action_apply: "적용",
+        background_picture: "사진",
+        background_solid_color: "단색",
+        background_slideshow: "슬라이드 쇼",
+        background_video: "비디오",
+        background_browse_picture: "사진 찾아보기",
+        background_browse_folder: "폴더 찾아보기",
+        background_browse_video: "비디오 찾아보기",
+        background_fit_label: "맞춤 선택",
+        background_fit_fill: "채우기",
+        background_fit_fit: "맞춤",
+        background_fit_stretch: "확대",
+        background_fit_tile: "바둑판식 배열",
+        background_fit_center: "가운데",
+        background_fit_span: "스팬",
+        background_blur_label: "배경 흐림",
+        background_opacity_label: "배경 불투명도",
+        background_scrim_label: "가독성 스크림",
+        background_slideshow_interval_label: "사진 변경 주기",
+        background_slideshow_shuffle_label: "사진 순서 섞기",
+
+        ui_scale_label: "UI 배율",
+        ui_font_label: "인터페이스 글꼴",
+        mono_font_label: "고정폭 글꼴",
+        font_scale_label: "텍스트 배율",
+
+        display_language_label: "표시 언어",
+
+        animation_speed_label: "애니메이션 속도",
+        reduced_motion_label: "동작 줄이기",
+        reduced_motion_system: "시스템 따르기",
+        reduced_motion_on: "항상 켬",
+        reduced_motion_off: "항상 끔",
+        smooth_scrolling_label: "부드러운 스크롤",
+
+        network_unsaved_banner: "저장되지 않은 네트워크 변경 사항이 있습니다",
+        network_btn_save: "저장 및 적용",
+        network_btn_discard: "취소",
+        network_profile_label: "구성 소스",
+        network_profile_shared: "공유 프로필",
+        network_profile_override: "앱 개별 재정의",
+        network_btn_import: "가져오기",
+        network_btn_export: "내보내기",
+        network_proxy_section: "프록시 구성",
+        network_proxy_mode_label: "프록시 모드",
+        network_proxy_auto: "자동 (시스템)",
+        network_proxy_manual: "수동",
+        network_proxy_direct: "직접 연결 (프록시 없음)",
+        network_proxy_detected_label: "감지된 시스템 프록시",
+        network_proxy_none_detected: "직접 연결 / 감지 안 됨",
+        network_proxy_redetect: "다시 감지",
+        network_proxy_protocol_label: "프로토콜",
+        network_proxy_host_label: "프록시 호스트",
+        network_proxy_port_label: "포트",
+        network_proxy_bypass_label: "우회 목록",
+        network_proxy_timeout_label: "요청 시간 제한",
+        network_btn_test_connectivity: "연결 테스트",
+        network_mirrors_section: "URL 미러 재작성 규칙",
+        network_mirror_routing_label: "미러 라우팅 정책",
+        network_mirror_routing_desc: "지역 및 지연 시간 기반 자동 선택, 직접 연결만 사용 또는 미러 우선 선택",
+        network_mirror_routing_auto: "자동 (지역 및 속도)",
+        network_mirror_routing_direct: "직접 연결만 (원본)",
+        network_mirror_routing_mirror_first: "미러 우선",
+        network_mirrors_empty: "구성된 미러 규칙이 없습니다. 일반 소스 템플릿을 추가하거나 규칙을 가져오세요.",
+        network_mirrors_add_skeleton: "일반 소스 템플릿 추가",
+        network_mirrors_probe_all: "지연 시간 측정",
+        network_mirrors_sort_latency: "지연 시간순 정렬",
+        network_mirror_mode_prefix: "접두사 감싸기",
+        network_mirror_mode_host: "호스트 교체",
+        network_mirror_bypass_proxy: "프록시 우회",
+        network_mirror_fallback: "실패 시 원본으로 폴백",
+        network_mirror_probe_one: "측정",
+        network_mirror_target_empty: "대상 미러 URL 미설정",
+        network_mirror_move_up: "위로",
+        network_mirror_move_down: "아래로",
+        network_mirror_remove: "제거",
+        network_mirrors_restore_builtin: "기본 미러 프리셋 복원",
+        network_mirror_builtin_badge: "기본 제공",
+        network_mirror_custom_badge: "사용자 지정",
+        network_mirror_status_unreachable: "연결 불가",
+        network_mirror_status_probing: "측정 중...",
+        network_mirror_overview_label: "규칙 개요",
+        network_mirror_hosts_any: "일치하는 모든 호스트",
+        network_mirror_probe_detail_failed: "측정 실패",
+        network_mirror_mode_label: "재작성 모드",
+        network_mirror_actions_label: "순서 및 작업",
+
+        updates_status_idle: "업데이트 확인할 준비가 되었습니다",
+        updates_status_checking: "업데이트 확인 중...",
+        updates_status_up_to_date: "최신 상태입니다",
+        updates_status_available: "사용 가능한 업데이트가 있습니다",
+        updates_status_downloading: "업데이트 다운로드 중...",
+        updates_status_verifying: "무결성 및 서명 확인 중...",
+        updates_status_staging: "업데이트 패키지 준비 중...",
+        updates_status_ready_restart: "재시작하여 업데이트할 준비가 되었습니다",
+        updates_status_failed: "업데이트 실패",
+        updates_status_cancelled: "업데이트 취소됨",
+        updates_status_managed: "외부 패키지 관리자 관리",
+        updates_btn_check: "업데이트 확인",
+        updates_btn_download: "다운로드 및 설치",
+        updates_btn_cancel: "취소",
+        updates_btn_restart_now: "지금 다시 시작",
+        updates_btn_retry: "다시 시도",
+        updates_btn_open_network: "네트워크 설정으로 이동",
+        updates_current_version_label: "현재 버전",
+        updates_last_checked_label: "마지막 확인",
+        updates_never_checked: "없음",
+        updates_delta_title: "증분 델타 업데이트",
+        updates_delta_full_title: "전체 패키지 업데이트",
+        updates_release_notes_title: "새로운 기능",
+        updates_release_notes_subtitle: "릴리스 정보 보기",
+        updates_release_notes_empty: "안정성 개선 및 버그 수정이 포함되어 있습니다.",
+        updates_uac_hint: "다시 시작할 때 관리자 권한(UAC)이 요청됩니다.",
+        updates_readonly_hint: "읽기 전용 또는 외부 관리 디렉터리에 설치되어 앱 내 업데이트가 비활성화되었습니다.",
+        updates_more_options_section: "추가 옵션",
+        updates_channel_label: "릴리스 채널",
+        updates_channel_stable: "안정판 (Stable)",
+        updates_channel_beta: "베타 (Beta)",
+        updates_channel_nightly: "나이틀리 (Nightly)",
+        updates_auto_check_label: "자동으로 업데이트 확인",
+        updates_apply_on_exit_label: "앱 종료 시 준비된 업데이트 적용",
+        updates_status_paused: "다운로드 일시 중지됨",
+        updates_status_paused_hint: "부분 다운로드가 디스크에 저장되어 언제든 재개할 수 있습니다",
+        updates_btn_pause: "일시 중지",
+        updates_btn_resume: "다운로드 재개",
+        updates_btn_retry_download: "재개 / 다시 시도",
+        updates_btn_retry_check: "다시 확인",
+        updates_progress_title: "업데이트 다운로드 중",
+        updates_progress_paused_title: "업데이트 다운로드 일시 중지됨",
+        updates_metric_speed: "속도",
+        updates_metric_eta: "남은 시간",
+        updates_metric_mirror: "미러",
+        updates_mirror_direct: "직접 연결",
+        updates_failed_retry_count: "재시도 횟수",
+        updates_failed_can_resume_hint: "재개를 위해 부분 다운로드가 보존되었습니다",
+        updates_manual_download_title: "수동 다운로드",
+        updates_manual_download_subtitle: "직접 다운로드 링크 및 릴리스 페이지를 복사하거나 브라우저에서 엽니다",
+        updates_manual_download_empty: "다운로드 링크를 가져오려면 먼저 업데이트를 확인하세요.",
+        updates_link_mirror_label: "미러 직접 링크",
+        updates_link_direct_label: "원본 직접 링크",
+        updates_link_release_page_label: "릴리스 페이지",
+        updates_btn_copy_link: "링크 복사",
+        updates_btn_open_link: "브라우저에서 열기",
+        updates_local_package_title: "로컬 패키지에서 업데이트",
+        updates_local_package_subtitle: "오프라인 검증 및 스테이징을 위해 .zip 또는 .tar.gz / .tgz 아카이브 가져오기",
+        updates_local_package_path_placeholder: ".zip / .tar.gz / .tgz 패키지 경로를 선택하거나 붙여넣기...",
+        updates_local_package_browse_tooltip: "로컬 패키지 찾아보기...",
+        updates_local_package_sha256_placeholder: "선택적 SHA-256 체크섬",
+        updates_btn_verify_install: "검증 및 설치",
+        updates_local_unverified_title: "로컬 수동 가져오기 (원격 해시 미검증)",
+        updates_local_unverified_desc: "아카이브 구조는 안전 검사를 통과했으나 원격 또는 수동 SHA-256 참조 값이 제공되지 않았습니다.",
+
+        prompts_section_remembered_title: "기억된 프롬프트 결정",
+        prompts_section_remembered_subtitle: "기억된 '다시 묻지 않음' 대화 상자 선택을 검토, 변경 또는 제거합니다",
+        prompts_empty_state: "기억된 프롬프트 결정이 없습니다",
+        prompts_action_ask_every_time: "매번 묻기 (기억 제거)",
+        prompts_btn_clear_one: "지우기",
+        prompts_btn_clear_all: "모든 결정 지우기",
+        prompts_badge_session_only: "이번 세션만",
+        prompts_badge_unregistered: "등록되지 않은 이전 키",
+        prompts_section_behavior_title: "창 및 디버그 동작",
+        prompts_window_close_label: "창 닫기 동작",
+        prompts_window_close_description: "기본 창을 닫을 때 수행할 동작을 선택합니다",
+        prompts_window_close_ask: "매번 묻기",
+        prompts_window_close_minimize_to_tray: "트레이로 최소화",
+        prompts_window_close_exit: "앱 종료",
+        prompts_devtools_label: "UI DevTools",
+        prompts_devtools_description: "F12 단축키 및 컨텍스트 메뉴 검사 도구를 제어합니다",
+        prompts_devtools_enabled: "사용",
+        prompts_devtools_hotkey_only: "단축키만 사용 (F12)",
+        prompts_devtools_disabled: "사용 안 함",
+        prompts_devtools_btn_open: "열기 (F12)",
+    };
+
     /// 按当前 [`Locale`] 返回对应的静态文案表。
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
         match locale {
             Locale::EnUs => Self::EN,
             Locale::ZhCn => Self::ZH,
+            Locale::ZhTw => Self::ZH_TW,
+            Locale::JaJp => Self::JA,
+            Locale::KoKr => Self::KO,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_text_resolves_locales_and_falls_back_to_english() {
+        let bilingual = LocalizedText::bilingual("Appearance", "外观");
+        assert_eq!(bilingual.en(), "Appearance");
+        assert_eq!(bilingual.resolve(Locale::EnUs), "Appearance");
+        assert_eq!(bilingual.resolve(Locale::ZhCn), "外观");
+        assert_eq!(bilingual.resolve(Locale::ZhTw), "Appearance");
+        assert_eq!(bilingual.resolve(Locale::JaJp), "Appearance");
+        assert_eq!(bilingual.resolve(Locale::KoKr), "Appearance");
+
+        let full = bilingual
+            .with(Locale::ZhTw, "外觀")
+            .with(Locale::JaJp, "外観")
+            .with(Locale::KoKr, "모양");
+        assert_eq!(full.resolve(Locale::ZhTw), "外觀");
+        assert_eq!(full.resolve(Locale::JaJp), "外観");
+        assert_eq!(full.resolve(Locale::KoKr), "모양");
+
+        // 空译文自动回退至英文
+        let empty_override = LocalizedText::new("Network").with(Locale::JaJp, "");
+        assert_eq!(empty_override.resolve(Locale::JaJp), "Network");
+    }
+
+    #[test]
+    fn localized_text_supports_extra_bcp47_tags_and_all_texts() {
+        let text = LocalizedText::bilingual("Language", "语言")
+            .with_tag("fr_FR", "Langue")
+            .with_tag("zh-TW", "語言");
+
+        assert_eq!(text.resolve_tag("fr-FR"), "Langue");
+        assert_eq!(text.resolve_tag("FR_fr"), "Langue");
+        assert_eq!(text.resolve_tag("zh-TW"), "語言");
+        assert_eq!(text.resolve_tag("zh-HK"), "語言");
+        assert_eq!(text.resolve_tag("de-DE"), "Language");
+
+        let all: Vec<&str> = text.all_texts().collect();
+        assert_eq!(all, vec!["Language", "语言", "語言", "Langue"]);
+        assert!(!text.is_empty());
+        assert!(LocalizedText::default().is_empty());
+    }
+
+    #[test]
+    fn settings_strings_covers_all_five_locales_with_non_empty_fields() {
+        for locale in Locale::ALL {
+            let s = SettingsStrings::for_locale(locale);
+            let samples = [
+                s.settings_title,
+                s.search_placeholder,
+                s.search_no_results,
+                s.search_results_title,
+                s.search_shortcut_footer_caption,
+                s.search_shortcut_popover_title,
+                s.search_shortcut_navigate,
+                s.search_shortcut_open,
+                s.search_shortcut_clear,
+                s.reset_module,
+                s.reset_all,
+                s.back,
+                s.system_default,
+                s.toggle_on,
+                s.toggle_off,
+                s.appearance_title,
+                s.appearance_description,
+                s.background_title,
+                s.background_description,
+                s.display_title,
+                s.display_description,
+                s.language_title,
+                s.language_description,
+                s.motion_title,
+                s.motion_description,
+                s.network_title,
+                s.network_description,
+                s.updates_title,
+                s.updates_description,
+                s.prompts_behavior_title,
+                s.prompts_behavior_description,
+                s.theme_label,
+                s.surface_style_label,
+                s.accent_label,
+                s.backdrop_label,
+                s.corner_label,
+                s.background_mode_label,
+                s.ui_scale_label,
+                s.display_language_label,
+                s.animation_speed_label,
+                s.network_proxy_section,
+                s.network_mirrors_section,
+                s.updates_btn_check,
+                s.updates_local_package_title,
+                s.prompts_section_remembered_title,
+                s.prompts_window_close_label,
+                s.prompts_devtools_label,
+            ];
+            for field in samples {
+                assert!(
+                    !field.trim().is_empty(),
+                    "empty SettingsStrings field for locale {locale:?}"
+                );
+            }
+        }
+
+        // 确认五个语种的表互不退化为同一语言
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::EnUs).settings_title,
+            "Settings"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::ZhCn).settings_title,
+            "设置"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::ZhTw).settings_title,
+            "設定"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::JaJp).settings_title,
+            "設定"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::KoKr).settings_title,
+            "설정"
+        );
+        assert_ne!(
+            SettingsStrings::for_locale(Locale::ZhTw).search_placeholder,
+            SettingsStrings::for_locale(Locale::JaJp).search_placeholder
+        );
     }
 }

@@ -541,7 +541,7 @@ pub struct PageTransitionFrame {
 }
 
 /// Win11 双轨页面转场状态机：追踪入场/退场路由、转场模式与全局 [`MotionPolicy`]，静止时零重绘开销。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageTransitionState {
     active_route_id: u64,
     outgoing_route_id: Option<u64>,

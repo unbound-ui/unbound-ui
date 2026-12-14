@@ -94,8 +94,8 @@ impl WelcomeStrings {
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
         match locale {
-            Locale::ZhCn => Self::zh_cn(),
-            Locale::EnUs => Self::en_us(),
+            Locale::ZhCn | Locale::ZhTw => Self::zh_cn(),
+            Locale::EnUs | Locale::JaJp | Locale::KoKr => Self::en_us(),
         }
     }
 

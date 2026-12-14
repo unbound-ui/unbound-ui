@@ -6,13 +6,17 @@
 
 use std::collections::BTreeSet;
 
+use unbound_anim::MotionPolicy;
 use unbound_math::Rect;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
     MotionSettings, SurfaceStyle, ThemePreference,
 };
-use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
+use unbound_widgets::{
+    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, PersistKey,
+    ScrollPersistence, ScrollableArea, TransitionMode,
+};
 
 use unbound_app::prompt_decisions::PromptSuppressionScope;
 use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
@@ -29,6 +33,9 @@ pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
 
 /// 设置主内容区滚动区的稳定持久化语义键（ADR-0062）。
 pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
+
+/// 全页搜索结果滚动区的稳定持久化语义键（ADR-0062）。
+pub const FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY: &str = "settings_system.search_results_scroll";
 
 /// 默认展开的核心设置折叠卡标识列表。
 pub const DEFAULT_EXPANDED_SECTIONS: [&str; 6] = [
@@ -204,6 +211,24 @@ pub enum SettingsEvent {
     ResetRequested(Option<BuiltinSettingsModule>),
 }
 
+/// 基于模块 ID 与子页面栈计算确定性路由哈希，驱动内置页面转场状态机。
+fn compute_settings_route_id(module_id: &SettingsModuleId, subpage_stack: &[String]) -> u64 {
+    let mut hash = const_fnv1a_hash("settings_route", 0, 0);
+    for b in module_id.id_str().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    for seg in subpage_stack {
+        hash ^= 0xFF;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        for b in seg.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    hash
+}
+
 /// 设置页面交互与视图瞬态状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsViewState {
@@ -215,12 +240,16 @@ pub struct SettingsViewState {
     pub search_query: String,
     /// 搜索联想结果浮层是否展开。
     pub search_dropdown_open: bool,
+    /// 搜索下拉浮层当前键盘高亮行索引（`ArrowDown` / `ArrowUp` 切换，`Enter` 激活）。
+    pub search_highlighted_index: Option<usize>,
     /// 搜索跳转后的高亮定位目标设置项 ID。
     pub highlighted_item_id: Option<String>,
     /// 当前处于展开状态的折叠分组卡片标识集合。
     pub expanded_sections: BTreeSet<String>,
     /// 自定义强调色十六进制输入框缓冲文本。
     pub hex_input: String,
+    /// 自定义背景纯色十六进制输入框缓冲文本。
+    pub bg_hex_input: String,
     /// 手动代理主机输入框缓冲文本。
     pub proxy_host_input: String,
     /// 手动代理端口输入框缓冲文本。
@@ -241,6 +270,12 @@ pub struct SettingsViewState {
     pub nav_scroll: ScrollableArea,
     /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
     pub content_scroll: ScrollableArea,
+    /// 全页搜索结果面板滚动区（显式声明 ADR-0062 持久化键）。
+    pub search_results_scroll: ScrollableArea,
+    /// 内置页面/子页切换轻量转场状态机（搭配 `ViewBuilder::page_transition_container`）。
+    pub page_transition: PageTransitionState,
+    /// 标记已请求清空搜索框文本，待下一帧 `sync_text_inputs` 同步回写 `WidgetStateStore`。
+    pub(crate) search_clear_pending: bool,
     /// 窄窗口折叠导航抽屉当前是否展开。
     pub nav_drawer_open: bool,
     /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
@@ -267,14 +302,26 @@ impl Default for SettingsViewState {
             0.0,
             ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY)),
         );
+        let search_results_scroll = ScrollableArea::vertical(
+            const_fnv1a_hash(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, 0, 0),
+            Rect::ZERO,
+            0.0,
+            ScrollPersistence::Persist(PersistKey::new(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY)),
+        );
+        let initial_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+        let initial_route_id = compute_settings_route_id(&initial_module, &[]);
+        let page_transition =
+            PageTransitionState::new(initial_route_id).with_mode(TransitionMode::SingleEnter);
         Self {
-            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            active_module: initial_module,
             subpage_stack: Vec::new(),
             search_query: String::new(),
             search_dropdown_open: false,
+            search_highlighted_index: None,
             highlighted_item_id: None,
             expanded_sections,
             hex_input: String::new(),
+            bg_hex_input: String::new(),
             proxy_host_input: String::new(),
             proxy_port_input: String::new(),
             proxy_bypass_input: String::new(),
@@ -285,6 +332,9 @@ impl Default for SettingsViewState {
             background_video_path_input: String::new(),
             nav_scroll,
             content_scroll,
+            search_results_scroll,
+            page_transition,
+            search_clear_pending: false,
             nav_drawer_open: false,
             corner_custom_n_input: CORNER_N_ROUND,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
@@ -299,7 +349,13 @@ impl SettingsViewState {
         Self::default()
     }
 
-    /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）。
+    /// 计算当前激活模块与面包屑子页栈对应的确定性路由哈希键。
+    #[must_use]
+    pub fn current_route_id(&self) -> u64 {
+        compute_settings_route_id(&self.active_module, &self.subpage_stack)
+    }
+
+    /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶），并触发 `DrillIn` 转场。
     pub fn push_subpage(&mut self, subpage_id: impl Into<String>) {
         let id = subpage_id.into();
         let trimmed = id.trim();
@@ -310,11 +366,14 @@ impl SettingsViewState {
             return;
         }
         self.subpage_stack.push(trimmed.to_owned());
+        self.trigger_page_transition(NavigationTransitionInfo::DrillIn);
     }
 
-    /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`。
+    /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`，否则触发 `DrillOut` 转场。
     pub fn pop_subpage(&mut self) -> Option<String> {
-        self.subpage_stack.pop()
+        let popped = self.subpage_stack.pop()?;
+        self.trigger_page_transition(NavigationTransitionInfo::DrillOut);
+        Some(popped)
     }
 
     /// 返回当前所处的最深层子页面标识（若位于模块根页则返回 `None`）。
@@ -323,25 +382,90 @@ impl SettingsViewState {
         self.subpage_stack.last().map(String::as_str)
     }
 
-    /// 导航至指定模块及可选子页面，自动重置原有面包屑栈。
+    /// 沿面包屑段索引回退至目标层级：`0` 表示返回当前模块根页，`k` 表示保留前 `k` 层子页。
+    ///
+    /// 若层级确实发生回退则返回 `true` 并触发 `DrillOut` 转场；否则返回 `false`。
+    pub fn navigate_to_breadcrumb(&mut self, segment_index: usize) -> bool {
+        if segment_index >= self.subpage_stack.len() {
+            return false;
+        }
+        self.subpage_stack.truncate(segment_index);
+        self.trigger_page_transition(NavigationTransitionInfo::DrillOut);
+        true
+    }
+
+    /// 导航至指定模块及可选子页面，自动重置原有面包屑栈并触发对应页面转场。
     pub fn navigate_to(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
         subpage_id: Option<String>,
     ) {
-        self.active_module = module_id.into();
+        let target_module = module_id.into();
+        let target_subpage = subpage_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let same_module = self.active_module == target_module;
+        let prev_depth = self.subpage_stack.len();
+
+        self.active_module = target_module;
         self.subpage_stack.clear();
         self.nav_drawer_open = false;
-        if let Some(subpage) = subpage_id {
-            self.push_subpage(subpage);
+        if let Some(subpage) = target_subpage {
+            self.subpage_stack.push(subpage);
         }
+
+        let next_depth = self.subpage_stack.len();
+        let info = if !same_module {
+            NavigationTransitionInfo::Entrance
+        } else if next_depth > prev_depth {
+            NavigationTransitionInfo::DrillIn
+        } else if next_depth < prev_depth {
+            NavigationTransitionInfo::DrillOut
+        } else {
+            NavigationTransitionInfo::Entrance
+        };
+        self.trigger_page_transition(info);
     }
 
-    /// 根据搜索命中项执行跳转、设置高亮目标并收起搜索下拉浮层。
+    /// 清空全局搜索查询、重置键盘高亮索引并收起搜索浮层，同时标记同步清空输入框缓冲。
+    pub fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.search_dropdown_open = false;
+        self.search_highlighted_index = None;
+        self.search_clear_pending = true;
+    }
+
+    /// 根据搜索命中项执行跳转、设置高亮目标并清空/收起搜索状态。
     pub fn navigate_to_hit(&mut self, hit: &SettingsSearchHit) {
         self.navigate_to(hit.module_id.clone(), hit.subpage_id.clone());
         self.highlighted_item_id = Some(hit.item_id.clone());
-        self.search_dropdown_open = false;
+        self.clear_search();
+    }
+
+    /// 推进内置页面转场动画时钟（秒）；动画进行中返回 `true`。
+    pub fn tick_page_transition(&mut self, dt_s: f32) -> bool {
+        self.page_transition.tick(dt_s)
+    }
+
+    /// 按显式 [`MotionPolicy`] 推进内置页面转场动画时钟（秒）；动画进行中返回 `true`。
+    pub fn tick_page_transition_with_policy(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
+        self.page_transition.tick_with_policy(dt_s, policy)
+    }
+
+    /// 采样当前帧页面转场容器变换参数（静止时返回恒等变换，零额外绘制开销）。
+    #[must_use]
+    pub fn page_transition_transform(&self) -> PageTransitionTransform {
+        self.page_transition.current_transform()
+    }
+
+    fn trigger_page_transition(&mut self, info: NavigationTransitionInfo) {
+        let next_route_id = self.current_route_id();
+        self.page_transition.navigate_with_mode(
+            next_route_id,
+            info,
+            TransitionMode::SingleEnter,
+            false,
+        );
     }
 
     /// 切换指定折叠卡片的展开状态，返回切换后是否处于展开态。

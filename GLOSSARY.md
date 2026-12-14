@@ -1086,11 +1086,27 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079。`unbound-ui` 框架内置的 Win11 Fluent 2 风格模块化应用设置系统，由五层协同构成：
+定义于 ADR-0079 与 ADR-0114。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
-- **设置模块注册表（SettingsRegistry）**：默认装配外观与颜色、背景与材质、显示与字体、语言与区域、动效与辅助五大内置模块并开启全局双语设置搜索（`SettingsSearchIndex`），允许下游应用自由裁剪内置模块、注册自定义业务模块或向内置模块注入行级插槽。
-- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器仅由 `unbound-ui` 高层门面按需提供。
+- **设置模块注册表（SettingsRegistry）**：默认平铺装配 8 大内置模块（外观与颜色 `Appearance`、背景与材质 `Background`、显示与字体 `Display`、语言与区域 `Language`、动效与辅助 `Motion`、网络与代理 `Network`、软件更新 `Updates`、提示与行为 `PromptsAndBehavior`）并开启全语种全局设置搜索（`SettingsSearchIndex`，配合标准 `InputDropdown` 浮层与可选全页搜索视图）；支持侧栏轻量分组头、置底固定布局（`SettingsModulePlacement::PinnedBottom`）、模块徽标（`SettingsBadge`）、自由裁剪内置模块、注册自定义业务模块与复合模块。
+- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器（如 `JsonSettingsStore`）仅由 `unbound-ui` 高层门面按需提供，与声明式渲染解耦。
+
+**多语种本地化文本（`LocalizedText`）**：
+面向 5 语种内置 `Locale`（`EnUs` / `ZhCn` / `ZhTw` / `JaJp` / `KoKr`）及扩展语种的纯数据本地化值类型，必含英文回退与多语种映射表，统一承载设置模块、设置项与侧栏分组头文案，并直接供 `SettingsSearchIndex` 执行跨语种全局检索；配合 `SettingsViewConfig::strings_override` 支持宿主覆写自定义文案。
+*避免使用*：硬编码中英双语字段、在渲染钩子中覆写多语种标题导致搜索脱离索引
+
+**复合设置模块（Composite Settings Module / `SettingsModuleKind::Composite`）**：
+将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续吸顶预览、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。
+*避免使用*：绕开 `render_settings_view` 散调内置卡片函数拼装自定义页面、仅靠侧栏折叠组拆散单页连续阅读体验
+
+**语义扩展插槽（Semantic Extension Slot / `SettingsExtensionSlot`）**：
+编译期受控的对称结构化扩展位点枚举，覆盖内容区固定顶栏（`ContentTopBanner`）、内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），并与 `SettingsRenderHooks` 的 `render_overlays`、`subpage_title`、`render_subpage`、`module_badge` 共同组成完备扩展闭环。
+*避免使用*：无位点约束的旧版兜底钩子 `render_module_extra`、侵入框架内部源码追加业务卡片
+
+**全出血设置宿主契约（Full-Bleed Settings Host Contract）**：
+宿主应用挂载统一设置中心时必须遵守的布局红线：外层容器须以零内边距、零冗余页头全出血承载 `render_settings_view`；已具备外层主导航栏（`NavigationView` / `NavigationShell`）的宿主切入设置页时必须将外层主导航折叠为紧凑图标轨，由设置中心独占唯一展开侧栏（支持 `Transparent` / `NavBg` 材质与响应式汉堡抽屉），严禁双宽侧栏并排与双标题叠层。
+*避免使用*：双宽侧栏并排、在设置中心外再套冗余标题头与内边距边框、保留命令式遗留设置视图
 
 **语义化设置容器族（Semantic Settings Container Family）**：
 按交互职责与视觉层级划分的一组标准设置布局原语，涵盖钻入卡、静态承载卡、折叠展开卡、开关钻入复合卡、三点菜单列表卡与分节容器，统一封装卡片几何、内部分隔与对齐契约。
@@ -1335,7 +1351,7 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 ## 提示与行为及净帧隐藏（ADR-0092）
 
 **提示与行为设置模块（`BuiltinSettingsModule::PromptsAndBehavior`）**：
-模块化设置系统的第 8 个内置模块，集中治理用户已记忆的通用弹窗决策、关闭主窗口行为与 UI 调试工具策略，并支持中英双语全局搜索及宿主扩展行。
+模块化设置系统的第 8 个内置模块，集中治理用户已记忆的通用弹窗决策、关闭主窗口行为与 UI 调试工具策略，并支持多语种全局搜索及宿主扩展行。
 *避免使用*：把弹窗记忆散落在通用/高级设置页、为关窗策略与已记忆弹窗维护两套割裂入口
 
 **弹窗决策存储（`PromptDecisionStore`）**：

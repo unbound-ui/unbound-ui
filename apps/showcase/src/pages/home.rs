@@ -72,8 +72,10 @@ pub const CAPABILITIES: [(&str, &str, PageId, Icon); 4] = [
 /// 按当前语言返回四项核心特性的本地化标题与副标题。
 const fn localized_capability(index: usize, locale: Locale) -> (&'static str, &'static str) {
     match locale {
-        Locale::EnUs => (CAPABILITIES[index].0, CAPABILITIES[index].1),
-        Locale::ZhCn => match index {
+        Locale::EnUs | Locale::JaJp | Locale::KoKr => {
+            (CAPABILITIES[index].0, CAPABILITIES[index].1)
+        }
+        Locale::ZhCn | Locale::ZhTw => match index {
             0 => ("字体与排版", "任意缩放比下的高精 MTSDF 字形"),
             1 => ("虚拟化列表", "10 万行数据集，仅 12 个活跃节点"),
             2 => ("无限画布", "四叉树空间剔除与磁吸对齐"),
