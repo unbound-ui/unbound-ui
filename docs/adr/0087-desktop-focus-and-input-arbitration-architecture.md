@@ -2,11 +2,11 @@
 
 Status: accepted
 
-Related: 关联 [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)
+Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内置快捷键管理面板）](0046-unified-shortcut-and-trigger-system.md)、[ADR-0055（浏览器风格鼠标中键自动滚动）](0055-browser-style-middle-mouse-auto-scroll.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)、[#1669](https://github.com/unbound-ui/unbound-ui/issues/1669)
 
 随着桌面端专业界面逐步引入多层嵌套浮层、分屏工作区、复合编辑控件与多窗口形态，早期以扁平 `Vec<u64>` 焦点表、分散可写状态（`ctx.focused`、DevTools 5 组独立布尔焦点、旁路 `RovingRegistry`）、启发式文本判断（`is_focused_text_editable()`）以及静态 `PORTAL_ROOT` 浮层隔离拼装出的焦点模型，已经出现 Tab 顺序与视觉层次漂移、文本输入快捷键冲突、浮层关闭焦点丢失、失活窗口误清焦点与跨屏/模态串扰等结构性缺陷。
 
-我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含十一项核心不可逆设计（其中第 7–11 项为 Win11 焦点视觉与声明式装饰层演进修订）：
+我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含十三项核心不可逆设计（其中第 7–11 项为 Win11 焦点视觉与声明式装饰层演进修订，第 12–13 项为键鼠/滚轮统一仲裁与非左键默认隔离修订）：
 
 1. **帧态扁平 Arena `FocusTree` + 每窗口持久 `FocusManager` 单一真相源**：
    - 控件与 `SceneCollector` 在每帧声明式发射 `FocusScope` 与 `FocusNode`（通过 `FocusEmit` 回放写入），构建无堆指针、跨帧 `clear()` 复用容量的扁平 Arena `FocusTree`，并计算结构指纹支持未变化帧 $O(1)$ 跳过对账。
@@ -58,17 +58,28 @@ Related: 关联 [ADR-0060（统一浮层通道与五段式 Z 域分层不变量�
     - 凡可接收键盘焦点的动态复合容器（如设置页侧栏项、下钻卡片、`SettingsExpander` 全宽 Header）必须在 `container_dyn` 上显式声明 `NodeFlags::FOCUSABLE` 并接入 `FocusVisualSpec`，确保与内嵌操作控件形成独立且可预测的 Tab 停点。
     - 应用主壳层与设置页的非模态 `F6` / `Shift+F6` 地标循环必须按确定性顺序覆盖「标题栏/顶部搜索 ↔ 侧边栏导航（`NavigationView` 垂直漫游 + `TabNavigationMode::Once`）↔ 主内容区」，且导航项的选中态 Accent 竖条与键盘双层焦点框独立共存。
 
+12. **鼠标/滚轮与键盘共享确定性 `InputArbiter` 及 `FocusScope` 链合并规则**：
+    - `InputArbiter` 统一承担鼠标按键与滚轮的确定性仲裁（`PointerArbiterSnapshot` / `PointerArbitrationDecision::{HotkeyRecording, ShortcutMatch, NormalDispatch}`），与键盘仲裁共享“Step 1 录制态优先 → IME 预编辑屏蔽快捷键 → 统一 `ShortcutEngine` 仲裁 → 常规派发”全序规则；录制态通过 `InputArbiter::allows_hotkey_pointer_record` 直接捕获非左键、带修饰键的左键组合及全部滚轮方向，裸左键保留给控件自身交互；滚轮在 `overlay_blocks_input` 为真时退回常规派发。
+    - 鼠标与滚轮快捷键在仲裁前不再受“未命中任何 UI 节点”限制，而是通过 `ShortcutContextStack::with_pointer_target` 将当前活跃 `FocusScope` 祖先链的快捷键上下文与最内层指针命中目标上下文（`PointerTargetContext`）合并（指针目标位于最内层，优先于焦点栈匹配，并由 `resolve_target_with_pointer` 精确回传目标节点 ID）；一旦命中即停止传播并记录消费按键同步截断释放态，严禁继续穿透至挂载控件、应用原始指针回调或触发中键自动滚动。
+    - 窗口失去激活态（`WindowFocused(false)`）在维持失活逻辑焦点保留的同时，必须调用 `ShortcutEngine::clear_transient()` 清空全部快捷键瞬态（活跃按压、待定连击与多步序列）。
+
+13. **控件指针事件按键字段补齐与非左键默认隔离契约**：
+    - `WidgetInputEvent::PointerDown` 与 `WidgetInputEvent::PointerUp` 统一携带 `button: PointerButton` 字段，并在 `UiWidget`（及类型擦除层 `ErasedUiWidget`）引入 `accepts_pointer_button(&self, button: PointerButton) -> bool`，默认仅返回 `button == PointerButton::Left`，彻底废除运行时硬编码控件黑名单。
+    - 运行时在 `PointerDown`、`PointerUp` 及 `Drag`（依据 `active_pointer_down_button`）阶段执行对称的按键过滤，确保按钮、开关、滑块、下拉菜单、标签页等常规挂载控件在非左键输入下默认零触发，且非左键按下或释放绝不破坏进行中的左键拖拽或选区；需要显式响应中键、右键或侧键的控件必须通过覆写 `accepts_pointer_button` 显式声明接管。
+    - 工作区右键上下文菜单统一收口至 `AppEvent::ContextMenu` 阶段单次触发，移除右键按下时的重复入口。
+
 ## Considered Options
 
 - **继续在扁平 `focus_order: Vec<u64>` 上叠加局部补丁（`sub_focus_order` + `RovingRegistry` + `is_focused_text_editable()` 启发式）**：实现改动最小，但无法表达嵌套 `TabNavigationMode::{Local, Cycle, Once}`、祖先链作用域快捷键匹配与 4 级确定性回退，且每新增一个复合控件或浮层都需要手写特例白名单，长期维护成本不可控。
 - **在每帧为虚拟化大列表（万级行）全部实体化 `FocusNode` 并由 `FocusTree` 直接承担列表行导航**：模型表面统一，但违背虚拟化 $O(1)$ 可见窗口预算，且滚动卸载时会导致焦点频繁失效与回退抖动，因此坚持容器级单焦点实体约束。
 - **使用单一全局 `FocusManager` 跨多窗口共享焦点并在失焦时清空**：实现简单，但多窗口并排编辑、独立 DevTools 窗口与 `no_activate` 浮窗会互相覆盖逻辑焦点，且切回窗口后无法恢复原焦点上下文。
-- **保留旧 `Keymap` 与 `ShortcutEngine` 双轨并行**：避免迁移成本，但会导致快捷键优先级分裂、文本编辑态保护漏判以及无法沿 `FocusScope` 祖先链由内向外匹配局部快捷键。
+- **保留旧 `Keymap` 与 `ShortcutEngine` 双轨并行，或维持控件指针黑名单拦截非左键**：避免迁移成本，但会导致快捷键优先级分裂、文本编辑态保护漏判、无法沿 `FocusScope` 祖先链与 `PointerTargetContext` 合并匹配，且黑名单随控件增长持续漏网。
 
 ## Consequences
 
-- `SceneCollector`、`WidgetOutput`、`OverlaySurface` 与 `OverlayStack` 全面迁移至 `FocusTree` / `FocusEmit` / `ScopeId`，旧扁平 `focus_order`、`sub_focus_order`、`RovingRegistry`、`FocusGroup`、`is_focused_text_editable()` 与公开可写 `ctx.focused` 均已移除。
+- `SceneCollector`、`WidgetOutput`、`OverlaySurface` 与 `OverlayStack` 全面迁移至 `FocusTree` / `FocusEmit` / `ScopeId`，旧扁平 `focus_order`、`sub_focus_order`、`RovingRegistry`、`FocusGroup`、`is_focused_text_editable()`、公开可写 `ctx.focused` 与运行时非左键黑名单均已移除。
 - 所有自定义纯文本或混合编辑控件必须在发射阶段显式声明 `TextInputMode`，否则 `InputArbiter` 将按非文本控件放行全局单键快捷键且平台层不会启用 IME；密码框与快捷键录制框必须显式设置 `ime_allowed: false`。
 - 所有自定义浮层若需要允许外部点击穿透并直接激活底层控件，必须在 `OverlayEntry` 上显式声明 `with_pass_through_outside_pointer(true)`，默认保持吸收以防止误操作。
+- 常规挂载控件默认仅接收 `PointerButton::Left` 指针输入；任何需要处理中键、右键或侧键的自定义控件必须显式覆写 `UiWidget::accepts_pointer_button`，宿主侧基于指针命中目标触发的快捷键动作通过 `ViewBuilder::register_pointer_target_context` 纳入 `InputArbiter` + `ShortcutEngine` 统一仲裁。
 - `unbound-a11y` 与平台输入层在帧末只需消费 `FocusManager` 与 `FocusTree` 的只读快照即可完成无障碍焦点同步与 IME 候选窗锚定，彻底消除双源不一致。
 - 全仓旧 `primitive::focus_ring` 已彻底移除，`SubElement::FocusRing` 仅由 Focus Adorner Pass 独占发射；新增控件只需按规范返回 `FocusVisualSpec`，即可自动获得双层高对比度外观、布局裁剪逃逸、滚动视口轻推与 `ZBand` 防穿透保障。

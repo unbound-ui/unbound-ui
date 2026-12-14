@@ -20,13 +20,18 @@ Status: accepted
    - 将键盘全按键（字符键、具名控制键、`F1`–`F24`、独立修饰键自身触发）、鼠标全按键（`Left` / `Right` / `Middle` / `X1` / `X2` / `Other(u16)`）与滚轮方向（上/下/左/右）统一收敛为 `InputKey`，搭配 `ctrl` / `shift` / `alt` / `meta` 组成 `InputChord`。
    - 将绑定步骤从固定 2 步升级为 `SmallVec<[InputChord; 4]>` 有序序列（单步零堆分配），支持 VSCode 式 `Ctrl+K, Ctrl+M` 及多步序列，配套 `sequence_window` 超时回退与 `Esc` 立即退出挂起态。
 
-3. **Blender 级全维度触发时机与按需零延迟仲裁**：
+3. **Blender 级全维度触发时机、按需零延迟仲裁与生命周期不变量**：
    - 绑定原生支持 7 种 `TriggerPhase`：`Press`（按下即发）、`PressRepeat`（按下连发）、`Release`（弹起）、`Click`（位移阈值内按下并弹起）、`DoubleTap`（时间窗内连按两次）、`Hold`（按住超过长按阈值）、`Drag`（按下并移动超过拖拽阈值，可选方向）。
    - **零延迟快速路径**：若某输入在当前活跃上下文栈中只存在无竞争的 `Press` 绑定，按下瞬间 0ms 立即派发；仅当同一输入在同一（或冒泡重叠）上下文同时存在竞争阶段（如 `Click` vs `Hold` 或 `Press` vs `DoubleTap`）时，才启用时间窗/位移阈值消歧。
+   - **连发隔离与拖拽/移动接入**：键盘分发区分系统连发标记（`is_key_repeat()`），连发事件路由至 `ShortcutInputEvent::Repeat` 而非 `Press`，避免系统连发误触多次 `Press` 或干扰 `Hold` / `PressRepeat`；指针移动事件持续喂入 `ShortcutInputEvent::Move`，既打通 `TriggerPhase::Drag`，又在按住期间一旦超出 `click_slop` 即标记 `exceeded_click_slop`，防止拖出目标后再拖回原点误触发 `Click`。
+   - **释放态按主键清理活跃按压**：`ShortcutEngine::handle_release` 按主键（`active.chord.key == chord.key`）定位并清理 `active_press`，不再要求释放瞬间的修饰键位与按下时全等（派发结果保留按下时锁定的完整 `active.chord`），彻底消除“先松修饰键、再松主键”导致的活跃按压泄漏与幽灵 `Hold`。
+   - **窗口失焦全清瞬态**：窗口失去操作系统激活态（`WindowFocused(false)`）时，运行时调用 `ShortcutEngine::clear_transient()` 一次性清空全部瞬态（活跃按压、待定连击与多步序列），取代仅清空待定序列的旧路径，杜绝切窗后残留幽灵长按或超时回落误触发。
 
-4. **输入法（IME）、文本编辑与鼠标左键安全护栏**：
-   - **IME 与文本隔离**：IME 组合态（`is_composing`）屏蔽所有快捷键匹配；焦点处于文本输入上下文时，裸字符与 `Shift+字符` 优先喂给文本输入，仅放行含修饰键组合或明确允许的控制键。
-   - **命中优先与左键保护**：鼠标/滚轮快捷键在命中测试与内层交互控件消费之后按上下文栈仲裁；`ShortcutManager` 禁止在 `Global` 上下文绑定无修饰键的 `MouseLeft` 单击/按下，防止用户误改键锁死界面；录制器保留 `Esc` 取消、`Backspace`/`Delete` 清除及系统保留键拦截。
+4. **鼠标与滚轮快捷键接入 `InputArbiter`、指针命中目标上下文与安全护栏**：
+   - **IME 与文本隔离**：IME 组合态（`is_composing` / `ime_preedit_active`）屏蔽所有键盘、鼠标与滚轮快捷键匹配；焦点处于文本输入上下文时，裸字符与 `Shift+字符` 优先喂给文本输入，仅放行含修饰键组合或明确允许的控制键。
+   - **鼠标与滚轮统一接入 `InputArbiter`（命中即零透传）**：解除旧实现“仅未命中任何 UI 节点时才触发鼠标快捷键”的硬门控；鼠标按下、移动、释放与滚轮事件统一经 `InputArbiter`（`PointerArbiterSnapshot` / `PointerArbitrationDecision::{HotkeyRecording, ShortcutMatch, NormalDispatch}`）仲裁，将当前活跃的 `FocusScope` 快捷键上下文栈与最内层的指针命中目标上下文合并后馈送给 `ShortcutEngine`。任何鼠标或滚轮事件一旦被快捷键引擎命中执行，必须立即停止传播（并记录已消费鼠标按键同步截断释放态），严禁继续透传至挂载控件、应用层原始指针回调或触发中键自动滚动（详见 [ADR-0055](0055-browser-style-middle-mouse-auto-scroll.md) 与 [ADR-0087](0087-desktop-focus-and-input-arbitration-architecture.md)）。
+   - **指针命中目标上下文（`PointerTargetContext`）与目标锁定**：`unbound-input` 提供 `PointerTargetContext { context, target_node }`、`pointer_target_contexts::TAB_ITEM`（`"TabItem"`）及 `ShortcutContextStack::with_pointer_target` / `resolve_target_with_pointer`，运行时通过 `ViewBuilder::register_pointer_target_context` 为命中节点声明指针目标上下文（压入上下文栈最内层，优先于焦点栈匹配）。内置命令目录新增语义独立的 `builtin_commands::TAB_CLOSE_TARGET`（`"unbound.tab_view.close_target"`，上下文 `TabItem`，默认绑定 `MouseMiddle` + `TriggerPhase::Click`，与默认 `Ctrl+W` 关闭当前激活标签的 `TAB_CLOSE` 解耦），统一覆盖水平 `Tabs` 与垂直 `WorkspaceShell` 标签栏：按下命中可关闭标签时锁定目标身份（`locked_pointer_target`）并抑制中键自动滚动，绝不在按下阶段关闭；仅在松手未拖拽（`!exceeded_click_slop` 且仍在 `click_slop` 内）且释放点仍命中同一锁定目标时，发出唯一一次携带 `target` 的 `AppEvent::Command`。
+   - **热键控件鼠标/滚轮录制与左键保护**：热键录制态在 `InputArbiter` 中享有 Step 1 最高优先级；通过 `InputArbiter::allows_hotkey_pointer_record` 允许直接录制全部非左键（中键、右键、侧键等）、带修饰键的左键组合以及全部滚轮方向，裸左键留给控件自身交互（切换录制态、点击清除按钮或点击外部失焦）。`ShortcutManager` 禁止在 `Global` 上下文绑定无修饰键的 `MouseLeft` 单击/按下，防止用户误改键锁死界面；录制器保留 `Esc` 取消、`Backspace`/`Delete` 清除及系统保留键拦截。
 
 5. **增量覆盖表（`KeymapOverrides`）与托管持久化边界**：
    - 框架仅维护可序列化的增量 `KeymapOverrides`（记录修改、解绑与重置）及变更回调，不硬编码本地配置文件路径，由宿主决定存储后端（JSON/TOML/云同步等）。
@@ -39,10 +44,11 @@ Status: accepted
 ## 权衡与备选方案
 
 - **维持键鼠分离与固定 2 步键盘序列**：无法统一表达 `Ctrl+RightClick`、`MiddleDrag`、`Shift` 双击与多步序列，且会在 `unbound-input` 内积累两套平行状态机，故否决。
+- **保留运行时硬编码标签中键关闭旁路并限制鼠标快捷键仅在空白区生效**：无法支持用户改键或解绑、难以统一覆盖垂直标签栏且容易与下游指针监听产生双触发，同时导致光标悬停控件时鼠标/滚轮快捷键失效，故全面收口至 `InputArbiter` + `PointerTargetContext` + `TAB_CLOSE_TARGET`。
 - **所有触发统一等待双击/长按窗口后再派发**：虽状态机更简单，但会给高频编辑和视口交互带来 200ms+ 不可接受延迟，故采用“无竞争零延迟 + 竞争时按需仲裁”。
 - **框架内置配置文件读写**：不同宿主的配置目录、同步策略与格式各异，强行写死路径会破坏跨平台与嵌入式集成，故仅提供可序列化增量覆盖表与回调。
 
 ## 影响
 
-- `unbound-input`、`unbound-app`、`unbound-widgets`（`HotkeyInput`、`ShortcutBar`、`CommandPalette`、新增 `ShortcutManager`）与 `unbound-agent` 将共享同一套 `CommandRegistry + Keymap` 真相源。
-- `GLOSSARY.md` 已同步新增对应术语定义。
+- `unbound-input`、`unbound-app`、`unbound-widgets`（`HotkeyInput`、`ShortcutBar`、`CommandPalette`、`ShortcutManager`、`Tabs` 等）与 `unbound-agent` 共享同一套 `CommandRegistry + Keymap + PointerTargetContext` 真相源。
+- `GLOSSARY.md` 已同步更新对应术语定义。
