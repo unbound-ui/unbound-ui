@@ -6286,6 +6286,23 @@ fn outline_focus_legacy_json_deserializes_to_defaults_and_round_trips() {
         FocusVisualPolicy::Auto
     );
 
+    // 仅包含部分 `outline_focus` 子字段时，缺失字段应回退为默认值。
+    let partial_json = r#"{
+        "appearance": {
+            "outline_focus": {
+                "primary_width": 3.0
+            }
+        }
+    }"#;
+    let partial: SettingsState =
+        serde_json::from_str(partial_json).expect("partial outline_focus JSON");
+    assert_eq!(partial.appearance.outline_focus.primary_width, 3.0);
+    assert_eq!(partial.appearance.outline_focus.outset_gap, 0.0);
+    assert_eq!(
+        partial.appearance.outline_focus.focus_visual_policy,
+        FocusVisualPolicy::Auto
+    );
+
     // 往返序列化必须完整保留自定义外框宽度、外扩间距与焦点显示策略。
     let mut custom = SettingsState::default();
     custom.appearance.outline_focus = super::OutlineFocusSettings {

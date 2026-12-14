@@ -2167,7 +2167,7 @@ pub struct AppContext {
     /// 全局圆角系统偏好设置（曲率预设、全局半径尺度与自定义超椭圆指数）。
     pub corner_settings: unbound_theme::CornerSettings,
     /// 全局外框与焦点几何度量配置（主宽度、外扩贴合间距，ADR-0124）。
-    pub outline_settings: unbound_theme::OutlineSettings,
+    outline_settings: unbound_theme::OutlineSettings,
     /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。

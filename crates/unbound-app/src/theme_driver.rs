@@ -157,6 +157,18 @@ impl ThemeTransitionDriver {
         self.theme.set_outline_settings(settings)
     }
 
+    fn rebuild_theme_preserving_outline(
+        &mut self,
+        key: ThemeSnapshotKey,
+        system_accent: Option<Color>,
+    ) {
+        let prev_outline = self.theme.outline_settings();
+        let set = build_theme_set(key.1, key.2, system_accent)
+            .with_transparent_mica_calibration(self.transparent_backdrop);
+        self.theme = ThemeState::new(set, key.0);
+        let _ = self.theme.set_outline_settings(prev_outline);
+    }
+
     /// 当前线性进度（`0.0..=1.0`，静止时恒为 `1.0`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
@@ -233,11 +245,7 @@ impl ThemeTransitionDriver {
         system_accent: Option<Color>,
         renderer: Option<&mut Renderer>,
     ) {
-        let prev_outline = self.theme.outline_settings();
-        let set = build_theme_set(key.1, key.2, system_accent)
-            .with_transparent_mica_calibration(self.transparent_backdrop);
-        self.theme = ThemeState::new(set, key.0);
-        let _ = self.theme.set_outline_settings(prev_outline);
+        self.rebuild_theme_preserving_outline(key, system_accent);
         self.transition.snap_to(self.theme.active_palette());
         self.uploaded_preset = Some(key);
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
@@ -263,11 +271,7 @@ impl ThemeTransitionDriver {
         if prev_preset_accent != Some((key.1, key.2, key.3))
             || prev_transparent != Some(self.transparent_backdrop)
         {
-            let prev_outline = self.theme.outline_settings();
-            let set = build_theme_set(key.1, key.2, system_accent)
-                .with_transparent_mica_calibration(self.transparent_backdrop);
-            self.theme = ThemeState::new(set, key.0);
-            let _ = self.theme.set_outline_settings(prev_outline);
+            self.rebuild_theme_preserving_outline(key, system_accent);
         } else {
             let _ = self.theme.switch(key.0);
         }

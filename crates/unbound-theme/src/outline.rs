@@ -147,7 +147,7 @@ impl OutlineMetrics {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::OutlineSettings;
 
     #[test]
     fn default_outline_metrics_match_adr_0124_baseline() {
