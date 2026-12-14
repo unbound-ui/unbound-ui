@@ -104,7 +104,10 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     }]);
     // insert_module_at 与 reorder_modules 仅在 App 区内生效，不跨区移动内置模块。
     registry.insert_module_at(1, custom_desc);
-    assert_eq!(registry.zone_of(&custom_id), Some(crate::SettingsSidebarZone::App));
+    assert_eq!(
+        registry.zone_of(&custom_id),
+        Some(crate::SettingsSidebarZone::App)
+    );
     assert_eq!(registry.modules()[3].id, custom_id);
 
     // 尝试将内置模块放入 reorder_modules 不会改变 Experience / System 权威顺序。
@@ -4501,8 +4504,8 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
 
     use super::{
         DEFAULT_SETTINGS_SIDEBAR_WIDTH, NARROW_SETTINGS_SIDEBAR_WIDTH, SettingsBadge,
-        SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig,
-        encode_action_key, render_settings_view,
+        SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig, encode_action_key,
+        render_settings_view,
     };
 
     const ROOT_KEY: u64 = 0x5E77_A300;
@@ -5229,7 +5232,6 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
     assert!(!vs.page_transition_transform().active);
 }
 
-
 #[test]
 fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() {
     use crate::{SettingsSidebarZone, SidebarEntry};
@@ -5256,7 +5258,9 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     registry.register_module(tampered);
 
     let appearance = registry
-        .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance))
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Appearance,
+        ))
         .unwrap();
     assert_eq!(appearance.title_for(Locale::EnUs), "Appearance");
     assert_eq!(appearance.title_for(Locale::ZhCn), "外观");
@@ -5266,7 +5270,9 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     );
     assert_eq!(appearance.placement, SettingsModulePlacement::Primary);
     assert_eq!(
-        registry.zone_of(&SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)),
+        registry.zone_of(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Appearance
+        )),
         Some(SettingsSidebarZone::Experience)
     );
     assert!(
@@ -5528,33 +5534,21 @@ fn authoritative_bilingual_naming_syncs_sidebar_header_and_search_with_short_key
 
     // 旧短词检索零退化，且命中结果的 module_title 返回新权威命名。
     let hits_lang_en = SettingsSearchIndex::search(&reg, "Language", Locale::EnUs, 8);
-    assert!(
-        hits_lang_en
-            .iter()
-            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
-                && h.module_title == "Language & Region")
-    );
+    assert!(hits_lang_en.iter().any(|h| h.module_id
+        == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
+        && h.module_title == "Language & Region"));
     let hits_lang_zh = SettingsSearchIndex::search(&reg, "语言", Locale::ZhCn, 8);
-    assert!(
-        hits_lang_zh
-            .iter()
-            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
-                && h.module_title == "语言与区域")
-    );
+    assert!(hits_lang_zh.iter().any(|h| h.module_id
+        == SettingsModuleId::Builtin(BuiltinSettingsModule::Language)
+        && h.module_title == "语言与区域"));
     let hits_net_en = SettingsSearchIndex::search(&reg, "Network", Locale::EnUs, 8);
-    assert!(
-        hits_net_en
-            .iter()
-            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
-                && h.module_title == "Network & Proxy")
-    );
+    assert!(hits_net_en.iter().any(|h| h.module_id
+        == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+        && h.module_title == "Network & Proxy"));
     let hits_net_zh = SettingsSearchIndex::search(&reg, "网络", Locale::ZhCn, 8);
-    assert!(
-        hits_net_zh
-            .iter()
-            .any(|h| h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
-                && h.module_title == "网络与代理")
-    );
+    assert!(hits_net_zh.iter().any(|h| h.module_id
+        == SettingsModuleId::Builtin(BuiltinSettingsModule::Network)
+        && h.module_title == "网络与代理"));
 }
 
 #[test]

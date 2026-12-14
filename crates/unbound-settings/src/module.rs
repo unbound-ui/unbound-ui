@@ -54,11 +54,9 @@ impl BuiltinSettingsModule {
     #[must_use]
     pub const fn default_zone(self) -> SettingsSidebarZone {
         match self {
-            Self::Appearance
-            | Self::Background
-            | Self::Display
-            | Self::Language
-            | Self::Motion => SettingsSidebarZone::Experience,
+            Self::Appearance | Self::Background | Self::Display | Self::Language | Self::Motion => {
+                SettingsSidebarZone::Experience
+            }
             Self::Network | Self::PromptsAndBehavior | Self::Updates => SettingsSidebarZone::System,
         }
     }
@@ -552,7 +550,8 @@ impl SettingsRegistry {
     /// 创建默认配置：开启全部 8 大内置模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
-        let mut module_zones = std::collections::HashMap::with_capacity(BuiltinSettingsModule::ALL.len());
+        let mut module_zones =
+            std::collections::HashMap::with_capacity(BuiltinSettingsModule::ALL.len());
         let modules = BuiltinSettingsModule::ALL
             .into_iter()
             .map(|builtin| {
@@ -762,13 +761,18 @@ impl SettingsRegistry {
     /// 在 [`SettingsSidebarZone::App`] 区内按指定下标位置插入设置模块（仅在 `App` 区内生效，越界自动夹紧）。
     ///
     /// 若传入内置模块则保持其内置分区与元数据不变，仅合并可搜索项。
-    pub fn insert_module_at(&mut self, index: usize, mut desc: SettingsModuleDescriptor) -> &mut Self {
+    pub fn insert_module_at(
+        &mut self,
+        index: usize,
+        mut desc: SettingsModuleDescriptor,
+    ) -> &mut Self {
         if matches!(desc.id, SettingsModuleId::Builtin(_)) {
             return self.register_module(desc);
         }
         desc.placement = SettingsModulePlacement::Primary;
         self.footer_order.retain(|fid| fid != &desc.id);
-        self.module_zones.insert(desc.id.clone(), SettingsSidebarZone::App);
+        self.module_zones
+            .insert(desc.id.clone(), SettingsSidebarZone::App);
         self.modules.retain(|m| m.id != desc.id);
 
         let mut exp = Vec::new();

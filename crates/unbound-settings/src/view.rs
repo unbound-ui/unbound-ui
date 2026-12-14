@@ -33,8 +33,8 @@ use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
     AlertDesc, AlignX, AlignY, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
-    ControlState, CornerPreviewDesc, DividerDesc, FocusVisualSpec, InputDropdownDesc, InputDropdownFooter,
-    InputDropdownItem, InputDropdownShortcutItem, InputDropdownState,
+    ControlState, CornerPreviewDesc, DividerDesc, FocusVisualSpec, InputDropdownDesc,
+    InputDropdownFooter, InputDropdownItem, InputDropdownShortcutItem, InputDropdownState,
     NavigationViewPaneDisplayMode, PathPickerDesc, PersistKey, PointerPhase, PreviewBackdropVisual,
     PreviewThemeMode, ProgressDesc, ScrollPersistence, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
