@@ -3945,6 +3945,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(text_x + col_w * 2.0, CODE_EDITOR_PADDING_Y + 4.0),
                 click_count: 1,
                 shift: false,
@@ -3964,6 +3965,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h),
             }, &crate::WidgetReduceCtx::default()
         ).consumed);

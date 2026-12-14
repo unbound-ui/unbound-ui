@@ -1494,6 +1494,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(500.0, 100.0),
                 click_count: 1,
                 shift: false,
@@ -1521,6 +1522,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(980.0, 100.0),
             }, &crate::WidgetReduceCtx::default()
         ).consumed;
@@ -1545,6 +1547,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(gutter_x, 20.0),
                 click_count: 1,
                 shift: false,
@@ -1557,6 +1560,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(gutter_x, 200.0),
                 click_count: 1,
                 shift: false,
@@ -1586,6 +1590,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(700.0, 200.0),
             }, &crate::WidgetReduceCtx::default()
         ).consumed;
@@ -1596,6 +1601,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(new_gutter_x, 200.0),
                 click_count: 2,
                 shift: false,

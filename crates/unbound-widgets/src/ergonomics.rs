@@ -630,10 +630,12 @@ impl TextCtx<'_> {
 /// 在冒泡到应用程序前提供给 [`UiWidget::reduce`] 的高层输入事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetInputEvent {
-    /// 指针按键在屏幕坐标 `pos` 按下（附带 `click_count` 与 `shift` 修饰键状态）。
+    /// 指针按键在屏幕坐标 `pos` 按下（附带 `button`、`click_count` 与 `shift` 修饰键状态）。
     PointerDown {
         /// 屏幕空间指针位置。
         pos: Vec2,
+        /// 触发按下的鼠标按键。
+        button: unbound_input::PointerButton,
         /// 连击次数（`1`、`2`、`3`）。
         click_count: u8,
         /// 按下时是否按住 Shift 键（用于选区扩展）。
@@ -653,6 +655,8 @@ pub enum WidgetInputEvent {
     PointerUp {
         /// 屏幕空间指针位置。
         pos: Vec2,
+        /// 释放的鼠标按键。
+        button: unbound_input::PointerButton,
     },
     /// 鼠标滚轮增量。
     Wheel {
@@ -865,6 +869,14 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
 
     /// 使用 `text_ctx` 进行真实字体测量，计算控件的自然（固有）尺寸。
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2;
+
+    /// 声明该控件是否接受指定鼠标按键的 `PointerDown` / `PointerUp` / `PointerDrag` 输入。
+    ///
+    /// 常规挂载控件默认仅响应 `PointerButton::Left`（非左键默认隔离，ADR-0087）；
+    /// 需要显式处理中键、右键或侧键的控件可覆写此方法声明接管。
+    fn accepts_pointer_button(&self, button: unbound_input::PointerButton) -> bool {
+        button == unbound_input::PointerButton::Left
+    }
 
     /// 在持久化状态上归约控件级输入事件，返回消费状态与可选语义意图。
     fn reduce(
@@ -3773,6 +3785,7 @@ impl UiWidget for CodeEditorDesc {
                     pos,
                     click_count,
                     shift,
+                    ..
                 } => {
                     let _ = state.cancel_ime();
                     let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
@@ -8271,7 +8284,7 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
                         false
                     }
                 }
-                WidgetInputEvent::PointerUp { pos } => {
+                WidgetInputEvent::PointerUp { pos, .. } => {
                     if state.is_scrubbing() {
                         state.update_scrub(pos.x, track);
                         state.end_scrub();
@@ -8447,7 +8460,7 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
                     }
                     false
                 }
-                WidgetInputEvent::PointerUp { pos } => {
+                WidgetInputEvent::PointerUp { pos, .. } => {
                     let mut changed = false;
                     if state.progress.is_scrubbing() {
                         let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
@@ -9739,6 +9752,7 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                     pos,
                     click_count,
                     shift,
+                    ..
                 } => {
                     if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
                         let _ = state.queue_copy_selection_or_all();
@@ -10118,6 +10132,7 @@ mod tests {
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: Vec2::new(120.0, 16.0),
                     click_count: 1,
                     shift: false,
@@ -10134,6 +10149,7 @@ mod tests {
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: Vec2::new(200.0, 16.0),
                     click_count: 1,
                     shift: false,
@@ -10189,6 +10205,7 @@ mod tests {
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: slot2_center,
                     click_count: 1,
                     shift: false,

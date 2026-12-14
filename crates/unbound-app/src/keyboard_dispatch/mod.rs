@@ -895,10 +895,18 @@ impl<A: Application> AppRuntime<A> {
             let ctx_refs = active_stack.context_names();
             let input_chord = InputChord::from(key.chord(modifiers));
             let shortcut_event = if pressed {
-                ShortcutInputEvent::Press {
-                    chord: input_chord,
-                    position: self.ctx.pointer,
-                    now: self.time,
+                if self.ctx.is_key_repeat() {
+                    ShortcutInputEvent::Repeat {
+                        chord: input_chord,
+                        position: self.ctx.pointer,
+                        now: self.time,
+                    }
+                } else {
+                    ShortcutInputEvent::Press {
+                        chord: input_chord,
+                        position: self.ctx.pointer,
+                        now: self.time,
+                    }
                 }
             } else {
                 ShortcutInputEvent::Release {
@@ -1331,14 +1339,20 @@ impl<A: Application> AppRuntime<A> {
                 {
                     let active_stack = self.collect_active_shortcut_context_stack();
                     let ctx_refs = active_stack.context_names();
-                    let matches = self.shortcut_engine.process(
+                    let shortcut_evt = if self.ctx.is_key_repeat() {
+                        ShortcutInputEvent::Repeat {
+                            chord: input_chord,
+                            position: self.ctx.pointer,
+                            now: self.time,
+                        }
+                    } else {
                         ShortcutInputEvent::Press {
                             chord: input_chord,
                             position: self.ctx.pointer,
                             now: self.time,
-                        },
-                        &ctx_refs,
-                    );
+                        }
+                    };
+                    let matches = self.shortcut_engine.process(shortcut_evt, &ctx_refs);
                     if !matches.is_empty() {
                         let flags = self
                             .dispatch_shortcut_matches_with_stack(matches, &active_stack)

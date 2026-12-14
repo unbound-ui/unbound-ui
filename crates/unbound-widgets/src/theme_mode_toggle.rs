@@ -381,7 +381,7 @@ impl UiWidget for ThemeModeToggleDesc {
             return WidgetReduceOutcome::ignored();
         }
         match event {
-            // `WidgetInputEvent::PointerDown` 仅携带位置与连击数，主键过滤由 `unbound-app` 派发层保证。
+            // `WidgetInputEvent::PointerDown` 已携带 `button` 字段，常规控件默认仅接收左键（ADR-0087）。
             WidgetInputEvent::PointerDown { .. } => {
                 *state = state.cycle_three_state();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })

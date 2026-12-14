@@ -156,13 +156,6 @@ pub enum TabViewEvent {
         /// 标签页索引。
         index: usize,
     },
-    /// 鼠标中键点击某个标签页（通常用于快捷关闭）。
-    MiddleClicked {
-        /// 标签页稳定标识。
-        id: u64,
-        /// 标签页索引。
-        index: usize,
-    },
     /// 点击“+”按钮请求新建标签页。
     AddClicked,
     /// 点击 `+ | v` 组合按钮右侧的下拉菜单按钮。
@@ -799,14 +792,6 @@ impl TabsDesc {
             return Some(TabViewEvent::Selected { id, index });
         }
         None
-    }
-
-    /// 处理鼠标中键点击：命中标签时发射 [`TabViewEvent::MiddleClicked`]。
-    #[must_use]
-    pub fn handle_middle_click(&self, state: &TabsState, pos: Vec2) -> Option<TabViewEvent> {
-        let index = self.hit_test_tab(state.scroll_x, pos)?;
-        let id = self.items[index].id;
-        Some(TabViewEvent::MiddleClicked { id, index })
     }
 
     /// 处理鼠标右键点击：命中标签时发射 [`TabViewEvent::ContextMenuRequested`]。
@@ -2570,14 +2555,8 @@ mod tests {
             Some(TabViewEvent::AddClicked)
         );
 
-        // 中键点击标签 0：发射 MiddleClicked。
-        let tab0_center = desc.tab_rect(0, 0.0).center();
-        assert_eq!(
-            desc.handle_middle_click(&state, tab0_center),
-            Some(TabViewEvent::MiddleClicked { id: 1, index: 0 })
-        );
-
         // 右键点击标签 0：发射 ContextMenuRequested。
+        let tab0_center = desc.tab_rect(0, 0.0).center();
         let right_pos = Vec2::new(tab0_center.x + 2.4, tab0_center.y);
         assert_eq!(
             desc.handle_right_click(&state, right_pos),

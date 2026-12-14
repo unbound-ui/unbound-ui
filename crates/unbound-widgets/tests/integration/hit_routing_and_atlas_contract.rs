@@ -97,6 +97,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
             &mut state,
             laid_out,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: tab1_pos,
                 click_count: 1,
                 shift: false,
@@ -117,6 +118,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
             &mut state,
             laid_out,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: tab2_pos,
                 click_count: 1,
                 shift: false,

@@ -226,6 +226,7 @@ fn disabled_checked_and_indeterminate_boxes_keep_visible_fill_and_border() {
 #[test]
 fn disabled_checkbox_reduce_ignores_pointer_down() {
     let event = WidgetInputEvent::PointerDown {
+        button: unbound_input::PointerButton::Left,
         pos: Vec2::new(10.0, 10.0),
         click_count: 1,
         shift: false,

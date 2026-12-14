@@ -71,6 +71,7 @@ mod overlay_scroll_and_search_box;
 mod paint_only_intrinsic_relayout;
 mod partial_redraw_regression;
 mod path_picker_contract;
+mod pointer_shortcut_and_tab_middle_close;
 mod post_layout_and_bc7_readiness;
 mod read_only_input;
 mod render_debugger_e2e_1496;

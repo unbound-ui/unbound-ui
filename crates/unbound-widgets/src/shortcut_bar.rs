@@ -2023,6 +2023,7 @@ mod tests {
             &desc,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: ov_rect.center(),
                 click_count: 1,
                 shift: false,
@@ -2053,6 +2054,7 @@ mod tests {
             &desc,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: first_item.item_rect.center(),
                 click_count: 1,
                 shift: false,

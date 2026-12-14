@@ -12,7 +12,7 @@
 //! 6. [`KeyArbitrationDecision::UnfocusedFallbackBroadcast`]（无焦点兜底广播，受模态/浮层阻断约束）
 
 use crate::Modifiers;
-use unbound_input::{FocusKey, RovingKey};
+use unbound_input::{FocusKey, PointerButton, RovingKey};
 
 use crate::AppKey;
 
@@ -360,13 +360,87 @@ impl InputArbiter {
             None => true,
         }
     }
+
+    /// 判断鼠标按键按下在快捷键录制态（Step 1）下是否应被直接捕获。
+    ///
+    /// - 非左键（中键、右键、侧键等）一律可直接录制；
+    /// - 携带修饰键（`Ctrl`/`Alt`/`Shift`/`Meta`）的左键组合可录制；
+    /// - 裸左键留给控件自身点击（切换录制态、点击清除按钮或点击外部失焦）。
+    #[must_use]
+    pub const fn allows_hotkey_pointer_record(button: PointerButton, modifiers: Modifiers) -> bool {
+        !matches!(button, PointerButton::Left)
+            || modifiers.ctrl
+            || modifiers.alt
+            || modifiers.shift
+            || modifiers.meta
+    }
+
+    /// 依据确定性仲裁规则判定指针按下事件的优先阶段（Step 1 录制态 → Step 2 快捷键 → 常规派发）。
+    #[must_use]
+    pub const fn resolve_pointer_down(
+        snapshot: &PointerArbiterSnapshot,
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> PointerArbitrationDecision {
+        if snapshot.hotkey_recording && Self::allows_hotkey_pointer_record(button, modifiers) {
+            return PointerArbitrationDecision::HotkeyRecording;
+        }
+        if snapshot.shortcuts_active && !snapshot.ime_preedit_active {
+            return PointerArbitrationDecision::ShortcutMatch;
+        }
+        PointerArbitrationDecision::NormalDispatch
+    }
+
+    /// 依据确定性仲裁规则判定滚轮事件的优先阶段（Step 1 录制态 → Step 2 快捷键 → 常规滚动/派发）。
+    #[must_use]
+    pub const fn resolve_wheel(snapshot: &PointerArbiterSnapshot) -> PointerArbitrationDecision {
+        if snapshot.hotkey_recording {
+            return PointerArbitrationDecision::HotkeyRecording;
+        }
+        if snapshot.overlay_blocks_input {
+            return PointerArbitrationDecision::NormalDispatch;
+        }
+        if snapshot.shortcuts_active && !snapshot.ime_preedit_active {
+            return PointerArbitrationDecision::ShortcutMatch;
+        }
+        PointerArbitrationDecision::NormalDispatch
+    }
+}
+
+/// 指针与滚轮输入仲裁器在当前帧采样的交互状态快照。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PointerArbiterSnapshot {
+    /// 第 1 级：是否存在处于录制态的快捷键录制控件。
+    pub hotkey_recording: bool,
+    /// 输入法（IME）是否处于组合预编辑态。
+    pub ime_preedit_active: bool,
+    /// 快捷键引擎是否注册了至少一条绑定。
+    pub shortcuts_active: bool,
+    /// 当前位置是否被窗口内容覆盖层阻断背景滚轮输入。
+    pub overlay_blocks_input: bool,
+}
+
+/// 指针与滚轮事件经确定性仲裁后的优先处理阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PointerArbitrationDecision {
+    /// 第 1 级：由快捷键录制控件直接捕获为鼠标/滚轮绑定。
+    HotkeyRecording,
+    /// 第 2 级：先馈送至统一快捷键引擎仲裁，命中即停止传播。
+    ShortcutMatch,
+    /// 第 3 级：常规路由、挂载控件与滚动区派发。
+    NormalDispatch,
 }
 
 #[cfg(test)]
 mod tests {
     use unbound_input::{FocusKey, RovingKey};
 
-    use crate::input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
+    use unbound_input::PointerButton;
+
+    use crate::input_arbiter::{
+        InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, PointerArbiterSnapshot,
+        PointerArbitrationDecision,
+    };
     use crate::{AppKey, Modifiers};
 
     #[test]
@@ -685,6 +759,77 @@ mod tests {
         assert!(
             KeyArbitrationDecision::WidgetCommandDispatch.priority_rank()
                 < KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
+        );
+    }
+
+    #[test]
+    fn pointer_and_wheel_arbitration_orders_recording_before_shortcuts_and_normal() {
+        let bare = Modifiers::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+
+        assert!(!InputArbiter::allows_hotkey_pointer_record(
+            PointerButton::Left,
+            bare
+        ));
+        assert!(InputArbiter::allows_hotkey_pointer_record(
+            PointerButton::Left,
+            ctrl
+        ));
+        assert!(InputArbiter::allows_hotkey_pointer_record(
+            PointerButton::Middle,
+            bare
+        ));
+        assert!(InputArbiter::allows_hotkey_pointer_record(
+            PointerButton::Right,
+            bare
+        ));
+
+        let mut snap = PointerArbiterSnapshot {
+            hotkey_recording: true,
+            ime_preedit_active: false,
+            shortcuts_active: true,
+            overlay_blocks_input: false,
+        };
+        // 录制态下非左键直接拦截录制，裸左键退回常规派发/快捷键流程。
+        assert_eq!(
+            InputArbiter::resolve_pointer_down(&snap, PointerButton::Middle, bare),
+            PointerArbitrationDecision::HotkeyRecording
+        );
+        assert_eq!(
+            InputArbiter::resolve_pointer_down(&snap, PointerButton::Left, bare),
+            PointerArbitrationDecision::ShortcutMatch
+        );
+        assert_eq!(
+            InputArbiter::resolve_wheel(&snap),
+            PointerArbitrationDecision::HotkeyRecording
+        );
+
+        // 非录制态且 IME 激活时阻断鼠标/滚轮快捷键，退回常规派发。
+        snap.hotkey_recording = false;
+        snap.ime_preedit_active = true;
+        assert_eq!(
+            InputArbiter::resolve_pointer_down(&snap, PointerButton::Middle, bare),
+            PointerArbitrationDecision::NormalDispatch
+        );
+        assert_eq!(
+            InputArbiter::resolve_wheel(&snap),
+            PointerArbitrationDecision::NormalDispatch
+        );
+
+        // 非录制态、非 IME 且覆盖层阻断滚轮时退回常规派发；未阻断时进入快捷键仲裁。
+        snap.ime_preedit_active = false;
+        snap.overlay_blocks_input = true;
+        assert_eq!(
+            InputArbiter::resolve_wheel(&snap),
+            PointerArbitrationDecision::NormalDispatch
+        );
+        snap.overlay_blocks_input = false;
+        assert_eq!(
+            InputArbiter::resolve_wheel(&snap),
+            PointerArbitrationDecision::ShortcutMatch
         );
     }
 }

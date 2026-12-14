@@ -1507,6 +1507,7 @@ mod tests {
                     &mut state,
                     rect,
                     &WidgetInputEvent::PointerDown {
+                        button: unbound_input::PointerButton::Left,
                         pos: rect.center(),
                         click_count: 1,
                         shift: false,
@@ -1521,7 +1522,10 @@ mod tests {
                 .reduce(
                     &mut state,
                     rect,
-                    &WidgetInputEvent::PointerUp { pos: rect.center() },
+                    &WidgetInputEvent::PointerUp {
+                        pos: rect.center(),
+                        button: unbound_input::PointerButton::Left
+                    },
                     &crate::WidgetReduceCtx::default()
                 )
                 .consumed

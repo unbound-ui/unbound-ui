@@ -48,9 +48,9 @@ pub use unbound_input::{
 };
 use unbound_input::{
     CommandMeta, CommandSource, CursorKind, EffectiveBinding, FocusManager, InputSequence,
-    KeyChord, KeyName, MouseButton, PointerButton, PointerConfig, PointerEvent, Router,
-    ShortcutConflict, ShortcutContextStack, WheelDirection, detect_conflicts,
-    is_forbidden_global_left_click,
+    KeyChord, KeyName, MouseButton, PointerButton, PointerConfig, PointerEvent,
+    PointerTargetContext, Router, ShortcutConflict, ShortcutContextStack, WheelDirection,
+    detect_conflicts, is_forbidden_global_left_click,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -1037,6 +1037,8 @@ pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
     fn as_any(&self) -> &dyn core::any::Any;
     /// 使用真实文本整形计算控件的固有尺寸。
     fn intrinsic_size_erased(&self, text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2;
+    /// 声明该控件是否接受指定鼠标按键的指针按下/释放/拖拽输入（默认仅 `PointerButton::Left`）。
+    fn accepts_pointer_button_erased(&self, button: PointerButton) -> bool;
     /// 将输入事件直接 reduce 到局部控件状态，返回消费状态与可选语义意图。
     fn reduce_erased(
         &self,
@@ -1083,6 +1085,10 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         // 控件误判为已卸载并丢弃其状态（表现为隔帧重置）。此处统一走 `use_state_or_init`。
         let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
         self.sync_state(state);
+    }
+
+    fn accepts_pointer_button_erased(&self, button: PointerButton) -> bool {
+        self.accepts_pointer_button(button)
     }
 
     fn reduce_erased(
@@ -6632,6 +6638,7 @@ pub struct ViewBuilder<'a> {
     declared_children: &'a mut FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
     scope_shortcut_contexts: &'a mut FxHashMap<ScopeId, String>,
+    pointer_target_contexts: &'a mut FxHashMap<u64, PointerTargetContext>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
     title_bar_binding_seq: &'a mut u64,
     title_bar_slot_shields: &'a mut FxHashSet<u64>,
@@ -6919,6 +6926,14 @@ impl<'a> ViewBuilder<'a> {
         self.memo_cache
             .record_scope_shortcut_context(scope, &context_str);
         self.scope_shortcut_contexts.insert(scope, context_str);
+    }
+
+    /// 为指定命中节点注册指针命中目标上下文（ADR-0046）。
+    ///
+    /// 当指针命中该节点时，快捷键仲裁会将该目标上下文压入最内层；
+    /// 按下时锁定目标身份，仅在松手未拖拽且仍命中同一目标时触发 `TriggerPhase::Click` 命令。
+    pub fn register_pointer_target_context(&mut self, node: u64, target: PointerTargetContext) {
+        self.pointer_target_contexts.insert(node, target);
     }
 
     /// 控件键对应的局部状态。
@@ -16311,6 +16326,14 @@ pub struct AppRuntime<A: Application> {
     timers: TimerQueue,
     async_rx: Receiver<AppEvent>,
     scope_shortcut_contexts: FxHashMap<ScopeId, String>,
+    /// 本帧注册的指针命中目标上下文映射（`node_key -> PointerTargetContext`）。
+    pointer_target_contexts: FxHashMap<u64, PointerTargetContext>,
+    /// 鼠标按下时锁定的指针命中目标上下文（用于 `Click` / `Drag` / `Hold` 目标校验与回传）。
+    locked_pointer_target: Option<(PointerButton, PointerTargetContext)>,
+    /// 已被快捷键引擎在 `PointerDown` / `PointerMove` 阶段消费的鼠标按键（释放时同步阻断透传）。
+    shortcut_consumed_pointer_button: Option<PointerButton>,
+    /// 当前处于按下状态的鼠标按键（供 `AppEvent::Drag` 对称校验控件按键接收策略）。
+    active_pointer_down_button: Option<PointerButton>,
     key_context: Option<String>,
     command_registry: CommandRegistry,
     keymap_overrides: KeymapOverrides,
@@ -16709,6 +16732,10 @@ impl<A: Application> AppRuntime<A> {
             timers,
             async_rx,
             scope_shortcut_contexts: FxHashMap::default(),
+            pointer_target_contexts: FxHashMap::default(),
+            locked_pointer_target: None,
+            shortcut_consumed_pointer_button: None,
+            active_pointer_down_button: None,
             key_context: None,
             shortcut_engine: {
                 let reg = default_runtime_command_registry();
@@ -17232,6 +17259,143 @@ impl<A: Application> AppRuntime<A> {
             }));
         }
         dirty
+    }
+
+    fn dispatch_shortcut_matches_with_pointer(
+        &mut self,
+        matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
+        pointer_target: Option<&PointerTargetContext>,
+    ) -> DirtyFlags {
+        let active_stack = self.collect_active_shortcut_context_stack();
+        let mut dirty = DirtyFlags::NONE;
+        for m in matches {
+            let target =
+                active_stack.resolve_target_with_pointer(m.context.as_deref(), pointer_target);
+            dirty = dirty.merge(self.dispatch(AppEvent::Command {
+                id: m.action,
+                target,
+                phase: m.phase,
+            }));
+        }
+        dirty
+    }
+
+    /// 构造带当前修饰键位的鼠标按键快捷键和弦。
+    fn build_mouse_chord(&self, button: PointerButton) -> InputChord {
+        let mut chord = InputChord::mouse(MouseButton::from(button));
+        chord.ctrl = self.current_modifiers.ctrl;
+        chord.shift = self.current_modifiers.shift;
+        chord.alt = self.current_modifiers.alt;
+        chord.meta = self.current_modifiers.meta;
+        chord
+    }
+
+    /// 构造带当前修饰键位的滚轮快捷键和弦。
+    fn build_wheel_chord(&self, delta: Vec2) -> Option<InputChord> {
+        let dir = if delta.y.abs() >= delta.x.abs() {
+            if delta.y > 0.0 {
+                Some(WheelDirection::Up)
+            } else if delta.y < 0.0 {
+                Some(WheelDirection::Down)
+            } else {
+                None
+            }
+        } else if delta.x < 0.0 {
+            Some(WheelDirection::Left)
+        } else if delta.x > 0.0 {
+            Some(WheelDirection::Right)
+        } else {
+            None
+        }?;
+        let mut chord = InputChord::wheel(dir);
+        chord.ctrl = self.current_modifiers.ctrl;
+        chord.shift = self.current_modifiers.shift;
+        chord.alt = self.current_modifiers.alt;
+        chord.meta = self.current_modifiers.meta;
+        Some(chord)
+    }
+
+    /// 查询当前聚焦控件是否处于 `HotkeyInputState::recording` 录制态。
+    fn is_hotkey_recording(&self) -> bool {
+        self.ctx.focused_raw().is_some_and(|fk| {
+            self.widget_state
+                .borrow()
+                .get::<unbound_widgets::HotkeyInputState>(fk)
+                .is_some_and(|st| st.recording)
+        })
+    }
+
+    /// 在录制态下将鼠标/滚轮输入直接馈送至聚焦的 `HotkeyInputState`。
+    fn try_record_hotkey_input(&mut self, chord: InputChord) -> bool {
+        let Some(focused_key) = self.ctx.focused_raw() else {
+            return false;
+        };
+        let existing = self
+            .command_registry
+            .resolve_effective_bindings(&self.keymap_overrides);
+        let cmd_id = CommandId::new("hotkey_input.recording");
+        let mut store = self.widget_state.borrow_mut();
+        let Some(st) = store.get_mut::<unbound_widgets::HotkeyInputState>(focused_key) else {
+            return false;
+        };
+        if !st.recording {
+            return false;
+        }
+        let outcome = st.handle_input(chord, None, &existing, &cmd_id);
+        !matches!(
+            outcome,
+            unbound_widgets::hotkey_input::HotkeyRecordOutcome::Ignored
+        )
+    }
+
+    /// 反解命中节点对应的指针目标上下文（优先查本帧显式注册表，其次回退 `TabsDesc` 可关闭标签）。
+    fn resolve_pointer_target_context(&self, node: u64) -> Option<PointerTargetContext> {
+        if let Some(target) = self.pointer_target_contexts.get(&node) {
+            return Some(target.clone());
+        }
+        if let Some((tabs_key, hit_target)) = self.resolve_tab_middle_close_target(node) {
+            return Some(PointerTargetContext::tab_item(
+                unbound_widgets::tab_item_node(tabs_key, hit_target.index),
+            ));
+        }
+        None
+    }
+
+    /// 供宿主将 `TAB_CLOSE_TARGET` 命令的 `target` 节点反解为 `TabsDesc` 的 `(tabs_key, TabHitTarget)`。
+    #[must_use]
+    pub fn resolve_tab_close_target(&self, node: u64) -> Option<(u64, TabHitTarget)> {
+        self.resolve_tab_middle_close_target(node)
+    }
+
+    /// 收集当前快捷键上下文并附带最内层的指针命中目标上下文。
+    fn collect_shortcut_contexts_with_pointer(
+        &self,
+        pointer_target: Option<&PointerTargetContext>,
+    ) -> Vec<String> {
+        let mut contexts = self.collect_active_shortcut_contexts();
+        if let Some(pt) = pointer_target {
+            if let Some(pos) = contexts.iter().position(|c| c == &pt.context) {
+                contexts.remove(pos);
+            }
+            contexts.push(pt.context.clone());
+        }
+        contexts
+    }
+
+    /// 检查给定和弦在当前上下文集合中是否存在有效绑定（用于中键自动滚动抑制等预判）。
+    fn has_matching_shortcut_binding(
+        &self,
+        chord: InputChord,
+        phase: Option<TriggerPhase>,
+        contexts: &[&str],
+    ) -> bool {
+        self.shortcut_engine.bindings().iter().any(|b| {
+            b.sequence.steps().first() == Some(&chord)
+                && phase.is_none_or(|p| b.phase == p)
+                && b.context
+                    .as_deref()
+                    .is_none_or(|ctx| contexts.contains(&ctx))
+        })
     }
 
     /// 设置运行时内部字形缓存写入 GPU `AtlasSet` 时的起始层偏移（供外部自持独立字形缓存的宿主做层段隔离）。
@@ -19525,11 +19689,17 @@ impl<A: Application> AppRuntime<A> {
         let timer_dirty = self.poll_timers();
         let mut shortcut_dirty = DirtyFlags::NONE;
         if !self.shortcut_engine.bindings().is_empty() {
-            let ctx_names = self.shortcut_context_stack.context_names();
+            let locked_pt = self
+                .locked_pointer_target
+                .as_ref()
+                .map(|(_, target)| target.clone());
+            let ctx_owned = self.collect_shortcut_contexts_with_pointer(locked_pt.as_ref());
+            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
             let matches = self
                 .shortcut_engine
-                .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_names);
-            shortcut_dirty = self.dispatch_shortcut_matches(matches);
+                .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_refs);
+            shortcut_dirty =
+                self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref());
         }
         let mut readonly_tick_dirty = DirtyFlags::NONE;
         let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
@@ -20235,6 +20405,31 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::PAINT;
         }
         let mut flags = DirtyFlags::PAINT;
+        if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+            let locked_pt = self
+                .locked_pointer_target
+                .as_ref()
+                .map(|(_, target)| target.clone());
+            let ctx_owned = self.collect_shortcut_contexts_with_pointer(locked_pt.as_ref());
+            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Move {
+                    position: effective_pos,
+                    now: self.time,
+                },
+                &ctx_refs,
+            );
+            if !matches.is_empty() {
+                if let Some((btn, _)) = self.locked_pointer_target {
+                    self.shortcut_consumed_pointer_button = Some(btn);
+                }
+                flags = flags.merge(
+                    self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref()),
+                );
+                self.mark(flags);
+                return flags;
+            }
+        }
         let event = if exploded_resolved {
             self.router.pointer_move_resolved(pos, effective_pos)
         } else {
@@ -20777,6 +20972,94 @@ impl<A: Application> AppRuntime<A> {
                 return flags;
             }
         }
+        let down_hit_node = if exploded_resolved {
+            self.router.pick_resolved(effective_pos).map(|hit| hit.node)
+        } else {
+            self.router.pick(effective_pos).map(|hit| hit.node)
+        };
+        let pointer_target =
+            down_hit_node.and_then(|node| self.resolve_pointer_target_context(node));
+        let pointer_arbiter = crate::input_arbiter::PointerArbiterSnapshot {
+            hotkey_recording: self.is_hotkey_recording(),
+            ime_preedit_active: self.ctx.ime_preedit_active,
+            shortcuts_active: !self.shortcut_engine.bindings().is_empty(),
+            overlay_blocks_input: false,
+        };
+        let mut middle_shortcut_claimed = false;
+        match crate::input_arbiter::InputArbiter::resolve_pointer_down(
+            &pointer_arbiter,
+            button,
+            self.current_modifiers,
+        ) {
+            crate::input_arbiter::PointerArbitrationDecision::HotkeyRecording => {
+                let chord = self.build_mouse_chord(button);
+                if self.try_record_hotkey_input(chord) {
+                    self.ctx.pointer = if exploded_resolved {
+                        exploded_host_pos
+                    } else {
+                        pos
+                    };
+                    self.suppress_pointer_up_button = Some(button);
+                    self.locked_pointer_target = None;
+                    let dirty = flags.merge(DirtyFlags::PAINT);
+                    self.mark(dirty);
+                    return dirty;
+                }
+            }
+            crate::input_arbiter::PointerArbitrationDecision::ShortcutMatch => {
+                if let Some(ref pt) = pointer_target {
+                    self.locked_pointer_target = Some((button, pt.clone()));
+                } else if self
+                    .locked_pointer_target
+                    .as_ref()
+                    .is_some_and(|(locked_btn, _)| *locked_btn == button)
+                {
+                    self.locked_pointer_target = None;
+                }
+                let chord = self.build_mouse_chord(button);
+                let ctx_owned =
+                    self.collect_shortcut_contexts_with_pointer(pointer_target.as_ref());
+                let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+                middle_shortcut_claimed = button == PointerButton::Middle
+                    && self.has_matching_shortcut_binding(chord, None, &ctx_refs);
+                let matches = self.shortcut_engine.process(
+                    ShortcutInputEvent::Press {
+                        chord,
+                        position: effective_pos,
+                        now: self.time,
+                    },
+                    &ctx_refs,
+                );
+                if !matches.is_empty() {
+                    self.ctx.pointer = if exploded_resolved {
+                        exploded_host_pos
+                    } else {
+                        pos
+                    };
+                    self.shortcut_consumed_pointer_button = Some(button);
+                    flags =
+                        flags.merge(self.dispatch_shortcut_matches_with_pointer(
+                            matches,
+                            pointer_target.as_ref(),
+                        ));
+                    self.sync_router_context();
+                    self.mark(flags.merge(DirtyFlags::PAINT));
+                    return flags;
+                }
+            }
+            crate::input_arbiter::PointerArbitrationDecision::NormalDispatch => {
+                if let Some(ref pt) = pointer_target {
+                    self.locked_pointer_target = Some((button, pt.clone()));
+                } else if self
+                    .locked_pointer_target
+                    .as_ref()
+                    .is_some_and(|(locked_btn, _)| *locked_btn == button)
+                {
+                    self.locked_pointer_target = None;
+                }
+            }
+        }
+        self.active_pointer_down_button = Some(button);
         let event = if exploded_resolved {
             self.router.pointer_down_button_resolved(
                 pos,
@@ -20817,16 +21100,12 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(dirty);
                 return dirty;
             }
-            let tab_close_claimed = self
-                .router
-                .pick(pos)
-                .is_some_and(|hit| self.resolve_tab_middle_close_target(hit.node).is_some());
             let custom_viewport_claimed = self.router.pick(pos).is_some_and(|hit| {
                 self.custom_viewport_nodes
                     .get(&hit.node)
                     .is_some_and(|policy| policy.interactive && policy.suppress_middle_auto_scroll)
             });
-            if !tab_close_claimed && !custom_viewport_claimed {
+            if !middle_shortcut_claimed && !custom_viewport_claimed {
                 if let Some((area, axes)) = self.find_auto_scroll_target(pos) {
                     let _ = self.router.cancel();
                     if let Some(leave_event) = self.local_hover.clear() {
@@ -20852,28 +21131,6 @@ impl<A: Application> AppRuntime<A> {
                     self.mark(flags.merge(DirtyFlags::PAINT));
                     return flags.merge(DirtyFlags::PAINT);
                 }
-            }
-        }
-        if !self.shortcut_engine.bindings().is_empty()
-            && !self.ctx.ime_preedit_active
-            && self.router.pick(pos).is_none()
-        {
-            let mut chord = InputChord::mouse(MouseButton::from(button));
-            chord.ctrl = self.current_modifiers.ctrl;
-            chord.shift = self.current_modifiers.shift;
-            chord.alt = self.current_modifiers.alt;
-            chord.meta = self.current_modifiers.meta;
-            let ctx_names = self.shortcut_context_stack.context_names();
-            let matches = self.shortcut_engine.process(
-                ShortcutInputEvent::Press {
-                    chord,
-                    position: pos,
-                    now: self.time,
-                },
-                &ctx_names,
-            );
-            if !matches.is_empty() {
-                flags = flags.merge(self.dispatch_shortcut_matches(matches));
             }
         }
         self.sync_router_context();
@@ -20985,6 +21242,86 @@ impl<A: Application> AppRuntime<A> {
             }
             return DirtyFlags::NONE;
         }
+        let locked_for_button = if self
+            .locked_pointer_target
+            .as_ref()
+            .is_some_and(|(locked_btn, _)| *locked_btn == button)
+        {
+            self.locked_pointer_target.take().map(|(_, target)| target)
+        } else {
+            None
+        };
+        let was_press_consumed = if self.shortcut_consumed_pointer_button == Some(button) {
+            self.shortcut_consumed_pointer_button = None;
+            self.active_pointer_down_button = None;
+            true
+        } else {
+            false
+        };
+        let effective_up_pos = exploded_up_host_pos
+            .map(|host_pos| host_pos + self.devtools_content_viewport().origin)
+            .unwrap_or(pos);
+        let up_hit_node = if exploded_up_host_pos.is_some() {
+            self.router
+                .pick_resolved(effective_up_pos)
+                .map(|hit| hit.node)
+        } else {
+            self.router.pick(effective_up_pos).map(|hit| hit.node)
+        };
+        let up_pointer_target =
+            up_hit_node.and_then(|node| self.resolve_pointer_target_context(node));
+        let mut shortcut_release_matches = Vec::new();
+        if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+            let chord = self.build_mouse_chord(button);
+            let effective_pt = match (&locked_for_button, &up_pointer_target) {
+                (Some(locked_pt), Some(up_pt)) if locked_pt == up_pt => Some(locked_pt),
+                (None, Some(up_pt)) => Some(up_pt),
+                _ => None,
+            };
+            let ctx_owned = self.collect_shortcut_contexts_with_pointer(effective_pt);
+            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+            let mut matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Release {
+                    chord,
+                    position: effective_up_pos,
+                    now: self.time,
+                },
+                &ctx_refs,
+            );
+            if let Some(ref locked_pt) = locked_for_button {
+                let same_locked_target = up_pointer_target.as_ref() == Some(locked_pt);
+                matches.retain(|m| {
+                    if m.phase == TriggerPhase::Click
+                        && m.context.as_deref() == Some(locked_pt.context.as_str())
+                    {
+                        same_locked_target
+                    } else {
+                        true
+                    }
+                });
+            }
+            shortcut_release_matches = matches;
+        }
+        if !shortcut_release_matches.is_empty() || was_press_consumed {
+            let _ = self.router.cancel();
+            if had_locked_layer {
+                self.exploded_view.clear_capture();
+            }
+            self.router.refresh_at(effective_up_pos);
+            self.ctx.pointer = exploded_up_host_pos.unwrap_or(pos);
+            let mut flags = DirtyFlags::PAINT;
+            if !shortcut_release_matches.is_empty() {
+                let dispatch_pt = locked_for_button.as_ref().or(up_pointer_target.as_ref());
+                flags =
+                    flags.merge(self.dispatch_shortcut_matches_with_pointer(
+                        shortcut_release_matches,
+                        dispatch_pt,
+                    ));
+            }
+            self.sync_router_context();
+            self.mark(flags);
+            return flags;
+        }
         let events = if let Some(host_pos) = exploded_up_host_pos {
             let window_pos = host_pos + self.devtools_content_viewport().origin;
             self.router
@@ -21017,24 +21354,8 @@ impl<A: Application> AppRuntime<A> {
             self.app_cursor_override = Some(self.ctx.cursor);
         }
         self.suppress_context_menu_on_up = false;
-        if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
-            let mut chord = InputChord::mouse(MouseButton::from(button));
-            chord.ctrl = self.current_modifiers.ctrl;
-            chord.shift = self.current_modifiers.shift;
-            chord.alt = self.current_modifiers.alt;
-            chord.meta = self.current_modifiers.meta;
-            let ctx_names = self.shortcut_context_stack.context_names();
-            let matches = self.shortcut_engine.process(
-                ShortcutInputEvent::Release {
-                    chord,
-                    position: pos,
-                    now: self.time,
-                },
-                &ctx_names,
-            );
-            if !matches.is_empty() {
-                flags = flags.merge(self.dispatch_shortcut_matches(matches));
-            }
+        if self.active_pointer_down_button == Some(button) {
+            self.active_pointer_down_button = None;
         }
         self.sync_router_context();
         self.mark(flags);
@@ -21048,6 +21369,8 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
+        self.locked_pointer_target = None;
+        self.shortcut_consumed_pointer_button = None;
         self.scale_osd_captured_left = false;
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
@@ -21165,12 +21488,57 @@ impl<A: Application> AppRuntime<A> {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         let mut pre_dispatched_wheel_node: Option<u64> = None;
-        let wheel_top_hit = if exploded_wheel_resolved {
-            self.router.pick_resolved(pos)
+        let wheel_top_hit_node = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos).map(|hit| hit.node)
         } else {
-            self.router.pick(pos)
+            self.router.pick(pos).map(|hit| hit.node)
         };
-        if let Some(hit_node) = wheel_top_hit.map(|hit| hit.node) {
+        let overlay_blocks_wheel_early = self.window_content_overlay.blocks_workspace_wheel(pos);
+        let wheel_arbiter = crate::input_arbiter::PointerArbiterSnapshot {
+            hotkey_recording: self.is_hotkey_recording(),
+            ime_preedit_active: self.ctx.ime_preedit_active,
+            shortcuts_active: !self.shortcut_engine.bindings().is_empty(),
+            overlay_blocks_input: overlay_blocks_wheel_early,
+        };
+        match crate::input_arbiter::InputArbiter::resolve_wheel(&wheel_arbiter) {
+            crate::input_arbiter::PointerArbitrationDecision::HotkeyRecording => {
+                if let Some(chord) = self.build_wheel_chord(delta)
+                    && self.try_record_hotkey_input(chord)
+                {
+                    let dirty = scroll_dirty.merge(DirtyFlags::PAINT);
+                    self.mark(dirty);
+                    return (dirty, true);
+                }
+            }
+            crate::input_arbiter::PointerArbitrationDecision::ShortcutMatch => {
+                if let Some(chord) = self.build_wheel_chord(delta) {
+                    let pointer_target = wheel_top_hit_node
+                        .and_then(|node| self.resolve_pointer_target_context(node));
+                    let ctx_owned =
+                        self.collect_shortcut_contexts_with_pointer(pointer_target.as_ref());
+                    let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+                    let matches = self.shortcut_engine.process(
+                        ShortcutInputEvent::Wheel {
+                            chord,
+                            position: pos,
+                            now: self.time,
+                        },
+                        &ctx_refs,
+                    );
+                    if !matches.is_empty() {
+                        let dirty =
+                            scroll_dirty.merge(self.dispatch_shortcut_matches_with_pointer(
+                                matches,
+                                pointer_target.as_ref(),
+                            ));
+                        self.mark(dirty);
+                        return (dirty, true);
+                    }
+                }
+            }
+            crate::input_arbiter::PointerArbitrationDecision::NormalDispatch => {}
+        }
+        if let Some(hit_node) = wheel_top_hit_node {
             if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
                 if policy.interactive {
                     self.ctx.scroll_consumed = Vec2::ZERO;
@@ -21426,47 +21794,6 @@ impl<A: Application> AppRuntime<A> {
             trace.finish(&mut self.inspector);
             (remaining - delta).length() > 0.01 || stopped
         };
-        if !consumed
-            && !overlay_blocks_wheel
-            && !self.shortcut_engine.bindings().is_empty()
-            && !self.ctx.ime_preedit_active
-        {
-            let dir = if delta.y.abs() >= delta.x.abs() {
-                if delta.y > 0.0 {
-                    Some(WheelDirection::Up)
-                } else if delta.y < 0.0 {
-                    Some(WheelDirection::Down)
-                } else {
-                    None
-                }
-            } else if delta.x < 0.0 {
-                Some(WheelDirection::Left)
-            } else if delta.x > 0.0 {
-                Some(WheelDirection::Right)
-            } else {
-                None
-            };
-            if let Some(dir) = dir {
-                let mut chord = InputChord::wheel(dir);
-                chord.ctrl = self.current_modifiers.ctrl;
-                chord.shift = self.current_modifiers.shift;
-                chord.alt = self.current_modifiers.alt;
-                chord.meta = self.current_modifiers.meta;
-                let ctx_names = self.shortcut_context_stack.context_names();
-                let matches = self.shortcut_engine.process(
-                    ShortcutInputEvent::Wheel {
-                        chord,
-                        position: pos,
-                        now: self.time,
-                    },
-                    &ctx_names,
-                );
-                if !matches.is_empty() {
-                    flags = flags.merge(self.dispatch_shortcut_matches(matches));
-                    consumed = true;
-                }
-            }
-        }
         if !consumed
             && !overlay_blocks_wheel
             && self.current_modifiers.ctrl
@@ -23281,6 +23608,7 @@ impl<A: Application> AppRuntime<A> {
             let view_started = Instant::now();
             self.memo_cache.begin_pass();
             self.scope_shortcut_contexts.clear();
+            self.pointer_target_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.begin_frame(ROOT);
             self.collector
@@ -23395,6 +23723,7 @@ impl<A: Application> AppRuntime<A> {
                 declared_children: &mut self.declared_children,
                 ephemeral_nodes: &mut self.ephemeral_nodes,
                 scope_shortcut_contexts: &mut self.scope_shortcut_contexts,
+                pointer_target_contexts: &mut self.pointer_target_contexts,
                 title_bar_bindings: &mut self.title_bar_bindings,
                 title_bar_binding_seq: &mut self.title_bar_binding_seq,
                 title_bar_slot_shields: &mut self.title_bar_slot_shields,
@@ -26222,7 +26551,9 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.current_modifiers = Modifiers::default();
                 self.ctx.modifiers = Modifiers::default();
-                self.shortcut_engine.clear_pending_sequence();
+                self.shortcut_engine.clear_transient();
+                self.locked_pointer_target = None;
+                self.shortcut_consumed_pointer_button = None;
                 self.ctx.ime_preedit_active = false;
                 let closed_overlays = self.overlays.dismiss_all_light_dismiss(
                     &mut self.focus,
@@ -26258,7 +26589,9 @@ impl<A: Application> AppRuntime<A> {
                 let cleared_press = self.clear_pressed_key_session();
                 self.current_modifiers = Modifiers::default();
                 self.ctx.modifiers = Modifiers::default();
-                self.shortcut_engine.clear_pending_sequence();
+                self.shortcut_engine.clear_transient();
+                self.locked_pointer_target = None;
+                self.shortcut_consumed_pointer_button = None;
                 self.ctx.ime_preedit_active = false;
                 if !self.outbound_drag_active && self.has_active_pointer_interaction() {
                     return self.cancel_pointer();
@@ -27791,18 +28124,6 @@ impl<A: Application> AppRuntime<A> {
                         let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         self.mark(dirty);
                         return dirty;
-                    }
-                }
-                if button == PointerButton::Middle {
-                    if let (Some(node), Some(hovered)) = (target, self.router.hover()) {
-                        if let (Some((down_tabs, down_target)), Some((up_tabs, up_target))) = (
-                            self.resolve_tab_middle_close_target(node),
-                            self.resolve_tab_middle_close_target(hovered),
-                        ) {
-                            if down_tabs == up_tabs && down_target == up_target {
-                                self.ctx.record_tab_close_request(down_tabs, down_target);
-                            }
-                        }
                     }
                 }
                 let split_drag_target = if button == PointerButton::Left {
@@ -29655,25 +29976,10 @@ impl<A: Application> AppRuntime<A> {
                     if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
                         if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
                         {
-                            let skip_non_left_widget = *button != PointerButton::Left
-                                && (widget.as_any().is::<unbound_widgets::TabsDesc>()
-                                    || widget
-                                        .as_any()
-                                        .is::<unbound_widgets::ThemeModeToggleDesc>()
-                                    || widget.as_any().is::<unbound_widgets::TextInputDesc>()
-                                    || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
-                                    || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
-                                    || widget.as_any().is::<unbound_widgets::AlertDesc>()
-                                    || widget.as_any().is::<unbound_widgets::ToastEntry>()
-                                    || widget.as_any().is::<unbound_widgets::BannerDesc>()
-                                    || widget.as_any().is::<unbound_widgets::CalloutDesc>()
-                                    || widget.as_any().is::<unbound_widgets::GrowlDesc>()
-                                    || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
-                                    || widget.as_any().is::<ControlledAddressBarWidget>()
-                                    || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
-                            if !skip_non_left_widget {
+                            if widget.accepts_pointer_button_erased(*button) {
                                 let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
                                     pos: *pos,
+                                    button: *button,
                                     click_count: *click_count,
                                     shift: self.current_modifiers.shift,
                                 };
@@ -29719,12 +30025,13 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            AppEvent::DragStart { node, pos, .. } => {
-                let is_split_dragging = self
-                    .widget_state
-                    .borrow()
-                    .get::<unbound_widgets::SplitPaneState>(*node)
-                    .is_some_and(|st| st.dragging);
+            AppEvent::DragStart { node, pos, button } => {
+                let is_split_dragging = *button == PointerButton::Left
+                    && self
+                        .widget_state
+                        .borrow()
+                        .get::<unbound_widgets::SplitPaneState>(*node)
+                        .is_some_and(|st| st.dragging);
                 if is_split_dragging {
                     if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
@@ -29740,42 +30047,44 @@ impl<A: Application> AppRuntime<A> {
                             widget_consumed = true;
                         }
                     }
-                } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        if widget.as_any().is::<SliderDesc>()
-                            || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
-                            || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
-                            || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
-                            || widget.as_any().is::<unbound_widgets::AlertDesc>()
-                            || widget.as_any().is::<unbound_widgets::ToastEntry>()
-                            || widget.as_any().is::<unbound_widgets::BannerDesc>()
-                            || widget.as_any().is::<unbound_widgets::CalloutDesc>()
-                            || widget.as_any().is::<unbound_widgets::GrowlDesc>()
-                        {
-                            let w_evt =
-                                unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
-                            let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                                .with_sub_key((*node != owner_key).then_some(*node));
-                            let mut store = self.widget_state.borrow_mut();
-                            let changed = widget
-                                .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                                .consumed;
-                            drop(store);
-                            if changed {
-                                if self.sync_form_binding(owner_key) {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                } else {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                                }
-                                widget_consumed = true;
-                            }
+                } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node)
+                    && let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                    && widget.accepts_pointer_button_erased(*button)
+                    && (widget.as_any().is::<SliderDesc>()
+                        || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
+                        || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                        || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
+                        || widget.as_any().is::<unbound_widgets::AlertDesc>()
+                        || widget.as_any().is::<unbound_widgets::ToastEntry>()
+                        || widget.as_any().is::<unbound_widgets::BannerDesc>()
+                        || widget.as_any().is::<unbound_widgets::CalloutDesc>()
+                        || widget.as_any().is::<unbound_widgets::GrowlDesc>())
+                {
+                    let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                    let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                        .with_sub_key((*node != owner_key).then_some(*node));
+                    let mut store = self.widget_state.borrow_mut();
+                    let changed = widget
+                        .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                        .consumed;
+                    drop(store);
+                    if changed {
+                        if self.sync_form_binding(owner_key) {
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                        } else {
+                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                         }
+                        widget_consumed = true;
                     }
                 }
             }
             AppEvent::Drag { node, pos, .. } => {
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                        && self
+                            .active_pointer_down_button
+                            .is_none_or(|btn| widget.accepts_pointer_button_erased(btn))
+                    {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
                             .with_sub_key((*node != owner_key).then_some(*node));
@@ -29809,8 +30118,13 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                        && widget.accepts_pointer_button_erased(*button)
+                    {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerUp {
+                            pos: *pos,
+                            button: *button,
+                        };
                         let sub_key = (*target_key != owner_key).then_some(*target_key);
                         let reduce_ctx =
                             unbound_widgets::WidgetReduceCtx::new(owner_key).with_sub_key(sub_key);
@@ -32814,6 +33128,7 @@ mod tests {
         struct TabsInteractionApp {
             desc: TabsDesc,
             context_seen: Option<TabHitTarget>,
+            close_target_commands: Vec<Option<u64>>,
         }
 
         impl Application for TabsInteractionApp {
@@ -32825,8 +33140,16 @@ mod tests {
                 event: AppEvent,
                 ctx: &mut AppContext,
             ) -> EventOutcome {
-                if let AppEvent::ContextMenu { .. } = event {
-                    self.context_seen = ctx.tab_context_target(TABS_KEY);
+                match event {
+                    AppEvent::ContextMenu { .. } => {
+                        self.context_seen = ctx.tab_context_target(TABS_KEY);
+                    }
+                    AppEvent::Command { id, target, .. }
+                        if id.as_str() == unbound_input::builtin_commands::TAB_CLOSE_TARGET =>
+                    {
+                        self.close_target_commands.push(target);
+                    }
+                    _ => {}
                 }
                 EventOutcome::new(DirtyFlags::NONE)
             }
@@ -32849,8 +33172,10 @@ mod tests {
         let app = TabsInteractionApp {
             desc: desc.clone(),
             context_seen: None,
+            close_target_commands: Vec::new(),
         };
         let mut rt = AppRuntime::new(app, Vec2::new(800.0, 200.0));
+        rt.register_builtin_commands();
         let _ = rt.frame(0.0);
 
         let rect = rt.widget_rect(TABS_KEY).expect("tabs mounted rect");
@@ -32943,19 +33268,27 @@ mod tests {
         assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
         assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
 
-        // 4. 鼠标中键点击标签 2：发出关闭请求且不误切激活标签；中键点击固定标签 3 不触发关闭。
+        // 4. 鼠标中键点击标签 2：经统一快捷键引擎在松手阶段发出唯一一次 TAB_CLOSE_TARGET，不走旧旁路且不误切激活标签；
+        //    中键点击固定标签 3 不触发关闭。
         rt.pointer_move(tab2_bg_point);
         rt.pointer_down(tab2_bg_point, PointerButton::Middle);
+        assert!(rt.application().close_target_commands.is_empty());
         rt.pointer_up(tab2_bg_point, PointerButton::Middle);
+        assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
         assert_eq!(
-            rt.context().take_tab_close_request(TABS_KEY),
-            Some(TabHitTarget { index: 2, id: 103 })
+            rt.application().close_target_commands,
+            vec![Some(unbound_widgets::tab_item_node(TABS_KEY, 2))]
+        );
+        assert_eq!(
+            rt.resolve_tab_close_target(unbound_widgets::tab_item_node(TABS_KEY, 2)),
+            Some((TABS_KEY, TabHitTarget { index: 2, id: 103 }))
         );
         assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
 
         rt.pointer_move(tab3_bg_point);
         rt.pointer_down(tab3_bg_point, PointerButton::Middle);
         rt.pointer_up(tab3_bg_point, PointerButton::Middle);
+        assert_eq!(rt.application().close_target_commands.len(), 1);
         assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
 
         // 5. 悬停、按下并左键点击 `+` 按钮：仅 `+` 高亮并置位新建请求。

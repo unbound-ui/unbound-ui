@@ -442,6 +442,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         &mut state,
         rect,
         &WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
             pos: click_pos,
             click_count: 1,
             shift: false,
@@ -495,6 +496,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         &mut state,
         rect,
         &WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
             pos: click_pos,
             click_count: 1,
             shift: false,
@@ -553,6 +555,7 @@ fn declarative_search_box_clips_between_icon_and_clear_and_syncs_scroll_x() {
         &mut state,
         rect,
         &WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
             pos: click_pos,
             click_count: 1,
             shift: false,

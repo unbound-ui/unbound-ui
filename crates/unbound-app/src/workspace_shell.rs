@@ -1988,11 +1988,11 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::PointerDown {
-                pos,
-                target,
                 button: PointerButton::Right,
                 ..
             } => {
+                // 右键上下文菜单统一收口至 `AppEvent::ContextMenu`（右键释放阶段）；
+                // 右键按下仅在活跃拖拽态下取消拖拽，避免按下与松开双入口。
                 if self.tab_drag.is_some()
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
@@ -2001,15 +2001,6 @@ impl WorkspaceWindowShell {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
-                }
-                if !self.is_underlying_interaction_blocked() {
-                    if let Some(hit_node) = *target {
-                        if self.open_context_menu_for_node(hit_node, *pos, delegate) {
-                            outcome.handled = true;
-                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            return outcome;
-                        }
-                    }
                 }
             }
             AppEvent::ContextMenu { node, pos } => {
@@ -2618,12 +2609,26 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
-            AppEvent::Command { id, .. } => match id.as_str() {
+            AppEvent::Command { id, target, .. } => match id.as_str() {
                 builtin_commands::TAB_SEARCH if !self.is_underlying_interaction_blocked() => {
                     self.toggle_tab_actions_flyout();
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
+                }
+                builtin_commands::TAB_CLOSE_TARGET
+                    if !self.is_underlying_interaction_blocked() =>
+                {
+                    if let Some(target_node) = *target
+                        && let Some((group_id, slot_id)) = self
+                            .resolve_tab_card_node(target_node)
+                            .or_else(|| self.resolve_close_node(target_node))
+                    {
+                        self.close_tab_internal(group_id, slot_id, delegate, &mut outcome);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
                 }
                 builtin_commands::TAB_REOPEN_CLOSED
                     if !self.is_underlying_interaction_blocked()
@@ -3161,6 +3166,9 @@ impl WorkspaceWindowShell {
         }
         let fused = self.is_shell_fused();
         let blocked = self.is_underlying_interaction_blocked();
+        if !blocked {
+            self.register_closable_tab_pointer_targets(ui, delegate);
+        }
         let focused_window = ui.window_focused();
         let caption = self.config.caption_buttons.focused(focused_window);
 
@@ -4689,6 +4697,32 @@ impl WorkspaceWindowShell {
         match &slot.kind {
             TabSlotKind::Page(cid) => Some(*cid),
             TabSlotKind::Nested(sub) => sub.collect_content_ids().into_iter().next(),
+        }
+    }
+
+    /// 向当前帧 `ViewBuilder` 注册所有可关闭标签页卡片与关闭按钮的指针目标上下文（覆盖水平与垂直标签栏）。
+    fn register_closable_tab_pointer_targets<D: WorkspaceDelegate>(
+        &self,
+        ui: &mut ViewBuilder<'_>,
+        delegate: &D,
+    ) {
+        for group_id in self.workspace.root().collect_group_ids() {
+            let group_key = self.group_node_key(group_id);
+            if let Some(group) = self.workspace.root().find_group(group_id) {
+                for slot in &group.slots {
+                    let closable = match &slot.kind {
+                        TabSlotKind::Page(cid) => delegate.tab_meta(*cid).closable && !slot.pinned,
+                        TabSlotKind::Nested(_) => !slot.pinned,
+                    };
+                    if closable {
+                        let card_key = workspace_tab_card_node(group_key, slot.id.raw());
+                        let close_key = workspace_tab_close_node(group_key, slot.id.raw());
+                        let target = unbound_input::PointerTargetContext::tab_item(card_key);
+                        ui.register_pointer_target_context(card_key, target.clone());
+                        ui.register_pointer_target_context(close_key, target);
+                    }
+                }
+            }
         }
     }
 
@@ -6437,13 +6471,21 @@ mod tests {
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let group_key = shell.group_node_key(gid);
 
-        // 1. 右键点击标签 1 卡片并执行 Pin tab
+        // 1. 右键按下不打开菜单，仅在统一 ContextMenu 阶段打开并执行 Pin tab
         let card0 = workspace_tab_card_node(group_key, slots[0].raw());
-        let rdown = AppEvent::PointerDown {
+        let rdown_only = AppEvent::PointerDown {
             pos: Vec2::new(40.0, 20.0),
             target: Some(card0),
             button: PointerButton::Right,
             click_count: 1,
+        };
+        let down_out = shell.handle_event(&rdown_only, &mut ctx, &mut delegate);
+        assert!(!down_out.handled);
+        assert!(!shell.has_open_context_menu());
+
+        let rdown = AppEvent::ContextMenu {
+            node: card0,
+            pos: Vec2::new(40.0, 20.0),
         };
         let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
         assert!(out.handled);
@@ -6494,11 +6536,9 @@ mod tests {
         // 3. 通过 Add to group -> New group 为标签 2 创建色彩组
         let card1 = workspace_tab_card_node(group_key, slots[1].raw());
         let _ = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: card1,
                 pos: Vec2::new(120.0, 20.0),
-                target: Some(card1),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6522,11 +6562,9 @@ mod tests {
 
         // 4. 触发宿主扩展项
         let _ = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: card1,
                 pos: Vec2::new(120.0, 20.0),
-                target: Some(card1),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6548,11 +6586,9 @@ mod tests {
 
         // 5. Close other tabs（仅保留锚点标签）
         let _ = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: card1,
                 pos: Vec2::new(120.0, 20.0),
-                target: Some(card1),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6586,11 +6622,9 @@ mod tests {
         let header_node = workspace_color_group_header_node(group_key, cg_id.raw());
 
         // 1. 右键色彩组标题头 -> Rename & recolor 打开气泡，ColorSwatch 换色 + Text/Enter 改名
-        let rdown = AppEvent::PointerDown {
+        let rdown = AppEvent::ContextMenu {
+            node: header_node,
             pos: Vec2::new(20.0, 20.0),
-            target: Some(header_node),
-            button: PointerButton::Right,
-            click_count: 1,
         };
         let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
         assert!(out.handled);
@@ -6738,11 +6772,9 @@ mod tests {
 
         // 1. 右键点击水平标签栏空白区：打开菜单并切换至垂直标签栏
         let open_res = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: strip_key,
                 pos: Vec2::new(260.0, 18.0),
-                target: Some(strip_key),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6770,11 +6802,9 @@ mod tests {
 
         // 2. 垂直模式下右键标签栏空白区：菜单包含 Pin vertical tabs 并可切换固定/折叠态
         let _ = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: strip_key,
                 pos: Vec2::new(40.0, 320.0),
-                target: Some(strip_key),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6796,11 +6826,9 @@ mod tests {
 
         // 3. 右键单窗格融合标题栏空白拖拽区：切回水平标签栏
         let _ = shell.handle_event(
-            &AppEvent::PointerDown {
+            &AppEvent::ContextMenu {
+                node: TITLE_BAR_DRAG_ID,
                 pos: Vec2::new(500.0, 16.0),
-                target: Some(TITLE_BAR_DRAG_ID),
-                button: PointerButton::Right,
-                click_count: 1,
             },
             &mut ctx,
             &mut delegate,

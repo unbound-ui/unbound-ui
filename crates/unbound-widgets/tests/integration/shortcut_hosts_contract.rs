@@ -948,6 +948,7 @@ fn issue_553_shortcut_bar_overlays_and_esc_close() {
             &desc,
             desc.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: overflow_rect.center(),
                 click_count: 1,
                 shift: false,

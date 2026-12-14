@@ -487,6 +487,7 @@ pub(crate) fn reduce_notice_selection(
             pos,
             click_count,
             shift,
+            ..
         } => {
             if !content_rect.contains_point(*pos) {
                 return false;
@@ -966,6 +967,7 @@ impl UiWidget for SelectableTextDesc {
                     pos,
                     click_count,
                     shift,
+                    ..
                 } => {
                     if !rect.contains_point(*pos) {
                         return WidgetReduceOutcome::from_consumed(state.clear_selection());
@@ -1058,6 +1060,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(click_x, click_y),
                 click_count: 2,
                 shift: false,
@@ -1070,6 +1073,7 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(click_x, click_y),
                 click_count: 3,
                 shift: false,

@@ -496,6 +496,7 @@ mod tests {
             &mut state,
             desc.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: position,
                 click_count: 1,
                 shift: false,
@@ -524,6 +525,7 @@ mod tests {
             &mut state,
             laid_rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: second_pos,
                 click_count: 1,
                 shift: false,
