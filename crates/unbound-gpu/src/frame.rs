@@ -3284,7 +3284,7 @@ impl Renderer {
                     0,
                     !color_cleared,
                 )?;
-                self.begin_rendering(cmd, frame_slot, !color_cleared);
+                self.begin_rendering(cmd, frame_slot, !color_cleared)?;
                 self.record_graphics_with_scissor(
                     cmd,
                     scene,
@@ -3313,7 +3313,7 @@ impl Renderer {
                     plan.params_bda,
                     !color_cleared,
                 )?;
-                self.begin_rendering(cmd, frame_slot, !color_cleared);
+                self.begin_rendering(cmd, frame_slot, !color_cleared)?;
                 self.record_graphics_exploded(
                     cmd,
                     scene,
@@ -3343,7 +3343,7 @@ impl Renderer {
                     0,
                     false,
                 )?;
-                self.begin_rendering(cmd, frame_slot, false);
+                self.begin_rendering(cmd, frame_slot, false)?;
                 self.record_graphics(
                     cmd,
                     scene,
@@ -3439,7 +3439,7 @@ impl Renderer {
                 0,
                 true,
             )?;
-            self.begin_rendering(cmd, frame_slot, true);
+            self.begin_rendering(cmd, frame_slot, true)?;
             self.record_graphics(
                 cmd,
                 scene,
@@ -3480,7 +3480,7 @@ impl Renderer {
                         u32::from(tier_z),
                         emit_marks && is_first,
                     )?;
-                    self.begin_rendering(cmd, frame_slot, clear_first && is_first);
+                    self.begin_rendering(cmd, frame_slot, clear_first && is_first)?;
                     self.record_graphics(
                         cmd,
                         scene,
@@ -3517,7 +3517,7 @@ impl Renderer {
                     0,
                     false,
                 )?;
-                self.begin_rendering(cmd, frame_slot, false);
+                self.begin_rendering(cmd, frame_slot, false)?;
                 self.record_graphics(
                     cmd,
                     scene,
@@ -3554,7 +3554,7 @@ impl Renderer {
                     0,
                     emit_marks,
                 )?;
-                self.begin_rendering(cmd, frame_slot, clear_first);
+                self.begin_rendering(cmd, frame_slot, clear_first)?;
                 self.record_graphics(
                     cmd,
                     scene,
@@ -7011,120 +7011,93 @@ impl Renderer {
         Ok(())
     }
 
-    fn begin_rendering(&mut self, cmd: vk::CommandBuffer, frame_slot: usize, clear_color: bool) {
+    fn begin_rendering(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        clear_color: bool,
+    ) -> Result<(), GpuError> {
+        let scratch_info = self.backdrop_blur.active_scratch_info();
+        let partial_damage = if clear_color && scratch_info.is_none() {
+            self.active_render_damage
+        } else {
+            None
+        };
+        // 统一解析颜色附件目标（模糊中转附件 > 外部交换链图像 > 离屏目标），避免库代码 panic。
+        let (target_color, color_view, target_layout, area_width, area_height) =
+            if let Some((image, view, w, h, layout)) = scratch_info {
+                (image, view, layout, w, h)
+            } else if let Some((image, view, w, h)) = self.external_color {
+                (image, view, self.external_initial_layout, w, h)
+            } else {
+                let target = self.target.as_ref().ok_or_else(|| {
+                    GpuError::Allocation(
+                        "offscreen target must be allocated before begin_rendering".into(),
+                    )
+                })?;
+                let (w, h) = self.size();
+                (target.color, target.color_view, target.layout, w, h)
+            };
         let device = &self.gpu.device;
         let depth_slot = &self.frame_depths[frame_slot % self.frame_depths.len()];
         // SAFETY: 处于录制状态且目标颜色图像与本帧槽位深度图像均由本帧独占。
         unsafe {
             // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
             // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
-            let scratch_info = self.backdrop_blur.active_scratch_info();
-            let partial_damage = if clear_color && scratch_info.is_none() {
-                self.active_render_damage
-            } else {
-                None
-            };
-            let to_attachment =
-                if let Some(_damage) = partial_damage {
-                    // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
-                    [match self.external_color {
-                        Some((image, _, _, _)) => image_barrier(
-                            image,
-                            self.external_initial_layout,
-                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                            vk::AccessFlags2::NONE,
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                            vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                                | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                            false,
-                        ),
-                        None => {
-                            let target = self.target.as_ref().expect(
-                                "offscreen target must be allocated before record_draw_pass",
-                            );
-                            image_barrier(
-                                target.color,
-                                target.layout,
-                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                                vk::PipelineStageFlags2::ALL_TRANSFER
-                                    | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                                vk::AccessFlags2::TRANSFER_READ
-                                    | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                                vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                                    | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                                false,
-                            )
-                        }
-                    }]
-                } else if clear_color {
-                    [if let Some((image, _, _, _, layout)) = scratch_info {
-                        image_barrier(
-                            image,
-                            layout,
-                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                            vk::PipelineStageFlags2::TOP_OF_PIPE,
-                            vk::AccessFlags2::NONE,
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                            false,
-                        )
-                    } else {
-                        match self.external_color {
-                            Some((image, _, _, _)) => image_barrier(
-                                image,
-                                vk::ImageLayout::UNDEFINED,
-                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                vk::AccessFlags2::NONE,
-                                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                                false,
-                            ),
-                            None => {
-                                let target = self.target.as_ref().expect(
-                                    "offscreen target must be allocated before record_draw_pass",
-                                );
-                                image_barrier(
-                                    target.color,
-                                    target.layout,
-                                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                    vk::AccessFlags2::NONE,
-                                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                                    false,
-                                )
-                            }
-                        }
-                    }]
+            let to_attachment = if let Some(_damage) = partial_damage {
+                // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
+                let (src_stage, src_access) = if self.external_color.is_some() {
+                    (
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::NONE,
+                    )
                 } else {
-                    let image =
-                        if let Some((image, _, _, _, _)) = scratch_info {
-                            image
-                        } else {
-                            match self.external_color {
-                        Some((image, _, _, _)) => image,
-                        None => self
-                            .target
-                            .as_ref()
-                            .expect("offscreen target must be allocated before record_draw_pass")
-                            .color,
-                    }
-                        };
-                    [image_barrier(
-                        image,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        false,
-                    )]
+                    (
+                        vk::PipelineStageFlags2::ALL_TRANSFER
+                            | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    )
                 };
+                [image_barrier(
+                    target_color,
+                    target_layout,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    src_stage,
+                    src_access,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                )]
+            } else if clear_color {
+                let old_layout = if scratch_info.is_none() && self.external_color.is_some() {
+                    vk::ImageLayout::UNDEFINED
+                } else {
+                    target_layout
+                };
+                [image_barrier(
+                    target_color,
+                    old_layout,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                )]
+            } else {
+                [image_barrier(
+                    target_color,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                )]
+            };
             let depth_ready = [image_barrier(
                 depth_slot.image,
                 vk::ImageLayout::UNDEFINED,
@@ -7165,29 +7138,6 @@ impl Renderer {
                     depth: 0.0,
                     stencil: 0,
                 },
-            };
-            // 颜色附件可能借用自交换链图像或中转附件；深度附件按在飞帧槽位隔离并归本渲染器所有。
-            let color_view = if let Some((_, view, _, _, _)) = scratch_info {
-                view
-            } else {
-                match self.external_color {
-                    Some((_, view, _, _)) => view,
-                    None => {
-                        self.target
-                            .as_ref()
-                            .expect("offscreen target must be allocated before record_draw_pass")
-                            .color_view
-                    }
-                }
-            };
-            // 渲染区域跟随借用附件尺寸，避免交换链缩放竞态期间裁剪或越界。
-            let (area_width, area_height) = if let Some((_, _, w, h, _)) = scratch_info {
-                (w, h)
-            } else {
-                match self.external_color {
-                    Some((_, _, w, h)) => (w, h),
-                    None => self.size(),
-                }
             };
             let color_attachment = [vk::RenderingAttachmentInfo::default()
                 .image_view(color_view)
@@ -7249,6 +7199,7 @@ impl Renderer {
                 device.cmd_clear_attachments(cmd, &clear_attachments, &clear_rects);
             }
         }
+        Ok(())
     }
 
     fn end_rendering(&mut self, cmd: vk::CommandBuffer) {

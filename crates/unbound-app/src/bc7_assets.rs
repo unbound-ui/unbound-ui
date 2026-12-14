@@ -11,6 +11,7 @@
 //! * 设备丢失（`recover_gpu`）全量失效清空与无头 / 非 BC7 硬件透明降级语义。
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
@@ -207,6 +208,8 @@ pub(crate) struct Bc7AssetPool {
     standalone_vram_bytes: u64,
     zero_ref_retain_frames: u64,
     content_cache: FxHashMap<ContentHash128, Bc7ContentEntry>,
+    /// 待窗口运行器异步回写 Bindless 槽位的独立 BC7 上传队列（`owner_id -> FIFO content_key`）。
+    pending_standalone_uploads: FxHashMap<AssetId, VecDeque<ContentHash128>>,
     uploads_this_frame: usize,
     eviction_count: u64,
     dirty: bool,
@@ -253,6 +256,7 @@ impl Bc7AssetPool {
             standalone_vram_bytes: 0,
             zero_ref_retain_frames: DEFAULT_BC7_COLD_PAGE_RETAIN_FRAMES,
             content_cache: FxHashMap::default(),
+            pending_standalone_uploads: FxHashMap::default(),
             uploads_this_frame: 0,
             eviction_count: 0,
             dirty: false,
@@ -643,6 +647,12 @@ impl Bc7AssetPool {
                         height,
                         bytes: payload.into_bytes(),
                     });
+                    if initial_slot.is_none() {
+                        self.pending_standalone_uploads
+                            .entry(id)
+                            .or_default()
+                            .push_back(content_key);
+                    }
                     let storage = Bc7EntryStorage::Standalone { slot: initial_slot };
                     self.entries.insert(
                         id,
@@ -972,18 +982,50 @@ impl Bc7AssetPool {
         self.dirty = true;
     }
 
-    /// 由窗口运行器回写独立 BC7 外部纹理的 Bindless 槽位分配结果（同步更新全部共享逻辑句柄）。
+    /// 由窗口运行器回写独立 BC7 外部纹理的 Bindless 槽位分配结果（同步更新全部共享逻辑句柄；
+    /// 若原提交句柄在回写前已释放但共享组仍存活则继续回写共享组，若整组已销毁则补发
+    /// [`Bc7GpuOp::DestroyStandalone`] 回收槽位与显存）。
     pub(crate) fn commit_standalone_slot(&mut self, asset_id: AssetId, slot: Result<u32, String>) {
-        let content_key = self.entries.get(&asset_id).and_then(|e| e.content_key);
+        let queued_key = if let Some(queue) = self.pending_standalone_uploads.get_mut(&asset_id) {
+            let key = queue.pop_front();
+            if queue.is_empty() {
+                self.pending_standalone_uploads.remove(&asset_id);
+            }
+            key
+        } else {
+            None
+        };
+        let from_pending_queue = queued_key.is_some();
+        let content_key = queued_key.or_else(|| {
+            self.entries
+                .get(&asset_id)
+                .and_then(|entry| entry.content_key)
+        });
         let Some(content_key) = content_key else {
             return;
         };
         match slot {
             Ok(bound_slot) => {
                 let Some(shared) = self.content_cache.get_mut(&content_key) else {
+                    if from_pending_queue {
+                        self.pending_ops.push(Bc7GpuOp::DestroyStandalone {
+                            asset_id,
+                            slot: bound_slot,
+                        });
+                        self.dirty = true;
+                    }
                     return;
                 };
-                if !matches!(shared.storage, Bc7EntryStorage::Standalone { .. }) {
+                if shared.owner_id != asset_id
+                    || !matches!(shared.storage, Bc7EntryStorage::Standalone { .. })
+                {
+                    if from_pending_queue {
+                        self.pending_ops.push(Bc7GpuOp::DestroyStandalone {
+                            asset_id,
+                            slot: bound_slot,
+                        });
+                        self.dirty = true;
+                    }
                     return;
                 }
                 let was_ready = matches!(
@@ -1005,6 +1047,13 @@ impl Bc7AssetPool {
                 }
             }
             Err(_) => {
+                let is_matching_owner = self.content_cache.get(&content_key).is_some_and(|s| {
+                    s.owner_id == asset_id
+                        && matches!(s.storage, Bc7EntryStorage::Standalone { .. })
+                });
+                if !is_matching_owner {
+                    return;
+                }
                 if let Some(shared) = self.content_cache.remove(&content_key) {
                     self.vram_bytes = self.vram_bytes.saturating_sub(shared.vram_bytes);
                     self.standalone_vram_bytes =
@@ -1032,6 +1081,7 @@ impl Bc7AssetPool {
         self.page_slots.clear();
         self.empty_page_since.clear();
         self.content_cache.clear();
+        self.pending_standalone_uploads.clear();
         self.uploaded_this_frame.clear();
         self.newly_ready.clear();
         self.view_touched.borrow_mut().clear();
@@ -1477,5 +1527,126 @@ mod tests {
         assert_eq!(pool.physical_vram_bytes(), BC7_ATLAS_PAGE_VRAM_BYTES);
         assert!(pool.resolve(AssetId(200)).is_some());
         assert!(pool.resolve(AssetId(100)).is_none());
+    }
+
+    #[test]
+    fn standalone_commit_after_releasing_owner_still_readies_shared_holder() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_gpu_backed(true);
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+        pool.set_zero_ref_retain_frames(0);
+
+        let payload = make_bc7_payload_filled(1024, 1024, 0x33);
+        let owner = AssetId(1);
+        let shared = AssetId(2);
+
+        // 1. 原提交句柄出队，发出 UploadStandalone，此时处于 PendingGpu。
+        pool.submit_for(owner, payload.clone())
+            .expect("submit owner");
+        let _ = pool.poll_frame();
+        let ops = pool.take_ops();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            ops[0],
+            Bc7GpuOp::UploadStandalone {
+                asset_id: AssetId(1),
+                width: 1024,
+                height: 1024,
+                ..
+            }
+        ));
+        assert_eq!(pool.asset_state(owner), CompressedAssetState::PendingGpu);
+
+        // 2. 另一逻辑句柄以相同像素内容命中去重共享，同样处于 PendingGpu。
+        pool.submit_for(shared, payload).expect("submit shared");
+        assert!(pool.take_ops().is_empty());
+        assert_eq!(pool.asset_state(shared), CompressedAssetState::PendingGpu);
+
+        // 3. 在异步回写到达前释放原提交句柄 owner。
+        assert!(pool.release_asset(owner));
+        assert_eq!(pool.asset_state(owner), CompressedAssetState::Evicted);
+        assert!(pool.take_ops().is_empty());
+
+        // 4. 运行器回写 Bindless 槽位：共享句柄必须正常就绪且可采样，不泄漏槽位。
+        pool.commit_standalone_slot(owner, Ok(99));
+        assert_eq!(pool.asset_state(shared), CompressedAssetState::Ready);
+        let resolved = pool.resolve(shared).expect("shared holder must resolve");
+        assert_eq!(resolved.layer, 99);
+        assert_eq!(pool.take_newly_ready(), vec![shared]);
+        assert!(pool.take_ops().is_empty());
+
+        // 5. 最终释放共享句柄后，准确发出 DestroyStandalone 回收槽位 99。
+        assert!(pool.release_asset(shared));
+        assert_eq!(pool.unique_resident_count(), 0);
+        assert_eq!(pool.physical_vram_bytes(), 0);
+        assert_eq!(
+            pool.take_ops(),
+            vec![Bc7GpuOp::DestroyStandalone {
+                asset_id: owner,
+                slot: 99,
+            }]
+        );
+    }
+
+    #[test]
+    fn standalone_commit_after_full_release_emits_destroy_standalone() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_gpu_backed(true);
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+        pool.set_zero_ref_retain_frames(0);
+
+        let payload = make_bc7_payload_filled(1024, 1024, 0x77);
+        let id = AssetId(10);
+        pool.submit_for(id, payload).expect("submit standalone");
+        let _ = pool.poll_frame();
+        let _ = pool.take_ops();
+
+        // 在异步回写前整组释放归零（zero_ref_retain_frames = 0 立即销毁内容项，当时尚无槽位号）。
+        assert!(pool.release_asset(id));
+        assert_eq!(pool.unique_resident_count(), 0);
+        assert!(pool.take_ops().is_empty());
+
+        // 迟到的回写到达时，必须立即补发 DestroyStandalone 回收已分配 GPU 槽位与显存。
+        pool.commit_standalone_slot(id, Ok(105));
+        assert_eq!(pool.unique_resident_count(), 0);
+        assert_eq!(pool.physical_vram_bytes(), 0);
+        assert_eq!(
+            pool.take_ops(),
+            vec![Bc7GpuOp::DestroyStandalone {
+                asset_id: id,
+                slot: 105,
+            }]
+        );
+    }
+
+    #[test]
+    fn standalone_commit_during_zero_ref_retention_destroys_slot_on_expiry() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_gpu_backed(true);
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+        pool.set_zero_ref_retain_frames(2);
+
+        let payload = make_bc7_payload_filled(1024, 1024, 0x99);
+        let id = AssetId(20);
+        pool.submit_for(id, payload).expect("submit standalone");
+        let _ = pool.poll_frame();
+        let _ = pool.take_ops();
+
+        // 释放后进入 2 帧延迟 LRU 池，随后异步回写到达并绑定槽位 112。
+        assert!(pool.release_asset(id));
+        pool.commit_standalone_slot(id, Ok(112));
+        assert!(pool.take_ops().is_empty());
+
+        // 满 2 帧后过期销毁，必须回收槽位 112。
+        let _ = pool.poll_frame();
+        assert!(pool.take_ops().is_empty());
+        let _ = pool.poll_frame();
+        assert_eq!(
+            pool.take_ops(),
+            vec![Bc7GpuOp::DestroyStandalone {
+                asset_id: id,
+                slot: 112,
+            }]
+        );
     }
 }
