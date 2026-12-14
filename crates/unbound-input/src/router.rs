@@ -287,12 +287,12 @@ impl Router {
             );
             let host_pt = stack
                 .first()
-                .map(|(_, pt)| *pt)
+                .map(|hit| hit.plane.window_pos)
                 .or_else(|| self.exploded_last_host_position)
                 .unwrap_or(point);
             self.exploded_last_host_position = Some(host_pt);
             self.pointer.on_move(host_pt);
-            return stack.into_iter().map(|(r, _)| r).collect();
+            return stack.into_iter().map(|hit| hit.region).collect();
         }
         self.pointer.on_move(point);
         self.pick_all(point)
