@@ -771,6 +771,7 @@ pub fn network_settings_to_profile(
                         MirrorRuleMode::HostReplace
                     }
                 }
+                MirrorRewriteMode::PathTemplate => MirrorRuleMode::PathTemplate,
             };
             UrlMirrorRule {
                 id: rule.id.clone(),
@@ -2768,6 +2769,7 @@ fn mirror_view_to_rule(
     let mode = override_mode.unwrap_or(match view.mode {
         MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
         MirrorRewriteMode::HostReplace => MirrorRuleMode::HostReplace,
+        MirrorRewriteMode::PathTemplate => MirrorRuleMode::PathTemplate,
     });
     UrlMirrorRule {
         id: view.id.clone(),
