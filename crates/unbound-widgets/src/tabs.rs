@@ -953,10 +953,17 @@ impl TabsState {
     /// 创建选中指定标签页的状态。
     #[must_use]
     pub fn new(active: usize) -> Self {
+        let mut indicator_x = Spring::new(unbound_anim::SpringPreset::Precise, 0.0);
+        let mut indicator_w = Spring::new(unbound_anim::SpringPreset::Precise, 0.0);
+        // 像素坐标空间指示器弹簧采用亚像素静止阈值，避免在不可见残余误差上持续空转超过 1 秒。
+        indicator_x.rest_threshold = 0.05;
+        indicator_x.rest_velocity = 0.5;
+        indicator_w.rest_threshold = 0.05;
+        indicator_w.rest_velocity = 0.5;
         Self {
             active,
-            indicator_x: Spring::new(unbound_anim::SpringPreset::Precise, 0.0),
-            indicator_w: Spring::new(unbound_anim::SpringPreset::Precise, 0.0),
+            indicator_x,
+            indicator_w,
             scroll_x: 0.0,
             dragging: None,
             tear_off_threshold: TAB_TEAR_OFF_THRESHOLD,
