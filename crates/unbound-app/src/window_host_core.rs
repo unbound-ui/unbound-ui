@@ -339,6 +339,8 @@ pub(crate) struct WindowGpuOpsContext<'a, A: Application> {
     pub(crate) runtime: &'a mut AppRuntime<A>,
     pub(crate) renderer: &'a mut Option<Renderer>,
     pub(crate) external_gpu_slots: &'a mut ExternalGpuSlotMap,
+    pub(crate) bound_snapshots:
+        &'a mut FxHashMap<ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
     pub(crate) blur_tracker: &'a mut unbound_gpu::TextureBlurSlotTracker,
     pub(crate) bc7_fallback_pages: &'a mut FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     pub(crate) bc7_fallback_standalone: &'a mut FxHashMap<AssetId, u32>,
@@ -527,6 +529,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
             return false;
         };
         let mut needs_redraw = false;
+        let mut needs_paint_only = false;
         for op in ops {
             match op {
                 ManagedExternalTextureOp::Upload { handle, desc, data } => {
@@ -723,7 +726,113 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         }
                     }
                 }
+                ManagedExternalTextureOp::BindSnapshot {
+                    handle,
+                    snapshot_id,
+                    width,
+                    height,
+                    in_place,
+                } => {
+                    let Some(snapshot) = self
+                        .runtime
+                        .asset_hub_mut()
+                        .take_pending_snapshot(snapshot_id)
+                    else {
+                        self.runtime.asset_hub_mut().commit_external_texture_slot(
+                            handle,
+                            Err("missing pending shared snapshot texture".to_string()),
+                        );
+                        needs_redraw = true;
+                        continue;
+                    };
+                    if in_place && let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        match renderer.rebind_external_texture(
+                            slot,
+                            snapshot.view(),
+                            snapshot.sampler(),
+                        ) {
+                            Ok(()) => {
+                                entry.1 = width;
+                                entry.2 = height;
+                                if let Some(old_snap) =
+                                    self.bound_snapshots.insert(handle, snapshot)
+                                {
+                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                }
+                                for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
+                                    let _ = renderer.release_external_texture(blur_slot);
+                                }
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .clear_blurred_texture_slots_for_source(slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(slot));
+                                needs_paint_only = true;
+                            }
+                            Err(error) => {
+                                renderer.retire_shared_snapshot_texture(snapshot);
+                                eprintln!(
+                                    "[unbound-app] Could not rebind snapshot texture {handle:?} (slot {slot}): {error:?}"
+                                );
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
+                                needs_redraw = true;
+                            }
+                        }
+                    } else {
+                        match renderer
+                            .register_external_texture(snapshot.view(), snapshot.sampler())
+                        {
+                            Ok(slot) => {
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (
+                                        slot,
+                                        width,
+                                        height,
+                                        false,
+                                        unbound_gpu::ExternalTextureFilter::Linear,
+                                        unbound_gpu::TextureAddressMode::ClampToEdge,
+                                    ),
+                                );
+                                if let Some(old_snap) =
+                                    self.bound_snapshots.insert(handle, snapshot)
+                                {
+                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                }
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(slot));
+                                needs_redraw = true;
+                            }
+                            Err(error) => {
+                                renderer.retire_shared_snapshot_texture(snapshot);
+                                eprintln!(
+                                    "[unbound-app] Could not register snapshot texture {handle:?} ({width}x{height}): {error:?}"
+                                );
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
+                                needs_redraw = true;
+                            }
+                        }
+                    }
+                }
                 ManagedExternalTextureOp::Release { handle } => {
+                    if let Some(old_snap) = self.bound_snapshots.remove(&handle) {
+                        renderer.retire_shared_snapshot_texture(old_snap);
+                    }
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
@@ -742,6 +851,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         }
         if needs_redraw {
             self.runtime.invalidate();
+            window.request_redraw();
+        } else if needs_paint_only {
+            self.runtime.invalidate_paint();
             window.request_redraw();
         }
         false

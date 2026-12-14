@@ -4362,6 +4362,20 @@ impl Renderer {
         Ok(slot)
     }
 
+    /// 在已分配的外部 Bindless 槽位原地重新绑定新的图像视图与采样器（槽位号保持不变）。
+    ///
+    /// # Errors
+    /// 当 `slot` 非有效外部槽位（`48..560`）时返回 [`GpuError::InvalidArgument`]。
+    pub fn rebind_external_texture(
+        &mut self,
+        slot: u32,
+        view: vk::ImageView,
+        sampler: vk::Sampler,
+    ) -> Result<(), GpuError> {
+        self.pipelines
+            .bind_external_texture(&self.gpu, slot, view, sampler)
+    }
+
     /// 释放外部槽位并重绑回 1×1 占位纹理。
     ///
     /// 若该槽位属于渲染器托管的外部 RGBA8 纹理，则自动转交 [`Self::destroy_external_texture`]
