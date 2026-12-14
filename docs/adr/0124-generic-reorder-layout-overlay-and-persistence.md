@@ -1,4 +1,4 @@
-# ADR-0121：通用排序布局覆盖层、无损调和与跨重启持久化协议
+# ADR-0124：通用排序布局覆盖层、无损调和与跨重启持久化协议
 
 - **状态**：已采纳（2026-12-14）
 - **关联工单**：`unbound-ui/unbound-ui#1697`（父 Spec）、`#1711`、`#1712`、`#1713`、`#1714`、`#1715`
@@ -96,3 +96,4 @@
 
 - `TreeView`、`Pivot`、`TagInput`、`Accordion` 等 P2 控件的拖拽排序实现（底层 `reorder` 协议保持通用可扩展，后续按需接入）。
 - 修改既有 `Tabs`、`VerticalTabStrip`、`Dock` 的工作区标签拖拽与会话持久化架构（ADR-0050 / ADR-0067 / ADR-0072）。
+- 与 ADR-0122（`unbound_widgets::reorderable_list` 卡片抓手槽位容器原语，5.0dp 抓手阈值）的正交分工：本 ADR 的 `unbound_widgets::reorder` 聚焦跨控件通用布局覆盖层（含用户分组/分隔线）、无损调和与跨重启持久化协议（4.0dp 阈值），两者在 `unbound_widgets` 根模块分别导出且互不替代。

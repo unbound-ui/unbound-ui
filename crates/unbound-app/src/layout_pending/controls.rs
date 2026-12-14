@@ -196,6 +196,7 @@ impl<A: Application> AppRuntime<A> {
             let mut resolved = nav_desc.clone();
             resolved.rect = rect;
             let mut store_mut = self.widget_state.borrow_mut();
+            crate::sync_navigation_view_reorder_on_mount(entry.key, &resolved, &mut store_mut);
             if let Some(nav_state) =
                 store_mut.get_mut::<unbound_widgets::NavigationViewState>(entry.key)
             {

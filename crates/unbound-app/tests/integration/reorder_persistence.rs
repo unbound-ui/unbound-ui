@@ -1,4 +1,4 @@
-//! 通用排序布局持久化快照、四级 `UiStateScope` 托管、Preview/Commit 隔离与水合清洗集成测试（ADR-0121 / #1712）。
+//! 通用排序布局持久化快照、四级 `UiStateScope` 托管、Preview/Commit 隔离与水合清洗集成测试（ADR-0124 / #1712）。
 
 use std::collections::BTreeMap;
 
@@ -417,5 +417,116 @@ fn runtime_hydrate_sanitizes_without_dirty_and_preserves_orphan_keys() {
     assert!(
         rt.resolve_reorder_layout(WIDGET_SCOPED_KEY, &scoped)
             .is_none()
+    );
+}
+
+#[test]
+fn app_runtime_auto_bridges_navigation_view_reorder_persistence_and_context_menu() {
+    use unbound_input::PointerButton;
+    use unbound_math::Rect;
+    use unbound_widgets::navigation_view::DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY;
+    use unbound_widgets::{
+        NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
+        NavigationViewPaneDisplayMode, NavigationViewState,
+    };
+
+    const NAV_KEY: u64 = 0x1718_0001;
+
+    struct NavApp {
+        desc: NavigationViewDesc,
+    }
+
+    impl Application for NavApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.add(NAV_KEY, self.desc.clone());
+        }
+    }
+
+    let desc = NavigationViewDesc::new(
+        Rect::new(0.0, 0.0, 1024.0, 720.0),
+        vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_id("home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files").with_id("files")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(3, "Tools").with_id("tools")),
+        ],
+    )
+    .pane_display_mode(NavigationViewPaneDisplayMode::Left);
+
+    // 1. 挂载前向 AppRuntime 水合快照 -> 挂载后自动水合至 NavigationViewState 且不置脏标。
+    let mut rt = AppRuntime::new(NavApp { desc: desc.clone() }, Vec2::new(1024.0, 720.0));
+    let mut initial_snap = PersistedUiStateSnapshot::default();
+    initial_snap.reorder_layouts.insert(
+        PersistKey::new(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY),
+        sample_hierarchical(&["tools", "home", "files"]),
+    );
+    rt.hydrate_persisted_ui_state(initial_snap);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.is_persisted_reorder_dirty());
+    assert_eq!(rt.persisted_reorder_revision(), 0);
+
+    let hydrated_overlay = rt
+        .with_state::<NavigationViewState, _>(NAV_KEY, |st| st.export_reorder_overlay(&desc))
+        .expect("NavigationViewState must auto-hydrate from WidgetStateStore::reorder_layouts");
+    assert_eq!(
+        hydrated_overlay.nodes,
+        vec![
+            ReorderNode::ItemRef("tools".to_owned()),
+            ReorderNode::ItemRef("home".to_owned()),
+            ReorderNode::ItemRef("files".to_owned()),
+        ]
+    );
+
+    // 2. 右键点击导航项 -> AppRuntime 自动将 AppEvent::ContextMenu 路由至 NavigationViewState。
+    let first_row_center = rt.with_state::<NavigationViewState, _>(NAV_KEY, |nav_state| {
+        let layout = desc.compute_layout(nav_state);
+        layout
+            .rows
+            .iter()
+            .find(|r| r.item_id() == Some(3))
+            .expect("tools row")
+            .rect
+            .center()
+    });
+    let _ = rt.pointer_move(first_row_center);
+    let _ = rt.pointer_down(first_row_center, PointerButton::Right);
+    let _ = rt.pointer_up(first_row_center, PointerButton::Right);
+    let menu_anchor = rt
+        .with_state::<NavigationViewState, _>(NAV_KEY, |st| {
+            st.context_menu.as_ref().map(|m| m.anchor)
+        })
+        .expect(
+            "AppEvent::ContextMenu must auto-route to NavigationViewState::handle_context_menu",
+        );
+
+    // 3. 点击右键菜单首项（在上方插入分隔线）-> 自动回写 WidgetStateStore::reorder_layouts 并置脏标。
+    let menu_item_pos = Vec2::new(menu_anchor.x + 20.0, menu_anchor.y + 4.0 + 14.0);
+    let _ = rt.pointer_move(menu_item_pos);
+    let _ = rt.pointer_down(menu_item_pos, PointerButton::Left);
+    let _ = rt.pointer_up(menu_item_pos, PointerButton::Left);
+
+    assert!(
+        rt.is_persisted_reorder_dirty(),
+        "committing reorder action through AppRuntime must auto-sync and mark reorder dirty"
+    );
+    assert!(rt.persisted_reorder_revision() >= 1);
+    let exported = rt.export_persisted_ui_state();
+    assert!(
+        exported.reorder_layouts.contains_key(&PersistKey::new(
+            DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY
+        )),
+        "exported PersistedUiStateSnapshot must contain auto-synced nav/main/layout"
     );
 }

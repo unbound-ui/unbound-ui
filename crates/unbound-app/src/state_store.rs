@@ -509,7 +509,7 @@ pub struct WidgetStateStore {
     touch_capture_depth: u32,
     /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0118，与 `release_scope` 级联联动）。
     popup_sizes: PopupSizeStore,
-    /// 按四级 `UiStateScope` 分层托管的控件排序布局覆盖层存储（ADR-0121，与 `release_scope` 级联联动）。
+    /// 按四级 `UiStateScope` 分层托管的控件排序布局覆盖层存储（ADR-0124，与 `release_scope` 级联联动）。
     reorder_layouts: ReorderLayoutStore,
 }
 
@@ -685,30 +685,30 @@ impl WidgetStateStore {
         &mut self.popup_sizes
     }
 
-    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0121）。
+    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0124）。
     #[must_use]
     pub const fn reorder_layouts(&self) -> &ReorderLayoutStore {
         &self.reorder_layouts
     }
 
-    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0121）。
+    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的排序布局存储（ADR-0124）。
     pub const fn reorder_layouts_mut(&mut self) -> &mut ReorderLayoutStore {
         &mut self.reorder_layouts
     }
 
-    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0121）。
+    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0124）。
     #[must_use]
     pub const fn is_persisted_reorder_dirty(&self) -> bool {
         self.reorder_layouts.is_persistent_dirty()
     }
 
-    /// 消费并返回持久化排序布局脏标（读取后重置为 `false`，ADR-0121）。
+    /// 消费并返回持久化排序布局脏标（读取后重置为 `false`，ADR-0124）。
     #[must_use]
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         self.reorder_layouts.take_persistent_dirty()
     }
 
-    /// 返回持久化排序布局单调递增版本号（ADR-0121）。
+    /// 返回持久化排序布局单调递增版本号（ADR-0124）。
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.reorder_layouts.persistent_revision()

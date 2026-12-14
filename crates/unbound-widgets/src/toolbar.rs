@@ -1208,6 +1208,7 @@ impl ToolbarState {
     }
 
     /// 处理工具栏键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+方向/Home/End` 触发水平重排。
+    // shortcut-gate: allow: 兼容直接按键调用，主路径已通过 handle_reorder_command 收编至 CommandId
     pub fn handle_key_event(&mut self, desc: &ToolbarDesc, chord: &KeyChord) -> bool {
         if chord.key == KeyName::Named("Escape")
             && !chord.ctrl

@@ -235,7 +235,7 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的弹窗逻辑像素期望尺寸表（ADR-0118）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
-    /// 按稳定语义键索引的控件排序与自定义分组/分隔线布局覆盖层表（ADR-0121）。
+    /// 按稳定语义键索引的控件排序与自定义分组/分隔线布局覆盖层表（ADR-0124）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reorder_layouts: BTreeMap<PersistKey, PersistedReorderLayout>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。

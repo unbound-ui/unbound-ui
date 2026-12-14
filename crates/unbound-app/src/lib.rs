@@ -1106,8 +1106,18 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         ctx: &unbound_widgets::WidgetReduceCtx,
         store: &mut WidgetStateStore,
     ) -> unbound_widgets::WidgetReduceOutcome {
-        let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
-        self.reduce(state, rect, event, ctx)
+        let outcome = {
+            let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
+            self.reduce(state, rect, event, ctx)
+        };
+        if outcome.consumed
+            && let Some(nav_desc) = self
+                .as_any()
+                .downcast_ref::<unbound_widgets::NavigationViewDesc>()
+        {
+            sync_navigation_view_reorder_to_store(key, nav_desc, store);
+        }
+        outcome
     }
 
     fn tick_erased(
@@ -1138,6 +1148,119 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         } else {
             let default_state = self.initial_state();
             self.emit_laid_out(node, rect, control, &default_state, text_ctx)
+        }
+    }
+}
+
+/// 将 `NavigationViewState` 已提交的排序布局自动回写至 `WidgetStateStore::reorder_layouts`（ADR-0124）。
+pub(crate) fn sync_navigation_view_reorder_to_store(
+    widget_key: u64,
+    nav_desc: &unbound_widgets::NavigationViewDesc,
+    store: &mut WidgetStateStore,
+) {
+    if !nav_desc.allow_reorder || !nav_desc.reorder_persistence.is_persistent() {
+        return;
+    }
+    let committed = {
+        let Some(nav_state) = store.get_mut::<unbound_widgets::NavigationViewState>(widget_key)
+        else {
+            return;
+        };
+        if !nav_state.take_reorder_dirty() {
+            return;
+        }
+        (
+            nav_state.export_reorder_overlay(nav_desc),
+            nav_state.export_footer_reorder_overlay(nav_desc),
+        )
+    };
+    let config = nav_desc.reorder_sanitize_config();
+    if let Some(main_key) = nav_desc.reorder_persist_key() {
+        let scope = UiStateScope::Persistent(main_key.clone());
+        if let Some(overlay) = committed.0 {
+            let _ = store.reorder_layouts_mut().set_with_config(
+                widget_key,
+                &scope,
+                unbound_widgets::PersistedReorderLayout::Hierarchical(overlay),
+                &config,
+            );
+        } else {
+            let _ = store.reorder_layouts_mut().remove(widget_key, &scope);
+        }
+    }
+    if let Some(footer_key) = nav_desc.footer_reorder_persist_key() {
+        let scope = UiStateScope::Persistent(footer_key);
+        if let Some(overlay) = committed.1 {
+            let _ = store.reorder_layouts_mut().set_with_config(
+                widget_key,
+                &scope,
+                unbound_widgets::PersistedReorderLayout::Linear(overlay),
+                &config,
+            );
+        } else {
+            let _ = store.reorder_layouts_mut().remove(widget_key, &scope);
+        }
+    }
+}
+
+/// 在 `AppRuntime` 挂载/布局 `NavigationViewDesc` 时，自动完成与 `WidgetStateStore::reorder_layouts` 的双向零配置同步（ADR-0124）。
+pub(crate) fn sync_navigation_view_reorder_on_mount(
+    widget_key: u64,
+    nav_desc: &unbound_widgets::NavigationViewDesc,
+    store: &mut WidgetStateStore,
+) {
+    if !nav_desc.allow_reorder || !nav_desc.reorder_persistence.is_persistent() {
+        return;
+    }
+    let has_dirty = store
+        .get::<unbound_widgets::NavigationViewState>(widget_key)
+        .is_some_and(unbound_widgets::NavigationViewState::is_reorder_dirty);
+    if has_dirty {
+        sync_navigation_view_reorder_to_store(widget_key, nav_desc, store);
+        return;
+    }
+    let (need_main, need_footer) =
+        match store.get::<unbound_widgets::NavigationViewState>(widget_key) {
+            Some(nav_state) if nav_state.reorder_revision() == 0 => (
+                nav_state.reorder_overlay.is_none(),
+                nav_state.footer_reorder_overlay.is_none(),
+            ),
+            _ => return,
+        };
+    let stored_main = if need_main {
+        nav_desc.reorder_persist_key().and_then(|key| {
+            let scope = UiStateScope::Persistent(key.clone());
+            match store.reorder_layouts().get(widget_key, &scope) {
+                Some(unbound_widgets::PersistedReorderLayout::Hierarchical(overlay)) => {
+                    Some(overlay.clone())
+                }
+                _ => None,
+            }
+        })
+    } else {
+        None
+    };
+    let stored_footer = if need_footer {
+        nav_desc.footer_reorder_persist_key().and_then(|key| {
+            let scope = UiStateScope::Persistent(key);
+            match store.reorder_layouts().get(widget_key, &scope) {
+                Some(unbound_widgets::PersistedReorderLayout::Linear(overlay)) => {
+                    Some(overlay.clone())
+                }
+                _ => None,
+            }
+        })
+    } else {
+        None
+    };
+    if (stored_main.is_some() || stored_footer.is_some())
+        && let Some(nav_state) = store.get_mut::<unbound_widgets::NavigationViewState>(widget_key)
+    {
+        if let Some(overlay) = stored_main {
+            nav_state.hydrate_reorder_overlay(nav_desc, &overlay);
+        }
+        if let Some(overlay) = stored_footer {
+            nav_state.hydrate_footer_reorder_overlay(&overlay);
         }
     }
 }
@@ -25707,13 +25830,13 @@ impl<A: Application> AppRuntime<A> {
         removed
     }
 
-    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0121）。
+    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0124）。
     #[must_use]
     pub fn is_persisted_reorder_dirty(&self) -> bool {
         self.widget_state.borrow().is_persisted_reorder_dirty()
     }
 
-    /// 消费并返回持久化排序布局脏标（供宿主触发防抖落盘与跨窗同步，ADR-0121）。
+    /// 消费并返回持久化排序布局脏标（供宿主触发防抖落盘与跨窗同步，ADR-0124）。
     #[must_use]
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         self.widget_state
@@ -25721,7 +25844,7 @@ impl<A: Application> AppRuntime<A> {
             .take_persisted_reorder_dirty()
     }
 
-    /// 返回持久化排序布局单调递增版本号（ADR-0121）。
+    /// 返回持久化排序布局单调递增版本号（ADR-0124）。
     #[must_use]
     pub fn persisted_reorder_revision(&self) -> u64 {
         self.widget_state.borrow().persisted_reorder_revision()
@@ -30156,6 +30279,7 @@ impl<A: Application> AppRuntime<A> {
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
+        let mut nav_context_menu_absorbed = false;
         let mut ime_commit_notify: Option<String> = None;
         let mut pending_widget_intent: Option<(u64, Option<u64>, unbound_widgets::WidgetIntent)> =
             None;
@@ -30788,6 +30912,33 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
+            AppEvent::ContextMenu { node, pos } => {
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*node)
+                    && let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                    && let Some(nav_desc) = widget
+                        .as_any()
+                        .downcast_ref::<unbound_widgets::NavigationViewDesc>()
+                {
+                    let mut laid = nav_desc.clone();
+                    laid.rect = rect;
+                    let mut store = self.widget_state.borrow_mut();
+                    let opened = if let Some(nav_state) =
+                        store.get_mut::<unbound_widgets::NavigationViewState>(owner_key)
+                    {
+                        nav_state.sync_viewport(&laid, rect.width());
+                        let layout = laid.compute_layout(nav_state);
+                        nav_state.handle_context_menu(&laid, &layout, *pos)
+                    } else {
+                        false
+                    };
+                    drop(store);
+                    if opened {
+                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        widget_consumed = true;
+                        nav_context_menu_absorbed = true;
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -30811,9 +30962,9 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 EventOutcome::new(widget_dirty)
             }
-        } else if escape_absorbed {
-            // 已被内部控件或运行时托管弹层消费的 `Escape` 立即吸收，
-            // 防止同一按键继续透传给 `app.reduce` 造成外层模态弹窗双关。
+        } else if escape_absorbed || nav_context_menu_absorbed {
+            // 已被内部控件或运行时托管弹层消费的 `Escape` 或 `NavigationView` 排序右键菜单立即吸收，
+            // 防止同一事件继续冒泡造成重复触发或外层菜单冲突。
             EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)

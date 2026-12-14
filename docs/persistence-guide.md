@@ -89,7 +89,7 @@ pub struct PersistedUiStateSnapshot {
 
 反序列化时自动无损迁移为：`enabled = false`、`animation_speed = 1.0`、`categories.scrolling.enabled = false`；重新序列化后仅输出新结构，不再重复写出顶级 `smooth_scrolling`。
 
-## 8. `PersistedUiStateSnapshot::reorder_layouts` 通用排序布局协议与门面落盘（ADR-0121）
+## 8. `PersistedUiStateSnapshot::reorder_layouts` 通用排序布局协议与门面落盘（ADR-0124）
 
 ### 8.1 快照结构与确定性默认 `PersistKey`
 

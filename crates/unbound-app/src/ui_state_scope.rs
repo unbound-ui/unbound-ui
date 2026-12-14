@@ -314,7 +314,7 @@ pub(crate) fn is_valid_popup_size(size: Vec2) -> bool {
     size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0
 }
 
-/// 按四级 [`UiStateScope`] 分层管理控件排序布局覆盖层的纯内存存储（ADR-0121）。
+/// 按四级 [`UiStateScope`] 分层管理控件排序布局覆盖层的纯内存存储（ADR-0124）。
 ///
 /// 严格遵循 Preview vs Commit 隔离与零磁盘 I/O 红线（ADR-0062 / ADR-0118）：
 /// - 拖拽 Preview 期仅写入瞬态 `previews`，不污染作用域存储、不置脏标、不递增版本号；

@@ -1062,6 +1062,7 @@ impl ListBoxState {
     }
 
     /// 处理列表框键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+Up/Down/Home/End` 触发键盘重排。
+    // shortcut-gate: allow: 兼容直接按键调用，主路径已通过 handle_reorder_command 收编至 CommandId
     pub fn handle_key_event(&mut self, desc: &ListBoxDesc, chord: &KeyChord) -> bool {
         if desc.disabled {
             return false;

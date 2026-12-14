@@ -1647,7 +1647,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 模块化设置侧栏分区与投影（ADR-0079）
 
 **三段式设置侧栏分区（`SettingsSidebarZone`）**：
-设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0121 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsState`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
+设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsState`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
 *避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsState` 或破坏注册表默认基线
 
 **单源侧栏投影（`SidebarProjection` / `SidebarEntry`）**：
@@ -1702,7 +1702,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 外扩选中框或焦点环根据内层元素圆角半径与外扩间距自动计算外框圆角（`内层圆角 + 外扩间距`，且内层为 `0.0` 或直角模式时强制归 `0.0`）并继承 `CornerContext` 超椭圆曲率 `n` 的几何规则。
 *避免使用*：为外扩选框手写固定圆角常量，导致大圆角或直角模式下内外曲率/圆角错位
 
-## 通用排序覆盖层与无损调和（ADR-0121 / Spec #1697）
+## 通用排序覆盖层与无损调和（ADR-0125 / Spec #1697）
 
 **布局覆盖层（`ReorderLayoutOverlay`）**：
 面向 `NavigationView`、`unbound-settings` 侧边栏等层级/分组控件的纯数据用户布局模型，由有序的 `ReorderNode::{ItemRef, UserSeparator, UserGroup}` 构成，叠加于开发者声明的默认业务项之上；用户自定义节点隔离在 `user_sep:{n}` 与 `user_grp:{n}` 单调命名空间中，随 `PersistedUiStateSnapshot::reorder_layouts` 跨重启持久化。

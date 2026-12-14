@@ -1443,7 +1443,7 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
     use unbound_widgets::text_input::TextInputEvent;
 
     let custom_labels = ReorderMenuLabels {
-        move_into_new_group: "移入新建分组".to_owned(),
+        move_into_new_group: "Move into Custom Group".to_owned(),
         ..ReorderMenuLabels::default()
     };
     let desc = NavigationViewDesc::new(
@@ -1471,7 +1471,8 @@ fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
     assert!(
         menu.entries
             .iter()
-            .any(|e| e.action == ReorderMenuAction::MoveIntoNewGroup && e.label == "移入新建分组")
+            .any(|e| e.action == ReorderMenuAction::MoveIntoNewGroup
+                && e.label == "Move into Custom Group")
     );
 
     // 2. 执行创建折叠分组 -> 自动进入零模态内联重命名，输入新名称按 Enter 提交。

@@ -185,7 +185,7 @@ pub const NAVIGATION_VIEW_SEARCH_BUTTON_ID: u64 = u64::MAX - 4;
 /// 顶部模式溢出 `...` 按钮的保留标识。
 pub const NAVIGATION_VIEW_OVERFLOW_BUTTON_ID: u64 = u64::MAX - 5;
 
-/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0121）。
+/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0124）。
 pub const DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY: &str = "nav/main/layout";
 
 /// 用户自定义分组的合成行 ID 起始基址（避开内置保留 ID 与业务项常规 ID）。
@@ -209,7 +209,7 @@ fn user_group_synthetic_id(group_id: &str) -> u64 {
     USER_GROUP_SYNTHETIC_ID_BASE.wrapping_add(hash & 0x000F_FFFF)
 }
 
-/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0121）。
+/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0124）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NavigationViewReorderPersistence {
     /// 跨重启持久化（默认 `"nav/main/layout"`，支持前缀与显式覆写）。
@@ -3068,7 +3068,7 @@ pub struct NavigationViewDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085；作用于 Overlay 浮层，亦可用于常驻侧栏显式覆写）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 是否默认开启拖拽与键盘排序能力（ADR-0121 默认 `true`）。
+    /// 是否默认开启拖拽与键盘排序能力（ADR-0124 默认 `true`）。
     pub allow_reorder: bool,
     /// 排序布局的持久化作用域配置（默认 `Persistent("nav/main/layout")`）。
     pub reorder_persistence: NavigationViewReorderPersistence,
@@ -3918,7 +3918,10 @@ impl NavigationViewDesc {
     }
 
     /// 递归扁平化主菜单项（可选附带顶层排序稳定键）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive menu flattening carries layout geometry, depth, and reorder key context"
+    )]
     fn flatten_menu_items_with_keys(
         &self,
         items: &[NavigationViewMenuItem],
@@ -3995,7 +3998,10 @@ impl NavigationViewDesc {
     }
 
     /// 递归投影无损调和后的层级节点（`Left` 展开态完整渲染分组/分隔线，`LeftCompact` 仅平铺同级图标）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive reconciled projection carries layout geometry, depth, and expand state"
+    )]
     fn flatten_reconciled_nodes(
         &self,
         nodes: &[ReconciledNode],
@@ -5322,7 +5328,7 @@ pub fn emit_navigation_view(
                 ghost_w,
                 NAVIGATION_VIEW_ITEM_HEIGHT,
             );
-            let ghost_opacity = if state.motion_policy.reduced_motion {
+            let ghost_opacity = if state.motion_policy.should_snap_for(MotionCategory::Movement, false) {
                 0.92
             } else {
                 0.72

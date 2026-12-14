@@ -602,7 +602,7 @@ pub struct SettingsViewConfig<'a> {
     pub strings_override: Option<&'a SettingsStrings>,
     /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
     pub system_reduced_motion: Option<bool>,
-    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0121）。
+    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0124）。
     pub allow_sidebar_reorder: bool,
     /// 设置侧边栏排序布局的持久化作用域与确定性 `PersistKey`（`None` 时默认 `Persistent("settings/sidebar/layout")`）。
     pub sidebar_reorder_scope: Option<UiStateScope>,
@@ -2712,10 +2712,12 @@ pub fn render_settings_view(
                 view_state.sidebar_reorder.last_item_rects.insert(k, r);
             }
         }
-        for idx in 0..state.network.mirror_rules.len() {
-            let mk = settings_mirror_rule_expander_key(idx);
-            if let Some(r) = view.widget_rect(mk) {
-                view_state.sidebar_reorder.last_item_rects.insert(mk, r);
+        for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+            let mk_id = settings_mirror_rule_expander_key_for_id(&rule.id);
+            let mk_idx = settings_mirror_rule_expander_key(idx);
+            if let Some(r) = view.widget_rect(mk_id).or_else(|| view.widget_rect(mk_idx)) {
+                view_state.sidebar_reorder.last_item_rects.insert(mk_id, r);
+                view_state.sidebar_reorder.last_item_rects.insert(mk_idx, r);
             }
         }
     }

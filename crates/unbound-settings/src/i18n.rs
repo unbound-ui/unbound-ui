@@ -721,7 +721,7 @@ pub struct SettingsStrings {
     /// 分节 2：UI 调试工具快捷打开按钮标签。
     pub prompts_devtools_btn_open: &'static str,
 
-    // ── 侧栏排序右键菜单与自定义分组文案（ADR-0121） ──
+    // ── 侧栏排序右键菜单与自定义分组文案（ADR-0124） ──
     /// 侧栏右键菜单：在上方插入分隔线。
     pub sidebar_reorder_insert_sep_above: &'static str,
     /// 侧栏右键菜单：在下方插入分隔线。

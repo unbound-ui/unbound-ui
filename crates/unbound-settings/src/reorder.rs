@@ -1,6 +1,6 @@
 //! 设置侧边栏跨区排序覆盖层、单层可折叠分组、右键菜单、内联重命名与镜像规则拖拽排序控制器。
 //!
-//! 严格遵循 ADR-0062、ADR-0078、ADR-0079、ADR-0118 与 ADR-0121：
+//! 严格遵循 ADR-0062、ADR-0078、ADR-0079、ADR-0118 与 ADR-0124：
 //! - 侧边栏布局覆盖层统一托管于 `WidgetStateStore::reorder_layouts` → `PersistedUiStateSnapshot::reorder_layouts`，
 //!   绝不写入 `SettingsState`，彻底杜绝双真源与磁盘 I/O；
 //! - `SettingsRegistry` 保持 ADR-0079 三段式分区（`Experience`/`App`/`System`）作为默认基线与一键恢复真源；
@@ -36,7 +36,7 @@ use super::view::{
     SettingsKeyOutcome, SettingsViewConfig, encode_action_key, settings_mirror_rule_expander_key,
 };
 
-/// 设置侧边栏主滚动区排序布局的确定性默认 [`PersistKey`]（ADR-0121）。
+/// 设置侧边栏主滚动区排序布局的确定性默认 [`PersistKey`]（ADR-0124）。
 pub const SETTINGS_SIDEBAR_LAYOUT_PERSIST_KEY: &str = "settings/sidebar/layout";
 
 /// 设置侧边栏固定底栏（`<= 2` 项）排序布局的确定性默认 [`PersistKey`]。
