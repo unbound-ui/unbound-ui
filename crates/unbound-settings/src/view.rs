@@ -35,12 +35,11 @@ use unbound_widgets::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
     ControlState, CornerPreviewDesc, FocusVisualSpec, InputDropdownDesc, InputDropdownFooter,
     InputDropdownItem, InputDropdownShortcutItem, InputDropdownState,
-    NavigationViewPaneDisplayMode, PathPickerDesc, PersistKey, PointerPhase,
-    PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, ScrollPersistence, SelectDesc,
-    SettingsPreviewCardDesc, Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx,
-    TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
-    WidgetReduceCtx, WidgetReduceOutcome, compute_input_dropdown_layout,
-    emit_input_dropdown_with_shaper, input_dropdown_row_node,
+    NavigationViewPaneDisplayMode, PathPickerDesc, PersistKey, PointerPhase, PreviewBackdropVisual,
+    PreviewThemeMode, ProgressDesc, ScrollPersistence, SelectDesc, SettingsPreviewCardDesc,
+    Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
+    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    compute_input_dropdown_layout, emit_input_dropdown_with_shaper, input_dropdown_row_node,
 };
 
 use unbound_app::i18n::Locale;
@@ -2821,7 +2820,7 @@ fn render_content_pane(
                                                                     col,
                                                                     root_key,
                                                                     builtin,
-                                                                    config,
+                                                                    &inline_config,
                                                                     state,
                                                                     view_state,
                                                                     registry,
@@ -2849,7 +2848,7 @@ fn render_content_pane(
                                                                         col,
                                                                         root_key,
                                                                         *builtin,
-                                                                        config,
+                                                                        &inline_config,
                                                                         state,
                                                                         view_state,
                                                                         registry,
@@ -2905,7 +2904,6 @@ fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
         }
     }
 }
-
 
 /// 渲染全页搜索结果列表视图（`SettingsSearchResultMode::DropdownAndFullPage`），
 /// 显式声明 ADR-0062 `ScrollPersistence::Persist`，点击卡片直接跳转并清空/收起搜索态。
