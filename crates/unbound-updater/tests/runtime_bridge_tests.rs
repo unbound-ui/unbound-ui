@@ -1171,6 +1171,15 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
         bridge.mirror_rule_mode(&added.id, &settings),
         Some(MirrorRuleMode::PathTemplate)
     );
+    assert_eq!(
+        settings
+            .network
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == added.id)
+            .map(|r| r.mode),
+        Some(unbound_settings::MirrorRewriteMode::PathTemplate)
+    );
     let preview = bridge
         .preview_mirror_rule_in_draft(
             &added.id,
@@ -1296,8 +1305,35 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     assert_eq!(restored.mode, MirrorRuleMode::PathTemplate);
     assert_eq!(settings.network.mirror_rules[original_idx].id, added.id);
     assert_eq!(
+        settings.network.mirror_rules[original_idx].mode,
+        unbound_settings::MirrorRewriteMode::PathTemplate
+    );
+    assert_eq!(
         bridge.mirror_rule_mode(&added.id, &settings),
         Some(MirrorRuleMode::PathTemplate)
     );
     assert!(bridge.last_deleted_mirror_rule().is_none());
+
+    // 6. 直接修改 UI 草稿中的 MirrorRewriteMode（如设置页下拉框切换）并保存，应无损持久化
+    settings.network.mirror_rules[original_idx].mode =
+        unbound_settings::MirrorRewriteMode::HostReplace;
+    settings.network.mirror_rules[original_idx].target = String::from("https://rsproxy.cn");
+    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
+    assert!(!settings.network.is_dirty);
+    let toggled = runtime
+        .active_profile()
+        .mirror_rules
+        .into_iter()
+        .find(|r| r.id == added.id)
+        .expect("toggled rule");
+    assert_eq!(toggled.mode, MirrorRuleMode::HostReplace);
+    assert_eq!(
+        settings
+            .network
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == added.id)
+            .map(|r| r.mode),
+        Some(unbound_settings::MirrorRewriteMode::HostReplace)
+    );
 }
