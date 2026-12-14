@@ -2,7 +2,10 @@
 //!
 //! 严格遵循纯视图零 I/O 边界与解析矢量描边红线：
 //! - `Hidden` 态不发射任何可见图元；
-//! - `AvailableDot` / `Failed` 态呈现紧凑红点提醒；
+//! - `AvailableDot` 态呈现克制式提醒：强调色小圆点 + 半透明强调色光环，
+//!   静止态尺寸恒定不跳动，仅在悬停/按下时让光环外扩 3dp 作为轻微邀请；
+//!   该态严禁使用 `ERROR` 系列令牌，避免把「有新版本」误读为错误（ADR-0121）；
+//! - `Failed` 态呈现紧凑错误点提醒；
 //! - `Downloading` 态严格采用单图元解析圆弧 [`crate::primitive::arc_stroke`] 绘制进度环；
 //! - `ReadyToRestart` 态呈现成功色状态点与勾选标记。
 
@@ -17,7 +20,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{arc_stroke, curve_stroke, glyphs, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 更新状态徽标默认推荐尺寸（单位：dp）。
 pub const UPDATE_STATUS_BADGE_DEFAULT_SIZE: f32 = 16.0;
@@ -125,12 +128,19 @@ pub fn emit_update_status_badge(
     match desc.state {
         UpdateStatusBadgeState::Hidden => {}
         UpdateStatusBadgeState::AvailableDot => {
+            // 可用更新属于被动提示（ADR-0121）：强调色小圆点 + 半透明强调色光环，
+            // 不使用 ERROR 红、不做周期动画；悬停/按下仅让光环外扩 3dp 作为轻微邀请，
+            // 从而把「细小的不一致」控制在既能被注意到、又不会打断注意力的范围。
+            let hovered = matches!(state.phase, PointerPhase::Hovered | PointerPhase::Pressed);
             let dot_size = if desc.compact_dot {
-                (min_side * 0.55).clamp(6.0, 10.0)
+                (min_side * 0.50).clamp(6.0, 8.0)
             } else {
-                (min_side * 0.72).clamp(8.0, 14.0)
-            };
-            let halo_size = (dot_size + 3.0).min(min_side);
+                (min_side * 0.60).clamp(7.0, 10.0)
+            }
+            .min(min_side);
+            let halo_size = (dot_size + if hovered { 6.0 } else { 4.0 })
+                .min(min_side)
+                .max(dot_size);
             let halo_r = Rect::new(
                 center.x - halo_size * 0.5,
                 center.y - halo_size * 0.5,
@@ -143,8 +153,8 @@ pub fn emit_update_status_badge(
                 dot_size,
                 dot_size,
             );
-            primitives.push(surface(halo_r, halo_size * 0.5, Token::ERROR_SOFT, desc.z));
-            primitives.push(surface(dot_r, dot_size * 0.5, Token::ERROR, desc.z + 1));
+            primitives.push(surface(halo_r, halo_size * 0.5, Token::ACCENT_SOFT, desc.z));
+            primitives.push(surface(dot_r, dot_size * 0.5, Token::ACCENT, desc.z + 1));
         }
         UpdateStatusBadgeState::Downloading { progress, phase } => {
             // 严格使用单图元解析圆弧 `arc_stroke` 绘制底轨与进度弧，描边线宽随尺寸按比例缩放。

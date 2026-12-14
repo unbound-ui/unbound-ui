@@ -6595,6 +6595,12 @@ fn tooltip_target_of(
                 placement: Placement::Top,
             }
         }
+        Target::ShellUpdateBadge => ShellTooltipTarget {
+            anchor: shell_update_badge_rect(layout, nav_layout),
+            text: shell_update_badge_tooltip_text(state),
+            shortcut: &[],
+            placement: Placement::Top,
+        },
         _ => return None,
     };
     if resolved.anchor.size.x <= 0.0 || resolved.anchor.size.y <= 0.0 {
@@ -7398,7 +7404,47 @@ fn draw_shell_update_banner(
     canvas.control_output(node, &out);
 }
 
-/// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽章旁）绘制主壳层全局真实更新状态徽标。
+/// 更新提示徽标的紧凑尺寸（逻辑像素）。
+const SHELL_UPDATE_BADGE_SIZE: f32 = 14.0;
+
+/// 计算主壳层全局更新提示徽标的绘制矩形：优先贴在侧边栏 Settings 页脚右内侧，
+/// 页脚在当前导航布局中不可见（折叠 / 极窄）时回退到顶栏品牌徽标右侧。
+fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayout) -> Rect {
+    let settings_footer_id = target::id(Target::Footer(1));
+    nav_layout
+        .rows
+        .iter()
+        .find(|row| row.item_id() == Some(settings_footer_id))
+        .map(|row| {
+            Rect::new(
+                (row.rect.max().x - SHELL_UPDATE_BADGE_SIZE - 10.0).max(row.rect.origin.x + 4.0),
+                row.rect.center().y - SHELL_UPDATE_BADGE_SIZE * 0.5,
+                SHELL_UPDATE_BADGE_SIZE,
+                SHELL_UPDATE_BADGE_SIZE,
+            )
+        })
+        .unwrap_or_else(|| {
+            Rect::new(
+                layout.top_bar.origin.x + 72.0,
+                layout.top_bar.origin.y + (layout.top_bar.size.y - SHELL_UPDATE_BADGE_SIZE) * 0.5,
+                SHELL_UPDATE_BADGE_SIZE,
+                SHELL_UPDATE_BADGE_SIZE,
+            )
+        })
+}
+
+/// 构造更新提示徽标的悬停 Tooltip 文案：优先带出目标版本号，让用户在看不清小圆点含义
+/// 时也能一眼知道「有多少新东西」；非可用阶段回退为通用提示。
+fn shell_update_badge_tooltip_text(state: &GalleryState) -> String {
+    match &state.settings_state.updates.phase {
+        unbound_settings::UpdatePhaseState::Available { target_version, .. } => {
+            format!("v{target_version} · {}", state.t("tooltip.update_available"))
+        }
+        _ => state.t("tooltip.update_badge").to_owned(),
+    }
+}
+
+/// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽标旁）绘制主壳层全局真实更新状态徽标。
 fn draw_shell_update_badge(
     canvas: &mut Canvas<'_>,
     layout: &ShellLayout,
@@ -7410,28 +7456,7 @@ fn draw_shell_update_badge(
     if matches!(badge_state, unbound_widgets::UpdateStatusBadgeState::Hidden) {
         return;
     }
-    let settings_footer_id = target::id(Target::Footer(1));
-    let badge_rect = nav_layout
-        .rows
-        .iter()
-        .find(|row| row.item_id() == Some(settings_footer_id))
-        .map(|row| {
-            let size = 14.0;
-            Rect::new(
-                (row.rect.max().x - size - 10.0).max(row.rect.origin.x + 4.0),
-                row.rect.center().y - size * 0.5,
-                size,
-                size,
-            )
-        })
-        .unwrap_or_else(|| {
-            Rect::new(
-                layout.top_bar.origin.x + 72.0,
-                layout.top_bar.origin.y + 10.0,
-                14.0,
-                14.0,
-            )
-        });
+    let badge_rect = shell_update_badge_rect(layout, nav_layout);
     let node = target::id(Target::ShellUpdateBadge);
     let desc = unbound_widgets::UpdateStatusBadgeDesc::new(badge_rect, badge_state)
         .with_compact_dot(true)

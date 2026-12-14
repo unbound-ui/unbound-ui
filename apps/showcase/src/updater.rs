@@ -202,9 +202,16 @@ impl ShowcaseUpdater {
     }
 
     /// 返回当前主壳层全局 `UpdateBanner` 的纯视图状态（若已收起或 `Hidden` 返回 `None`）。
+    ///
+    /// 「仅发现可用更新」不是需要打断用户的阶段：该阶段由侧边栏 `UpdateStatusBadge` 的
+    /// 克制提示接管，全宽横幅只在用户已发起下载、更新包就绪待重启或更新失败等
+    /// 需要行动的阶段出现（ADR-0121）。
     #[must_use]
     pub fn active_banner_state(&self) -> Option<UpdateBannerState> {
         let snapshot = self.bridge.banner_snapshot();
+        if matches!(snapshot, UpdateBannerSnapshot::Available { .. }) {
+            return None;
+        }
         let sig = banner_signature(&snapshot)?;
         if self.banner_dismissed_signature.as_deref() == Some(sig.as_str()) {
             return None;
@@ -216,6 +223,20 @@ impl ShowcaseUpdater {
     #[must_use]
     pub fn active_badge_state(&self, anim_phase: f32) -> UpdateStatusBadgeState {
         badge_snapshot_to_widget_state(&self.bridge.badge_snapshot(), anim_phase)
+    }
+
+    /// 返回当前可用更新提示的目标版本号（非「可用更新」阶段返回 `None`）。
+    ///
+    /// 供顶栏/侧边栏 `UpdateStatusBadge` 的悬停 Tooltip 展示具体版本，避免用户在
+    /// 只看到一枚小圆点时无从判断这条提示到底意味着什么。
+    #[must_use]
+    pub fn available_target_version(&self) -> Option<String> {
+        match self.bridge.banner_snapshot() {
+            UpdateBannerSnapshot::Available {
+                target_version, ..
+            } => Some(target_version),
+            _ => None,
+        }
     }
 
     /// 处理主壳层全局 `UpdateBanner` 的主/次/关闭按钮点击。

@@ -2,7 +2,7 @@
 //!
 //! 通过确定性离线 [`UpdaterBackend`] 接缝验证：
 //! - 设置注册表已包含全部 7 大内置模块（含 `Network` 与 `Updates`），且彻底清理旧占位项 `showcase_custom.auto_updates`；
-//! - 主壳层 `GalleryApp` 真实更新闭环：检查更新 -> 投影全局 `UpdateBanner` 与 `UpdateStatusBadge` -> 点击横幅下载暂存 -> `on_app_exit` 幂等延迟交接；
+//! - 主壳层 `GalleryApp` 真实更新闭环：检查更新 -> 可用阶段仅投影克制 `UpdateStatusBadge`（不出横幅）-> 从设置中心发起下载 -> 就绪阶段投影 `UpdateBanner` -> `on_app_exit` 幂等延迟交接；
 //! - `Components` 页更新沙箱（`UpdateBanner` / `UpdateStatusBadge` 预览旋钮）与主壳层真实更新状态 100% 物理隔离、互不污染；
 //! - Linux 托盘主题图标与 `.desktop` 桌面入口统一对齐 `unbound-ui`。
 
@@ -20,8 +20,7 @@ use showcase::state::TrayIconMode;
 use showcase::target::{self, Target};
 use showcase::tray::build_showcase_icon_source;
 use showcase::updater::{
-    BannerActionOutcome, SHOWCASE_APP_NAME, SHOWCASE_EXTERNAL_UPDATER_BIN, SHOWCASE_RELEASE_REPO,
-    ShowcaseUpdater,
+    SHOWCASE_APP_NAME, SHOWCASE_EXTERNAL_UPDATER_BIN, SHOWCASE_RELEASE_REPO, ShowcaseUpdater,
 };
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
@@ -34,8 +33,7 @@ use unbound_updater::{
     UpdaterResult, UrlMirrorRule,
 };
 use unbound_widgets::{
-    UpdateBannerAction, UpdateBannerState, UpdateStatusBadgeState, WidgetCatalogId,
-    update_banner_dismiss_node, update_banner_primary_node,
+    UpdateBannerState, UpdateStatusBadgeState, WidgetCatalogId, update_banner_primary_node,
 };
 
 static SHOWCASE_UPDATER_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -321,39 +319,40 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
             ..
         } if target_version == "9.9.0"
     ));
-    assert!(matches!(
-        app.updater.active_banner_state(),
-        Some(UpdateBannerState::Available { ref version, .. }) if version == "v9.9.0"
-    ));
+    // 「仅发现可用更新」阶段必须保持克制（ADR-0121）：不插入全宽横幅，
+    // 只留侧边栏小圆点，并把目标版本号交给悬停 Tooltip 展示。
+    assert!(
+        app.updater.active_banner_state().is_none(),
+        "Available phase must not raise the full-width banner"
+    );
+    assert_eq!(
+        app.updater.available_target_version().as_deref(),
+        Some("9.9.0")
+    );
     assert_eq!(
         app.updater.active_badge_state(0.0),
         UpdateStatusBadgeState::AvailableDot
     );
 
-    // 2. 重建主壳层场景：验证全局 UpdateBanner 与 UpdateStatusBadge 已发射至命中区
+    // 2. 重建主壳层场景：可用更新阶段只有 UpdateStatusBadge 进入命中区，横幅不得出现
     app.rebuild((1280.0, 800.0), Interaction::default());
     let banner_root = target::id(Target::ShellUpdateBanner);
     let primary_node = update_banner_primary_node(banner_root);
-    let dismiss_node = update_banner_dismiss_node(banner_root);
     let badge_node = target::id(Target::ShellUpdateBadge);
     assert!(
-        app.regions.iter().any(|r| r.node == primary_node),
-        "global UpdateBanner primary action button must be hittable"
-    );
-    assert!(
-        app.regions.iter().any(|r| r.node == dismiss_node),
-        "global UpdateBanner dismiss button must be hittable"
+        !app.regions.iter().any(|r| r.node == primary_node),
+        "quiet available phase must not lay out banner action buttons"
     );
     assert!(
         app.regions.iter().any(|r| r.node == badge_node),
         "global UpdateStatusBadge must be hittable"
     );
 
-    // 3. 点击全局横幅主按钮触发真实下载与隔离暂存
-    let outcome = app
-        .updater
-        .handle_banner_action(UpdateBannerAction::Primary, &mut app.state.settings_state);
-    assert_eq!(outcome, BannerActionOutcome::RuntimeActionDispatched);
+    // 3. 用户从设置中心发起下载后，横幅才接管「需要行动」的阶段
+    let _ = app.updater.handle_settings_event(
+        &SettingsEvent::UpdateDownloadRequested,
+        &mut app.state.settings_state,
+    );
     assert!(
         app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
         "download_update worker should settle"
@@ -374,6 +373,10 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
     assert_eq!(
         app.updater.active_badge_state(0.0),
         UpdateStatusBadgeState::ReadyToRestart
+    );
+    assert!(
+        app.updater.available_target_version().is_none(),
+        "quiet hint version must clear once the phase leaves Available"
     );
 
     // 4. 应用退出时触发延迟交接（且第二次调用保持幂等，不重复拉起）
