@@ -10,7 +10,7 @@
 //! - 完整消费 [`MotionPolicy`]（`reduced_motion` 0 ms 瞬切与 `speed_scale ∈ [0.05, 2.0]`），
 //!   在到达终态的精确收敛帧返回 `true` 以便宿主完成最后一次布局/卸载切换，随后帧严格返回 `false`。
 
-use crate::tokens::{EasingToken, MotionPolicy, MotionToken};
+use crate::tokens::{EasingToken, MotionCategory, MotionPolicy, MotionToken};
 
 /// 可折叠面板的过渡语义类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +32,12 @@ impl CollapsiblePaneTransition {
             Self::Expand => MotionToken::PanelResize,
             Self::Collapse => MotionToken::PanelCollapse,
         }
+    }
+
+    /// 返回该过渡类型归属的四分类动效类别（均归属 [`MotionCategory::Movement`]）。
+    #[must_use]
+    pub const fn category(self) -> MotionCategory {
+        self.motion_token().category()
     }
 
     /// 返回该过渡类型的目标归一化进度（`Appear` / `Expand` 为 `1.0`，`Collapse` 为 `0.0`）。
@@ -182,12 +188,20 @@ impl CollapsiblePaneAnimator {
             return false;
         }
 
-        if policy.reduced_motion || !self.duration.is_finite() || self.duration <= 0.0 {
+        let category = self.active_transition.map_or(
+            MotionCategory::Movement,
+            CollapsiblePaneTransition::category,
+        );
+
+        if policy.should_snap_for(category, false)
+            || !self.duration.is_finite()
+            || self.duration <= 0.0
+        {
             self.settle_at_target();
             return true;
         }
 
-        let scaled_dt = policy.effective_dt(dt);
+        let scaled_dt = policy.effective_dt_for(category, dt);
         if scaled_dt <= 0.0 {
             return true;
         }

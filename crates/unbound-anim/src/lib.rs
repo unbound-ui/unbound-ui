@@ -23,7 +23,8 @@ pub mod tokens;
 
 pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use tokens::{
-    DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken, Tween,
+    CategoryMotionPolicy, DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE,
+    MotionCategory, MotionPolicy, MotionToken, Tween,
 };
 
 /// 最大积分时间步长；4 ms 可确保半隐式欧拉法即使面对高刚度弹簧也保持稳定。
@@ -194,23 +195,33 @@ impl Spring {
         }
     }
 
-    /// 在全局 [`MotionPolicy`] 约束下推进 `dt` 秒。
-    ///
-    /// 当 `policy.reduced_motion == true` 时立即瞬切至终态并返回 `false`；
-    /// 否则按 `policy.effective_dt(dt)` 步进弹簧。
+    /// 在全局 [`MotionPolicy`] 约束下按默认 [`MotionCategory::Movement`] 推进 `dt` 秒。
     pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        self.step_with_category(dt, policy, MotionCategory::Movement)
+    }
+
+    /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进 `dt` 秒。
+    ///
+    /// 当 `policy.should_snap_for(category, false)` 为 `true` 时立即瞬切至终态并返回 `false`；
+    /// 否则按 `policy.effective_dt_for(category, dt)` 进行 `f64` 子步积分以保持轨迹与临界阻尼过冲不变。
+    pub fn step_with_category(
+        &mut self,
+        dt: f32,
+        policy: MotionPolicy,
+        category: MotionCategory,
+    ) -> bool {
         if !self.target.is_finite() {
             self.value = 0.0;
             self.target = 0.0;
             self.velocity = 0.0;
             return false;
         }
-        if policy.reduced_motion {
+        if policy.should_snap_for(category, false) {
             self.value = self.target;
             self.velocity = 0.0;
             return false;
         }
-        self.step(policy.effective_dt(dt))
+        self.step(policy.effective_dt_for(category, dt))
     }
 
     /// 上一步的过冲量（占总行程的比例）。供测试验证预设确实为临界阻尼。
@@ -268,10 +279,20 @@ impl Spring2 {
         a || b
     }
 
-    /// 在全局 [`MotionPolicy`] 约束下推进双轴；任一轴仍在运动则返回 `true`。
+    /// 在全局 [`MotionPolicy`] 约束下按默认 [`MotionCategory::Movement`] 推进双轴；任一轴仍在运动则返回 `true`。
     pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
-        let a = self.x.step_with_policy(dt, policy);
-        let b = self.y.step_with_policy(dt, policy);
+        self.step_with_category(dt, policy, MotionCategory::Movement)
+    }
+
+    /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进双轴；任一轴仍在运动则返回 `true`。
+    pub fn step_with_category(
+        &mut self,
+        dt: f32,
+        policy: MotionPolicy,
+        category: MotionCategory,
+    ) -> bool {
+        let a = self.x.step_with_category(dt, policy, category);
+        let b = self.y.step_with_category(dt, policy, category);
         a || b
     }
 
@@ -349,12 +370,27 @@ pub enum Channel {
     Opacity,
 }
 
+impl Channel {
+    /// 返回该属性通道默认归属的四分类动效类别。
+    #[must_use]
+    pub const fn category(self) -> MotionCategory {
+        match self {
+            Self::TranslateX | Self::TranslateY | Self::Scale | Self::Rotate => {
+                MotionCategory::Movement
+            }
+            Self::Opacity => MotionCategory::SurfaceFade,
+        }
+    }
+}
+
 /// 单个运行中的动画实例。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Animation {
     /// 所属节点的不透明句柄。
     pub node: u64,
     pub channel: Channel,
+    /// 该动画实例归属的四分类动效类别。
+    pub category: MotionCategory,
     pub spring: Spring,
     /// 可无分配复用的空闲槽位。
     pub generation: u32,
@@ -386,14 +422,19 @@ impl Animator {
         self.policy
     }
 
-    /// 更新全局动效策略。
+    /// 更新全局四分类动效策略。
     ///
-    /// 当 `policy.reduced_motion == true` 时立即将所有在途弹簧吸附到各自终态，
-    /// 避免在减弱动画开启后继续产生空间位移帧。
+    /// 对策略下处于瞬切态的分类，立即将其在途弹簧吸附到各自终态，
+    /// 避免在关闭动画、关闭对应分类或开启减弱动画后继续产生过渡帧。
     pub fn set_policy(&mut self, policy: MotionPolicy) {
-        self.policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if self.policy.reduced_motion {
-            for anim in &mut self.animations {
+        self.policy = MotionPolicy::with_categories(
+            policy.enabled,
+            policy.reduced_motion,
+            policy.speed_scale,
+            policy.categories,
+        );
+        for anim in &mut self.animations {
+            if self.policy.should_snap_for(anim.category, false) {
                 let target = if anim.spring.target.is_finite() {
                     anim.spring.target
                 } else {
@@ -401,8 +442,8 @@ impl Animator {
                 };
                 anim.spring.snap_to(target);
             }
-            self.active_count = 0;
         }
+        self.active_count = self.active_animations();
     }
 
     #[must_use]
@@ -425,20 +466,33 @@ impl Animator {
             .count() as u32
     }
 
-    /// 启动或重设 `(node, channel)` 的动画目标。
+    /// 启动或重设 `(node, channel)` 的动画目标（默认归类遵循 [`Channel::category`]）。
     ///
     /// 重设现有动画目标时会保留其当前速度，使打断弹簧运动时手感自然而非生硬跳变。
-    ///
     pub fn animate(&mut self, node: u64, channel: Channel, preset: SpringPreset, target: f32) {
+        self.animate_with_category(node, channel, channel.category(), preset, target);
+    }
+
+    /// 以显式指定的 [`MotionCategory`] 启动或重设 `(node, channel)` 的动画目标。
+    pub fn animate_with_category(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        preset: SpringPreset,
+        target: f32,
+    ) {
+        let should_snap = self.policy.should_snap_for(category, false);
         if let Some(existing) = self
             .animations
             .iter_mut()
             .find(|a| a.node == node && a.channel == channel)
         {
             let (stiffness, damping) = preset.config();
+            existing.category = category;
             existing.spring.stiffness = stiffness;
             existing.spring.damping = damping;
-            if self.policy.reduced_motion {
+            if should_snap {
                 existing
                     .spring
                     .snap_to(if target.is_finite() { target } else { 0.0 });
@@ -453,7 +507,7 @@ impl Animator {
             damping,
             ..Default::default()
         };
-        if self.policy.reduced_motion {
+        if should_snap {
             spring.snap_to(if target.is_finite() { target } else { 0.0 });
         } else {
             spring.set_target(target);
@@ -461,12 +515,13 @@ impl Animator {
         self.animations.push(Animation {
             node,
             channel,
+            category,
             spring,
             generation: 0,
         });
     }
 
-    /// 启动一个从 `from` 运动到 `to` 的动画。
+    /// 启动一个从 `from` 运动到 `to` 的动画（默认归类遵循 [`Channel::category`]）。
     pub fn animate_from(
         &mut self,
         node: u64,
@@ -475,13 +530,26 @@ impl Animator {
         from: f32,
         to: f32,
     ) {
-        self.animate(node, channel, preset, to);
+        self.animate_from_with_category(node, channel, channel.category(), preset, from, to);
+    }
+
+    /// 以显式指定的 [`MotionCategory`] 启动从 `from` 运动到 `to` 的动画。
+    pub fn animate_from_with_category(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        preset: SpringPreset,
+        from: f32,
+        to: f32,
+    ) {
+        self.animate_with_category(node, channel, category, preset, to);
         if let Some(a) = self
             .animations
             .iter_mut()
             .find(|a| a.node == node && a.channel == channel)
         {
-            if self.policy.reduced_motion {
+            if self.policy.should_snap_for(category, false) {
                 a.spring.snap_to(if to.is_finite() { to } else { 0.0 });
             } else {
                 a.spring.value = from;
@@ -510,7 +578,10 @@ impl Animator {
         let mut active = 0u32;
         let mut i = 0;
         while i < self.animations.len() {
-            let still_moving = self.animations[i].spring.step_with_policy(dt, policy);
+            let category = self.animations[i].category;
+            let still_moving = self.animations[i]
+                .spring
+                .step_with_category(dt, policy, category);
             if still_moving {
                 active += 1;
                 i += 1;
@@ -944,5 +1015,77 @@ mod tests {
             fast_val > normal_val,
             "2x speed_scale should advance further: fast={fast_val} vs normal={normal_val}"
         );
+    }
+
+    #[test]
+    fn spring_step_with_category_preserves_f64_substep_trajectory_and_critical_damping() {
+        // 临界阻尼弹簧在 2x 分类速率下仍须保持零过冲，且推进 0.05s 与常速推进 0.10s 轨迹完全一致。
+        let fast_scrolling = MotionPolicy::normal().with_category(
+            MotionCategory::Scrolling,
+            CategoryMotionPolicy::new(true, 2.0),
+        );
+        let mut scaled = Spring::critically_damped(300.0, 0.0);
+        scaled.set_target(100.0);
+        let mut baseline = Spring::critically_damped(300.0, 0.0);
+        baseline.set_target(100.0);
+
+        let mut peak_scaled: f32 = 0.0;
+        for _ in 0..20 {
+            scaled.step_with_category(0.01, fast_scrolling, MotionCategory::Scrolling);
+            baseline.step(0.02);
+            peak_scaled = peak_scaled.max(scaled.value);
+            assert!(
+                (scaled.value - baseline.value).abs() < 1e-4,
+                "scaled trajectory diverged from baseline: scaled={} vs baseline={}",
+                scaled.value,
+                baseline.value
+            );
+        }
+        assert!(
+            peak_scaled <= 100.5,
+            "critically damped spring must not overshoot under category speed scaling: peak={peak_scaled}"
+        );
+    }
+
+    #[test]
+    fn spring2_and_animator_isolate_categories_independently() {
+        let policy = MotionPolicy::normal()
+            .with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            )
+            .with_category(
+                MotionCategory::SurfaceFade,
+                CategoryMotionPolicy::new(true, 1.5),
+            )
+            .with_category(
+                MotionCategory::Scrolling,
+                CategoryMotionPolicy::new(true, 2.0),
+            );
+
+        // Spring2：Movement 关闭时一步瞬切，Scrolling 开启时按 2x 步进。
+        let mut move_s2 = Spring2::new(SpringPreset::Gentle, Vec2::ZERO);
+        move_s2.set_target(Vec2::new(80.0, 40.0));
+        assert!(!move_s2.step_with_category(1.0 / 60.0, policy, MotionCategory::Movement));
+        assert_eq!(move_s2.value(), Vec2::new(80.0, 40.0));
+
+        let mut scroll_s2 = Spring2::new(SpringPreset::Gentle, Vec2::ZERO);
+        scroll_s2.set_target(Vec2::new(80.0, 40.0));
+        assert!(scroll_s2.step_with_category(1.0 / 60.0, policy, MotionCategory::Scrolling));
+        assert!(scroll_s2.value().x > 0.0 && scroll_s2.value().x < 80.0);
+
+        // Animator：TranslateX（Movement）瞬切，Opacity（SurfaceFade）正常步进。
+        let mut animator = Animator::new();
+        animator.set_policy(policy);
+        animator.animate_from(1, Channel::TranslateX, SpringPreset::Gentle, 0.0, 200.0);
+        animator.animate_from(1, Channel::Opacity, SpringPreset::Gentle, 0.0, 1.0);
+        assert_eq!(animator.value(1, Channel::TranslateX), Some(200.0));
+        assert_eq!(animator.value(1, Channel::Opacity), Some(0.0));
+        assert_eq!(animator.active_animations(), 1);
+
+        animator.step(1.0 / 120.0);
+        assert_eq!(animator.value(1, Channel::TranslateX), None);
+        let opacity = animator.value(1, Channel::Opacity).unwrap_or(0.0);
+        assert!(opacity > 0.0 && opacity < 1.0);
     }
 }

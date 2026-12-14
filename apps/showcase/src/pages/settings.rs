@@ -503,10 +503,7 @@ fn apply_motion_to_context(motion: &unbound_theme::MotionSettings, ctx: &mut App
     } else {
         motion.animation_speed.clamp(0.05, 2.0)
     };
-    ctx.set_motion_policy(MotionPolicy {
-        reduced_motion: reduced,
-        speed_scale: speed,
-    });
+    ctx.set_motion_policy(MotionPolicy::new(reduced, speed));
 }
 
 /// 将解码出的强类型 [`SettingsEvent`] 实时联动至 Showcase 自身状态与 [`AppContext`]。

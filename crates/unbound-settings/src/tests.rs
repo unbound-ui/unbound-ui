@@ -298,11 +298,12 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     apply_event(&mut state, &SettingsEvent::LocaleChanged("   ".to_owned()));
     assert_eq!(state.language.locale_tag, "zh-CN");
 
-    let custom_motion = MotionSettings {
+    let mut custom_motion = MotionSettings {
         animation_speed: 1.5,
         reduced_motion: ReducedMotionMode::AlwaysOff,
-        smooth_scrolling: false,
+        ..MotionSettings::default()
     };
+    custom_motion.set_smooth_scrolling(false);
     apply_event(
         &mut state,
         &SettingsEvent::MotionChanged(custom_motion.clone()),
@@ -361,10 +362,14 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         language: super::LanguageSettings {
             locale_tag: "ja-JP".to_owned(),
         },
-        motion: MotionSettings {
-            animation_speed: 0.75,
-            reduced_motion: ReducedMotionMode::AlwaysOn,
-            smooth_scrolling: false,
+        motion: {
+            let mut m = MotionSettings {
+                animation_speed: 0.75,
+                reduced_motion: ReducedMotionMode::AlwaysOn,
+                ..MotionSettings::default()
+            };
+            m.set_smooth_scrolling(false);
+            m
         },
         network: super::NetworkSettingsState::default(),
         updates: super::UpdateSettingsState::default(),
@@ -527,7 +532,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     state.display.ui_scale = 1.25;
     state.motion.reduced_motion = unbound_theme::ReducedMotionMode::AlwaysOff;
     state.motion.animation_speed = 1.5;
-    state.motion.smooth_scrolling = false;
+    state.motion.set_smooth_scrolling(false);
 
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);

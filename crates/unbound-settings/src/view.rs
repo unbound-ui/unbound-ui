@@ -1983,7 +1983,7 @@ impl SettingsActionDecoder {
             }
             KIND_SMOOTH_SCROLLING => {
                 let mut motion = state.motion.clone();
-                motion.smooth_scrolling = !motion.smooth_scrolling;
+                motion.set_smooth_scrolling(!motion.smooth_scrolling());
                 Some(SettingsEvent::MotionChanged(motion))
             }
             KIND_UPDATE_CHECK => Some(SettingsEvent::UpdateCheckRequested),
@@ -5301,15 +5301,13 @@ fn render_motion_module(
             hl("motion.smooth_scrolling"),
             |right, _| {
                 let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
-                let next_motion = MotionSettings {
-                    smooth_scrolling: !state.motion.smooth_scrolling,
-                    ..state.motion.clone()
-                };
+                let mut next_motion = state.motion.clone();
+                next_motion.set_smooth_scrolling(!state.motion.smooth_scrolling());
                 right.unscoped(|ui| {
                     ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
                     ui.switch(
                         k,
-                        SwitchDesc::labeled("", state.motion.smooth_scrolling)
+                        SwitchDesc::labeled("", state.motion.smooth_scrolling())
                             .with_state_labels(strings.toggle_on, strings.toggle_off),
                     );
                 });

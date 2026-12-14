@@ -1,8 +1,8 @@
 //! 可折叠面板动效原语（[`CollapsiblePaneAnimator`]）与面板折叠令牌契约测试。
 
 use unbound_anim::{
-    CollapsiblePaneAnimator, CollapsiblePaneTransition, DurationToken, EasingToken,
-    MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken,
+    CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, DurationToken,
+    EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionCategory, MotionPolicy, MotionToken,
 };
 
 #[test]
@@ -334,4 +334,45 @@ fn idempotent_triggers_and_invalid_dt_preserve_state() {
     assert!(!anim.is_animating());
     assert_eq!(anim.progress(), 0.0);
     assert!(!anim.step(0.016, normal));
+}
+
+#[test]
+fn collapsible_pane_follows_movement_category_policy_independently() {
+    assert_eq!(
+        CollapsiblePaneTransition::Appear.category(),
+        MotionCategory::Movement
+    );
+    assert_eq!(
+        CollapsiblePaneTransition::Expand.category(),
+        MotionCategory::Movement
+    );
+    assert_eq!(
+        CollapsiblePaneTransition::Collapse.category(),
+        MotionCategory::Movement
+    );
+
+    // 关闭 Movement 分类时立即瞬切，即使 SurfaceFade / Scrolling 保持开启。
+    let no_movement = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let mut anim = CollapsiblePaneAnimator::settled(0.0);
+    anim.expand();
+    assert!(anim.step(0.016, no_movement));
+    assert!(!anim.is_animating());
+    assert_eq!(anim.progress(), 1.0);
+    assert!(!anim.step(0.016, no_movement));
+
+    // 仅调节 Movement 分类速度为 2.0x（全局为 1.0x）：180ms Expand 在 90ms 内收敛。
+    let fast_movement = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(true, 2.0),
+    );
+    let mut fast_anim = CollapsiblePaneAnimator::settled(0.0);
+    fast_anim.expand();
+    assert!(fast_anim.step(0.045, fast_movement));
+    assert!(fast_anim.is_animating());
+    assert!(fast_anim.step(0.045, fast_movement));
+    assert!(!fast_anim.is_animating());
+    assert_eq!(fast_anim.progress(), 1.0);
 }
