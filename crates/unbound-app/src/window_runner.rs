@@ -2418,33 +2418,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         Flow::Continue
     }
 
-    fn accessibility_action(
-        &mut self,
-        _state: &mut PlatformState,
-        window: &NativeWindow,
-        request: unbound_platform::A11yRequest,
-    ) -> Flow {
-        if self.resolve_popup_id(window).is_some() {
-            return Flow::Continue;
-        }
-        let win_id = WindowId(window.id().0 as u64);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-            || self.tray_menu_host.is_prewarmed_window(win_id)
-        {
-            return Flow::Continue;
-        }
-        let dirty = self
-            .runtime
-            .a11y(request.node, request.action, request.value);
-        if dirty != crate::DirtyFlags::NONE {
-            window.request_redraw();
-        }
-        Flow::Continue
-    }
-
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));

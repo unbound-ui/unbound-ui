@@ -234,10 +234,6 @@ pub struct A11yNode {
     pub z_index: i32,
     /// 领域无关自由标签列表（用于巡检、查询与诊断标注）。
     pub tags: Vec<String>,
-    /// 虚拟活动后代节点 ID（用于 `Menu`、`ListBox`、`ComboBox` 等容器级单焦点场景）。
-    pub active_descendant: Option<u64>,
-    /// 是否为模态容器（映射至 AccessKit `set_modal`）。
-    pub modal: bool,
 }
 
 impl Default for A11yNode {
@@ -275,8 +271,6 @@ impl Default for A11yNode {
             actions: A11yActions::NONE,
             z_index: 0,
             tags: Vec::new(),
-            active_descendant: None,
-            modal: false,
         }
     }
 }
@@ -1903,7 +1897,11 @@ impl Semantics {
 
         // O(|dirty|) 快速路径：已初始化且无结构变更或节点移除时，可达集与 `published` 严格一致，
         // 跳过全树 BFS 直接仅编码本次变脏的可达节点。
-        if self.initialized && !scale_changed && self.structural.is_empty() && self.removed.is_empty() {
+        if self.initialized
+            && !scale_changed
+            && self.structural.is_empty()
+            && self.removed.is_empty()
+        {
             if !self.published.contains(&self.focus) {
                 self.focus = self.root;
             }
@@ -3408,6 +3406,5 @@ mod tests {
             consumer.update_and_process_changes(delta, &mut handler);
         }
         assert_eq!(consumer.state().root().children().count(), 2);
-
     }
 }

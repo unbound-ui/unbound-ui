@@ -9,7 +9,6 @@
 //! 控件保持纯函数特性：[`ToastStack::tick`] 推进时钟并在退场弹簧收敛后回报已移除 ID，
 //! [`emit_toast`] 仅依据条目当前状态直接向 [`WidgetOutput::overlays`] 发射顶层 [`OverlaySurface::toast`] 浮卡。
 
-use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};

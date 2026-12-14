@@ -6158,6 +6158,5 @@ mod tests {
             collector.semantics.children_of(10),
             baseline.semantics.children_of(10)
         );
-
     }
 }

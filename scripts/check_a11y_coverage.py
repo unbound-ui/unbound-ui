@@ -133,13 +133,32 @@ def strip_cfg_test(source: str) -> str:
     return source
 
 
+def load_cfg_test_modules() -> set[str]:
+    """Parse `#[cfg(test)] mod <name>;` declarations in `lib.rs`."""
+    lib_rs = WIDGETS_SRC / "lib.rs"
+    if not lib_rs.is_file():
+        return set()
+    text = lib_rs.read_text(encoding="utf-8", errors="ignore")
+    return set(
+        re.findall(
+            r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;",
+            text,
+        )
+    )
+
+
 def collect_widget_modules() -> list[tuple[str, list[pathlib.Path]]]:
     """Collect top-level widget modules (single files and module directories)."""
+    cfg_test_mods = load_cfg_test_modules()
     modules: list[tuple[str, list[pathlib.Path]]] = []
     for entry in sorted(WIDGETS_SRC.iterdir()):
         if entry.is_file() and entry.suffix == ".rs":
+            if entry.stem in cfg_test_mods:
+                continue
             modules.append((entry.stem, [entry]))
         elif entry.is_dir() and (entry / "mod.rs").is_file():
+            if entry.name in cfg_test_mods:
+                continue
             rs_files = sorted(entry.rglob("*.rs"))
             modules.append((entry.name, rs_files))
     return modules

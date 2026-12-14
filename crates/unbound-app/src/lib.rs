@@ -21080,9 +21080,6 @@ impl<A: Application> AppRuntime<A> {
                     .merge(focus_dirty);
             }
             A11yAction::ScrollIntoView => {
-                if let Some(dirty) = self.handle_a11y_scroll_into_view(target) {
-                    return dirty;
-                }
                 self.request_bring_into_view(target);
                 focus_dirty = focus_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
@@ -21103,16 +21100,12 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             A11yAction::Increment => {
-                if !target_disabled
-                    && let Some(dirty) = self.handle_a11y_step(target, 1)
-                {
+                if !target_disabled && let Some(dirty) = self.handle_a11y_step(target, 1) {
                     return dirty;
                 }
             }
             A11yAction::Decrement => {
-                if !target_disabled
-                    && let Some(dirty) = self.handle_a11y_step(target, -1)
-                {
+                if !target_disabled && let Some(dirty) = self.handle_a11y_step(target, -1) {
                     return dirty;
                 }
             }
@@ -21470,46 +21463,6 @@ impl<A: Application> AppRuntime<A> {
             return Some(dirty.merge(DirtyFlags::PAINT));
         }
         None
-    }
-
-    /// 第一级无障碍 `ScrollIntoView` 自动派发：查找目标节点最近的祖先 `ScrollableArea` 并执行最小位移滚入视口。
-    fn handle_a11y_scroll_into_view(&mut self, target: u64) -> Option<DirtyFlags> {
-        let target_rect = self
-            .node_keys
-            .get(&target)
-            .and_then(|&id| self.world.get(id))
-            .map(|node| node.world_rect)
-            .or_else(|| self.collector.semantics.get(target).map(|n| n.bounds))?;
-        let ancestors = self.ancestors_for_wheel(target);
-        let area = ancestors.iter().find_map(|&anc| {
-            self.scroll_areas
-                .iter()
-                .rev()
-                .find(|a| a.id == anc)
-                .cloned()
-        })?;
-        let current_offset = self
-            .widget_state
-            .borrow()
-            .get::<unbound_widgets::ScrollState>(area.id)
-            .map(unbound_widgets::ScrollState::offset)
-            .unwrap_or(Vec2::ZERO);
-        let content_target = Rect::new(
-            target_rect.origin.x - area.viewport.origin.x + current_offset.x,
-            target_rect.origin.y - area.viewport.origin.y + current_offset.y,
-            target_rect.size.x,
-            target_rect.size.y,
-        );
-        self.ctx.scroll_into_view(area.id, content_target);
-        let scrolled = self.flush_scroll_commands();
-        if scrolled {
-            self.force_rebuild = true;
-            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-            self.mark(dirty);
-            Some(dirty)
-        } else {
-            Some(DirtyFlags::NONE)
-        }
     }
 
     /// 推进时钟但不产生 `Tick` 事件。

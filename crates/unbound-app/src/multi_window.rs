@@ -6291,33 +6291,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         Flow::Continue
     }
 
-    fn accessibility_action(
-        &mut self,
-        _state: &mut PlatformState,
-        window: &NativeWindow,
-        request: unbound_platform::A11yRequest,
-    ) -> Flow {
-        if window.is_popup() || self.resolve_popup_window(window).is_some() {
-            return Flow::Continue;
-        }
-        let id = platform_window_id(window);
-        if self.devtools_window_to_target.contains_key(&id)
-            || self.tray_menu_host.is_prewarmed_window(id)
-        {
-            return Flow::Continue;
-        }
-        if let Some(ctx) = self.registry.get_mut(id) {
-            let dirty = ctx
-                .runtime
-                .a11y(request.node, request.action, request.value);
-            if dirty != DirtyFlags::NONE {
-                ctx.pacer.request_immediate(Instant::now());
-                window.request_redraw();
-            }
-        }
-        Flow::Continue
-    }
-
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.waker = Some(Arc::clone(&waker));
         crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));

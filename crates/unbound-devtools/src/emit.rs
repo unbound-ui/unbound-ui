@@ -7686,7 +7686,6 @@ mod tests {
         assert!(
             source_span.text.len() < full_loc.len(),
             "elided display text should be shorter than full path"
-
         );
     }
 }

@@ -342,6 +342,7 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
 
     // 9. ScrollIntoView 驱动最近祖先滚动容器。
     let _ = rt.a11y(KEY_SCROLL_ITEM_FAR, A11yAction::ScrollIntoView, None);
+    rt.frame(1.0 / 60.0);
     let scroll_y = rt
         .widget_state
         .borrow()
@@ -377,7 +378,7 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
     rt.frame(1.0 / 60.0);
 
     // 选中未标注的可交互/可聚焦容器：DevTools 必须报 missing_a11y_reason，且不伪造 A11yNode。
-    rt.inspector.devtools_mut().selected_key = Some(KEY_UNANNOTATED_CARD);
+    rt.devtools_state_mut().selected_key = Some(KEY_UNANNOTATED_CARD);
     rt.frame(1.0 / 60.0);
     let snap = rt
         .inspector

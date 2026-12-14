@@ -359,6 +359,7 @@ fn inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
 
     // 9. ScrollIntoView 驱动最近祖先 ScrollView。
     let _ = rt.a11y(KEY_SCROLL_ITEM_FAR, A11yAction::ScrollIntoView, None);
+    rt.frame(1.0 / 60.0);
     let scroll_y = rt.context().scroll_offset(KEY_SCROLL_VIEW).y;
     assert!(
         scroll_y > 0.0,
