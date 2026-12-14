@@ -5158,6 +5158,38 @@ where
             let desc = crate::corner_preview::CornerPreviewDesc::new(settings);
             crate::corner_preview::emit_corner_preview(&desc, rect)
         }
+        WidgetCatalogId::CopyButton => {
+            let size = crate::copy_button::COPY_BUTTON_VISUAL_SIZE;
+            let visual = Rect::new(
+                rect.origin.x + (rect.width() - size).max(0.0) * 0.5,
+                rect.origin.y + (rect.height() - size).max(0.0) * 0.5,
+                size,
+                size,
+            );
+            let desc = crate::copy_button::CopyButtonDesc::new(visual);
+            crate::copy_button::emit_copy_button(node, &desc, state, &[])
+        }
+        WidgetCatalogId::WizardSteps => {
+            let desc = crate::wizard_steps::WizardStepsDesc::default_parity(rect);
+            let mut centered = |text: &str, target: Rect, size: f32, _weight: u16| {
+                let mut quads = shape(text, target.origin, size);
+                if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                    let width = last.rect.max().x - first.rect.origin.x;
+                    let dx = (target.width() - width) * 0.5;
+                    for quad in &mut quads {
+                        quad.rect.origin.x += dx;
+                    }
+                }
+                quads
+            };
+            crate::wizard_steps::emit_wizard_steps_with_shaper(
+                node,
+                &desc,
+                state,
+                crate::wizard_steps::WizardStepInteraction::default(),
+                &mut centered,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

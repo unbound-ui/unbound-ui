@@ -41,6 +41,14 @@ ALLOWED_MAX_HEIGHT_CONSTS: dict[tuple[str, str], str] = {
         "crates/unbound-widgets/src/task_hud.rs",
         "MAX_EXPANDED_HEIGHT",
     ): "Corner TaskHud expanded card height budget (324dp), managed by TaskHudPlacement.",
+    (
+        "crates/unbound-widgets/src/toast.rs",
+        "TOAST_COLLAPSED_MAX_HEIGHT",
+    ): "Toast collapsed content-measured height cap (168dp, 4 body lines); expansion is viewport-derived.",
+    (
+        "crates/unbound-widgets/src/toast.rs",
+        "TOAST_EXPANDED_MAX_HEIGHT",
+    ): "Toast expanded height cap (280dp) further clamped to 40% of viewport height.",
 }
 
 MAX_HEIGHT_CONST_RE = re.compile(

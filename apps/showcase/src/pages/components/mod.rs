@@ -32,7 +32,7 @@ pub mod update_sandbox;
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
-    description: "All 232 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
+    description: "All 235 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
     crates: &["unbound-widgets"],
     keywords: "component gallery catalog emitter coverage widget showcase every control tooltip",
 };
@@ -357,7 +357,9 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::LiveChartsSuite
         | WidgetCatalogId::ShortcutKeyVisual
         | WidgetCatalogId::ShortcutHint
-        | WidgetCatalogId::CornerPreview => KNOBS_VISUAL,
+        | WidgetCatalogId::CornerPreview
+        | WidgetCatalogId::CopyButton
+        | WidgetCatalogId::WizardSteps => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -994,6 +996,12 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::CornerPreview => {
             "view.corner_preview(ui_key!(\"corner_preview\"), CornerPreviewDesc::default());"
         }
+        WidgetCatalogId::CopyButton => {
+            "view.add(ui_key!(\"copy\"), CopyButtonDesc::new(rect).with_label(\"Copy\"));"
+        }
+        WidgetCatalogId::WizardSteps => {
+            "view.add(ui_key!(\"steps\"), WizardStepsDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -1300,6 +1308,8 @@ define_showcase_components! {
     ShortcutKeyVisual => "ShortcutControl / KeyVisual", "PowerToys-style keycap visual display for shortcuts.", 280.0,
     ShortcutHint => "ShortcutHint", "Adaptive inline and trailing shortcut keycap hint with progressive degradation.", 280.0,
     CornerPreview => "CornerPreview", "Live superellipse corner preview pairing a hero specimen with scaled semantic controls.", 280.0,
+    CopyButton => "Copy button", "Always-visible low-contrast copy affordance with a 40px card gutter and success feedback.", 240.0,
+    WizardSteps => "Wizard steps", "Connected circular step nodes with completed, current, upcoming and error semantics.", 260.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1546,6 +1556,8 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::ShortcutKeyVisual => "按键帽视觉展示 (ShortcutKeyVisual)",
         WidgetCatalogId::ShortcutHint => "快捷键提示 (ShortcutHint)",
         WidgetCatalogId::CornerPreview => "圆角实时预览 (CornerPreview)",
+        WidgetCatalogId::CopyButton => "复制按钮 (CopyButton)",
+        WidgetCatalogId::WizardSteps => "向导进度步进 (WizardSteps)",
     }
 }
 
@@ -1813,6 +1825,12 @@ pub const fn component_description_localized(
         WidgetCatalogId::CornerPreview => {
             "同屏对比大尺寸超椭圆主样本、CSS n=2 参考轮廓线与微缩语义控件的实时圆角预览。"
         }
+        WidgetCatalogId::CopyButton => {
+            "常显低对比、卡片悬停或聚焦升对比的复制按钮，内置 40px 卡片沟槽契约与复制成功反馈。"
+        }
+        WidgetCatalogId::WizardSteps => {
+            "一条连接线串联带居中标题的圆形节点，区分已完成、当前、未开始与失败，并提供单 Tab 停靠点的方向键导航。"
+        }
     }
 }
 
@@ -2076,6 +2094,8 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::CornerPreview => {
             "圆角 超椭圆 预览 曲率 corner preview superellipse squircle"
         }
+        WidgetCatalogId::CopyButton => "复制 复制按钮 剪贴板 copy clipboard copybutton gutter",
+        WidgetCatalogId::WizardSteps => "向导 步骤 进度 步进 流程 wizard steps stepper progress",
     }
 }
 

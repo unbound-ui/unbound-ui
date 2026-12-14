@@ -8963,13 +8963,17 @@ impl UiWidget for crate::toast::ToastEntry {
             0.0
         };
         let width = (t.x.max(m.x) + 100.0 + copy_pad + action_pad).max(260.0);
-        let height = self.measure_height_with(width, |text, font_size, max_w| {
-            let weight = if font_size >= 13.0 { 600 } else { 400 };
-            let measured = text_ctx.measure_line(text, font_size, weight);
-            let line_h = measured.y.max(if font_size >= 13.0 { 18.0 } else { 16.0 });
-            let lines = (measured.x / max_w.max(1.0)).ceil().max(1.0);
-            lines * line_h
-        });
+        let height = self
+            .measure_height_with(width, |text, font_size, max_w| {
+                let weight = if font_size >= 13.0 { 600 } else { 400 };
+                let measured = text_ctx.measure_line(text, font_size, weight);
+                let line_h = measured.y.max(if font_size >= 13.0 { 18.0 } else { 16.0 });
+                let lines = (measured.x / max_w.max(1.0)).ceil().max(1.0);
+                lines * line_h
+            })
+            // 声明式挂载同样服从折叠 / 展开高度上限（视口相关上限由宿主布局阶段再夹紧）。
+            .min(self.max_height(f32::MAX))
+            .max(crate::toast::TOAST_COMPACT_HEIGHT);
         Vec2::new(width, height)
     }
 

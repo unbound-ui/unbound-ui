@@ -542,6 +542,7 @@ define_widget_catalog! {
         table_view_wasdk,
         chart_wasdk,
         reorderable_list,
+        wizard_steps,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -777,6 +778,8 @@ define_widget_catalog! {
         ShortcutKeyVisual => shortcut_key_visual,
         ShortcutHint => shortcut_hint,
         CornerPreview => corner_preview,
+        CopyButton => copy_button,
+        WizardSteps => wizard_steps,
     ],
 }
 
@@ -834,9 +837,12 @@ pub use address_bar::{
     emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
-    COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, NOTICE_COPY_BUTTON_SIZE,
-    NoticeCopyState, ReadOnlyInputDesc, ReadOnlyInputState, emit_copy_button, emit_read_only_input,
-    format_copyable_notice_text, read_only_copy_node,
+    COPY_BUTTON_GUTTER_WIDTH, COPY_BUTTON_HIT_SIZE, COPY_BUTTON_ICON_SIZE, COPY_BUTTON_LABEL_GAP,
+    COPY_BUTTON_TEXT_INSET, COPY_BUTTON_TEXT_INSET_WITH_CLOSE, COPY_BUTTON_VISUAL_SIZE,
+    COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonEmphasis, CopyButtonState,
+    NOTICE_COPY_BUTTON_SIZE, NoticeCopyState, ReadOnlyInputDesc, ReadOnlyInputState,
+    copy_gutter_rect, copy_hit_rect, copy_text_column_rect, copy_visual_rect, emit_copy_button,
+    emit_read_only_input, format_copyable_notice_text, read_only_copy_node,
 };
 pub use duration_input::{
     DurationInputDesc, DurationInputState, DurationUnit, duration_spin_down_node,
@@ -1482,11 +1488,14 @@ pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_pick
 pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};
 pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 pub use toast::{
-    TOAST_ACTION_SIZE, TOAST_CLOSE_ICON_SIZE, TOAST_CLOSE_SIZE, TOAST_COMPACT_HEIGHT,
-    TOAST_CONTROL_RADIUS, TOAST_DEFAULT_MAX_VISIBLE, TOAST_DURATION_MS, TOAST_ICON_SIZE,
-    TOAST_MIN_MULTI_HEIGHT, TOAST_RADIUS, TOAST_SLIDE_IN, TOAST_SLIDE_OUT, ToastAnchor,
+    TOAST_ACTION_SIZE, TOAST_CLOSE_ICON_SIZE, TOAST_CLOSE_SIZE, TOAST_COLLAPSED_MAX_HEIGHT,
+    TOAST_COLLAPSED_MAX_LINES, TOAST_COMPACT_HEIGHT, TOAST_CONTROL_RADIUS,
+    TOAST_DEFAULT_MAX_VISIBLE, TOAST_DETAILS_ONLY_CHARS, TOAST_DURATION_MS,
+    TOAST_EXPANDED_MAX_HEIGHT, TOAST_ICON_SIZE, TOAST_MIN_MULTI_HEIGHT, TOAST_MORE_ROW_HEIGHT,
+    TOAST_RADIUS, TOAST_SCROLLBAR_WIDTH, TOAST_SLIDE_IN, TOAST_SLIDE_OUT, TOAST_WIDTH, ToastAnchor,
     ToastControlStates, ToastEntry, ToastLayout, ToastLifecycle, ToastOutput, ToastSpring,
-    ToastStack, ToastTick, emit_toast, toast_action_node, toast_close_node, toast_copy_node,
+    ToastStack, ToastTick, emit_toast, severity_duration_ms, toast_action_node, toast_close_node,
+    toast_copy_node, toast_details_node, toast_expand_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,
@@ -1523,6 +1532,16 @@ pub use virtual_views::{
     FixedVirtualList, VariableVirtualList, VariableWindow, VirtualRowTokens, emit_virtual_row,
 };
 pub use watermark::{WatermarkDesc, emit_watermark};
+pub use wizard_steps::{
+    WIZARD_STEP_CONNECTOR_CLEARANCE, WIZARD_STEP_CONNECTOR_THICKNESS, WIZARD_STEP_HIT_MIN_WIDTH,
+    WIZARD_STEP_MIN_SLOT_WIDTH, WIZARD_STEP_NODE_CENTER_Y, WIZARD_STEP_NODE_DIAMETER,
+    WIZARD_STEP_RING_DIAMETER, WIZARD_STEP_TITLE_CURRENT_SIZE, WIZARD_STEP_TITLE_GAP,
+    WIZARD_STEP_TITLE_HEIGHT, WIZARD_STEP_TITLE_SIZE, WIZARD_STEPS_HEIGHT,
+    WIZARD_STEPS_LOCKED_OPACITY, WIZARD_STEPS_MAX_SLOTS, WizardStep, WizardStepInteraction,
+    WizardStepSlot, WizardStepStatus, WizardStepsDesc, WizardStepsKeyOutcome, WizardStepsLayout,
+    WizardStepsOverflow, WizardStepsState, emit_wizard_steps, emit_wizard_steps_with_shaper,
+    wizard_step_node,
+};
 
 pub use calendar_date_picker::{
     CALENDAR_DATE_PICKER_HEIGHT, CalendarDatePickerDesc, CalendarDatePickerState,

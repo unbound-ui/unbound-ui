@@ -50,8 +50,25 @@ pub const TOAST_ICON_SIZE: f32 = 16.0;
 pub const TOAST_COMPACT_HEIGHT: f32 = 48.0;
 /// 双行/多行标准态最小高度（逻辑像素）。
 pub const TOAST_MIN_MULTI_HEIGHT: f32 = 68.0;
-/// 队列默认最大可见活跃条目数。
-pub const TOAST_DEFAULT_MAX_VISIBLE: usize = 5;
+/// 队列默认最大可见活跃条目数（同屏 3 张 + 「还有 N 条」摘要条）。
+pub const TOAST_DEFAULT_MAX_VISIBLE: usize = 3;
+/// 通知卡片固定宽度（逻辑像素；窄视口由宿主改传 `视口 − 32`）。
+pub const TOAST_WIDTH: f32 = 360.0;
+/// 折叠态最大高度（逻辑像素）：标题 18 + 正文 4 行 64 + 内边距 24 + 反馈行 24 + 余量。
+///
+/// 该上限在 `scripts/check_popup_adaptive_height.py` 的白名单中显式登记，
+/// 属于「按内容测量后夹紧」的自适应高度，而非固定卡片高。
+pub const TOAST_COLLAPSED_MAX_HEIGHT: f32 = 168.0;
+/// 展开态最大高度（逻辑像素），实际取 `min(该值, 视口高 × 0.4)`。
+pub const TOAST_EXPANDED_MAX_HEIGHT: f32 = 280.0;
+/// 折叠态正文最多显示行数。
+pub const TOAST_COLLAPSED_MAX_LINES: usize = 4;
+/// 超过该字符数不再提供展开，只保留首句 + 「查看详情」出口。
+pub const TOAST_DETAILS_ONLY_CHARS: usize = 1200;
+/// 「还有 N 条」摘要条高度（逻辑像素）。
+pub const TOAST_MORE_ROW_HEIGHT: f32 = 26.0;
+/// 正文内滚滚动条宽度（逻辑像素，悬停加宽由宿主决定）。
+pub const TOAST_SCROLLBAR_WIDTH: f32 = 3.0;
 
 const TOAST_SHADOW: f32 = 18.0;
 const TOAST_PAD_X: f32 = 16.0;
@@ -76,6 +93,10 @@ pub struct ToastControlStates {
     pub copy: ControlState,
     /// 尾部操作按钮独立交互态。
     pub action: ControlState,
+    /// 「查看详情」出口独立交互态。
+    pub details: ControlState,
+    /// 「展开 / 收起」正文出口独立交互态。
+    pub expand: ControlState,
 }
 
 impl ToastControlStates {
@@ -94,6 +115,8 @@ impl ToastControlStates {
             close: child,
             copy: child,
             action: child,
+            details: child,
+            expand: child,
         }
     }
 
@@ -101,6 +124,20 @@ impl ToastControlStates {
     #[must_use]
     pub const fn with_close(mut self, close: ControlState) -> Self {
         self.close = close;
+        self
+    }
+
+    /// 设置「展开 / 收起」出口独立交互态。
+    #[must_use]
+    pub const fn with_expand(mut self, expand: ControlState) -> Self {
+        self.expand = expand;
+        self
+    }
+
+    /// 设置「查看详情」出口独立交互态。
+    #[must_use]
+    pub const fn with_details(mut self, details: ControlState) -> Self {
+        self.details = details;
         self
     }
 
@@ -195,6 +232,16 @@ impl ToastSpring {
     }
 }
 
+/// 按严重级别返回默认停留时长（毫秒）：Info/Success `4s`、Warning `6s`、Error `8s`。
+#[must_use]
+pub const fn severity_duration_ms(severity: Severity) -> f32 {
+    match severity {
+        Severity::Info | Severity::Success => 4000.0,
+        Severity::Warning => 6000.0,
+        Severity::Error => 8000.0,
+    }
+}
+
 /// 堆栈中的单条通知。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToastEntry {
@@ -214,6 +261,12 @@ pub struct ToastEntry {
     pub remaining_ms: f32,
     /// 可选的操作按钮标签。
     pub action_label: Option<String>,
+    /// 可选的「查看详情」出口标签（超长正文或需要跳转任务中心时使用）。
+    pub details_label: Option<String>,
+    /// 是否处于展开态（正文内部滚动，高度抬到展开上限）。
+    pub expanded: bool,
+    /// 展开态正文的垂直滚动偏移（逻辑像素）。
+    pub body_scroll_y: f32,
     /// 是否显示内置一键复制按钮（默认关闭，需显式开启）。
     pub copyable: bool,
     /// 内置复制按钮是否处于已复制勾选反馈态。
@@ -238,15 +291,19 @@ impl ToastEntry {
     /// 创建从下方淡入的 Toast（默认 `copyable = false`）。
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>, severity: Severity) -> Self {
+        let duration_ms = severity_duration_ms(severity);
         Self {
             id,
             title: title.into(),
             message: String::new(),
             severity,
             icon: WidgetIcon::None,
-            duration_ms: TOAST_DURATION_MS,
-            remaining_ms: TOAST_DURATION_MS,
+            duration_ms,
+            remaining_ms: duration_ms,
             action_label: None,
+            details_label: None,
+            expanded: false,
+            body_scroll_y: 0.0,
             copyable: false,
             copied: false,
             lifecycle: ToastLifecycle::Active,
@@ -288,6 +345,28 @@ impl ToastEntry {
         self
     }
 
+    /// 附加「查看详情」出口（跳转任务中心对应记录）。
+    #[must_use]
+    pub fn with_details(mut self, label: impl Into<String>) -> Self {
+        self.details_label = Some(label.into());
+        self
+    }
+
+    /// 设置展开态。
+    #[must_use]
+    pub const fn with_expanded(mut self, expanded: bool) -> Self {
+        self.expanded = expanded;
+        self
+    }
+
+    /// 切换展开态；收起时把正文滚动偏移归零。
+    pub fn toggle_expanded(&mut self) {
+        self.expanded = !self.expanded;
+        if !self.expanded {
+            self.body_scroll_y = 0.0;
+        }
+    }
+
     /// 设置显式生命周期（毫秒）。
     #[must_use]
     pub fn with_duration(mut self, duration_ms: f32) -> Self {
@@ -326,9 +405,140 @@ impl ToastEntry {
     }
 
     /// 该 Toast 是否忽略倒计时。
+    ///
+    /// 常驻条件（对齐设计规格 §2.4.4）：显式 `persistent`、含操作按钮、或 Error 展开中。
     #[must_use]
     pub fn is_persistent(&self) -> bool {
         self.duration_ms <= 0.0
+            || self.action_label.is_some()
+            || (self.expanded && self.severity == Severity::Error)
+    }
+
+    /// 正文是否超过折叠行数、可提供「展开」入口。
+    #[must_use]
+    pub fn is_expandable(&self) -> bool {
+        if self.message.is_empty() || self.is_details_only() {
+            return false;
+        }
+        self.estimated_body_lines(TOAST_WIDTH) > TOAST_COLLAPSED_MAX_LINES
+    }
+
+    /// 正文是否超长到不再提供展开（Toast 不是阅读器，只留「查看详情」）。
+    #[must_use]
+    pub fn is_details_only(&self) -> bool {
+        self.message.chars().count() > TOAST_DETAILS_ONLY_CHARS
+    }
+
+    /// 估算正文在给定卡片宽度下的行数（无字体引擎时的保守估计）。
+    #[must_use]
+    pub fn estimated_body_lines(&self, card_width: f32) -> usize {
+        if self.message.is_empty() {
+            return 0;
+        }
+        let probe = Rect::new(0.0, 0.0, card_width.max(120.0), TOAST_COMPACT_HEIGHT);
+        let content_width = self.content_rect(probe).size.x.max(40.0);
+        let avg_char_w = (TOAST_BODY_SIZE * 0.56).max(1.0);
+        let chars_per_line = (content_width / avg_char_w).floor().max(1.0) as usize;
+        self.message
+            .split('\n')
+            .map(|line| line.chars().count().max(1).div_ceil(chars_per_line))
+            .sum()
+    }
+
+    /// 卡片高度上限：折叠 `168`，展开 `min(280, 视口高 × 0.4)`。
+    #[must_use]
+    pub fn max_height(&self, viewport_height: f32) -> f32 {
+        if self.expanded {
+            TOAST_EXPANDED_MAX_HEIGHT.min((viewport_height.max(0.0) * 0.4).max(120.0))
+        } else {
+            TOAST_COLLAPSED_MAX_HEIGHT
+        }
+    }
+
+    /// 「查看详情」按钮矩形（若有），排在操作/复制/关闭按钮左侧。
+    #[must_use]
+    pub fn details_rect(&self, rect: Rect) -> Option<Rect> {
+        self.details_label.as_ref().map(|_| {
+            let trailing_left = self.action_rect(rect).map_or_else(
+                || {
+                    self.copy_rect(rect)
+                        .map_or_else(|| self.close_rect(rect).origin.x, |c| c.origin.x)
+                },
+                |a| a.origin.x,
+            );
+            let w = 76.0_f32.min((rect.width() * 0.4).max(48.0));
+            let h = TOAST_ACTION_SIZE
+                .1
+                .min((rect.height() - 12.0).max(24.0))
+                .min(rect.height().max(16.0));
+            Rect::new(
+                (trailing_left - 8.0 - w).max(rect.origin.x + TOAST_PAD_X),
+                rect.origin.y + (rect.height() - h) * 0.5,
+                w,
+                h,
+            )
+        })
+    }
+
+    /// 正文视口矩形（标题之下、反馈按钮行之上；折叠态严格限制为 4 行）。
+    #[must_use]
+    pub fn body_rect(&self, rect: Rect) -> Rect {
+        let content = self.content_rect(rect);
+        let body_top = content.origin.y + TOAST_TITLE_LINE_HEIGHT + TOAST_TITLE_BODY_GAP;
+        let reserved = if self.is_expandable() { 24.0 } else { 0.0 };
+        let body_bottom = (content.max().y - reserved).max(body_top);
+        let collapsed_limit = TOAST_COLLAPSED_MAX_LINES as f32 * TOAST_BODY_LINE_HEIGHT;
+        let body_height = if self.expanded {
+            (body_bottom - body_top).max(0.0)
+        } else {
+            (body_bottom - body_top).min(collapsed_limit).max(0.0)
+        };
+        Rect::new(content.origin.x, body_top, content.width(), body_height)
+    }
+
+    /// 「展开 / 收起」文字按钮矩形（正文第 4 行右端，高 24）。
+    #[must_use]
+    pub fn expand_rect(&self, rect: Rect) -> Option<Rect> {
+        if !self.is_expandable() {
+            return None;
+        }
+        let content = self.content_rect(rect);
+        let body = self.body_rect(rect);
+        Some(Rect::new(
+            (content.max().x - 48.0).max(content.origin.x),
+            (body.max().y - 24.0).max(content.origin.y),
+            48.0,
+            24.0,
+        ))
+    }
+
+    /// 「展开 / 收起」无障碍名称（英文；应用层负责本地化）。
+    #[must_use]
+    pub fn expand_label(&self) -> &'static str {
+        if self.expanded { "Collapse" } else { "Expand" }
+    }
+
+    /// 展开态正文最大滚动偏移（逻辑像素）。
+    #[must_use]
+    pub fn max_body_scroll(&self, rect: Rect) -> f32 {
+        if !self.expanded || self.is_details_only() {
+            return 0.0;
+        }
+        let estimated = self.estimated_body_lines(rect.width().max(TOAST_WIDTH)) as f32
+            * TOAST_BODY_LINE_HEIGHT;
+        (estimated - self.body_rect(rect).height()).max(0.0)
+    }
+
+    /// 按滚轮增量滚动展开态正文；返回是否消费了该滚轮事件（不越界也不穿透）。
+    pub fn scroll_body_by(&mut self, delta: f32, rect: Rect) -> bool {
+        if !self.expanded || self.is_details_only() {
+            return false;
+        }
+        let max = self.max_body_scroll(rect);
+        let next = (self.body_scroll_y + delta).clamp(0.0, max);
+        let changed = (next - self.body_scroll_y).abs() > f32::EPSILON;
+        self.body_scroll_y = next;
+        changed || max > 0.0
     }
 
     /// 该 Toast 是否处于退场动画阶段。
@@ -510,6 +720,31 @@ impl ToastEntry {
     pub fn estimated_height(&self, card_width: f32) -> f32 {
         self.measure_height_with(card_width, estimate_wrapped_text_height)
     }
+
+    /// 使用外部文本测算回调计算「按内容测量后夹紧到上限」的卡片高度。
+    ///
+    /// 这是 Toast 唯一允许的高度口径：折叠 `168`、展开 `min(280, 视口高 × 0.4)`，
+    /// 上限登记在自适应高度白名单中（ADR-0106）。
+    #[must_use]
+    pub fn clamped_height_with<F>(
+        &self,
+        card_width: f32,
+        viewport_height: f32,
+        measure_block: F,
+    ) -> f32
+    where
+        F: FnMut(&str, f32, f32) -> f32,
+    {
+        self.measure_height_with(card_width, measure_block)
+            .min(self.max_height(viewport_height))
+            .max(TOAST_COMPACT_HEIGHT)
+    }
+
+    /// 在无字体整形器上下文时估算并夹紧卡片高度。
+    #[must_use]
+    pub fn estimated_height_clamped(&self, card_width: f32, viewport_height: f32) -> f32 {
+        self.clamped_height_with(card_width, viewport_height, estimate_wrapped_text_height)
+    }
 }
 
 fn estimate_wrapped_text_height(text: &str, font_size: f32, max_width: f32) -> f32 {
@@ -550,6 +785,7 @@ pub struct ToastStack {
     entries: Vec<ToastEntry>,
     hovered: bool,
     selection_active: bool,
+    window_focused: bool,
     max_visible: usize,
     dedup_by_content: bool,
 }
@@ -560,6 +796,7 @@ impl Default for ToastStack {
             entries: Vec::new(),
             hovered: false,
             selection_active: false,
+            window_focused: true,
             max_visible: TOAST_DEFAULT_MAX_VISIBLE,
             dedup_by_content: false,
         }
@@ -593,7 +830,9 @@ impl ToastStack {
         self.max_visible
     }
 
-    /// 追加一条 Toast；若命中去重规则则合并计数并刷新倒计时，若超出 `max_visible` 则淘汰最旧非持久条目。
+    /// 追加一条 Toast；若命中去重规则则合并计数并刷新倒计时。
+    ///
+    /// 超出 `max_visible` 的条目不再销毁，而是折叠进「还有 N 条」摘要（设计规格 §2.4.2）。
     pub fn push(&mut self, entry: ToastEntry) {
         if let Some(existing) = self.find_dedup_match_mut(&entry) {
             existing.duplicate_count = existing.duplicate_count.saturating_add(1);
@@ -603,28 +842,13 @@ impl ToastStack {
             if entry.action_label.is_some() {
                 existing.action_label = entry.action_label;
             }
+            if entry.details_label.is_some() {
+                existing.details_label = entry.details_label;
+            }
             return;
         }
 
         self.entries.push(entry);
-
-        let mut active_count = self
-            .entries
-            .iter()
-            .filter(|item| !item.is_dismissing())
-            .count();
-        while active_count > self.max_visible {
-            if let Some(victim) = self
-                .entries
-                .iter_mut()
-                .find(|item| !item.is_dismissing() && !item.is_persistent())
-            {
-                victim.begin_dismiss();
-                active_count -= 1;
-            } else {
-                break;
-            }
-        }
     }
 
     fn find_dedup_match_mut(&mut self, incoming: &ToastEntry) -> Option<&mut ToastEntry> {
@@ -702,10 +926,41 @@ impl ToastStack {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    /// 倒计时是否处于暂停状态（指针悬停或存在活跃非空文本选区时暂停自动过期）。
+    /// 倒计时是否处于暂停状态（指针悬停、存在活跃选区或窗口失焦时暂停自动过期）。
     #[must_use]
     pub fn paused(&self) -> bool {
-        self.hovered || self.selection_active
+        self.hovered || self.selection_active || !self.window_focused
+    }
+
+    /// 当前窗口是否处于聚焦状态。
+    #[must_use]
+    pub const fn window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// 更新窗口聚焦状态（失焦暂停倒计时，回焦恢复）；返回标志位是否变化。
+    pub fn set_window_focused(&mut self, focused: bool) -> bool {
+        let changed = self.window_focused != focused;
+        self.window_focused = focused;
+        changed
+    }
+
+    /// 当前可见窗口内的条目（最近 `max_visible` 条活跃通知，最旧在前）。
+    #[must_use]
+    pub fn visible_entries(&self) -> Vec<&ToastEntry> {
+        let active: Vec<&ToastEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dismissing())
+            .collect();
+        let start = active.len().saturating_sub(self.max_visible);
+        active[start..].to_vec()
+    }
+
+    /// 被折叠进「还有 N 条」摘要的条目数。
+    #[must_use]
+    pub fn hidden_count(&self) -> usize {
+        self.active_len().saturating_sub(self.max_visible)
     }
 
     /// 当前指针是否悬停在堆栈上。
@@ -762,6 +1017,10 @@ impl ToastStack {
 
         if !self.paused() {
             for entry in &mut self.entries {
+                // 展开态暂停倒计时（Error 展开常驻由 `is_persistent` 表达）。
+                if entry.expanded {
+                    continue;
+                }
                 if entry.tick(dt) {
                     entry.begin_dismiss();
                 }
@@ -916,6 +1175,45 @@ impl ToastLayout {
         self.slots_for_heights(&heights)
     }
 
+    /// 按「内容测量后夹紧到上限」的高度计算堆栈槽位矩形。
+    #[must_use]
+    pub fn slots_for_entries_clamped(&self, entries: &[ToastEntry]) -> Vec<Rect> {
+        let heights: Vec<f32> = entries
+            .iter()
+            .map(|entry| entry.estimated_height_clamped(self.width, self.viewport.height()))
+            .collect();
+        self.slots_for_heights(&heights)
+    }
+
+    /// 「还有 N 条」摘要条矩形（位于可见栈的外侧，宽度与卡片一致）。
+    #[must_use]
+    pub fn summary_rect(&self, visible_slots: &[Rect]) -> Rect {
+        let x = match self.anchor {
+            ToastAnchor::TopStart | ToastAnchor::BottomStart => {
+                (self.viewport.origin.x + self.margin).min(self.viewport.max().x)
+            }
+            ToastAnchor::TopEnd | ToastAnchor::BottomEnd => {
+                (self.viewport.max().x - self.margin - self.width).max(self.viewport.origin.x)
+            }
+        };
+        let y = match (self.anchor, visible_slots.last()) {
+            (ToastAnchor::BottomStart | ToastAnchor::BottomEnd, Some(last)) => {
+                (last.origin.y - self.gap - TOAST_MORE_ROW_HEIGHT).max(self.viewport.origin.y)
+            }
+            (ToastAnchor::BottomStart | ToastAnchor::BottomEnd, None) => {
+                (self.viewport.max().y - self.margin - TOAST_MORE_ROW_HEIGHT)
+                    .max(self.viewport.origin.y)
+            }
+            (ToastAnchor::TopStart | ToastAnchor::TopEnd, Some(last)) => {
+                (last.max().y + self.gap).min(self.viewport.max().y)
+            }
+            (ToastAnchor::TopStart | ToastAnchor::TopEnd, None) => {
+                self.viewport.origin.y + self.margin
+            }
+        };
+        Rect::new(x, y, self.width, TOAST_MORE_ROW_HEIGHT)
+    }
+
     /// 给定高度列表对应的堆栈总包围盒。
     #[must_use]
     pub fn stack_rect_for_heights(&self, heights: &[f32]) -> Rect {
@@ -965,6 +1263,18 @@ pub const fn toast_copy_node(node: u64) -> u64 {
     node ^ (1 << 60)
 }
 
+/// 返回指定 Toast 节点对应的「查看详情」出口子命中节点键。
+#[must_use]
+pub const fn toast_details_node(node: u64) -> u64 {
+    node ^ (1 << 59)
+}
+
+/// 返回指定 Toast 节点对应的「展开 / 收起」出口子命中节点键。
+#[must_use]
+pub const fn toast_expand_node(node: u64) -> u64 {
+    node ^ (1 << 58)
+}
+
 /// 单条 Toast 的输出结果。
 #[derive(Clone, Debug)]
 pub struct ToastOutput {
@@ -974,6 +1284,10 @@ pub struct ToastOutput {
     pub close: HitRegion,
     /// 操作按钮命中区域（若有）。
     pub action: Option<HitRegion>,
+    /// 「查看详情」出口命中区域（若有）。
+    pub details: Option<HitRegion>,
+    /// 「展开 / 收起」出口命中区域（当正文超过 4 行时存在）。
+    pub expand: Option<HitRegion>,
     /// 内置复制按钮命中区域（当 `copyable == true` 时存在）。
     pub copy: Option<HitRegion>,
 }
@@ -1094,31 +1408,73 @@ pub fn emit_toast(
             .push(surface(action_r, TOAST_CONTROL_RADIUS, action_fill, 1));
     }
 
-    // 5. 正文与标题字形（随入场/退场/重排偏移同步平移）。
+    // 4.1 可选「查看详情」出口（使用独立 controls.details，排在操作按钮左侧）。
+    let details = entry.details_rect(rect);
+    if let Some(details_r) = details {
+        let details_fill = if controls.details.disabled {
+            Token::NONE
+        } else if controls.details.phase == PointerPhase::Pressed {
+            Token::PRESSED
+        } else if controls.details.phase == PointerPhase::Hovered {
+            Token::CONTROL_HOVER
+        } else {
+            Token::NONE
+        };
+        overlay
+            .primitives
+            .push(surface(details_r, TOAST_CONTROL_RADIUS, details_fill, 1));
+    }
+
+    // 4.2 可选「展开 / 收起」（正文超过 4 行时出现）。
+    let expand = entry.expand_rect(rect);
+    if let Some(expand_r) = expand {
+        let expand_fill = if controls.expand.disabled {
+            Token::NONE
+        } else if controls.expand.phase == PointerPhase::Pressed {
+            Token::PRESSED
+        } else if controls.expand.phase == PointerPhase::Hovered {
+            Token::CONTROL_HOVER
+        } else {
+            Token::NONE
+        };
+        overlay
+            .primitives
+            .push(surface(expand_r, TOAST_CONTROL_RADIUS, expand_fill, 1));
+    }
+
+    // 5. 正文与标题字形（随入场/退场/重排偏移同步平移；展开态按正文视口裁剪并内滚）。
     let text_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
-    if offset_y.abs() <= f32::EPSILON {
-        crate::primitive::glyphs(
-            toast_glyphs,
-            text_color,
-            2,
-            &mut overlay.primitives,
-            &mut overlay.payloads,
-        );
+    let body_top = entry.body_rect(rect).origin.y;
+    let body_view = entry.body_rect(rect);
+    let scroll = if entry.expanded {
+        entry.body_scroll_y.max(0.0)
     } else {
-        let shifted_glyphs: Vec<GlyphQuad> = toast_glyphs
-            .iter()
-            .copied()
-            .map(|mut quad| {
-                quad.rect.origin.y += offset_y;
-                quad
-            })
-            .collect();
+        0.0
+    };
+    let visible_glyphs: Vec<GlyphQuad> = toast_glyphs
+        .iter()
+        .copied()
+        .filter(|quad| {
+            // 标题始终可见；正文只保留视口内的行，杜绝正文溢出卡片。
+            quad.rect.max().y <= body_top + 0.5
+                || (quad.rect.origin.y >= body_view.origin.y - 0.5
+                    && quad.rect.max().y <= body_view.max().y + 0.5)
+        })
+        .map(|mut quad| {
+            if quad.rect.origin.y >= body_top - 0.5 {
+                quad.rect.origin.y -= scroll;
+            }
+            quad.rect.origin.y += offset_y;
+            quad
+        })
+        .collect();
+    if !visible_glyphs.is_empty() {
         crate::primitive::glyphs(
-            &shifted_glyphs,
+            &visible_glyphs,
             text_color,
             2,
             &mut overlay.primitives,
@@ -1126,10 +1482,33 @@ pub fn emit_toast(
         );
     }
 
+    // 5.1 展开态正文滚动条（固定槽位：不可滚动时透明，保持 24 态图元数恒定）。
+    let body_scroll_max = entry.max_body_scroll(rect);
+    let mut thumb = surface(
+        Rect::new(
+            body_view.max().x - TOAST_SCROLLBAR_WIDTH,
+            body_view.origin.y,
+            TOAST_SCROLLBAR_WIDTH,
+            body_view.height().max(0.0),
+        ),
+        0.0,
+        Token::CONTROL_STROKE,
+        1,
+    );
+    let thumb_opacity = if body_scroll_max > 0.5 { 1.0 } else { 0.0 };
+    thumb.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+        thumb.depth_u16(),
+        thumb_opacity * effective_opacity,
+    );
+
     // 统一将卡片不透明度写入浮层内全部图元。
     for primitive in &mut overlay.primitives {
         primitive.z_and_opacity =
             GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), effective_opacity);
+    }
+    // 仅在展开且确实可内滚时出现滚动条，避免改变普通 Toast 的图元数。
+    if body_scroll_max > 0.5 {
+        overlay.primitives.push(thumb);
     }
 
     // 6. 顶层浮层命中与无障碍树。
@@ -1145,7 +1524,8 @@ pub fn emit_toast(
             title
         }
     };
-    let a11y = A11yNode::new(Role::Alert, a11y_label, rect)
+    // `Role::Status` 是通知类实时区域的正确角色；Error 通过 assertive 提升播报优先级。
+    let a11y = A11yNode::new(Role::Status, a11y_label, rect)
         .with_description(entry.message.clone())
         .with_value(entry.severity.label())
         .with_live(live);
@@ -1157,6 +1537,14 @@ pub fn emit_toast(
         HitRegion::new(toast_action_node(node), PORTAL_LAYER, 2, action_r)
             .with_cursor(CursorKind::Pointer)
     });
+    let details_hit = details.map(|details_r| {
+        HitRegion::new(toast_details_node(node), PORTAL_LAYER, 2, details_r)
+            .with_cursor(CursorKind::Pointer)
+    });
+    let expand_hit = expand.map(|expand_r| {
+        HitRegion::new(toast_expand_node(node), PORTAL_LAYER, 2, expand_r)
+            .with_cursor(CursorKind::Pointer)
+    });
     let copy_hit = copy.map(|copy_r| {
         HitRegion::new(toast_copy_node(node), PORTAL_LAYER, 2, copy_r)
             .with_cursor(CursorKind::Pointer)
@@ -1166,9 +1554,32 @@ pub fn emit_toast(
     overlay.with_sub_control(
         toast_close_node(node),
         close_hit.clone(),
-        A11yNode::new(Role::Button, "Close", close).clickable(),
+        A11yNode::new(Role::Button, "Dismiss notification", close).clickable(),
         false,
     );
+    if let (Some(details_h), Some(label)) = (&details_hit, &entry.details_label) {
+        let details_label = if label.is_empty() {
+            "View details".to_owned()
+        } else {
+            label.clone()
+        };
+        overlay.with_sub_control(
+            toast_details_node(node),
+            details_h.clone(),
+            A11yNode::new(Role::Button, details_label, details_h.bounds).clickable(),
+            false,
+        );
+    }
+    if let Some(expand_h) = &expand_hit {
+        overlay.with_sub_control(
+            toast_expand_node(node),
+            expand_h.clone(),
+            A11yNode::new(Role::Button, entry.expand_label(), expand_h.bounds)
+                .clickable()
+                .expanded(entry.expanded),
+            false,
+        );
+    }
     if let (Some(action_h), Some(label)) = (&action_hit, &entry.action_label) {
         let action_label = if label.is_empty() {
             "Action".to_owned()
@@ -1201,6 +1612,8 @@ pub fn emit_toast(
         },
         close: close_hit,
         action: action_hit,
+        details: details_hit,
+        expand: expand_hit,
         copy: copy_hit,
     }
 }
@@ -1304,16 +1717,22 @@ mod tests {
     }
 
     #[test]
-    fn max_visible_evicts_oldest_non_persistent_into_dismissing() {
+    fn max_visible_folds_oldest_into_overflow_summary_instead_of_evicting() {
         let mut stack = ToastStack::new().with_max_visible(2);
         stack.push(entry(1).persistent());
         stack.push(entry(2));
         stack.push(entry(3));
-        // 超出上限 2：保留常驻条目 1，淘汰最旧非持久条目 2 进入 Dismissing。
-        assert!(!stack.entry(1).unwrap().is_dismissing());
-        assert!(stack.entry(2).unwrap().is_dismissing());
-        assert!(!stack.entry(3).unwrap().is_dismissing());
-        assert_eq!(stack.active_len(), 2);
+        // 保留全部活跃条目，但只有最近 2 条进入可见窗口，其余折叠进「还有 N 条」。
+        assert_eq!(stack.active_len(), 3);
+        assert_eq!(stack.hidden_count(), 1);
+        assert_eq!(
+            stack
+                .visible_entries()
+                .iter()
+                .map(|toast| toast.id)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
     }
 
     #[test]
@@ -1602,7 +2021,11 @@ mod tests {
         let info_a11y = info_out.output.a11y.expect("toast a11y");
         assert_eq!(info_a11y.live, Some(Live::Polite));
         let overlay_a11y = &info_out.output.overlays[0].a11y;
-        assert!(overlay_a11y.iter().any(|(_, n)| n.label == "Close"));
+        assert!(
+            overlay_a11y
+                .iter()
+                .any(|(_, n)| n.label == "Dismiss notification")
+        );
         assert!(overlay_a11y.iter().any(|(_, n)| n.label == "Undo"));
 
         let mut err = ToastEntry::new(2, "Failed", Severity::Error);
@@ -1615,5 +2038,141 @@ mod tests {
             ControlState::default(),
         );
         assert_eq!(err_out.output.a11y.expect("err a11y").live, Some(Live::Assertive));
+    }
+
+    #[test]
+    fn severity_sets_default_dwell_time_and_expanded_error_is_persistent() {
+        assert_eq!(
+            ToastEntry::new(1, "Saved", Severity::Success).duration_ms,
+            4000.0
+        );
+        assert_eq!(
+            ToastEntry::new(2, "Careful", Severity::Warning).duration_ms,
+            6000.0
+        );
+        assert_eq!(
+            ToastEntry::new(3, "Failed", Severity::Error).duration_ms,
+            8000.0
+        );
+        // 含操作按钮常驻。
+        assert!(ToastEntry::new(4, "Undo", Severity::Info)
+            .with_action("Undo")
+            .is_persistent());
+        // Error 展开常驻；其余级别展开仅暂停。
+        assert!(ToastEntry::new(5, "Failed", Severity::Error)
+            .with_expanded(true)
+            .is_persistent());
+        assert!(!ToastEntry::new(6, "Saved", Severity::Success)
+            .with_expanded(true)
+            .is_persistent());
+    }
+
+    #[test]
+    fn long_body_collapses_to_four_lines_and_very_long_body_falls_back_to_details() {
+        let long = ToastEntry::new(1, "Scan finished", Severity::Info).with_message(
+            "Found 340882 unknown fields across the Eagle library metadata files while scanning the imported library. ".repeat(6),
+        );
+        assert!(long.estimated_body_lines(TOAST_WIDTH) > TOAST_COLLAPSED_MAX_LINES);
+        assert!(long.is_expandable());
+        assert!(long.estimated_height(TOAST_WIDTH) > 0.0);
+        assert!(
+            long.estimated_height_clamped(TOAST_WIDTH, 720.0) <= TOAST_COLLAPSED_MAX_HEIGHT
+        );
+        assert!(
+            long.clone()
+                .with_expanded(true)
+                .estimated_height_clamped(TOAST_WIDTH, 720.0)
+                <= TOAST_EXPANDED_MAX_HEIGHT
+        );
+
+        let huge = ToastEntry::new(2, "Report", Severity::Error).with_message("x ".repeat(1300));
+        assert!(huge.is_details_only());
+        assert!(!huge.is_expandable());
+        assert_eq!(huge.max_body_scroll(Rect::new(0.0, 0.0, TOAST_WIDTH, 168.0)), 0.0);
+    }
+
+    #[test]
+    fn window_blur_and_expansion_pause_the_countdown_then_resume() {
+        let mut stack = ToastStack::new();
+        stack.push(entry(1).with_duration(1000.0));
+        assert!(stack.set_window_focused(false));
+        assert!(stack.paused());
+        assert!(stack.tick(5000.0, true).expired.is_empty());
+        assert_eq!(stack.entry(1).unwrap().remaining_ms, 1000.0);
+        assert!(stack.set_window_focused(true));
+        assert!(!stack.paused());
+        assert_eq!(stack.tick(1000.0, true).expired, vec![1]);
+    }
+
+    #[test]
+    fn overflow_summary_sits_outside_the_visible_stack() {
+        let layout = ToastLayout::new(Rect::new(0.0, 0.0, 1280.0, 720.0), TOAST_WIDTH);
+        let slots = layout.slots_for_heights(&[68.0, 68.0, 68.0]);
+        let summary = layout.summary_rect(&slots);
+        assert_eq!(summary.height(), TOAST_MORE_ROW_HEIGHT);
+        assert_eq!(summary.width(), TOAST_WIDTH);
+        // 右下角自底向上堆叠：摘要条位于最旧一张卡的上方。
+        assert!(summary.max().y <= slots[2].origin.y);
+    }
+
+    #[test]
+    fn details_outlet_emits_hit_and_a11y_before_the_action_button() {
+        let mut toast = entry(1).with_details("View details").with_action("Retry");
+        toast.y_spring.value = 0.0;
+        toast.opacity_spring.value = 1.0;
+        let rect = Rect::new(900.0, 600.0, TOAST_WIDTH, 68.0);
+        let out = emit_toast(21, &toast, rect, &[], ControlState::default());
+        let details = out.details.as_ref().expect("details hit");
+        assert!(details.bounds.max().x <= out.action.as_ref().unwrap().bounds.origin.x);
+        assert!(out
+            .output
+            .overlays[0]
+            .a11y
+            .iter()
+            .any(|(_, node)| node.label == "View details"));
+    }
+
+    #[test]
+    fn long_body_exposes_expand_hit_with_aria_expanded() {
+        let mut toast = ToastEntry::new(1, "Scan finished", Severity::Info).with_message(
+            "Imported library contains many entries that need review before the next step. ".repeat(5),
+        );
+        toast.y_spring.value = 0.0;
+        toast.opacity_spring.value = 1.0;
+        assert!(toast.is_expandable());
+        let rect = Rect::new(900.0, 560.0, TOAST_WIDTH, TOAST_COLLAPSED_MAX_HEIGHT);
+        let out = emit_toast(31, &toast, rect, &[], ControlState::default());
+        let expand = out.expand.as_ref().expect("expand hit");
+        assert!(expand.bounds.height() >= 24.0);
+        let labels: Vec<&str> = out.output.overlays[0]
+            .a11y
+            .iter()
+            .map(|(_, node)| node.label.as_str())
+            .collect();
+        assert!(labels.contains(&"Expand"), "{labels:?}");
+
+        let mut expanded = toast.clone();
+        expanded.toggle_expanded();
+        let out = emit_toast(32, &expanded, rect, &[], ControlState::default());
+        assert!(out.output.overlays[0]
+            .a11y
+            .iter()
+            .any(|(_, node)| node.label == "Collapse"));
+        assert!(expanded.max_height(720.0) <= TOAST_EXPANDED_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn clamped_slot_heights_never_exceed_the_collapsed_budget() {
+        let mut toast = entry(1);
+        toast.message = "wrapped body ".repeat(80);
+        let heights = [
+            toast.estimated_height_clamped(TOAST_WIDTH, 720.0),
+            toast
+                .clone()
+                .with_expanded(true)
+                .estimated_height_clamped(TOAST_WIDTH, 480.0),
+        ];
+        assert!(heights[0] <= TOAST_COLLAPSED_MAX_HEIGHT);
+        assert!(heights[1] <= (480.0 * 0.4_f32).max(120.0));
     }
 }

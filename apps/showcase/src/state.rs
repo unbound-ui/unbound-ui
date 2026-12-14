@@ -3344,6 +3344,8 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::ShortcutKeyVisual
         | WidgetCatalogId::ShortcutHint
         | WidgetCatalogId::CornerPreview
+        | WidgetCatalogId::CopyButton
+        | WidgetCatalogId::WizardSteps
         | WidgetCatalogId::ColorSwatch
         | WidgetCatalogId::Skeleton
         | WidgetCatalogId::CodeBlock => false,
