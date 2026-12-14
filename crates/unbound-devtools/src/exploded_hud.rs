@@ -1370,33 +1370,41 @@ fn emit_filter_popup_menu(
     );
     ry += HUD_MENU_ROW_H;
 
-    // 图层树标题行（只读文本，不吸收点击）。
+    // 图层树标题行（只读文本，不吸收点击；滚动时按菜单可视区裁剪）。
+    let visible_top = menu_rect.origin.y;
+    let visible_bottom = menu_rect.max().y;
     let header_text = format!(
         "LAYER TREE · {}L · {} hidden",
         state.layer_count.max(1),
         state.hidden_layer_count
     );
-    let header_glyphs = shape_text_line(
-        text_ctx.as_deref_mut(),
-        &header_text,
-        Rect::new(inner_x, ry, inner_w, header_h),
-        10.0,
-        600,
-        AlignX::Left,
-        AlignY::Middle,
-    );
-    emit_glyphs(
-        &header_glyphs,
-        Token::TEXT_SECONDARY,
-        z_menu + 4,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+    if ry + header_h >= visible_top && ry <= visible_bottom {
+        let header_glyphs = shape_text_line(
+            text_ctx.as_deref_mut(),
+            &header_text,
+            Rect::new(inner_x, ry, inner_w, header_h),
+            10.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_glyphs(
+            &header_glyphs,
+            Token::TEXT_SECONDARY,
+            z_menu + 4,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
     ry += header_h;
 
     // 图层树行：眼睛开关（逐层隐藏） + 主色色块 + 省略截断标签 + Solo 单层隔离。
     for row in &state.layers {
         let row_rect = Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0);
+        if row_rect.max().y < visible_top || row_rect.origin.y > visible_bottom {
+            ry += HUD_MENU_ROW_H;
+            continue;
+        }
         let eye_w = 24.0;
         let solo_w = 34.0;
         let swatch_w = 12.0;
