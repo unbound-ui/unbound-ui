@@ -188,3 +188,32 @@ fn overrides_callback_left_click_guard_and_ecosystem_sync() {
         .expect("palette command present");
     assert_eq!(updated.shortcut.as_deref(), Some("F2"));
 }
+
+#[test]
+fn register_builtin_commands_exposes_completed_nav_reorder_and_host_catalog() {
+    let mut rt = AppRuntime::new(CommandHarnessApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_builtin_commands();
+
+    for (cmd_id, expected_label) in [
+        (builtin_commands::NAV_LEFT, "ArrowLeft"),
+        (builtin_commands::NAV_RIGHT, "ArrowRight"),
+        (builtin_commands::NAV_HOME, "Home"),
+        (builtin_commands::NAV_END, "End"),
+        (builtin_commands::NAV_PAGE_UP, "PageUp"),
+        (builtin_commands::NAV_PAGE_DOWN, "PageDown"),
+        (builtin_commands::REORDER_MOVE_UP, "Ctrl+Shift+ArrowUp"),
+        (builtin_commands::REORDER_MOVE_DOWN, "Ctrl+Shift+ArrowDown"),
+        (builtin_commands::REORDER_MOVE_TOP, "Ctrl+Shift+Home"),
+        (builtin_commands::REORDER_MOVE_BOTTOM, "Ctrl+Shift+End"),
+        (builtin_commands::INLINE_RENAME, "F2"),
+        (builtin_commands::PASSWORD_TOGGLE_REVEAL, "Alt+F8"),
+        (builtin_commands::DEVTOOLS_TOGGLE, "F12"),
+        (builtin_commands::PERF_MONITOR_TOGGLE, "F9"),
+    ] {
+        assert_eq!(
+            rt.shortcut_label_for(cmd_id).as_deref(),
+            Some(expected_label),
+            "builtin command {cmd_id} should resolve expected label"
+        );
+    }
+}

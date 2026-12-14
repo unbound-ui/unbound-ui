@@ -678,6 +678,16 @@ pub enum WidgetInputEvent {
     KeyUp(unbound_input::KeyChord),
     /// 剪贴板粘贴文本（由宿主读取系统剪贴板后派发）。
     Paste(String),
+    /// 由统一快捷键管线命中并优先路由至聚焦控件的语义命令（ADR-0119）。
+    ///
+    /// 未处理该变体的控件默认忽略并返回未消费状态，由运行时自动回落至 Step 3 原始 `KeyDown`
+    /// 与 Step 5 应用级 `AppEvent::Command`。
+    Command {
+        /// 命中的稳定语义命令标识。
+        id: unbound_input::CommandId,
+        /// 触发该命令的快捷键阶段。
+        phase: unbound_input::TriggerPhase,
+    },
 }
 
 /// 声明式控件按时间步进后的状态变更与保活结果（ADR-0107）。

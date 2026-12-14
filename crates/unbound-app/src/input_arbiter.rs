@@ -4,6 +4,7 @@
 //! 交互层按锁定全序收口至单一纯逻辑仲裁入口：
 //! 1. [`KeyArbitrationDecision::EngineDebugAndTransient`]（引擎调试热键、拖拽/框选/AutoScroll `Esc` 取消、快捷键录制态）
 //! 2. [`KeyArbitrationDecision::ImeComposition`]（IME 组合预编辑态，独占 `Esc`/`Enter`/方向键/字符键）
+//!    - Step 2.8：[`KeyArbitrationDecision::WidgetCommandDispatch`]（受 L0 文本/IME/安全逃生护栏保护的 Widget Command 优先分派，ADR-0119）
 //! 3. [`KeyArbitrationDecision::TextEditAndFocusedBubble`]（文本编辑保护态与聚焦节点 → 祖先 `FocusScope` 冒泡）
 //!    - Step 3.5：[`KeyArbitrationDecision::ScopeKeyCapture`]（祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡）
 //! 4. [`KeyArbitrationDecision::FrameworkNavAndOverlayEscape`]（L1 框架托管导航：`Tab`/`F6`/`Roving`/`ContextMenu` 与 3 段浮层 `Esc`）
@@ -49,6 +50,8 @@ pub enum KeyArbitrationDecision {
     EngineDebugAndTransient,
     /// 第 2 级：IME 组合预编辑态独占层。
     ImeComposition,
+    /// 第 2.8 级：受 L0 文本/IME/安全逃生护栏保护的组件级语义命令优先分派层（ADR-0119）。
+    WidgetCommandDispatch,
     /// 第 3 级：文本编辑保护与聚焦节点冒泡层。
     TextEditAndFocusedBubble,
     /// 第 3.5 级：祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡层。
@@ -70,12 +73,13 @@ impl KeyArbitrationDecision {
         match self {
             Self::EngineDebugAndTransient => 0,
             Self::ImeComposition => 1,
-            Self::TextEditAndFocusedBubble => 2,
-            Self::ScopeKeyCapture => 3,
-            Self::FrameworkNavAndOverlayEscape => 4,
-            Self::ScopedAndGlobalShortcuts => 5,
-            Self::UnfocusedFallbackBroadcast => 6,
-            Self::Blocked => 7,
+            Self::WidgetCommandDispatch => 2,
+            Self::TextEditAndFocusedBubble => 3,
+            Self::ScopeKeyCapture => 4,
+            Self::FrameworkNavAndOverlayEscape => 5,
+            Self::ScopedAndGlobalShortcuts => 6,
+            Self::UnfocusedFallbackBroadcast => 7,
+            Self::Blocked => 8,
         }
     }
 }
@@ -151,6 +155,36 @@ impl InputArbiter {
             return false;
         }
         Self::is_text_edit_protected_key(key, modifiers)
+    }
+
+    /// 判断 L0 文本/IME/安全逃生护栏是否应阻断 Step 3 之前的 Widget Command 优先分派（ADR-0119）。
+    ///
+    /// - IME 组合预编辑态（`ime_preedit_active == true`）：无条件阻断全部命令，避免破坏输入法候选；
+    /// - 无 `Ctrl`/`Alt`/`Meta` 修饰的 `Tab` / `Shift+Tab`：永远属于 L0 焦点遍历或编辑缩进通道，
+    ///   绝不允许被无修饰单键快捷键劫持；
+    /// - 文本编辑激活态（`text_input_active == true`）：阻断全部文本编辑保护键（裸字符、`Shift+字符`、
+    ///   空格、退格/删除、方向键、`Home`/`End`、`Enter`）以及裸 `Escape` 安全逃生键。
+    #[must_use]
+    pub const fn is_l0_widget_command_blocked(
+        text_input_active: bool,
+        ime_preedit_active: bool,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> bool {
+        if ime_preedit_active {
+            return true;
+        }
+        let has_command_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+        if !has_command_mod && matches!(key, AppKey::Tab) {
+            return true;
+        }
+        if text_input_active
+            && !has_command_mod
+            && (Self::is_text_edit_protected_key(key, modifiers) || matches!(key, AppKey::Escape))
+        {
+            return true;
+        }
+        false
     }
 
     /// 解析 L1 框架托管的 `Tab` / `Shift+Tab` 导航键。
@@ -256,6 +290,19 @@ impl InputArbiter {
         // 第 2 级：IME 组合预编辑态独占。
         if snapshot.ime_preedit_active && Self::is_ime_exclusive_key(key, modifiers) {
             return KeyArbitrationDecision::ImeComposition;
+        }
+
+        // 第 2.8 级：受 L0 文本/IME/安全逃生护栏保护的 Widget Command 优先分派（ADR-0119）。
+        if snapshot.has_focused_node
+            && snapshot.shortcuts_active
+            && !Self::is_l0_widget_command_blocked(
+                snapshot.text_input_active,
+                snapshot.ime_preedit_active,
+                key,
+                modifiers,
+            )
+        {
+            return KeyArbitrationDecision::WidgetCommandDispatch;
         }
 
         // 第 3 级：文本编辑保护与聚焦节点冒泡。
@@ -500,5 +547,144 @@ mod tests {
             bare,
             false
         ));
+    }
+
+    #[test]
+    fn l0_guardrail_blocks_text_ime_tab_escape_and_allows_command_chords() {
+        let bare = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+
+        // 1. IME 组合态下阻断一切按键（含 Ctrl+C）。
+        assert!(InputArbiter::is_l0_widget_command_blocked(
+            true,
+            true,
+            AppKey::Character('c'),
+            ctrl
+        ));
+        assert!(InputArbiter::is_l0_widget_command_blocked(
+            false,
+            true,
+            AppKey::F(3),
+            bare
+        ));
+
+        // 2. 文本编辑态下阻断裸字符、Shift+字符、基础光标/退格、Enter、Tab 与 Escape。
+        for key in [
+            AppKey::Character('a'),
+            AppKey::Space,
+            AppKey::Backspace,
+            AppKey::Delete,
+            AppKey::Left,
+            AppKey::Right,
+            AppKey::Up,
+            AppKey::Down,
+            AppKey::Home,
+            AppKey::End,
+            AppKey::Enter,
+            AppKey::Tab,
+            AppKey::Escape,
+        ] {
+            assert!(
+                InputArbiter::is_l0_widget_command_blocked(true, false, key, bare),
+                "text edit must block bare {key:?}"
+            );
+            assert!(
+                InputArbiter::is_l0_widget_command_blocked(true, false, key, shift),
+                "text edit must block shift+{key:?}"
+            );
+        }
+
+        // 3. 文本编辑态下放行带 Ctrl/Alt 修饰命令与功能键（如 Ctrl+C、Alt+F8、F3）。
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            true,
+            false,
+            AppKey::Character('c'),
+            ctrl
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            true,
+            false,
+            AppKey::F(8),
+            alt
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            true,
+            false,
+            AppKey::F(3),
+            bare
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            true,
+            false,
+            AppKey::Tab,
+            ctrl
+        ));
+
+        // 4. 非文本编辑态下仍保护裸 Tab / Shift+Tab，但放行方向键、Space 与功能键进入 Widget Command。
+        assert!(InputArbiter::is_l0_widget_command_blocked(
+            false,
+            false,
+            AppKey::Tab,
+            bare
+        ));
+        assert!(InputArbiter::is_l0_widget_command_blocked(
+            false,
+            false,
+            AppKey::Tab,
+            shift
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            false,
+            false,
+            AppKey::Down,
+            bare
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            false,
+            false,
+            AppKey::Space,
+            bare
+        ));
+        assert!(!InputArbiter::is_l0_widget_command_blocked(
+            false,
+            false,
+            AppKey::Escape,
+            bare
+        ));
+
+        // 5. resolve_key 在通过 L0 护栏时返回 WidgetCommandDispatch，且优先级严格位于 IME 与 Step 3 之间。
+        let snap = InputArbiterSnapshot {
+            has_focused_node: true,
+            text_input_active: true,
+            shortcuts_active: true,
+            ..InputArbiterSnapshot::default()
+        };
+        assert_eq!(
+            InputArbiter::resolve_key(&snap, AppKey::Character('c'), ctrl),
+            KeyArbitrationDecision::WidgetCommandDispatch
+        );
+        assert_eq!(
+            InputArbiter::resolve_key(&snap, AppKey::Character('a'), bare),
+            KeyArbitrationDecision::TextEditAndFocusedBubble
+        );
+        assert!(
+            KeyArbitrationDecision::ImeComposition.priority_rank()
+                < KeyArbitrationDecision::WidgetCommandDispatch.priority_rank()
+        );
+        assert!(
+            KeyArbitrationDecision::WidgetCommandDispatch.priority_rank()
+                < KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
+        );
     }
 }

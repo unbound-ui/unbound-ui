@@ -507,7 +507,45 @@ impl<A: Application> AppRuntime<A> {
         dirty
     }
 
-    /// 键盘分发核心管线：严格按 Step 1 → Step 2 → Step 3 → Step 3.5 → Step 4 → Step 5 → Step 6 全序仲裁。
+    /// 将单条命中的语义命令优先路由至目标（或聚焦）已挂载 `UiWidget` 的 `reduce`（ADR-0119）。
+    ///
+    /// 若目标控件消费了命令，同步应用 `WidgetIntent` / `form_bindings` 并返回 `Some(dirty)`；
+    /// 否则返回 `None`，由调用方回落 Step 3 原始 `KeyDown` 与 Step 5 应用级 `AppEvent::Command`。
+    fn try_dispatch_command_to_mounted_widget(
+        &mut self,
+        target_key: u64,
+        command_id: &unbound_input::CommandId,
+        phase: unbound_input::TriggerPhase,
+    ) -> Option<DirtyFlags> {
+        let route = self.resolve_mounted_widget_route(target_key)?;
+        let (rect, widget) = self.mounted_widgets.get(&route.host_key).cloned()?;
+        let w_evt = unbound_widgets::WidgetInputEvent::Command {
+            id: command_id.clone(),
+            phase,
+        };
+        let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+        let outcome = {
+            let mut store = self.widget_state.borrow_mut();
+            widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store)
+        };
+        if !outcome.consumed {
+            return None;
+        }
+        let mut dirty = DirtyFlags::ALL;
+        if let Some(intent) = outcome.intent {
+            dirty = dirty.merge(self.dispatch_widget_intent(
+                route.host_key,
+                route.active_sub_key,
+                intent,
+            ));
+        } else {
+            let _ = self.sync_form_binding(route.host_key);
+        }
+        self.force_rebuild = true;
+        Some(dirty)
+    }
+
+    /// 键盘分发核心管线：严格按 Step 1 → Step 2 → Step 2.5 → Step 2.8（Widget Command）→ Step 3 → Step 3.5 → Step 4 → Step 5 → Step 6 全序仲裁。
     pub(crate) fn key_inner_with_consumed(
         &mut self,
         key: AppKey,
@@ -753,13 +791,10 @@ impl<A: Application> AppRuntime<A> {
             return (devtools_flags, consumed);
         }
 
-        // ── 第 3 级：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
+        // ── 第 2.8 级：受 L0 文本/IME/安全逃生护栏保护的 Widget Command 优先分派（ADR-0119）──
         let text_input_active = self.ctx.is_text_input_active();
         let text_edit_protected =
             text_input_active && InputArbiter::is_text_edit_protected_key(key, modifiers);
-        let mut stopped = false;
-        let mut dispatched_to_app = false;
-        let mut visited_in_step3: Vec<u64> = Vec::new();
         let occludes_workspace = self.window_content_overlay.blocks_workspace_key();
         let focused_in_active_overlay = self.ctx.focused_id().is_some_and(|fid| {
             self.window_content_overlay.active().is_some_and(|ov| {
@@ -773,11 +808,89 @@ impl<A: Application> AppRuntime<A> {
                     || self.is_node_descendant_of_overlay(fid.raw(), entry.node)
             })
         });
-        if let Some(focused_key) = self
+        let active_step3_focus = self
             .ctx
             .focused_raw()
-            .filter(|_| !occludes_workspace || focused_in_active_overlay)
+            .filter(|_| !occludes_workspace || focused_in_active_overlay);
+
+        let mut step28_shortcut_evaluated = false;
+        let mut step28_active_stack: Option<unbound_input::ShortcutContextStack> = None;
+        let mut step28_unconsumed_matches: Vec<
+            unbound_input::ShortcutMatch<unbound_input::CommandId>,
+        > = Vec::new();
+
+        if let Some(focused_key) = active_step3_focus
+            && !self.shortcut_engine.bindings().is_empty()
+            && !InputArbiter::is_l0_widget_command_blocked(
+                text_input_active,
+                self.ctx.ime_preedit_active,
+                key,
+                modifiers,
+            )
         {
+            let active_stack = self.collect_active_shortcut_context_stack();
+            let ctx_refs = active_stack.context_names();
+            let input_chord = InputChord::from(key.chord(modifiers));
+            let shortcut_event = if pressed {
+                ShortcutInputEvent::Press {
+                    chord: input_chord,
+                    position: self.ctx.pointer,
+                    now: self.time,
+                }
+            } else {
+                ShortcutInputEvent::Release {
+                    chord: input_chord,
+                    position: self.ctx.pointer,
+                    now: self.time,
+                }
+            };
+            let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
+            step28_shortcut_evaluated = true;
+
+            if !matches.is_empty() {
+                let mut any_consumed = false;
+                for m in matches {
+                    let context_target =
+                        active_stack.resolve_target_for_context(m.context.as_deref());
+                    let widget_dirty = match context_target {
+                        Some(target_key) if target_key != focused_key => self
+                            .try_dispatch_command_to_mounted_widget(target_key, &m.action, m.phase)
+                            .or_else(|| {
+                                self.try_dispatch_command_to_mounted_widget(
+                                    focused_key,
+                                    &m.action,
+                                    m.phase,
+                                )
+                            }),
+                        _ => self.try_dispatch_command_to_mounted_widget(
+                            focused_key,
+                            &m.action,
+                            m.phase,
+                        ),
+                    };
+                    if let Some(dirty) = widget_dirty {
+                        flags = flags.merge(dirty);
+                        any_consumed = true;
+                    } else {
+                        step28_unconsumed_matches.push(m);
+                    }
+                }
+                if any_consumed && step28_unconsumed_matches.is_empty() {
+                    if pressed && self.dismiss_managed_tooltip(true) {
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    }
+                    self.mark(flags);
+                    return (flags, true);
+                }
+            }
+            step28_active_stack = Some(active_stack);
+        }
+
+        // ── 第 3 级：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
+        let mut stopped = false;
+        let mut dispatched_to_app = false;
+        let mut visited_in_step3: Vec<u64> = Vec::new();
+        if let Some(focused_key) = active_step3_focus {
             dispatched_to_app = true;
             let path = self.ancestors_of(focused_key);
             let mut trace = BubbleTrace::new("Key", self.inspector.enabled());
@@ -1128,37 +1241,62 @@ impl<A: Application> AppRuntime<A> {
 
         if pressed {
             // ── 第 5 级：作用域局部快捷键（沿 FocusScope 祖先链由内向外）→ 全局快捷键 ──
-            let legacy_chord = key.chord(modifiers);
-            let input_chord = InputChord::from(legacy_chord);
-            if !self.shortcut_engine.bindings().is_empty()
-                && !self.ctx.ime_preedit_active
-                && !InputArbiter::should_block_shortcut_in_text_input(
-                    text_input_active,
-                    key,
-                    modifiers,
-                    false,
-                )
-            {
-                let ctx_owned = self.collect_active_shortcut_contexts();
-                let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
-                let matches = self.shortcut_engine.process(
-                    ShortcutInputEvent::Press {
-                        chord: input_chord,
-                        position: self.ctx.pointer,
-                        now: self.time,
-                    },
-                    &ctx_refs,
-                );
-                if !matches.is_empty() {
-                    let flags = self.dispatch_shortcut_matches(matches).merge(flags);
+            if step28_shortcut_evaluated {
+                if !step28_unconsumed_matches.is_empty() {
+                    let active_stack = step28_active_stack
+                        .unwrap_or_else(|| self.collect_active_shortcut_context_stack());
+                    let flags = self
+                        .dispatch_shortcut_matches_with_stack(
+                            step28_unconsumed_matches,
+                            &active_stack,
+                        )
+                        .merge(flags);
                     self.mark(flags);
                     return (flags, true);
                 }
+            } else {
+                let legacy_chord = key.chord(modifiers);
+                let input_chord = InputChord::from(legacy_chord);
+                if !self.shortcut_engine.bindings().is_empty()
+                    && !self.ctx.ime_preedit_active
+                    && !InputArbiter::should_block_shortcut_in_text_input(
+                        text_input_active,
+                        key,
+                        modifiers,
+                        false,
+                    )
+                {
+                    let active_stack = self.collect_active_shortcut_context_stack();
+                    let ctx_refs = active_stack.context_names();
+                    let matches = self.shortcut_engine.process(
+                        ShortcutInputEvent::Press {
+                            chord: input_chord,
+                            position: self.ctx.pointer,
+                            now: self.time,
+                        },
+                        &ctx_refs,
+                    );
+                    if !matches.is_empty() {
+                        let flags = self
+                            .dispatch_shortcut_matches_with_stack(matches, &active_stack)
+                            .merge(flags);
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                }
+            }
+        } else if step28_shortcut_evaluated {
+            if !step28_unconsumed_matches.is_empty() {
+                let active_stack = step28_active_stack
+                    .unwrap_or_else(|| self.collect_active_shortcut_context_stack());
+                flags = self
+                    .dispatch_shortcut_matches_with_stack(step28_unconsumed_matches, &active_stack)
+                    .merge(flags);
             }
         } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let input_chord = InputChord::from(key.chord(modifiers));
-            let ctx_owned = self.collect_active_shortcut_contexts();
-            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+            let active_stack = self.collect_active_shortcut_context_stack();
+            let ctx_refs = active_stack.context_names();
             let matches = self.shortcut_engine.process(
                 ShortcutInputEvent::Release {
                     chord: input_chord,
@@ -1168,7 +1306,9 @@ impl<A: Application> AppRuntime<A> {
                 &ctx_refs,
             );
             if !matches.is_empty() {
-                flags = self.dispatch_shortcut_matches(matches).merge(flags);
+                flags = self
+                    .dispatch_shortcut_matches_with_stack(matches, &active_stack)
+                    .merge(flags);
             }
         }
 
