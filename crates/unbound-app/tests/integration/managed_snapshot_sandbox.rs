@@ -1,4 +1,4 @@
-//! 托管 `ExternalTextureHandle` 原位覆写、纯 `PAINT` 局部脏区与只读隔离离屏沙盒集成测试（ADR-0115）。
+//! 托管 `ExternalTextureHandle` 原位覆写、纯 `PAINT` 局部脏区与只读隔离离屏沙盒集成测试（ADR-0116）。
 //!
 //! 验证内容：
 //! 1. `AssetHub::bind_shared_snapshot_texture` 与 `overwrite_shared_snapshot_texture`

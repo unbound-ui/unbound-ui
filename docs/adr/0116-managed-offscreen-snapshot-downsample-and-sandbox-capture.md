@@ -1,9 +1,9 @@
-# ADR-0115：托管离屏缩略图降采样、稳定纹理槽原位覆写与隔离沙盒捕获契约
+# ADR-0116：托管离屏缩略图降采样、稳定纹理槽原位覆写与隔离沙盒捕获契约
 
 - **状态**：已采纳（2026-12-14）
 - **关联工单**：`unbound-ui/unbound-ui#1640`（父 Spec）、`#1641`、`#1642`、`#1643`
 - **关联 ADR**：ADR-0105、ADR-0107
-- **编号说明**：父 Spec `#1640` 原规划顺延编号为 `0114`，因 `0114-unified-declarative-settings-center-and-extension-architecture.md` 已先期占用，按 `docs/adr/` 连续编号顺延定号为 `ADR-0115`。
+- **编号说明**：父 Spec `#1640` 原规划顺延编号为 `0114`，因 `0114-unified-declarative-settings-center-and-extension-architecture.md` 已先期占用，按 `docs/adr/` 连续编号顺延定号为 `ADR-0116`。
 
 ## 背景
 

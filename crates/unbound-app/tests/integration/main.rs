@@ -108,3 +108,4 @@ mod workspace_live_drag;
 mod workspace_ux_adversarial_qa;
 mod workspace_window_shell;
 mod workspace_zorder_and_live_dock;
+mod managed_snapshot_sandbox;
