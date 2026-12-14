@@ -74,6 +74,7 @@ pub mod builtin_commands {
     pub const NAV_CANCEL: &str = "unbound.nav.cancel";
 
     pub const TAB_CLOSE: &str = "unbound.tab_view.close";
+    pub const TAB_CLOSE_TARGET: &str = "unbound.tab_view.close_target";
     pub const TAB_DUPLICATE: &str = "unbound.tab_view.duplicate";
     pub const TAB_REOPEN_CLOSED: &str = "unbound.tab_view.reopen_closed";
     pub const TAB_TOGGLE_VERTICAL: &str = "unbound.tab_view.toggle_vertical";
@@ -86,6 +87,12 @@ pub mod builtin_commands {
 
     pub const PALETTE_TOGGLE: &str = "unbound.command_palette.toggle";
     pub const SHORTCUT_MANAGER_TOGGLE: &str = "unbound.shortcut_manager.toggle";
+}
+
+/// 内置指针命中目标上下文常量集（用于指针目标快捷键的局部作用域与目标身份传递）。
+pub mod pointer_target_contexts {
+    /// 可关闭标签页指针命中目标上下文（覆盖水平 `TabView` 与垂直 `WorkspaceShell` 标签栏）。
+    pub const TAB_ITEM: &str = "TabItem";
 }
 
 /// 命令注册来源。
@@ -329,6 +336,18 @@ impl CommandRegistry {
                 .with_default_binding(DefaultBinding::press(
                     InputChord::character('w').with_ctrl(),
                 )),
+            CommandMeta::new(
+                builtin_commands::TAB_CLOSE_TARGET,
+                "Close Target Tab",
+                "Tabs",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(pointer_target_contexts::TAB_ITEM)
+            .with_keywords(&["close", "tab", "middle", "click", "target"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::mouse(MouseButton::Middle),
+                TriggerPhase::Click,
+            )),
             CommandMeta::new(builtin_commands::TAB_DUPLICATE, "Duplicate Tab", "Tabs")
                 .with_source(CommandSource::Builtin)
                 .with_context("TabView")
@@ -620,6 +639,41 @@ impl KeymapOverrides {
     }
 }
 
+/// 指针命中目标上下文：用于向快捷键引擎声明当前指针命中的局部上下文与目标节点身份。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PointerTargetContext {
+    /// 语义上下文名称（例如 [`pointer_target_contexts::TAB_ITEM`]）。
+    pub context: String,
+    /// 命中的目标组件或实体节点 ID（用于在按下时锁定目标身份，并在命令派发时回传给宿主）。
+    pub target_node: u64,
+}
+
+impl PointerTargetContext {
+    /// 构造一条指针命中目标上下文。
+    #[must_use]
+    pub fn new(context: impl Into<String>, target_node: u64) -> Self {
+        Self {
+            context: context.into(),
+            target_node,
+        }
+    }
+
+    /// 构造可关闭标签页的指针命中目标上下文。
+    #[must_use]
+    pub fn tab_item(target_node: u64) -> Self {
+        Self::new(pointer_target_contexts::TAB_ITEM, target_node)
+    }
+
+    /// 转换为快捷键上下文栈帧。
+    #[must_use]
+    pub fn to_context_frame(&self) -> ShortcutContextFrame {
+        ShortcutContextFrame {
+            context: self.context.clone(),
+            target_node: Some(self.target_node),
+        }
+    }
+}
+
 /// 快捷键上下文栈单层帧。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutContextFrame {
@@ -683,6 +737,16 @@ impl ShortcutContextStack {
         })
     }
 
+    /// 返回附加指针命中目标上下文后的临时上下文栈（指针目标位于最内层，优先于焦点栈匹配）。
+    #[must_use]
+    pub fn with_pointer_target(&self, pointer_target: Option<&PointerTargetContext>) -> Self {
+        let mut merged = self.clone();
+        if let Some(target) = pointer_target {
+            merged.push(target.context.clone(), Some(target.target_node));
+        }
+        merged
+    }
+
     /// 根据命中的上下文名称由内向外解析目标组件实例 ID。
     #[must_use]
     pub fn resolve_target_for_context(&self, matched_ctx: Option<&str>) -> Option<u64> {
@@ -695,6 +759,23 @@ impl ShortcutContextStack {
                 .and_then(|f| f.target_node),
             None => self.frames.iter().rev().find_map(|f| f.target_node),
         }
+    }
+
+    /// 结合可选指针命中目标上下文解析命令目标组件实例 ID（命中指针目标上下文或全局匹配时优先返回指针目标）。
+    #[must_use]
+    pub fn resolve_target_with_pointer(
+        &self,
+        matched_ctx: Option<&str>,
+        pointer_target: Option<&PointerTargetContext>,
+    ) -> Option<u64> {
+        if let Some(pt) = pointer_target {
+            match matched_ctx {
+                Some(ctx) if ctx == pt.context => return Some(pt.target_node),
+                None => return Some(pt.target_node),
+                Some(_) => {}
+            }
+        }
+        self.resolve_target_for_context(matched_ctx)
     }
 }
 
@@ -957,6 +1038,205 @@ mod tests {
         assert_eq!(
             registry.shortcut_label_for(&id, &overrides).as_deref(),
             Some("Ctrl+Shift+A")
+        );
+    }
+
+    #[test]
+    fn tab_close_target_command_defaults_overrides_and_no_conflict_with_tab_close() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let mut overrides = KeymapOverrides::new();
+        let target_id = CommandId::new(builtin_commands::TAB_CLOSE_TARGET);
+        let active_id = CommandId::new(builtin_commands::TAB_CLOSE);
+
+        let meta = registry
+            .get(&target_id)
+            .expect("TAB_CLOSE_TARGET must be registered");
+        assert_eq!(meta.title, "Close Target Tab");
+        assert_eq!(meta.group, "Tabs");
+        assert_eq!(
+            meta.context.as_deref(),
+            Some(pointer_target_contexts::TAB_ITEM)
+        );
+
+        let eff = registry
+            .effective_binding_for(&target_id, &overrides)
+            .expect("effective binding must exist");
+        assert_eq!(
+            eff.sequence,
+            Some(InputSequence::single(InputChord::mouse(
+                MouseButton::Middle
+            )))
+        );
+        assert_eq!(eff.phase, TriggerPhase::Click);
+        assert_ne!(target_id, active_id);
+
+        // 与内置目录（含 TAB_CLOSE）零冲突
+        let existing = registry.resolve_effective_bindings(&overrides);
+        let conflicts = detect_conflicts(
+            &target_id,
+            &InputSequence::single(InputChord::mouse(MouseButton::Middle)),
+            TriggerPhase::Click,
+            Some(pointer_target_contexts::TAB_ITEM),
+            &existing,
+        );
+        assert!(conflicts.is_empty());
+
+        // 改键为 Ctrl+Middle Click
+        let rebound = InputChord::mouse(MouseButton::Middle).with_ctrl();
+        overrides.set_binding(target_id.clone(), rebound, TriggerPhase::Click, None);
+        let mut engine = registry.build_engine(&overrides);
+        let ctxs = [pointer_target_contexts::TAB_ITEM];
+        // 原裸中键不再触发
+        engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.0,
+            },
+            &ctxs,
+        );
+        let old_up = engine.process(
+            crate::shortcut::ShortcutInputEvent::Release {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.05,
+            },
+            &ctxs,
+        );
+        assert!(old_up.is_empty());
+        // 改键后的 Ctrl+Middle 触发
+        engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: rebound,
+                position: unbound_math::Vec2::ZERO,
+                now: 0.1,
+            },
+            &ctxs,
+        );
+        let new_up = engine.process(
+            crate::shortcut::ShortcutInputEvent::Release {
+                chord: rebound,
+                position: unbound_math::Vec2::ZERO,
+                now: 0.15,
+            },
+            &ctxs,
+        );
+        assert_eq!(new_up.len(), 1);
+        assert_eq!(new_up[0].action, target_id);
+        assert_eq!(new_up[0].phase, TriggerPhase::Click);
+
+        // 解绑后不再触发
+        overrides.unbind(target_id.clone());
+        assert!(
+            registry
+                .effective_binding_for(&target_id, &overrides)
+                .and_then(|b| b.sequence)
+                .is_none()
+        );
+        let mut unbound_engine = registry.build_engine(&overrides);
+        unbound_engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.2,
+            },
+            &ctxs,
+        );
+        let unbound_up = unbound_engine.process(
+            crate::shortcut::ShortcutInputEvent::Release {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.25,
+            },
+            &ctxs,
+        );
+        assert!(unbound_up.is_empty());
+    }
+
+    #[test]
+    fn pointer_target_context_merges_and_resolves_target_tab_identity() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let overrides = KeymapOverrides::new();
+        let mut engine = registry.build_engine(&overrides);
+
+        let mut focus_stack = ShortcutContextStack::new();
+        focus_stack.push("Window", Some(1));
+        focus_stack.push("TabView", Some(10));
+
+        // 1. 无指针目标上下文时，中键点击仅处于 TabView 焦点下不会误触发 TAB_CLOSE_TARGET
+        engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.0,
+            },
+            &focus_stack.context_names(),
+        );
+        let no_target_up = engine.process(
+            crate::shortcut::ShortcutInputEvent::Release {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.05,
+            },
+            &focus_stack.context_names(),
+        );
+        assert!(no_target_up.is_empty());
+
+        // 2. 附加指针命中目标上下文（非激活标签 99）后，中键点击精准解析目标为 99
+        let pointer_target = PointerTargetContext::tab_item(99);
+        let merged = focus_stack.with_pointer_target(Some(&pointer_target));
+        let merged_names = merged.context_names();
+        engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::new(12.0, 8.0),
+                now: 0.2,
+            },
+            &merged_names,
+        );
+        let target_up = engine.process(
+            crate::shortcut::ShortcutInputEvent::Release {
+                chord: InputChord::mouse(MouseButton::Middle),
+                position: unbound_math::Vec2::new(12.0, 8.0),
+                now: 0.25,
+            },
+            &merged_names,
+        );
+        assert_eq!(target_up.len(), 1);
+        assert_eq!(
+            target_up[0].action,
+            CommandId::new(builtin_commands::TAB_CLOSE_TARGET)
+        );
+        assert_eq!(
+            merged.resolve_target_for_context(target_up[0].context.as_deref()),
+            Some(99)
+        );
+        assert_eq!(
+            focus_stack.resolve_target_with_pointer(
+                target_up[0].context.as_deref(),
+                Some(&pointer_target),
+            ),
+            Some(99)
+        );
+
+        // 3. Ctrl+W 关闭当前激活标签（10），与指针悬停的非激活标签（99）语义解耦
+        let ctrl_w = engine.process(
+            crate::shortcut::ShortcutInputEvent::Press {
+                chord: InputChord::character('w').with_ctrl(),
+                position: unbound_math::Vec2::ZERO,
+                now: 0.4,
+            },
+            &merged_names,
+        );
+        assert_eq!(ctrl_w.len(), 1);
+        assert_eq!(
+            ctrl_w[0].action,
+            CommandId::new(builtin_commands::TAB_CLOSE)
+        );
+        assert_eq!(
+            focus_stack
+                .resolve_target_with_pointer(ctrl_w[0].context.as_deref(), Some(&pointer_target),),
+            Some(10)
         );
     }
 }
