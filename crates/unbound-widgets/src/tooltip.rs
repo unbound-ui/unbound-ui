@@ -7,7 +7,7 @@
 //!
 //! 默认视觉对齐 Win11 Fluent ToolTip 与 `parity` 基线：
 //! - `4.0px` 圆角（[`TOOLTIP_RADIUS`]）
-//! - `Token::OVERLAY_BG` 填充与 `1.0px Token::CARD_BORDER` 描边（[`TOOLTIP_BORDER_WIDTH`]）
+//! - [`crate::surface_chrome::SurfaceChrome::overlay`] 统一浮层材质与 `1.0px` 微描边（[`TOOLTIP_BORDER_WIDTH`]），一致响应全局 `SurfaceStyle` 与高对比降级
 //! - 轻量阴影（[`TOOLTIP_SHADOW`]）
 //! - `12.0px` 左对齐自动换行（[`TOOLTIP_FONT_SIZE`] / [`TOOLTIP_MAX_WIDTH`]）
 //! - WinUI 3 非对称内边距 `9, 6, 9, 8`（左/上/右/下，[`TOOLTIP_PADDING`]）
@@ -23,7 +23,6 @@
 //! - 最终严格钳制在窗口视口（扣除 `viewport_margin` 安全边距）之内，确保工具提示在任意角落触发时均不出窗口。
 
 use accesskit::Role;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{KeyDisplayDialect, ShortcutDisplaySpec, ShortcutParseError};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -32,12 +31,13 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{place_tooltip_in_window, OverlayEntry, PlacedPopup, Placement, POPUP_GAP};
-use crate::primitive::{glyphs as emit_glyphs, instance, surface};
+use crate::primitive::glyphs as emit_glyphs;
+use crate::surface_chrome::SurfaceChrome;
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
     ShortcutHintLayout,
 };
-use crate::{ControlState, WidgetDesc, WidgetOutput};
+use crate::{ControlState, OverlaySurface, WidgetDesc, WidgetOutput};
 
 /// 工具提示出现前指针必须停留的时长（毫秒）。
 pub const TOOLTIP_DELAY_MS: f32 = 400.0;
@@ -1353,46 +1353,27 @@ fn emit_tooltip_shell_only(
     state: ControlState,
 ) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect();
-    let radii = [desc.radius; 4];
-    let primitives: Vec<GpuPrimitiveInstance> = vec![
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            TOOLTIP_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        surface(rect, desc.radius, Token::OVERLAY_BG, desc.z),
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::CARD_BORDER,
-            TOOLTIP_BORDER_WIDTH,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-    ];
+    // 气泡底板、1px 微描边与轻量阴影统一经由 `SurfaceChrome::overlay` 解析。
+    let chrome = SurfaceChrome::overlay(rect, desc.z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(TOOLTIP_SHADOW)
+        .with_border_width(TOOLTIP_BORDER_WIDTH);
 
     let a11y = unbound_a11y::A11yNode::new(Role::Tooltip, desc.a11y_label(), rect)
         .disabled(state.disabled);
 
     (
         WidgetOutput {
-            primitives,
+            primitives: Vec::new(),
             payloads: Vec::new(),
             // 鼠标穿透：工具提示绝不能窃取维持其打开状态的悬停事件。
             hit: None,
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
-        },
+        }
+        .with_surface(chrome),
         OverlayEntry::tooltip(node, anchor_node, rect),
     )
 }
@@ -1414,6 +1395,33 @@ pub fn emit_tooltip(
         output.focusable = false;
     }
     (output, entry)
+}
+
+/// 将工具提示封装为标准 [`OverlaySurface`]（`OverlayKind::Tooltip` / `ZBand::TopMost`），
+/// 携带 `SurfaceChrome::overlay` 且严格保持零命中区与不可聚焦。
+#[must_use]
+pub fn emit_tooltip_overlay(
+    node: u64,
+    anchor_node: u64,
+    desc: &TooltipDesc,
+    state: ControlState,
+) -> (WidgetOutput, OverlayEntry) {
+    let mut local_desc = desc.clone();
+    local_desc.z = 0;
+    let (mut inner, entry) = emit_tooltip(node, anchor_node, &local_desc, state);
+    let chrome = inner.surfaces.pop();
+    let a11y = inner.a11y.take();
+    let mut overlay = OverlaySurface::tooltip(node, entry.bounds);
+    if let Some(chrome) = chrome {
+        overlay = overlay.with_surface_chrome(chrome.with_node(node));
+    }
+    if let Some(a11y) = a11y {
+        overlay.a11y.push((node, a11y));
+    }
+    overlay.append_child_primitives(inner);
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    (out, entry)
 }
 
 #[cfg(test)]
@@ -1470,11 +1478,16 @@ mod tests {
         assert!(!output.focusable);
         assert_eq!(entry.kind, OverlayKind::Tooltip);
         assert!(desc.viewport.contains_rect(&entry.bounds));
-        assert_eq!(output.primitives.len(), 3);
+        assert!(output.primitives.is_empty());
+        assert_eq!(output.surfaces.len(), 1);
     }
 
     #[test]
     fn win11_fluent_default_tokens_radius_shadow_and_asymmetric_padding() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use crate::SceneCollector;
+        use unbound_theme::ThemeKind;
+
         let d = desc();
         assert_eq!(d.radius, 4.0);
         assert_eq!(d.max_width, 320.0);
@@ -1484,20 +1497,92 @@ mod tests {
 
         let (output, entry) = emit_tooltip(10, 1, &d, ControlState::default());
         assert_eq!(entry.kind, OverlayKind::Tooltip);
-        assert_eq!(output.primitives.len(), 3);
+        assert!(output.primitives.is_empty());
+        assert_eq!(output.surfaces.len(), 1);
 
-        let shadow = &output.primitives[0];
-        let bg = &output.primitives[1];
-        let border = &output.primitives[2];
+        let chrome = output.surfaces[0];
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [TOOLTIP_RADIUS; 4]);
+        assert_eq!(chrome.elevation_shadow, TOOLTIP_SHADOW);
+        assert_eq!(chrome.border_width_override, Some(TOOLTIP_BORDER_WIDTH));
+        assert!(chrome.fill_override.is_none());
 
-        // 轻量阴影、OVERLAY_BG 填充与 1px CARD_BORDER 描边。
-        assert_eq!(shadow.shadow_blur(), TOOLTIP_SHADOW);
-        assert_eq!(bg.fill_token_or_uv, u32::from(Token::OVERLAY_BG.raw()));
-        assert_eq!(
-            border.border_token_or_tex,
-            u32::from(Token::CARD_BORDER.raw())
-        );
-        assert_eq!(border.border_width(), TOOLTIP_BORDER_WIDTH);
+        // 通过 SceneCollector 校验四种 SurfaceStyle 与高对比/关闭透明降级的一致响应。
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(10, emit_tooltip(10, 1, &d, ControlState::default()).0);
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert_eq!(acrylic.primitives[0].border_width(), TOOLTIP_BORDER_WIDTH);
+
+        let mut translucent = SceneCollector::default();
+        translucent.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Translucent,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        translucent.push(10, emit_tooltip(10, 1, &d, ControlState::default()).0);
+        assert!(translucent.backdrops.is_empty());
+        assert!(translucent.primitives[0].opacity() < 1.0);
+
+        let mut solid = SceneCollector::default();
+        solid.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Solid,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        solid.push(10, emit_tooltip(10, 1, &d, ControlState::default()).0);
+        assert!(solid.backdrops.is_empty());
+        assert_eq!(solid.primitives[0].opacity(), 1.0);
+        assert_ne!(solid.primitives[0].shadow_blur, 0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(10, emit_tooltip(10, 1, &d, ControlState::default()).0);
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        for ctx in [
+            SurfaceContext {
+                theme: ThemeKind::HighContrast,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                ..SurfaceContext::default()
+            },
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: false,
+                ..SurfaceContext::default()
+            },
+        ] {
+            let mut degraded = SceneCollector::default();
+            degraded.set_surface_context(ctx);
+            degraded.push(10, emit_tooltip(10, 1, &d, ControlState::default()).0);
+            assert!(degraded.backdrops.is_empty());
+            assert_eq!(degraded.primitives[0].opacity(), 1.0);
+        }
+
+        // 标准 OverlaySurface 封装通道验证。
+        let (ov_out, ov_entry) = emit_tooltip_overlay(10, 1, &d, ControlState::default());
+        assert_eq!(ov_entry.kind, OverlayKind::Tooltip);
+        assert_eq!(ov_out.overlays.len(), 1);
+        assert_eq!(ov_out.overlays[0].kind, OverlayKind::Tooltip);
+        assert!(ov_out.overlays[0].surface_chrome.is_some());
+        assert!(ov_out.overlays[0].hits.is_empty());
     }
 
     #[test]
@@ -1525,7 +1610,7 @@ mod tests {
                 let mut child = WidgetOutput::default();
                 child
                     .primitives
-                    .push(surface(content_r, 2.0, Token::SURFACE_RAISED, z));
+                    .push(crate::primitive::surface(content_r, 2.0, Token::CARD_BG, z));
                 // 故意塞入命中区与可聚焦标记，验证纯展示契约会将其剥离。
                 child.hit = Some(HitRegion::ui(99, u32::from(z), content_r));
                 child
@@ -1535,10 +1620,11 @@ mod tests {
                 child
             });
         assert_eq!(entry.kind, OverlayKind::Tooltip);
+        assert_eq!(output.surfaces.len(), 1, "1 SurfaceChrome::overlay shell");
         assert_eq!(
             output.primitives.len(),
-            4,
-            "3 shell primitives + 1 rich child primitive"
+            1,
+            "1 rich child primitive"
         );
         assert!(output.hit.is_none());
         assert!(output.sub_hits.is_empty());
@@ -1632,7 +1718,8 @@ mod tests {
         assert!(output.hit.is_none());
         assert!(output.sub_hits.is_empty());
         assert!(!output.focusable);
-        assert!(output.primitives.len() > 3);
+        assert_eq!(output.surfaces.len(), 1);
+        assert!(!output.primitives.is_empty());
         let a11y_name = output.a11y.expect("a11y").label;
         assert!(a11y_name.contains("Command Palette"));
         assert!(a11y_name.contains("Ctrl+Shift+P"));
@@ -1662,6 +1749,7 @@ mod tests {
         assert_eq!(plain.size, degraded.size);
         assert!(degraded.shortcut_layout(None).is_none());
         let (out, _) = emit_tooltip(51, 1, &degraded, ControlState::default());
-        assert_eq!(out.primitives.len(), 3);
+        assert_eq!(out.surfaces.len(), 1);
+        assert!(out.primitives.is_empty());
     }
 }
