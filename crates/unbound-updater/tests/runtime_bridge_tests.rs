@@ -1115,3 +1115,189 @@ fn default_updater_backend_forwards_probe_origin_url_to_http_client() {
         seen_path.lock().unwrap()
     );
 }
+
+#[test]
+fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete() {
+    use unbound_updater::network::{MirrorRuleMode, MirrorRuleValidationCode};
+    use unbound_updater::runtime::MirrorRulePatch;
+
+    let tmp = TempDir::new("mirror-presets-bridge");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir.clone(), updates_dir, app_dir.join("demo-app"))
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.app_network_profile_path = Some(tmp.path().join("app-override.toml"));
+
+    let runtime = Arc::new(
+        AppUpdaterRuntime::with_backend(config, Arc::new(FakeBackend::new(BTreeMap::new())))
+            .unwrap(),
+    );
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+    let mut settings = SettingsState::default();
+    bridge.sync(&mut settings);
+
+    // 切到应用覆盖档案避免影响默认共享路径
+    bridge.handle_event(
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &mut settings,
+    );
+
+    // 1. 预设库非空且包含常见多源预设
+    let presets = bridge.mirror_source_presets();
+    assert!(
+        presets
+            .iter()
+            .any(|p| p.preset_id == "preset-crates-rsproxy")
+    );
+    assert!(
+        presets
+            .iter()
+            .any(|p| p.preset_id == "preset-huggingface-hf-mirror")
+    );
+    assert!(presets.iter().any(|p| p.preset_id == "preset-pypi-tuna"));
+
+    // 2. 一键添加 Crates.io PathTemplate 预设并实时预览
+    let added = bridge
+        .add_mirror_rule_from_preset("preset-crates-rsproxy", &mut settings)
+        .expect("add crates preset");
+    assert_eq!(added.mode, MirrorRuleMode::PathTemplate);
+    assert!(settings.network.is_dirty);
+    assert_eq!(
+        bridge.mirror_rule_mode(&added.id, &settings),
+        Some(MirrorRuleMode::PathTemplate)
+    );
+    let preview = bridge
+        .preview_mirror_rule_in_draft(
+            &added.id,
+            Some("https://crates.io/api/v1/crates/serde/1.0.210/download?sig=1"),
+            &settings,
+        )
+        .expect("preview crates PathTemplate");
+    assert_eq!(
+        preview,
+        "https://rsproxy.cn/api/v1/crates/serde/1.0.210/download?sig=1"
+    );
+
+    // 3. 编辑规则为非法模板时，草稿校验与保存均应明确拦截
+    bridge
+        .edit_mirror_rule(
+            &added.id,
+            MirrorRulePatch {
+                name: Some(String::from("Edited Crates Template")),
+                match_patterns: Some(vec![
+                    String::from("crates.io"),
+                    String::from("static.crates.io"),
+                ]),
+                mode: Some(MirrorRuleMode::PathTemplate),
+                target: Some(String::from("https://rsproxy.cn/{bad_var}")),
+                enabled: Some(true),
+                ..MirrorRulePatch::default()
+            },
+            &mut settings,
+        )
+        .expect("edit rule");
+
+    let err = bridge
+        .validate_mirror_rule_in_draft(&added.id, &settings)
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        MirrorRuleValidationCode::UnknownTemplatePlaceholder
+    );
+    assert_eq!(err.detail.as_deref(), Some("bad_var"));
+
+    let draft_errors = bridge.validate_network_draft(&settings.network);
+    assert_eq!(draft_errors.len(), 1);
+    assert_eq!(draft_errors[0].0, added.id);
+
+    // 保存应被拦截且保留 is_dirty = true 与错误提示
+    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
+    assert!(settings.network.is_dirty);
+    assert!(
+        settings
+            .network
+            .connectivity_status
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Failed to save network profile")
+    );
+
+    // 4. 修复为合法模板后保存，PathTemplate 模式应无损持久化
+    bridge
+        .edit_mirror_rule(
+            &added.id,
+            MirrorRulePatch {
+                target: Some(String::from(
+                    "https://rsproxy.cn/crates/{host}/{path_trim}?{query}",
+                )),
+                ..MirrorRulePatch::default()
+            },
+            &mut settings,
+        )
+        .expect("fix template");
+    assert!(
+        bridge
+            .validate_mirror_rule_in_draft(&added.id, &settings)
+            .is_ok()
+    );
+    let fixed_preview = bridge
+        .preview_mirror_rule_in_draft(
+            &added.id,
+            Some("https://crates.io/api/v1/crates/serde/1.0.210/download"),
+            &settings,
+        )
+        .expect("fixed preview");
+    assert_eq!(
+        fixed_preview,
+        "https://rsproxy.cn/crates/crates.io/api/v1/crates/serde/1.0.210/download"
+    );
+
+    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
+    assert!(!settings.network.is_dirty);
+    let active = runtime.active_profile();
+    let saved_rule = active
+        .mirror_rules
+        .iter()
+        .find(|r| r.id == added.id)
+        .expect("saved PathTemplate rule");
+    assert_eq!(saved_rule.mode, MirrorRuleMode::PathTemplate);
+    assert_eq!(saved_rule.name, "Edited Crates Template");
+
+    // 5. 防误删与撤销恢复：删除后恢复原索引且保留 PathTemplate 模式
+    let original_idx = settings
+        .network
+        .mirror_rules
+        .iter()
+        .position(|r| r.id == added.id)
+        .unwrap();
+    let deleted = bridge
+        .remove_mirror_rule(&added.id, &mut settings)
+        .expect("remove rule");
+    assert_eq!(deleted.original_index, original_idx);
+    assert_eq!(deleted.rule.mode, MirrorRuleMode::PathTemplate);
+    assert!(
+        settings
+            .network
+            .mirror_rules
+            .iter()
+            .all(|r| r.id != added.id)
+    );
+    assert!(bridge.last_deleted_mirror_rule().is_some());
+
+    let restored = bridge
+        .undo_remove_mirror_rule(&mut settings)
+        .expect("undo remove");
+    assert_eq!(restored.id, added.id);
+    assert_eq!(restored.mode, MirrorRuleMode::PathTemplate);
+    assert_eq!(settings.network.mirror_rules[original_idx].id, added.id);
+    assert_eq!(
+        bridge.mirror_rule_mode(&added.id, &settings),
+        Some(MirrorRuleMode::PathTemplate)
+    );
+    assert!(bridge.last_deleted_mirror_rule().is_none());
+}

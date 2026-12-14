@@ -9,7 +9,7 @@
 //! - 完整分发全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 意图事件，并严守三类安装权限边界
 //!   （用户可写、Windows UAC 提权、Linux 只读受管目录阻断原地覆写并保留三联手动下载链接）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,7 +42,8 @@ use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLev
 use crate::network::{
     DEFAULT_DOWNLOAD_CONNECTIONS, DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS,
     ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
-    MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, NetworkProfileMode,
+    MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, MirrorRuleValidationCode,
+    MirrorRuleValidationError, MirrorRuleValidationField, MirrorSourcePreset, NetworkProfileMode,
     NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
     detect_system_proxy, shared_mirror_race_cache,
 };
@@ -646,7 +647,11 @@ pub fn profile_to_network_settings(
             source_hosts: rule.match_patterns.clone(),
             mode: match rule.mode {
                 MirrorRuleMode::PrefixWrap => MirrorRewriteMode::PrefixWrap,
-                MirrorRuleMode::HostReplace => MirrorRewriteMode::HostReplace,
+                // `#1665` 升级 `unbound_settings::MirrorRewriteMode` 前暂以 `HostReplace` 投影，
+                // 真实 `PathTemplate` 模式由运行时 `rule_mode_overrides` 无损保持。
+                MirrorRuleMode::HostReplace | MirrorRuleMode::PathTemplate => {
+                    MirrorRewriteMode::HostReplace
+                }
             },
             target: rule.target.clone(),
             priority: u32::try_from(rule.priority).unwrap_or(0),
@@ -745,27 +750,44 @@ pub fn network_settings_to_profile(
         };
     }
 
+    let existing_modes: BTreeMap<&str, MirrorRuleMode> = existing
+        .mirror_rules
+        .iter()
+        .map(|rule| (rule.id.as_str(), rule.mode))
+        .collect();
+
     profile.mirror_rules = view
         .mirror_rules
         .iter()
-        .map(|rule| UrlMirrorRule {
-            id: rule.id.clone(),
-            name: rule.name.clone(),
-            enabled: rule.enabled,
-            match_patterns: rule.source_hosts.clone(),
-            mode: match rule.mode {
+        .map(|rule| {
+            let mode = match rule.mode {
                 MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
-                MirrorRewriteMode::HostReplace => MirrorRuleMode::HostReplace,
-            },
-            target: rule.target.clone(),
-            priority: i32::try_from(rule.priority).unwrap_or(i32::MAX),
-            bypass_proxy: rule.bypass_proxy,
-            fallback_to_origin: rule.fallback_to_origin,
-            last_latency_ms: match rule.probe_status {
-                MirrorProbeStatus::Reachable { latency_ms } => Some(u64::from(latency_ms)),
-                _ => None,
-            },
-            builtin: rule.builtin,
+                MirrorRewriteMode::HostReplace => {
+                    if existing_modes.get(rule.id.as_str()).copied()
+                        == Some(MirrorRuleMode::PathTemplate)
+                    {
+                        MirrorRuleMode::PathTemplate
+                    } else {
+                        MirrorRuleMode::HostReplace
+                    }
+                }
+            };
+            UrlMirrorRule {
+                id: rule.id.clone(),
+                name: rule.name.clone(),
+                enabled: rule.enabled,
+                match_patterns: rule.source_hosts.clone(),
+                mode,
+                target: rule.target.clone(),
+                priority: i32::try_from(rule.priority).unwrap_or(i32::MAX),
+                bypass_proxy: rule.bypass_proxy,
+                fallback_to_origin: rule.fallback_to_origin,
+                last_latency_ms: match rule.probe_status {
+                    MirrorProbeStatus::Reachable { latency_ms } => Some(u64::from(latency_ms)),
+                    _ => None,
+                },
+                builtin: rule.builtin,
+            }
         })
         .collect();
 
@@ -915,10 +937,40 @@ impl UpdaterBackend for DefaultUpdaterBackend {
     }
 }
 
+/// 面向设置页局部编辑单条镜像规则的补丁结构。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MirrorRulePatch {
+    /// 可选更新规则名称。
+    pub name: Option<String>,
+    /// 可选更新启用状态。
+    pub enabled: Option<bool>,
+    /// 可选更新重写模式（支持 `PrefixWrap` / `HostReplace` / `PathTemplate`）。
+    pub mode: Option<MirrorRuleMode>,
+    /// 可选更新匹配源域名/前缀列表。
+    pub match_patterns: Option<Vec<String>>,
+    /// 可选更新目标地址或路径模板。
+    pub target: Option<String>,
+    /// 可选更新绕过代理开关。
+    pub bypass_proxy: Option<bool>,
+    /// 可选更新失败回退开关。
+    pub fallback_to_origin: Option<bool>,
+}
+
+/// 删除单条镜像规则时的可撤销快照（供设置页撤销恢复使用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedMirrorRuleSnapshot {
+    /// 被删除的完整镜像规则。
+    pub rule: UrlMirrorRule,
+    /// 删除前在列表中的原始索引位置。
+    pub original_index: usize,
+}
+
 struct RuntimeSharedState {
     updates: UpdateSettingsState,
     network: NetworkSettingsState,
     probe_overrides: BTreeMap<String, MirrorProbeStatus>,
+    rule_mode_overrides: BTreeMap<String, MirrorRuleMode>,
+    last_deleted_mirror: Option<DeletedMirrorRuleSnapshot>,
     last_check: Option<UpdateCheckSummary>,
     auto_check_triggered: bool,
     active_target_version: Option<String>,
@@ -1003,10 +1055,13 @@ impl AppUpdaterRuntime {
         let network =
             profile_to_network_settings(&initial_profile, NetworkProfileMode::InheritShared);
 
+        let rule_mode_overrides = collect_rule_mode_map(&initial_profile.mirror_rules);
         let shared = Arc::new(Mutex::new(RuntimeSharedState {
             updates,
             network,
             probe_overrides: BTreeMap::new(),
+            rule_mode_overrides,
+            last_deleted_mirror: None,
             last_check: None,
             auto_check_triggered: false,
             active_target_version: None,
@@ -1380,7 +1435,12 @@ impl AppUpdaterRuntime {
     /// 保存网络配置草稿至活跃档案并立即热重载生效。
     pub fn save_network_settings(&self, draft: &NetworkSettingsState) -> UpdaterResult<()> {
         let existing = self.active_profile();
-        let updated = network_settings_to_profile(draft, &existing);
+        let mode_overrides = {
+            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.clone()
+        };
+        let mut updated = network_settings_to_profile(draft, &existing);
+        apply_rule_mode_overrides(&mut updated.mirror_rules, &mode_overrides);
         updated.validate()?;
 
         let mode = match draft.profile_mode {
@@ -1406,9 +1466,41 @@ impl AppUpdaterRuntime {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = profile_to_network_settings(&updated, mode);
             guard.network.is_dirty = false;
+            guard.rule_mode_overrides = collect_rule_mode_map(&updated.mirror_rules);
+            guard.last_deleted_mirror = None;
         }
         notify_wake(&self.config.on_wake);
         Ok(())
+    }
+
+    /// 将单条视图规则与运行时记录的真实模式还原为完整的 [`UrlMirrorRule`]。
+    #[must_use]
+    pub fn resolve_mirror_rule_from_view(&self, view: &MirrorRuleView) -> UrlMirrorRule {
+        let override_mode = {
+            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.get(&view.id).copied()
+        };
+        mirror_view_to_rule(view, override_mode)
+    }
+
+    /// 批量校验网络设置草稿中的全部镜像规则并返回 `(rule_id, error)` 列表。
+    #[must_use]
+    pub fn validate_network_draft(
+        &self,
+        draft: &NetworkSettingsState,
+    ) -> Vec<(String, MirrorRuleValidationError)> {
+        let mode_overrides = {
+            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.clone()
+        };
+        let mut errors = Vec::new();
+        for view in &draft.mirror_rules {
+            let rule = mirror_view_to_rule(view, mode_overrides.get(&view.id).copied());
+            if let Err(err) = rule.validate_for_save() {
+                errors.push((rule.id, err));
+            }
+        }
+        errors
     }
 
     /// 放弃未保存的网络设置草稿并恢复为当前已持久化的网络档案快照。
@@ -1441,6 +1533,8 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
+            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
+            guard.last_deleted_mirror = None;
         }
         view
     }
@@ -1476,6 +1570,8 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
+            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
+            guard.last_deleted_mirror = None;
         }
         view
     }
@@ -1652,6 +1748,8 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
+            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
+            guard.last_deleted_mirror = None;
         }
         notify_wake(&self.config.on_wake);
         Ok(view)
@@ -1988,6 +2086,311 @@ impl UpdateSettingsBridge {
         self.runtime.badge_snapshot()
     }
 
+    /// 返回面向设置界面的多源/多版本内置镜像预设库。
+    #[must_use]
+    pub fn mirror_source_presets(&self) -> Vec<MirrorSourcePreset> {
+        UrlMirrorRule::multi_source_presets()
+    }
+
+    /// 基于预设 ID 一键构造不冲突的新镜像规则，写入草稿并标记 `is_dirty = true`。
+    pub fn add_mirror_rule_from_preset(
+        &self,
+        preset_id: &str,
+        settings: &mut SettingsState,
+    ) -> UpdaterResult<UrlMirrorRule> {
+        let preset = UrlMirrorRule::preset_by_id(preset_id).ok_or_else(|| {
+            UpdaterError::InvalidConfig(format!("unknown mirror preset id `{preset_id}`"))
+        })?;
+        let existing_ids: HashSet<String> = settings
+            .network
+            .mirror_rules
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        let next_priority = next_rule_priority(&settings.network.mirror_rules);
+        let rule = preset.instantiate_rule(&existing_ids, next_priority);
+        self.add_custom_mirror_rule(rule, settings)
+    }
+
+    /// 向当前设置草稿新增一条自定义镜像规则（自动保证 ID 唯一并记录完整重写模式）。
+    pub fn add_custom_mirror_rule(
+        &self,
+        mut rule: UrlMirrorRule,
+        settings: &mut SettingsState,
+    ) -> UpdaterResult<UrlMirrorRule> {
+        if rule.id.trim().is_empty() {
+            return Err(UpdaterError::InvalidConfig(String::from(
+                "mirror rule id must not be empty",
+            )));
+        }
+        let existing_ids: HashSet<String> = settings
+            .network
+            .mirror_rules
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        if existing_ids.contains(&rule.id) {
+            let base = rule.id.clone();
+            let mut suffix = 2u32;
+            loop {
+                let candidate = format!("{base}-{suffix}");
+                if !existing_ids.contains(&candidate) {
+                    rule.id = candidate;
+                    break;
+                }
+                suffix = suffix.saturating_add(1);
+            }
+        }
+        if rule.priority <= 0 {
+            rule.priority = next_rule_priority(&settings.network.mirror_rules);
+        }
+        {
+            let mut guard = self
+                .runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.insert(rule.id.clone(), rule.mode);
+        }
+        settings
+            .network
+            .mirror_rules
+            .push(rule_to_mirror_view(&rule));
+        settings.network.is_dirty = true;
+        Ok(rule)
+    }
+
+    /// 按规则 ID 局部编辑镜像规则的名称、匹配域名、重写模式、目标地址/模板及开关，返回更新后的完整规则。
+    pub fn edit_mirror_rule(
+        &self,
+        rule_id: &str,
+        patch: MirrorRulePatch,
+        settings: &mut SettingsState,
+    ) -> UpdaterResult<UrlMirrorRule> {
+        let Some(view) = settings
+            .network
+            .mirror_rules
+            .iter_mut()
+            .find(|r| r.id == rule_id)
+        else {
+            return Err(UpdaterError::InvalidConfig(format!(
+                "mirror rule `{rule_id}` not found"
+            )));
+        };
+
+        let mut rule = self.runtime.resolve_mirror_rule_from_view(view);
+        if let Some(name) = patch.name {
+            rule.name = name;
+        }
+        if let Some(enabled) = patch.enabled {
+            rule.enabled = enabled;
+        }
+        if let Some(mode) = patch.mode {
+            rule.mode = mode;
+        }
+        if let Some(match_patterns) = patch.match_patterns {
+            rule.match_patterns = match_patterns;
+        }
+        if let Some(target) = patch.target {
+            rule.target = target;
+        }
+        if let Some(bypass_proxy) = patch.bypass_proxy {
+            rule.bypass_proxy = bypass_proxy;
+        }
+        if let Some(fallback_to_origin) = patch.fallback_to_origin {
+            rule.fallback_to_origin = fallback_to_origin;
+        }
+
+        {
+            let mut guard = self
+                .runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.insert(rule.id.clone(), rule.mode);
+        }
+        *view = rule_to_mirror_view(&rule);
+        settings.network.is_dirty = true;
+        Ok(rule)
+    }
+
+    /// 查询当前草稿中指定镜像规则的完整重写模式（准确区分 `PrefixWrap` / `HostReplace` / `PathTemplate`）。
+    #[must_use]
+    pub fn mirror_rule_mode(
+        &self,
+        rule_id: &str,
+        settings: &SettingsState,
+    ) -> Option<MirrorRuleMode> {
+        let view = settings
+            .network
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == rule_id)?;
+        Some(self.runtime.resolve_mirror_rule_from_view(view).mode)
+    }
+
+    /// 严格校验单条镜像规则（名称/匹配域名/重写模式/目标地址或路径模板）。
+    pub fn validate_mirror_rule(
+        &self,
+        rule: &UrlMirrorRule,
+    ) -> Result<(), MirrorRuleValidationError> {
+        rule.validate()
+    }
+
+    /// 校验当前草稿中指定 ID 的镜像规则，返回可供设置页展示的结构化错误。
+    pub fn validate_mirror_rule_in_draft(
+        &self,
+        rule_id: &str,
+        settings: &SettingsState,
+    ) -> Result<(), MirrorRuleValidationError> {
+        let Some(view) = settings
+            .network
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == rule_id)
+        else {
+            return Err(MirrorRuleValidationError::with_detail(
+                MirrorRuleValidationField::Name,
+                MirrorRuleValidationCode::InvalidTargetUrl,
+                format!("Mirror rule `{rule_id}` does not exist."),
+                rule_id,
+            ));
+        };
+        let rule = self.runtime.resolve_mirror_rule_from_view(view);
+        rule.validate()
+    }
+
+    /// 批量校验网络设置草稿中的全部镜像规则并返回 `(rule_id, error)` 列表。
+    #[must_use]
+    pub fn validate_network_draft(
+        &self,
+        draft: &NetworkSettingsState,
+    ) -> Vec<(String, MirrorRuleValidationError)> {
+        self.runtime.validate_network_draft(draft)
+    }
+
+    /// 对指定规则执行纯内存重写预览（未传 `sample_url` 时自动使用规则默认探针 URL）。
+    pub fn preview_mirror_rewrite(
+        &self,
+        rule: &UrlMirrorRule,
+        sample_url: Option<&str>,
+    ) -> Result<String, MirrorRuleValidationError> {
+        let fallback_sample;
+        let sample = match sample_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => explicit,
+            None => {
+                fallback_sample = rule
+                    .default_probe_origin_url()
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        String::from(
+                            "https://github.com/unbound-ui/unbound-ui/releases/download/v1.0.0/app.zip",
+                        )
+                    });
+                &fallback_sample
+            }
+        };
+        rule.preview_rewrite_checked(sample)
+    }
+
+    /// 对当前草稿中指定 ID 的规则执行实时重写预览，失败时返回结构化校验错误。
+    pub fn preview_mirror_rule_in_draft(
+        &self,
+        rule_id: &str,
+        sample_url: Option<&str>,
+        settings: &SettingsState,
+    ) -> Result<String, MirrorRuleValidationError> {
+        let Some(view) = settings
+            .network
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == rule_id)
+        else {
+            return Err(MirrorRuleValidationError::with_detail(
+                MirrorRuleValidationField::Name,
+                MirrorRuleValidationCode::InvalidTargetUrl,
+                format!("Mirror rule `{rule_id}` does not exist."),
+                rule_id,
+            ));
+        };
+        let rule = self.runtime.resolve_mirror_rule_from_view(view);
+        self.preview_mirror_rewrite(&rule, sample_url)
+    }
+
+    /// 从当前草稿中移除指定 ID 的镜像规则并写入撤销槽位（供设置页提供防误删撤销）。
+    pub fn remove_mirror_rule(
+        &self,
+        rule_id: &str,
+        settings: &mut SettingsState,
+    ) -> Option<DeletedMirrorRuleSnapshot> {
+        let idx = settings
+            .network
+            .mirror_rules
+            .iter()
+            .position(|r| r.id == rule_id)?;
+        let view = settings.network.mirror_rules.remove(idx);
+        let rule = self.runtime.resolve_mirror_rule_from_view(&view);
+        let snapshot = DeletedMirrorRuleSnapshot {
+            rule,
+            original_index: idx,
+        };
+        {
+            let mut guard = self
+                .runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.rule_mode_overrides.remove(rule_id);
+            guard.last_deleted_mirror = Some(snapshot.clone());
+        }
+        resequence_mirror_view_priorities(&mut settings.network.mirror_rules);
+        settings.network.is_dirty = true;
+        Some(snapshot)
+    }
+
+    /// 撤销最近一次删除的镜像规则，将其恢复至原始索引位置并重新编号优先级。
+    pub fn undo_remove_mirror_rule(&self, settings: &mut SettingsState) -> Option<UrlMirrorRule> {
+        let snapshot = {
+            let mut guard = self
+                .runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.last_deleted_mirror.take()?
+        };
+        {
+            let mut guard = self
+                .runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard
+                .rule_mode_overrides
+                .insert(snapshot.rule.id.clone(), snapshot.rule.mode);
+        }
+        let insert_idx = snapshot
+            .original_index
+            .min(settings.network.mirror_rules.len());
+        settings
+            .network
+            .mirror_rules
+            .insert(insert_idx, rule_to_mirror_view(&snapshot.rule));
+        resequence_mirror_view_priorities(&mut settings.network.mirror_rules);
+        settings.network.is_dirty = true;
+        Some(snapshot.rule)
+    }
+
+    /// 查询当前是否存在可撤销恢复的最近删除镜像规则快照。
+    #[must_use]
+    pub fn last_deleted_mirror_rule(&self) -> Option<DeletedMirrorRuleSnapshot> {
+        let guard = self
+            .runtime
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.last_deleted_mirror.clone()
+    }
+
     /// 统一处理全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 事件。
     pub fn handle_event(
         &self,
@@ -2311,6 +2714,89 @@ fn map_probe_result(result: &MirrorProbeResult) -> MirrorProbeStatus {
                 .clone()
                 .unwrap_or_else(|| String::from("unreachable")),
         }
+    }
+}
+
+fn collect_rule_mode_map(rules: &[UrlMirrorRule]) -> BTreeMap<String, MirrorRuleMode> {
+    rules
+        .iter()
+        .map(|rule| (rule.id.clone(), rule.mode))
+        .collect()
+}
+
+fn apply_rule_mode_overrides(
+    rules: &mut [UrlMirrorRule],
+    overrides: &BTreeMap<String, MirrorRuleMode>,
+) {
+    for rule in rules {
+        if let Some(&mode) = overrides.get(&rule.id) {
+            rule.mode = mode;
+        }
+    }
+}
+
+fn rule_to_mirror_view(rule: &UrlMirrorRule) -> MirrorRuleView {
+    MirrorRuleView {
+        id: rule.id.clone(),
+        name: rule.name.clone(),
+        enabled: rule.enabled,
+        source_hosts: rule.match_patterns.clone(),
+        mode: match rule.mode {
+            MirrorRuleMode::PrefixWrap => MirrorRewriteMode::PrefixWrap,
+            MirrorRuleMode::HostReplace | MirrorRuleMode::PathTemplate => {
+                MirrorRewriteMode::HostReplace
+            }
+        },
+        target: rule.target.clone(),
+        priority: u32::try_from(rule.priority).unwrap_or(0),
+        bypass_proxy: rule.bypass_proxy,
+        fallback_to_origin: rule.fallback_to_origin,
+        builtin: rule.is_builtin_github_mirror(),
+        probe_status: match rule.last_latency_ms {
+            Some(latency_ms) => MirrorProbeStatus::Reachable {
+                latency_ms: u32::try_from(latency_ms).unwrap_or(u32::MAX),
+            },
+            None => MirrorProbeStatus::Idle,
+        },
+    }
+}
+
+fn mirror_view_to_rule(
+    view: &MirrorRuleView,
+    override_mode: Option<MirrorRuleMode>,
+) -> UrlMirrorRule {
+    let mode = override_mode.unwrap_or(match view.mode {
+        MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
+        MirrorRewriteMode::HostReplace => MirrorRuleMode::HostReplace,
+    });
+    UrlMirrorRule {
+        id: view.id.clone(),
+        name: view.name.clone(),
+        enabled: view.enabled,
+        match_patterns: view.source_hosts.clone(),
+        mode,
+        target: view.target.clone(),
+        priority: i32::try_from(view.priority).unwrap_or(i32::MAX),
+        bypass_proxy: view.bypass_proxy,
+        fallback_to_origin: view.fallback_to_origin,
+        last_latency_ms: match view.probe_status {
+            MirrorProbeStatus::Reachable { latency_ms } => Some(u64::from(latency_ms)),
+            _ => None,
+        },
+        builtin: view.builtin,
+    }
+}
+
+fn next_rule_priority(rules: &[MirrorRuleView]) -> i32 {
+    let max_priority = rules.iter().map(|r| r.priority).max().unwrap_or(0);
+    i32::try_from(max_priority.saturating_add(10)).unwrap_or(i32::MAX)
+}
+
+fn resequence_mirror_view_priorities(rules: &mut [MirrorRuleView]) {
+    for (idx, rule) in rules.iter_mut().enumerate() {
+        rule.priority = u32::try_from(idx.saturating_add(1))
+            .unwrap_or(u32::MAX)
+            .saturating_mul(10);
     }
 }
 

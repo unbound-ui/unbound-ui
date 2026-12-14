@@ -23,7 +23,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{UpdaterError, UpdaterResult};
-use crate::network::mirror::{MirrorRoutingMode, UrlMirrorRule};
+use crate::network::mirror::{MirrorRoutingMode, MirrorRuleValidationError, UrlMirrorRule};
 use crate::network::proxy::NetworkProxyConfig;
 use crate::network::remote_mirrors::SignedMirrorCatalog;
 
@@ -353,7 +353,19 @@ impl SharedNetworkProfile {
         }
     }
 
-    /// 校验网络档案版本号与代理配置合法性。
+    /// 批量校验档案中所有镜像规则并返回 `(rule_id, error)` 列表（供设置界面逐条高亮错误）。
+    #[must_use]
+    pub fn validate_mirror_rules(&self) -> Vec<(String, MirrorRuleValidationError)> {
+        let mut errors = Vec::new();
+        for rule in &self.mirror_rules {
+            if let Err(err) = rule.validate_for_save() {
+                errors.push((rule.id.clone(), err));
+            }
+        }
+        errors
+    }
+
+    /// 校验网络档案版本号、代理配置与全部镜像规则合法性。
     pub fn validate(&self) -> UpdaterResult<()> {
         if self.schema_version < NETWORK_PROFILE_SCHEMA_VERSION_V1
             || self.schema_version > NETWORK_PROFILE_SCHEMA_VERSION
@@ -363,7 +375,16 @@ impl SharedNetworkProfile {
                 self.schema_version
             )));
         }
-        self.proxy.validate()
+        self.proxy.validate()?;
+        for rule in &self.mirror_rules {
+            if let Err(err) = rule.validate_for_save() {
+                return Err(UpdaterError::InvalidConfig(format!(
+                    "invalid mirror rule `{}`: {}",
+                    rule.id, err
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1130,5 +1151,79 @@ mirror_rules = []
         let mut older = catalog.clone();
         older.revision = 2;
         assert!(profile.apply_signed_mirror_catalog(&older).is_err());
+    }
+
+    #[test]
+    fn profile_validate_rejects_invalid_enabled_mirror_rules_and_allows_disabled_skeletons() {
+        // 1. 已禁用的空白骨架规则允许保存
+        let mut skeleton_profile = SharedNetworkProfile::default();
+        skeleton_profile
+            .mirror_rules
+            .extend(UrlMirrorRule::common_source_skeletons());
+        assert!(skeleton_profile.validate().is_ok());
+        assert!(skeleton_profile.validate_mirror_rules().is_empty());
+
+        // 2. 启用且目标为空的规则必须被拦截
+        let mut empty_target_profile = SharedNetworkProfile::default();
+        empty_target_profile.mirror_rules.push(UrlMirrorRule {
+            id: String::from("bad-empty"),
+            name: String::from("Empty Target"),
+            enabled: true,
+            mode: MirrorRuleMode::PrefixWrap,
+            match_patterns: vec![String::from("github.com")],
+            target: String::new(),
+            priority: 100,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        });
+        let err = empty_target_profile.validate().unwrap_err();
+        assert!(err.to_string().contains("bad-empty"));
+
+        // 3. 非法 PathTemplate 占位符必须被拦截
+        let mut bad_template_profile = SharedNetworkProfile::default();
+        bad_template_profile.mirror_rules.push(UrlMirrorRule {
+            id: String::from("bad-tpl"),
+            name: String::from("Bad Template"),
+            enabled: true,
+            mode: MirrorRuleMode::PathTemplate,
+            match_patterns: vec![String::from("crates.io")],
+            target: String::from("https://rsproxy.cn/{unknown_var}"),
+            priority: 100,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        });
+        let errs = bad_template_profile.validate_mirror_rules();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].0, "bad-tpl");
+        assert!(bad_template_profile.validate().is_err());
+
+        // 4. 合法 PathTemplate 规则完整支持 TOML / JSON 往返持久化
+        let mut valid_tpl_profile = SharedNetworkProfile::default();
+        valid_tpl_profile.mirror_rules.push(UrlMirrorRule {
+            id: String::from("crates-tpl"),
+            name: String::from("Crates Template"),
+            enabled: true,
+            mode: MirrorRuleMode::PathTemplate,
+            match_patterns: vec![String::from("crates.io")],
+            target: String::from("https://rsproxy.cn{path}?{query}"),
+            priority: 90,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        });
+        let toml_text = valid_tpl_profile.to_toml_persisted().unwrap();
+        let reparsed = SharedNetworkProfile::from_toml_str(&toml_text).unwrap();
+        let found = reparsed
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == "crates-tpl")
+            .unwrap();
+        assert_eq!(found.mode, MirrorRuleMode::PathTemplate);
+        assert_eq!(found.target, "https://rsproxy.cn{path}?{query}");
     }
 }
