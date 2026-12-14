@@ -1200,13 +1200,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 builtin_item(
                     module,
                     "appearance.animations",
-                    five_locale(
-                        "Animations",
-                        "动画",
-                        "動畫",
-                        "アニメーション",
-                        "애니메이션",
-                    ),
+                    five_locale("Animations", "动画", "動畫", "アニメーション", "애니메이션"),
                     five_locale(
                         "Control global animations, speed, reduced motion, and per-category motion policies",
                         "控制全局动画总开关、默认速率、减弱动态效果及四分类动效策略",
@@ -1214,13 +1208,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                         "全体のアニメーション、速度、視差効果低減およびカテゴリ別モーションを制御します",
                         "전역 애니메이션, 속도, 동작 줄이기 및 카테고리별 모션 정책을 제어합니다",
                     ),
-                    &[
-                        "animations",
-                        "motion",
-                        "动画",
-                        "动效",
-                        "过渡",
-                    ],
+                    &["animations", "motion", "动画", "动效", "过渡"],
                 ),
                 builtin_item(
                     module,

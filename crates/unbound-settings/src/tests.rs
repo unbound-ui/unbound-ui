@@ -543,7 +543,11 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     );
     assert!((ctx.ui_scale - 1.25).abs() < 1e-4);
     assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
-    assert!(!ctx.motion_policy().category(unbound_anim::MotionCategory::Scrolling).enabled);
+    assert!(
+        !ctx.motion_policy()
+            .category(unbound_anim::MotionCategory::Scrolling)
+            .enabled
+    );
 
     // 只读 OS 透明策略关闭时，窗口后景自动降级为 None，但不改写已保存的 surface_style 与 backdrop 偏好。
     ctx.set_transparency_enabled(false);
@@ -4084,7 +4088,11 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
         (Locale::ZhCn, "应用主题", "appearance.theme"),
         (Locale::ZhTw, "視窗背景材質", "appearance.backdrop"),
         (Locale::JaJp, "アクセントカラー", "appearance.accent"),
-        (Locale::KoKr, "부드러운 스크롤", "appearance.animations.scrolling"),
+        (
+            Locale::KoKr,
+            "부드러운 스크롤",
+            "appearance.animations.scrolling",
+        ),
     ];
     for (locale, query, expected_item) in five_locale_queries {
         let hits = SettingsSearchIndex::search(&default_registry, query, locale, 10);
@@ -5983,7 +5991,11 @@ fn appearance_animations_search_routes_expands_and_highlights() {
             Locale::EnUs,
             "appearance.animations.surface_fade",
         ),
-        ("显隐与材质", Locale::ZhCn, "appearance.animations.surface_fade"),
+        (
+            "显隐与材质",
+            Locale::ZhCn,
+            "appearance.animations.surface_fade",
+        ),
         (
             "smooth scrolling",
             Locale::EnUs,

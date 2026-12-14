@@ -4689,7 +4689,6 @@ fn render_appearance_module(
         );
     });
 
-
     hooks.render_slot(
         col,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Appearance),
