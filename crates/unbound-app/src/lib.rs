@@ -319,12 +319,6 @@ pub use persistence::{
     PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     clamp_popup_size_to_bounds,
 };
-pub use resizable_popup::{
-    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
-    compute_resized_size,
-};
 pub use render_capture_store::{
     ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
     DEFAULT_CAPTURE_TIMEOUT_MS, DEFAULT_TTL_SECS, MAX_BYTES as RENDER_CAPTURE_MAX_BYTES,
@@ -332,6 +326,12 @@ pub use render_capture_store::{
     RenderCaptureError, RenderCaptureRequest, RenderCaptureStore, StoredRenderCapture,
     WindowRenderability, default_private_capture_dir, default_private_vram_export_dir,
     is_include_devtools_allowed,
+};
+pub use resizable_popup::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    compute_resized_size,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
