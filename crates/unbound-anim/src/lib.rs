@@ -827,7 +827,7 @@ mod tests {
             }
             assert!(
                 s.is_settled(),
-                "大坐标目标 {target} 的弹簧必须在合理帧数内收敛，实际 value={}, velocity={}",
+                "spring for large target {target} must settle within frame budget, got value={}, velocity={}",
                 s.value,
                 s.velocity
             );
