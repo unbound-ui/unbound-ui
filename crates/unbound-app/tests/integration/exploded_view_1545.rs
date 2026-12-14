@@ -949,7 +949,7 @@ fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
         chunk_id: [0, 0],
         local_pos: [0.0, 0.0],
         size: [100.0, 100.0],
-        corner_radii: [0; 2],
+        corner_radii: [0; 4],
         border_width: 0,
         shadow_blur: 0,
         transform_idx: 0,

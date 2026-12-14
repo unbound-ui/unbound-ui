@@ -288,7 +288,7 @@ impl Router {
             let host_pt = stack
                 .first()
                 .map(|hit| hit.plane.window_pos)
-                .or_else(|| self.exploded_last_host_position)
+                .or(self.exploded_last_host_position)
                 .unwrap_or(point);
             self.exploded_last_host_position = Some(host_pt);
             self.pointer.on_move(host_pt);
