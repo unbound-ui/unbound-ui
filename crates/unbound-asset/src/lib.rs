@@ -31,8 +31,8 @@ pub use compressed::{
     AtlasAllocation, AtlasPageId, BC7_ATLAS_PAGE_BYTES, BC7_ATLAS_PAGE_SIZE, BC7_BLOCK_BYTES,
     BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK_BLOCK, CompressedAtlasUploadBatch,
     CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
-    CompressedTextureRoute, CompressedUploadQueue, DEFAULT_COMPRESSED_ATLAS_THRESHOLD,
-    DEFAULT_SHELF_HEIGHT_TIERS, PendingCompressedUpload, TieredShelfMultiPageAllocator,
+    CompressedTextureRoute, CompressedUploadQueue, DEFAULT_COLUMN_WIDTHS,
+    DEFAULT_COMPRESSED_ATLAS_THRESHOLD, HybridMultiPageAtlasAllocator, PendingCompressedUpload,
     UploadPacingBudget, bc7_solid_mode6_block, decode_bc7_to_rgba8_fallback,
     route_compressed_texture,
 };
