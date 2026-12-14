@@ -1165,24 +1165,11 @@ impl Inspector {
                     if let Some(gap) = missing_a11y_gap {
                         violation_keys.insert(key);
                         a11y_gap_violations.push(ViolationEntry {
-                        node_key: key,
-                        rule: "a11y_missing_semantics".to_owned(),
-                        message: match gap {
-                            A11yGapKind::Interactive => {
-                                "Interactive node has no A11yNode; declare via container_semantic() or declare_semantics()."
-                                    .to_owned()
-                            }
-                            A11yGapKind::Focusable => {
-                                "Focusable node has no A11yNode; declare via container_semantic() or declare_semantics()."
-                                    .to_owned()
-                            }
-                            A11yGapKind::InteractiveAndFocusable => {
-                                "Interactive & focusable node has no A11yNode; declare via container_semantic() or declare_semantics()."
-                                    .to_owned()
-                            }
-                        },
-                        rect: data.world_rect,
-                    });
+                            node_key: key,
+                            rule: RULE_A11Y_MISSING_SEMANTICS.to_owned(),
+                            message: a11y_gap_message(gap).to_owned(),
+                            rect: data.world_rect,
+                        });
                     }
 
                     nodes.push(DevToolsNodeItem {
@@ -2059,6 +2046,24 @@ fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
     }
 }
 
+/// 缺失无障碍语义诊断的统一规则名（与 DevTools 布局诊断面板及控制面 `/inspect` 共用）。
+pub(crate) const RULE_A11Y_MISSING_SEMANTICS: &str = "a11y_missing_semantics";
+
+/// 将 [`A11yGapKind`] 格式化为统一的诊断说明文本。
+fn a11y_gap_message(gap: A11yGapKind) -> &'static str {
+    match gap {
+        A11yGapKind::Interactive => {
+            "Interactive node has no A11yNode; declare via container_semantic() or declare_semantics()."
+        }
+        A11yGapKind::Focusable => {
+            "Focusable node has no A11yNode; declare via container_semantic() or declare_semantics()."
+        }
+        A11yGapKind::InteractiveAndFocusable => {
+            "Interactive & focusable node has no A11yNode; declare via container_semantic() or declare_semantics()."
+        }
+    }
+}
+
 /// 检测节点是否具备可交互或可聚焦标志（用于在缺失语义节点时向 DevTools 输出缺口诊断，严禁伪造空壳节点）。
 fn detect_missing_a11y_gap(desc: &RawNodeDesc) -> Option<A11yGapKind> {
     let interactive = desc.has(NodeFlags::INTERACTIVE);
@@ -2314,6 +2319,87 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     }
 
     Frame::from_nodes(Rect::new(0.0, 0.0, viewport.x, viewport.y), nodes)
+}
+
+/// 扫描实时世界树与 `Semantics`，收集所有可见且缺失 `A11yNode` 的交互/可聚焦节点诊断。
+///
+/// 与 DevTools 面板复用同一套 [`detect_missing_a11y_gap`] 判定与 `capture_frame` 键/路径口径，
+/// 确保 `GET /inspect`、`ctl inspect --json`、MCP `inspect` 与 DevTools 布局诊断 100% 同构。
+#[must_use]
+pub(crate) fn collect_a11y_gap_diagnostics(
+    world: &UiWorld,
+    semantics: &Semantics,
+) -> Vec<crate::control_plane::InspectDiagnostic> {
+    let root = world.root();
+    let ids: Vec<NodeId> = world.walk(root).collect();
+
+    let mut keys: HashMap<NodeId, u64> = HashMap::with_capacity(ids.len());
+    let mut synthetic = 1u64 << 63;
+    for id in &ids {
+        let key = world.node(*id).desc.key;
+        let key = if key == 0 {
+            synthetic += 1;
+            synthetic
+        } else {
+            key
+        };
+        keys.insert(*id, key);
+    }
+
+    let mut paths: HashMap<NodeId, String> = HashMap::with_capacity(ids.len());
+    let mut chains: HashMap<NodeId, Vec<u64>> = HashMap::with_capacity(ids.len());
+    let mut diagnostics = Vec::new();
+
+    for id in ids {
+        let data = world.node(id);
+        let key = keys[&id];
+        let parent_path = if id == root {
+            String::new()
+        } else {
+            paths.get(&data.parent).cloned().unwrap_or_default()
+        };
+        let path = format!("{parent_path}/{:?}#{key}", data.tag());
+        paths.insert(id, path.clone());
+
+        let mut chain = if id == root {
+            Vec::with_capacity(1)
+        } else {
+            chains.get(&data.parent).cloned().unwrap_or_default()
+        };
+        chain.push(key);
+        chains.insert(id, chain.clone());
+
+        if is_devtools_key(key) {
+            continue;
+        }
+
+        let is_hidden = data.desc.has(NodeFlags::HIDDEN)
+            || data.desc.display_kind() == Display::None
+            || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
+        if is_hidden || semantics.get(key).is_some() {
+            continue;
+        }
+
+        if let Some(gap) = detect_missing_a11y_gap(&data.desc) {
+            let loc = SourceLoc::from_location(data.source);
+            diagnostics.push(crate::control_plane::InspectDiagnostic {
+                rule: RULE_A11Y_MISSING_SEMANTICS.to_owned(),
+                node: key,
+                source: format!("{}:{}", loc.file, loc.line),
+                path,
+                rect: [
+                    data.world_rect.origin.x,
+                    data.world_rect.origin.y,
+                    data.world_rect.origin.x + data.world_rect.size.x,
+                    data.world_rect.origin.y + data.world_rect.size.y,
+                ],
+                chain,
+                message: a11y_gap_message(gap).to_owned(),
+            });
+        }
+    }
+
+    diagnostics
 }
 
 /// 在排除 `DEBUG_LAYER` 与 DevTools 保留键热区后，按“应用热区栈优先、回退最深层世界节点”拾取页面节点。

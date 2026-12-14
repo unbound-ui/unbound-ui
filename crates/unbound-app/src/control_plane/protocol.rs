@@ -795,11 +795,11 @@ pub struct KeyOutcome {
     pub settled_frames: u32,
 }
 
-/// 单条无头布局几何断言违规诊断（`unbound-headless::Diagnostic` 的序列化投影）。
+/// 单条无头体检违规诊断（覆盖 `unbound-headless::Diagnostic` 几何规则与 `a11y_missing_semantics` 无障碍语义缺口）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectDiagnostic {
-    /// 触发的几何规则名称。
+    /// 触发的诊断规则名称（几何规则名或 `a11y_missing_semantics`）。
     pub rule: String,
     /// 违规节点键。
     pub node: u64,
@@ -833,7 +833,7 @@ pub struct InspectJson {
     pub tree: TreeSnapshot,
     /// 本次参与 7 条无头几何规则检查的布局节点总数。
     pub layout_nodes: usize,
-    /// 7 条纯函数几何规则是否全部通过（无违规）。
+    /// 7 条纯函数几何规则与无障碍语义缺口检查是否全部通过（无违规）。
     pub clean: bool,
     /// 几何体检耗时（微秒）。
     pub elapsed_us: u64,

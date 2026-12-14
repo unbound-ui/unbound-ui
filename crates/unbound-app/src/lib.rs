@@ -7743,6 +7743,7 @@ impl<'a> ViewBuilder<'a> {
         });
         let actual_key = self.world.get(node).map_or(key, |n| n.desc.key);
         if actual_key != 0 {
+            self.memo_cache.record_semantic_intent(actual_key, &intent);
             self.semantic_intents.insert(actual_key, intent);
         }
         node
@@ -7768,8 +7769,9 @@ impl<'a> ViewBuilder<'a> {
         });
         let actual_key = self.world.get(node).map_or(key, |n| n.desc.key);
         if actual_key != 0 {
-            self.semantic_intents
-                .insert(actual_key, SemanticIntent::new(role, label));
+            let intent = SemanticIntent::new(role, label);
+            self.memo_cache.record_semantic_intent(actual_key, &intent);
+            self.semantic_intents.insert(actual_key, intent);
         }
         node
     }
@@ -11568,7 +11570,9 @@ impl<'a> ViewBuilder<'a> {
             .justify(unbound_abi::Justify::FlexStart)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
             .flags(NodeFlags::INTERACTIVE);
-        self.container(scrim_key, scrim_desc, |overlay| {
+        let scrim_intent = SemanticIntent::new(Role::Button, "Dismiss navigation drawer")
+            .with_actions(A11yActions::single(A11yAction::Click));
+        self.container_semantic(scrim_key, scrim_desc, scrim_intent, |overlay| {
             let mut drawer_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(w))
@@ -11581,10 +11585,12 @@ impl<'a> ViewBuilder<'a> {
                 .stop_pointer_bubble();
             // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
             drawer_desc.shadow_blur = 24.0;
+            let drawer_intent =
+                SemanticIntent::new(Role::Dialog, "Navigation drawer").with_modal(true);
             overlay.focus_scope(
                 FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
                 |vb| {
-                    vb.container(drawer_key, drawer_desc, build);
+                    vb.container_semantic(drawer_key, drawer_desc, drawer_intent, build);
                 },
             );
         })
@@ -13062,10 +13068,12 @@ impl<'a> ViewBuilder<'a> {
         let is_hovered = self.ctx.hovered == Some(effective_key);
         let is_pressed = self.ctx.pressed == Some(effective_key);
 
-        self.declare_semantics(
-            raw_key,
-            SemanticIntent::new(Role::Tab, label.to_owned()).with_selected(selected),
-        );
+        let mut tab_actions = A11yActions::single(A11yAction::Click);
+        tab_actions.insert(A11yAction::Focus);
+        let nav_intent = SemanticIntent::new(Role::Tab, label.to_owned())
+            .with_selected(selected)
+            .with_focusable(true)
+            .with_actions(tab_actions);
 
         let mut item_desc = RawNodeDesc::container()
             .row()
@@ -13096,7 +13104,7 @@ impl<'a> ViewBuilder<'a> {
         };
         let display_label = self.elide_for_slot(label_slot_key, label, font_size, font_weight);
 
-        self.container(raw_key, item_desc, |ui| {
+        self.container_semantic(raw_key, item_desc, nav_intent, |ui| {
             // 左侧 3px × 16px 垂直指示条（未选中态透明占位以保持图标横坐标恒定）。
             let mut pill_desc = RawNodeDesc::container()
                 .width(Dim::px(
@@ -13180,11 +13188,14 @@ impl<'a> ViewBuilder<'a> {
         let is_hovered = self.ctx.hovered == Some(effective_key);
         let is_pressed = self.ctx.pressed == Some(effective_key);
 
-        let mut intent = SemanticIntent::new(Role::Button, title.to_owned());
+        let mut card_actions = A11yActions::single(A11yAction::Click);
+        card_actions.insert(A11yAction::Focus);
+        let mut intent = SemanticIntent::new(Role::Button, title.to_owned())
+            .with_focusable(true)
+            .with_actions(card_actions);
         if !subtitle.is_empty() {
             intent = intent.with_description(subtitle.to_owned());
         }
-        self.declare_semantics(raw_key, intent);
 
         let bg_token = if is_pressed {
             unbound_theme::Token::PRESSED
@@ -13217,7 +13228,7 @@ impl<'a> ViewBuilder<'a> {
         let display_subtitle =
             self.elide_for_slot(text_col_key, subtitle, subtitle_size, subtitle_weight);
 
-        self.container(raw_key, card_desc, |ui| {
+        self.container_semantic(raw_key, card_desc, intent, |ui| {
             if let Some(ic) = icon {
                 ui.shell_icon(
                     mix_key(raw_key, 0xd211_1c01),
@@ -14586,144 +14597,157 @@ impl<'a> ViewBuilder<'a> {
             let prev_z_base = self.z_base;
             self.key_scope = KeyScope::root();
             self.z_base = popup_z_u16;
+            let popup_label = if !desc.label.trim().is_empty() {
+                format!("{} options", desc.label.trim())
+            } else if !desc.placeholder.trim().is_empty() {
+                format!("{} options", desc.placeholder.trim())
+            } else {
+                "Select options".to_owned()
+            };
             let chrome_insert_idx = self.pending.len();
-            let popup_node = self.container(popup_key, popup_desc, |popup| {
-                let mut emit_options = |list_host: &mut Self| {
-                    for (idx, label) in desc.options.iter().enumerate() {
-                        let is_selected = current_selected == Some(idx);
-                        let is_disabled = desc.option_disabled(idx);
-                        let option_key = select_option_key(select_key, idx);
-                        option_keys.push(option_key);
+            let popup_node = self.container_semantic(
+                popup_key,
+                popup_desc,
+                SemanticIntent::new(Role::ListBox, popup_label),
+                |popup| {
+                    let mut emit_options = |list_host: &mut Self| {
+                        for (idx, label) in desc.options.iter().enumerate() {
+                            let is_selected = current_selected == Some(idx);
+                            let is_disabled = desc.option_disabled(idx);
+                            let option_key = select_option_key(select_key, idx);
+                            option_keys.push(option_key);
 
-                        let tokens = if is_selected {
-                            unbound_widgets::ButtonTokens {
-                                fill: unbound_theme::Token::HOVER,
-                                fill_hover: unbound_theme::Token::HOVER,
-                                fill_pressed: unbound_theme::Token::PRESSED,
-                                fill_disabled: unbound_theme::Token::NONE,
-                                border: unbound_theme::Token::NONE,
-                                label: unbound_theme::Token::TEXT_PRIMARY,
-                                label_disabled: unbound_theme::Token::ON_DISABLED,
-                                focus_ring: unbound_theme::Token::NONE,
-                            }
-                        } else {
-                            unbound_widgets::ButtonTokens {
-                                fill: unbound_theme::Token::NONE,
-                                fill_hover: unbound_theme::Token::CONTROL_HOVER,
-                                fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
-                                fill_disabled: unbound_theme::Token::NONE,
-                                border: unbound_theme::Token::NONE,
-                                label: if is_disabled {
-                                    unbound_theme::Token::TEXT_DISABLED
-                                } else {
-                                    unbound_theme::Token::TEXT_PRIMARY
-                                },
-                                label_disabled: unbound_theme::Token::ON_DISABLED,
-                                focus_ring: unbound_theme::Token::NONE,
-                            }
-                        };
+                            let tokens = if is_selected {
+                                unbound_widgets::ButtonTokens {
+                                    fill: unbound_theme::Token::HOVER,
+                                    fill_hover: unbound_theme::Token::HOVER,
+                                    fill_pressed: unbound_theme::Token::PRESSED,
+                                    fill_disabled: unbound_theme::Token::NONE,
+                                    border: unbound_theme::Token::NONE,
+                                    label: unbound_theme::Token::TEXT_PRIMARY,
+                                    label_disabled: unbound_theme::Token::ON_DISABLED,
+                                    focus_ring: unbound_theme::Token::NONE,
+                                }
+                            } else {
+                                unbound_widgets::ButtonTokens {
+                                    fill: unbound_theme::Token::NONE,
+                                    fill_hover: unbound_theme::Token::CONTROL_HOVER,
+                                    fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
+                                    fill_disabled: unbound_theme::Token::NONE,
+                                    border: unbound_theme::Token::NONE,
+                                    label: if is_disabled {
+                                        unbound_theme::Token::TEXT_DISABLED
+                                    } else {
+                                        unbound_theme::Token::TEXT_PRIMARY
+                                    },
+                                    label_disabled: unbound_theme::Token::ON_DISABLED,
+                                    focus_ring: unbound_theme::Token::NONE,
+                                }
+                            };
 
-                        let mut btn = ButtonDesc::label(label)
-                            .variant(unbound_widgets::ButtonVariant::Subtle)
-                            .left_align()
-                            .selected(is_selected)
-                            .with_font_size(14.0)
-                            .with_label_inset(unbound_widgets::select::SELECT_TEXT_INSET)
-                            .with_tokens(tokens);
-                        btn.radius = 4.0;
-                        btn.shadow = 0.0;
+                            let mut btn = ButtonDesc::label(label)
+                                .variant(unbound_widgets::ButtonVariant::Subtle)
+                                .left_align()
+                                .selected(is_selected)
+                                .with_font_size(14.0)
+                                .with_label_inset(unbound_widgets::select::SELECT_TEXT_INSET)
+                                .with_tokens(tokens);
+                            btn.radius = 4.0;
+                            btn.shadow = 0.0;
 
-                        list_host.declare_semantics(
-                            option_key,
-                            SemanticIntent::new(Role::ListBoxOption, label.clone())
-                                .with_selected(is_selected),
-                        );
-
-                        let mut row_desc = RawNodeDesc::container().column();
-                        row_desc.width = Dim::percent(100.0);
-                        row_desc.height = Dim::px(unbound_widgets::select::SELECT_ROW_HEIGHT);
-                        row_desc.padding = unbound_abi::Edges::ltrb(
-                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
-                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
-                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
-                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
-                        );
-                        row_desc.flex_shrink = 0.0;
-                        let item_box_key = mix_key(popup_key, (idx as u64) + 1);
-                        list_host.container(item_box_key, row_desc, |row| {
-                            let mut item_layout = RawNodeDesc::container();
-                            item_layout.width = Dim::percent(100.0);
-                            item_layout.height = Dim::px(
-                                unbound_widgets::select::SELECT_ROW_HEIGHT
-                                    - 2.0 * unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                            list_host.declare_semantics(
+                                option_key,
+                                SemanticIntent::new(Role::ListBoxOption, label.clone())
+                                    .with_selected(is_selected),
                             );
-                            row.add_with_layout(option_key, item_layout, btn);
-                        });
-                    }
-                };
 
-                if needs_scroll {
-                    let scroll_key = mix_key(popup_key, 0x5343_524C);
-                    let scroll_desc = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::percent(100.0))
-                        .height(Dim::percent(100.0))
-                        .gap(0.0)
-                        .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-                    let (effective_scroll_key, scroll_node) = popup.reconcile_node(
-                        scroll_key,
-                        scroll_desc,
-                        core::panic::Location::caller(),
-                    );
-                    let parent_saved = core::mem::replace(&mut popup.parent, scroll_node);
-                    let mut inner_desc = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::percent(100.0))
-                        .gap(0.0);
-                    inner_desc.flex_shrink = 0.0;
-                    let content_key = effective_scroll_key
-                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                        .wrapping_add(17);
-                    let (_, content_node) = popup.reconcile_node(
-                        content_key,
-                        inner_desc,
-                        core::panic::Location::caller(),
-                    );
-                    popup.pending.push(PendingWidget {
-                        key: effective_scroll_key,
-                        node: scroll_node,
-                        spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
-                            scroll_key: effective_scroll_key,
-                            content_node,
-                            axis: unbound_widgets::ScrollAxis::Vertical,
-                            scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
-                            scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
-                            persistence: unbound_widgets::ScrollPersistence::Ephemeral,
-                            viewport_depth_z: (80u16.saturating_add(popup.depth.saturating_mul(6)))
-                                .min(480),
-                            scrollbar_host_rect: None,
-                            scrollbar_host_node: None,
-                        })),
-                        z_base: popup_z_u16,
-                    });
-                    popup.parent = content_node;
-                    let prev_depth = popup.depth;
-                    popup.depth = popup.depth.saturating_add(1);
-                    emit_options(popup);
-                    popup.depth = prev_depth;
-                    popup.pending.push(PendingWidget {
-                        key: effective_scroll_key
+                            let mut row_desc = RawNodeDesc::container().column();
+                            row_desc.width = Dim::percent(100.0);
+                            row_desc.height = Dim::px(unbound_widgets::select::SELECT_ROW_HEIGHT);
+                            row_desc.padding = unbound_abi::Edges::ltrb(
+                                unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
+                                unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                                unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
+                                unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                            );
+                            row_desc.flex_shrink = 0.0;
+                            let item_box_key = mix_key(popup_key, (idx as u64) + 1);
+                            list_host.container(item_box_key, row_desc, |row| {
+                                let mut item_layout = RawNodeDesc::container();
+                                item_layout.width = Dim::percent(100.0);
+                                item_layout.height = Dim::px(
+                                    unbound_widgets::select::SELECT_ROW_HEIGHT
+                                        - 2.0 * unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                                );
+                                row.add_with_layout(option_key, item_layout, btn);
+                            });
+                        }
+                    };
+
+                    if needs_scroll {
+                        let scroll_key = mix_key(popup_key, 0x5343_524C);
+                        let scroll_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::percent(100.0))
+                            .gap(0.0)
+                            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                        let (effective_scroll_key, scroll_node) = popup.reconcile_node(
+                            scroll_key,
+                            scroll_desc,
+                            core::panic::Location::caller(),
+                        );
+                        let parent_saved = core::mem::replace(&mut popup.parent, scroll_node);
+                        let mut inner_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .gap(0.0);
+                        inner_desc.flex_shrink = 0.0;
+                        let content_key = effective_scroll_key
                             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                            .wrapping_add(18),
-                        node: scroll_node,
-                        spec: WidgetSpec::ScrollScopeEnd,
-                        z_base: popup_z_u16,
-                    });
-                    popup.parent = parent_saved;
-                } else {
-                    emit_options(popup);
-                }
-            });
+                            .wrapping_add(17);
+                        let (_, content_node) = popup.reconcile_node(
+                            content_key,
+                            inner_desc,
+                            core::panic::Location::caller(),
+                        );
+                        popup.pending.push(PendingWidget {
+                            key: effective_scroll_key,
+                            node: scroll_node,
+                            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
+                                scroll_key: effective_scroll_key,
+                                content_node,
+                                axis: unbound_widgets::ScrollAxis::Vertical,
+                                scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
+                                scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+                                persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+                                viewport_depth_z: (80u16
+                                    .saturating_add(popup.depth.saturating_mul(6)))
+                                .min(480),
+                                scrollbar_host_rect: None,
+                                scrollbar_host_node: None,
+                            })),
+                            z_base: popup_z_u16,
+                        });
+                        popup.parent = content_node;
+                        let prev_depth = popup.depth;
+                        popup.depth = popup.depth.saturating_add(1);
+                        emit_options(popup);
+                        popup.depth = prev_depth;
+                        popup.pending.push(PendingWidget {
+                            key: effective_scroll_key
+                                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                                .wrapping_add(18),
+                            node: scroll_node,
+                            spec: WidgetSpec::ScrollScopeEnd,
+                            z_base: popup_z_u16,
+                        });
+                        popup.parent = parent_saved;
+                    } else {
+                        emit_options(popup);
+                    }
+                },
+            );
             let popup_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, popup_z_u16)
                 .with_node(popup_key)
                 .with_radius(radius)
@@ -19119,6 +19143,12 @@ impl<A: Application> AppRuntime<A> {
         let frame = inspector::capture_frame(&self.world, self.ctx.viewport);
         let report = unbound_headless::Harness::run(&frame);
         (frame, report)
+    }
+
+    /// 按需扫描当前帧布局树与语义树，返回所有缺失 `A11yNode` 的可见交互/可聚焦节点诊断。
+    #[must_use]
+    pub(crate) fn inspect_a11y_gaps(&self) -> Vec<control_plane::InspectDiagnostic> {
+        inspector::collect_a11y_gap_diagnostics(&self.world, self.semantics())
     }
 
     /// 可变访问应用上下文。

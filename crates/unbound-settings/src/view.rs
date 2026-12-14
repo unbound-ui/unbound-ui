@@ -10,7 +10,7 @@
 //!   [`SettingsEvent`]，并直接交由 [`super::event::apply_event`] 更新状态。
 
 use accesskit::Role;
-use unbound_a11y::{A11yNode, SemanticIntent};
+use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
 use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_asset::AssetId;
 use unbound_gpu::data::{
@@ -3528,11 +3528,9 @@ pub fn render_theme_preview_card_selector(
                     let is_hovered = ui.ctx.hovered == Some(card_key);
                     let is_pressed = ui.ctx.pressed == Some(card_key);
                     ui.bind_action(card_key, SettingsEvent::ThemeChanged(pref));
-                    ui.declare_semantics(
-                        card_key,
-                        SemanticIntent::new(Role::RadioButton, label.to_owned())
-                            .with_selected(selected),
-                    );
+                    let card_intent = SemanticIntent::new(Role::RadioButton, label.to_owned())
+                        .with_selected(selected)
+                        .with_actions(A11yActions::single(A11yAction::Click));
 
                     let fill_token = if selected {
                         Token::PRIMARY_SOFT
@@ -3561,7 +3559,7 @@ pub fn render_theme_preview_card_selector(
                     card_desc.max_width = Dim::percent(100.0);
                     card_desc.flex_shrink = 0.0;
 
-                    ui.container(card_key, card_desc, |card| {
+                    ui.container_semantic(card_key, card_desc, card_intent, |card| {
                         let mut preview_layout = RawNodeDesc::container().pointer_through();
                         preview_layout.width = Dim::px(168.0);
                         preview_layout.height = Dim::px(96.0);

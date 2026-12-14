@@ -1339,10 +1339,9 @@ fn execute_bridge_command<'h, A: Application>(
             }
             let (_frame, report) = runtime.inspect_geometry();
             let layout_nodes = report.nodes;
-            let clean = report.is_clean();
             let elapsed_us = report.elapsed_us() as u64;
             let tree = snapshot_tree(runtime.semantics());
-            let diagnostics = report
+            let mut diagnostics: Vec<InspectDiagnostic> = report
                 .diagnostics
                 .into_iter()
                 .map(|diag| InspectDiagnostic {
@@ -1360,6 +1359,9 @@ fn execute_bridge_command<'h, A: Application>(
                     message: diag.message,
                 })
                 .collect();
+            diagnostics.extend(runtime.inspect_a11y_gaps());
+            diagnostics.sort_by(|a, b| a.rule.cmp(&b.rule).then_with(|| a.node.cmp(&b.node)));
+            let clean = diagnostics.is_empty();
             let vp = runtime.context().viewport;
             let phys = runtime.context().physical_viewport();
             BridgeResponse::Inspect(InspectJson {
