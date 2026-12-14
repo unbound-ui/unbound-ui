@@ -7445,7 +7445,10 @@ fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayo
 
 /// 构造更新提示徽标的悬停 Tooltip 文案：版本标签与徽标状态同源头（更新运行时快照），
 /// 避免「圆点已亮但 Tooltip 还是通用文案」的时序窗口。
-fn shell_update_badge_tooltip_text(updater: &crate::updater::ShowcaseUpdater, state: &GalleryState) -> String {
+fn shell_update_badge_tooltip_text(
+    updater: &crate::updater::ShowcaseUpdater,
+    state: &GalleryState,
+) -> String {
     let version_tag = updater.available_version_tag();
     crate::updater::update_hint_tooltip_text(
         version_tag.as_deref(),
