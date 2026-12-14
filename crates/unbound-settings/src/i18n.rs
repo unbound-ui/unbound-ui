@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use unbound_app::i18n::Locale;
+use unbound_widgets::reorder::ReorderMenuLabels;
 
 /// 纯数据多语种本地化文本值类型（必含英文回退，支持按 [`Locale`] 与自定义 BCP-47 标签扩展）。
 ///
@@ -719,6 +720,30 @@ pub struct SettingsStrings {
     pub prompts_devtools_disabled: &'static str,
     /// 分节 2：UI 调试工具快捷打开按钮标签。
     pub prompts_devtools_btn_open: &'static str,
+
+    // ── 侧栏排序右键菜单与自定义分组文案（ADR-0121） ──
+    /// 侧栏右键菜单：在上方插入分隔线。
+    pub sidebar_reorder_insert_sep_above: &'static str,
+    /// 侧栏右键菜单：在下方插入分隔线。
+    pub sidebar_reorder_insert_sep_below: &'static str,
+    /// 侧栏右键菜单：移入新建分组。
+    pub sidebar_reorder_move_into_new_group: &'static str,
+    /// 侧栏右键菜单：移出分组。
+    pub sidebar_reorder_remove_from_group: &'static str,
+    /// 侧栏右键菜单：新建分组。
+    pub sidebar_reorder_new_group: &'static str,
+    /// 侧栏右键菜单：新增分隔线。
+    pub sidebar_reorder_add_sep: &'static str,
+    /// 侧栏右键菜单：重命名分组。
+    pub sidebar_reorder_rename_group: &'static str,
+    /// 侧栏右键菜单：解散分组。
+    pub sidebar_reorder_ungroup: &'static str,
+    /// 侧栏右键菜单：删除分隔线。
+    pub sidebar_reorder_delete_sep: &'static str,
+    /// 侧栏右键菜单：恢复默认排序。
+    pub sidebar_reorder_reset_default: &'static str,
+    /// 新建用户分组及空标题回退默认名称。
+    pub sidebar_reorder_default_group_title: &'static str,
 }
 
 impl SettingsStrings {
@@ -1007,6 +1032,17 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "Hotkey only (F12)",
         prompts_devtools_disabled: "Disabled",
         prompts_devtools_btn_open: "Open (F12)",
+        sidebar_reorder_insert_sep_above: "Insert Separator Above",
+        sidebar_reorder_insert_sep_below: "Insert Separator Below",
+        sidebar_reorder_move_into_new_group: "Move to New Group",
+        sidebar_reorder_remove_from_group: "Remove from Group",
+        sidebar_reorder_new_group: "New Group",
+        sidebar_reorder_add_sep: "Add Separator",
+        sidebar_reorder_rename_group: "Rename Group",
+        sidebar_reorder_ungroup: "Ungroup",
+        sidebar_reorder_delete_sep: "Delete Separator",
+        sidebar_reorder_reset_default: "Reset to Default Order",
+        sidebar_reorder_default_group_title: "New Group",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -1294,6 +1330,17 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "仅热键启用 (F12)",
         prompts_devtools_disabled: "禁用",
         prompts_devtools_btn_open: "打开 (F12)",
+        sidebar_reorder_insert_sep_above: "在上方插入分隔线",
+        sidebar_reorder_insert_sep_below: "在下方插入分隔线",
+        sidebar_reorder_move_into_new_group: "移入新建分组",
+        sidebar_reorder_remove_from_group: "移出分组",
+        sidebar_reorder_new_group: "新建分组",
+        sidebar_reorder_add_sep: "新增分隔线",
+        sidebar_reorder_rename_group: "重命名分组",
+        sidebar_reorder_ungroup: "解散分组",
+        sidebar_reorder_delete_sep: "删除分隔线",
+        sidebar_reorder_reset_default: "恢复默认排序",
+        sidebar_reorder_default_group_title: "新建分组",
     };
 
     /// 繁体中文（`zh-TW`）静态文案表。
@@ -1581,6 +1628,17 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "僅快速鍵啟用 (F12)",
         prompts_devtools_disabled: "停用",
         prompts_devtools_btn_open: "開啟 (F12)",
+        sidebar_reorder_insert_sep_above: "在上方插入分隔線",
+        sidebar_reorder_insert_sep_below: "在下方插入分隔線",
+        sidebar_reorder_move_into_new_group: "移入新建群組",
+        sidebar_reorder_remove_from_group: "移出群組",
+        sidebar_reorder_new_group: "新建群組",
+        sidebar_reorder_add_sep: "新增分隔線",
+        sidebar_reorder_rename_group: "重新命名群組",
+        sidebar_reorder_ungroup: "解散群組",
+        sidebar_reorder_delete_sep: "刪除分隔線",
+        sidebar_reorder_reset_default: "還原預設排序",
+        sidebar_reorder_default_group_title: "新建群組",
     };
 
     /// 日语（`ja-JP`）静态文案表。
@@ -1868,6 +1926,17 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "ホットキーのみ (F12)",
         prompts_devtools_disabled: "無効",
         prompts_devtools_btn_open: "開く (F12)",
+        sidebar_reorder_insert_sep_above: "上に区切り線を挿入",
+        sidebar_reorder_insert_sep_below: "下に区切り線を挿入",
+        sidebar_reorder_move_into_new_group: "新しいグループに移動",
+        sidebar_reorder_remove_from_group: "グループから削除",
+        sidebar_reorder_new_group: "新しいグループ",
+        sidebar_reorder_add_sep: "区切り線を追加",
+        sidebar_reorder_rename_group: "グループ名を変更",
+        sidebar_reorder_ungroup: "グループを解除",
+        sidebar_reorder_delete_sep: "区切り線を削除",
+        sidebar_reorder_reset_default: "既定の順序に戻す",
+        sidebar_reorder_default_group_title: "新しいグループ",
     };
 
     /// 韩语（`ko-KR`）静态文案表。
@@ -2155,6 +2224,17 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "단축키만 사용 (F12)",
         prompts_devtools_disabled: "사용 안 함",
         prompts_devtools_btn_open: "열기 (F12)",
+        sidebar_reorder_insert_sep_above: "위에 구분선 삽입",
+        sidebar_reorder_insert_sep_below: "아래에 구분선 삽입",
+        sidebar_reorder_move_into_new_group: "새 그룹으로 이동",
+        sidebar_reorder_remove_from_group: "그룹에서 제거",
+        sidebar_reorder_new_group: "새 그룹",
+        sidebar_reorder_add_sep: "구분선 추가",
+        sidebar_reorder_rename_group: "그룹 이름 바꾸기",
+        sidebar_reorder_ungroup: "그룹 해제",
+        sidebar_reorder_delete_sep: "구분선 삭제",
+        sidebar_reorder_reset_default: "기본 순서로 복원",
+        sidebar_reorder_default_group_title: "새 그룹",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。
@@ -2166,6 +2246,24 @@ impl SettingsStrings {
             Locale::ZhTw => Self::ZH_TW,
             Locale::JaJp => Self::JA,
             Locale::KoKr => Self::KO,
+        }
+    }
+
+    /// 将当前语种的侧栏排序菜单与默认分组标题转换为 [`ReorderMenuLabels`]。
+    #[must_use]
+    pub fn reorder_menu_labels(&self) -> ReorderMenuLabels {
+        ReorderMenuLabels {
+            insert_separator_above: self.sidebar_reorder_insert_sep_above.to_owned(),
+            insert_separator_below: self.sidebar_reorder_insert_sep_below.to_owned(),
+            move_into_new_group: self.sidebar_reorder_move_into_new_group.to_owned(),
+            remove_from_group: self.sidebar_reorder_remove_from_group.to_owned(),
+            new_group: self.sidebar_reorder_new_group.to_owned(),
+            add_separator: self.sidebar_reorder_add_sep.to_owned(),
+            rename_group: self.sidebar_reorder_rename_group.to_owned(),
+            ungroup: self.sidebar_reorder_ungroup.to_owned(),
+            delete_separator: self.sidebar_reorder_delete_sep.to_owned(),
+            reset_to_default: self.sidebar_reorder_reset_default.to_owned(),
+            default_group_title: self.sidebar_reorder_default_group_title.to_owned(),
         }
     }
 }

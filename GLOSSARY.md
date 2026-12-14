@@ -1647,12 +1647,12 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 模块化设置侧栏分区与投影（ADR-0079）
 
 **三段式设置侧栏分区（`SettingsSidebarZone`）**：
-设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`）。
-*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、在界面文案中暴露“UI 框架自带”等工程术语
+设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0121 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsState`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
+*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsState` 或破坏注册表默认基线
 
 **单源侧栏投影（`SidebarProjection` / `SidebarEntry`）**：
-由 `SettingsRegistry::project_sidebar` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, Item}` 与固定 `footer_items`；它统一承担空区折叠、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
-*避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线或焦点跳过逻辑
+由 `SettingsRegistry::project_sidebar` / `project_sidebar_with_overlay` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, UserSeparator, CollapsibleGroup, Item}` 与固定 `footer_items`；无用户覆盖层时严格保持 ADR-0079 默认基线零视觉侵入，存在覆盖层时自动执行 1 层分组深度上限与无损调和、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
+*避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线、分组裁剪或焦点跳过逻辑
 
 ## 可缩放弹窗与四级 UI 状态作用域（ADR-0118 / Spec #1586）
 

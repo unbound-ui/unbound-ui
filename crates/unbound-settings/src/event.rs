@@ -22,6 +22,7 @@ use unbound_app::prompt_decisions::PromptSuppressionScope;
 use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
+use super::reorder::SettingsSidebarReorderState;
 use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, MirrorRuleView,
@@ -293,6 +294,8 @@ pub struct SettingsViewState {
     pub pending_mirror_focus_key: Option<u64>,
     /// 保存拦截或表单校验失败时的最近一次错误摘要（纯内存瞬态）。
     pub network_save_error: Option<String>,
+    /// 设置侧边栏与镜像规则列表的瞬态排序交互状态（拖拽预览、右键菜单、内联重命名）。
+    pub sidebar_reorder: SettingsSidebarReorderState,
 }
 
 impl Default for SettingsViewState {
@@ -354,6 +357,7 @@ impl Default for SettingsViewState {
             last_deleted_mirror_rule: None,
             pending_mirror_focus_key: None,
             network_save_error: None,
+            sidebar_reorder: SettingsSidebarReorderState::default(),
         }
     }
 }

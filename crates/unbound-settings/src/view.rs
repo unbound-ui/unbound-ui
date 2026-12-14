@@ -30,6 +30,7 @@ use unbound_theme::{
     step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{instance, outlined};
+use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
 use unbound_widgets::{
     AlertDesc, AlignX, AlignY, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
@@ -52,7 +53,7 @@ use unbound_app::settings::{
 };
 use unbound_app::{
     AppContext, AppKey, ContentPageSpec, ContentTransitionHostDesc, DevToolsPolicy, Modifiers,
-    ViewBuilder, const_fnv1a_hash, mix_key, win11_breadcrumb_segment_key,
+    UiStateScope, ViewBuilder, const_fnv1a_hash, mix_key, win11_breadcrumb_segment_key,
 };
 use unbound_world::NodeId;
 
@@ -66,6 +67,11 @@ use super::module::{
     SettingsRegistry, SidebarEntry, SidebarFooterItem,
 };
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
+use super::reorder::{
+    SETTINGS_SIDEBAR_CONTEXT_MENU_KEY, SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
+    SettingsSidebarReorderOps, SidebarReorderOutcome, default_sidebar_persist_scope,
+    derive_footer_scope, settings_sidebar_group_key, settings_sidebar_user_sep_key,
+};
 use super::search::SettingsSearchIndex;
 use super::state::{
     AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
@@ -596,6 +602,12 @@ pub struct SettingsViewConfig<'a> {
     pub strings_override: Option<&'a SettingsStrings>,
     /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
     pub system_reduced_motion: Option<bool>,
+    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0121）。
+    pub allow_sidebar_reorder: bool,
+    /// 设置侧边栏排序布局的持久化作用域与确定性 `PersistKey`（`None` 时默认 `Persistent("settings/sidebar/layout")`）。
+    pub sidebar_reorder_scope: Option<UiStateScope>,
+    /// 是否允许网络模块 `MirrorRule` 列表拖拽排序与键盘重排（默认 `true`）。
+    pub allow_mirror_rule_reorder: bool,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -622,6 +634,9 @@ impl Default for SettingsViewConfig<'_> {
             show_reset_button: true,
             strings_override: None,
             system_reduced_motion: None,
+            allow_sidebar_reorder: true,
+            sidebar_reorder_scope: None,
+            allow_mirror_rule_reorder: true,
         }
     }
 }
@@ -791,6 +806,55 @@ impl<'a> SettingsViewConfig<'a> {
     pub const fn with_reset_button(mut self, show_reset_button: bool) -> Self {
         self.show_reset_button = show_reset_button;
         self
+    }
+
+    /// 控制是否允许设置侧边栏用户拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`；传 `false` 关闭逃生舱）。
+    #[must_use]
+    pub const fn with_allow_sidebar_reorder(mut self, allow: bool) -> Self {
+        self.allow_sidebar_reorder = allow;
+        self
+    }
+
+    /// [`Self::with_allow_sidebar_reorder`] 的简洁别名，与通用列表 `allow_reorder` 命名对齐。
+    #[must_use]
+    pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
+        self.allow_sidebar_reorder = allow;
+        self
+    }
+
+    /// 显式覆写侧边栏排序布局的持久化作用域（支持 `Persistent(PersistKey)`、`Session` 或 `Ephemeral`）。
+    #[must_use]
+    pub fn with_sidebar_reorder_scope(mut self, scope: UiStateScope) -> Self {
+        self.sidebar_reorder_scope = Some(scope);
+        self
+    }
+
+    /// 显式覆写侧边栏排序布局的持久化 `PersistKey`（等价于 `UiStateScope::Persistent(key)`）。
+    #[must_use]
+    pub fn with_sidebar_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
+        self.sidebar_reorder_scope = Some(UiStateScope::Persistent(key.into()));
+        self
+    }
+
+    /// 控制是否允许网络设置页 `MirrorRule` 列表拖拽排序与键盘重排（默认 `true`）。
+    #[must_use]
+    pub const fn with_allow_mirror_rule_reorder(mut self, allow: bool) -> Self {
+        self.allow_mirror_rule_reorder = allow;
+        self
+    }
+
+    /// 解析当前生效的侧边栏主滚动区排序布局持久化作用域（默认 `Persistent("settings/sidebar/layout")`）。
+    #[must_use]
+    pub fn resolved_sidebar_reorder_scope(&self) -> UiStateScope {
+        self.sidebar_reorder_scope
+            .clone()
+            .unwrap_or_else(|| default_sidebar_persist_scope(self.scroll_persist_prefix))
+    }
+
+    /// 解析当前生效的侧边栏固定底栏排序布局持久化作用域。
+    #[must_use]
+    pub fn resolved_sidebar_footer_reorder_scope(&self) -> UiStateScope {
+        derive_footer_scope(&self.resolved_sidebar_reorder_scope())
     }
 
     /// 返回当前生效的左侧导航滚动区持久化策略（支持可选命名空间前缀，默认兼容既有键）。
@@ -1064,6 +1128,9 @@ impl SettingsActionDecoder {
                 }
             }
         }
+        let default_cfg = SettingsViewConfig::default();
+        let _ =
+            SettingsSidebarReorderOps::sync_inline_rename(ctx, view_state, registry, &default_cfg);
     }
 
     /// 双向同步每条镜像规则的名称、匹配域名与目标地址输入框到 `SettingsState`（支持实时预览与编辑保真）。
@@ -1206,6 +1273,16 @@ impl SettingsActionDecoder {
         locale: Locale,
         max_results: usize,
     ) -> SettingsKeyOutcome {
+        if key == AppKey::Escape
+            && view_state.sidebar_reorder.is_any_drag_active()
+            && SettingsSidebarReorderOps::cancel_active_drags(ctx, view_state)
+        {
+            return SettingsKeyOutcome::Consumed;
+        }
+        if key == AppKey::Escape && view_state.sidebar_reorder.context_menu.is_open() {
+            view_state.sidebar_reorder.close_context_menu();
+            return SettingsKeyOutcome::Consumed;
+        }
         if !registry.search_enabled()
             || ctx.focused_raw() != Some(SETTINGS_SEARCH_INPUT_KEY)
             || modifiers.ctrl
@@ -1304,6 +1381,97 @@ impl SettingsActionDecoder {
             }
             _ => SettingsKeyOutcome::Ignored,
         }
+    }
+
+    /// 处理设置侧边栏排序与内联重命名的键盘按键（含 `Esc` 拖拽回滚、菜单关闭、内联重命名 `Enter`/`Esc`）。
+    #[must_use]
+    pub fn handle_reorder_key_event(
+        key: AppKey,
+        modifiers: Modifiers,
+        ctx: &AppContext,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SettingsKeyOutcome {
+        let out = SettingsSidebarReorderOps::handle_key_event(
+            key, modifiers, ctx, view_state, registry, config,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理由 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 命令分发的侧边栏/底栏/镜像规则键盘重排。
+    #[must_use]
+    pub fn handle_reorder_command(
+        command_id: &str,
+        ctx: &AppContext,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        let out = SettingsSidebarReorderOps::handle_reorder_command(
+            ctx, state, view_state, registry, config, command_id,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理侧边栏与镜像规则列表指针按下事件（开启 `4dp` 延迟拖拽会话，未超阈值抬起保持原点击切页/展开语义）。
+    #[must_use]
+    pub fn handle_reorder_pointer_down(
+        hit_key: u64,
+        pos: Vec2,
+        ctx: &AppContext,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        SettingsSidebarReorderOps::handle_pointer_down(
+            ctx,
+            state,
+            view_state,
+            registry,
+            config,
+            Some(hit_key),
+            pos,
+        )
+    }
+
+    /// 处理侧边栏与镜像规则列表指针移动事件（`4dp` 阈值激活、`25%-50%-25%` 落点判定、`24dp` 边缘自动滚动与零脏标 Preview）。
+    #[must_use]
+    pub fn handle_reorder_pointer_move(
+        pos: Vec2,
+        ctx: &AppContext,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+        dt_secs: f32,
+    ) -> SidebarReorderOutcome {
+        let out = SettingsSidebarReorderOps::handle_pointer_move(
+            ctx, state, view_state, registry, config, pos, dt_secs,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理侧边栏与镜像规则列表指针抬起事件（唯一 Commit 点：提交排序覆盖层或发射 `MirrorRuleReordered`）。
+    #[must_use]
+    pub fn handle_reorder_pointer_up(
+        pos: Vec2,
+        ctx: &AppContext,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        let out = SettingsSidebarReorderOps::handle_pointer_up(
+            ctx, state, view_state, registry, config, pos,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
     }
 
     /// 将设置视图内控件点击产生的 `action_key` 解码为强类型 [`SettingsEvent`]。
@@ -2499,6 +2667,58 @@ pub fn render_settings_view(
     if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
+    if config.allow_sidebar_reorder || config.allow_mirror_rule_reorder {
+        let proj = registry.project_sidebar_with_overlay(
+            config.locale,
+            view_state.sidebar_reorder.cached_main_overlay.as_ref(),
+            view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
+            strings.sidebar_reorder_default_group_title,
+        );
+        view_state.sidebar_reorder.last_item_rects.clear();
+        for entry in &proj.entries {
+            match entry {
+                SidebarEntry::Item { module_index, .. } => {
+                    let k = encode_action_key(KIND_NAV_MODULE, *module_index as u32);
+                    if let Some(r) = view.widget_rect(k) {
+                        view_state.sidebar_reorder.last_item_rects.insert(k, r);
+                    }
+                }
+                SidebarEntry::CollapsibleGroup { id, children, .. } => {
+                    let gk = settings_sidebar_group_key(id);
+                    if let Some(r) = view.widget_rect(gk) {
+                        view_state.sidebar_reorder.last_item_rects.insert(gk, r);
+                    }
+                    for child in children {
+                        if let SidebarEntry::Item { module_index, .. } = child {
+                            let ck = encode_action_key(KIND_NAV_MODULE, *module_index as u32);
+                            if let Some(r) = view.widget_rect(ck) {
+                                view_state.sidebar_reorder.last_item_rects.insert(ck, r);
+                            }
+                        }
+                    }
+                }
+                SidebarEntry::UserSeparator { id } => {
+                    let sk = settings_sidebar_user_sep_key(id);
+                    if let Some(r) = view.widget_rect(sk) {
+                        view_state.sidebar_reorder.last_item_rects.insert(sk, r);
+                    }
+                }
+                SidebarEntry::Header { .. } | SidebarEntry::Separator => {}
+            }
+        }
+        for item in &proj.footer_items {
+            let k = encode_action_key(KIND_NAV_MODULE, item.module_index as u32);
+            if let Some(r) = view.widget_rect(k) {
+                view_state.sidebar_reorder.last_item_rects.insert(k, r);
+            }
+        }
+        for idx in 0..state.network.mirror_rules.len() {
+            let mk = settings_mirror_rule_expander_key(idx);
+            if let Some(r) = view.widget_rect(mk) {
+                view_state.sidebar_reorder.last_item_rects.insert(mk, r);
+            }
+        }
+    }
 
     let root_node = if config.show_sidebar {
         let drawer_open = view_state.nav_drawer_open;
@@ -2627,13 +2847,60 @@ fn render_sidebar_nav_item(
     });
 }
 
-/// 渲染侧栏单源投影条目序列（消费 [`SidebarProjection::entries`]，保持 `Header`/`Separator` 非交互）。
+/// 渲染 `2px Token::PRIMARY` 拖拽排序插入指示线（ADR-0026：仅在拖拽 Preview 期显示）。
+fn render_reorder_insertion_line(list: &mut ViewBuilder<'_>, line_key: u64) {
+    let mut line_desc = RawNodeDesc::container()
+        .width(Dim::percent(100.0))
+        .height(Dim::px(REORDER_INSERTION_LINE_THICKNESS_DP))
+        .fill_token(u32::from(Token::PRIMARY.raw()))
+        .radius(1.0);
+    line_desc.flex_shrink = 0.0;
+    list.unscoped(|ui| {
+        ui.container(line_key, line_desc, |_| {});
+    });
+}
+
+/// 判断主滚动区拖拽 Preview 是否在指定节点前/后或内部落点。
+fn main_drag_placement_for(
+    view_state: &SettingsViewState,
+    target_id: &str,
+) -> Option<DropPlacement> {
+    if !view_state.sidebar_reorder.main_drag.is_dragging() {
+        return None;
+    }
+    view_state
+        .sidebar_reorder
+        .main_drag
+        .drop_target()
+        .filter(|target| target.target_id == target_id)
+        .map(|target| target.placement)
+}
+
+/// 判断固定底栏拖拽 Preview 是否在指定模块项前/后落点。
+fn footer_drag_position_for(
+    view_state: &SettingsViewState,
+    target_id: &str,
+) -> Option<DropPlacement> {
+    if !view_state.sidebar_reorder.footer_drag.is_dragging() {
+        return None;
+    }
+    view_state
+        .sidebar_reorder
+        .footer_drag
+        .drop_target()
+        .filter(|target| target.target_id == target_id)
+        .map(|target| target.placement)
+}
+
+/// 渲染侧栏单源投影条目序列（消费 [`SidebarProjection::entries`]，支持自定义分隔线、单层可折叠分组与 `2px Token::PRIMARY` 插入线）。
+#[expect(clippy::too_many_arguments)]
 fn render_sidebar_projected_entries(
     list: &mut ViewBuilder<'_>,
     sidebar_key: u64,
     config: &SettingsViewConfig<'_>,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
+    strings: &SettingsStrings,
     entries: &[SidebarEntry],
     module_badges: &[Option<SettingsBadge>],
 ) {
@@ -2684,8 +2951,167 @@ fn render_sidebar_projected_entries(
                     });
                 });
             }
-            SidebarEntry::Item { module_index, .. } => {
+            SidebarEntry::UserSeparator { id } => {
+                let placement = main_drag_placement_for(view_state, id);
+                let sep_key = settings_sidebar_user_sep_key(id);
+                if placement == Some(DropPlacement::Before) {
+                    render_reorder_insertion_line(list, mix_key(sep_key, 0xd10b_e001));
+                }
+                let mut sep_desc = RawNodeDesc::container()
+                    .column()
+                    .justify(Justify::Center)
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(
+                        typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT,
+                    ));
+                sep_desc.flex_shrink = 0.0;
+                list.unscoped(|ui| {
+                    ui.container(sep_key, sep_desc, |row| {
+                        row.divider(
+                            mix_key(sep_key, 0xd171_de02),
+                            DividerDesc::horizontal(Rect::ZERO)
+                                .with_rule_token(Token::DIVIDER)
+                                .with_no_aa(true),
+                        );
+                    });
+                });
+                if placement == Some(DropPlacement::After) {
+                    render_reorder_insertion_line(list, mix_key(sep_key, 0xd10a_f002));
+                }
+            }
+            SidebarEntry::CollapsibleGroup {
+                id,
+                title,
+                collapsed,
+                children,
+            } => {
+                let group_key = settings_sidebar_group_key(id);
+                let placement = main_drag_placement_for(view_state, id);
+                if placement == Some(DropPlacement::Before) {
+                    render_reorder_insertion_line(list, mix_key(group_key, 0xd10b_e001));
+                }
+
+                let mut grp_hdr_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(32.0))
+                    .align(Align::Center)
+                    .padding(Edges::ltrb(8.0, 0.0, 8.0, 0.0))
+                    .gap(6.0)
+                    .radius(4.0);
+                grp_hdr_desc.flex_shrink = 0.0;
+                grp_hdr_desc = grp_hdr_desc.flags(NodeFlags::FOCUSABLE | NodeFlags::INTERACTIVE);
+                if placement == Some(DropPlacement::IntoGroup) {
+                    grp_hdr_desc = grp_hdr_desc.border(
+                        u32::from(Token::PRIMARY.raw()),
+                        REORDER_INSERTION_LINE_THICKNESS_DP,
+                    );
+                }
+
+                let is_renaming = view_state
+                    .sidebar_reorder
+                    .renaming_group
+                    .as_ref()
+                    .is_some_and(|r| r.group_id == *id);
+                let chevron = if *collapsed {
+                    FluentIcon::ChevronRight
+                } else {
+                    FluentIcon::ChevronDown
+                };
+
+                list.unscoped(|ui| {
+                    ui.container(group_key, grp_hdr_desc, |hdr| {
+                        hdr.shell_icon(
+                            mix_key(group_key, 0x00c4_e001),
+                            ShellIconDesc::new(chevron).size(12.0),
+                        );
+                        if is_renaming {
+                            hdr.unscoped(|input_ui| {
+                                input_ui.text_input(
+                                    SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
+                                    TextInputDesc::new(Rect::ZERO)
+                                        .placeholder(strings.sidebar_reorder_default_group_title),
+                                );
+                            });
+                        } else {
+                            hdr.text_muted(
+                                mix_key(group_key, 0x0071_7101),
+                                title.as_str(),
+                                typography::font_size::MICRO,
+                            );
+                        }
+                    });
+                });
+
+                if !*collapsed && !children.is_empty() {
+                    let mut children_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .padding(Edges::ltrb(12.0, 0.0, 0.0, 0.0))
+                        .gap(4.0);
+                    children_desc.flex_shrink = 0.0;
+                    list.unscoped(|ui| {
+                        ui.container(
+                            mix_key(group_key, 0x00c4_11d0),
+                            children_desc,
+                            |child_list| {
+                                for child in children {
+                                    if let SidebarEntry::Item {
+                                        module_index,
+                                        module_id,
+                                    } = child
+                                    {
+                                        if let Some(module) = modules.get(*module_index) {
+                                            let child_key = encode_action_key(
+                                                KIND_NAV_MODULE,
+                                                *module_index as u32,
+                                            );
+                                            let child_placement = main_drag_placement_for(
+                                                view_state,
+                                                module_id.id_str(),
+                                            );
+                                            if child_placement == Some(DropPlacement::Before) {
+                                                render_reorder_insertion_line(
+                                                    child_list,
+                                                    mix_key(child_key, 0xd10b_e001),
+                                                );
+                                            }
+                                            render_sidebar_nav_item(
+                                                child_list,
+                                                *module_index,
+                                                module,
+                                                config,
+                                                view_state,
+                                                module_badges,
+                                            );
+                                            if child_placement == Some(DropPlacement::After) {
+                                                render_reorder_insertion_line(
+                                                    child_list,
+                                                    mix_key(child_key, 0xd10a_f002),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                    });
+                }
+
+                if placement == Some(DropPlacement::After) {
+                    render_reorder_insertion_line(list, mix_key(group_key, 0xd10a_f002));
+                }
+            }
+            SidebarEntry::Item {
+                module_index,
+                module_id,
+            } => {
                 if let Some(module) = modules.get(*module_index) {
+                    let item_key = encode_action_key(KIND_NAV_MODULE, *module_index as u32);
+                    let placement = main_drag_placement_for(view_state, module_id.id_str());
+                    if placement == Some(DropPlacement::Before) {
+                        render_reorder_insertion_line(list, mix_key(item_key, 0xd10b_e001));
+                    }
                     render_sidebar_nav_item(
                         list,
                         *module_index,
@@ -2694,13 +3120,16 @@ fn render_sidebar_projected_entries(
                         view_state,
                         module_badges,
                     );
+                    if placement == Some(DropPlacement::After) {
+                        render_reorder_insertion_line(list, mix_key(item_key, 0xd10a_f002));
+                    }
                 }
             }
         }
     }
 }
 
-/// 渲染侧栏固定底栏模块列表（最多 2 项）。
+/// 渲染侧栏固定底栏模块列表（最多 2 项，仅支持底栏内部拖拽互换）。
 fn render_sidebar_footer_entries(
     list: &mut ViewBuilder<'_>,
     config: &SettingsViewConfig<'_>,
@@ -2712,6 +3141,11 @@ fn render_sidebar_footer_entries(
     let modules = registry.modules();
     for item in footer_items {
         if let Some(module) = modules.get(item.module_index) {
+            let item_key = encode_action_key(KIND_NAV_MODULE, item.module_index as u32);
+            let pos = footer_drag_position_for(view_state, item.module_id.id_str());
+            if pos == Some(DropPlacement::Before) {
+                render_reorder_insertion_line(list, mix_key(item_key, 0xf00b_e001));
+            }
             render_sidebar_nav_item(
                 list,
                 item.module_index,
@@ -2720,6 +3154,9 @@ fn render_sidebar_footer_entries(
                 view_state,
                 module_badges,
             );
+            if pos == Some(DropPlacement::After) {
+                render_reorder_insertion_line(list, mix_key(item_key, 0xf00a_f002));
+            }
         }
     }
 }
@@ -2748,7 +3185,12 @@ fn render_sidebar(
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
 
-    let projection = registry.project_sidebar(config.locale);
+    let projection = registry.project_sidebar_with_overlay(
+        config.locale,
+        view_state.sidebar_reorder.cached_main_overlay.as_ref(),
+        view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
+        strings.sidebar_reorder_default_group_title,
+    );
 
     let (nav_scroll_id, nav_scroll_persistence) = config.resolve_scroll_target(
         view_state.nav_scroll.id,
@@ -2959,6 +3401,7 @@ fn render_sidebar(
                             config,
                             view_state,
                             registry,
+                            strings,
                             &projection.entries,
                             module_badges,
                         );
@@ -3003,6 +3446,20 @@ fn render_sidebar(
                         module_badges,
                     );
                 });
+            });
+        }
+
+        if config.allow_sidebar_reorder
+            && view_state.sidebar_reorder.context_menu.is_open()
+            && let Some(menu_desc) =
+                SettingsSidebarReorderOps::build_context_menu_desc(view_state, config)
+        {
+            sb.unscoped(|ui| {
+                ui.context_menu(
+                    SETTINGS_SIDEBAR_CONTEXT_MENU_KEY,
+                    menu_desc,
+                    &view_state.sidebar_reorder.context_menu,
+                );
             });
         }
     });
@@ -3059,16 +3516,18 @@ fn render_content_pane(
 
     let active_page_id =
         settings_route_page_id(&view_state.active_module, &view_state.subpage_stack);
-    let projection = registry.project_sidebar(config.locale);
+    let projection = registry.project_sidebar_with_overlay(
+        config.locale,
+        view_state.sidebar_reorder.cached_main_overlay.as_ref(),
+        view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
+        config
+            .resolved_strings()
+            .sidebar_reorder_default_group_title,
+    );
     let mut transition_pages: Vec<ContentPageSpec> = projection
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            SidebarEntry::Item { module_id, .. } => {
-                Some(ContentPageSpec::new(settings_module_page_id(module_id)))
-            }
-            SidebarEntry::Header { .. } | SidebarEntry::Separator => None,
-        })
+        .flatten_main_items()
+        .into_iter()
+        .map(|(_, module_id)| ContentPageSpec::new(settings_module_page_id(&module_id)))
         .chain(
             projection
                 .footer_items

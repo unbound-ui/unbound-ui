@@ -126,3 +126,17 @@
    - `unbound-theme::typography::geometry` 新增单一真相源常量 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`，水平起止齐平 `SETTINGS_SIDEBAR_PADDING_X = 12.0`）与 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` `Token::TEXT_SECONDARY` Regular，左对齐 `12.0`）。
 4. **权威双语命名三处同源（`i18n.rs`）**：
    - 将 `Language` 权威更新为 `Language & Region` / `语言与区域`，将 `Network` 权威更新为 `Network & Proxy` / `网络与代理`（与 `Updates` / `更新` 解耦，避免破坏性「重置」误触）；侧栏项、内容页主标题与搜索结果 `module_title` 三处同源生效，并在模块关键词中保留旧短词确保检索零退化。
+
+## Phase 6 侧边栏双层契约（三段式默认基线 + 用户覆盖层）与镜像规则拖拽排序（2026-12-14 补充，关联 #1697 / #1714）
+
+在完整保留 Phase 5 三段式分区作为开发者默认基线的前提下，引入与 ADR-0121 通用排序协议对齐的用户定制双层契约：
+
+1. **双层契约（Developer Baseline + User Overlay）**：
+   - **开发者默认基线（`SettingsRegistry`）**：三段式分区（`Experience` / `App` / `System`）与 `Footer` 声明保持不可变真源，继续作为首次打开默认排布与右键菜单「恢复默认排序（Reset to Default Order）」的一键回退依据；
+   - **用户覆盖层（`ReorderLayoutOverlay`）**：`SettingsViewConfig` 默认开启 `allow_sidebar_reorder = true` 并绑定确定性 `PersistKey("settings/sidebar/layout")`（支持 `.with_sidebar_persist_key(...)` / `.with_sidebar_reorder_scope(...)` 显式覆写以及 `.with_allow_sidebar_reorder(false)` 关闭逃生舱）。用户可在主滚动区跨区自由拖拽排序、插入/删除自定义分隔线（`user_sep:{n}`）与创建单层可折叠分组（`user_grp:{n}`，硬限 `SETTINGS_MAX_USER_GROUP_DEPTH = 1`），右键菜单 CRUD 严格复用 ADR-0078 单色 `FluentIcon`，新建与重命名走零模态 `EditCore` 内联编辑，解散分组子项无损退回原位；
+   - **固定底栏边界（`Footer`）**：`Footer`（`<= 2` 项）始终锚定在主滚动区下方，严禁与主滚动区混排，仅支持底栏内部顺序互换（持久化于派生键 `"settings/sidebar/footer_layout"`）。
+2. **单源投影扩展与严格持久化边界（ADR-0062 / ADR-0118 / ADR-0121）**：
+   - `SidebarEntry` 扩展 `UserSeparator { id }` 与 `CollapsibleGroup { id, title, collapsed, children }`，`SettingsRegistry::project_sidebar_with_overlay` 在无用户覆盖层时严格返回与既有 `project_sidebar` 等价的基线投影（守住 ADR-0026 静默态零视觉侵入）；
+   - 侧边栏布局快照统一托管于 `WidgetStateStore::reorder_layouts` → `PersistedUiStateSnapshot::reorder_layouts`，**严禁写入 `SettingsState`**；拖拽 Preview 期、`Esc` 回滚与水合期零脏标、零版本号递增，仅在拖拽 Commit / 菜单修改 / 重置时置脏标并递增 `persisted_reorder_revision`。
+3. **键盘无障碍重排与网络页 `MirrorRule` 列表升级**：
+   - 侧边栏主滚动区、固定底栏与网络模块 `MirrorRule` 列表统一接入 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 键盘重排（焦点严格跟随被移动项）、`4dp` 拖拽阈值、`2px Token::PRIMARY` 插入线、`25%-50%-25%` 单层分组落点、`24dp` 边缘自动滚动与 `Esc` 回滚；`MirrorRule` 拖拽与键盘重排统一发射既有 `SettingsEvent::MirrorRuleReordered { from, to }`。
