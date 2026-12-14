@@ -57,16 +57,16 @@ use super::{
     devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_menu_key,
     devtools_dock_option_key, devtools_dock_toggle_key, devtools_event_filter_key,
     devtools_event_jump_key, devtools_event_row_key, devtools_events_clear_key,
-    devtools_events_pause_key, devtools_force_state_toggle_key, devtools_forced_pseudo_state_key,
-    devtools_panel_key, devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
-    devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
-    devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
-    devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
-    devtools_target_window_button_key, devtools_target_window_item_key,
-    devtools_target_window_menu_key, devtools_toggle_box_model_key,
-    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
-    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
-    devtools_tree_toggle_key, devtools_violation_row_key,
+    devtools_events_pause_key, devtools_exploded_view_button_key, devtools_force_state_toggle_key,
+    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
+    devtools_perf_scroll_key, devtools_pick_button_key, devtools_resize_handle_key,
+    devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
+    devtools_search_prev_key, devtools_selectable_span_key, devtools_splitter_handle_key,
+    devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
+    devtools_target_window_item_key, devtools_target_window_menu_key,
+    devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
+    devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
+    devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -2814,9 +2814,9 @@ fn emit_toolbar(
 
     let strings = DevToolsStrings::for_locale(state.locale);
     let ultra_narrow = toolbar_rect.size.x < 280.0;
-    let pad_x = if ultra_narrow { 4.0 } else { 6.0 };
+    let pad_x = if ultra_narrow { 3.0 } else { 6.0 };
     let gap = if ultra_narrow { 2.0 } else { 3.0 };
-    let icon_btn_w = if ultra_narrow { 22.0 } else { 26.0 };
+    let icon_btn_w = if ultra_narrow { 20.0 } else { 26.0 };
     let icon_btn_h = (toolbar_rect.size.y - 10.0).clamp(20.0, 26.0);
     let btn_y = toolbar_rect.origin.y + (toolbar_rect.size.y - icon_btn_h) * 0.5;
     let is_hovered = |key: u64| state.hovered_key == Some(key);
@@ -2850,7 +2850,7 @@ fn emit_toolbar(
 
     // 2. Dock 停靠菜单按钮（当前停靠方向图标 + 小号 ChevronDown，彻底移除 ASCII " v"）。
     let show_dock_chevron = !ultra_narrow;
-    let dock_w = if show_dock_chevron { 34.0 } else { 24.0 };
+    let dock_w = if show_dock_chevron { 34.0 } else { 22.0 };
     let dock_btn_rect = Rect::new(
         (right_cursor - dock_w).max(toolbar_rect.origin.x),
         btn_y,
@@ -3083,7 +3083,27 @@ fn emit_toolbar(
         emitter,
         tooltip_targets,
     );
-    cur_x = pick_rect.max().x;
+    cur_x = pick_rect.max().x + gap;
+
+    // 1b. 3D 爆炸视图开关图标按钮（紧邻 Pick 右侧，遵守 ADR-0078 单色 FluentIcon::Package）。
+    let exploded_key = devtools_exploded_view_button_key();
+    let exploded_rect = Rect::new(cur_x, btn_y, icon_btn_w, icon_btn_h);
+    emit_toolbar_icon_button(
+        exploded_key,
+        exploded_rect,
+        FluentIcon::Package,
+        15.0,
+        state.exploded_view_active,
+        false,
+        is_hovered(exploded_key),
+        strings.tooltip_exploded_view,
+        z_bg,
+        z_text,
+        out,
+        emitter,
+        tooltip_targets,
+    );
+    cur_x = exploded_rect.max().x;
 
     // 2. 竖向细分隔线（1px × 16px）。
     let sep_pad = if ultra_narrow { 2.0 } else { 4.0 };
@@ -6715,10 +6735,10 @@ mod tests {
         DevToolsTargetWindow, EventTraceEntry, PerfSummary, PerformanceSubView, PseudoStateKind,
         StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
         devtools_close_button_key, devtools_dock_menu_key, devtools_dock_option_key,
-        devtools_dock_toggle_key, devtools_panel_tab_key, devtools_pick_button_key,
-        devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
-        devtools_search_prev_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
-        is_devtools_key,
+        devtools_dock_toggle_key, devtools_exploded_view_button_key, devtools_panel_tab_key,
+        devtools_pick_button_key, devtools_search_box_key, devtools_search_clear_key,
+        devtools_search_next_key, devtools_search_prev_key, devtools_toggle_box_model_key,
+        devtools_toggle_violations_key, is_devtools_key,
     };
     use unbound_widgets::ergonomics::AlignX;
 
@@ -7508,6 +7528,7 @@ mod tests {
 
         let core_keys = [
             ("pick", devtools_pick_button_key()),
+            ("exploded_view", devtools_exploded_view_button_key()),
             (
                 "elements_tab",
                 devtools_panel_tab_key(DevToolsPanel::Elements),
@@ -7557,6 +7578,7 @@ mod tests {
         state.dock = DevToolsDockSide::Right;
         state.panel_size = 420.0;
         state.pick_mode = true;
+        state.exploded_view_active = true;
         state.show_box_model = true;
         state.show_violations = true;
 
@@ -7567,6 +7589,7 @@ mod tests {
 
         for (name, key) in [
             ("pick", devtools_pick_button_key()),
+            ("exploded_view", devtools_exploded_view_button_key()),
             ("box_model", devtools_toggle_box_model_key()),
             ("violations", devtools_toggle_violations_key()),
         ] {
@@ -7619,6 +7642,82 @@ mod tests {
             !clean_has_dot,
             "violations button must omit error dot when no violations exist"
         );
+    }
+
+    #[test]
+    fn exploded_view_toolbar_button_sits_adjacent_to_pick_with_monochrome_icon_and_active_sync() {
+        let snapshot = make_rich_snapshot(4);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = DevToolsDockSide::Right;
+        state.panel_size = 420.0;
+        state.exploded_view_active = false;
+
+        let inactive_emitted = emit_devtools_panel(&snapshot, &state);
+        let pick_rect = find_hit_rect(&inactive_emitted, devtools_pick_button_key());
+        let exploded_rect = find_hit_rect(&inactive_emitted, devtools_exploded_view_button_key());
+        let elements_tab_rect = find_hit_rect(
+            &inactive_emitted,
+            devtools_panel_tab_key(DevToolsPanel::Elements),
+        );
+        assert!(
+            exploded_rect.origin.x >= pick_rect.max().x - 1e-3,
+            "exploded view button ({exploded_rect:?}) must sit immediately to the right of PickButton ({pick_rect:?})"
+        );
+        assert!(
+            exploded_rect.max().x <= elements_tab_rect.origin.x + 1e-3,
+            "exploded view button ({exploded_rect:?}) must precede Elements tab ({elements_tab_rect:?})"
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_exploded_view_button_key()),
+            Some(DevToolsHitTarget::ToggleExplodedViewButton)
+        );
+
+        // 遵守 ADR-0078：仅发射单色 FluentIcon::Package 图标。
+        let exploded_icons: Vec<FluentIcon> = inactive_emitted
+            .output
+            .icons
+            .iter()
+            .filter(|cmd| rect_inside(cmd.rect, exploded_rect))
+            .filter_map(|cmd| fluent_icon_of(&cmd.source))
+            .collect();
+        assert_eq!(
+            exploded_icons,
+            vec![FluentIcon::Package],
+            "exploded view toolbar button must emit monochrome FluentIcon::Package"
+        );
+
+        let primary_soft_raw = u32::from(Token::PRIMARY_SOFT.raw());
+        let inactive_has_soft = inactive_emitted.output.primitives.iter().any(|p| {
+            prim_matches_rect(p, exploded_rect)
+                && !prim_has_direct_rgba_fill(p)
+                && p.fill_token_or_uv == primary_soft_raw
+        });
+        assert!(
+            !inactive_has_soft,
+            "inactive exploded view button must not emit Token::PRIMARY_SOFT highlight"
+        );
+
+        state.exploded_view_active = true;
+        let active_emitted = emit_devtools_panel(&snapshot, &state);
+        let active_rect = find_hit_rect(&active_emitted, devtools_exploded_view_button_key());
+        let active_has_soft = active_emitted.output.primitives.iter().any(|p| {
+            prim_matches_rect(p, active_rect)
+                && !prim_has_direct_rgba_fill(p)
+                && p.fill_token_or_uv == primary_soft_raw
+        });
+        assert!(
+            active_has_soft,
+            "active exploded view button must emit Token::PRIMARY_SOFT highlight"
+        );
+
+        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+            let strings = DevToolsStrings::for_locale(locale);
+            assert!(
+                strings.tooltip_exploded_view.contains("Ctrl+Shift+E"),
+                "exploded view tooltip for {locale:?} must include Ctrl+Shift+E hint"
+            );
+        }
     }
 
     #[test]
@@ -7706,6 +7805,10 @@ mod tests {
             let strings = DevToolsStrings::for_locale(locale);
             let hover_cases = [
                 (devtools_pick_button_key(), strings.tooltip_pick),
+                (
+                    devtools_exploded_view_button_key(),
+                    strings.tooltip_exploded_view,
+                ),
                 (devtools_dock_toggle_key(), strings.tooltip_dock),
                 (devtools_close_button_key(), strings.tooltip_close),
                 (devtools_search_clear_key(), strings.tooltip_search_clear),

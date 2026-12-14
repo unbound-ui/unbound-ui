@@ -18672,6 +18672,7 @@ impl<A: Application> AppRuntime<A> {
         if exploded_tick.changed {
             if exploded_tick.exited {
                 self.router.set_exploded_resolver(None);
+                self.inspector.devtools_mut().exploded_view_active = false;
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
             } else {
@@ -19333,11 +19334,11 @@ impl<A: Application> AppRuntime<A> {
         // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
         // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
         self.router.set_last_position(pos);
-        if let Some(flags) = self.handle_devtools_pointer_move(pos) {
+        if let Some(flags) = self.handle_exploded_hud_pointer_move(pos) {
             self.ctx.pointer = self.to_host_pointer(pos);
             return flags;
         }
-        if let Some(flags) = self.handle_exploded_hud_pointer_move(pos) {
+        if let Some(flags) = self.handle_devtools_pointer_move(pos) {
             self.ctx.pointer = self.to_host_pointer(pos);
             return flags;
         }
@@ -19346,28 +19347,24 @@ impl<A: Application> AppRuntime<A> {
             return flags;
         }
         let exploded_hover_changed = self.update_exploded_3d_hover(pos);
-        let (effective_pos, host_pos) = match self.resolve_exploded_host_pointer(pos, false) {
-            crate::exploded_host::ExplodedHostPointer::PassThrough2D => {
-                (pos, self.to_host_pointer(pos))
-            }
-            crate::exploded_host::ExplodedHostPointer::Blocked => {
-                return if exploded_hover_changed {
-                    DirtyFlags::PAINT
-                } else {
-                    DirtyFlags::NONE
-                };
-            }
-            crate::exploded_host::ExplodedHostPointer::Mapped {
-                window_pos,
-                host_pos,
-                ..
-            } => (window_pos, host_pos),
-        };
-        let router_move_pos = if self.exploded_view.captured_exploded_layer.is_some() {
-            effective_pos
-        } else {
-            pos
-        };
+        let (exploded_resolved, effective_pos, host_pos) =
+            match self.resolve_exploded_host_pointer(pos, false) {
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => {
+                    (false, pos, self.to_host_pointer(pos))
+                }
+                crate::exploded_host::ExplodedHostPointer::Blocked => {
+                    return if exploded_hover_changed {
+                        DirtyFlags::PAINT
+                    } else {
+                        DirtyFlags::NONE
+                    };
+                }
+                crate::exploded_host::ExplodedHostPointer::Mapped {
+                    window_pos,
+                    host_pos,
+                    ..
+                } => (true, window_pos, host_pos),
+            };
         self.ctx.pointer = host_pos;
         if let Some(session) = self.auto_scroll.as_mut() {
             session.pointer = pos;
@@ -19386,7 +19383,11 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::PAINT;
         }
         let mut flags = DirtyFlags::PAINT;
-        let event = self.router.pointer_move(router_move_pos);
+        let event = if exploded_resolved {
+            self.router.pointer_move_resolved(pos, effective_pos)
+        } else {
+            self.router.pointer_move(pos)
+        };
         if self.router.pointer().capture().is_none() {
             self.app_cursor_override = None;
         }
@@ -19572,16 +19573,23 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_exploded_camera_pointer_down(pos, button) {
             return flags;
         }
-        let exploded_down_plane = match self.resolve_exploded_host_pointer(pos, true) {
-            crate::exploded_host::ExplodedHostPointer::PassThrough2D => None,
-            crate::exploded_host::ExplodedHostPointer::Blocked => {
-                self.suppress_pointer_up_button = Some(button);
-                return DirtyFlags::NONE;
-            }
-            crate::exploded_host::ExplodedHostPointer::Mapped { plane, .. } => plane,
-        };
+        let (exploded_resolved, effective_pos, exploded_host_pos, exploded_down_plane) =
+            match self.resolve_exploded_host_pointer(pos, true) {
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => {
+                    (false, pos, self.to_host_pointer(pos), None)
+                }
+                crate::exploded_host::ExplodedHostPointer::Blocked => {
+                    self.suppress_pointer_up_button = Some(button);
+                    return DirtyFlags::NONE;
+                }
+                crate::exploded_host::ExplodedHostPointer::Mapped {
+                    window_pos,
+                    host_pos,
+                    plane,
+                } => (true, window_pos, host_pos, plane),
+            };
         if button == PointerButton::Right {
-            self.last_right_click_pos = Some(pos);
+            self.last_right_click_pos = Some(effective_pos);
             if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
                 self.ctx.pointer = pos;
                 let _ = self.inspect_at(pos);
@@ -19843,11 +19851,11 @@ impl<A: Application> AppRuntime<A> {
         if button == PointerButton::Left
             && !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
-            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
             let pass_through = self.overlays.stack().top_pass_through_outside_pointer();
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
-                pos,
+                effective_pos,
                 &mut self.focus,
                 self.collector.focus_tree(),
                 pass_through,
@@ -19879,7 +19887,7 @@ impl<A: Application> AppRuntime<A> {
         // 命中的目标节点也不属于该模态（或其上方浮层）子树，则阻断底层指针事件穿透。
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
-            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
             && let Some((top_modal_node, top_modal_bounds)) = self
                 .overlays
                 .stack()
@@ -19889,8 +19897,12 @@ impl<A: Application> AppRuntime<A> {
                 .find(|entry| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
                 .map(|entry| (entry.node, entry.bounds))
         {
-            let picked_node = self.router.pick(pos).map(|hit| hit.node);
-            let hit_modal_or_above = top_modal_bounds.contains_point(pos)
+            let picked_node = if exploded_resolved {
+                self.router.pick_resolved(effective_pos).map(|hit| hit.node)
+            } else {
+                self.router.pick(effective_pos).map(|hit| hit.node)
+            };
+            let hit_modal_or_above = top_modal_bounds.contains_point(effective_pos)
                 || picked_node
                     .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
                 || self
@@ -19901,20 +19913,34 @@ impl<A: Application> AppRuntime<A> {
                     .rev()
                     .take_while(|entry| entry.node != top_modal_node)
                     .any(|entry| {
-                        entry.bounds.contains_point(pos)
+                        entry.bounds.contains_point(effective_pos)
                             || picked_node.is_some_and(|node| {
                                 self.is_node_descendant_of_overlay(node, entry.node)
                             })
                     });
             if !hit_modal_or_above {
-                self.ctx.pointer = pos;
+                self.ctx.pointer = exploded_host_pos;
                 self.suppress_pointer_up_button = Some(button);
                 self.mark(flags);
                 return flags;
             }
         }
-        let event = self.router.pointer_down_button(pos, button, self.time);
-        self.ctx.pointer = pos;
+        let event = if exploded_resolved {
+            self.router.pointer_down_button_resolved(
+                pos,
+                effective_pos,
+                exploded_down_plane.map(|plane| plane.layer),
+                button,
+                self.time,
+            )
+        } else {
+            self.router.pointer_down_button(pos, button, self.time)
+        };
+        self.ctx.pointer = if exploded_resolved {
+            exploded_host_pos
+        } else {
+            pos
+        };
         self.app_cursor_override = None;
         let synced_cursor = self.router.cursor();
         self.ctx.cursor = synced_cursor;
@@ -20018,13 +20044,19 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         let had_locked_layer = self.exploded_view.captured_exploded_layer.is_some();
-        let up_pos = if had_locked_layer {
+        let exploded_up_host_pos = if self.exploded_view.is_active() {
             match self.resolve_exploded_host_pointer(pos, false) {
-                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
-                _ => pos,
+                crate::exploded_host::ExplodedHostPointer::Mapped { host_pos, .. } => {
+                    Some(host_pos)
+                }
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => None,
+                crate::exploded_host::ExplodedHostPointer::Blocked => self
+                    .exploded_view
+                    .last_valid_locked_host_pos
+                    .or_else(|| Some(self.to_host_pointer(pos))),
             }
         } else {
-            pos
+            None
         };
         if button == PointerButton::Left && self.scale_osd_captured_left {
             self.scale_osd_captured_left = false;
@@ -20101,12 +20133,18 @@ impl<A: Application> AppRuntime<A> {
             }
             return DirtyFlags::NONE;
         }
-        let events = self.router.pointer_up_button(up_pos, button, self.time);
+        let events = if let Some(host_pos) = exploded_up_host_pos {
+            let window_pos = host_pos + self.devtools_content_viewport().origin;
+            self.router
+                .pointer_up_button_resolved(pos, window_pos, button, self.time)
+        } else {
+            self.router.pointer_up_button(pos, button, self.time)
+        };
         if had_locked_layer {
             self.exploded_view.clear_capture();
             self.router.refresh_at(pos);
         }
-        self.ctx.pointer = pos;
+        self.ctx.pointer = exploded_up_host_pos.unwrap_or(pos);
         self.suppress_context_menu_on_up = events.iter().any(|event| {
             matches!(
                 event,
@@ -20252,16 +20290,19 @@ impl<A: Application> AppRuntime<A> {
         if let Some(res) = self.handle_exploded_camera_wheel(pos, delta) {
             return res;
         }
-        let pos = if self.exploded_view.is_active() {
-            match self.resolve_exploded_host_pointer(pos, false) {
-                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
+        let screen_pos = pos;
+        let (exploded_wheel_resolved, pos) = if self.exploded_view.is_active() {
+            match self.resolve_exploded_host_pointer(screen_pos, false) {
+                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => {
+                    (true, window_pos)
+                }
                 crate::exploded_host::ExplodedHostPointer::Blocked => {
                     return (DirtyFlags::NONE, true);
                 }
-                crate::exploded_host::ExplodedHostPointer::PassThrough2D => pos,
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => (false, screen_pos),
             }
         } else {
-            pos
+            (false, screen_pos)
         };
         if self.auto_scroll.is_some() {
             return (DirtyFlags::NONE, true);
@@ -20271,7 +20312,12 @@ impl<A: Application> AppRuntime<A> {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         let mut pre_dispatched_wheel_node: Option<u64> = None;
-        if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
+        let wheel_top_hit = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos)
+        } else {
+            self.router.pick(pos)
+        };
+        if let Some(hit_node) = wheel_top_hit.map(|hit| hit.node) {
             if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
                 if policy.interactive {
                     self.ctx.scroll_consumed = Vec2::ZERO;
@@ -20305,12 +20351,14 @@ impl<A: Application> AppRuntime<A> {
                 });
         // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
         // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
-        let top_hit_path = self
-            .router
-            .pick(pos)
-            .map(|hit| hit.node)
-            .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_for_wheel(top));
+        let top_hit_path = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos)
+        } else {
+            self.router.pick(pos)
+        }
+        .map(|hit| hit.node)
+        .filter(|top| self.resolves_to_world_node(*top))
+        .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
             .as_ref()
             .and_then(|path| path.last())
@@ -20422,12 +20470,19 @@ impl<A: Application> AppRuntime<A> {
         }
         // 路由器的命中路径借用 `self.router`，先物化为节点键以结束可变借用，
         // 才能继续查询世界树并沿逻辑父链展开冒泡路径。
-        let hit_nodes: Vec<u64> = self
-            .router
-            .wheel(delta, pos)
-            .iter()
-            .map(|region| region.node)
-            .collect();
+        let hit_nodes: Vec<u64> = if exploded_wheel_resolved {
+            self.router
+                .wheel_resolved(delta, screen_pos, pos)
+                .iter()
+                .map(|region| region.node)
+                .collect()
+        } else {
+            self.router
+                .wheel(delta, pos)
+                .iter()
+                .map(|region| region.node)
+                .collect()
+        };
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
                 let mut path = self.ancestors_for_wheel(top);
@@ -22734,12 +22789,44 @@ impl<A: Application> AppRuntime<A> {
                     exploded_layer_table = frozen.layer_table.clone();
                 }
             } else {
-                let compaction = crate::exploded_view::compact_exploded_layers(
+                let mut compaction = crate::exploded_view::compact_exploded_layers(
                     &self.exploded_raw_prim_tags,
                     &self.exploded_raw_canvas_tags,
                     &self.exploded_raw_region_tags,
                     self.exploded_view.grouping,
                 );
+                let has_any_host_prims = !self.collector.primitives.is_empty()
+                    || !self.collector.canvas_primitives.is_empty();
+                let has_untagged_tail = self.exploded_raw_prim_tags.len()
+                    < self.collector.primitives.len()
+                    || self.exploded_raw_canvas_tags.len() < self.collector.canvas_primitives.len();
+                let need_z16_fallback = (self.exploded_raw_prim_tags.is_empty()
+                    && has_any_host_prims)
+                    || (compaction.layer_count <= 1
+                        && crate::exploded_view::primitives_have_distinct_z16(
+                            &self.collector.primitives,
+                            &self.collector.canvas_primitives,
+                        ));
+                if need_z16_fallback {
+                    compaction = crate::exploded_view::compact_exploded_layers_from_z16(
+                        &self.collector.primitives,
+                        &self.collector.canvas_primitives,
+                        &regions,
+                        self.exploded_view.grouping,
+                    );
+                } else if has_untagged_tail {
+                    // 混合场景存在尾部未打标图元时，将已打标与未打标项归入同一键空间统一压实，
+                    // 确保 GPU 侧表、HUD 层计数、active_layers 与 HitRegion 射线层号 100% 同源。
+                    compaction = crate::exploded_view::compact_exploded_layers_unified(
+                        &self.exploded_raw_prim_tags,
+                        &self.exploded_raw_canvas_tags,
+                        &self.exploded_raw_region_tags,
+                        &self.collector.primitives,
+                        &self.collector.canvas_primitives,
+                        &regions,
+                        self.exploded_view.grouping,
+                    );
+                }
                 for (idx, region) in regions.iter_mut().enumerate() {
                     if region.layer != unbound_input::DEBUG_LAYER {
                         if let Some(&layer) = compaction.region_layers.get(idx) {
@@ -22747,29 +22834,69 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                if self.exploded_view.needs_initial_adaptive_spacing && compaction.layer_count > 0 {
+                exploded_layer_table = compaction.prim_layers.clone();
+                exploded_layer_table.truncate(self.collector.primitives.len());
+                exploded_canvas_layers = compaction.canvas_prim_layers.clone();
+                exploded_canvas_layers.truncate(self.collector.canvas_primitives.len());
+                let popup_layer = compaction.popup_layer;
+                let compacted_layer_count = compaction.layer_count;
+                let max_compacted_layer = compaction.active_layers.last().copied().unwrap_or(0);
+                self.exploded_view.compaction = compaction;
+
+                let is_exiting = matches!(
+                    self.exploded_view.phase,
+                    crate::exploded_view::ExplodedPhase::Exiting
+                );
+                let need_adaptive_spacing = !is_exiting
+                    && compacted_layer_count > 0
+                    && !self.exploded_view.user_custom_z_spacing
+                    && (self.exploded_view.needs_initial_adaptive_spacing
+                        || (compacted_layer_count > 1
+                            && self.exploded_view.camera.z_spacing <= 0.0
+                            && self.exploded_view.transition.is_none()));
+                if need_adaptive_spacing {
                     let adaptive = unbound_input::ExplodedCamera::adaptive_z_spacing(usize::from(
-                        compaction.layer_count,
+                        compacted_layer_count,
                     ));
                     if let Some(tr) = self.exploded_view.transition.as_mut() {
                         if !tr.exiting {
                             tr.to.z_spacing = adaptive;
                         }
-                    } else if !self.exploded_view.user_custom_z_spacing {
+                    } else {
                         self.exploded_view.camera.set_z_spacing(adaptive);
                     }
                     self.exploded_view.needs_initial_adaptive_spacing = false;
                 }
-                exploded_layer_table = compaction.prim_layers.clone();
-                exploded_canvas_layers = compaction.canvas_prim_layers.clone();
-                if exploded_layer_table.len() < self.collector.primitives.len() {
-                    let pad_val = exploded_layer_table.last().copied().unwrap_or(0);
-                    exploded_layer_table.resize(self.collector.primitives.len(), pad_val);
-                } else {
-                    exploded_layer_table.truncate(self.collector.primitives.len());
+                if self.exploded_view.needs_initial_fit
+                    && !self.exploded_view.user_adjusted_camera
+                    && !is_exiting
+                    && host_content_vp.size.x > 1.0
+                    && host_content_vp.size.y > 1.0
+                {
+                    if let Some(tr) = self.exploded_view.transition {
+                        if !tr.exiting {
+                            let fitted = self.exploded_view.compute_fitted_snapshot(
+                                tr.to,
+                                host_content_vp.size,
+                                max_compacted_layer,
+                            );
+                            if let Some(tr_mut) = self.exploded_view.transition.as_mut() {
+                                tr_mut.to = fitted;
+                            }
+                        }
+                    } else {
+                        let max_z = f32::from(max_compacted_layer)
+                            * self.exploded_view.camera.z_spacing.max(0.0);
+                        self.exploded_view.camera.fit_to_stack(
+                            host_content_vp.size,
+                            max_z,
+                            crate::exploded_view::EXPLODED_FIT_HUD_TOP_PX,
+                            crate::exploded_view::EXPLODED_FIT_HUD_BOTTOM_PX,
+                            crate::exploded_view::EXPLODED_FIT_MARGIN_RATIO,
+                        );
+                    }
+                    self.exploded_view.needs_initial_fit = false;
                 }
-                let popup_layer = compaction.popup_layer;
-                self.exploded_view.compaction = compaction;
 
                 // 为脱离主窗渲染的独立原生 OS 浮窗（`active_native_popups`）补发 3D 半透明线框占位。
                 if !self.active_native_popups.is_empty() {
@@ -22840,6 +22967,7 @@ impl<A: Application> AppRuntime<A> {
         // DevTools 覆盖层 + 调试检查器循环：在 `router.set_regions(regions)` 之前执行，
         // 保证四路快照采集发生在 DevTools 自身图元/热区注入之前（零自污染），
         // 同时将 `DEBUG_LAYER` 面板热区写入本帧命中表以阻断穿透点击。
+        self.inspector.devtools_mut().exploded_view_active = exploded_active;
         let inspector_active = self.inspector.enabled() || self.debug_sanitizers;
         if inspector_active {
             self.inspector.tick(dt);
@@ -23008,8 +23136,111 @@ impl<A: Application> AppRuntime<A> {
                             sel.z_band = matched.z_band;
                         }
                     }
-                    if snapshot.hovered_node_key.is_none() {
-                        snapshot.hovered_node_key = self.exploded_view.hovered_3d_node_key;
+                    snapshot.hovered_node_key = self.exploded_view.hovered_3d_node_key;
+
+                    // 无 UiWorld 场景（如 apps/showcase）：若 3D 悬停或选中键未在 UiWorld 节点表中，
+                    // 回退使用匹配的非 DEBUG_LAYER HitRegion（bounds + exploded_layer）注入快照，
+                    // 驱动 3D 盒模型高亮框与 2D 投影浮标标签正常发射。
+                    let find_host_region = |target_key: u64, preferred_layer: Option<u16>| {
+                        regions
+                            .iter()
+                            .filter(|r| {
+                                r.layer != unbound_input::DEBUG_LAYER
+                                    && !unbound_devtools::is_devtools_key(r.node)
+                                    && r.node == target_key
+                                    && r.bounds.size.x > 0.0
+                                    && r.bounds.size.y > 0.0
+                            })
+                            .max_by_key(|r| {
+                                (
+                                    preferred_layer.is_some_and(|l| r.exploded_layer == l),
+                                    r.exploded_layer,
+                                    r.z,
+                                )
+                            })
+                    };
+                    if let Some(hov_key) = snapshot.hovered_node_key {
+                        if !snapshot.nodes.iter().any(|n| n.key == hov_key) {
+                            if let Some(region) =
+                                find_host_region(hov_key, self.exploded_view.hovered_3d_layer)
+                            {
+                                let z16 = u16::try_from(region.z).unwrap_or(u16::MAX);
+                                let layer = self
+                                    .exploded_view
+                                    .hovered_3d_layer
+                                    .unwrap_or(region.exploded_layer);
+                                snapshot.nodes.push(unbound_devtools::DevToolsNodeItem {
+                                    key: hov_key,
+                                    parent_key: None,
+                                    depth: 0,
+                                    has_children: false,
+                                    tag: "HitRegion".to_string(),
+                                    label: format!("#{hov_key}"),
+                                    semantic_id: None,
+                                    display_name: None,
+                                    tree_path: format!("HitRegion#{hov_key}"),
+                                    world_rect: region.bounds,
+                                    primitive_count: 0,
+                                    has_violation: false,
+                                    is_hidden: false,
+                                    is_portal: false,
+                                    exploded_layer: layer,
+                                    z_band: unbound_devtools::ExplodedZBand::from_z(z16),
+                                });
+                            }
+                        }
+                    }
+                    if snapshot.selected.is_none() {
+                        if let Some(sel_key) = self.inspector.devtools().selected_key {
+                            if let Some(region) = find_host_region(sel_key, None) {
+                                let z16 = u16::try_from(region.z).unwrap_or(u16::MAX);
+                                let z_band = unbound_devtools::ExplodedZBand::from_z(z16);
+                                let box_model = unbound_devtools::BoxModelMetrics::from_border_rect(
+                                    region.bounds,
+                                    [0.0; 4],
+                                    [0.0; 4],
+                                    [0.0; 4],
+                                );
+                                snapshot.selected =
+                                    Some(unbound_devtools::DevToolsSelectedDetail {
+                                        key: sel_key,
+                                        tag: "HitRegion".to_string(),
+                                        label: format!("#{sel_key}"),
+                                        semantic_id: None,
+                                        i18n_key: None,
+                                        display_name: None,
+                                        tree_path: format!("HitRegion#{sel_key}"),
+                                        source_loc: String::new(),
+                                        box_model,
+                                        style_groups: Vec::new(),
+                                        a11y: None,
+                                        missing_a11y_reason: None,
+                                        primitive_count: 0,
+                                        exploded_layer: region.exploded_layer,
+                                        z_band,
+                                    });
+                                if !snapshot.nodes.iter().any(|n| n.key == sel_key) {
+                                    snapshot.nodes.push(unbound_devtools::DevToolsNodeItem {
+                                        key: sel_key,
+                                        parent_key: None,
+                                        depth: 0,
+                                        has_children: false,
+                                        tag: "HitRegion".to_string(),
+                                        label: format!("#{sel_key}"),
+                                        semantic_id: None,
+                                        display_name: None,
+                                        tree_path: format!("HitRegion#{sel_key}"),
+                                        world_rect: region.bounds,
+                                        primitive_count: 0,
+                                        has_violation: false,
+                                        is_hidden: false,
+                                        is_portal: false,
+                                        exploded_layer: region.exploded_layer,
+                                        z_band,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
 

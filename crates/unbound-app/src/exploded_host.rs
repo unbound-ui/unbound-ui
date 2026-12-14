@@ -96,14 +96,16 @@ impl<A: Application> AppRuntime<A> {
                     self.sync_devtools_content_viewport();
                 }
                 let hint = usize::from(self.exploded_view.active_layer_count());
-                self.exploded_view.enter(hint, reduced);
                 self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
+                self.exploded_view.enter(hint, reduced);
+                self.inspector.devtools_mut().exploded_view_active = self.exploded_view.is_active();
                 self.sync_exploded_router_resolver();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
             }
         } else if self.exploded_view.is_active() {
             self.exploded_view.exit(reduced);
+            self.inspector.devtools_mut().exploded_view_active = self.exploded_view.is_active();
             if !self.exploded_view.is_active() {
                 self.router.set_exploded_resolver(None);
             } else {
@@ -204,6 +206,11 @@ impl<A: Application> AppRuntime<A> {
                     Some((node, plane.layer))
                 }
             };
+        }
+        if node_layers.is_empty() {
+            if let Some(hit) = self.router.pick_by_layer_ray(&resolver, screen_pos) {
+                return Some((hit.region.node, hit.plane.layer));
+            }
         }
         if allow_transparent_fallback {
             return resolver.for_each_visible_layer_hit(screen_pos, |plane| {
@@ -344,13 +351,27 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let selected_layer = self.selected_node_exploded_layer();
                 let reduced = self.exploded_reduced_motion();
-                let outcome =
+                self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
+                let mut outcome =
                     self.exploded_view
                         .apply_hud_control(control, selected_layer, reduced);
-                if outcome.toggle_pick_mode {
-                    let dt = self.inspector.devtools_mut();
-                    dt.pick_mode = !dt.pick_mode;
+                if outcome.toggle_pick_mode && !self.devtools_policy.is_disabled() {
+                    let next_pick = !self.inspector.devtools().pick_mode;
+                    self.inspector.devtools_mut().pick_mode = next_pick;
+                    if next_pick {
+                        if !self.inspector.enabled() {
+                            self.inspector.set_enabled(true);
+                            self.ctx.devtools_open = true;
+                            self.sync_devtools_perf_consumer();
+                            self.sync_devtools_content_viewport();
+                            outcome.needs_layout = true;
+                        }
+                        let dt = self.inspector.devtools_mut();
+                        dt.show_box_model = true;
+                        dt.active_panel = unbound_devtools::DevToolsPanel::Elements;
+                    }
                 }
+                self.inspector.devtools_mut().exploded_view_active = self.exploded_view.is_active();
                 if !self.exploded_view.is_active() {
                     self.router.set_exploded_resolver(None);
                 } else {
@@ -491,6 +512,13 @@ impl<A: Application> AppRuntime<A> {
                     .get(&id)
                     .map(|&(l, _)| l)
             })
+            .or_else(|| {
+                self.router
+                    .regions()
+                    .iter()
+                    .find(|r| r.layer != DEBUG_LAYER && r.node == selected_key)
+                    .map(|r| r.exploded_layer)
+            })
     }
 
     /// 默认无锁三轨交互：在 2D HUD 之后、宿主 `Router` 之前处理相机手势按下。
@@ -568,6 +596,8 @@ impl<A: Application> AppRuntime<A> {
                             delta.y * EXPLODED_ORBIT_DEG_PER_PX,
                         );
                     }
+                    self.exploded_view.user_adjusted_camera = true;
+                    self.exploded_view.needs_initial_fit = false;
                     self.sync_exploded_router_resolver();
                     self.force_rebuild = true;
                     self.dirty |= DirtyFlags::PAINT;
@@ -585,6 +615,8 @@ impl<A: Application> AppRuntime<A> {
                         delta.x * EXPLODED_ORBIT_DEG_PER_PX,
                         delta.y * EXPLODED_ORBIT_DEG_PER_PX,
                     );
+                    self.exploded_view.user_adjusted_camera = true;
+                    self.exploded_view.needs_initial_fit = false;
                     self.sync_exploded_router_resolver();
                     self.force_rebuild = true;
                     self.dirty |= DirtyFlags::PAINT;
@@ -598,6 +630,8 @@ impl<A: Application> AppRuntime<A> {
                     delta.x * EXPLODED_ORBIT_DEG_PER_PX,
                     delta.y * EXPLODED_ORBIT_DEG_PER_PX,
                 );
+                self.exploded_view.user_adjusted_camera = true;
+                self.exploded_view.needs_initial_fit = false;
                 self.sync_exploded_router_resolver();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
@@ -611,6 +645,8 @@ impl<A: Application> AppRuntime<A> {
                     Vec2::new(-delta.x * inv_zoom, -delta.y * inv_zoom),
                     host_vp.size,
                 );
+                self.exploded_view.user_adjusted_camera = true;
+                self.exploded_view.needs_initial_fit = false;
                 self.sync_exploded_router_resolver();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
@@ -666,23 +702,33 @@ impl<A: Application> AppRuntime<A> {
 
     fn dispatch_host_right_click_through_exploded(&mut self, pos: Vec2) -> DirtyFlags {
         let resolved = self.resolve_exploded_host_pointer(pos, true);
-        let mapped_pos = match resolved {
-            ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
-            ExplodedHostPointer::PassThrough2D => pos,
+        let (mapped_window_pos, mapped_host_pos, locked_layer) = match resolved {
+            ExplodedHostPointer::Mapped {
+                window_pos,
+                host_pos,
+                plane,
+            } => (window_pos, host_pos, plane.map(|p| p.layer)),
+            ExplodedHostPointer::PassThrough2D => (pos, self.to_host_pointer(pos), None),
             ExplodedHostPointer::Blocked => return DirtyFlags::NONE,
         };
-        self.last_right_click_pos = Some(mapped_pos);
-        self.ctx.pointer = mapped_pos - self.devtools_content_viewport().origin;
+        self.last_right_click_pos = Some(mapped_window_pos);
+        self.ctx.pointer = mapped_host_pos;
         let mut flags = DirtyFlags::NONE;
-        if let Some(down_ev) = self
-            .router
-            .pointer_down_button(pos, PointerButton::Right, self.time)
-        {
+        if let Some(down_ev) = self.router.pointer_down_button_resolved(
+            pos,
+            mapped_window_pos,
+            locked_layer,
+            PointerButton::Right,
+            self.time,
+        ) {
             flags = flags.merge(self.reduce_pointer(down_ev));
         }
-        let up_evs = self
-            .router
-            .pointer_up_button(pos, PointerButton::Right, self.time);
+        let up_evs = self.router.pointer_up_button_resolved(
+            pos,
+            mapped_window_pos,
+            PointerButton::Right,
+            self.time,
+        );
         for ev in up_evs {
             flags = flags.merge(self.reduce_pointer(ev));
         }
@@ -713,6 +759,8 @@ impl<A: Application> AppRuntime<A> {
         if zoom_modifier && !self.exploded_view.lock_camera {
             self.exploded_view.transition = None;
             self.exploded_view.camera.zoom_by_steps(delta.y);
+            self.exploded_view.user_adjusted_camera = true;
+            self.exploded_view.needs_initial_fit = false;
             self.sync_exploded_router_resolver();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
@@ -722,6 +770,8 @@ impl<A: Application> AppRuntime<A> {
             if !self.exploded_view.lock_camera {
                 self.exploded_view.transition = None;
                 self.exploded_view.camera.zoom_by_steps(delta.y);
+                self.exploded_view.user_adjusted_camera = true;
+                self.exploded_view.needs_initial_fit = false;
                 self.sync_exploded_router_resolver();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
@@ -743,6 +793,8 @@ impl<A: Application> AppRuntime<A> {
             if !hits_scrollable {
                 self.exploded_view.transition = None;
                 self.exploded_view.camera.zoom_by_steps(delta.y);
+                self.exploded_view.user_adjusted_camera = true;
+                self.exploded_view.needs_initial_fit = false;
                 self.sync_exploded_router_resolver();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
@@ -915,6 +967,7 @@ impl<A: Application> AppRuntime<A> {
             && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
         {
             let reduced = self.exploded_reduced_motion();
+            self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
             self.exploded_view.reset_camera(reduced);
             self.sync_exploded_router_resolver();
             self.force_rebuild = true;
@@ -931,6 +984,7 @@ impl<A: Application> AppRuntime<A> {
             && !self.is_devtools_text_input_focused()
         {
             let reduced = self.exploded_reduced_motion();
+            self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
             self.exploded_view.reset_camera(reduced);
             self.sync_exploded_router_resolver();
             self.force_rebuild = true;

@@ -34,6 +34,15 @@ pub const EXPLODED_DRAG_SLOP_PX: f32 = 3.0;
 /// 轨道旋转灵敏度（度 / 逻辑像素）。
 pub const EXPLODED_ORBIT_DEG_PER_PX: f32 = 0.35;
 
+/// 顶栏 HUD 胶囊安全区高度（含上下内缩边距，供 `ExplodedCamera::fit_to_stack` 扣除）。
+pub const EXPLODED_FIT_HUD_TOP_PX: f32 = unbound_devtools::EXPLODED_HUD_TOP_HEIGHT + 16.0;
+
+/// 底栏 HUD 胶囊安全区高度（含上下内缩边距，供 `ExplodedCamera::fit_to_stack` 扣除）。
+pub const EXPLODED_FIT_HUD_BOTTOM_PX: f32 = unbound_devtools::EXPLODED_HUD_BOTTOM_HEIGHT + 16.0;
+
+/// `ExplodedCamera::fit_to_stack` 视口安全边距比例。
+pub const EXPLODED_FIT_MARGIN_RATIO: f32 = 0.06;
+
 /// 爆炸视图生命周期阶段。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExplodedPhase {
@@ -226,6 +235,314 @@ pub fn compact_exploded_layers(
     }
 }
 
+/// 判断图元切片（含画布图元）中是否存在至少两个不同的 `depth_u16()` 深度层级。
+#[must_use]
+pub fn primitives_have_distinct_z16(
+    primitives: &[GpuPrimitiveInstance],
+    canvas_primitives: &[GpuPrimitiveInstance],
+) -> bool {
+    let mut first: Option<u16> = None;
+    for prim in primitives.iter().chain(canvas_primitives.iter()) {
+        let z = prim.depth_u16();
+        match first {
+            None => first = Some(z),
+            Some(prev) if prev != z => return true,
+            Some(_) => {}
+        }
+    }
+    false
+}
+
+/// 按分组模式将原始 `u16` 绘制深度转换为 `(band_rank, z_key)` 排序键。
+#[inline]
+#[must_use]
+const fn z16_sort_key(z16: u16, mode: ExplodedGroupingMode) -> (u8, u16) {
+    let band_rank = zband_rank(ExplodedZBand::from_z(z16));
+    match mode {
+        ExplodedGroupingMode::TreeDepth => (band_rank, z16),
+        ExplodedGroupingMode::ZBandOnly => (band_rank, 0),
+    }
+}
+
+/// 非 `ViewBuilder` 场景（直接向 `SceneCollector` 推入图元与热区）CPU 侧 `z16` 回退压实：
+/// 按 `(ZBand, z16)`（`ZBandOnly` 按 `ZBand`）去重压实生成 `prim_layers`、`active_layers`、
+/// `zband_boundary_layers` 并保留相邻 `ZBand` `+1` 空档；同步按 `HitRegion::z` 映射全部
+/// 非 `DEBUG_LAYER` 宿主 `HitRegion::exploded_layer`，确保 GPU、HUD 与 3D 射线 100% 同源。
+/// 混合场景统一压实（`ViewBuilder` 已打标前缀 + 尾部未打标 `z16` 图元/画布/热区）：
+/// 将已打标项与尾部未打标项归入同一 `(band_rank, z_base, depth)` 离散键空间统一排序压实，
+/// 同步产出 `prim_layers`、`canvas_prim_layers`、`region_layers`、`active_layers` 与 `layer_count`，
+/// 保证 GPU、CPU、HUD 与 3D 射线 100% 同源。
+#[must_use]
+pub fn compact_exploded_layers_unified(
+    raw_prim_tags: &[RawLayerTag],
+    raw_canvas_tags: &[RawLayerTag],
+    raw_region_tags: &[RawLayerTag],
+    primitives: &[GpuPrimitiveInstance],
+    canvas_primitives: &[GpuPrimitiveInstance],
+    regions: &[HitRegion],
+    mode: ExplodedGroupingMode,
+) -> LayerCompactionResult {
+    let mut keys: Vec<(u8, u16, u16)> = Vec::with_capacity(
+        primitives
+            .len()
+            .saturating_add(canvas_primitives.len())
+            .saturating_add(regions.len())
+            .min(512),
+    );
+    let z16_to_key = |z16: u16| -> (u8, u16, u16) {
+        let (band, z_ord) = z16_sort_key(z16, mode);
+        (band, z_ord, 0)
+    };
+    for (idx, prim) in primitives.iter().enumerate() {
+        let k = raw_prim_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        keys.push(k);
+    }
+    for (idx, prim) in canvas_primitives.iter().enumerate() {
+        let k = raw_canvas_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        keys.push(k);
+    }
+    for (idx, region) in regions.iter().enumerate() {
+        if region.layer == unbound_input::DEBUG_LAYER {
+            continue;
+        }
+        let k = raw_region_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(u16::try_from(region.z).unwrap_or(u16::MAX)));
+        keys.push(k);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+
+    let mut key_to_layer: FxHashMap<(u8, u16, u16), u16> =
+        FxHashMap::with_capacity_and_hasher(keys.len(), Default::default());
+    let mut active_layers: Vec<u16> = Vec::with_capacity(keys.len());
+    let mut zband_boundary_layers: Vec<u16> = Vec::new();
+    let mut current_layer: u16 = 0;
+    let mut prev_band: Option<u8> = None;
+
+    for (idx, &k) in keys.iter().enumerate() {
+        if idx > 0 {
+            if prev_band.is_some_and(|b| b != k.0) {
+                current_layer = current_layer.saturating_add(2);
+                zband_boundary_layers.push(current_layer);
+            } else {
+                current_layer = current_layer.saturating_add(1);
+            }
+        }
+        prev_band = Some(k.0);
+        key_to_layer.insert(k, current_layer);
+        active_layers.push(current_layer);
+    }
+
+    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)> = FxHashMap::default();
+    let mut node_has_visible_prims: FxHashSet<NodeId> = FxHashSet::default();
+    let fallback_layer = active_layers.first().copied().unwrap_or(0);
+
+    let mut prim_layers = Vec::with_capacity(primitives.len());
+    for (idx, prim) in primitives.iter().enumerate() {
+        let k = raw_prim_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        prim_layers.push(pack_exploded_layer_entry(layer, 0));
+        if let Some(tag) = raw_prim_tags.get(idx) {
+            node_has_visible_prims.insert(tag.node);
+            node_layers
+                .entry(tag.node)
+                .and_modify(|e| {
+                    if layer > e.0 {
+                        *e = (layer, tag.z_band);
+                    }
+                })
+                .or_insert((layer, tag.z_band));
+        }
+    }
+
+    let mut canvas_prim_layers = Vec::with_capacity(canvas_primitives.len());
+    for (idx, prim) in canvas_primitives.iter().enumerate() {
+        let k = raw_canvas_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(prim.depth_u16()));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        canvas_prim_layers.push(pack_exploded_layer_entry(layer, 0));
+        if let Some(tag) = raw_canvas_tags.get(idx) {
+            node_has_visible_prims.insert(tag.node);
+            node_layers
+                .entry(tag.node)
+                .and_modify(|e| {
+                    if layer > e.0 {
+                        *e = (layer, tag.z_band);
+                    }
+                })
+                .or_insert((layer, tag.z_band));
+        }
+    }
+
+    let mut region_layers = Vec::with_capacity(regions.len());
+    for (idx, region) in regions.iter().enumerate() {
+        if region.layer == unbound_input::DEBUG_LAYER {
+            region_layers.push(0);
+            continue;
+        }
+        let k = raw_region_tags
+            .get(idx)
+            .map(|t| t.sort_key(mode))
+            .unwrap_or_else(|| z16_to_key(u16::try_from(region.z).unwrap_or(u16::MAX)));
+        let layer = key_to_layer.get(&k).copied().unwrap_or(fallback_layer);
+        region_layers.push(layer);
+        if let Some(tag) = raw_region_tags.get(idx) {
+            node_layers.entry(tag.node).or_insert((layer, tag.z_band));
+        }
+    }
+
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
+    let popup_layer = keys
+        .iter()
+        .filter(|k| k.0 == popup_rank)
+        .filter_map(|k| key_to_layer.get(k).copied())
+        .next()
+        .unwrap_or_else(|| active_layers.last().copied().unwrap_or(0).saturating_add(2));
+
+    let layer_count = u16::try_from(active_layers.len()).unwrap_or(u16::MAX);
+    LayerCompactionResult {
+        prim_layers,
+        canvas_prim_layers,
+        region_layers,
+        node_layers,
+        node_has_visible_prims,
+        active_layers,
+        zband_boundary_layers,
+        layer_count,
+        popup_layer,
+    }
+}
+
+#[must_use]
+pub fn compact_exploded_layers_from_z16(
+    primitives: &[GpuPrimitiveInstance],
+    canvas_primitives: &[GpuPrimitiveInstance],
+    regions: &[HitRegion],
+    mode: ExplodedGroupingMode,
+) -> LayerCompactionResult {
+    let mut keys: Vec<(u8, u16)> = Vec::with_capacity(
+        primitives
+            .len()
+            .saturating_add(canvas_primitives.len())
+            .min(512),
+    );
+    for prim in primitives.iter().chain(canvas_primitives.iter()) {
+        keys.push(z16_sort_key(prim.depth_u16(), mode));
+    }
+    // 若场景仅含热区而无图元，兜底使用非 DEBUG_LAYER 热区深度建表。
+    if keys.is_empty() {
+        for region in regions {
+            if region.layer != unbound_input::DEBUG_LAYER {
+                let z16 = u16::try_from(region.z).unwrap_or(u16::MAX);
+                keys.push(z16_sort_key(z16, mode));
+            }
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+
+    let mut key_to_layer: FxHashMap<(u8, u16), u16> =
+        FxHashMap::with_capacity_and_hasher(keys.len(), Default::default());
+    let mut active_layers: Vec<u16> = Vec::with_capacity(keys.len());
+    let mut zband_boundary_layers: Vec<u16> = Vec::new();
+    let mut current_layer: u16 = 0;
+    let mut prev_band: Option<u8> = None;
+
+    for (idx, &k) in keys.iter().enumerate() {
+        if idx > 0 {
+            if prev_band.is_some_and(|b| b != k.0) {
+                current_layer = current_layer.saturating_add(2);
+                zband_boundary_layers.push(current_layer);
+            } else {
+                current_layer = current_layer.saturating_add(1);
+            }
+        }
+        prev_band = Some(k.0);
+        key_to_layer.insert(k, current_layer);
+        active_layers.push(current_layer);
+    }
+
+    let lookup_nearest_layer = |key: (u8, u16)| -> u16 {
+        if let Some(&exact) = key_to_layer.get(&key) {
+            return exact;
+        }
+        if keys.is_empty() {
+            return 0;
+        }
+        let pos = keys.partition_point(|&k| k <= key);
+        let chosen_key = if pos > 0 { keys[pos - 1] } else { keys[0] };
+        key_to_layer.get(&chosen_key).copied().unwrap_or(0)
+    };
+
+    let mut prim_layers = Vec::with_capacity(primitives.len());
+    for prim in primitives {
+        let layer = lookup_nearest_layer(z16_sort_key(prim.depth_u16(), mode));
+        prim_layers.push(pack_exploded_layer_entry(layer, 0));
+    }
+
+    let mut canvas_prim_layers = Vec::with_capacity(canvas_primitives.len());
+    for prim in canvas_primitives {
+        let layer = lookup_nearest_layer(z16_sort_key(prim.depth_u16(), mode));
+        canvas_prim_layers.push(pack_exploded_layer_entry(layer, 0));
+    }
+
+    let mut region_layers = Vec::with_capacity(regions.len());
+    for region in regions {
+        if region.layer == unbound_input::DEBUG_LAYER {
+            region_layers.push(0);
+        } else {
+            let z16 = u16::try_from(region.z).unwrap_or(u16::MAX);
+            let layer = lookup_nearest_layer(z16_sort_key(z16, mode));
+            region_layers.push(layer);
+        }
+    }
+
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
+    let popup_layer = keys
+        .iter()
+        .rev()
+        .find(|k| k.0 == popup_rank)
+        .and_then(|k| key_to_layer.get(k).copied())
+        .unwrap_or_else(|| {
+            let max_below = keys
+                .iter()
+                .rev()
+                .find(|k| k.0 < popup_rank)
+                .and_then(|k| key_to_layer.get(k).copied());
+            match max_below {
+                Some(l) => l.saturating_add(2),
+                None => 0,
+            }
+        });
+
+    let layer_count = u16::try_from(active_layers.len()).unwrap_or(u16::MAX);
+
+    LayerCompactionResult {
+        prim_layers,
+        canvas_prim_layers,
+        region_layers,
+        node_layers: FxHashMap::default(),
+        node_has_visible_prims: FxHashSet::default(),
+        active_layers,
+        zband_boundary_layers,
+        layer_count,
+        popup_layer,
+    }
+}
+
 /// 相机平滑过渡快照（`220ms` Ease-Out-Cubic 缓动端点）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CameraAnimSnapshot {
@@ -364,6 +681,8 @@ pub struct ExplodedViewState {
     pub layer_wireframe: bool,
     pub user_custom_z_spacing: bool,
     pub needs_initial_adaptive_spacing: bool,
+    pub needs_initial_fit: bool,
+    pub user_adjusted_camera: bool,
 
     // 层过滤与单层隔离（Solo）
     pub visible_layer_min: u16,
@@ -421,6 +740,8 @@ impl ExplodedViewState {
             layer_wireframe: false,
             user_custom_z_spacing: false,
             needs_initial_adaptive_spacing: true,
+            needs_initial_fit: false,
+            user_adjusted_camera: false,
             visible_layer_min: 0,
             visible_layer_max: u16::MAX,
             solo_layer: None,
@@ -465,17 +786,38 @@ impl ExplodedViewState {
         self.transition.is_some()
     }
 
+    /// 计算给定姿态与层间距下，使完整 3D 堆叠居中落入扣除顶/底 HUD 安全区内的目标相机快照。
+    #[must_use]
+    pub fn compute_fitted_snapshot(
+        &self,
+        base: CameraAnimSnapshot,
+        host_vp_size: Vec2,
+        max_layer: u16,
+    ) -> CameraAnimSnapshot {
+        let mut cam = self.camera;
+        base.apply_to(&mut cam);
+        let max_z = f32::from(max_layer) * cam.z_spacing.max(0.0);
+        cam.fit_to_stack(
+            host_vp_size,
+            max_z,
+            EXPLODED_FIT_HUD_TOP_PX,
+            EXPLODED_FIT_HUD_BOTTOM_PX,
+            EXPLODED_FIT_MARGIN_RATIO,
+        );
+        CameraAnimSnapshot::from_camera(&cam)
+    }
+
     /// 进入爆炸视图：从平铺 2D 平面（`yaw=0, pitch=0, z_spacing=0`）平滑过渡到 `Iso` 视角
-    /// （`prefers_reduced_motion == true` 时 0ms 瞬切终态）。
+    /// 并自适应拟合至安全视口（`prefers_reduced_motion == true` 时 0ms 瞬切终态）。
     pub fn enter(&mut self, layer_count_hint: usize, reduced_motion: bool) {
         let target_spacing = if self.user_custom_z_spacing {
             self.camera.z_spacing
         } else {
-            self.needs_initial_adaptive_spacing = layer_count_hint == 0;
+            self.needs_initial_adaptive_spacing = true;
             ExplodedCamera::adaptive_z_spacing(layer_count_hint.max(1))
         };
         let (iso_yaw, iso_pitch) = ExplodedCameraPreset::Iso.yaw_pitch_deg();
-        let target = CameraAnimSnapshot {
+        let base_target = CameraAnimSnapshot {
             yaw_deg: iso_yaw,
             pitch_deg: iso_pitch,
             zoom: 1.0,
@@ -483,7 +825,19 @@ impl ExplodedViewState {
             target_z: 0.0,
             z_spacing: target_spacing,
         };
+        let target =
+            if self.last_host_content_vp.size.x > 1.0 && self.last_host_content_vp.size.y > 1.0 {
+                self.compute_fitted_snapshot(
+                    base_target,
+                    self.last_host_content_vp.size,
+                    self.max_active_layer(),
+                )
+            } else {
+                base_target
+            };
         self.phase = ExplodedPhase::Active;
+        self.user_adjusted_camera = false;
+        self.needs_initial_fit = true;
         self.clear_capture();
         self.gesture = ExplodedCameraGesture::None;
         self.hud_swallow_next_up = None;
@@ -567,6 +921,8 @@ impl ExplodedViewState {
         self.hud.pressed_key = None;
         self.hovered_3d_node_key = None;
         self.hovered_3d_layer = None;
+        self.needs_initial_fit = false;
+        self.user_adjusted_camera = false;
         self.compaction = LayerCompactionResult::default();
         self.last_gpu_config = None;
     }
@@ -613,18 +969,31 @@ impl ExplodedViewState {
         self.start_camera_transition(to, reduced_motion);
     }
 
-    /// 一键复位至 `Iso` 视角、`zoom = 1.0`、`pan = (0, 0)` 并按当前层数重算自适应 `z_spacing`。
+    /// 一键复位至 `Iso` 视角、`pan = (0, 0)`、自适应 `z_spacing` 并调用 `fit_to_stack` 居中展示全貌。
     pub fn reset_camera(&mut self, reduced_motion: bool) {
         self.user_custom_z_spacing = false;
+        self.user_adjusted_camera = false;
         let layer_count = usize::from(self.active_layer_count().max(1));
         let (iso_yaw, iso_pitch) = ExplodedCameraPreset::Iso.yaw_pitch_deg();
-        let to = CameraAnimSnapshot {
+        let base = CameraAnimSnapshot {
             yaw_deg: iso_yaw,
             pitch_deg: iso_pitch,
             zoom: 1.0,
             pan_offset: Vec2::ZERO,
             target_z: 0.0,
             z_spacing: ExplodedCamera::adaptive_z_spacing(layer_count),
+        };
+        let to = if self.last_host_content_vp.size.x > 1.0 && self.last_host_content_vp.size.y > 1.0
+        {
+            self.needs_initial_fit = false;
+            self.compute_fitted_snapshot(
+                base,
+                self.last_host_content_vp.size,
+                self.max_active_layer(),
+            )
+        } else {
+            self.needs_initial_fit = true;
+            base
         };
         self.start_camera_transition(to, reduced_motion);
     }

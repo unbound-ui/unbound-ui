@@ -53,6 +53,10 @@ pub struct Router {
     exploded_resolver: Option<ExplodedRaycastResolver>,
     /// 爆炸视图按层 CSR 桶索引（仅在 `exploded_resolver.is_some()` 时维护）。
     exploded_layer_index: Option<ExplodedLayerIndex>,
+    /// 爆炸视图下当前指针捕获锁定的逻辑层号（常规 2D 模式下始终为 `None`）。
+    exploded_capture_layer: Option<u16>,
+    /// 爆炸视图下最近一次解析出的 2D 宿主逻辑坐标（用于单平面锁面回退与上下文同步）。
+    exploded_last_host_position: Option<Vec2>,
 }
 
 impl Default for Router {
@@ -75,6 +79,8 @@ impl Router {
             last_wheel: Vec2::ZERO,
             exploded_resolver: None,
             exploded_layer_index: None,
+            exploded_capture_layer: None,
+            exploded_last_host_position: None,
         }
     }
 
@@ -109,6 +115,8 @@ impl Router {
             None => {
                 self.exploded_resolver = None;
                 self.exploded_layer_index = None;
+                self.exploded_capture_layer = None;
+                self.exploded_last_host_position = None;
             }
         }
         match self.last_position {
@@ -127,6 +135,18 @@ impl Router {
     #[must_use]
     pub fn exploded_layer_index(&self) -> Option<&ExplodedLayerIndex> {
         self.exploded_layer_index.as_ref()
+    }
+
+    /// 爆炸视图下当前指针捕获所锁定的逻辑层号（未捕获或 2D 模式下返回 `None`）。
+    #[must_use]
+    pub fn exploded_capture_layer(&self) -> Option<u16> {
+        self.exploded_capture_layer
+    }
+
+    /// 爆炸视图下最近一次解析出的 2D 宿主逻辑坐标（2D 模式下返回 `None`）。
+    #[must_use]
+    pub fn last_exploded_host_position(&self) -> Option<Vec2> {
+        self.exploded_last_host_position
     }
 
     /// 使用指定 [`ExplodedRaycastResolver`] 在爆炸视图中按层射线拾取首个命中的宿主区域。
@@ -239,15 +259,63 @@ impl Router {
         pick_stack(&self.regions, point)
     }
 
+    /// 按 2D 宿主逻辑坐标拾取最顶层命中区域（3D 爆炸模式下若已解析宿主坐标，
+    /// 直接命中对应层，同时过滤不可见层）。
+    #[must_use]
+    pub fn pick_resolved(&self, host_point: Vec2) -> Option<&HitRegion> {
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            pick_stack(&self.regions, host_point)
+                .into_iter()
+                .find(|r| resolver.is_layer_visible(r.exploded_layer))
+        } else {
+            pick(&self.regions, host_point)
+        }
+    }
+
     /// 将滚轮事件路由到指针下方的区域。
     ///
     /// 返回的路径按从顶层到底层排序，宿主可沿其向上查找最近的可滚动祖先
-    /// 并执行滚动。
+    /// 并执行滚动。3D 爆炸模式下保持 `last_position` 为原始屏幕坐标并按层可见性拾取。
     pub fn wheel(&mut self, delta: Vec2, point: Vec2) -> Vec<&HitRegion> {
         self.last_wheel = delta;
         self.last_position = Some(point);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let stack =
+                resolver.pick_host_stack(&self.regions, self.exploded_layer_index.as_ref(), point);
+            let host_pt = stack
+                .first()
+                .map(|hit| hit.plane.window_pos)
+                .or(self.exploded_last_host_position)
+                .unwrap_or(point);
+            self.exploded_last_host_position = Some(host_pt);
+            self.pointer.on_move(host_pt);
+            return stack.into_iter().map(|hit| hit.region).collect();
+        }
         self.pointer.on_move(point);
         self.pick_all(point)
+    }
+
+    /// 3D 爆炸视图下已由宿主单次射线解析的滚轮路由入口：
+    /// `screen_point` 写入 `last_position` 供后续 `set_regions` 重放避免二次投影，
+    /// `host_point` 直接按可见层执行 2D 拾取栈查询。
+    pub fn wheel_resolved(
+        &mut self,
+        delta: Vec2,
+        screen_point: Vec2,
+        host_point: Vec2,
+    ) -> Vec<&HitRegion> {
+        self.last_wheel = delta;
+        self.last_position = Some(screen_point);
+        self.exploded_last_host_position = Some(host_point);
+        self.pointer.on_move(host_point);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            pick_stack(&self.regions, host_point)
+                .into_iter()
+                .filter(|r| resolver.is_layer_visible(r.exploded_layer))
+                .collect()
+        } else {
+            self.pick_all(host_point)
+        }
     }
 
     /// 路由器最近一次收到的滚轮增量。
@@ -266,6 +334,11 @@ impl Router {
     }
 
     /// 任意按键按下。
+    ///
+    /// - 常规 2D 模式（`exploded_resolver == None`）：零开销原样透传 `position`；
+    /// - 3D 爆炸模式（`exploded_resolver == Some(..)`）：将 `position` 视为原始屏幕坐标执行单次
+    ///   3D 射线求交，并将命中层平面的 2D 宿主逻辑坐标写入 `PointerEvent::Down.position`，
+    ///   同时锁定该层用于后续拖拽求交。
     pub fn pointer_down_button(
         &mut self,
         position: Vec2,
@@ -273,6 +346,28 @@ impl Router {
         now: f64,
     ) -> Option<PointerEvent> {
         self.last_position = Some(position);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let res = resolve_exploded_pointer_parts(
+                &self.regions,
+                self.exploded_layer_index.as_ref(),
+                resolver,
+                position,
+            );
+            self.hover = res.hover;
+            self.hovered_ancestors = res.ancestors;
+            self.exploded_last_host_position = Some(res.event_pos);
+            let prev_capture = self.pointer.capture();
+            let target = self.hover;
+            let event = self.pointer.on_down(target, res.event_pos, button, now);
+            let next_capture = self.pointer.capture();
+            if next_capture.is_none() {
+                self.exploded_capture_layer = None;
+            } else if next_capture != prev_capture {
+                self.exploded_capture_layer = res.hit_layer;
+            }
+            self.refresh_cursor();
+            return event;
+        }
         self.resolve_hover_at(position);
         let target = self.hover;
         let event = self.pointer.on_down(target, position, button, now);
@@ -280,15 +375,109 @@ impl Router {
         event
     }
 
+    /// 显式分离原始屏幕坐标与已解析 2D 宿主逻辑坐标的按键按下入口（零二次投影）。
+    ///
+    /// 供已在上游完成单次 3D 射线解析的调用方使用：`screen_pos` 仅用于更新悬停/光标与
+    /// 命中目标，`resolved_host_pos` 直接写入 `PointerEvent.position`；`locked_layer`
+    /// 指定捕获期间锁定的逻辑层号。
+    pub fn pointer_down_button_resolved(
+        &mut self,
+        screen_pos: Vec2,
+        resolved_host_pos: Vec2,
+        locked_layer: Option<u16>,
+        button: PointerButton,
+        now: f64,
+    ) -> Option<PointerEvent> {
+        self.last_position = Some(screen_pos);
+        self.resolve_hover_at(screen_pos);
+        let prev_capture = self.pointer.capture();
+        let target = self.hover;
+        let event = self.pointer.on_down(target, resolved_host_pos, button, now);
+        if self.exploded_resolver.is_some() {
+            self.exploded_last_host_position = Some(resolved_host_pos);
+            let next_capture = self.pointer.capture();
+            if next_capture.is_none() {
+                self.exploded_capture_layer = None;
+            } else if next_capture != prev_capture {
+                self.exploded_capture_layer = locked_layer;
+            }
+        }
+        self.refresh_cursor();
+        event
+    }
+
     /// 指针移动。当存在活跃捕获时跳过命中测试——这正是捕获的意义所在。
     ///
-    /// 非捕获移动时将真实命中目标回填到 `PointerEvent::Move.target`，
-    /// 避免下游只看到 `None` 导致悬停状态与路由脱节。
+    /// - 非捕获移动时将真实命中目标回填到 `PointerEvent::Move.target`，
+    ///   避免下游只看到 `None` 导致悬停状态与路由脱节；
+    /// - 3D 爆炸模式下 `position` 为原始屏幕坐标：捕获中在锁定层做单平面求交，非捕获时做单次
+    ///   3D 射线求交，派发的 `Move`/`DragStart`/`Drag` 坐标均为 2D 宿主逻辑坐标。
     pub fn pointer_move(&mut self, position: Vec2) -> Option<PointerEvent> {
         self.last_position = Some(position);
+        if let Some(resolver) = self.exploded_resolver.as_ref() {
+            let event_pos = if self.pointer.capture().is_some() {
+                if let Some(locked_layer) = self.exploded_capture_layer {
+                    resolver
+                        .intersect_locked_plane(
+                            position,
+                            locked_layer,
+                            self.exploded_last_host_position,
+                        )
+                        .map_or(position - resolver.host_content_vp.origin, |hit| {
+                            hit.host_pos
+                        })
+                } else {
+                    position
+                }
+            } else {
+                let res = resolve_exploded_pointer_parts(
+                    &self.regions,
+                    self.exploded_layer_index.as_ref(),
+                    resolver,
+                    position,
+                );
+                self.hover = res.hover;
+                self.hovered_ancestors = res.ancestors;
+                res.event_pos
+            };
+            self.exploded_last_host_position = Some(event_pos);
+            let mut event = self.pointer.on_move(event_pos);
+            if self.pointer.capture().is_none() {
+                if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
+                    if target.is_none() {
+                        *target = self.hover;
+                    }
+                }
+            }
+            self.refresh_cursor();
+            return event;
+        }
         let mut event = self.pointer.on_move(position);
         if self.pointer.capture().is_none() {
             self.resolve_hover_at(position);
+            if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
+                if target.is_none() {
+                    *target = self.hover;
+                }
+            }
+        }
+        self.refresh_cursor();
+        event
+    }
+
+    /// 显式分离原始屏幕坐标与已解析 2D 宿主逻辑坐标的指针移动入口（零二次投影）。
+    pub fn pointer_move_resolved(
+        &mut self,
+        screen_pos: Vec2,
+        resolved_host_pos: Vec2,
+    ) -> Option<PointerEvent> {
+        self.last_position = Some(screen_pos);
+        if self.exploded_resolver.is_some() {
+            self.exploded_last_host_position = Some(resolved_host_pos);
+        }
+        let mut event = self.pointer.on_move(resolved_host_pos);
+        if self.pointer.capture().is_none() {
+            self.resolve_hover_at(screen_pos);
             if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
                 if target.is_none() {
                     *target = self.hover;
@@ -310,6 +499,12 @@ impl Router {
     }
 
     /// 任意按键释放。
+    ///
+    /// - 常规 2D 模式（`exploded_resolver == None`）：零开销原样透传 `position`；
+    /// - 3D 爆炸模式（`exploded_resolver == Some(..)`）：将 `position` 视为原始屏幕坐标，
+    ///   仅对其执行单次 3D 射线求交以校验 `released_on == pressed`（杜绝将已投影 2D 坐标再次
+    ///   送入射线求交导致误丢弃 `Click`/`DoubleClick`），同时派发的 `Up`/`DragEnd`/`Click`/`DoubleClick`
+    ///   均携带对应层平面的 2D 宿主逻辑坐标。
     pub fn pointer_up_button(
         &mut self,
         position: Vec2,
@@ -318,9 +513,75 @@ impl Router {
     ) -> Vec<PointerEvent> {
         self.last_position = Some(position);
         let pressed = self.pointer.pressed();
-        let mut events = self.pointer.on_up(position, button, now);
-        self.resolve_hover_at(position);
+        let (event_pos, pre_resolved_hover) =
+            if let Some(resolver) = self.exploded_resolver.as_ref() {
+                if let Some(locked_layer) = self.exploded_capture_layer {
+                    let host_pos = resolver
+                        .intersect_locked_plane(
+                            position,
+                            locked_layer,
+                            self.exploded_last_host_position,
+                        )
+                        .map_or(position - resolver.host_content_vp.origin, |hit| {
+                            hit.host_pos
+                        });
+                    (host_pos, None)
+                } else {
+                    let res = resolve_exploded_pointer_parts(
+                        &self.regions,
+                        self.exploded_layer_index.as_ref(),
+                        resolver,
+                        position,
+                    );
+                    (res.event_pos, Some((res.hover, res.ancestors)))
+                }
+            } else {
+                (position, None)
+            };
+        if self.exploded_resolver.is_some() {
+            self.exploded_last_host_position = Some(event_pos);
+        }
+        let mut events = self.pointer.on_up(event_pos, button, now);
+        if let Some((hover, ancestors)) = pre_resolved_hover {
+            self.hover = hover;
+            self.hovered_ancestors = ancestors;
+        } else {
+            self.resolve_hover_at(position);
+        }
         let released_on = self.hover;
+        self.finalize_pointer_up(pressed, released_on, &mut events);
+        events
+    }
+
+    /// 显式分离原始屏幕坐标与已解析 2D 宿主逻辑坐标的按键释放入口（零二次投影）。
+    ///
+    /// `resolved_host_pos` 直接写入 `Up`/`DragEnd`/`Click`/`DoubleClick` 事件坐标；
+    /// `screen_pos` 仅用于单次 3D 射线求交校验 `released_on == pressed` 并刷新悬停与光标。
+    pub fn pointer_up_button_resolved(
+        &mut self,
+        screen_pos: Vec2,
+        resolved_host_pos: Vec2,
+        button: PointerButton,
+        now: f64,
+    ) -> Vec<PointerEvent> {
+        self.last_position = Some(screen_pos);
+        if self.exploded_resolver.is_some() {
+            self.exploded_last_host_position = Some(resolved_host_pos);
+        }
+        let pressed = self.pointer.pressed();
+        let mut events = self.pointer.on_up(resolved_host_pos, button, now);
+        self.resolve_hover_at(screen_pos);
+        let released_on = self.hover;
+        self.finalize_pointer_up(pressed, released_on, &mut events);
+        events
+    }
+
+    fn finalize_pointer_up(
+        &mut self,
+        pressed: Option<u64>,
+        released_on: Option<u64>,
+        events: &mut Vec<PointerEvent>,
+    ) {
         if pressed.is_some() {
             let clicked = events
                 .iter()
@@ -341,8 +602,10 @@ impl Router {
                 self.pointer.reset_click_sequence();
             }
         }
+        if self.pointer.capture().is_none() {
+            self.exploded_capture_layer = None;
+        }
         self.refresh_cursor();
-        events
     }
 
     /// 受控接管指针捕获至指定节点（委托至 [`PointerState::grab`]）。
@@ -361,6 +624,7 @@ impl Router {
     /// 重新拾取悬停目标与光标。
     pub fn release_capture(&mut self) -> Option<PointerEvent> {
         let event = self.pointer.release_capture();
+        self.exploded_capture_layer = None;
         match self.last_position {
             Some(position) => self.refresh_at(position),
             None => self.refresh_cursor(),
@@ -372,6 +636,9 @@ impl Router {
     pub fn sync_pointer_buttons(&mut self, physical: Buttons) -> Option<PointerEvent> {
         let event = self.pointer.sync_buttons(physical);
         if event.is_some() {
+            if self.pointer.capture().is_none() {
+                self.exploded_capture_layer = None;
+            }
             match self.last_position {
                 Some(position) => self.refresh_at(position),
                 None => self.refresh_cursor(),
@@ -383,6 +650,7 @@ impl Router {
     /// 中止当前交互。
     pub fn cancel(&mut self) -> Option<PointerEvent> {
         let event = self.pointer.cancel();
+        self.exploded_capture_layer = None;
         match self.last_position {
             // 捕获期间悬停检测被冻结；现在指针可能位于任何位置，必须重新拾取。
             //
@@ -610,12 +878,21 @@ impl Router {
     }
 }
 
-fn resolve_exploded_hover_parts(
+struct ExplodedPointerResolution {
+    hover: Option<u64>,
+    ancestors: Vec<u64>,
+    /// 派发给 `PointerState` 与宿主 `PointerEvent.position` 的 2D 逻辑坐标。
+    event_pos: Vec2,
+    /// 命中宿主区域时对应的逻辑层号（命中 `DEBUG_LAYER` 或空白区时为 `None`）。
+    hit_layer: Option<u16>,
+}
+
+fn resolve_exploded_pointer_parts(
     regions: &[HitRegion],
     index: Option<&ExplodedLayerIndex>,
     resolver: &ExplodedRaycastResolver,
     screen_pos: Vec2,
-) -> (Option<u64>, Vec<u64>) {
+) -> ExplodedPointerResolution {
     // 2D 调试层（DevTools 抽屉与悬浮 HUD）始终在原始屏幕坐标优先拦截。
     let mut debug_hits: SmallVec<[(usize, &HitRegion); 4]> = regions
         .iter()
@@ -625,17 +902,34 @@ fn resolve_exploded_hover_parts(
     if !debug_hits.is_empty() {
         debug_hits.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.layer, r.z, r.order, idx)));
         let (_, top) = debug_hits[0];
-        return (Some(top.node), Vec::new());
+        return ExplodedPointerResolution {
+            hover: Some(top.node),
+            ancestors: Vec::new(),
+            event_pos: screen_pos,
+            hit_layer: None,
+        };
     }
 
     let stack = resolver.pick_host_stack(regions, index, screen_pos);
     let Some(first) = stack.first() else {
-        return (None, Vec::new());
+        return ExplodedPointerResolution {
+            hover: None,
+            ancestors: Vec::new(),
+            event_pos: screen_pos - resolver.host_content_vp.origin,
+            hit_layer: None,
+        };
     };
     let top = first.region;
+    let event_pos = first.plane.host_pos;
+    let hit_layer = Some(first.plane.layer);
     let mut ancestors = Vec::new();
     if top.block_ancestor_hover {
-        return (Some(top.node), ancestors);
+        return ExplodedPointerResolution {
+            hover: Some(top.node),
+            ancestors,
+            event_pos,
+            hit_layer,
+        };
     }
     let top_exploded_layer = first.plane.layer;
     let top_layer = top.layer;
@@ -658,7 +952,22 @@ fn resolve_exploded_hover_parts(
             break;
         }
     }
-    (Some(top.node), ancestors)
+    ExplodedPointerResolution {
+        hover: Some(top.node),
+        ancestors,
+        event_pos,
+        hit_layer,
+    }
+}
+
+fn resolve_exploded_hover_parts(
+    regions: &[HitRegion],
+    index: Option<&ExplodedLayerIndex>,
+    resolver: &ExplodedRaycastResolver,
+    screen_pos: Vec2,
+) -> (Option<u64>, Vec<u64>) {
+    let res = resolve_exploded_pointer_parts(regions, index, resolver, screen_pos);
+    (res.hover, res.ancestors)
 }
 
 fn resolve_exploded_cursor_parts(

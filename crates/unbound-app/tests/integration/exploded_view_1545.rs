@@ -444,3 +444,554 @@ fn exploded_reduced_motion_adr0103_idle_and_fractional_dpi_invariance() {
         assert_eq!(rt.exploded_view().visible_layer_min, 1);
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 工单 #1598 回归测试：z16 回退压实、fit_to_stack、3D 指针坐标、HUD 优先级、
+// DevTools 顶栏/右键入口与无 UiWorld 3D Pick 回退
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DIRECT_BG_KEY: u64 = 60_001;
+const DIRECT_CARD_KEY: u64 = 60_002;
+const DIRECT_POPUP_KEY: u64 = 60_003;
+
+#[derive(Default)]
+struct DirectSceneProbeState {
+    clicks: Vec<(u64, Vec2)>,
+    double_clicks: Vec<(u64, Vec2)>,
+    downs: Vec<(u64, Vec2, Vec2)>,
+    drag_moves: Vec<(u64, Vec2)>,
+    ups: Vec<(Option<u64>, Vec2, Vec2)>,
+}
+
+#[derive(Default)]
+struct DirectSceneProbeApp;
+
+fn make_direct_rect_prim(rect: unbound_math::Rect, z16: u16) -> unbound_gpu::GpuPrimitiveInstance {
+    let fill_rgba = unbound_gpu::pack_rgba8([60, 80, 110, 255]);
+    let flags = unbound_gpu::PrimFlags::with_sub(
+        unbound_gpu::SubElement::Background,
+        unbound_gpu::PrimFlags::DIRECT_RGBA_FILL,
+    )
+    .bits();
+    unbound_gpu::GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [rect.origin.x, rect.origin.y],
+        size: [rect.size.x, rect.size.y],
+        corner_radii: [0; 4],
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: unbound_gpu::CLIP_NONE,
+        fill_token_or_uv: fill_rgba,
+        border_token_or_tex: 0,
+        prim_type_and_flags: unbound_gpu::GpuPrimitiveInstance::pack_type(
+            unbound_gpu::PrimType::RoundedRect,
+            unbound_gpu::BlendMode::Normal,
+            flags,
+        ),
+        z_and_opacity: unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(z16, 1.0),
+        extra_payload_idx: 0,
+    }
+}
+
+impl Application for DirectSceneProbeApp {
+    type State = DirectSceneProbeState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        DirectSceneProbeState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::PointerDown {
+                target: Some(node),
+                pos,
+                ..
+            } => {
+                state.downs.push((node, pos, ctx.pointer));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::PointerUp { target, pos, .. } => {
+                state.ups.push((target, pos, ctx.pointer));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::Click { node, pos, .. } => {
+                state.clicks.push((node, pos));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::DoubleClick { node, pos } => {
+                state.double_clicks.push((node, pos));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::Drag { node, pos, .. } => {
+                state.drag_moves.push((node, pos));
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        // 故意绕过 ViewBuilder / UiWorld，直接向 SceneCollector 追加图元与热区（镜像 apps/showcase）。
+        let bg_rect = unbound_math::Rect::new(40.0, 40.0, 600.0, 400.0);
+        let card_rect = unbound_math::Rect::new(120.0, 120.0, 260.0, 160.0);
+        let popup_rect = unbound_math::Rect::new(260.0, 180.0, 200.0, 120.0);
+
+        let collector = view.collector();
+        collector
+            .primitives
+            .push(make_direct_rect_prim(bg_rect, 10));
+        collector
+            .primitives
+            .push(make_direct_rect_prim(card_rect, 50));
+        collector
+            .primitives
+            .push(make_direct_rect_prim(popup_rect, 10_200));
+
+        let r_bg = unbound_input::HitRegion::new(DIRECT_BG_KEY, 0, 10, bg_rect);
+        let r_card = unbound_input::HitRegion::new(DIRECT_CARD_KEY, 0, 50, card_rect);
+        let r_popup = unbound_input::HitRegion::new(DIRECT_POPUP_KEY, 0, 10_200, popup_rect);
+
+        collector.regions.push(r_bg);
+        collector.regions.push(r_card);
+        collector.regions.push(r_popup);
+    }
+}
+
+/// 将宿主 2D 逻辑点 `(host_pos, layer)` 通过当前爆炸相机投影至窗口 2D 屏幕坐标。
+fn project_host_point_to_screen<A: Application>(
+    rt: &AppRuntime<A>,
+    host_pos: Vec2,
+    layer: u16,
+) -> Vec2 {
+    let vp = rt.exploded_view().last_host_content_vp;
+    let cam = rt.exploded_view().camera;
+    let mat = cam.view_proj_matrix(vp.size);
+    let z = f32::from(layer) * cam.z_spacing;
+    let cx = mat[0][0] * host_pos.x + mat[1][0] * host_pos.y + mat[2][0] * z + mat[3][0];
+    let cy = mat[0][1] * host_pos.x + mat[1][1] * host_pos.y + mat[2][1] * z + mat[3][1];
+    let cw = mat[0][3] * host_pos.x + mat[1][3] * host_pos.y + mat[2][3] * z + mat[3][3];
+    let ndc_x = cx / cw;
+    let ndc_y = cy / cw;
+    Vec2::new(
+        vp.origin.x + (ndc_x * 0.5 + 0.5) * vp.size.x,
+        vp.origin.y + (ndc_y * 0.5 + 0.5) * vp.size.y,
+    )
+}
+
+fn find_region_center<A: Application>(rt: &AppRuntime<A>, key: u64) -> Option<Vec2> {
+    rt.router()
+        .regions()
+        .iter()
+        .find(|r| r.node == key)
+        .map(|r| r.bounds.center())
+}
+
+/// #1598 AC1: 非 ViewBuilder 直接提交场景的 CPU 侧 z16 回退压实、GPU/HUD/HitRegion 100% 同源与非零层间距。
+#[test]
+fn exploded_non_viewbuilder_z16_fallback_and_hit_region_sync() {
+    let mut rt = AppRuntime::new(DirectSceneProbeApp, Vec2::new(1280.0, 720.0));
+    rt.set_reduced_motion(true);
+    let _ = rt.frame(0.016);
+    assert!(rt.exploded_view_gpu_config().is_none());
+
+    rt.set_exploded_view_enabled(true);
+    let _ = rt.frame(0.016);
+
+    // 3 个不同 z16（Flow: 10, 50; Popup: 10200）=> active_layers = [0, 1, 3]，ZBand 切换插入 +1 空档
+    let compaction = &rt.exploded_view().compaction;
+    assert_eq!(compaction.layer_count, 3);
+    assert_eq!(compaction.active_layers, vec![0, 1, 3]);
+    assert_eq!(compaction.zband_boundary_layers, vec![3]);
+    assert_eq!(rt.exploded_view().hud.layer_count, 3);
+    assert!(
+        rt.exploded_view().camera.z_spacing > 0.0,
+        "multi-layer non-ViewBuilder scene must have non-zero adaptive z_spacing"
+    );
+
+    // GPU layer_table 必须与压实结果 100% 同源（绝不被 0 覆盖）
+    let gpu_cfg = rt.exploded_view_gpu_config().expect("gpu config");
+    assert!(gpu_cfg.layer_table.len() >= 3);
+    assert_eq!(gpu_cfg.layer_table[0] & 0xFFFF, 0);
+    assert_eq!(gpu_cfg.layer_table[1] & 0xFFFF, 1);
+    assert_eq!(gpu_cfg.layer_table[2] & 0xFFFF, 3);
+
+    // 非 DEBUG_LAYER HitRegion::exploded_layer 同步映射至同一压实层表
+    let region_layer_of = |rt: &AppRuntime<DirectSceneProbeApp>, key: u64| {
+        rt.router()
+            .regions()
+            .iter()
+            .find(|r| r.layer != unbound_input::DEBUG_LAYER && r.node == key)
+            .map(|r| r.exploded_layer)
+    };
+    assert_eq!(region_layer_of(&rt, DIRECT_BG_KEY), Some(0));
+    assert_eq!(region_layer_of(&rt, DIRECT_CARD_KEY), Some(1));
+    assert_eq!(region_layer_of(&rt, DIRECT_POPUP_KEY), Some(3));
+
+    // ZBandOnly 模式：Flow 合并为 0，Popup 跨越 ZBand 空档为 2
+    rt.exploded_view_mut().grouping = ExplodedGroupingMode::ZBandOnly;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.exploded_view().compaction.active_layers, vec![0, 2]);
+    assert_eq!(rt.exploded_view().compaction.zband_boundary_layers, vec![2]);
+    assert_eq!(region_layer_of(&rt, DIRECT_BG_KEY), Some(0));
+    assert_eq!(region_layer_of(&rt, DIRECT_CARD_KEY), Some(0));
+    assert_eq!(region_layer_of(&rt, DIRECT_POPUP_KEY), Some(2));
+}
+
+/// #1598 AC2: 首次进入与 Reset / Alt+R 自动调用 fit_to_stack 居中展示全貌，用户手动缩放/平移后不强行覆盖。
+#[test]
+fn exploded_fit_to_stack_on_enter_reset_and_preserves_manual_camera() {
+    let mut rt = AppRuntime::new(DirectSceneProbeApp, Vec2::new(1280.0, 720.0));
+    rt.set_reduced_motion(true);
+    let _ = rt.frame(0.016);
+
+    rt.set_exploded_view_enabled(true);
+    let _ = rt.frame(0.016);
+
+    let cam_initial = rt.exploded_view().camera;
+    let max_layer = rt.exploded_view().max_active_layer();
+    let expected_target_z = 0.5 * f32::from(max_layer) * cam_initial.z_spacing;
+    assert!(
+        (cam_initial.target_z - expected_target_z).abs() < 1e-2,
+        "target_z ({}) should be anchored to 0.5 * max_z ({})",
+        cam_initial.target_z,
+        expected_target_z
+    );
+    assert!(
+        cam_initial.zoom < 1.0 && cam_initial.zoom >= 0.25,
+        "Iso multi-layer stack should fit into HUD safe area with zoom in [0.25, 1.0), got {}",
+        cam_initial.zoom
+    );
+
+    // 用户手动缩放 + 平移后，后续帧绝不强行覆盖
+    let host_center = rt.exploded_view().last_host_content_vp.center();
+    rt.set_modifiers(Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    });
+    let _ = rt.wheel(host_center, Vec2::new(0.0, 2.0));
+    rt.set_modifiers(Modifiers::default());
+    let _ = rt.pointer_down(host_center, PointerButton::Middle);
+    let _ = rt.pointer_move(host_center + Vec2::new(40.0, 25.0));
+    let _ = rt.pointer_up(host_center + Vec2::new(40.0, 25.0), PointerButton::Middle);
+    let manual_cam = rt.exploded_view().camera;
+    assert_ne!(manual_cam.zoom, cam_initial.zoom);
+    assert_ne!(manual_cam.pan_offset, Vec2::ZERO);
+
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.exploded_view().camera.zoom, manual_cam.zoom);
+    assert_eq!(rt.exploded_view().camera.pan_offset, manual_cam.pan_offset);
+
+    // Alt+R 复位重新调用 fit_to_stack 居中
+    let _ = rt.key(
+        AppKey::Character('r'),
+        true,
+        Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    );
+    let _ = rt.frame(0.016);
+    let reset_cam = rt.exploded_view().camera;
+    assert_eq!(reset_cam.pan_offset, Vec2::ZERO);
+    assert!((reset_cam.zoom - cam_initial.zoom).abs() < 1e-3);
+    assert!((reset_cam.target_z - expected_target_z).abs() < 1e-2);
+}
+
+/// #1598 AC3: 3D 倾斜视角下左键点击、双击、拖拽正常触发（零二次投影吞噬），且宿主收到准确 2D 宿主逻辑坐标。
+#[test]
+fn exploded_3d_tilted_click_double_click_drag_and_2d_host_coords() {
+    let mut rt = AppRuntime::new(DirectSceneProbeApp, Vec2::new(1280.0, 720.0));
+    rt.set_reduced_motion(true);
+    let _ = rt.frame(0.016);
+
+    rt.set_exploded_view_enabled(true);
+    let _ = rt.frame(0.016);
+
+    // 确认处于 3D 倾斜视角且层间距非零
+    assert!(rt.exploded_view().camera.yaw_deg.abs() > 5.0);
+    assert!(rt.exploded_view().camera.z_spacing > 0.0);
+
+    // 目标为第 3 层的 Popup 区域中心 (360, 240)
+    let target_host = Vec2::new(360.0, 240.0);
+    let screen_pos = project_host_point_to_screen(&rt, target_host, 3);
+    // 确认 3D 倾斜投影后的屏幕坐标显著不同于 2D 宿主坐标（杜绝同义反复）
+    assert!(
+        (screen_pos - target_host).length() > 10.0,
+        "projected 3D screen pos {:?} should differ noticeably from 2D host pos {:?}",
+        screen_pos,
+        target_host
+    );
+
+    // 1. 左键单击：必须触发 Click，且事件与 ctx.pointer 坐标均为 2D 宿主逻辑坐标
+    let _ = rt.pointer_move(screen_pos);
+    let _ = rt.pointer_down(screen_pos, PointerButton::Left);
+    let _ = rt.pointer_up(screen_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().clicks.len(),
+        1,
+        "3D tilted left-click must fire Click without double-projection drop"
+    );
+    let (clicked_node, clicked_pos) = rt.state().clicks[0];
+    assert_eq!(clicked_node, DIRECT_POPUP_KEY);
+    assert!(
+        (clicked_pos - target_host).length() < 2.0,
+        "Click position {:?} must match 2D host coord {:?}",
+        clicked_pos,
+        target_host
+    );
+    let (_, down_pos, down_ctx_ptr) = rt.state().downs[0];
+    assert!((down_pos - target_host).length() < 2.0);
+    assert!((down_ctx_ptr - target_host).length() < 2.0);
+
+    // 2. 紧接第二次点击：触发 DoubleClick
+    let _ = rt.tick(0.05);
+    let _ = rt.pointer_down(screen_pos, PointerButton::Left);
+    let _ = rt.pointer_up(screen_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().double_clicks.len(),
+        1,
+        "3D tilted double-click must fire DoubleClick"
+    );
+    assert_eq!(rt.state().double_clicks[0].0, DIRECT_POPUP_KEY);
+
+    // 3. 在锁定层平面拖拽：首步越阈触发 DragStart，续步触发 Drag 并携带 2D 宿主逻辑坐标
+    let drag_mid_host = Vec2::new(380.0, 248.0);
+    let drag_mid_screen = project_host_point_to_screen(&rt, drag_mid_host, 3);
+    let drag_end_host = Vec2::new(400.0, 255.0);
+    let drag_end_screen = project_host_point_to_screen(&rt, drag_end_host, 3);
+    let _ = rt.tick(0.5);
+    let _ = rt.pointer_down(screen_pos, PointerButton::Left);
+    let _ = rt.pointer_move(drag_mid_screen);
+    let _ = rt.pointer_move(drag_end_screen);
+    let _ = rt.pointer_up(drag_end_screen, PointerButton::Left);
+    assert!(
+        !rt.state().drag_moves.is_empty(),
+        "3D tilted drag must emit DragMove events"
+    );
+    let (drag_node, drag_pos) = *rt.state().drag_moves.last().unwrap();
+    assert_eq!(drag_node, DIRECT_POPUP_KEY);
+    assert!(
+        (drag_pos - drag_end_host).length() < 2.5,
+        "DragMove position {:?} must match 2D host coord {:?}",
+        drag_pos,
+        drag_end_host
+    );
+}
+
+/// #1598 AC4: pick_mode 开启时，拖动顶栏 Z-Spacing 滑块必须正常更新 z_spacing（绝不被 DevTools 吞噬）。
+#[test]
+fn exploded_hud_z_slider_drag_not_swallowed_by_pick_mode() {
+    let mut rt = make_runtime();
+    rt.set_exploded_view_enabled(true);
+    let _ = rt.frame(0.016);
+
+    rt.inspector_mut().devtools_mut().pick_mode = true;
+    let _ = rt.frame(0.016);
+
+    let track = rt.exploded_view().last_hud_layout.z_slider_track_rect;
+    assert!(track.size.x > 10.0, "z_slider_track_rect must be valid");
+    let start = Vec2::new(track.origin.x + 2.0, track.center().y);
+    let end = Vec2::new(track.origin.x + track.size.x - 2.0, track.center().y);
+
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let spacing_at_start = rt.exploded_view().camera.z_spacing;
+    let _ = rt.pointer_move(end);
+    let spacing_at_end = rt.exploded_view().camera.z_spacing;
+    let _ = rt.pointer_up(end, PointerButton::Left);
+
+    assert!(
+        spacing_at_end > spacing_at_start + 20.0,
+        "dragging Z-Spacing slider under pick_mode must update z_spacing ({} -> {})",
+        spacing_at_start,
+        spacing_at_end
+    );
+}
+
+/// #1598 AC5: DevTools 顶栏 3D 按钮与右键菜单可切换爆炸视图，且 exploded_view_active 每帧同步。
+#[test]
+fn exploded_devtools_topbar_button_and_context_menu_entry_sync() {
+    let mut rt = make_runtime();
+    let _ = rt.toggle_devtools();
+    let _ = rt.frame(0.016);
+
+    assert!(!rt.is_exploded_view_active());
+    assert!(!rt.devtools_state().exploded_view_active);
+
+    // 1. 点击 DevTools 顶栏 3D 爆炸视图按钮开启
+    let btn_key = unbound_devtools::devtools_exploded_view_button_key();
+    let btn_center =
+        find_region_center(&rt, btn_key).expect("DevTools topbar 3D button region must exist");
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(rt.is_exploded_view_active());
+    assert!(rt.devtools_state().exploded_view_active);
+
+    // 2. 再次点击顶栏按钮关闭
+    let btn_center =
+        find_region_center(&rt, btn_key).expect("DevTools topbar 3D button region must exist");
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(!rt.is_exploded_view_active());
+    assert!(!rt.devtools_state().exploded_view_active);
+
+    // 3. 通过 DevTools Elements 树右键菜单 ToggleExplodedView 切换开启
+    let snapshot = rt
+        .inspector()
+        .last_snapshot()
+        .expect("devtools snapshot")
+        .clone();
+    assert!(!snapshot.nodes.is_empty());
+    rt.inspector_mut()
+        .devtools_mut()
+        .open_tree_context_menu_with_source(&snapshot, 0, Vec2::new(980.0, 200.0), false);
+    let item_idx = rt
+        .devtools_state()
+        .context_menu
+        .items
+        .iter()
+        .position(|i| i.action == unbound_devtools::DevToolsContextAction::ToggleExplodedView)
+        .expect("context menu must contain ToggleExplodedView");
+    let _ = rt.frame(0.016);
+    let item_key = unbound_devtools::devtools_context_menu_item_key(item_idx);
+    let item_center =
+        find_region_center(&rt, item_key).expect("context menu ToggleExplodedView item region");
+    let _ = rt.pointer_down(item_center, PointerButton::Left);
+    let _ = rt.pointer_up(item_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(rt.is_exploded_view_active());
+    assert!(rt.devtools_state().exploded_view_active);
+}
+
+/// #1598 AC6: DevTools 关闭态点击 HUD Pick 自动启用 3D 悬停高亮并在选中后展开 DevTools；
+/// 无 UiWorld 场景回退使用 HitRegion 发射 3D 悬停/选中高亮框。
+#[test]
+fn exploded_3d_pick_mode_hud_auto_open_and_no_uiworld_hitregion_fallback() {
+    let mut rt = AppRuntime::new(DirectSceneProbeApp, Vec2::new(1280.0, 720.0));
+    rt.set_reduced_motion(true);
+    let _ = rt.frame(0.016);
+
+    rt.set_exploded_view_enabled(true);
+    let _ = rt.frame(0.016);
+    assert!(rt.exploded_view().active_node_layers().is_empty());
+
+    // 先关闭 DevTools（保持爆炸视图激活）
+    let _ = rt.toggle_devtools();
+    let _ = rt.frame(0.016);
+    assert!(!rt.inspector().enabled());
+    assert!(rt.is_exploded_view_active());
+
+    // 点击底部 HUD Pick 按钮：自动启用 inspector 并开启 pick_mode
+    let pick_btn_center = find_region_center(&rt, ExplodedHudControl::TogglePick.key())
+        .expect("HUD Pick button region must exist");
+    let _ = rt.pointer_down(pick_btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(pick_btn_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(rt.devtools_state().pick_mode);
+    assert!(rt.inspector().enabled());
+
+    // 在 3D 视角下悬停到 Popup HitRegion（第 3 层）：必须走 3D 射线并命中 DIRECT_POPUP_KEY
+    let popup_screen = project_host_point_to_screen(&rt, Vec2::new(360.0, 240.0), 3);
+    let _ = rt.pointer_move(popup_screen);
+    assert_eq!(
+        rt.exploded_view().hovered_3d_node_key,
+        Some(DIRECT_POPUP_KEY)
+    );
+    assert_eq!(rt.exploded_view().hovered_3d_layer, Some(3));
+
+    // 渲染帧后快照中必须包含合成的 HitRegion 节点与 3D 悬停键
+    let _ = rt.frame(0.016);
+    let snap_hover = rt.inspector().last_snapshot().expect("hover snapshot");
+    assert_eq!(snap_hover.hovered_node_key, Some(DIRECT_POPUP_KEY));
+    assert!(
+        snap_hover
+            .nodes
+            .iter()
+            .any(|n| n.key == DIRECT_POPUP_KEY && n.exploded_layer == 3),
+        "no-UiWorld fallback must inject hovered HitRegion into snapshot for 3D highlight"
+    );
+
+    // 左键点击拾取该 HitRegion：选中、退出 pick_mode 并保持 DevTools 开启
+    let _ = rt.pointer_down(popup_screen, PointerButton::Left);
+    let _ = rt.pointer_up(popup_screen, PointerButton::Left);
+    assert_eq!(rt.devtools_state().selected_key, Some(DIRECT_POPUP_KEY));
+    assert!(!rt.devtools_state().pick_mode);
+    assert!(rt.inspector().enabled());
+
+    let _ = rt.frame(0.016);
+    let snap_sel = rt.inspector().last_snapshot().expect("selected snapshot");
+    let sel = snap_sel
+        .selected
+        .as_ref()
+        .expect("no-UiWorld fallback must synthesize selected HitRegion detail");
+    assert_eq!(sel.key, DIRECT_POPUP_KEY);
+    assert_eq!(sel.exploded_layer, 3);
+}
+
+#[test]
+fn exploded_mixed_scene_unified_compaction_keeps_gpu_hud_raycast_in_sync() {
+    use unbound_app::exploded_view::{RawLayerTag, compact_exploded_layers_unified};
+    use unbound_devtools::{ExplodedGroupingMode, ExplodedZBand};
+    use unbound_gpu::{CLIP_NONE, GpuPrimitiveInstance};
+    use unbound_input::HitRegion;
+    use unbound_math::Rect;
+    use unbound_world::NodeId;
+
+    let make_prim = |z: u16| GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [0.0, 0.0],
+        size: [100.0, 100.0],
+        corner_radii: [0; 4],
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: CLIP_NONE,
+        fill_token_or_uv: 0,
+        border_token_or_tex: 0,
+        prim_type_and_flags: 0,
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+        extra_payload_idx: 0,
+    };
+
+    let tagged_prim = make_prim(10);
+    let untagged_tail_prim = make_prim(55_000);
+    let raw_prim_tags = vec![RawLayerTag {
+        z_band: ExplodedZBand::Flow,
+        z_base: 10,
+        depth: 0,
+        node: NodeId::default(),
+    }];
+    let regions = vec![
+        HitRegion::ui(1, 10, Rect::new(0.0, 0.0, 100.0, 100.0)),
+        HitRegion::ui(2, 55_000, Rect::new(20.0, 20.0, 80.0, 80.0)),
+    ];
+
+    let res = compact_exploded_layers_unified(
+        &raw_prim_tags,
+        &[],
+        &[],
+        &[tagged_prim, untagged_tail_prim],
+        &[],
+        &regions,
+        ExplodedGroupingMode::TreeDepth,
+    );
+    assert_eq!(res.layer_count, 2);
+    assert_eq!(res.prim_layers.len(), 2);
+    assert_eq!(res.region_layers.len(), 2);
+    let l0 = (res.prim_layers[0] & 0xFFFF) as u16;
+    let l1 = (res.prim_layers[1] & 0xFFFF) as u16;
+    assert!(
+        l1 > l0,
+        "tail untagged popup primitive must sit above flow layer"
+    );
+    assert_eq!(res.active_layers, vec![l0, l1]);
+    assert_eq!(res.region_layers, vec![l0, l1]);
+}

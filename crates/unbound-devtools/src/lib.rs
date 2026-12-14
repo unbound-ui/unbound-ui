@@ -259,6 +259,7 @@ const STATIC_VRAM_CAT_MENU: u64 = 0x008D;
 const STATIC_VRAM_SORT_MENU: u64 = 0x008E;
 const STATIC_VRAM_CH_MENU: u64 = 0x008F;
 const STATIC_VRAM_TOAST: u64 = 0x0090;
+const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x0091;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -1483,6 +1484,8 @@ pub enum DevToolsHitTarget {
     Panel,
     /// 工具栏 Pick Element 切换按钮。
     PickButton,
+    /// 工具栏 3D 爆炸视图开关按钮。
+    ToggleExplodedViewButton,
     /// 工具栏停靠模式切换/下拉菜单触发按钮。
     DockToggleButton,
     /// 停靠下拉菜单背景容器。
@@ -1692,6 +1695,12 @@ pub const fn devtools_panel_key() -> u64 {
 #[must_use]
 pub const fn devtools_pick_button_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PICK_BUTTON
+}
+
+/// 构造工具栏 3D 爆炸视图开关按钮热区键。
+#[must_use]
+pub const fn devtools_exploded_view_button_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_EXPLODED_VIEW
 }
 
 /// 构造工具栏停靠切换/下拉菜单触发按钮热区键。
@@ -2312,6 +2321,7 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
     match target {
         DevToolsHitTarget::Panel => devtools_panel_key(),
         DevToolsHitTarget::PickButton => devtools_pick_button_key(),
+        DevToolsHitTarget::ToggleExplodedViewButton => devtools_exploded_view_button_key(),
         DevToolsHitTarget::DockToggleButton => devtools_dock_toggle_key(),
         DevToolsHitTarget::DockMenu => devtools_dock_menu_key(),
         DevToolsHitTarget::DockMenuOption(side) => devtools_dock_option_key(side),
@@ -2412,6 +2422,7 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
         KIND_STATIC => match payload {
             STATIC_PANEL => Some(DevToolsHitTarget::Panel),
             STATIC_PICK_BUTTON => Some(DevToolsHitTarget::PickButton),
+            STATIC_TOGGLE_EXPLODED_VIEW => Some(DevToolsHitTarget::ToggleExplodedViewButton),
             STATIC_DOCK_TOGGLE => Some(DevToolsHitTarget::DockToggleButton),
             STATIC_DOCK_MENU_BG => Some(DevToolsHitTarget::DockMenu),
             STATIC_DOCK_OPT_RIGHT => {
@@ -2947,6 +2958,8 @@ pub struct DevToolsSnapshot {
 pub enum DevToolsAction {
     /// 切换 Pick Element 拾取模式。
     TogglePick,
+    /// 切换 3D 爆炸视图开关态（供顶栏按钮与右键菜单状态联动）。
+    ToggleExplodedView,
     /// 切换停靠方向（`Right` <-> `Bottom`）。
     ToggleDock,
     /// 显式设置四态停靠方向（`Right` / `Bottom` / `Left` / `Undocked`）。
@@ -3351,6 +3364,8 @@ pub enum DevToolsContextAction {
     ToggleHideElement,
     /// 切换画布四层盒模型高亮覆盖层。
     ToggleBoxModel,
+    /// 切换 3D 爆炸视图。
+    ToggleExplodedView,
     /// 按当前节点类型标签填入搜索过滤框。
     FilterByTag,
     /// 复制当前选中的文本子串。
@@ -3379,6 +3394,7 @@ impl DevToolsContextAction {
             Self::SelectParent => strings.menu_select_parent,
             Self::ToggleHideElement => strings.menu_hide_element,
             Self::ToggleBoxModel => strings.menu_toggle_box_model,
+            Self::ToggleExplodedView => strings.menu_toggle_exploded_view,
             Self::FilterByTag => strings.menu_filter_by_tag,
             Self::CopySelection => strings.menu_copy_selection,
             Self::CopyValue => strings.menu_copy_value,
@@ -3429,6 +3445,8 @@ pub struct DevToolsState {
     pub locale: DevToolsLocale,
     /// 是否处于画布元素拾取（Pick）模式。
     pub pick_mode: bool,
+    /// 3D 爆炸视图是否处于激活态（由宿主每帧同步，驱动工具栏按钮高亮态）。
+    pub exploded_view_active: bool,
     /// 当前停靠方向（`Right` / `Bottom` / `Left` / `Undocked`）。
     pub dock: DevToolsDockSide,
     /// 当前抽屉尺寸（`Right`/`Left` 为宽度，`Bottom` 为高度）。
@@ -3574,6 +3592,7 @@ impl DevToolsState {
             open: false,
             locale: DevToolsLocale::EnUs,
             pick_mode: false,
+            exploded_view_active: false,
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
             split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
@@ -4359,6 +4378,12 @@ impl DevToolsState {
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
             }
+            DevToolsAction::ToggleExplodedView => {
+                self.exploded_view_active = !self.exploded_view_active;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.close_context_menu();
+            }
             DevToolsAction::ToggleDock => {
                 self.dock = self.dock.toggled();
                 self.panel_size = self.dock.default_size();
@@ -4962,6 +4987,7 @@ impl DevToolsState {
             make(DevToolsContextAction::SelectParent, has_parent, false),
             make(DevToolsContextAction::ToggleHideElement, true, true),
             make(DevToolsContextAction::ToggleBoxModel, true, false),
+            make(DevToolsContextAction::ToggleExplodedView, true, false),
             make(DevToolsContextAction::FilterByTag, has_tag, false),
         ];
 
@@ -5293,18 +5319,18 @@ mod tests {
         devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
         devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
         devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
-        devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
-        devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
-        devtools_perf_capture_frame_key, devtools_perf_record_key, devtools_perf_refresh_tlsf_key,
-        devtools_perf_scroll_key, devtools_perf_subview_key, devtools_pick_button_key,
-        devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
-        devtools_search_next_key, devtools_search_prev_key, devtools_splitter_handle_key,
-        devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
-        devtools_target_window_item_key, devtools_target_window_menu_key,
-        devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
-        devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
-        devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
-        encode_devtools_key, is_devtools_key,
+        devtools_events_clear_key, devtools_events_pause_key, devtools_exploded_view_button_key,
+        devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
+        devtools_panel_tab_key, devtools_perf_capture_frame_key, devtools_perf_record_key,
+        devtools_perf_refresh_tlsf_key, devtools_perf_scroll_key, devtools_perf_subview_key,
+        devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
+        devtools_search_clear_key, devtools_search_next_key, devtools_search_prev_key,
+        devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
+        devtools_target_window_button_key, devtools_target_window_item_key,
+        devtools_target_window_menu_key, devtools_toggle_box_model_key,
+        devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
+        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
+        devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
     };
     use rustc_hash::FxHashSet;
     use unbound_math::{Rect, Vec2};
@@ -5354,6 +5380,10 @@ mod tests {
         let static_cases = [
             (devtools_panel_key(), DevToolsHitTarget::Panel),
             (devtools_pick_button_key(), DevToolsHitTarget::PickButton),
+            (
+                devtools_exploded_view_button_key(),
+                DevToolsHitTarget::ToggleExplodedViewButton,
+            ),
             (
                 devtools_dock_toggle_key(),
                 DevToolsHitTarget::DockToggleButton,
@@ -6110,6 +6140,33 @@ mod tests {
             state.context_menu.items[0].label,
             en_strings.menu_copy_display_name
         );
+        let exploded_item = state
+            .context_menu
+            .items
+            .iter()
+            .find(|item| item.action == DevToolsContextAction::ToggleExplodedView)
+            .expect("tree context menu must include ToggleExplodedView");
+        assert!(exploded_item.enabled);
+        assert_eq!(exploded_item.label, en_strings.menu_toggle_exploded_view);
+        assert!(exploded_item.label.contains("Ctrl+Shift+E"));
+        state.locale = DevToolsLocale::ZhCn;
+        state.refresh_context_menu_labels();
+        let zh_strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let exploded_item_zh = state
+            .context_menu
+            .items
+            .iter()
+            .find(|item| item.action == DevToolsContextAction::ToggleExplodedView)
+            .expect("refreshed tree context menu must preserve ToggleExplodedView");
+        assert_eq!(exploded_item_zh.label, zh_strings.menu_toggle_exploded_view);
+        assert!(exploded_item_zh.label.contains("Ctrl+Shift+E"));
+        state.locale = DevToolsLocale::EnUs;
+        state.refresh_context_menu_labels();
+        assert!(!state.exploded_view_active);
+        state.apply_action(DevToolsAction::ToggleExplodedView, Vec2::new(1280.0, 720.0));
+        assert!(state.exploded_view_active);
+        assert!(!state.context_menu.open);
+        state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(400.0, 200.0), true);
         assert!(
             state
                 .context_menu

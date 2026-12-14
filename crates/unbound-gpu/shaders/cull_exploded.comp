@@ -62,7 +62,7 @@ void main() {
     mat2 m = mat2(t.linear.x, t.linear.y, t.linear.z, t.linear.w);
     vec2 trans = t.translation;
 
-    vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
+    vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE;
     vec2 lo = vec2(-pad);
     vec2 hi = p.size + vec2(pad);
     vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
