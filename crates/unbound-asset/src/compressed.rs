@@ -32,7 +32,7 @@ pub const BC7_ATLAS_PAGE_BYTES: u64 = (BC7_ATLAS_PAGE_SIZE as u64) * (BC7_ATLAS_
 pub const DEFAULT_COMPRESSED_ATLAS_THRESHOLD: u32 = 512;
 
 /// 默认 4px 块对齐双轴精确条带档位集合（精确宽列与精确高行共用，其余走同页 Guillotine BSSF）。
-pub const DEFAULT_COLUMN_WIDTHS: [u32; 4] = [64, 128, 256, 512];
+pub const DEFAULT_COLUMN_WIDTHS: [u32; 5] = [64, 128, 256, 512, 1024];
 
 /// 自由矩形增量前沿共边合并的硬上限轮数，保证主线程释放耗时严格有界。
 const MAX_COALESCE_PASSES: usize = 16;
@@ -1145,7 +1145,7 @@ impl AtlasPage {
 /// 同页双轴混合多页动态图集分配器（`S5_DualAxis_Shared2048`：精确宽列 + 精确高行 + Guillotine BSSF）。
 ///
 /// 核心策略：
-/// 1. **页内双轴精确条带池**：宽度或高度精确命中 `column_widths`（默认 `[64, 128, 256, 512]`）时，
+/// 1. **页内双轴精确条带池**：宽度或高度精确命中 `column_widths`（默认 `[64, 128, 256, 512, 1024]`）时，
 ///    优先在同页已有精确宽列 / 精确高行中执行一维 Best-Fit，或从同页自由矩形切出新列 / 新行；
 ///    任意列或行清空后即时注销并整条归还同页自由矩形池执行有界共边合并。
 /// 2. **同页 Guillotine BSSF**：其余任意 4px 对齐尺寸（及条带路径无法容纳时的回落）走同页
@@ -1171,7 +1171,7 @@ impl Default for HybridMultiPageAtlasAllocator {
 }
 
 impl HybridMultiPageAtlasAllocator {
-    /// 使用默认配置（`2048×2048` 页、双轴精确条带档位 `[64, 128, 256, 512]`）构造分配器。
+    /// 使用默认配置（`2048×2048` 页、双轴精确条带档位 `[64, 128, 256, 512, 1024]`）构造分配器。
     #[must_use]
     pub fn new() -> Self {
         Self::with_config(BC7_ATLAS_PAGE_SIZE, DEFAULT_COLUMN_WIDTHS.to_vec())
@@ -3211,6 +3211,140 @@ mod tests {
             assert!(alloc.free(item));
         }
         assert_eq!(alloc.empty_pages().len(), alloc.active_page_count());
+    }
+
+    #[test]
+    fn allocator_default_1024_tier_packs_exact_columns_and_rows_with_clean_reclaim() {
+        assert_eq!(DEFAULT_COLUMN_WIDTHS, [64, 128, 256, 512, 1024]);
+
+        let mut alloc = HybridMultiPageAtlasAllocator::new();
+
+        // 1024px 宽度精确条带命中：16:9 (1024×576)、4:3 (1024×768)、1:1 (1024×1024) 均走精确宽列。
+        let (c1, created1) = alloc.allocate(1024, 576).unwrap();
+        let (c2, created2) = alloc.allocate(1024, 768).unwrap();
+        let (c3, created3) = alloc.allocate(1024, 1024).unwrap();
+        assert!(created1 && !created2 && !created3);
+        assert_eq!(c1.page, c2.page);
+        assert_eq!(c1.page, c3.page);
+        assert_eq!(c1.placement, AtlasPlacement::Column { width: 1024 });
+        assert_eq!(c2.placement, AtlasPlacement::Column { width: 1024 });
+        assert_eq!(c3.placement, AtlasPlacement::Column { width: 1024 });
+        // 前两条同列垂直紧密堆叠（576 + 768 = 1344 <= 2048），第三条 1024 高开右侧第二条 1024 列。
+        assert_eq!((c1.x, c1.y), (0, 0));
+        assert_eq!((c2.x, c2.y), (0, 576));
+        assert_eq!((c3.x, c3.y), (1024, 0));
+
+        // 剩余右侧下半区（1024×1024）正好再容纳一张 1024×1024，整页保持单页无外溢。
+        let (c4, created4) = alloc.allocate(1024, 1024).unwrap();
+        assert!(!created4);
+        assert_eq!(c4.page, c1.page);
+        assert_eq!(c4.placement, AtlasPlacement::Column { width: 1024 });
+        assert_invariants(&[c1, c2, c3, c4], BC7_ATLAS_PAGE_SIZE);
+        assert_eq!(alloc.active_page_count(), 1);
+
+        // 全部释放后整页清空并重置为单一自由矩形。
+        for item in [c1, c2, c3, c4] {
+            assert!(alloc.free(item));
+        }
+        assert!(alloc.is_page_empty(c1.page));
+        assert_eq!(alloc.page_free_span_count(c1.page), Some(1));
+
+        // 1024px 高度精确条带命中：竖屏 9:16 (576×1024) 与 3:4 (768×1024) 沿同一精确高行水平紧排。
+        let (r1, rc1) = alloc.allocate(576, 1024).unwrap();
+        let (r2, rc2) = alloc.allocate(768, 1024).unwrap();
+        assert!(!rc1 && !rc2);
+        assert_eq!(r1.page, r2.page);
+        assert_eq!(r1.placement, AtlasPlacement::Row { height: 1024 });
+        assert_eq!(r2.placement, AtlasPlacement::Row { height: 1024 });
+        assert_eq!((r1.x, r1.y), (0, 0));
+        assert_eq!((r2.x, r2.y), (576, 0));
+        assert_invariants(&[r1, r2], BC7_ATLAS_PAGE_SIZE);
+
+        assert!(alloc.free(r1));
+        assert!(alloc.free(r2));
+        assert!(alloc.is_page_empty(r1.page));
+        assert_eq!(alloc.page_free_span_count(r1.page), Some(1));
+    }
+
+    #[test]
+    fn allocator_1024_mixed_aspect_ratios_improve_fragmentation_over_legacy_tiers() {
+        // 构造确定性 400 张 1024px 混合宽高比序列（16:9 / 4:3 / 3:2 / 1:1 及竖屏变体）。
+        let mixed_variants: [(u32, u32); 6] = [
+            (1024, 576),  // 16:9 横图
+            (1024, 768),  // 4:3 横图
+            (1024, 684),  // 3:2 横图（4px 对齐）
+            (1024, 1024), // 1:1 方图
+            (576, 1024),  // 9:16 竖图
+            (768, 1024),  // 3:4 竖图
+        ];
+        let mut rng = DeterministicRng::new(20_261_741);
+        let items: Vec<(u32, u32)> = (0..400)
+            .map(|_| {
+                let idx = (rng.next_u64() as usize) % mixed_variants.len();
+                mixed_variants[idx]
+            })
+            .collect();
+        let total_used_pixels: u64 = items
+            .iter()
+            .map(|&(w, h)| u64::from(w) * u64::from(h))
+            .sum();
+
+        // 默认配置（含 1024 档位）装箱。
+        let mut alloc_1024 = HybridMultiPageAtlasAllocator::new();
+        let live_1024: Vec<AtlasAllocation> = items
+            .iter()
+            .map(|&(w, h)| alloc_1024.allocate(w, h).unwrap().0)
+            .collect();
+        assert_invariants(&live_1024, BC7_ATLAS_PAGE_SIZE);
+        let strip_1024_hits = live_1024
+            .iter()
+            .filter(|alloc| {
+                matches!(
+                    alloc.placement,
+                    AtlasPlacement::Column { width: 1024 } | AtlasPlacement::Row { height: 1024 }
+                )
+            })
+            .count();
+        assert!(
+            strip_1024_hits * 10 >= live_1024.len() * 8,
+            "expected >= 80% of 1024px items to hit 1024 exact strip tier, got {strip_1024_hits}/{}",
+            live_1024.len()
+        );
+
+        // 旧默认配置（仅 [64, 128, 256, 512]，不含 1024 档位）作为基线对照。
+        let mut alloc_legacy = HybridMultiPageAtlasAllocator::with_config(
+            BC7_ATLAS_PAGE_SIZE,
+            vec![64, 128, 256, 512],
+        );
+        let live_legacy: Vec<AtlasAllocation> = items
+            .iter()
+            .map(|&(w, h)| alloc_legacy.allocate(w, h).unwrap().0)
+            .collect();
+        assert_invariants(&live_legacy, BC7_ATLAS_PAGE_SIZE);
+
+        let pages_1024 = alloc_1024.active_page_count();
+        let pages_legacy = alloc_legacy.active_page_count();
+        let capacity_1024 = (pages_1024 as u64) * BC7_ATLAS_PAGE_BYTES;
+        let capacity_legacy = (pages_legacy as u64) * BC7_ATLAS_PAGE_BYTES;
+        let frag_1024 = 1.0 - (total_used_pixels as f64) / (capacity_1024 as f64);
+        let frag_legacy = 1.0 - (total_used_pixels as f64) / (capacity_legacy as f64);
+
+        assert!(
+            pages_1024 < pages_legacy,
+            "1024 tier should require fewer pages than legacy tiers: 1024={pages_1024}, legacy={pages_legacy}"
+        );
+        assert!(
+            frag_1024 < frag_legacy,
+            "1024 tier should reduce fragmentation ratio: 1024={frag_1024:.4}, legacy={frag_legacy:.4}"
+        );
+        assert!(
+            pages_1024 <= 104,
+            "400 mixed 1024px items should fit in <= 104 pages, got {pages_1024} (frag={frag_1024:.4})"
+        );
+        assert!(
+            frag_1024 <= 0.25,
+            "1024 tier mixed-aspect fragmentation should stay <= 25%, got {frag_1024:.4}"
+        );
     }
 
     #[test]
