@@ -232,9 +232,7 @@ impl ShowcaseUpdater {
     #[must_use]
     pub fn available_target_version(&self) -> Option<String> {
         match self.bridge.banner_snapshot() {
-            UpdateBannerSnapshot::Available {
-                target_version, ..
-            } => Some(target_version),
+            UpdateBannerSnapshot::Available { target_version, .. } => Some(target_version),
             _ => None,
         }
     }

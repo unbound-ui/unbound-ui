@@ -7438,7 +7438,10 @@ fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayo
 fn shell_update_badge_tooltip_text(state: &GalleryState) -> String {
     match &state.settings_state.updates.phase {
         unbound_settings::UpdatePhaseState::Available { target_version, .. } => {
-            format!("v{target_version} · {}", state.t("tooltip.update_available"))
+            format!(
+                "v{target_version} · {}",
+                state.t("tooltip.update_available")
+            )
         }
         _ => state.t("tooltip.update_badge").to_owned(),
     }
