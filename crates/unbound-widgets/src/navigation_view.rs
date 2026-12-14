@@ -13,14 +13,16 @@
 //! 3. **纯净导航职责**：不持有页面路由历史栈，仅维护导航 UI 状态并输出强类型 [`NavigationViewEvent`]。
 
 use accesskit::Role;
+use rustc_hash::FxHashMap;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{MotionCategory, MotionPolicy, Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{DuotonePreset, FluentColorIcon, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName,
-    KeymapOverrides, ShortcutDisplaySpec, parse_shortcut_str,
+    KeymapOverrides, ShortcutDisplaySpec, builtin_commands, parse_shortcut_str,
 };
+use unbound_input::commands::builtin_contexts;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
@@ -35,8 +37,21 @@ use crate::frame::{
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{BackdropRequest, FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{glyphs, outlined, surface};
+use crate::reorder::{
+    DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
+    MAX_USER_NODES_PER_CONTAINER, NAV_MAX_USER_GROUP_DEPTH, REORDER_INSERTION_LINE_THICKNESS_DP,
+    ReconciledNode, ReorderAutoScrollConfig, ReorderAxis, ReorderDragSession, ReorderDropTarget,
+    ReorderLayoutOverlay, ReorderMenuAction, ReorderMenuEntry, ReorderMenuLabels,
+    ReorderMenuTargetKind, ReorderMoveDirection, ReorderNode, SanitizeConfig, SourceItem,
+    UserGroupKind, build_reorder_context_menu, compute_drop_placement_in_rect,
+    compute_edge_auto_scroll_velocity, derive_disambiguated_keys, derive_item_key,
+    parse_user_group_seq, reconcile_hierarchical, reconcile_linear, sanitize_linear_overlay,
+    sanitize_reorder_overlay,
+};
+use crate::scroll::{
+    PersistKey, SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar,
+};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
-use crate::scroll::{SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar};
 use crate::search_box::SearchBoxState;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -170,6 +185,103 @@ pub const NAVIGATION_VIEW_SEARCH_BUTTON_ID: u64 = u64::MAX - 4;
 /// 顶部模式溢出 `...` 按钮的保留标识。
 pub const NAVIGATION_VIEW_OVERFLOW_BUTTON_ID: u64 = u64::MAX - 5;
 
+/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0121）。
+pub const DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY: &str = "nav/main/layout";
+
+/// 用户自定义分组的合成行 ID 起始基址（避开内置保留 ID 与业务项常规 ID）。
+const USER_GROUP_SYNTHETIC_ID_BASE: u64 = u64::MAX - 1_000_000;
+
+/// 右键上下文菜单固定宽度与行高（逻辑像素）。
+const REORDER_CONTEXT_MENU_WIDTH: f32 = 224.0;
+const REORDER_CONTEXT_MENU_ROW_HEIGHT: f32 = 32.0;
+
+/// 为用户自定义分组生成确定性合成 `u64` 行标识。
+#[must_use]
+fn user_group_synthetic_id(group_id: &str) -> u64 {
+    if let Some(seq) = parse_user_group_seq(group_id) {
+        return USER_GROUP_SYNTHETIC_ID_BASE.wrapping_add(seq);
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in group_id.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    USER_GROUP_SYNTHETIC_ID_BASE.wrapping_add(hash & 0x000F_FFFF)
+}
+
+/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0121）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationViewReorderPersistence {
+    /// 跨重启持久化（默认 `"nav/main/layout"`，支持前缀与显式覆写）。
+    Persistent(PersistKey),
+    /// 会话级保留（重启不落盘，不泄漏进 `PersistedUiStateSnapshot`）。
+    Session,
+    /// 瞬态作用域（退出即丢弃，不泄漏进 `PersistedUiStateSnapshot`）。
+    Ephemeral,
+}
+
+impl Default for NavigationViewReorderPersistence {
+    fn default() -> Self {
+        Self::Persistent(PersistKey::new(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY))
+    }
+}
+
+impl NavigationViewReorderPersistence {
+    /// 若当前策略属于持久化作用域，返回其稳定语义键。
+    #[must_use]
+    pub fn persist_key(&self) -> Option<&PersistKey> {
+        match self {
+            Self::Persistent(key) => Some(key),
+            Self::Session | Self::Ephemeral => None,
+        }
+    }
+
+    /// 判断当前策略是否启用跨重启持久化。
+    #[must_use]
+    pub const fn is_persistent(&self) -> bool {
+        matches!(self, Self::Persistent(_))
+    }
+}
+
+/// 排序操作所属导航分区（主菜单与底栏严格隔离，禁止跨区混排）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationViewReorderZone {
+    /// 主导航菜单区。
+    Main,
+    /// 底部页脚区（不含锁定的内置 `Settings` 固定项）。
+    Footer,
+}
+
+/// `NavigationView` 右键排序上下文菜单瞬态状态。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavigationViewContextMenuState {
+    /// 菜单锚点坐标（指针右键位置）。
+    pub anchor: Vec2,
+    /// 命中的目标节点稳定键（空白区为 `None`）。
+    pub target_id: Option<String>,
+    /// 目标节点语义类型。
+    pub target_kind: ReorderMenuTargetKind,
+    /// 命中的导航分区。
+    pub zone: NavigationViewReorderZone,
+    /// 构建好的上下文敏感菜单项列表（ADR-0078 单色图标 + 本地化文案）。
+    pub entries: Vec<ReorderMenuEntry>,
+    /// 当前指针悬停的菜单项下标。
+    pub hovered_index: Option<usize>,
+}
+
+/// `NavigationView` 用户分组零模态内联重命名状态（复用 `TextEditState` / `reduce_text_input`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavigationViewInlineRenameState {
+    /// 正在重命名的用户分组稳定键。
+    pub group_id: String,
+    /// 进入重命名前的旧标题（`Esc` 取消时恢复；新建分组则保留默认名）。
+    pub original_title: String,
+    /// 是否由“新建分组”自动拉起的内联编辑。
+    pub is_newly_created: bool,
+    /// 文本编辑核心状态（UTF-8 光标、全选、删除与输入法组合态）。
+    pub edit: TextEditState,
+}
+
 /// 导航视图的期望窗格显示模式（对齐 WinUI `NavigationViewPaneDisplayMode`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NavigationViewPaneDisplayMode {
@@ -284,6 +396,8 @@ pub struct NavigationViewItem {
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
     /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
+    /// 可选排序持久化稳定键（未显式设置时确定性回退为 `"item:{id}"`）。
+    pub persist_id: Option<String>,
 }
 
 impl NavigationViewItem {
@@ -301,7 +415,21 @@ impl NavigationViewItem {
             tooltip: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
+    }
+
+    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.persist_id = Some(id.into());
+        self
+    }
+
+    /// 返回该导航项用于排序覆盖层的确定性稳定键。
+    #[must_use]
+    pub fn reorder_key(&self) -> String {
+        derive_item_key(self.persist_id.as_deref(), &self.id.to_string())
     }
 
     /// 设置前置图标。
@@ -407,6 +535,8 @@ impl NavigationViewItem {
 pub struct NavigationViewItemHeader {
     /// 分组标题文本。
     pub content: String,
+    /// 可选排序持久化稳定键（未提供时按标题内容确定性派生并自动消歧）。
+    pub persist_id: Option<String>,
 }
 
 impl NavigationViewItemHeader {
@@ -415,7 +545,15 @@ impl NavigationViewItemHeader {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            persist_id: None,
         }
+    }
+
+    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.persist_id = Some(id.into());
+        self
     }
 }
 
@@ -424,11 +562,25 @@ impl NavigationViewItemHeader {
 pub struct NavigationViewItemSeparator {
     /// 不透明度；设为 `0.0` 时渲染为纯留白分隔。
     pub opacity: f32,
+    /// 可选排序持久化稳定键（未提供时按声明序号确定性派生）。
+    pub persist_id: Option<String>,
 }
 
 impl Default for NavigationViewItemSeparator {
     fn default() -> Self {
-        Self { opacity: 1.0 }
+        Self {
+            opacity: 1.0,
+            persist_id: None,
+        }
+    }
+}
+
+impl NavigationViewItemSeparator {
+    /// 设置显式排序持久化稳定键（零破坏可选链式构造器）。
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.persist_id = Some(id.into());
+        self
     }
 }
 
@@ -548,6 +700,42 @@ pub struct NavigationViewRow {
     pub kind: NavigationViewRowKind,
     /// 该行在视口中的矩形。
     pub rect: Rect,
+    /// 排序覆盖层稳定键（内置 `Settings` 固定项为 `None`）。
+    pub reorder_key: Option<String>,
+    /// 该行是否为用户自定义分组。
+    pub is_user_group: bool,
+    /// 该行是否为用户自定义分隔线。
+    pub is_user_separator: bool,
+}
+
+impl NavigationViewRow {
+    #[must_use]
+    fn plain(kind: NavigationViewRowKind, rect: Rect) -> Self {
+        Self {
+            kind,
+            rect,
+            reorder_key: None,
+            is_user_group: false,
+            is_user_separator: false,
+        }
+    }
+
+    #[must_use]
+    fn with_reorder_meta(
+        kind: NavigationViewRowKind,
+        rect: Rect,
+        reorder_key: Option<String>,
+        is_user_group: bool,
+        is_user_separator: bool,
+    ) -> Self {
+        Self {
+            kind,
+            rect,
+            reorder_key,
+            is_user_group,
+            is_user_separator,
+        }
+    }
 }
 
 impl NavigationViewRow {
@@ -699,6 +887,34 @@ pub struct NavigationViewState {
     pub overlay_progress_spring: Spring,
     /// 待应用层消费的强类型事件队列。
     pub events: Vec<NavigationViewEvent>,
+    /// 主导航区用户排序与自定义分组/分隔线覆盖层（未定制时为 `None`）。
+    pub reorder_overlay: Option<ReorderLayoutOverlay>,
+    /// 底部页脚区用户排序覆盖层（仅底栏内部互换，不与主区混排；未定制时为 `None`）。
+    pub footer_reorder_overlay: Option<LinearOrderOverlay>,
+    /// 瞬态指针拖拽会话状态机（Preview 与 Commit 严格隔离）。
+    pub drag_session: ReorderDragSession,
+    /// 当前拖拽会话所属分区。
+    #[doc(hidden)]
+    pub drag_zone: Option<NavigationViewReorderZone>,
+    /// 延迟激活的候选点击条目标识（位移 `< 4dp` 时在 `pointer_up` 触发）。
+    #[doc(hidden)]
+    pub pending_click_item_id: Option<u64>,
+    /// 延迟激活的候选点击用户分组稳定键。
+    #[doc(hidden)]
+    pub pending_click_group_id: Option<String>,
+    /// 拖拽指针进入首尾 `24dp` 热点区时的边缘自动滚动速率（dp/s）。
+    #[doc(hidden)]
+    pub drag_auto_scroll_velocity: f32,
+    /// 当前打开的右键排序上下文菜单状态。
+    pub context_menu: Option<NavigationViewContextMenuState>,
+    /// 当前活跃的用户分组零模态内联重命名状态。
+    pub inline_rename: Option<NavigationViewInlineRenameState>,
+    /// 持久化排序脏标（仅 `Persistent` 作用域实际 Commit/Reset 时置 `true`）。
+    #[doc(hidden)]
+    pub reorder_dirty: bool,
+    /// 持久化排序提交版本号（Preview、水合与 `Esc` 取消绝不递增）。
+    #[doc(hidden)]
+    pub reorder_revision: u64,
 }
 
 impl Default for NavigationViewState {
@@ -732,6 +948,17 @@ impl Default for NavigationViewState {
             ),
             overlay_progress_spring: Spring::new(SpringPreset::Gentle, 0.0),
             events: Vec::new(),
+            reorder_overlay: None,
+            footer_reorder_overlay: None,
+            drag_session: ReorderDragSession::new(ReorderAxis::Vertical),
+            drag_zone: None,
+            pending_click_item_id: None,
+            pending_click_group_id: None,
+            drag_auto_scroll_velocity: 0.0,
+            context_menu: None,
+            inline_rename: None,
+            reorder_dirty: false,
+            reorder_revision: 0,
         }
     }
 }
@@ -829,7 +1056,9 @@ impl NavigationViewState {
             && !self.pane_hovered
             && !self.scrollbar_hovered
             && self.scrollbar_drag.is_none();
-        springs_moving || timer_active
+        let drag_auto_scroll =
+            self.drag_session.is_dragging() && self.drag_auto_scroll_velocity.abs() > f32::EPSILON;
+        springs_moving || timer_active || drag_auto_scroll
     }
 
     /// 推进所有弹簧动效 `dt` 秒（遵循内部 [`MotionPolicy`]）；若仍有动效在运行返回 `true`。
@@ -847,6 +1076,15 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         policy: MotionPolicy,
     ) -> bool {
+        let drag_scrolled = if self.drag_session.is_dragging()
+            && self.drag_auto_scroll_velocity.abs() > f32::EPSILON
+            && dt.is_finite()
+            && dt > 0.0
+        {
+            self.scroll_by(self.drag_auto_scroll_velocity * dt)
+        } else {
+            false
+        };
         if !self.animations_enabled || policy.should_snap_for(MotionCategory::Movement, false) {
             self.snap_animations(desc);
             let mut timer_active = false;
@@ -859,7 +1097,7 @@ impl NavigationViewState {
                     (self.scrollbar_recent_scroll_timer - dt.max(0.0)).max(0.0);
                 timer_active = self.scrollbar_recent_scroll_timer > 0.0;
             }
-            return timer_active;
+            return timer_active || drag_scrolled;
         }
         self.pane_width_spring
             .set_target(self.target_pane_width(desc));
@@ -899,7 +1137,7 @@ impl NavigationViewState {
                 (self.scrollbar_recent_scroll_timer - dt.max(0.0)).max(0.0);
             timer_active = self.scrollbar_recent_scroll_timer > 0.0;
         }
-        a || b || c || d || timer_active
+        a || b || c || d || timer_active || drag_scrolled
     }
 
     /// 取出并清空待处理事件队列。
@@ -1167,6 +1405,18 @@ impl NavigationViewState {
             return desc.is_settings_visible.then_some(selected);
         }
         if let Some(chain) = desc.ancestor_chain(selected) {
+            // 若真实选中项归属于已折叠的用户自定义分组，指示条回退至最外层已折叠用户分组。
+            if let Some(overlay) = self.reorder_overlay.as_ref()
+                && let Some(top_item_id) = chain.first().copied()
+                && let Some(top_item) = desc.find_item(top_item_id)
+            {
+                let top_key = top_item.reorder_key();
+                if let Some(collapsed_gid) =
+                    find_outermost_collapsed_group(&overlay.nodes, &top_key)
+                {
+                    return Some(user_group_synthetic_id(collapsed_gid));
+                }
+            }
             // 自顶向下找到第一个被折叠的祖先；若全部祖先都已展开则返回真实选中项。
             for &ancestor in &chain[..chain.len().saturating_sub(1)] {
                 if !self.is_item_expanded(ancestor) {
@@ -1279,19 +1529,38 @@ impl NavigationViewState {
         }
     }
 
-    /// 处理指针移动：若正在拖拽滑块则更新滚动偏移，否则同步窗格与滚动条悬停态。
+    /// 处理指针移动：若正在拖拽滑块或排序条目则更新预览状态，否则同步窗格、滚动条与右键菜单悬停态。
     pub fn handle_pointer_move(
         &mut self,
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
     ) -> bool {
+        if let Some(menu) = self.context_menu.as_mut() {
+            let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
+            let next_hover = if menu_rect.contains_point(pos) {
+                let rel_y = pos.y - (menu_rect.origin.y + 4.0);
+                let idx = (rel_y / REORDER_CONTEXT_MENU_ROW_HEIGHT).floor() as isize;
+                if idx >= 0 && (idx as usize) < menu.entries.len() {
+                    Some(idx as usize)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if menu.hovered_index != next_hover {
+                menu.hovered_index = next_hover;
+                return true;
+            }
+            return false;
+        }
         let active_pane_rect = layout.overlay_rect.unwrap_or(layout.pane_rect);
         let in_pane = !layout.is_top
             && !(layout.display_mode == NavigationViewDisplayMode::Minimal && !self.is_pane_open)
             && active_pane_rect.contains_point(pos);
         let pane_changed = self.set_pane_hovered(in_pane);
-        if self.scrollbar_drag.is_some() {
+        if self.scrollbar_drag.is_some() || self.drag_session.phase() != crate::reorder::DragPhase::Idle {
             let dragged = self.handle_pointer_drag(desc, layout, pos);
             return pane_changed || dragged;
         }
@@ -1302,32 +1571,112 @@ impl NavigationViewState {
         pane_changed || bar_changed
     }
 
-    /// 处理指针拖拽：拖拽 Left 窗格滚动条滑块时同步更新垂直滚动偏移。
+    /// 处理指针拖拽：支持 Left 窗格滚动条滑块拖拽以及 `4dp` 阈值排序 Preview 预览与 `24dp` 边缘自动滚动。
     pub fn handle_pointer_drag(
         &mut self,
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
     ) -> bool {
-        let Some((start_pointer_y, start_offset)) = self.scrollbar_drag else {
-            return false;
-        };
-        let Some(bar) = desc.menu_scrollbar_desc(layout, self, false) else {
-            self.scrollbar_drag = None;
-            return false;
-        };
-        if !bar.is_visible() {
-            self.scrollbar_drag = None;
+        if let Some((start_pointer_y, start_offset)) = self.scrollbar_drag {
+            let Some(bar) = desc.menu_scrollbar_desc(layout, self, false) else {
+                self.scrollbar_drag = None;
+                return false;
+            };
+            if !bar.is_visible() {
+                self.scrollbar_drag = None;
+                return false;
+            }
+            self.scroll_max = bar.max_offset();
+            self.scroll_offset = bar.offset_for_drag(start_offset, start_pointer_y, pos.y);
+            return true;
+        }
+
+        if !desc.allow_reorder || self.drag_session.phase() == crate::reorder::DragPhase::Idle {
             return false;
         }
-        self.scroll_max = bar.max_offset();
-        self.scroll_offset = bar.offset_for_drag(start_offset, start_pointer_y, pos.y);
-        true
+
+        let update = self.drag_session.update_pointer(pos);
+        match update {
+            crate::reorder::DragUpdate::Idle | crate::reorder::DragUpdate::Pending => false,
+            crate::reorder::DragUpdate::StartedDragging | crate::reorder::DragUpdate::Dragging => {
+                let zone = self.drag_zone.unwrap_or(NavigationViewReorderZone::Main);
+                let is_left_expanded = !layout.is_top && layout.pane_expand_progress > 0.01;
+                let axis = self.drag_session.axis();
+                let source_id = self.drag_session.source_id().map(str::to_owned);
+
+                let drop_target = source_id.as_deref().and_then(|src| {
+                    self.resolve_drop_target(layout, pos, zone, is_left_expanded, axis, src)
+                });
+                self.drag_session.set_drop_target(drop_target);
+
+                // Left 垂直主菜单区进入首尾 24dp 热点区时计算边缘自动滚动速率。
+                if !layout.is_top && zone == NavigationViewReorderZone::Main {
+                    self.scroll_max =
+                        (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
+                    self.drag_auto_scroll_velocity = compute_edge_auto_scroll_velocity(
+                        pos.y,
+                        layout.menu_viewport_rect.origin.y,
+                        layout.menu_viewport_rect.height(),
+                        ReorderAutoScrollConfig::default(),
+                    );
+                } else {
+                    self.drag_auto_scroll_velocity = 0.0;
+                }
+                true
+            }
+        }
     }
 
-    /// 处理指针释放：结束 Left 窗格滚动条滑块拖拽。
+    /// 处理指针释放（兼容旧签名：结束滚动条拖拽并清理瞬态拖拽会话；完整点击/投放仲裁请使用 [`Self::handle_pointer_up_with_desc`]）。
     pub fn handle_pointer_up(&mut self, _pos: Vec2) -> bool {
-        self.scrollbar_drag.take().is_some()
+        let bar_released = self.scrollbar_drag.take().is_some();
+        let drag_cleared = self.drag_session.cancel();
+        self.drag_zone = None;
+        self.pending_click_item_id = None;
+        self.pending_click_group_id = None;
+        self.drag_auto_scroll_velocity = 0.0;
+        bar_released || drag_cleared
+    }
+
+    /// 处理指针释放并完成点击 vs 拖拽终态仲裁：
+    /// - 位移 `< 4dp`：正常触发 `Invoked`（或切换用户分组折叠）；
+    /// - 位移 `>= 4dp`：提交拖拽落点并仅在 `Persistent` 作用域实际变化时置脏标与递增版本号。
+    pub fn handle_pointer_up_with_desc(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        pos: Vec2,
+    ) -> bool {
+        if self.scrollbar_drag.take().is_some() {
+            return true;
+        }
+        let zone = self.drag_zone.take();
+        let pending_item = self.pending_click_item_id.take();
+        let pending_group = self.pending_click_group_id.take();
+        self.drag_auto_scroll_velocity = 0.0;
+
+        match self.drag_session.finish_pointer_up() {
+            crate::reorder::DragFinish::None => false,
+            crate::reorder::DragFinish::Click { .. } => {
+                if let Some(group_id) = pending_group {
+                    return self.toggle_user_group_collapsed(desc, &group_id).is_some();
+                }
+                if let Some(item_id) = pending_item {
+                    return self.invoke_item(desc, item_id);
+                }
+                false
+            }
+            crate::reorder::DragFinish::Drop {
+                source_id,
+                target: Some(drop_target),
+            } => {
+                let _ = pos;
+                let active_zone = zone.unwrap_or(NavigationViewReorderZone::Main);
+                self.commit_drag_drop(desc, layout, active_zone, &source_id, &drop_target)
+            }
+            crate::reorder::DragFinish::Drop { target: None, .. } => true,
+        }
     }
 
     /// 计算供 `TitleBarDesc` 双向消费的同步状态。
@@ -1399,13 +1748,47 @@ impl NavigationViewState {
         }
     }
 
-    /// 处理指针按下（命中行激活、外部点击轻闭浮层）。
+    /// 处理指针按下（命中行激活/拖拽候选起点、右键菜单执行、内联重命名失焦提交与外部点击轻闭浮层）。
     pub fn handle_pointer_down(
         &mut self,
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
     ) -> bool {
+        // 0.1 若右键排序上下文菜单已打开：优先处理菜单项点击，点击外部则轻闭。
+        if let Some(menu) = self.context_menu.clone() {
+            let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
+            self.context_menu = None;
+            if menu_rect.contains_point(pos) {
+                let rel_y = pos.y - (menu_rect.origin.y + 4.0);
+                let idx = (rel_y / REORDER_CONTEXT_MENU_ROW_HEIGHT).floor() as isize;
+                if idx >= 0
+                    && let Some(entry) = menu.entries.get(idx as usize)
+                {
+                    let _ = self.execute_reorder_menu_action_in_zone(
+                        desc,
+                        menu.zone,
+                        entry.action,
+                        menu.target_id.as_deref(),
+                    );
+                }
+            }
+            return true;
+        }
+
+        // 0.2 若存在活跃的用户分组内联重命名：点击目标分组行外时自动失焦提交并置脏标。
+        if let Some(rename) = self.inline_rename.as_ref() {
+            let renaming_rect = layout
+                .rows
+                .iter()
+                .find(|r| r.reorder_key.as_deref() == Some(rename.group_id.as_str()))
+                .map(|r| r.rect);
+            if renaming_rect.is_some_and(|r| r.contains_point(pos)) {
+                return true;
+            }
+            self.commit_inline_rename(desc);
+        }
+
         // 1. 优先命中子菜单 Flyout。
         if let Some(flyout_r) = layout.flyout_rect {
             if flyout_r.contains_point(pos) {
@@ -1491,11 +1874,69 @@ impl NavigationViewState {
         // 5. 命中主菜单与页脚条目：主菜单行仅在主菜单视口内参与命中，防止滚出视口的行抢占页脚点击。
         let in_menu_viewport = layout.is_top || layout.menu_viewport_rect.contains_point(pos);
         for row in &layout.rows {
-            let is_main_menu_row = matches!(row.kind, NavigationViewRowKind::Item { .. });
+            let is_main_menu_row = matches!(
+                row.kind,
+                NavigationViewRowKind::Item { .. }
+                    | NavigationViewRowKind::Header { .. }
+                    | NavigationViewRowKind::Separator { .. }
+            ) && row.rect.origin.y < layout.footer_rect.origin.y.max(layout.menu_viewport_rect.max().y);
             if is_main_menu_row && !in_menu_viewport {
                 continue;
             }
             if row.rect.contains_point(pos) {
+                // 内置 Settings 固定项不可拖拽、不可删除：直接激活。
+                if matches!(row.kind, NavigationViewRowKind::Settings) {
+                    self.focused_item_id = None;
+                    return self.invoke_item(desc, NAVIGATION_VIEW_SETTINGS_ID);
+                }
+
+                // 开启排序且命中具备稳定排序键的条目时：按下进入 Pending 延迟激活，位移超 4dp 进入拖拽，未超阈值松手触发 Invoked。
+                if desc.allow_reorder
+                    && let Some(ref key) = row.reorder_key
+                    && (row.is_enabled() || row.is_user_group || row.is_user_separator)
+                {
+                    let zone = if matches!(row.kind, NavigationViewRowKind::FooterItem { .. }) {
+                        NavigationViewReorderZone::Footer
+                    } else {
+                        NavigationViewReorderZone::Main
+                    };
+                    // Top 模式下仅主区支持水平拖拽，底栏与溢出菜单不混排。
+                    let can_drag = match zone {
+                        NavigationViewReorderZone::Main => true,
+                        NavigationViewReorderZone::Footer => !layout.is_top && desc.footer_menu_items.len() >= 2,
+                    };
+                    if can_drag {
+                        self.focused_item_id = None;
+                        let axis = if layout.is_top && zone == NavigationViewReorderZone::Main {
+                            ReorderAxis::Horizontal
+                        } else {
+                            ReorderAxis::Vertical
+                        };
+                        self.drag_session = ReorderDragSession::new(axis);
+                        self.drag_session.begin_press(key.clone(), pos);
+                        self.drag_zone = Some(zone);
+                        self.pending_click_item_id = if row.is_user_group {
+                            None
+                        } else {
+                            row.item_id()
+                        };
+                        self.pending_click_group_id = if row.is_user_group {
+                            Some(key.clone())
+                        } else {
+                            None
+                        };
+                        self.drag_auto_scroll_velocity = 0.0;
+                        return true;
+                    }
+                }
+
+                if row.is_user_group
+                    && let Some(ref gid) = row.reorder_key
+                {
+                    self.focused_item_id = None;
+                    return self.toggle_user_group_collapsed(desc, gid).is_some();
+                }
+
                 if let Some(id) = row.item_id() {
                     // 对齐 WinUI 3：仅键盘导航显示焦点环，鼠标点击不常驻键盘焦点框。
                     self.focused_item_id = None;
@@ -1516,6 +1957,15 @@ impl NavigationViewState {
         id: &CommandId,
     ) -> bool {
         let cmd = id.as_str();
+        if self.is_inline_renaming() {
+            if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
+                return self.cancel_inline_rename(desc);
+            }
+            if cmd == unbound_input::commands::builtin_commands::NAV_ACTIVATE {
+                return self.commit_inline_rename(desc);
+            }
+            return false;
+        }
         if self.search_focused {
             if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
                 if self.search_box.is_composing() {
@@ -1635,6 +2085,51 @@ impl NavigationViewState {
             return false;
         };
 
+        // 0. 用户分组零模态内联重命名态优先消费键盘事件（Enter 提交置脏，Esc 取消回滚）。
+        if self.inline_rename.is_some() {
+            return match name {
+                "Enter" => self.commit_inline_rename(desc),
+                "Escape" => self.cancel_inline_rename(desc),
+                "Backspace" => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::DeleteWordBack
+                    } else {
+                        TextInputEvent::Backspace
+                    };
+                    self.reduce_inline_rename_text(ev).changed
+                }
+                "Delete" => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::DeleteWordForward
+                    } else {
+                        TextInputEvent::Delete
+                    };
+                    self.reduce_inline_rename_text(ev).changed
+                }
+                "ArrowLeft" => self
+                    .reduce_inline_rename_text(TextInputEvent::MoveLeft {
+                        extend: chord.shift,
+                    })
+                    .changed,
+                "ArrowRight" => self
+                    .reduce_inline_rename_text(TextInputEvent::MoveRight {
+                        extend: chord.shift,
+                    })
+                    .changed,
+                "Home" => self
+                    .reduce_inline_rename_text(TextInputEvent::Home {
+                        extend: chord.shift,
+                    })
+                    .changed,
+                "End" => self
+                    .reduce_inline_rename_text(TextInputEvent::End {
+                        extend: chord.shift,
+                    })
+                    .changed,
+                _ => false,
+            };
+        }
+
         // 搜索框聚焦态下优先处理 Backspace / Delete / Escape（IME 取消 -> 清空 -> 失焦）。
         if self.search_focused {
             match name {
@@ -1674,8 +2169,18 @@ impl NavigationViewState {
             }
         }
 
-        // Esc 优先关闭 Flyout / 溢出菜单 / Overlay 浮层。
+        // Esc 优先中止拖拽预览（回滚且绝不置脏）与关闭右键菜单，随后关闭 Flyout / 溢出菜单 / Overlay 浮层。
         if name == "Escape" {
+            if self.drag_session.cancel() {
+                self.drag_zone = None;
+                self.pending_click_item_id = None;
+                self.pending_click_group_id = None;
+                self.drag_auto_scroll_velocity = 0.0;
+                return true;
+            }
+            if self.context_menu.take().is_some() {
+                return true;
+            }
             if let Some(parent_id) = self.open_flyout_parent_id.take() {
                 self.focused_item_id = Some(parent_id);
                 return true;
@@ -1712,6 +2217,24 @@ impl NavigationViewState {
 
         let in_flyout = layout.flyout_rect.is_some() || layout.overflow_popup_rect.is_some();
         let is_top_bar = layout.is_top && !in_flyout;
+
+        // 键盘无障碍重排快捷键（Ctrl+Shift+方向键/Home/End；Top 水平形态同步映射 Left/Right）。
+        if desc.allow_reorder && !in_flyout && chord.ctrl && chord.shift {
+            let dir = match (is_top_bar, name) {
+                (false, "ArrowUp") | (true, "ArrowLeft" | "ArrowUp") => {
+                    Some(ReorderMoveDirection::Up)
+                }
+                (false, "ArrowDown") | (true, "ArrowRight" | "ArrowDown") => {
+                    Some(ReorderMoveDirection::Down)
+                }
+                (_, "Home") => Some(ReorderMoveDirection::Top),
+                (_, "End") => Some(ReorderMoveDirection::Bottom),
+                _ => None,
+            };
+            if let Some(direction) = dir {
+                return self.reorder_focused_item(desc, layout, direction);
+            }
+        }
 
         let step: Option<isize> = match (is_top_bar, name) {
             (false, "ArrowUp") => Some(-1),
@@ -1761,6 +2284,725 @@ impl NavigationViewState {
 
         false
     }
+
+    /// 持久化排序脏标（仅 `Persistent` 作用域实际 Commit/Reset 时置 `true`）。
+    #[must_use]
+    pub const fn is_reorder_dirty(&self) -> bool {
+        self.reorder_dirty
+    }
+
+    /// 取出并清零持久化排序脏标（ADR-0118 脏标三件套）。
+    pub fn take_reorder_dirty(&mut self) -> bool {
+        core::mem::replace(&mut self.reorder_dirty, false)
+    }
+
+    /// 返回持久化排序提交版本号（Preview、水合与 `Esc` 取消绝不递增）。
+    #[must_use]
+    pub const fn reorder_revision(&self) -> u64 {
+        self.reorder_revision
+    }
+
+    /// 内部标记一次排序提交：仅在 `Persistent` 作用域下置脏标并递增版本号。
+    fn mark_reorder_committed(&mut self, desc: &NavigationViewDesc) {
+        if desc.reorder_persistence.is_persistent() {
+            self.reorder_dirty = true;
+            self.reorder_revision = self.reorder_revision.saturating_add(1);
+        }
+    }
+
+    /// 确保主菜单覆盖层已初始化（首次修改时按源码顺序平铺生成）。
+    fn ensure_main_overlay(&mut self, desc: &NavigationViewDesc) -> &mut ReorderLayoutOverlay {
+        let config = desc.reorder_sanitize_config();
+        let source_items = desc.main_source_items();
+        if let Some(existing) = self.reorder_overlay.take() {
+            let reconciled = reconcile_hierarchical(&source_items, &existing, &config);
+            self.reorder_overlay = Some(reconciled.export_overlay);
+        } else {
+            let ids: Vec<String> = source_items.into_iter().map(|s| s.id).collect();
+            self.reorder_overlay = Some(ReorderLayoutOverlay::from_item_ids(ids));
+        }
+        self.reorder_overlay
+            .get_or_insert_with(ReorderLayoutOverlay::new)
+    }
+
+    /// 确保底栏覆盖层已初始化（首次修改时按底栏源码顺序生成）。
+    fn ensure_footer_overlay(&mut self, desc: &NavigationViewDesc) -> &mut LinearOrderOverlay {
+        let source_ids = desc.footer_source_ids();
+        if let Some(existing) = self.footer_reorder_overlay.take() {
+            let reconciled =
+                reconcile_linear(&source_ids, &existing, MAX_USER_NODES_PER_CONTAINER);
+            self.footer_reorder_overlay = Some(reconciled.export_overlay);
+        } else {
+            self.footer_reorder_overlay = Some(LinearOrderOverlay::from_item_ids(source_ids));
+        }
+        self.footer_reorder_overlay
+            .get_or_insert_with(LinearOrderOverlay::new)
+    }
+
+    /// 导出经无损调和的主菜单排序覆盖层（保留已卸载项的孤立引用，未定制时返回 `None`）。
+    #[must_use]
+    pub fn export_reorder_overlay(&self, desc: &NavigationViewDesc) -> Option<ReorderLayoutOverlay> {
+        let overlay = self.reorder_overlay.as_ref()?;
+        let source_items = desc.main_source_items();
+        let config = desc.reorder_sanitize_config();
+        Some(reconcile_hierarchical(&source_items, overlay, &config).export_overlay)
+    }
+
+    /// 导出经无损调和的底栏排序覆盖层（未定制时返回 `None`）。
+    #[must_use]
+    pub fn export_footer_reorder_overlay(
+        &self,
+        desc: &NavigationViewDesc,
+    ) -> Option<LinearOrderOverlay> {
+        let overlay = self.footer_reorder_overlay.as_ref()?;
+        let source_ids = desc.footer_source_ids();
+        Some(reconcile_linear(&source_ids, overlay, MAX_USER_NODES_PER_CONTAINER).export_overlay)
+    }
+
+    /// 从持久化快照水合主菜单排序覆盖层：自动执行安全清洗，且**绝不置脏标、绝不递增版本号**。
+    pub fn hydrate_reorder_overlay(
+        &mut self,
+        desc: &NavigationViewDesc,
+        overlay: &ReorderLayoutOverlay,
+    ) {
+        let cleaned = sanitize_reorder_overlay(overlay, &desc.reorder_sanitize_config());
+        self.reorder_overlay = if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        };
+    }
+
+    /// 从持久化快照水合底栏排序覆盖层：自动执行安全清洗，且**绝不置脏标、绝不递增版本号**。
+    pub fn hydrate_footer_reorder_overlay(&mut self, overlay: &LinearOrderOverlay) {
+        let cleaned = sanitize_linear_overlay(overlay, MAX_USER_NODES_PER_CONTAINER);
+        self.footer_reorder_overlay = if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        };
+    }
+
+    /// 在拖拽 Preview 态下解析当前指针落点（遵守多形态边界与分区隔离）。
+    fn resolve_drop_target(
+        &self,
+        layout: &NavigationViewLayout,
+        pos: Vec2,
+        zone: NavigationViewReorderZone,
+        is_left_expanded: bool,
+        axis: ReorderAxis,
+        source_id: &str,
+    ) -> Option<ReorderDropTarget> {
+        for row in &layout.rows {
+            if matches!(row.kind, NavigationViewRowKind::Settings) {
+                continue;
+            }
+            let row_zone = if matches!(row.kind, NavigationViewRowKind::FooterItem { .. }) {
+                NavigationViewReorderZone::Footer
+            } else {
+                NavigationViewReorderZone::Main
+            };
+            if row_zone != zone {
+                continue;
+            }
+            let Some(target_id) = row.reorder_key.as_deref() else {
+                continue;
+            };
+            if target_id == source_id || !row.rect.contains_point(pos) {
+                continue;
+            }
+            // LeftCompact 折叠态仅允许同级重排，禁止跨分组投放。
+            if !layout.is_top && !is_left_expanded && zone == NavigationViewReorderZone::Main {
+                let src_parent = self
+                    .reorder_overlay
+                    .as_ref()
+                    .and_then(|ov| ov.find_parent_group_id(source_id));
+                let dst_parent = self
+                    .reorder_overlay
+                    .as_ref()
+                    .and_then(|ov| ov.find_parent_group_id(target_id));
+                if src_parent != dst_parent {
+                    continue;
+                }
+            }
+            let allow_into_group =
+                is_left_expanded && zone == NavigationViewReorderZone::Main && row.is_user_group;
+            let placement = compute_drop_placement_in_rect(pos, row.rect, axis, allow_into_group);
+            return Some(ReorderDropTarget::new(target_id, placement));
+        }
+        None
+    }
+
+    /// 提交一次指针拖拽投放（含 LeftCompact 同级限制、2 层深度硬限与持久化脏标更新）。
+    fn commit_drag_drop(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        zone: NavigationViewReorderZone,
+        source_id: &str,
+        target: &ReorderDropTarget,
+    ) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        match zone {
+            NavigationViewReorderZone::Main => {
+                let is_left_expanded = !layout.is_top && layout.pane_expand_progress > 0.01;
+                let overlay = self.ensure_main_overlay(desc);
+                if !layout.is_top && !is_left_expanded {
+                    // LeftCompact 仅支持同级排序，不允许拖入分组或跨组移动。
+                    if target.placement == DropPlacement::IntoGroup {
+                        return false;
+                    }
+                    if overlay.find_parent_group_id(source_id)
+                        != overlay.find_parent_group_id(&target.target_id)
+                    {
+                        return false;
+                    }
+                }
+                let effective_target = if layout.is_top && target.placement == DropPlacement::IntoGroup {
+                    ReorderDropTarget::new(target.target_id.clone(), DropPlacement::After)
+                } else {
+                    target.clone()
+                };
+                if overlay.move_node(source_id, &effective_target, NAV_MAX_USER_GROUP_DEPTH) {
+                    self.mark_reorder_committed(desc);
+                    true
+                } else {
+                    false
+                }
+            }
+            NavigationViewReorderZone::Footer => {
+                if layout.is_top {
+                    return false;
+                }
+                let pos = match target.placement {
+                    DropPlacement::Before => LinearDropPosition::Before,
+                    DropPlacement::After | DropPlacement::IntoGroup => LinearDropPosition::After,
+                };
+                let footer = self.ensure_footer_overlay(desc);
+                if footer.move_node(source_id, &target.target_id, pos) {
+                    self.mark_reorder_committed(desc);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// 响应右键上下文菜单请求，按命中目标类型构建 ADR-0078 单色菜单项列表。
+    pub fn handle_context_menu(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        pos: Vec2,
+    ) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        let active_pane_rect = layout.overlay_rect.unwrap_or(layout.pane_rect);
+        if !active_pane_rect.contains_point(pos) {
+            self.context_menu = None;
+            return false;
+        }
+        let allow_groups = !layout.is_top && layout.pane_expand_progress > 0.01;
+
+        for row in &layout.rows {
+            if !row.rect.contains_point(pos) {
+                continue;
+            }
+            // 内置 Settings 固定项锁定，不弹出排序右键菜单。
+            if matches!(row.kind, NavigationViewRowKind::Settings) {
+                self.context_menu = None;
+                return false;
+            }
+            if matches!(row.kind, NavigationViewRowKind::FooterItem { .. }) {
+                let entries = vec![ReorderMenuEntry {
+                    action: ReorderMenuAction::ResetToDefault,
+                    label: desc
+                        .reorder_menu_labels
+                        .label_for(ReorderMenuAction::ResetToDefault)
+                        .to_owned(),
+                    icon: ReorderMenuLabels::icon_for(ReorderMenuAction::ResetToDefault),
+                }];
+                self.context_menu = Some(NavigationViewContextMenuState {
+                    anchor: pos,
+                    target_id: row.reorder_key.clone(),
+                    target_kind: ReorderMenuTargetKind::Item { in_group: false },
+                    zone: NavigationViewReorderZone::Footer,
+                    entries,
+                    hovered_index: None,
+                });
+                return true;
+            }
+            let Some(target_id) = row.reorder_key.clone() else {
+                continue;
+            };
+            let target_kind = if row.is_user_group {
+                ReorderMenuTargetKind::UserGroup
+            } else if row.is_user_separator {
+                ReorderMenuTargetKind::UserSeparator
+            } else {
+                let in_group = self
+                    .reorder_overlay
+                    .as_ref()
+                    .and_then(|ov| ov.find_parent_group_id(&target_id))
+                    .is_some();
+                ReorderMenuTargetKind::Item { in_group }
+            };
+            let entries = build_reorder_context_menu(
+                target_kind,
+                allow_groups,
+                &desc.reorder_menu_labels,
+            );
+            self.context_menu = Some(NavigationViewContextMenuState {
+                anchor: pos,
+                target_id: Some(target_id),
+                target_kind,
+                zone: NavigationViewReorderZone::Main,
+                entries,
+                hovered_index: None,
+            });
+            return true;
+        }
+
+        // 命中主菜单空白区域：提供新建分组、新增分隔线与恢复默认排序。
+        if layout.menu_viewport_rect.contains_point(pos) {
+            let entries = build_reorder_context_menu(
+                ReorderMenuTargetKind::EmptyArea,
+                allow_groups,
+                &desc.reorder_menu_labels,
+            );
+            self.context_menu = Some(NavigationViewContextMenuState {
+                anchor: pos,
+                target_id: None,
+                target_kind: ReorderMenuTargetKind::EmptyArea,
+                zone: NavigationViewReorderZone::Main,
+                entries,
+                hovered_index: None,
+            });
+            return true;
+        }
+
+        self.context_menu = None;
+        false
+    }
+
+    /// 执行一条右键排序上下文菜单动作（同时作为等价编程式调度入口）。
+    pub fn execute_reorder_menu_action(
+        &mut self,
+        desc: &NavigationViewDesc,
+        action: ReorderMenuAction,
+        target_id: Option<&str>,
+    ) -> bool {
+        self.execute_reorder_menu_action_in_zone(
+            desc,
+            NavigationViewReorderZone::Main,
+            action,
+            target_id,
+        )
+    }
+
+    fn execute_reorder_menu_action_in_zone(
+        &mut self,
+        desc: &NavigationViewDesc,
+        zone: NavigationViewReorderZone,
+        action: ReorderMenuAction,
+        target_id: Option<&str>,
+    ) -> bool {
+        self.context_menu = None;
+        if zone == NavigationViewReorderZone::Footer {
+            return match action {
+                ReorderMenuAction::ResetToDefault => self.reset_reorder_to_default(desc),
+                _ => false,
+            };
+        }
+        match action {
+            ReorderMenuAction::InsertSeparatorAbove => target_id
+                .and_then(|id| self.insert_user_separator_adjacent(desc, id, false))
+                .is_some(),
+            ReorderMenuAction::InsertSeparatorBelow => target_id
+                .and_then(|id| self.insert_user_separator_adjacent(desc, id, true))
+                .is_some(),
+            ReorderMenuAction::MoveIntoNewGroup => self
+                .create_user_group(desc, None, target_id)
+                .is_some(),
+            ReorderMenuAction::RemoveFromGroup => {
+                target_id.is_some_and(|id| self.move_item_out_of_group(desc, id))
+            }
+            ReorderMenuAction::NewGroup => self.create_user_group(desc, None, None).is_some(),
+            ReorderMenuAction::AddSeparator => {
+                let _ = self.add_user_separator(desc);
+                true
+            }
+            ReorderMenuAction::RenameGroup => {
+                target_id.is_some_and(|id| self.begin_inline_rename(desc, id, false))
+            }
+            ReorderMenuAction::Ungroup => {
+                target_id.is_some_and(|id| self.ungroup_user_group(desc, id))
+            }
+            ReorderMenuAction::DeleteSeparator => {
+                target_id.is_some_and(|id| self.delete_user_separator(desc, id))
+            }
+            ReorderMenuAction::ResetToDefault => self.reset_reorder_to_default(desc),
+        }
+    }
+
+    /// 在目标节点上方或下方插入一条用户自定义分隔线并返回其稳定键。
+    pub fn insert_user_separator_adjacent(
+        &mut self,
+        desc: &NavigationViewDesc,
+        target_id: &str,
+        after: bool,
+    ) -> Option<String> {
+        if !desc.allow_reorder {
+            return None;
+        }
+        let overlay = self.ensure_main_overlay(desc);
+        let sep_id = overlay.insert_separator_adjacent(target_id, after)?;
+        self.mark_reorder_committed(desc);
+        Some(sep_id)
+    }
+
+    /// 在主菜单末尾追加一条用户自定义分隔线并返回其稳定键。
+    pub fn add_user_separator(&mut self, desc: &NavigationViewDesc) -> String {
+        let overlay = self.ensure_main_overlay(desc);
+        let sep_id = overlay.append_separator();
+        self.mark_reorder_committed(desc);
+        sep_id
+    }
+
+    /// 删除指定稳定键的用户自定义分隔线。
+    pub fn delete_user_separator(&mut self, desc: &NavigationViewDesc, sep_id: &str) -> bool {
+        let Some(overlay) = self.reorder_overlay.as_mut() else {
+            return false;
+        };
+        if overlay.remove_user_separator(sep_id) {
+            self.mark_reorder_committed(desc);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 新建可折叠用户分组（强制执行最多 2 层嵌套硬限），并自动拉起全选零模态内联重命名。
+    pub fn create_user_group(
+        &mut self,
+        desc: &NavigationViewDesc,
+        title: Option<&str>,
+        initial_item_id: Option<&str>,
+    ) -> Option<String> {
+        if !desc.allow_reorder {
+            return None;
+        }
+        let fallback = desc.reorder_menu_labels.default_group_title.clone();
+        let raw_title = title.unwrap_or(&fallback).to_owned();
+        let overlay = self.ensure_main_overlay(desc);
+        let group_id = overlay.create_group(
+            &raw_title,
+            &fallback,
+            UserGroupKind::Collapsible,
+            initial_item_id,
+            NAV_MAX_USER_GROUP_DEPTH,
+        )?;
+        self.mark_reorder_committed(desc);
+        let _ = self.begin_inline_rename(desc, &group_id, true);
+        Some(group_id)
+    }
+
+    /// 以编程方式重命名指定用户分组（自动清洗控制字符并处理空标题回退）。
+    pub fn rename_user_group(
+        &mut self,
+        desc: &NavigationViewDesc,
+        group_id: &str,
+        new_title: &str,
+    ) -> bool {
+        let fallback = desc.reorder_menu_labels.default_group_title.clone();
+        let Some(overlay) = self.reorder_overlay.as_mut() else {
+            return false;
+        };
+        if overlay.rename_group(group_id, new_title, &fallback) {
+            self.mark_reorder_committed(desc);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 解散指定用户分组，将其组内所有子项按原序安全退回父级原位（业务项零丢失）。
+    pub fn ungroup_user_group(&mut self, desc: &NavigationViewDesc, group_id: &str) -> bool {
+        if self
+            .inline_rename
+            .as_ref()
+            .is_some_and(|r| r.group_id == group_id)
+        {
+            self.inline_rename = None;
+        }
+        let Some(overlay) = self.reorder_overlay.as_mut() else {
+            return false;
+        };
+        if overlay.ungroup(group_id) {
+            self.mark_reorder_committed(desc);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 将指定条目从其所属用户分组移出至父级紧后位置。
+    pub fn move_item_out_of_group(&mut self, desc: &NavigationViewDesc, item_id: &str) -> bool {
+        let Some(overlay) = self.reorder_overlay.as_mut() else {
+            return false;
+        };
+        if overlay.move_item_out_of_group(item_id) {
+            self.mark_reorder_committed(desc);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 切换指定可折叠用户分组的折叠态。
+    pub fn toggle_user_group_collapsed(
+        &mut self,
+        desc: &NavigationViewDesc,
+        group_id: &str,
+    ) -> Option<bool> {
+        let overlay = self.reorder_overlay.as_mut()?;
+        let collapsed = overlay.toggle_group_collapsed(group_id)?;
+        self.mark_reorder_committed(desc);
+        Some(collapsed)
+    }
+
+    /// 一键恢复开发者默认排序（清空主区与底栏用户覆盖层并按作用域置脏标）。
+    pub fn reset_reorder_to_default(&mut self, desc: &NavigationViewDesc) -> bool {
+        let had_custom =
+            self.reorder_overlay.is_some() || self.footer_reorder_overlay.is_some();
+        self.reorder_overlay = None;
+        self.footer_reorder_overlay = None;
+        self.drag_session.cancel();
+        self.drag_zone = None;
+        self.pending_click_item_id = None;
+        self.pending_click_group_id = None;
+        self.drag_auto_scroll_velocity = 0.0;
+        self.context_menu = None;
+        self.inline_rename = None;
+        if had_custom {
+            self.mark_reorder_committed(desc);
+        }
+        had_custom
+    }
+
+    /// 开启指定用户分组的零模态内联重命名（默认全选当前标题）。
+    pub fn begin_inline_rename(
+        &mut self,
+        desc: &NavigationViewDesc,
+        group_id: &str,
+        is_newly_created: bool,
+    ) -> bool {
+        let title = self
+            .reorder_overlay
+            .as_ref()
+            .and_then(|ov| find_group_title(&ov.nodes, group_id))
+            .map(str::to_owned);
+        let Some(current_title) = title else {
+            return false;
+        };
+        let mut edit = TextEditState::with_text(current_title.clone());
+        let _ = reduce_text_input(
+            &TextInputDesc::new(Rect::ZERO),
+            &mut edit,
+            &TextInputEvent::SelectAll,
+        );
+        self.search_focused = false;
+        self.search_box.focused = false;
+        self.inline_rename = Some(NavigationViewInlineRenameState {
+            group_id: group_id.to_owned(),
+            original_title: current_title,
+            is_newly_created,
+            edit,
+        });
+        let _ = desc;
+        true
+    }
+
+    /// 当前是否处于用户分组内联重命名状态。
+    #[must_use]
+    pub const fn is_inline_renaming(&self) -> bool {
+        self.inline_rename.is_some()
+    }
+
+    /// 归约用户分组内联重命名的文本/IME 输入事件。
+    pub fn reduce_inline_rename_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        let Some(rename) = self.inline_rename.as_mut() else {
+            return TextInputOutcome::default();
+        };
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut rename.edit, &event)
+    }
+
+    /// 提交当前用户分组内联重命名并置脏标（`Enter` 或失焦触发）。
+    pub fn commit_inline_rename(&mut self, desc: &NavigationViewDesc) -> bool {
+        let Some(rename) = self.inline_rename.take() else {
+            return false;
+        };
+        let fallback = desc.reorder_menu_labels.default_group_title.clone();
+        let next_title = rename.edit.text().to_owned();
+        if let Some(overlay) = self.reorder_overlay.as_mut()
+            && overlay.rename_group(&rename.group_id, &next_title, &fallback)
+        {
+            if next_title.trim() != rename.original_title || rename.is_newly_created {
+                self.mark_reorder_committed(desc);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 取消当前用户分组内联重命名（重命名恢复旧名，新建保留默认名）。
+    pub fn cancel_inline_rename(&mut self, desc: &NavigationViewDesc) -> bool {
+        let Some(rename) = self.inline_rename.take() else {
+            return false;
+        };
+        if !rename.is_newly_created
+            && let Some(overlay) = self.reorder_overlay.as_mut()
+        {
+            let fallback = desc.reorder_menu_labels.default_group_title.clone();
+            let _ = overlay.rename_group(&rename.group_id, &rename.original_title, &fallback);
+        }
+        true
+    }
+
+    /// 响应统一快捷键命令管线的键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`）。
+    pub fn handle_reorder_command(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        command_id: &CommandId,
+    ) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        let direction = match command_id.as_str() {
+            builtin_commands::REORDER_MOVE_UP => ReorderMoveDirection::Up,
+            builtin_commands::REORDER_MOVE_DOWN => ReorderMoveDirection::Down,
+            builtin_commands::REORDER_MOVE_TOP => ReorderMoveDirection::Top,
+            builtin_commands::REORDER_MOVE_BOTTOM => ReorderMoveDirection::Bottom,
+            _ => return false,
+        };
+        self.reorder_focused_item(desc, layout, direction)
+    }
+
+    /// 沿指定方向对当前键盘焦点所在导航项执行原子重排，置脏并保持焦点跟随被移动项。
+    pub fn reorder_focused_item(
+        &mut self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        direction: ReorderMoveDirection,
+    ) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        let Some(focused_id) = self.focused_item_id else {
+            return false;
+        };
+        // 内置 Settings 固定项不可重排。
+        if focused_id == NAVIGATION_VIEW_SETTINGS_ID {
+            return false;
+        }
+        let Some(row) = layout.rows.iter().find(|r| r.item_id() == Some(focused_id)) else {
+            return false;
+        };
+        let Some(key) = row.reorder_key.clone() else {
+            return false;
+        };
+        let is_footer = matches!(row.kind, NavigationViewRowKind::FooterItem { .. });
+        let moved = if is_footer {
+            if layout.is_top {
+                false
+            } else {
+                let footer = self.ensure_footer_overlay(desc);
+                footer.reorder_step(&key, direction)
+            }
+        } else {
+            let overlay = self.ensure_main_overlay(desc);
+            overlay.reorder_step(&key, direction)
+        };
+        if moved {
+            // Focus Reconciliation：保持键盘焦点严格跟随被移动项。
+            self.focused_item_id = Some(focused_id);
+            self.mark_reorder_committed(desc);
+        }
+        moved
+    }
+}
+
+/// 递归查找用户分组当前标题。
+fn find_group_title<'a>(nodes: &'a [ReorderNode], group_id: &str) -> Option<&'a str> {
+    for node in nodes {
+        if let ReorderNode::UserGroup {
+            id,
+            title,
+            children,
+            ..
+        } = node
+        {
+            if id == group_id {
+                return Some(title.as_str());
+            }
+            if let Some(found) = find_group_title(children, group_id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// 查找包含指定业务键的最外层已折叠用户分组稳定键（供折叠态选中指示条回退）。
+fn find_outermost_collapsed_group<'a>(nodes: &'a [ReorderNode], item_key: &str) -> Option<&'a str> {
+    for node in nodes {
+        match node {
+            ReorderNode::ItemRef(id) if id == item_key => return None,
+            ReorderNode::UserGroup {
+                id,
+                kind,
+                collapsed,
+                children,
+                ..
+            } if subtree_has_item(children, item_key) => {
+                if *kind == UserGroupKind::Collapsible && *collapsed {
+                    return Some(id.as_str());
+                }
+                return find_outermost_collapsed_group(children, item_key);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn subtree_has_item(nodes: &[ReorderNode], item_key: &str) -> bool {
+    for node in nodes {
+        match node {
+            ReorderNode::ItemRef(id) if id == item_key => return true,
+            ReorderNode::UserGroup { children, .. } if subtree_has_item(children, item_key) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 计算右键排序上下文菜单的防越界弹出矩形。
+fn compute_context_menu_rect(anchor: Vec2, entry_count: usize, viewport: Rect) -> Rect {
+    let h = (entry_count as f32 * REORDER_CONTEXT_MENU_ROW_HEIGHT + 8.0).max(40.0);
+    let w = REORDER_CONTEXT_MENU_WIDTH.min(viewport.width().max(120.0));
+    let max_x = (viewport.max().x - w - 4.0).max(viewport.origin.x);
+    let max_y = (viewport.max().y - h - 4.0).max(viewport.origin.y);
+    let x = anchor.x.clamp(viewport.origin.x, max_x);
+    let y = anchor.y.clamp(viewport.origin.y, max_y);
+    Rect::new(x, y, w, h)
 }
 
 /// 导航视图的纯配置与布局描述符（对齐 WinUI `NavigationView` 全部公开属性）。
@@ -1826,6 +3068,12 @@ pub struct NavigationViewDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085；作用于 Overlay 浮层，亦可用于常驻侧栏显式覆写）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 是否默认开启拖拽与键盘排序能力（ADR-0121 默认 `true`）。
+    pub allow_reorder: bool,
+    /// 排序布局的持久化作用域配置（默认 `Persistent("nav/main/layout")`）。
+    pub reorder_persistence: NavigationViewReorderPersistence,
+    /// 右键排序菜单与默认分组名的可注入本地化文案表。
+    pub reorder_menu_labels: ReorderMenuLabels,
 }
 
 impl NavigationViewDesc {
@@ -1928,7 +3176,118 @@ impl NavigationViewDesc {
             label: "NavigationView".to_owned(),
             z: 610,
             surface_override: None,
+            allow_reorder: true,
+            reorder_persistence: NavigationViewReorderPersistence::default(),
+            reorder_menu_labels: ReorderMenuLabels::default(),
         }
+    }
+
+    /// 开关内置拖拽与键盘排序能力（逃生舱：传入 `false` 恢复按下即激活语义）。
+    #[must_use]
+    pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
+        self.allow_reorder = allow;
+        self
+    }
+
+    /// 显式覆写排序布局的持久化键（切换为 `Persistent` 作用域）。
+    #[must_use]
+    pub fn with_reorder_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
+        self.reorder_persistence = NavigationViewReorderPersistence::Persistent(key.into());
+        self
+    }
+
+    /// 为当前持久化键附加命名空间前缀（例如 `"workspace"` -> `"workspace/nav/main/layout"`）。
+    #[must_use]
+    pub fn with_reorder_persist_prefix(mut self, prefix: &str) -> Self {
+        let trimmed = prefix.trim().trim_matches('/');
+        if !trimmed.is_empty() {
+            let base = self
+                .reorder_persistence
+                .persist_key()
+                .map_or(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, PersistKey::as_str);
+            self.reorder_persistence = NavigationViewReorderPersistence::Persistent(
+                PersistKey::new(format!("{trimmed}/{base}")),
+            );
+        }
+        self
+    }
+
+    /// 显式配置排序持久化作用域（支持 `Persistent` / `Session` / `Ephemeral` 逃生舱）。
+    #[must_use]
+    pub fn with_reorder_persistence(
+        mut self,
+        persistence: NavigationViewReorderPersistence,
+    ) -> Self {
+        self.reorder_persistence = persistence;
+        self
+    }
+
+    /// 注入本地化右键排序菜单文案与默认分组标题。
+    #[must_use]
+    pub fn with_reorder_menu_labels(mut self, labels: ReorderMenuLabels) -> Self {
+        self.reorder_menu_labels = labels;
+        self
+    }
+
+    /// 返回主菜单排序布局的持久化键（非持久化作用域返回 `None`）。
+    #[must_use]
+    pub fn reorder_persist_key(&self) -> Option<&PersistKey> {
+        self.reorder_persistence.persist_key()
+    }
+
+    /// 返回底栏排序布局的确定性派生持久化键（`"{main_key}/footer"`）。
+    #[must_use]
+    pub fn footer_reorder_persist_key(&self) -> Option<PersistKey> {
+        self.reorder_persistence
+            .persist_key()
+            .map(|k| PersistKey::new(format!("{}/footer", k.as_str())))
+    }
+
+    /// 构造与当前菜单本地化回退名匹配的 `NavigationView` 清洗配置（最多 2 层分组）。
+    #[must_use]
+    pub fn reorder_sanitize_config(&self) -> SanitizeConfig {
+        SanitizeConfig::navigation()
+            .with_fallback_group_title(self.reorder_menu_labels.default_group_title.clone())
+    }
+
+    /// 为一组菜单项派生确定性、无碰撞的稳定排序键列表。
+    fn derive_menu_entry_keys(items: &[NavigationViewMenuItem]) -> Vec<String> {
+        let mut raw_specs: Vec<(Option<&str>, String)> = Vec::with_capacity(items.len());
+        let mut sep_idx: usize = 0;
+        for entry in items {
+            match entry {
+                NavigationViewMenuItem::Item(it) => {
+                    raw_specs.push((None, it.reorder_key()));
+                }
+                NavigationViewMenuItem::Header(hdr) => {
+                    raw_specs.push((hdr.persist_id.as_deref(), format!("header:{}", hdr.content)));
+                }
+                NavigationViewMenuItem::Separator(sep) => {
+                    sep_idx = sep_idx.saturating_add(1);
+                    raw_specs.push((sep.persist_id.as_deref(), format!("sep:{sep_idx}")));
+                }
+            }
+        }
+        derive_disambiguated_keys(
+            raw_specs
+                .iter()
+                .map(|(explicit, fallback)| (*explicit, fallback.as_str())),
+        )
+    }
+
+    /// 收集主菜单源码声明的 [`SourceItem`] 列表。
+    #[must_use]
+    fn main_source_items(&self) -> Vec<SourceItem> {
+        Self::derive_menu_entry_keys(&self.menu_items)
+            .into_iter()
+            .map(SourceItem::new)
+            .collect()
+    }
+
+    /// 收集底栏源码声明的稳定键列表。
+    #[must_use]
+    fn footer_source_ids(&self) -> Vec<String> {
+        Self::derive_menu_entry_keys(&self.footer_menu_items)
     }
 
     /// 设置窗格显示模式。
@@ -2393,17 +3752,40 @@ impl NavigationViewDesc {
         layout.menu_viewport_rect =
             Rect::new(inner_x, cursor_y, inner_w, (footer_top - cursor_y).max(0.0));
 
-        // 递归展开主菜单项并应用垂直滚动偏移。
+        // 递归展开主菜单项（支持无损调和覆盖层投影）并应用垂直滚动偏移。
         let mut content_y_cursor = 0.0_f32;
-        let mut flat_main: Vec<(NavigationViewRowKind, f32, f32)> = Vec::new();
-        self.flatten_menu_items(
-            &self.menu_items,
-            0,
-            pane_is_collapsed,
-            state,
-            &mut content_y_cursor,
-            &mut flat_main,
-        );
+        let mut flat_main: Vec<FlatMainRow> = Vec::new();
+        if let Some(overlay) = state.reorder_overlay.as_ref() {
+            let keys = Self::derive_menu_entry_keys(&self.menu_items);
+            let source_items: Vec<SourceItem> = keys.iter().cloned().map(SourceItem::new).collect();
+            let entry_map: FxHashMap<&str, &NavigationViewMenuItem> = keys
+                .iter()
+                .map(String::as_str)
+                .zip(self.menu_items.iter())
+                .collect();
+            let reconciled =
+                reconcile_hierarchical(&source_items, overlay, &self.reorder_sanitize_config());
+            self.flatten_reconciled_nodes(
+                &reconciled.projected,
+                &entry_map,
+                0,
+                pane_is_collapsed,
+                state,
+                &mut content_y_cursor,
+                &mut flat_main,
+            );
+        } else {
+            let keys = Self::derive_menu_entry_keys(&self.menu_items);
+            self.flatten_menu_items_with_keys(
+                &self.menu_items,
+                Some(&keys),
+                0,
+                pane_is_collapsed,
+                state,
+                &mut content_y_cursor,
+                &mut flat_main,
+            );
+        }
         layout.menu_content_height = content_y_cursor;
 
         let scroll = state.scroll_offset.clamp(
@@ -2411,29 +3793,60 @@ impl NavigationViewDesc {
             (content_y_cursor - layout.menu_viewport_rect.height()).max(0.0),
         );
 
-        for (kind, local_y, h) in flat_main {
-            let row_y = layout.menu_viewport_rect.origin.y + local_y - scroll;
+        for row in flat_main {
+            let row_y = layout.menu_viewport_rect.origin.y + row.local_y - scroll;
             // WinUI 的分组分隔线横跨整个窗格，不跟随条目内边距。
-            let row_r = if matches!(kind, NavigationViewRowKind::Separator { .. }) {
+            let row_r = if matches!(row.kind, NavigationViewRowKind::Separator { .. }) {
                 Rect::new(
                     active_pane_rect.origin.x,
                     row_y,
                     active_pane_rect.width(),
-                    h,
+                    row.height,
                 )
             } else {
-                Rect::new(inner_x, row_y, inner_w, h)
+                Rect::new(inner_x, row_y, inner_w, row.height)
             };
             if row_r.max().y > layout.menu_viewport_rect.origin.y
                 && row_r.origin.y < layout.menu_viewport_rect.max().y
             {
-                layout.rows.push(NavigationViewRow { kind, rect: row_r });
+                layout.rows.push(NavigationViewRow::with_reorder_meta(
+                    row.kind,
+                    row_r,
+                    row.reorder_key,
+                    row.is_user_group,
+                    row.is_user_separator,
+                ));
             }
         }
 
-        // 吸底固定页脚区（不随主列表滚动）。
+        // 吸底固定页脚区（不随主列表滚动；若存在底栏覆盖层则按无损调和顺序排布）。
+        let footer_entries: Vec<(String, &NavigationViewMenuItem)> = {
+            let keys = Self::derive_menu_entry_keys(&self.footer_menu_items);
+            if let Some(footer_overlay) = state.footer_reorder_overlay.as_ref() {
+                let entry_map: FxHashMap<&str, &NavigationViewMenuItem> = keys
+                    .iter()
+                    .map(String::as_str)
+                    .zip(self.footer_menu_items.iter())
+                    .collect();
+                let reconciled =
+                    reconcile_linear(&keys, footer_overlay, MAX_USER_NODES_PER_CONTAINER);
+                reconciled
+                    .projected
+                    .into_iter()
+                    .filter_map(|node| match node {
+                        LinearReconciledNode::Item(id) => {
+                            entry_map.get(id.as_str()).copied().map(|e| (id, e))
+                        }
+                        LinearReconciledNode::UserSeparator { .. } => None,
+                    })
+                    .collect()
+            } else {
+                keys.into_iter().zip(self.footer_menu_items.iter()).collect()
+            }
+        };
+
         let mut fy = footer_top + 8.0;
-        for entry in &self.footer_menu_items {
+        for (key, entry) in footer_entries {
             let row_r = Rect::new(
                 inner_x,
                 fy + NAVIGATION_VIEW_ITEM_MARGIN_Y,
@@ -2442,47 +3855,56 @@ impl NavigationViewDesc {
             );
             match entry {
                 NavigationViewMenuItem::Item(item) => {
-                    layout.rows.push(NavigationViewRow {
-                        kind: NavigationViewRowKind::FooterItem { item: item.clone() },
-                        rect: row_r,
-                    });
+                    layout.rows.push(NavigationViewRow::with_reorder_meta(
+                        NavigationViewRowKind::FooterItem { item: item.clone() },
+                        row_r,
+                        Some(key),
+                        false,
+                        false,
+                    ));
                 }
                 NavigationViewMenuItem::Separator(sep) => {
-                    layout.rows.push(NavigationViewRow {
-                        kind: NavigationViewRowKind::Separator {
+                    layout.rows.push(NavigationViewRow::with_reorder_meta(
+                        NavigationViewRowKind::Separator {
                             opacity: sep.opacity,
                         },
-                        rect: Rect::new(inner_x, fy, inner_w, NAVIGATION_VIEW_SEPARATOR_HEIGHT),
-                    });
+                        Rect::new(inner_x, fy, inner_w, NAVIGATION_VIEW_SEPARATOR_HEIGHT),
+                        Some(key),
+                        false,
+                        false,
+                    ));
                 }
                 NavigationViewMenuItem::Header(hdr) => {
                     if !pane_is_collapsed {
-                        layout.rows.push(NavigationViewRow {
-                            kind: NavigationViewRowKind::Header {
+                        layout.rows.push(NavigationViewRow::with_reorder_meta(
+                            NavigationViewRowKind::Header {
                                 content: hdr.content.clone(),
                             },
-                            rect: Rect::new(
+                            Rect::new(
                                 inner_x,
                                 fy,
                                 inner_w,
                                 NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
                             ),
-                        });
+                            Some(key),
+                            false,
+                            false,
+                        ));
                     }
                 }
             }
             fy += pitch;
         }
         if self.is_settings_visible {
-            layout.rows.push(NavigationViewRow {
-                kind: NavigationViewRowKind::Settings,
-                rect: Rect::new(
+            layout.rows.push(NavigationViewRow::plain(
+                NavigationViewRowKind::Settings,
+                Rect::new(
                     inner_x,
                     fy + NAVIGATION_VIEW_ITEM_MARGIN_Y,
                     inner_w,
                     NAVIGATION_VIEW_ITEM_HEIGHT,
                 ),
-            });
+            ));
         }
 
         // Compact 折叠态子菜单 Flyout 定位（防越界翻转）。
@@ -2495,63 +3917,202 @@ impl NavigationViewDesc {
         layout
     }
 
-    /// 递归扁平化主菜单项。
-    fn flatten_menu_items(
+    /// 递归扁平化主菜单项（可选附带顶层排序稳定键）。
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_menu_items_with_keys(
         &self,
         items: &[NavigationViewMenuItem],
+        top_keys: Option<&[String]>,
         depth: usize,
         pane_is_narrow: bool,
         state: &NavigationViewState,
         cursor_y: &mut f32,
-        out: &mut Vec<(NavigationViewRowKind, f32, f32)>,
+        out: &mut Vec<FlatMainRow>,
     ) {
         let pitch = NAVIGATION_VIEW_ITEM_HEIGHT + NAVIGATION_VIEW_ITEM_MARGIN_Y * 2.0;
-        for entry in items {
+        for (idx, entry) in items.iter().enumerate() {
+            let key = top_keys.and_then(|ks| ks.get(idx).cloned());
             match entry {
                 NavigationViewMenuItem::Header(hdr) => {
                     if !pane_is_narrow {
-                        out.push((
-                            NavigationViewRowKind::Header {
+                        out.push(FlatMainRow {
+                            kind: NavigationViewRowKind::Header {
                                 content: hdr.content.clone(),
                             },
-                            *cursor_y,
-                            NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
-                        ));
+                            local_y: *cursor_y,
+                            height: NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
+                            reorder_key: key,
+                            is_user_group: false,
+                            is_user_separator: false,
+                        });
                         *cursor_y += NAVIGATION_VIEW_SECTION_HEADER_HEIGHT;
                     }
                 }
                 NavigationViewMenuItem::Separator(sep) => {
-                    out.push((
-                        NavigationViewRowKind::Separator {
+                    out.push(FlatMainRow {
+                        kind: NavigationViewRowKind::Separator {
                             opacity: sep.opacity,
                         },
-                        *cursor_y,
-                        NAVIGATION_VIEW_SEPARATOR_HEIGHT,
-                    ));
+                        local_y: *cursor_y,
+                        height: NAVIGATION_VIEW_SEPARATOR_HEIGHT,
+                        reorder_key: key,
+                        is_user_group: false,
+                        is_user_separator: false,
+                    });
                     *cursor_y += NAVIGATION_VIEW_SEPARATOR_HEIGHT;
                 }
                 NavigationViewMenuItem::Item(item) => {
                     let expanded =
                         !pane_is_narrow && item.has_children() && state.is_item_expanded(item.id);
-                    out.push((
-                        NavigationViewRowKind::Item {
+                    let row_key = key.or_else(|| Some(item.reorder_key()));
+                    out.push(FlatMainRow {
+                        kind: NavigationViewRowKind::Item {
                             item: item.clone(),
                             depth,
                             is_expanded: expanded,
                         },
-                        *cursor_y + NAVIGATION_VIEW_ITEM_MARGIN_Y,
-                        NAVIGATION_VIEW_ITEM_HEIGHT,
-                    ));
+                        local_y: *cursor_y + NAVIGATION_VIEW_ITEM_MARGIN_Y,
+                        height: NAVIGATION_VIEW_ITEM_HEIGHT,
+                        reorder_key: row_key,
+                        is_user_group: false,
+                        is_user_separator: false,
+                    });
                     *cursor_y += pitch;
                     if expanded {
-                        self.flatten_menu_items(
+                        self.flatten_menu_items_with_keys(
                             &item.children,
+                            None,
                             depth + 1,
                             pane_is_narrow,
                             state,
                             cursor_y,
                             out,
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 递归投影无损调和后的层级节点（`Left` 展开态完整渲染分组/分隔线，`LeftCompact` 仅平铺同级图标）。
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_reconciled_nodes(
+        &self,
+        nodes: &[ReconciledNode],
+        entry_map: &FxHashMap<&str, &NavigationViewMenuItem>,
+        depth: usize,
+        pane_is_narrow: bool,
+        state: &NavigationViewState,
+        cursor_y: &mut f32,
+        out: &mut Vec<FlatMainRow>,
+    ) {
+        let pitch = NAVIGATION_VIEW_ITEM_HEIGHT + NAVIGATION_VIEW_ITEM_MARGIN_Y * 2.0;
+        for node in nodes {
+            match node {
+                ReconciledNode::Item(key) => {
+                    let Some(entry) = entry_map.get(key.as_str()).copied() else {
+                        continue;
+                    };
+                    let single = core::slice::from_ref(entry);
+                    let single_key = core::slice::from_ref(key);
+                    self.flatten_menu_items_with_keys(
+                        single,
+                        Some(single_key),
+                        depth,
+                        pane_is_narrow,
+                        state,
+                        cursor_y,
+                        out,
+                    );
+                }
+                ReconciledNode::UserSeparator { id } => {
+                    if !pane_is_narrow {
+                        out.push(FlatMainRow {
+                            kind: NavigationViewRowKind::Separator { opacity: 1.0 },
+                            local_y: *cursor_y,
+                            height: NAVIGATION_VIEW_SEPARATOR_HEIGHT,
+                            reorder_key: Some(id.clone()),
+                            is_user_group: false,
+                            is_user_separator: true,
+                        });
+                        *cursor_y += NAVIGATION_VIEW_SEPARATOR_HEIGHT;
+                    }
+                }
+                ReconciledNode::UserGroup {
+                    id,
+                    title,
+                    kind,
+                    collapsed,
+                    children,
+                } => {
+                    if pane_is_narrow {
+                        // LeftCompact 紧凑图标轨仅保留业务条目平铺，不渲染用户分组外壳。
+                        self.flatten_reconciled_nodes(
+                            children,
+                            entry_map,
+                            0,
+                            true,
+                            state,
+                            cursor_y,
+                            out,
+                        );
+                        continue;
+                    }
+                    match kind {
+                        UserGroupKind::SectionHeader => {
+                            out.push(FlatMainRow {
+                                kind: NavigationViewRowKind::Header {
+                                    content: title.clone(),
+                                },
+                                local_y: *cursor_y,
+                                height: NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
+                                reorder_key: Some(id.clone()),
+                                is_user_group: true,
+                                is_user_separator: false,
+                            });
+                            *cursor_y += NAVIGATION_VIEW_SECTION_HEADER_HEIGHT;
+                            self.flatten_reconciled_nodes(
+                                children,
+                                entry_map,
+                                depth,
+                                false,
+                                state,
+                                cursor_y,
+                                out,
+                            );
+                        }
+                        UserGroupKind::Collapsible => {
+                            let group_item = NavigationViewItem::new(
+                                user_group_synthetic_id(id),
+                                title.clone(),
+                            )
+                            .with_icon(FluentIcon::Folder)
+                            .selects_on_invoked(false);
+                            out.push(FlatMainRow {
+                                kind: NavigationViewRowKind::Item {
+                                    item: group_item,
+                                    depth,
+                                    is_expanded: !*collapsed,
+                                },
+                                local_y: *cursor_y + NAVIGATION_VIEW_ITEM_MARGIN_Y,
+                                height: NAVIGATION_VIEW_ITEM_HEIGHT,
+                                reorder_key: Some(id.clone()),
+                                is_user_group: true,
+                                is_user_separator: false,
+                            });
+                            *cursor_y += pitch;
+                            if !*collapsed {
+                                self.flatten_reconciled_nodes(
+                                    children,
+                                    entry_map,
+                                    depth + 1,
+                                    false,
+                                    state,
+                                    cursor_y,
+                                    out,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -2595,10 +4156,10 @@ impl NavigationViewDesc {
                 settings_w,
                 NAVIGATION_VIEW_ITEM_HEIGHT,
             );
-            layout.rows.push(NavigationViewRow {
-                kind: NavigationViewRowKind::Settings,
-                rect: settings_r,
-            });
+            layout.rows.push(NavigationViewRow::plain(
+                NavigationViewRowKind::Settings,
+                settings_r,
+            ));
             right_limit -= settings_w + 4.0;
         }
         if self.show_auto_suggest_box && right_limit - x > 220.0 {
@@ -2628,27 +4189,49 @@ impl NavigationViewDesc {
                 (chars * 9.0 + 24.0).clamp(56.0, 180.0)
             }
         };
-        let items: Vec<&NavigationViewItem> = self
-            .menu_items
+        let items: Vec<(String, &NavigationViewItem)> = if let Some(overlay) =
+            state.reorder_overlay.as_ref()
+        {
+            let keys = Self::derive_menu_entry_keys(&self.menu_items);
+            let source_items: Vec<SourceItem> = keys.iter().cloned().map(SourceItem::new).collect();
+            let entry_map: FxHashMap<&str, &NavigationViewMenuItem> = keys
+                .iter()
+                .map(String::as_str)
+                .zip(self.menu_items.iter())
+                .collect();
+            let reconciled =
+                reconcile_hierarchical(&source_items, overlay, &self.reorder_sanitize_config());
+            let mut flat_items = Vec::new();
+            collect_reconciled_nav_items(&reconciled.projected, &entry_map, &mut flat_items);
+            flat_items
+        } else {
+            self.menu_items
+                .iter()
+                .filter_map(|entry| match entry {
+                    NavigationViewMenuItem::Item(item) => Some((item.reorder_key(), item)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let total_w = items
             .iter()
-            .filter_map(|entry| match entry {
-                NavigationViewMenuItem::Item(item) => Some(item),
-                _ => None,
-            })
-            .collect();
-        let total_w = items.iter().map(|item| estimate(item) + 4.0).sum::<f32>();
+            .map(|(_, item)| estimate(item) + 4.0)
+            .sum::<f32>();
         if !items.is_empty() && x + total_w - 4.0 <= right_limit {
             // 全部条目都放得下：顺序平铺，不出现溢出按钮。
-            for item in &items {
+            for (key, item) in &items {
                 let est_w = estimate(item);
-                layout.rows.push(NavigationViewRow {
-                    kind: NavigationViewRowKind::Item {
+                layout.rows.push(NavigationViewRow::with_reorder_meta(
+                    NavigationViewRowKind::Item {
                         item: (*item).clone(),
                         depth: 0,
                         is_expanded: state.open_flyout_parent_id == Some(item.id),
                     },
-                    rect: Rect::new(x, row_y, est_w, NAVIGATION_VIEW_ITEM_HEIGHT),
-                });
+                    Rect::new(x, row_y, est_w, NAVIGATION_VIEW_ITEM_HEIGHT),
+                    Some(key.clone()),
+                    false,
+                    false,
+                ));
                 x += est_w + 4.0;
             }
         } else if !items.is_empty() {
@@ -2656,19 +4239,22 @@ impl NavigationViewDesc {
             let selected_id = state.effective_selected_id(self);
             let keep = items
                 .iter()
-                .position(|item| Some(item.id) == selected_id)
+                .position(|(_, item)| Some(item.id) == selected_id)
                 .unwrap_or(0);
-            for (index, item) in items.iter().enumerate() {
+            for (index, (key, item)) in items.iter().enumerate() {
                 if index == keep {
                     let est_w = estimate(item);
-                    layout.rows.push(NavigationViewRow {
-                        kind: NavigationViewRowKind::Item {
+                    layout.rows.push(NavigationViewRow::with_reorder_meta(
+                        NavigationViewRowKind::Item {
                             item: (*item).clone(),
                             depth: 0,
                             is_expanded: state.open_flyout_parent_id == Some(item.id),
                         },
-                        rect: Rect::new(x, row_y, est_w, NAVIGATION_VIEW_ITEM_HEIGHT),
-                    });
+                        Rect::new(x, row_y, est_w, NAVIGATION_VIEW_ITEM_HEIGHT),
+                        Some(key.clone()),
+                        false,
+                        false,
+                    ));
                     x += est_w + 4.0;
                 } else {
                     overflow_items.push((*item).clone());
@@ -2699,19 +4285,19 @@ impl NavigationViewDesc {
                 layout.overflow_popup_rect = Some(placed.rect);
                 let inner_w = (placed.rect.width() - 8.0).max(0.0);
                 for (idx, item) in overflow_items.into_iter().enumerate() {
-                    layout.overflow_rows.push(NavigationViewRow {
-                        kind: NavigationViewRowKind::Item {
+                    layout.overflow_rows.push(NavigationViewRow::plain(
+                        NavigationViewRowKind::Item {
                             item,
                             depth: 0,
                             is_expanded: false,
                         },
-                        rect: Rect::new(
+                        Rect::new(
                             placed.rect.origin.x + 4.0,
                             placed.rect.origin.y + 4.0 + idx as f32 * NAVIGATION_VIEW_ITEM_HEIGHT,
                             inner_w,
                             NAVIGATION_VIEW_ITEM_HEIGHT,
                         ),
-                    });
+                    ));
                 }
             }
         }
@@ -2794,19 +4380,50 @@ impl NavigationViewDesc {
         layout.flyout_rect = Some(placed.rect);
         let inner_w = (placed.rect.width() - 8.0).max(0.0);
         for (idx, item) in child_items.into_iter().enumerate() {
-            layout.flyout_rows.push(NavigationViewRow {
-                kind: NavigationViewRowKind::Item {
+            layout.flyout_rows.push(NavigationViewRow::plain(
+                NavigationViewRowKind::Item {
                     item: item.clone(),
                     depth: 0,
                     is_expanded: false,
                 },
-                rect: Rect::new(
+                Rect::new(
                     placed.rect.origin.x + 4.0,
                     placed.rect.origin.y + 4.0 + idx as f32 * NAVIGATION_VIEW_ITEM_HEIGHT,
                     inner_w,
                     NAVIGATION_VIEW_ITEM_HEIGHT,
                 ),
-            });
+            ));
+        }
+    }
+}
+
+/// 主菜单扁平化中间行记录。
+struct FlatMainRow {
+    kind: NavigationViewRowKind,
+    local_y: f32,
+    height: f32,
+    reorder_key: Option<String>,
+    is_user_group: bool,
+    is_user_separator: bool,
+}
+
+/// 递归收集无损调和后的业务导航项（供 `Top` 水平模式平铺排序）。
+fn collect_reconciled_nav_items<'a>(
+    nodes: &[ReconciledNode],
+    entry_map: &FxHashMap<&str, &'a NavigationViewMenuItem>,
+    out: &mut Vec<(String, &'a NavigationViewItem)>,
+) {
+    for node in nodes {
+        match node {
+            ReconciledNode::Item(key) => {
+                if let Some(NavigationViewMenuItem::Item(item)) = entry_map.get(key.as_str()).copied() {
+                    out.push((key.clone(), item));
+                }
+            }
+            ReconciledNode::UserSeparator { .. } => {}
+            ReconciledNode::UserGroup { children, .. } => {
+                collect_reconciled_nav_items(children, entry_map, out);
+            }
         }
     }
 }
@@ -3494,10 +5111,13 @@ pub fn emit_navigation_view(
             let Some(row) = layout.overflow_rows.get(row_idx) else {
                 continue;
             };
-            let shifted = NavigationViewRow {
-                kind: row.kind.clone(),
-                rect: vwin.row_rect(row_idx),
-            };
+            let shifted = NavigationViewRow::with_reorder_meta(
+                row.kind.clone(),
+                vwin.row_rect(row_idx),
+                row.reorder_key.clone(),
+                row.is_user_group,
+                row.is_user_separator,
+            );
             if !vwin.is_row_visible(shifted.rect) {
                 continue;
             }
@@ -3574,10 +5194,13 @@ pub fn emit_navigation_view(
             let Some(row) = layout.flyout_rows.get(row_idx) else {
                 continue;
             };
-            let shifted = NavigationViewRow {
-                kind: row.kind.clone(),
-                rect: vwin.row_rect(row_idx),
-            };
+            let shifted = NavigationViewRow::with_reorder_meta(
+                row.kind.clone(),
+                vwin.row_rect(row_idx),
+                row.reorder_key.clone(),
+                row.is_user_group,
+                row.is_user_separator,
+            );
             if !vwin.is_row_visible(shifted.rect) {
                 continue;
             }
@@ -3617,6 +5240,257 @@ pub fn emit_navigation_view(
         out.overlays.push(surface);
     }
 
+    // 9.5 拖拽 Preview 态瞬态视觉反馈（静态默认态零图元，100% 守住 ADR-0026 WinUI 3 Parity 基线）。
+    if desc.allow_reorder && state.drag_session.is_dragging() {
+        if let Some(target) = state.drag_session.drop_target()
+            && let Some(target_row) = layout
+                .rows
+                .iter()
+                .find(|r| r.reorder_key.as_deref() == Some(target.target_id.as_str()))
+        {
+            match target.placement {
+                DropPlacement::IntoGroup => {
+                    out.primitives.push(outlined(
+                        target_row.rect,
+                        4.0,
+                        Token::PRIMARY_SOFT,
+                        Token::PRIMARY,
+                        REORDER_INSERTION_LINE_THICKNESS_DP,
+                        0.0,
+                        active_z + 8,
+                    ));
+                }
+                DropPlacement::Before | DropPlacement::After => {
+                    let line_rect = if layout.is_top {
+                        let lx = if target.placement == DropPlacement::Before {
+                            target_row.rect.origin.x
+                        } else {
+                            target_row.rect.max().x - REORDER_INSERTION_LINE_THICKNESS_DP
+                        };
+                        Rect::new(
+                            lx,
+                            target_row.rect.origin.y + 4.0,
+                            REORDER_INSERTION_LINE_THICKNESS_DP,
+                            (target_row.rect.height() - 8.0).max(2.0),
+                        )
+                    } else {
+                        let ly = if target.placement == DropPlacement::Before {
+                            target_row.rect.origin.y
+                        } else {
+                            target_row.rect.max().y - REORDER_INSERTION_LINE_THICKNESS_DP
+                        };
+                        Rect::new(
+                            target_row.rect.origin.x + 8.0,
+                            ly,
+                            (target_row.rect.width() - 16.0).max(4.0),
+                            REORDER_INSERTION_LINE_THICKNESS_DP,
+                        )
+                    };
+                    out.primitives.push(surface(
+                        line_rect,
+                        1.0,
+                        Token::PRIMARY,
+                        active_z + 8,
+                    ));
+                }
+            }
+        }
+
+        // 半透明 Ghost 拖拽预览（减弱动效 `reduced_motion` 下瞬切不透明度）。
+        if let Some(source_id) = state.drag_session.source_id() {
+            let ghost_label = layout
+                .rows
+                .iter()
+                .find(|r| r.reorder_key.as_deref() == Some(source_id))
+                .map(|r| match &r.kind {
+                    NavigationViewRowKind::Item { item, .. }
+                    | NavigationViewRowKind::FooterItem { item } => item.content.as_str(),
+                    NavigationViewRowKind::Header { content } => content.as_str(),
+                    NavigationViewRowKind::Separator { .. } => "Separator",
+                    NavigationViewRowKind::Settings => "Settings",
+                })
+                .unwrap_or("Item");
+            let ptr = state.drag_session.current_pointer();
+            let ghost_w = if layout.is_top {
+                128.0
+            } else {
+                (active_pane_rect.width() - 16.0).clamp(80.0, 240.0)
+            };
+            let ghost_rect = Rect::new(
+                ptr.x - ghost_w * 0.5,
+                ptr.y - NAVIGATION_VIEW_ITEM_HEIGHT * 0.5,
+                ghost_w,
+                NAVIGATION_VIEW_ITEM_HEIGHT,
+            );
+            let ghost_opacity = if state.motion_policy.reduced_motion {
+                0.92
+            } else {
+                0.72
+            };
+            let ghost_start = out.primitives.len();
+            out.primitives.push(outlined(
+                ghost_rect,
+                4.0,
+                Token::OVERLAY_BG,
+                Token::PRIMARY,
+                1.0,
+                8.0,
+                active_z + 10,
+            ));
+            let text_r = Rect::new(
+                ghost_rect.origin.x + 12.0,
+                ghost_rect.origin.y,
+                (ghost_rect.width() - 24.0).max(0.0),
+                ghost_rect.height(),
+            );
+            let gq = text_ctx.shape_line_styled(
+                ghost_label,
+                text_r,
+                14.0,
+                500,
+                None,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            glyphs(
+                &gq,
+                Token::TEXT_PRIMARY,
+                active_z + 11,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            apply_opacity_since(&mut out.primitives, ghost_start, ghost_opacity);
+        }
+    }
+
+    // 9.6 用户分组零模态内联重命名输入框（仅在活跃重命名态发射，静态态零图元）。
+    if let Some(rename) = state.inline_rename.as_ref()
+        && let Some(group_row) = layout
+            .rows
+            .iter()
+            .find(|r| r.reorder_key.as_deref() == Some(rename.group_id.as_str()))
+    {
+        let edit_rect = Rect::new(
+            group_row.rect.origin.x + 36.0,
+            group_row.rect.origin.y + 4.0,
+            (group_row.rect.width() - 56.0).max(40.0),
+            (group_row.rect.height() - 8.0).max(20.0),
+        );
+        out.primitives.push(outlined(
+            edit_rect,
+            4.0,
+            Token::INPUT_BG,
+            Token::PRIMARY,
+            1.5,
+            0.0,
+            active_z + 9,
+        ));
+        let text_r = Rect::new(
+            edit_rect.origin.x + 6.0,
+            edit_rect.origin.y,
+            (edit_rect.width() - 12.0).max(0.0),
+            edit_rect.height(),
+        );
+        let rq = text_ctx.shape_line_styled(
+            rename.edit.text(),
+            text_r,
+            13.0,
+            400,
+            None,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        glyphs(
+            &rq,
+            Token::TEXT_PRIMARY,
+            active_z + 10,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
+
+    // 9.7 右键排序上下文菜单浮层（ADR-0078 单色 FluentIcon + 本地化文案；未打开时零图元）。
+    if let Some(menu) = state.context_menu.as_ref()
+        && !menu.entries.is_empty()
+    {
+        let overlay_key = node ^ 0x4E56_4F56_0003;
+        let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
+        let mut menu_out = WidgetOutput::default();
+        menu_out.primitives.push(outlined(
+            menu_rect,
+            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
+            Token::OVERLAY_BG,
+            Token::CARD_BORDER,
+            1.0,
+            12.0,
+            0,
+        ));
+        menu_out.sub_hits.push(
+            HitRegion::new(overlay_key, CONTROL_LAYER, 0, menu_rect)
+                .with_cursor(CursorKind::Default),
+        );
+        for (idx, entry) in menu.entries.iter().enumerate() {
+            let row_r = Rect::new(
+                menu_rect.origin.x + 4.0,
+                menu_rect.origin.y + 4.0 + idx as f32 * REORDER_CONTEXT_MENU_ROW_HEIGHT,
+                (menu_rect.width() - 8.0).max(0.0),
+                REORDER_CONTEXT_MENU_ROW_HEIGHT,
+            );
+            let is_hov = menu.hovered_index == Some(idx);
+            menu_out.primitives.push(surface(
+                row_r,
+                4.0,
+                if is_hov { Token::NAV_HOVER } else { Token::NONE },
+                1,
+            ));
+            let icon_r = Rect::new(
+                row_r.origin.x + 8.0,
+                row_r.origin.y + (row_r.height() - 14.0) * 0.5,
+                14.0,
+                14.0,
+            );
+            menu_out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(entry.icon),
+                icon_r,
+                14.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(2),
+            ));
+            let label_r = Rect::new(
+                row_r.origin.x + 30.0,
+                row_r.origin.y,
+                (row_r.width() - 38.0).max(0.0),
+                row_r.height(),
+            );
+            let quads = text_ctx.shape_line_styled(
+                &entry.label,
+                label_r,
+                13.0,
+                400,
+                None,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            glyphs(
+                &quads,
+                Token::TEXT_PRIMARY,
+                2,
+                &mut menu_out.primitives,
+                &mut menu_out.payloads,
+            );
+        }
+        let mut surface = crate::OverlaySurface::from_widget_output(
+            overlay_key,
+            crate::overlay::OverlayKind::Menu,
+            menu_rect,
+            menu_out,
+        );
+        if let Some(bd) = BackdropRequest::new(overlay_key, menu_rect, NAVIGATION_VIEW_OVERLAY_BLUR)
+        {
+            surface.backdrop = Some(bd);
+        }
+        out.overlays.push(surface);
+    }
+
     // 10. 声明式焦点视觉（单项焦点优先；若无单项焦点则按键盘焦点可见性回退为整控件外框）。
     if out.focus_visual.is_none() && control.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, 8.0));
@@ -3631,7 +5505,26 @@ pub fn emit_navigation_view(
     root_a11y.focusable = !disabled;
     out.a11y = Some(root_a11y);
     out.focusable = !disabled;
-    out.text_input_mode = if !disabled && state.search_focused {
+    out.text_input_mode = if !disabled && state.inline_rename.is_some() {
+        let er = state
+            .inline_rename
+            .as_ref()
+            .and_then(|r| {
+                layout
+                    .rows
+                    .iter()
+                    .find(|row| row.reorder_key.as_deref() == Some(r.group_id.as_str()))
+                    .map(|row| row.rect)
+            })
+            .unwrap_or(desc.rect);
+        let cursor_area = [
+            er.origin.x + 42.0,
+            er.origin.y + 6.0,
+            2.0,
+            (er.height() - 12.0).max(12.0),
+        ];
+        unbound_input::TextInputMode::active_with_cursor_area(true, cursor_area)
+    } else if !disabled && state.search_focused {
         let sr = layout.search_rect.unwrap_or(desc.rect);
         let cursor_area = [
             sr.origin.x + 8.0,
@@ -3694,12 +5587,16 @@ pub fn emit_navigation_view(
         for row in &layout.rows {
             if let Some(item_id) = row.item_id() {
                 let item_key = navigation_view_row_node(node, item_id);
-                o.push_focus_node(
-                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
-                        .with_enabled(!disabled && row.is_enabled())
-                        .with_activation(unbound_input::ActivationPolicy::Button)
-                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
-                );
+                let mut fnode = unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
+                    .with_enabled(!disabled && row.is_enabled())
+                    .with_activation(unbound_input::ActivationPolicy::Button);
+                // 开启排序时为可重排条目激活 `REORDERABLE_ITEM` 上下文（内置 Settings 锁定项保持 `LIST` 上下文）。
+                if desc.allow_reorder && row.reorder_key.is_some() {
+                    fnode = fnode.with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
+                } else {
+                    fnode = fnode.with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+                }
+                o.push_focus_node(fnode);
             }
         }
     });
@@ -3832,7 +5729,7 @@ fn emit_navigation_row(
                 item.icon.as_ref(),
                 item.info_badge.as_deref(),
                 *depth,
-                item.has_children(),
+                item.has_children() || row.is_user_group,
                 *is_expanded,
                 is_top,
                 text_opacity,
@@ -4252,17 +6149,25 @@ impl UiWidget for NavigationViewDesc {
                 WidgetInputEvent::PointerDown { pos, .. } => {
                     state.handle_pointer_down(&laid, &layout, *pos)
                 }
+                WidgetInputEvent::PointerMove { pos } => {
+                    state.handle_pointer_move(&laid, &layout, *pos)
+                }
                 WidgetInputEvent::PointerDrag { pos } => {
                     state.handle_pointer_drag(&laid, &layout, *pos)
                 }
-                WidgetInputEvent::PointerUp { pos, .. } => state.handle_pointer_up(*pos),
+                WidgetInputEvent::PointerUp { pos, .. } => {
+                    state.handle_pointer_up_with_desc(&laid, &layout, *pos)
+                }
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
                 WidgetInputEvent::Command { id, .. } => {
-                    state.handle_command(&laid, &layout, id)
+                    state.handle_reorder_command(&laid, &layout, id)
+                        || state.handle_command(&laid, &layout, id)
                 }
-                // shortcut-gate: allow: L0 搜索框文本编辑与 Space 导航激活
+                // shortcut-gate: allow: L0 搜索框与内联重命名文本编辑及 Space 导航激活
                 WidgetInputEvent::KeyDown(chord) => {
-                    if state.search_focused {
+                    if state.is_inline_renaming() {
+                        state.handle_key_down(&laid, &layout, *chord)
+                    } else if state.search_focused {
                         // shortcut-gate: allow: L0 搜索框文本编辑与 IME 取消
                         match chord.key {
                             KeyName::Named("Backspace") => {
@@ -4305,6 +6210,28 @@ impl UiWidget for NavigationViewDesc {
                         false
                     }
                 }
+                WidgetInputEvent::TextInput(text) if state.is_inline_renaming() => state
+                    .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
+                    .changed,
+                WidgetInputEvent::ImePreedit { text, cursor } if state.is_inline_renaming() => {
+                    state
+                        .reduce_inline_rename_text(TextInputEvent::ImePreedit {
+                            text: text.clone(),
+                            cursor: *cursor,
+                        })
+                        .changed
+                }
+                WidgetInputEvent::ImeCommit(text) if state.is_inline_renaming() => state
+                    .reduce_inline_rename_text(TextInputEvent::ImeCommit {
+                        text: text.clone(),
+                    })
+                    .changed,
+                WidgetInputEvent::ImeCancel if state.is_inline_renaming() => {
+                    state.reduce_inline_rename_text(TextInputEvent::ImeCancel).changed
+                }
+                WidgetInputEvent::Paste(text) if state.is_inline_renaming() => state
+                    .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
+                    .changed,
                 WidgetInputEvent::TextInput(text) if state.search_focused => {
                     state
                         .reduce_search_text(TextInputEvent::Insert(text.clone()))
