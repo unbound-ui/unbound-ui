@@ -21825,6 +21825,11 @@ impl<A: Application> AppRuntime<A> {
             let mut paint_changed = false;
             let mut layout_changed = false;
             let mut content_still_animating = false;
+            let mut next_content_hosts = Vec::with_capacity(content_hosts.len());
+            let mut next_tabs = Vec::with_capacity(tabs_keys.len());
+            let mut next_nav_views = Vec::with_capacity(nav_views.len());
+            let mut next_skeletons = Vec::with_capacity(skeleton_keys.len());
+            let mut next_spinners = Vec::with_capacity(spinner_keys.len());
             if !content_hosts.is_empty()
                 || !tabs_keys.is_empty()
                 || !nav_views.is_empty()
@@ -21841,6 +21846,7 @@ impl<A: Application> AppRuntime<A> {
                         }
                         if still_anim {
                             content_still_animating = true;
+                            next_content_hosts.push(key);
                         }
                     }
                 }
@@ -21853,6 +21859,7 @@ impl<A: Application> AppRuntime<A> {
                         }
                         if still_anim {
                             content_still_animating = true;
+                            next_tabs.push(key);
                         }
                     }
                 }
@@ -21866,6 +21873,7 @@ impl<A: Application> AppRuntime<A> {
                         }
                         if still_anim {
                             content_still_animating = true;
+                            next_nav_views.push((key, desc));
                         }
                     }
                 }
@@ -21875,6 +21883,7 @@ impl<A: Application> AppRuntime<A> {
                     {
                         paint_changed = true;
                         content_still_animating = true;
+                        next_skeletons.push(key);
                     }
                 }
                 for key in spinner_keys {
@@ -21883,8 +21892,17 @@ impl<A: Application> AppRuntime<A> {
                     {
                         paint_changed = true;
                         content_still_animating = true;
+                        next_spinners.push(key);
                     }
                 }
+            }
+            {
+                let mut anims = self.active_content_animations.borrow_mut();
+                anims.content_hosts = next_content_hosts;
+                anims.tabs = next_tabs;
+                anims.nav_views = next_nav_views;
+                anims.skeletons = next_skeletons;
+                anims.spinners = next_spinners;
             }
             if content_still_animating {
                 self.last_tick_keep_animating = true;
