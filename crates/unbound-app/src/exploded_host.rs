@@ -77,6 +77,37 @@ impl<A: Application> AppRuntime<A> {
             || unbound_platform::prefers_reduced_motion()
     }
 
+    /// 构造当前爆炸视图的只读图层清单（未激活时返回 `None`）。
+    ///
+    /// 清单按层号升序给出每层的 ZBand、树深、图元/节点计数、背景判定、主色与展示名，
+    /// 供 Agent 读取与开发者导出 `layers.json`（零额外编译、零磁盘 I/O）。
+    #[must_use]
+    pub fn exploded_layer_manifest(&self) -> Option<crate::exploded_layers::ExplodedLayerManifest> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let viewport = self.exploded_view.last_host_content_vp;
+        Some(crate::exploded_layers::build_layer_manifest(
+            &self.exploded_view.layer_infos,
+            &self.exploded_view.hidden_layers,
+            self.exploded_view.merge_backgrounds,
+            self.exploded_view.camera.z_spacing,
+            [
+                viewport.origin.x,
+                viewport.origin.y,
+                viewport.size.x,
+                viewport.size.y,
+            ],
+        ))
+    }
+
+    /// 序列化当前爆炸视图图层清单为 JSON（未激活时返回 `None`）。
+    #[must_use]
+    pub fn exploded_layer_manifest_json(&self) -> Option<String> {
+        self.exploded_layer_manifest()
+            .map(|manifest| crate::exploded_layers::layer_manifest_json(&manifest))
+    }
+
     /// 切换爆炸视图开关，返回切换后是否处于激活态。
     pub fn toggle_exploded_view(&mut self) -> bool {
         let next = !self.exploded_view.is_active();

@@ -105,6 +105,7 @@ mod devtools_input_host;
 pub use devtools_input_host::{DevToolsOverlayMenuKind, DevToolsOverlaySession};
 pub mod devtools_window;
 mod exploded_host;
+pub mod exploded_layers;
 pub mod exploded_view;
 pub mod floating_host;
 pub mod flyout;
@@ -23669,21 +23670,36 @@ impl<A: Application> AppRuntime<A> {
                         self.exploded_view.grouping,
                     );
                 }
+                self.exploded_view.compaction = compaction;
+                // 图层元数据与同色背景层归并：必须早于 HitRegion 层号回填，保证渲染/拾取/HUD 同源。
+                if let Some(pal) = exploded_palette.as_ref() {
+                    self.exploded_view.analyze_layers(
+                        &self.collector.primitives,
+                        &self.collector.canvas_primitives,
+                        host_content_vp.size,
+                        pal,
+                    );
+                }
                 for (idx, region) in regions.iter_mut().enumerate() {
                     if region.layer != unbound_input::DEBUG_LAYER {
-                        if let Some(&layer) = compaction.region_layers.get(idx) {
+                        if let Some(&layer) = self.exploded_view.compaction.region_layers.get(idx) {
                             region.exploded_layer = layer;
                         }
                     }
                 }
-                exploded_layer_table = compaction.prim_layers.clone();
+                exploded_layer_table = self.exploded_view.compaction.prim_layers.clone();
                 exploded_layer_table.truncate(self.collector.primitives.len());
-                exploded_canvas_layers = compaction.canvas_prim_layers.clone();
+                exploded_canvas_layers = self.exploded_view.compaction.canvas_prim_layers.clone();
                 exploded_canvas_layers.truncate(self.collector.canvas_primitives.len());
-                let popup_layer = compaction.popup_layer;
-                let compacted_layer_count = compaction.layer_count;
-                let max_compacted_layer = compaction.active_layers.last().copied().unwrap_or(0);
-                self.exploded_view.compaction = compaction;
+                let popup_layer = self.exploded_view.compaction.popup_layer;
+                let compacted_layer_count = self.exploded_view.compaction.layer_count;
+                let max_compacted_layer = self
+                    .exploded_view
+                    .compaction
+                    .active_layers
+                    .last()
+                    .copied()
+                    .unwrap_or(0);
 
                 let is_exiting = matches!(
                     self.exploded_view.phase,
@@ -23877,6 +23893,10 @@ impl<A: Application> AppRuntime<A> {
                     )
                 };
                 self.populate_frame_snapshot(&mut snapshot);
+                if exploded_active {
+                    // 回填图层树代表节点名称/树深（快照构建完成后同帧可用）。
+                    self.exploded_view.fill_layer_names(&snapshot);
+                }
                 // 补充本帧已移出的宿主热区矩形（排除 DEBUG_LAYER 与 DevTools 自身键）；
                 // 未构建元素树时仅统计热区数量而不分配矩形向量。
                 let hit_region_count = if needs_element_tree {
@@ -24375,6 +24395,9 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             full_layer_table.extend_from_slice(&exploded_layer_table);
+            // 逐层可见性：把被隐藏层写入紧凑侧表高 16 位 `EXPLODED_NODE_FLAG_HIDDEN`。
+            self.exploded_view
+                .apply_layer_visibility(&mut full_layer_table);
             let seg3d_count =
                 u32::try_from(exploded_3d_end_before_canvas.saturating_add(canvas_count))
                     .unwrap_or(u32::MAX);

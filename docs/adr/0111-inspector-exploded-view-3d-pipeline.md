@@ -86,3 +86,16 @@
 - **性能与内存红线**：20–30 层、数千图元场景下旋转与调间距可稳定保持 60fps+，`ExplodedRaycastResolver` 单次求交 `< 0.5ms`，紧凑侧表每 5,000 图元仅约 `20 KiB`，且关闭爆炸视图时零额外开销、零 2D 热路径回归。
 - **架构纪律守护**：严格维持 **ADR-0093**（零外部 3D 依赖与单向无环边界）、**ADR-0103**（过渡收敛停帧与冻结静止零自激重绘）与 **ADR-0062**（HUD 弹出滚动区显式声明 `ScrollPersistence::Ephemeral`），且全部 HUD 与辅助视觉严格使用 `unbound_theme::Token` 适配浅色/深色/高对比度三主题。
 - **一期范围边界**：独立原生 OS 浮动 Popup 窗口在一期仅提供 3D 线框占位，不做跨 HWND/WGC 实时纹理贴图投影；按组件类型、文本、正则或样式属性的多维复杂过滤查询留待二期扩展。
+
+## Amendment（工单 #2322：图层树、同色背景归并与逐层只读清单）
+
+### 6. 图层可解释性与逐层导出
+
+- **同色纯背景层归并**：新增加压层分析（`unbound-app/src/exploded_layers.rs`），逐层统计图元数、是否仅含不透明背景表面（面积覆盖率 ≥ `0.60` 且无渐变/棋盘/内阴影）、背景主色填充键（主题令牌号或 `0x8000_0000` 直接 RGBA）。相邻层若同为纯背景且填充键一致，则判定为冗余背景层并折叠进下层；HUD 弹出菜单新增 `Merge Same BG` 开关（默认开启），关闭后保留逐层原貌。归并同时重写 `prim_layers` / `canvas_prim_layers` / `region_layers` / `node_layers` / `active_layers` / `zband_boundary_layers` / `popup_layer`，保证 GPU 渲染、HUD 层数与 3D 射线求交 100% 同源。该项直接回答“多层背景一个颜色”是真重复还是爆炸视图叠加失真，并给出可视化归并手段。
+- **图层树（Layers Tree）**：视觉与层过滤弹出菜单在既有 5 行开关之后追加 `Merge Same BG` 开关与逐层行（眼睛可见性开关 + 主色色块 + 省略截断标签 `L{layer} · {组件名} · {n}p` + `Solo` 按钮），行数随压实层数动态增长并在既有 `Ephemeral` 滚动区内滚动。逐层隐藏通过紧凑侧表高 16 位 `EXPLODED_NODE_FLAG_HIDDEN` 生效（`cull_exploded` 既有单图元隐藏标记，零着色器改动），隐藏层同时从 `ExplodedRaycastResolver` 的可见层列表中剔除，避免“看不见却点得中”。
+- **逐层只读清单（Agent / 开发者共用）**：`AppRuntime::exploded_layer_manifest()` / `exploded_layer_manifest_json()` 输出 `dunting.exploded-layers.v1` 稳定 JSON（层号、ZBand、树深、图元/节点计数、隐藏态、背景判定、主色、代表节点名与语义路径），零磁盘 I/O、零额外帧。下游宿主（如 dunting）通过原生控制面 `app.*` 扩展 `app.exploded_layers` 读取清单、`app.exploded_layer_visibility` 切换逐层可见性；配合既有 `/screenshot` 即可由脚本或 Agent 逐层导出 PNG（dunting 提供 `scripts/export-exploded-layers.py` 一键导出 `layers.json` 与逐层 `layer-XX.png`），开发者亦可在 HUD 中手动逐层隐藏查看。
+
+### 边界与验收
+
+- 关闭爆炸视图时 `layer_infos` / `hidden_layers` 立即清空，零 2D 热路径开销；分析仅在爆炸视图激活时执行，且不复制整张宿主图元表。
+- 单测覆盖：`crates/unbound-app/src/exploded_layers.rs`（归并判定、侧表重写、隐藏标志、清单 JSON）、`crates/unbound-devtools/tests/exploded_layers_2322.rs`（动态行内键解码、可见性/Solo/归并热区、HUD z 区间）。

@@ -6,7 +6,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_devtools::{
     DevToolsSnapshot, ExplodedCameraPreset as HudCameraPreset, ExplodedGroupingMode,
-    ExplodedHudControl, ExplodedHudLayout, ExplodedHudState,
+    ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudState,
     ExplodedProjectionMode as HudProjectionMode, ExplodedZBand,
 };
 use unbound_gpu::{
@@ -23,6 +23,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::{Palette, Token};
 use unbound_widgets::BackdropRequest;
 use unbound_world::NodeId;
+
+use crate::exploded_layers::{
+    ExplodedLayerInfo, analyze_exploded_layers, apply_hidden_layers, fill_layer_node_metadata,
+    merge_redundant_backgrounds, prune_hidden_layers,
+};
 
 /// 展开/退出/预设/聚焦平滑过渡时长（秒，`220ms` Ease-Out-Cubic）。
 pub const EXPLODED_TRANSITION_DURATION_SECS: f32 = 0.220;
@@ -690,6 +695,11 @@ pub struct ExplodedViewState {
     pub solo_layer: Option<u16>,
     pub pre_solo_range: Option<(u16, u16)>,
 
+    // 图层树：逐层可见性、同色背景层归并与只读层元数据（工单 #2322）
+    pub hidden_layers: FxHashSet<u16>,
+    pub merge_backgrounds: bool,
+    pub layer_infos: Vec<ExplodedLayerInfo>,
+
     // 双胶囊 2D 悬浮 HUD 状态与独立门控交互态（独立于 `if docked`）
     pub hud: ExplodedHudState,
     pub last_hud_layout: ExplodedHudLayout,
@@ -746,6 +756,9 @@ impl ExplodedViewState {
             visible_layer_max: u16::MAX,
             solo_layer: None,
             pre_solo_range: None,
+            hidden_layers: FxHashSet::default(),
+            merge_backgrounds: true,
+            layer_infos: Vec::new(),
             hud: ExplodedHudState::default(),
             last_hud_layout: ExplodedHudLayout::default(),
             hud_swallow_next_up: None,
@@ -924,6 +937,8 @@ impl ExplodedViewState {
         self.needs_initial_fit = false;
         self.user_adjusted_camera = false;
         self.compaction = LayerCompactionResult::default();
+        self.layer_infos.clear();
+        self.hidden_layers.clear();
         self.last_gpu_config = None;
     }
 
@@ -1152,8 +1167,102 @@ impl ExplodedViewState {
     /// 构造与当前帧渲染侧 100% 同源的统一 3D 射线求交器。
     #[must_use]
     pub fn build_raycast_resolver(&self, host_content_vp: Rect) -> ExplodedRaycastResolver {
-        ExplodedRaycastResolver::new(self.camera, host_content_vp, self.active_layers().to_vec())
+        let visible: Vec<u16> = self
+            .active_layers()
+            .iter()
+            .copied()
+            .filter(|layer| !self.hidden_layers.contains(layer))
+            .collect();
+        ExplodedRaycastResolver::new(self.camera, host_content_vp, visible)
             .with_visible_layers(self.visible_layer_min, self.visible_layer_max)
+    }
+
+    /// 返回当前层的只读元数据列表（按层号升序；关闭态为空）。
+    #[must_use]
+    pub fn layer_infos(&self) -> &[ExplodedLayerInfo] {
+        &self.layer_infos
+    }
+
+    /// 返回当前被用户隐藏的层号集合。
+    #[must_use]
+    pub fn hidden_layers(&self) -> &FxHashSet<u16> {
+        &self.hidden_layers
+    }
+
+    /// 判断指定层是否已被用户隐藏。
+    #[must_use]
+    pub fn is_layer_hidden(&self, layer: u16) -> bool {
+        self.hidden_layers.contains(&layer)
+    }
+
+    /// 设置指定层的逐层可见性（隐藏层同时从 3D 渲染与射线拾取中剔除）。
+    pub fn set_layer_visible(&mut self, layer: u16, visible: bool) {
+        if visible {
+            self.hidden_layers.remove(&layer);
+        } else {
+            self.hidden_layers.insert(layer);
+        }
+    }
+
+    /// 翻转指定层的逐层可见性。
+    pub fn toggle_layer_visible(&mut self, layer: u16) {
+        if self.hidden_layers.contains(&layer) {
+            self.set_layer_visible(layer, true);
+        } else {
+            self.set_layer_visible(layer, false);
+        }
+    }
+
+    /// 当前可见（未被隐藏）的层数量。
+    #[must_use]
+    pub fn visible_layer_count(&self) -> u16 {
+        let total = self.active_layer_count();
+        let hidden = u16::try_from(self.hidden_layers.len()).unwrap_or(u16::MAX);
+        total.saturating_sub(hidden)
+    }
+
+    /// 对本帧压实层表执行图层分析、可选的同色背景层归并，并收敛隐藏层集合。
+    ///
+    /// 必须在 `compaction` 写入之后、`HitRegion::exploded_layer` 回填之前调用，
+    /// 保证 GPU 侧表、HUD 层号与 3D 射线求交 100% 同源。
+    pub fn analyze_layers(
+        &mut self,
+        host_primitives: &[GpuPrimitiveInstance],
+        canvas_primitives: &[GpuPrimitiveInstance],
+        host_viewport_size: Vec2,
+        palette: &Palette,
+    ) {
+        if !self.is_active() {
+            self.layer_infos.clear();
+            self.hidden_layers.clear();
+            return;
+        }
+        let mut infos = analyze_exploded_layers(
+            host_primitives,
+            &self.compaction.prim_layers,
+            canvas_primitives,
+            &self.compaction.canvas_prim_layers,
+            host_viewport_size,
+            palette,
+        );
+        if self.merge_backgrounds {
+            merge_redundant_backgrounds(&mut self.compaction, &mut infos);
+        }
+        prune_hidden_layers(&mut self.hidden_layers, &self.compaction.active_layers);
+        self.layer_infos = infos;
+    }
+
+    /// 从当帧 DevTools 快照回填图层树代表节点名称与树深（在快照构建之后调用）。
+    pub fn fill_layer_names(&mut self, snapshot: &DevToolsSnapshot) {
+        if !self.is_active() {
+            return;
+        }
+        fill_layer_node_metadata(&mut self.layer_infos, snapshot);
+    }
+
+    /// 把逐层可见性写入宿主与画布两张紧凑层级侧表（高 16 位隐藏标志）。
+    pub fn apply_layer_visibility(&self, entries: &mut [u32]) {
+        apply_hidden_layers(entries, &self.hidden_layers);
     }
 
     /// 将当前相机、过滤与开关状态同步至 `ExplodedHudState` 供 2D 悬浮 HUD 渲染。
@@ -1175,6 +1284,31 @@ impl ExplodedViewState {
         self.hud.layer_wireframe = self.layer_wireframe;
         self.hud.hide_shadows = self.hide_shadows;
         self.hud.freeze_custom_viewports = self.freeze_custom_viewports;
+        self.hud.merge_backgrounds = self.merge_backgrounds;
+        self.hud.hidden_layer_count = u16::try_from(
+            self.layer_infos
+                .iter()
+                .filter(|info| self.hidden_layers.contains(&info.layer))
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        self.hud.layer_count =
+            u16::try_from(self.layer_infos.len()).unwrap_or(u16::MAX).max(1);
+        self.hud.layers = self
+            .layer_infos
+            .iter()
+            .map(|info| ExplodedHudLayerRow {
+                layer: info.layer,
+                label: info.hud_label(),
+                z_band: info.z_band,
+                tree_depth: info.tree_depth,
+                primitive_count: info.primitive_count,
+                hidden: self.hidden_layers.contains(&info.layer),
+                background_only: info.background_only,
+                redundant_background: info.redundant_background,
+                color_rgba: info.color_rgba.unwrap_or([0x80, 0x80, 0x80, 0xFF]),
+            })
+            .collect();
     }
 
     /// 响应单个 HUD 控件点击；返回 `(是否需要切换外部 PickMode, 是否触发了动作)`。
@@ -1266,6 +1400,16 @@ impl ExplodedViewState {
             }
             ExplodedHudControl::ToggleFreezeViewport => {
                 self.freeze_custom_viewports = !self.freeze_custom_viewports;
+            }
+            ExplodedHudControl::ToggleMergeBackgrounds => {
+                self.merge_backgrounds = !self.merge_backgrounds;
+                outcome.needs_layout = true;
+            }
+            ExplodedHudControl::ToggleLayerVisibility(layer) => {
+                self.toggle_layer_visible(layer);
+            }
+            ExplodedHudControl::SoloLayer(layer) => {
+                self.toggle_solo(Some(layer));
             }
         }
         outcome
