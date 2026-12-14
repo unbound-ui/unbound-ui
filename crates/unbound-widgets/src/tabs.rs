@@ -440,6 +440,28 @@ impl TabsDesc {
         self.items.len()
     }
 
+    /// 按稳定 [`TabItem::id`] 查找标签页当前索引。
+    #[must_use]
+    pub fn tab_index_by_id(&self, id: u64) -> Option<usize> {
+        self.items.iter().position(|item| item.id == id)
+    }
+
+    /// 按稳定 [`TabItem::id`] 查询单项锚点节点键（兼容既有 [`tab_item_node`] 按索引派生键）。
+    #[must_use]
+    pub fn tab_anchor_node(&self, tabs_key: u64, id: u64) -> Option<u64> {
+        let index = self.tab_index_by_id(id)?;
+        Some(tab_item_node(tabs_key, index))
+    }
+
+    /// 按稳定 [`TabItem::id`] 查询裁剪至标签栏可视范围后的单项锚点矩形；
+    /// 若标签不存在或被滚动完全裁出可视区则返回 `None`。
+    #[must_use]
+    pub fn tab_anchor_rect(&self, id: u64, scroll: f32) -> Option<Rect> {
+        let index = self.tab_index_by_id(id)?;
+        let rect = self.tab_rect(index, scroll);
+        (rect.size.x > 0.0 && rect.size.y > 0.0).then_some(rect)
+    }
+
     /// 壳层融合态首标签左侧留白；标准态恒为 0。
     #[must_use]
     pub(crate) fn shell_left_inset(&self) -> f32 {
@@ -3373,6 +3395,73 @@ mod tests {
         assert!(!reduced.advance_with_policy(0.001, unbound_anim::MotionPolicy::reduced()));
         assert!(!reduced.is_animating());
         assert_eq!(reduced.indicator_x.value, reduced.indicator_target(&desc).0);
+    }
 
+    #[test]
+    fn tabs_desc_stable_id_anchor_node_and_clipped_rect_queries() {
+        // 标准水平标签栏：稳定 ID 锚点键兼容既有按索引派生键，重排后自动跟随新位置。
+        let std_desc = TabsDesc::new(Rect::new(10.0, 20.0, 300.0, 36.0), &[])
+            .with_tab_width(140.0)
+            .with_items(vec![
+                TabItem::new(101, "Alpha"),
+                TabItem::new(202, "Beta"),
+                TabItem::new(303, "Gamma"),
+            ]);
+        let tabs_key = 0xCAFE_BABEu64;
+        assert_eq!(std_desc.tab_index_by_id(202), Some(1));
+        assert_eq!(std_desc.tab_index_by_id(999), None);
+        assert_eq!(
+            std_desc.tab_anchor_node(tabs_key, 202),
+            Some(tab_item_node(tabs_key, 1))
+        );
+        assert_eq!(std_desc.tab_anchor_node(tabs_key, 999), None);
+
+        // 第三个标签起始 X = 10 + 280 = 290，总宽 140 在 310 右边界处裁剪为 20px 可见宽度。
+        let gamma_clipped = std_desc.tab_anchor_rect(303, 0.0).expect("partially visible tab");
+        assert!((gamma_clipped.origin.x - 290.0).abs() < 1e-4);
+        assert!((gamma_clipped.size.x - 20.0).abs() < 1e-4);
+        assert!((gamma_clipped.origin.y - 20.0).abs() < 1e-4);
+        assert!((gamma_clipped.size.y - 36.0).abs() < 1e-4);
+
+        // 向右滚动 160px 后，首个标签完全滚出可视区返回 None。
+        assert_eq!(std_desc.tab_anchor_rect(101, 160.0), None);
+
+        // 重排后稳定 ID 锚点键与矩形随之更新到新索引。
+        let reordered = TabsDesc::new(Rect::new(10.0, 20.0, 300.0, 36.0), &[])
+            .with_tab_width(140.0)
+            .with_items(vec![
+                TabItem::new(303, "Gamma"),
+                TabItem::new(101, "Alpha"),
+                TabItem::new(202, "Beta"),
+            ]);
+        assert_eq!(
+            reordered.tab_anchor_node(tabs_key, 303),
+            Some(tab_item_node(tabs_key, 0))
+        );
+        assert_eq!(
+            reordered.tab_anchor_rect(303, 0.0),
+            Some(Rect::new(10.0, 20.0, 140.0, 36.0))
+        );
+
+        // ShellChrome 融合态：计入左侧外凹留白、顶部留白与末尾新建按钮宽度裁剪。
+        let shell_desc = TabsDesc::new(Rect::new(0.0, 0.0, 260.0, TAB_STRIP_HEIGHT), &[])
+            .with_style(TabViewStyle::ShellChrome)
+            .with_addable(true)
+            .with_tab_width(120.0)
+            .with_items(vec![
+                TabItem::new(11, "One"),
+                TabItem::new(22, "Two"),
+                TabItem::new(33, "Three"),
+            ]);
+        assert_eq!(
+            shell_desc.tab_anchor_node(tabs_key, 11),
+            Some(tab_item_node(tabs_key, 0))
+        );
+        let one_rect = shell_desc.tab_anchor_rect(11, 0.0).expect("first shell tab");
+        assert!((one_rect.origin.x - TAB_SHELL_LEFT_INSET).abs() < 1e-4);
+        assert!((one_rect.origin.y - TAB_SHELL_TOP_INSET).abs() < 1e-4);
+        assert!((one_rect.size.y - TAB_SHELL_ITEM_HEIGHT).abs() < 1e-4);
+        // strip_width = 260 - 8 - (4 + 32) = 216; 第三标签起点 8 + 240 = 248 已超出可视区右沿 224。
+        assert_eq!(shell_desc.tab_anchor_rect(33, 0.0), None);
     }
 }

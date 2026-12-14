@@ -1699,6 +1699,12 @@ impl WorkspaceWindowShell {
         self.vertical_hover_state
     }
 
+    /// 当前折叠垂直栏悬停亚克力浮层是否已完成 `120ms` 展开并处于稳态。
+    #[must_use]
+    pub const fn is_vertical_hover_flyout_steady(&self) -> bool {
+        self.vertical_hover_state.is_expand_steady()
+    }
+
     /// 判断当前是否有右键菜单、浮层、色彩组编辑气泡或拖拽会话锁定垂直栏悬停展开态。
     #[must_use]
     pub const fn is_vertical_hover_locked(&self) -> bool {
