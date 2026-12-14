@@ -280,11 +280,8 @@ impl Router {
         self.last_wheel = delta;
         self.last_position = Some(point);
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            let stack = resolver.pick_host_stack(
-                &self.regions,
-                self.exploded_layer_index.as_ref(),
-                point,
-            );
+            let stack =
+                resolver.pick_host_stack(&self.regions, self.exploded_layer_index.as_ref(), point);
             let host_pt = stack
                 .first()
                 .map(|hit| hit.plane.window_pos)

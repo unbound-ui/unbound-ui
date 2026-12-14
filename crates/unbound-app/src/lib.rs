@@ -20357,8 +20357,8 @@ impl<A: Application> AppRuntime<A> {
             self.router.pick(pos)
         }
         .map(|hit| hit.node)
-            .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_for_wheel(top));
+        .filter(|top| self.resolves_to_world_node(*top))
+        .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
             .as_ref()
             .and_then(|path| path.last())
@@ -22799,8 +22799,7 @@ impl<A: Application> AppRuntime<A> {
                     || !self.collector.canvas_primitives.is_empty();
                 let has_untagged_tail = self.exploded_raw_prim_tags.len()
                     < self.collector.primitives.len()
-                    || self.exploded_raw_canvas_tags.len()
-                        < self.collector.canvas_primitives.len();
+                    || self.exploded_raw_canvas_tags.len() < self.collector.canvas_primitives.len();
                 let need_z16_fallback = (self.exploded_raw_prim_tags.is_empty()
                     && has_any_host_prims)
                     || (compaction.layer_count <= 1
