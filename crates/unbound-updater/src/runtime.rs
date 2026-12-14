@@ -640,31 +640,7 @@ pub fn profile_to_network_settings(
     let mirror_rules = profile
         .mirror_rules
         .iter()
-        .map(|rule| MirrorRuleView {
-            id: rule.id.clone(),
-            name: rule.name.clone(),
-            enabled: rule.enabled,
-            source_hosts: rule.match_patterns.clone(),
-            mode: match rule.mode {
-                MirrorRuleMode::PrefixWrap => MirrorRewriteMode::PrefixWrap,
-                // `#1665` 升级 `unbound_settings::MirrorRewriteMode` 前暂以 `HostReplace` 投影，
-                // 真实 `PathTemplate` 模式由运行时 `rule_mode_overrides` 无损保持。
-                MirrorRuleMode::HostReplace | MirrorRuleMode::PathTemplate => {
-                    MirrorRewriteMode::HostReplace
-                }
-            },
-            target: rule.target.clone(),
-            priority: u32::try_from(rule.priority).unwrap_or(0),
-            bypass_proxy: rule.bypass_proxy,
-            fallback_to_origin: rule.fallback_to_origin,
-            builtin: rule.is_builtin_github_mirror(),
-            probe_status: match rule.last_latency_ms {
-                Some(latency_ms) => MirrorProbeStatus::Reachable {
-                    latency_ms: u32::try_from(latency_ms).unwrap_or(u32::MAX),
-                },
-                None => MirrorProbeStatus::Idle,
-            },
-        })
+        .map(rule_to_mirror_view)
         .collect();
 
     let mirror_routing_mode = match profile.mirror_routing_mode {
@@ -750,47 +726,7 @@ pub fn network_settings_to_profile(
         };
     }
 
-    let existing_modes: BTreeMap<&str, MirrorRuleMode> = existing
-        .mirror_rules
-        .iter()
-        .map(|rule| (rule.id.as_str(), rule.mode))
-        .collect();
-
-    profile.mirror_rules = view
-        .mirror_rules
-        .iter()
-        .map(|rule| {
-            let mode = match rule.mode {
-                MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
-                MirrorRewriteMode::HostReplace => {
-                    if existing_modes.get(rule.id.as_str()).copied()
-                        == Some(MirrorRuleMode::PathTemplate)
-                    {
-                        MirrorRuleMode::PathTemplate
-                    } else {
-                        MirrorRuleMode::HostReplace
-                    }
-                }
-                MirrorRewriteMode::PathTemplate => MirrorRuleMode::PathTemplate,
-            };
-            UrlMirrorRule {
-                id: rule.id.clone(),
-                name: rule.name.clone(),
-                enabled: rule.enabled,
-                match_patterns: rule.source_hosts.clone(),
-                mode,
-                target: rule.target.clone(),
-                priority: i32::try_from(rule.priority).unwrap_or(i32::MAX),
-                bypass_proxy: rule.bypass_proxy,
-                fallback_to_origin: rule.fallback_to_origin,
-                last_latency_ms: match rule.probe_status {
-                    MirrorProbeStatus::Reachable { latency_ms } => Some(u64::from(latency_ms)),
-                    _ => None,
-                },
-                builtin: rule.builtin,
-            }
-        })
-        .collect();
+    profile.mirror_rules = view.mirror_rules.iter().map(mirror_view_to_rule).collect();
 
     profile
 }
@@ -970,7 +906,6 @@ struct RuntimeSharedState {
     updates: UpdateSettingsState,
     network: NetworkSettingsState,
     probe_overrides: BTreeMap<String, MirrorProbeStatus>,
-    rule_mode_overrides: BTreeMap<String, MirrorRuleMode>,
     last_deleted_mirror: Option<DeletedMirrorRuleSnapshot>,
     last_check: Option<UpdateCheckSummary>,
     auto_check_triggered: bool,
@@ -1056,12 +991,10 @@ impl AppUpdaterRuntime {
         let network =
             profile_to_network_settings(&initial_profile, NetworkProfileMode::InheritShared);
 
-        let rule_mode_overrides = collect_rule_mode_map(&initial_profile.mirror_rules);
         let shared = Arc::new(Mutex::new(RuntimeSharedState {
             updates,
             network,
             probe_overrides: BTreeMap::new(),
-            rule_mode_overrides,
             last_deleted_mirror: None,
             last_check: None,
             auto_check_triggered: false,
@@ -1436,12 +1369,7 @@ impl AppUpdaterRuntime {
     /// 保存网络配置草稿至活跃档案并立即热重载生效。
     pub fn save_network_settings(&self, draft: &NetworkSettingsState) -> UpdaterResult<()> {
         let existing = self.active_profile();
-        let mode_overrides = {
-            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.clone()
-        };
-        let mut updated = network_settings_to_profile(draft, &existing);
-        apply_rule_mode_overrides(&mut updated.mirror_rules, &mode_overrides);
+        let updated = network_settings_to_profile(draft, &existing);
         updated.validate()?;
 
         let mode = match draft.profile_mode {
@@ -1467,21 +1395,16 @@ impl AppUpdaterRuntime {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = profile_to_network_settings(&updated, mode);
             guard.network.is_dirty = false;
-            guard.rule_mode_overrides = collect_rule_mode_map(&updated.mirror_rules);
             guard.last_deleted_mirror = None;
         }
         notify_wake(&self.config.on_wake);
         Ok(())
     }
 
-    /// 将单条视图规则与运行时记录的真实模式还原为完整的 [`UrlMirrorRule`]。
+    /// 将单条视图规则无损还原为完整的 [`UrlMirrorRule`]。
     #[must_use]
     pub fn resolve_mirror_rule_from_view(&self, view: &MirrorRuleView) -> UrlMirrorRule {
-        let override_mode = {
-            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.get(&view.id).copied()
-        };
-        mirror_view_to_rule(view, override_mode)
+        mirror_view_to_rule(view)
     }
 
     /// 批量校验网络设置草稿中的全部镜像规则并返回 `(rule_id, error)` 列表。
@@ -1490,13 +1413,9 @@ impl AppUpdaterRuntime {
         &self,
         draft: &NetworkSettingsState,
     ) -> Vec<(String, MirrorRuleValidationError)> {
-        let mode_overrides = {
-            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.clone()
-        };
         let mut errors = Vec::new();
         for view in &draft.mirror_rules {
-            let rule = mirror_view_to_rule(view, mode_overrides.get(&view.id).copied());
+            let rule = mirror_view_to_rule(view);
             if let Err(err) = rule.validate_for_save() {
                 errors.push((rule.id, err));
             }
@@ -1534,7 +1453,6 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
-            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
             guard.last_deleted_mirror = None;
         }
         view
@@ -1571,7 +1489,6 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
-            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
             guard.last_deleted_mirror = None;
         }
         view
@@ -1749,7 +1666,6 @@ impl AppUpdaterRuntime {
         {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network = view.clone();
-            guard.rule_mode_overrides = collect_rule_mode_map(&profile.mirror_rules);
             guard.last_deleted_mirror = None;
         }
         notify_wake(&self.config.on_wake);
@@ -2145,14 +2061,6 @@ impl UpdateSettingsBridge {
         if rule.priority <= 0 {
             rule.priority = next_rule_priority(&settings.network.mirror_rules);
         }
-        {
-            let mut guard = self
-                .runtime
-                .shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.insert(rule.id.clone(), rule.mode);
-        }
         settings
             .network
             .mirror_rules
@@ -2202,14 +2110,6 @@ impl UpdateSettingsBridge {
             rule.fallback_to_origin = fallback_to_origin;
         }
 
-        {
-            let mut guard = self
-                .runtime
-                .shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.insert(rule.id.clone(), rule.mode);
-        }
         *view = rule_to_mirror_view(&rule);
         settings.network.is_dirty = true;
         Ok(rule)
@@ -2341,7 +2241,6 @@ impl UpdateSettingsBridge {
                 .shared
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            guard.rule_mode_overrides.remove(rule_id);
             guard.last_deleted_mirror = Some(snapshot.clone());
         }
         resequence_mirror_view_priorities(&mut settings.network.mirror_rules);
@@ -2359,16 +2258,6 @@ impl UpdateSettingsBridge {
                 .unwrap_or_else(PoisonError::into_inner);
             guard.last_deleted_mirror.take()?
         };
-        {
-            let mut guard = self
-                .runtime
-                .shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard
-                .rule_mode_overrides
-                .insert(snapshot.rule.id.clone(), snapshot.rule.mode);
-        }
         let insert_idx = snapshot
             .original_index
             .min(settings.network.mirror_rules.len());
@@ -2718,24 +2607,6 @@ fn map_probe_result(result: &MirrorProbeResult) -> MirrorProbeStatus {
     }
 }
 
-fn collect_rule_mode_map(rules: &[UrlMirrorRule]) -> BTreeMap<String, MirrorRuleMode> {
-    rules
-        .iter()
-        .map(|rule| (rule.id.clone(), rule.mode))
-        .collect()
-}
-
-fn apply_rule_mode_overrides(
-    rules: &mut [UrlMirrorRule],
-    overrides: &BTreeMap<String, MirrorRuleMode>,
-) {
-    for rule in rules {
-        if let Some(&mode) = overrides.get(&rule.id) {
-            rule.mode = mode;
-        }
-    }
-}
-
 fn rule_to_mirror_view(rule: &UrlMirrorRule) -> MirrorRuleView {
     MirrorRuleView {
         id: rule.id.clone(),
@@ -2744,9 +2615,8 @@ fn rule_to_mirror_view(rule: &UrlMirrorRule) -> MirrorRuleView {
         source_hosts: rule.match_patterns.clone(),
         mode: match rule.mode {
             MirrorRuleMode::PrefixWrap => MirrorRewriteMode::PrefixWrap,
-            MirrorRuleMode::HostReplace | MirrorRuleMode::PathTemplate => {
-                MirrorRewriteMode::HostReplace
-            }
+            MirrorRuleMode::HostReplace => MirrorRewriteMode::HostReplace,
+            MirrorRuleMode::PathTemplate => MirrorRewriteMode::PathTemplate,
         },
         target: rule.target.clone(),
         priority: u32::try_from(rule.priority).unwrap_or(0),
@@ -2762,15 +2632,12 @@ fn rule_to_mirror_view(rule: &UrlMirrorRule) -> MirrorRuleView {
     }
 }
 
-fn mirror_view_to_rule(
-    view: &MirrorRuleView,
-    override_mode: Option<MirrorRuleMode>,
-) -> UrlMirrorRule {
-    let mode = override_mode.unwrap_or(match view.mode {
+fn mirror_view_to_rule(view: &MirrorRuleView) -> UrlMirrorRule {
+    let mode = match view.mode {
         MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
         MirrorRewriteMode::HostReplace => MirrorRuleMode::HostReplace,
         MirrorRewriteMode::PathTemplate => MirrorRuleMode::PathTemplate,
-    });
+    };
     UrlMirrorRule {
         id: view.id.clone(),
         name: view.name.clone(),
@@ -2881,6 +2748,92 @@ mod tests {
             let back = network_settings_to_profile(&view, &SharedNetworkProfile::default());
             assert_eq!(back.mirror_routing_mode, profile_mode);
         }
+    }
+
+    #[test]
+    fn mirror_rule_mode_round_trips_losslessly_between_profile_and_settings() {
+        let cases = [
+            (
+                "rule-prefix",
+                MirrorRuleMode::PrefixWrap,
+                MirrorRewriteMode::PrefixWrap,
+                "https://mirror.example.com/",
+            ),
+            (
+                "rule-host",
+                MirrorRuleMode::HostReplace,
+                MirrorRewriteMode::HostReplace,
+                "https://mirror.example.com",
+            ),
+            (
+                "rule-template",
+                MirrorRuleMode::PathTemplate,
+                MirrorRewriteMode::PathTemplate,
+                "https://mirror.example.com/{host}/{path_trim}?{query}",
+            ),
+        ];
+
+        let rules: Vec<UrlMirrorRule> = cases
+            .iter()
+            .enumerate()
+            .map(|(idx, (id, mode, _, target))| UrlMirrorRule {
+                id: String::from(*id),
+                name: format!("Rule {idx}"),
+                enabled: true,
+                match_patterns: vec![String::from("crates.io")],
+                mode: *mode,
+                target: String::from(*target),
+                priority: i32::try_from(idx + 1).unwrap() * 10,
+                bypass_proxy: false,
+                fallback_to_origin: true,
+                last_latency_ms: Some(42),
+                builtin: false,
+            })
+            .collect();
+
+        for (rule, (_, expected_rule_mode, expected_view_mode, _)) in rules.iter().zip(cases.iter())
+        {
+            let view = rule_to_mirror_view(rule);
+            assert_eq!(view.mode, *expected_view_mode);
+            let back = mirror_view_to_rule(&view);
+            assert_eq!(back.mode, *expected_rule_mode);
+        }
+
+        let profile = SharedNetworkProfile {
+            mirror_rules: rules,
+            ..SharedNetworkProfile::default()
+        };
+        let mut settings_view =
+            profile_to_network_settings(&profile, NetworkProfileMode::InheritShared);
+        assert_eq!(settings_view.mirror_rules.len(), 3);
+        assert_eq!(
+            settings_view.mirror_rules[0].mode,
+            MirrorRewriteMode::PrefixWrap
+        );
+        assert_eq!(
+            settings_view.mirror_rules[1].mode,
+            MirrorRewriteMode::HostReplace
+        );
+        assert_eq!(
+            settings_view.mirror_rules[2].mode,
+            MirrorRewriteMode::PathTemplate
+        );
+
+        let restored =
+            network_settings_to_profile(&settings_view, &SharedNetworkProfile::default());
+        assert_eq!(restored.mirror_rules[0].mode, MirrorRuleMode::PrefixWrap);
+        assert_eq!(restored.mirror_rules[1].mode, MirrorRuleMode::HostReplace);
+        assert_eq!(restored.mirror_rules[2].mode, MirrorRuleMode::PathTemplate);
+
+        // Switching mode in the UI view must persist directly without stale fallback heuristics.
+        settings_view.mirror_rules[2].mode = MirrorRewriteMode::HostReplace;
+        settings_view.mirror_rules[2].target = String::from("https://mirror.example.com");
+        settings_view.mirror_rules[1].mode = MirrorRewriteMode::PathTemplate;
+        settings_view.mirror_rules[1].target =
+            String::from("https://mirror.example.com/{host}/{path_trim}");
+        let switched = network_settings_to_profile(&settings_view, &profile);
+        assert_eq!(switched.mirror_rules[2].mode, MirrorRuleMode::HostReplace);
+        assert_eq!(switched.mirror_rules[1].mode, MirrorRuleMode::PathTemplate);
     }
 
     #[test]
