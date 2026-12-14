@@ -1216,9 +1216,13 @@ impl ExplodedViewState {
     /// 当前可见（未被隐藏）的层数量。
     #[must_use]
     pub fn visible_layer_count(&self) -> u16 {
-        let total = self.active_layer_count();
-        let hidden = u16::try_from(self.hidden_layers.len()).unwrap_or(u16::MAX);
-        total.saturating_sub(hidden)
+        u16::try_from(
+            self.layer_infos
+                .iter()
+                .filter(|info| !self.hidden_layers.contains(&info.layer))
+                .count(),
+        )
+        .unwrap_or(u16::MAX)
     }
 
     /// 对本帧压实层表执行图层分析、可选的同色背景层归并，并收敛隐藏层集合。
@@ -1295,21 +1299,24 @@ impl ExplodedViewState {
         self.hud.layer_count = u16::try_from(self.layer_infos.len())
             .unwrap_or(u16::MAX)
             .max(1);
-        self.hud.layers = self
-            .layer_infos
-            .iter()
-            .map(|info| ExplodedHudLayerRow {
-                layer: info.layer,
-                label: info.hud_label(),
-                z_band: info.z_band,
-                tree_depth: info.tree_depth,
-                primitive_count: info.primitive_count,
-                hidden: self.hidden_layers.contains(&info.layer),
-                background_only: info.background_only,
-                redundant_background: info.redundant_background,
-                color_rgba: info.color_rgba.unwrap_or([0x80, 0x80, 0x80, 0xFF]),
-            })
-            .collect();
+        // 图层树行仅在弹出面板展开时构建，避免菜单收起时每帧重复分配标签字符串。
+        if self.hud.filter_menu_open {
+            self.hud.layers = self
+                .layer_infos
+                .iter()
+                .map(|info| ExplodedHudLayerRow {
+                    layer: info.layer,
+                    label: info.hud_label(),
+                    z_band: info.z_band,
+                    tree_depth: info.tree_depth,
+                    primitive_count: info.primitive_count,
+                    hidden: self.hidden_layers.contains(&info.layer),
+                    background_only: info.background_only,
+                    redundant_background: info.redundant_background,
+                    color_rgba: info.color_rgba.unwrap_or([0x80, 0x80, 0x80, 0xFF]),
+                })
+                .collect();
+        }
     }
 
     /// 响应单个 HUD 控件点击；返回 `(是否需要切换外部 PickMode, 是否触发了动作)`。
