@@ -1,7 +1,7 @@
 //! 锚定气泡框与下拉容器。
 //!
 //! 气泡框由表面（surface）与 [`OverlayEntry`] 组成：几何位置由
-//! [`place_anchored_popup`] 计算，确保不会超出窗口；条目则交由
+//! [`place_adaptive_popup`] 计算，确保不会超出窗口并在矮视口下自适应收缩；条目则交由
 //! [`OverlayStack`] 负责关闭、排序并随触发器一同清理。
 //!
 //! 内容由调用方输出；本模块负责绘制容器、边框、阴影及（可选的）背景模糊请求。
@@ -77,14 +77,17 @@ impl PopoverDesc {
         self
     }
 
-    /// 已放置的弹窗信息，包含选定方向与箭头尖端。
+    /// 已放置的弹窗信息，包含选定方向与箭头尖端（经 [`crate::overlay::place_adaptive_popup`] 自适应安全区定位）。
     #[must_use]
     pub fn placed(&self) -> PlacedPopup {
-        crate::overlay::place_anchored_popup_detailed(
+        let min_size = Vec2::new(self.size.x.min(120.0), self.size.y.min(64.0));
+        crate::overlay::place_adaptive_popup(
             self.anchor,
             self.size,
+            min_size,
             self.viewport,
             self.placement,
+            crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
         )
     }
 

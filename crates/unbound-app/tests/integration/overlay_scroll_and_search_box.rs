@@ -82,7 +82,8 @@ impl Application for OverlayPanelApp {
         let panel_rect = Rect::new(40.0, 32.0, 320.0, 300.0);
         view.flyout_simple(
             PANEL_KEY,
-            FlyoutDesc::floating(panel_rect)
+            FlyoutDesc::floating(panel_rect.origin, panel_rect.width())
+                .with_height(unbound_app::FlyoutExtent::fixed(panel_rect.height()))
                 .with_lifecycle_anchor(Some(STAGE_KEY))
                 .with_padding(FlyoutPadding::Custom(Edges::all(12.0)))
                 .with_gap(8.0),

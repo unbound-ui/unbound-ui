@@ -22,7 +22,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::{Placement, place_anchored_popup_detailed};
+use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
@@ -496,7 +496,7 @@ pub struct ShortcutBarLayout {
 }
 
 /// `ShortcutBar` 交互状态（控制 `+N` / `Icon` 溢出抽屉、单项聚焦反色提示及 `Esc` 关闭）。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShortcutBarState {
     /// `+N` / `Icon` 溢出抽屉是否展开。
     pub overflow_open: bool,
@@ -510,6 +510,8 @@ pub struct ShortcutBarState {
     pub overflow_pressed: bool,
     /// 溢出抽屉内悬停的行索引（`overflow_indices` 下标）。
     pub drawer_hovered: Option<usize>,
+    /// 溢出抽屉纵向滚动偏移（逻辑像素）。
+    pub drawer_scroll_y: f32,
 }
 
 /// 底部上下文快捷键提示栏描述符。
@@ -844,7 +846,49 @@ impl ShortcutBarDesc {
 }
 
 impl ShortcutBarState {
-    /// 归约交互事件（点击 `+N` / `Icon` 展开溢出抽屉、点击条目聚焦反色提示、`Esc` 关闭浮层）。
+    /// 按纵向增量滚动溢出抽屉并自动钳制（偏移变化时返回 `true`）。
+    pub fn scroll_drawer_by(&mut self, popup_rect: Rect, row_count: usize, delta_y: f32) -> bool {
+        if !self.overflow_open || !delta_y.is_finite() {
+            return false;
+        }
+        let list_vp_h = (popup_rect.height() - DRAWER_PAD_Y * 2.0).max(0.0);
+        let total_h = (row_count.max(1) as f32) * DRAWER_ROW_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        let current = if self.drawer_scroll_y.is_finite() {
+            self.drawer_scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let next = (current + delta_y).clamp(0.0, max_scroll);
+        if (next - self.drawer_scroll_y).abs() > f32::EPSILON {
+            self.drawer_scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 宿主同步 `ScrollableArea` 绝对偏移至溢出抽屉状态。
+    pub fn sync_drawer_scroll(&mut self, desc: &ShortcutBarDesc, rect: Rect, scroll_y: f32) {
+        let mut laid_desc = desc.clone();
+        laid_desc.rect = rect;
+        let layout = laid_desc.compute_layout(None);
+        let Some(anchor) = layout.overflow_rect else {
+            self.drawer_scroll_y = 0.0;
+            return;
+        };
+        let dl = compute_drawer_layout(&laid_desc, &layout.overflow_indices, anchor, None);
+        let list_vp_h = (dl.popup_rect.height() - DRAWER_PAD_Y * 2.0).max(0.0);
+        let total_h = (dl.rows.len().max(1) as f32) * DRAWER_ROW_HEIGHT;
+        let max_scroll = (total_h - list_vp_h).max(0.0);
+        self.drawer_scroll_y = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+    }
+
+    /// 归约交互事件（点击 `+N` / `Icon` 展开溢出抽屉、滚轮滚动溢出抽屉、点击条目聚焦反色提示、`Esc` 关闭浮层）。
     pub fn reduce(
         &mut self,
         desc: &ShortcutBarDesc,
@@ -870,6 +914,7 @@ impl ShortcutBarState {
                     self.overflow_open = false;
                     self.focused_entry = None;
                     self.drawer_hovered = None;
+                    self.drawer_scroll_y = 0.0;
                     return changed;
                 }
                 false
@@ -886,9 +931,26 @@ impl ShortcutBarState {
                     })
                     .map(|item| item.entry_index);
                 let next_drawer_hover = drawer_layout.as_ref().and_then(|dl| {
-                    dl.rows
-                        .iter()
-                        .position(|row| !row.disabled && row.rect.contains_point(*pos))
+                    let list_vp = Rect::new(
+                        dl.popup_rect.origin.x + 4.0,
+                        dl.popup_rect.origin.y + DRAWER_PAD_Y,
+                        (dl.popup_rect.width() - 8.0).max(0.0),
+                        (dl.popup_rect.height() - DRAWER_PAD_Y * 2.0).max(0.0),
+                    );
+                    if !list_vp.contains_point(*pos) {
+                        return None;
+                    }
+                    let vwin = FixedRowVirtualWindow::new(
+                        list_vp,
+                        DRAWER_ROW_HEIGHT,
+                        dl.rows.len(),
+                        self.drawer_scroll_y,
+                    );
+                    vwin.visible_range().find(|&idx| {
+                        dl.rows
+                            .get(idx)
+                            .is_some_and(|row| !row.disabled && vwin.row_rect(idx).contains_point(*pos))
+                    })
                 });
                 let changed = self.overflow_hovered != next_overflow_hover
                     || self.hovered_entry != next_hovered
@@ -938,6 +1000,13 @@ impl ShortcutBarState {
                 let changed = self.overflow_pressed;
                 self.overflow_pressed = false;
                 changed
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                if let Some(dl) = drawer_layout.as_ref() {
+                    self.scroll_drawer_by(dl.popup_rect, dl.rows.len(), -delta.y)
+                } else {
+                    false
+                }
             }
             _ => false,
         }
@@ -1302,16 +1371,20 @@ fn emit_shortcut_bar_inner(
 
     // 6. ADR-0060 浮层通道：溢出抽屉与单项聚焦反色提示。
     let mut overlays = Vec::new();
+    let mut scroll_areas = Vec::new();
     if !control.disabled && state.overflow_open && !layout.overflow_indices.is_empty() {
         if let Some(anchor) = layout.overflow_rect {
-            overlays.push(build_overflow_drawer_overlay(
+            let (drawer_overlay, drawer_scroll) = build_overflow_drawer_overlay(
                 node,
                 desc,
                 &layout.overflow_indices,
                 anchor,
                 state.drawer_hovered,
+                state.drawer_scroll_y,
                 text_ctx.as_deref_mut(),
-            ));
+            );
+            overlays.push(drawer_overlay);
+            scroll_areas.push(drawer_scroll);
         }
     } else if !control.disabled {
         if let Some(focused_idx) = state.focused_entry {
@@ -1339,6 +1412,7 @@ fn emit_shortcut_bar_inner(
         payloads,
         icons,
         overlays: overlays.into(),
+        scroll_areas: scroll_areas.into(),
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         sub_hits: sub_hits.into(),
@@ -1393,11 +1467,14 @@ fn compute_drawer_layout(
     let desired_w = (DRAWER_PAD_X * 2.0 + max_hint_w + DRAWER_COL_GAP + max_label_w)
         .clamp(180.0, viewport.width().max(180.0));
     let desired_h = DRAWER_PAD_Y * 2.0 + overflow_indices.len() as f32 * DRAWER_ROW_HEIGHT;
-    let placed = place_anchored_popup_detailed(
+    let min_h = (DRAWER_PAD_Y * 2.0 + DRAWER_ROW_HEIGHT * 3.0).min(desired_h);
+    let placed = place_adaptive_popup(
         anchor,
         Vec2::new(desired_w, desired_h),
+        Vec2::new(desired_w.min(180.0), min_h),
         viewport,
         Placement::TopEnd,
+        TOOLTIP_VIEWPORT_MARGIN,
     );
     let popup_rect = placed.rect;
 
@@ -1444,8 +1521,9 @@ fn build_overflow_drawer_overlay(
     overflow_indices: &[usize],
     anchor: Rect,
     drawer_hovered: Option<usize>,
+    drawer_scroll_y: f32,
     mut text_ctx: Option<&mut TextCtx<'_>>,
-) -> OverlaySurface {
+) -> (OverlaySurface, crate::scroll::ScrollableArea) {
     let dl = compute_drawer_layout(desc, overflow_indices, anchor, text_ctx.as_deref_mut());
     let overlay_key = node ^ 0x5342_4F56_0001;
     let mut overlay = OverlaySurface::menu(overlay_key, dl.popup_rect);
@@ -1476,17 +1554,52 @@ fn build_overflow_drawer_overlay(
             .with_cursor(CursorKind::Default),
     );
 
-    for (row_idx, row) in dl.rows.iter().enumerate() {
+    let list_viewport = Rect::new(
+        dl.popup_rect.origin.x + 4.0,
+        dl.popup_rect.origin.y + DRAWER_PAD_Y,
+        (dl.popup_rect.width() - 8.0).max(0.0),
+        (dl.popup_rect.height() - DRAWER_PAD_Y * 2.0).max(0.0),
+    );
+    let vwin = FixedRowVirtualWindow::new(
+        list_viewport,
+        DRAWER_ROW_HEIGHT,
+        dl.rows.len(),
+        drawer_scroll_y,
+    );
+    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062），超限时激活按需滚动。
+    let scroll_area = crate::scroll::ScrollableArea::vertical(
+        overlay_key ^ 0x5343_524C,
+        vwin.viewport,
+        vwin.total_content_height,
+        crate::scroll::ScrollPersistence::Ephemeral,
+    )
+    .with_scrollbar_host_rect(dl.popup_rect)
+    .with_layer(PORTAL_LAYER)
+    .with_z(unbound_abi::ZBand::POPUP_BASE.saturating_add(100));
+
+    let clip_idx = vwin.push_viewport_clip(&mut overlay);
+    let prim_start = overlay.primitives.len();
+    for row_idx in vwin.visible_range() {
+        let Some(row) = dl.rows.get(row_idx) else {
+            continue;
+        };
+        let row_rect = vwin.row_rect(row_idx);
+        if !vwin.is_row_visible(row_rect) {
+            continue;
+        }
+        let dy = row_rect.origin.y - row.rect.origin.y;
         let entry = &desc.entries[row.entry_index];
         let hovered = !row.disabled && drawer_hovered == Some(row_idx);
         let row_bg = if hovered { Token::HOVER } else { Token::NONE };
         overlay
             .primitives
-            .push(surface(row.rect, BAR_RADIUS, row_bg, 1));
+            .push(surface(row_rect, BAR_RADIUS, row_bg, 1));
 
+        let mut shifted_hint_desc = row.hint_desc.clone();
+        shifted_hint_desc.rect.origin.y += dy;
         let hint_out = emit_shortcut_hint(
             overlay_key ^ ((row.entry_index as u64).wrapping_add(1) << 24),
-            &row.hint_desc,
+            &shifted_hint_desc,
             ControlState {
                 disabled: row.disabled,
                 ..ControlState::default()
@@ -1500,11 +1613,13 @@ fn build_overflow_drawer_overlay(
             &mut overlay.payloads,
         );
 
+        let mut shifted_label_rect = row.label_rect;
+        shifted_label_rect.origin.y += dy;
         if let Some(ctx) = text_ctx.as_deref_mut() {
-            if !entry.label.is_empty() && row.label_rect.width() > 0.0 {
+            if !entry.label.is_empty() && shifted_label_rect.width() > 0.0 {
                 let shaped = ctx.shape_line_ellipsized(
                     &entry.label,
-                    row.label_rect,
+                    shifted_label_rect,
                     LABEL_FONT_SIZE,
                     400,
                     AlignX::Left,
@@ -1528,15 +1643,18 @@ fn build_overflow_drawer_overlay(
         let row_id = overlay_key ^ ((row.entry_index as u64).wrapping_add(1) << 8);
         overlay.with_sub_control(
             row_id,
-            HitRegion::new(row_id, PORTAL_LAYER, 1, row.rect).with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::MenuItem, entry.label.clone(), row.rect)
+            HitRegion::new(row_id, PORTAL_LAYER, 1, row_rect).with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::MenuItem, entry.label.clone(), row_rect)
                 .clickable()
                 .disabled(row.disabled),
             false,
         );
     }
+    for prim in &mut overlay.primitives[prim_start..] {
+        prim.clip_idx = clip_idx;
+    }
 
-    overlay
+    (overlay, scroll_area)
 }
 
 fn build_focused_tooltip_overlay(
@@ -1563,8 +1681,14 @@ fn build_focused_tooltip_overlay(
     let tip_w = (TOOLTIP_PAD_X * 2.0 + hint_w + gap + label_w).max(48.0);
     let tip_h = (KbdSize::Sm.height() + TOOLTIP_PAD_Y * 2.0).max(28.0);
     let viewport = desc.effective_viewport();
-    let placed =
-        place_anchored_popup_detailed(anchor, Vec2::new(tip_w, tip_h), viewport, Placement::Top);
+    let placed = place_adaptive_popup(
+        anchor,
+        Vec2::new(tip_w, tip_h),
+        Vec2::new(tip_w.min(48.0), tip_h.min(28.0)),
+        viewport,
+        Placement::Top,
+        TOOLTIP_VIEWPORT_MARGIN,
+    );
     let tip_rect = placed.rect;
 
     let overlay_key = node ^ 0x5342_5450_0001;
@@ -2021,5 +2145,61 @@ mod tests {
         frame.close();
         frame.close();
         assert!(Harness::assert_clean(&frame.build()).is_clean());
+    }
+
+    #[test]
+    fn overflow_drawer_wheel_scrolls_drawer_rows() {
+        let entries: Vec<ShortcutEntry> = (0..20)
+            .map(|i| {
+                ShortcutEntry::new(
+                    format!("act.{i}"),
+                    format!("Action {i}"),
+                    format!("Ctrl+{}", (b'A' + (i % 26) as u8) as char),
+                )
+            })
+            .collect();
+        let rect = Rect::new(0.0, 220.0, 220.0, 28.0);
+        let desc =
+            ShortcutBarDesc::new(rect, entries).with_viewport(Rect::new(0.0, 0.0, 1280.0, 260.0));
+        let mut state = ShortcutBarState {
+            overflow_open: true,
+            ..ShortcutBarState::default()
+        };
+
+        let before = emit_shortcut_bar_with_state(1, &desc, ControlState::default(), &state, None);
+        let first_before = before.overlays[0]
+            .a11y
+            .first()
+            .expect("drawer must emit visible rows")
+            .1
+            .label
+            .clone();
+
+        let consumed = state.reduce(
+            &desc,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -(DRAWER_ROW_HEIGHT * 3.0)),
+            },
+            None,
+        );
+        assert!(
+            consumed,
+            "wheel event over open overflow drawer must be consumed"
+        );
+        assert!(state.drawer_scroll_y > 0.0);
+
+        let after = emit_shortcut_bar_with_state(1, &desc, ControlState::default(), &state, None);
+        let first_after = after.overlays[0]
+            .a11y
+            .first()
+            .expect("scrolled drawer must emit visible rows")
+            .1
+            .label
+            .clone();
+        assert_ne!(
+            first_before, first_after,
+            "wheel scroll must advance visible rows in shortcut bar overflow drawer"
+        );
     }
 }

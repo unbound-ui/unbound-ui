@@ -774,7 +774,6 @@ impl GalleryApp {
             .with_completion(CompletionMode::None)
             .with_search_config(SearchConfig::new())
             .with_collapse_below_width(Some(100.0))
-            .with_max_popup_height(320.0)
             .with_items(items);
         desc.font_size = Self::editor_font_size(EditorId::Search);
         desc.min_popup_width = 380.0;
@@ -8263,10 +8262,7 @@ fn emit_showcase_search_box(
         let single_row_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0;
         let natural_popup_height =
             (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(single_row_h);
-        let popup_height = match desc.max_popup_height {
-            Some(limit) => natural_popup_height.min(limit.max(single_row_h)),
-            None => natural_popup_height,
-        };
+        let popup_height = natural_popup_height;
         let min_popup_height = (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0).min(popup_height);
         let popup_width = desc.rect.width().max(desc.min_popup_width);
         let placed: unbound_widgets::PlacedPopup = unbound_widgets::place_adaptive_popup(

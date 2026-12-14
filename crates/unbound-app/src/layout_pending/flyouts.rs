@@ -101,7 +101,7 @@ impl<A: Application> AppRuntime<A> {
         let mut effective_safe_margin: Option<f32> = None;
 
         for p in &surviving {
-            if let (Some(avoid_cfg), FlyoutPlacement::Floating { desired_rect }) =
+            if let (Some(avoid_cfg), FlyoutPlacement::Floating { origin }) =
                 (&p.avoidance, p.placement)
             {
                 if let Some(node) = self.world.get(p.overlay_node) {
@@ -115,8 +115,8 @@ impl<A: Application> AppRuntime<A> {
                     let measured_size = node.world_rect.size;
                     let safe_for_sizing = inset_viewport(viewport_rect, margin);
                     let desired = Rect::new(
-                        desired_rect.origin.x,
-                        desired_rect.origin.y,
+                        origin.x,
+                        origin.y,
                         measured_size.x.max(1.0),
                         measured_size.y.max(1.0),
                     );
@@ -193,10 +193,17 @@ impl<A: Application> AppRuntime<A> {
                 measured_rect.width().max(1.0),
                 measured_rect.height().max(1.0),
             );
-            let safe_viewport = self
+            let margin = if p.safe_margin.is_finite() && p.safe_margin >= 0.0 {
+                p.safe_margin
+            } else {
+                DEFAULT_FLYOUT_SAFE_MARGIN
+            };
+            let excl_safe = self
                 .avoidance_session
-                .compute_safe_viewport(viewport_rect, p.safe_margin);
-            let min_size = p.sizing.min_size(safe_viewport.size);
+                .compute_safe_viewport(viewport_rect, margin);
+            // 与基础 `margin` 内缩视口取交集，确保已由排除区扣减的边界不再被二次扣减 `safe_margin`。
+            let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
+            let min_size = p.sizing.min_size(effective_safe.size);
 
             let placed_rect = match p.placement {
                 FlyoutPlacement::Anchored {
@@ -210,9 +217,9 @@ impl<A: Application> AppRuntime<A> {
                             effective_anchor,
                             measured_size,
                             min_size,
-                            safe_viewport,
+                            effective_safe,
                             placement,
-                            p.safe_margin,
+                            0.0,
                         );
                         placed.rect
                     } else {
@@ -223,24 +230,17 @@ impl<A: Application> AppRuntime<A> {
                                 measured_size.x,
                                 measured_size.y,
                             ),
-                            safe_viewport,
-                            p.safe_margin,
+                            effective_safe,
                         )
                     }
                 }
-                FlyoutPlacement::Floating { desired_rect } => {
+                FlyoutPlacement::Floating { origin } => {
                     if let Some(&solved_rect) = avoidance_rects.get(&p.overlay_key) {
                         solved_rect
                     } else {
                         clamp_floating_to_safe(
-                            Rect::new(
-                                desired_rect.origin.x,
-                                desired_rect.origin.y,
-                                measured_size.x,
-                                measured_size.y,
-                            ),
-                            safe_viewport,
-                            p.safe_margin,
+                            Rect::new(origin.x, origin.y, measured_size.x, measured_size.y),
+                            effective_safe,
                         )
                     }
                 }
@@ -429,15 +429,25 @@ fn adjust_anchor_for_gap(anchor: Rect, placement: Placement, gap: f32) -> Rect {
     }
 }
 
-/// 将自由定位矩形钳制在扣除 `margin` 的安全视口内。
-fn clamp_floating_to_safe(rect: Rect, safe_viewport: Rect, margin: f32) -> Rect {
-    let inner = inset_viewport(safe_viewport, margin);
-    let w = rect.width().min(inner.width()).max(1.0);
-    let h = rect.height().min(inner.height()).max(1.0);
-    let max_x = (inner.max().x - w).max(inner.origin.x);
-    let max_y = (inner.max().y - h).max(inner.origin.y);
-    let x = rect.origin.x.clamp(inner.origin.x, max_x);
-    let y = rect.origin.y.clamp(inner.origin.y, max_y);
+/// 将 `AvoidanceSession::compute_safe_viewport` 已扣除贴边排除区的安全视口与基础 `margin`
+/// 内缩视口取交集，保证无排除区边仅扣减一次 `margin`，已由排除区扣减的边不再二次扣减。
+fn merge_safe_viewport_with_margin(viewport: Rect, excl_safe: Rect, margin: f32) -> Rect {
+    let base_safe = inset_viewport(viewport, margin);
+    let left = excl_safe.origin.x.max(base_safe.origin.x);
+    let top = excl_safe.origin.y.max(base_safe.origin.y);
+    let right = excl_safe.max().x.min(base_safe.max().x);
+    let bottom = excl_safe.max().y.min(base_safe.max().y);
+    Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+}
+
+/// 将自由定位矩形钳制在已扣减安全边距与排除区的安全视口内。
+fn clamp_floating_to_safe(rect: Rect, safe: Rect) -> Rect {
+    let w = rect.width().min(safe.width()).max(1.0);
+    let h = rect.height().min(safe.height()).max(1.0);
+    let max_x = (safe.max().x - w).max(safe.origin.x);
+    let max_y = (safe.max().y - h).max(safe.origin.y);
+    let x = rect.origin.x.clamp(safe.origin.x, max_x);
+    let y = rect.origin.y.clamp(safe.origin.y, max_y);
     Rect::new(x, y, w, h)
 }
 

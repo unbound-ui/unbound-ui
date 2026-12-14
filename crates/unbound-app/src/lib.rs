@@ -95,9 +95,9 @@ pub mod ctl;
 mod dialogs;
 pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
-    ConfirmTone, DEFAULT_ALERT_DIALOG_MAX_HEIGHT, DEFAULT_ALERT_DIALOG_WIDTH,
-    DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
-    StandardModal, WindowCloseDialogKeys, WrappedTextDesc, wrap_text_lines,
+    ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement,
+    ModalSizePreset, StandardAlertDialog, StandardModal, WindowCloseDialogKeys, WrappedTextDesc,
+    wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -10771,13 +10771,16 @@ impl<'a> ViewBuilder<'a> {
         let effective_key = self.scoped_key(key);
         if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
             let vp = self.viewport_rect();
-            let w = 560.0f32.min((vp.width() - 32.0).max(240.0));
-            let h = 360.0f32.min((vp.height() - 64.0).max(180.0));
-            desc.rect = Rect::new(
-                vp.origin.x + (vp.width() - w) * 0.5,
-                vp.origin.y + (vp.height() - h) * 0.25,
-                w,
-                h,
+            let preferred_w = if desc.rect.width() > 0.0 {
+                desc.rect.width()
+            } else {
+                560.0
+            };
+            desc.rect = unbound_widgets::CommandPaletteDesc::resolve_adaptive_rect(
+                preferred_w,
+                state.results().len(),
+                desc.row_height,
+                vp,
             );
         }
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
@@ -25344,17 +25347,19 @@ impl<A: Application> AppRuntime<A> {
         let natural_popup_height =
             (total_content_height + unbound_widgets::SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h)
                 .max(single_row_popup_h);
-        let popup_height = match desc.max_popup_height {
-            Some(limit) => natural_popup_height.min((limit + footer_h).max(single_row_popup_h)),
-            None => natural_popup_height,
-        };
+        let min_popup_height =
+            (row_h * 3.0 + unbound_widgets::SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h)
+                .min(natural_popup_height);
         let popup_width = desc.rect.width().max(desc.min_popup_width);
-        let popup_rect: Rect = unbound_widgets::place_anchored_popup(
+        let popup_rect: Rect = unbound_widgets::place_adaptive_popup(
             desc.rect,
-            Vec2::new(popup_width, popup_height),
+            Vec2::new(popup_width, natural_popup_height),
+            Vec2::new(popup_width, min_popup_height),
             viewport,
             unbound_widgets::Placement::BottomStart,
-        );
+            unbound_widgets::TOOLTIP_VIEWPORT_MARGIN,
+        )
+        .rect;
 
         if let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) {
             if !footer.shortcuts.is_empty() {
@@ -36216,7 +36221,8 @@ mod tests {
                         // 横向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
                         stage.flyout_simple(
                             ROW_ISLAND,
-                            FlyoutDesc::floating(Rect::new(120.0, 16.0, 480.0, 40.0))
+                            FlyoutDesc::floating(Vec2::new(120.0, 16.0), 480.0)
+                                .with_height(FlyoutExtent::fixed(40.0))
                                 .with_kind(OverlayKind::WindowOverlay)
                                 .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
                                     8.0, 4.0,
@@ -36254,7 +36260,8 @@ mod tests {
                         // 纵向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
                         stage.flyout_simple(
                             COL_ISLAND,
-                            FlyoutDesc::floating(Rect::new(16.0, 80.0, 48.0, 140.0))
+                            FlyoutDesc::floating(Vec2::new(16.0, 80.0), 48.0)
+                                .with_height(FlyoutExtent::fixed(140.0))
                                 .with_kind(OverlayKind::WindowOverlay)
                                 .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
                                     6.0, 8.0,
@@ -36278,7 +36285,8 @@ mod tests {
                 if state.show_overlay {
                     view.flyout_simple(
                         OVERLAY_FLYOUT,
-                        FlyoutDesc::floating(Rect::new(200.0, 64.0, 180.0, 80.0))
+                        FlyoutDesc::floating(Vec2::new(200.0, 64.0), 180.0)
+                            .with_height(FlyoutExtent::fixed(80.0))
                             .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0)))
                             .with_gap(4.0),
                         |menu| {
@@ -36442,7 +36450,8 @@ mod tests {
             fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
                 view.flyout_simple(
                     ACRYLIC_FLYOUT,
-                    FlyoutDesc::floating(Rect::new(16.0, 16.0, 200.0, 64.0))
+                    FlyoutDesc::floating(Vec2::new(16.0, 16.0), 200.0)
+                        .with_height(FlyoutExtent::fixed(64.0))
                         .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0))),
                     |flyout| {
                         flyout.button(ACRYLIC_BTN, ButtonDesc::label("Acrylic"));
@@ -36450,7 +36459,8 @@ mod tests {
                 );
                 view.flyout_simple(
                     SOLID_FLYOUT,
-                    FlyoutDesc::floating(Rect::new(16.0, 120.0, 200.0, 64.0))
+                    FlyoutDesc::floating(Vec2::new(16.0, 120.0), 200.0)
+                        .with_height(FlyoutExtent::fixed(64.0))
                         .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(8.0, 4.0)))
                         .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
                     |flyout| {
@@ -36536,7 +36546,8 @@ mod tests {
                 view.container(STAGE_KEY, stage_desc, |stage| {
                     stage.flyout_simple(
                         ISLAND_KEY,
-                        FlyoutDesc::floating(Rect::new(40.0, 40.0, 220.0, 48.0))
+                        FlyoutDesc::floating(Vec2::new(40.0, 40.0), 220.0)
+                            .with_height(FlyoutExtent::fixed(48.0))
                             .with_kind(OverlayKind::WindowOverlay)
                             .with_scroll(FlyoutScrollBody::None)
                             .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(16.0, 8.0)))

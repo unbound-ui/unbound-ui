@@ -1,8 +1,8 @@
 //! 统一声明式 `Flyout` 浮层控件、槽位构建器与非重叠同级 `split_z` 合批算法。
 //!
 //! 收敛分散在应用侧的浮层构造路径，将以下能力统一为单一声明式入口：
-//! 1. **宽/高独立自适应尺寸（[`FlyoutSizing`] / [`FlyoutExtent`]）**：支持 `Auto { min, max }`
-//!    与 `Fixed(f32)` 自由组合，并受视口与跨层安全区自动钳制；
+//! 1. **宽/高独立自适应尺寸（[`FlyoutSizing`] / [`FlyoutExtent`]）**：支持 `Auto { min }`、
+//!    `Capped { min, max }` 与 `Fixed(f32)` 自由组合，默认无显式像素上限，仅受视口与跨层安全区自动钳制；
 //! 2. **双模式落位（[`FlyoutPlacement`]）**：支持触发器锚定自动翻转/压缩（`Anchored`）与
 //!    视口自由停靠（`Floating`），配合 `layout_pending` 单帧零闪烁自适应管线；
 //! 3. **标准槽位布局（[`FlyoutSlot`] / [`FlyoutSlots`]）**：按需启用固定不滚走的 `Header`
@@ -46,11 +46,16 @@ pub(crate) const FLYOUT_LAYER_STRIDE: u16 = 1_000;
 /// 单个维度（宽度或高度）的自适应或固定尺寸规格。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FlyoutExtent {
-    /// 按内容固有尺寸自动伸缩，并受 `[min, max]` 与安全区上限钳制。
+    /// 按内容固有尺寸自动伸缩，默认无显式像素上限，仅受父容器或视口安全区钳制。
     Auto {
         /// 最小允许尺寸（逻辑像素）。
         min: f32,
-        /// 最大允许尺寸（逻辑像素；`f32::INFINITY` 表示仅受父容器/视口安全区钳制）。
+    },
+    /// 显式封顶的自适应尺寸，仅用于极少数有明确比例或美学上限的特例。
+    Capped {
+        /// 最小允许尺寸（逻辑像素）。
+        min: f32,
+        /// 显式最大允许尺寸（逻辑像素；仍受安全区上限钳制）。
         max: f32,
     },
     /// 固定尺寸（逻辑像素；仍受安全区上限保护）。
@@ -58,19 +63,16 @@ pub enum FlyoutExtent {
 }
 
 impl FlyoutExtent {
-    /// 构造带上下界约束的自适应尺寸。
+    /// 构造无显式像素上限（仅受安全区钳制）的自适应尺寸。
     #[must_use]
-    pub const fn auto(min: f32, max: f32) -> Self {
-        Self::Auto { min, max }
+    pub const fn auto(min: f32) -> Self {
+        Self::Auto { min }
     }
 
-    /// 构造无显式上限（仅受安全区钳制）的自适应尺寸。
+    /// 构造显式封顶的自适应尺寸（仅限有明确上限语义的特例）。
     #[must_use]
-    pub const fn unbounded_auto(min: f32) -> Self {
-        Self::Auto {
-            min,
-            max: f32::INFINITY,
-        }
+    pub const fn capped(min: f32, max: f32) -> Self {
+        Self::Capped { min, max }
     }
 
     /// 构造固定逻辑像素尺寸。
@@ -84,7 +86,8 @@ impl FlyoutExtent {
     pub fn resolved_min(self, safe_limit: f32) -> f32 {
         let limit = safe_limit.max(1.0);
         match self {
-            Self::Auto { min, max } => {
+            Self::Auto { min } => min.max(0.0).min(limit),
+            Self::Capped { min, max } => {
                 let hi = if max.is_finite() {
                     max.max(1.0).min(limit)
                 } else {
@@ -101,7 +104,8 @@ impl FlyoutExtent {
     pub fn resolved_max(self, safe_limit: f32) -> f32 {
         let limit = safe_limit.max(1.0);
         match self {
-            Self::Auto { min, max } => {
+            Self::Auto { .. } => limit,
+            Self::Capped { min, max } => {
                 let raw = if max.is_finite() {
                     max.max(min).min(limit)
                 } else {
@@ -126,14 +130,11 @@ pub struct FlyoutSizing {
 impl Default for FlyoutSizing {
     fn default() -> Self {
         Self {
-            width: FlyoutExtent::Auto {
+            width: FlyoutExtent::Capped {
                 min: 180.0,
                 max: 480.0,
             },
-            height: FlyoutExtent::Auto {
-                min: 48.0,
-                max: f32::INFINITY,
-            },
+            height: FlyoutExtent::Auto { min: 48.0 },
         }
     }
 }
@@ -148,15 +149,12 @@ impl FlyoutSizing {
         }
     }
 
-    /// 构造固定宽度、自适应高度的 `FlyoutSizing`。
+    /// 构造固定宽度、无显式像素上限自适应高度的 `FlyoutSizing`。
     #[must_use]
-    pub const fn fixed_width_auto_height(width: f32, min_height: f32, max_height: f32) -> Self {
+    pub const fn fixed_width_auto_height(width: f32, min_height: f32) -> Self {
         Self {
             width: FlyoutExtent::Fixed(width),
-            height: FlyoutExtent::Auto {
-                min: min_height,
-                max: max_height,
-            },
+            height: FlyoutExtent::Auto { min: min_height },
         }
     }
 
@@ -205,10 +203,10 @@ pub enum FlyoutPlacement {
         /// 浮层与触发器之间的间距（逻辑像素，默认 [`POPUP_GAP`]）。
         gap: f32,
     },
-    /// 视口/父容器内停靠或自由定位。
+    /// 视口/父容器内停靠或自由定位（宽高由 [`FlyoutSizing`] 控制）。
     Floating {
-        /// 期望位置与参考尺寸（若 `FlyoutSizing` 为 `Auto`，则以 `origin` 为锚点并按内容实测宽高）。
-        desired_rect: Rect,
+        /// 期望左上角位置（逻辑像素坐标）。
+        origin: Vec2,
     },
 }
 
@@ -235,8 +233,8 @@ impl FlyoutPlacement {
 
     /// 构造视口自由定位。
     #[must_use]
-    pub const fn floating(desired_rect: Rect) -> Self {
-        Self::Floating { desired_rect }
+    pub const fn floating(origin: Vec2) -> Self {
+        Self::Floating { origin }
     }
 }
 
@@ -442,7 +440,7 @@ impl FlyoutAvoidanceConfig {
 pub struct FlyoutDesc {
     /// 定位模式（触发器锚定或视口自由定位）。
     pub placement: FlyoutPlacement,
-    /// 宽、高独立尺寸策略（`Auto { min, max }` / `Fixed(f32)`）。
+    /// 宽、高独立尺寸策略（`Auto { min }` / `Capped { min, max }` / `Fixed(f32)`）。
     pub sizing: FlyoutSizing,
     /// 内容区内边距档位。
     pub padding: FlyoutPadding,
@@ -505,17 +503,23 @@ impl FlyoutDesc {
         }
     }
 
-    /// 创建自由定位的 `Flyout` 描述符（默认无生命周期裁剪锚点）。
+    /// 创建按位置与固定宽度驱动的自由定位 `Flyout` 描述符（高度默认自适应无显式上限，默认无生命周期裁剪锚点）。
     #[must_use]
-    pub fn floating(desired_rect: Rect) -> Self {
-        let sizing = if desired_rect.width() > 0.0 && desired_rect.height() > 0.0 {
-            FlyoutSizing::fixed(desired_rect.width(), desired_rect.height())
+    pub fn floating(origin: Vec2, width: f32) -> Self {
+        let sizing = if width.is_finite() && width > 0.0 {
+            FlyoutSizing::fixed_width_auto_height(width, 48.0)
         } else {
             FlyoutSizing::default()
         };
+        Self::floating_at(origin).with_sizing(sizing)
+    }
+
+    /// 创建按位置驱动、宽高均采用默认自适应策略的自由定位 `Flyout` 描述符（默认无生命周期裁剪锚点）。
+    #[must_use]
+    pub fn floating_at(origin: Vec2) -> Self {
         Self {
-            placement: FlyoutPlacement::floating(desired_rect),
-            sizing,
+            placement: FlyoutPlacement::floating(origin),
+            sizing: FlyoutSizing::default(),
             padding: FlyoutPadding::Comfortable,
             gap: 8.0,
             radius: ACRYLIC_OVERLAY_RADIUS,
@@ -1172,7 +1176,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         let effective_scroll_key = self.ui.scoped_key(body_key);
         let pad = self.desc.padding.to_edges();
 
-        // 估算当前视口矩形（优先取上帧已布局矩形，首帧按安全视口上限估算）。
+        // 估算当前视口矩形（优先取上帧已布局矩形，首帧按当前视口安全区可用上限估算，避免硬编码 360dp 截断）。
         let prev_rect = self
             .ui
             .world
@@ -1180,8 +1184,13 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
             .map(|n| n.world_rect)
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| {
-                let max_sz = self.desc.sizing.max_size(self.ui.ctx.viewport);
-                Rect::new(0.0, 0.0, max_sz.x, max_sz.y.min(360.0))
+                let margin = self.desc.safe_margin.max(0.0);
+                let safe_size = Vec2::new(
+                    (self.ui.ctx.viewport.x - margin * 2.0).max(1.0),
+                    (self.ui.ctx.viewport.y - margin * 2.0).max(1.0),
+                );
+                let max_sz = self.desc.sizing.max_size(safe_size);
+                Rect::new(0.0, 0.0, max_sz.x, max_sz.y)
             });
 
         // 读取并本地钳制 scroll_y，消除高频过滤骤缩时触发额外 `force_rebuild` 帧。
@@ -1310,7 +1319,7 @@ impl<'a> ViewBuilder<'a> {
 
         // 首帧初始边界仅作为占位，真正精确边界由 `layout_pending` 首趟 Taffy 测量后回写。
         let initial_bounds = match desc.placement {
-            FlyoutPlacement::Floating { desired_rect } => desired_rect,
+            FlyoutPlacement::Floating { origin } => Rect::new(origin.x, origin.y, 1.0, 1.0),
             FlyoutPlacement::Anchored { .. } => Rect::new(0.0, 0.0, 1.0, 1.0),
         };
 
@@ -1385,7 +1394,7 @@ impl<'a> ViewBuilder<'a> {
             FlyoutExtent::Fixed(w) => {
                 container_desc = container_desc.width(Dim::px(w.max(1.0).min(safe_size.x)));
             }
-            FlyoutExtent::Auto { .. } => {
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
                 container_desc = container_desc.width(Dim::AUTO);
                 container_desc.min_width = Dim::px(desc.sizing.width.resolved_min(safe_size.x));
                 container_desc.max_width = Dim::px(desc.sizing.width.resolved_max(safe_size.x));
@@ -1395,15 +1404,14 @@ impl<'a> ViewBuilder<'a> {
             FlyoutExtent::Fixed(h) => {
                 container_desc = container_desc.height(Dim::px(h.max(1.0).min(safe_size.y)));
             }
-            FlyoutExtent::Auto { .. } => {
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
                 container_desc = container_desc.height(Dim::AUTO);
                 container_desc.min_height = Dim::px(desc.sizing.height.resolved_min(safe_size.y));
                 container_desc.max_height = Dim::px(desc.sizing.height.resolved_max(safe_size.y));
             }
         }
-        if let FlyoutPlacement::Floating { desired_rect } = desc.placement {
-            container_desc.inset =
-                Edges::trbl(desired_rect.origin.x, desired_rect.origin.y, 0.0, 0.0);
+        if let FlyoutPlacement::Floating { origin } = desc.placement {
+            container_desc.inset = Edges::trbl(origin.x, origin.y, 0.0, 0.0);
         }
 
         let is_tooltip = desc.kind == OverlayKind::Tooltip;
@@ -1492,9 +1500,7 @@ impl<'a> ViewBuilder<'a> {
                 placement,
                 gap,
             },
-            FlyoutPlacement::Floating { desired_rect } => {
-                FlyoutPlacement::Floating { desired_rect }
-            }
+            FlyoutPlacement::Floating { origin } => FlyoutPlacement::Floating { origin },
         };
         self.pending_flyout_placements.push(PendingFlyoutPlacement {
             overlay_key: effective_key,
@@ -1733,5 +1739,55 @@ mod tests {
             FlyoutScrollBody::None.with_axis(ScrollAxis::Both),
             FlyoutScrollBody::None
         );
+    }
+
+    #[test]
+    fn flyout_extent_variants_and_sizing_prevent_accidental_height_caps() {
+        // Auto 变体默认无显式像素上限，始终跟随安全区上限。
+        let auto = FlyoutExtent::auto(64.0);
+        assert_eq!(auto, FlyoutExtent::Auto { min: 64.0 });
+        assert_eq!(auto.resolved_min(1064.0), 64.0);
+        assert_eq!(auto.resolved_max(1064.0), 1064.0);
+        assert_eq!(auto.resolved_min(40.0), 40.0);
+        assert_eq!(auto.resolved_max(40.0), 40.0);
+
+        // Capped 变体按显式上限与安全区二者取小。
+        let capped = FlyoutExtent::capped(120.0, 420.0);
+        assert_eq!(
+            capped,
+            FlyoutExtent::Capped {
+                min: 120.0,
+                max: 420.0
+            }
+        );
+        assert_eq!(capped.resolved_min(1064.0), 120.0);
+        assert_eq!(capped.resolved_max(1064.0), 420.0);
+        assert_eq!(capped.resolved_max(300.0), 300.0);
+
+        // Fixed 变体在安全区内保持固定，超限时受安全区保护。
+        let fixed = FlyoutExtent::fixed(320.0);
+        assert_eq!(fixed.resolved_min(1064.0), 320.0);
+        assert_eq!(fixed.resolved_max(1064.0), 320.0);
+        assert_eq!(fixed.resolved_max(200.0), 200.0);
+
+        // fixed_width_auto_height 不再接收 max_height，高度始终为无上限 Auto。
+        let sizing = FlyoutSizing::fixed_width_auto_height(280.0, 72.0);
+        assert_eq!(sizing.width, FlyoutExtent::Fixed(280.0));
+        assert_eq!(sizing.height, FlyoutExtent::Auto { min: 72.0 });
+
+        // FlyoutDesc::floating(origin, width) 不得静默降级为固定高度。
+        let floating = FlyoutDesc::floating(Vec2::new(24.0, 32.0), 300.0);
+        assert_eq!(
+            floating.placement,
+            FlyoutPlacement::Floating {
+                origin: Vec2::new(24.0, 32.0)
+            }
+        );
+        assert_eq!(floating.sizing.width, FlyoutExtent::Fixed(300.0));
+        assert_eq!(floating.sizing.height, FlyoutExtent::Auto { min: 48.0 });
+
+        // FlyoutDesc::floating_at(origin) 保持默认宽封顶 + 高自适应。
+        let floating_at = FlyoutDesc::floating_at(Vec2::new(16.0, 20.0));
+        assert_eq!(floating_at.sizing, FlyoutSizing::default());
     }
 }

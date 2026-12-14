@@ -1601,8 +1601,9 @@ mod tests {
         );
         let info_a11y = info_out.output.a11y.expect("toast a11y");
         assert_eq!(info_a11y.live, Some(Live::Polite));
-        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Dismiss"));
-        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Undo"));
+        let overlay_a11y = &info_out.output.overlays[0].a11y;
+        assert!(overlay_a11y.iter().any(|(_, n)| n.label == "Close"));
+        assert!(overlay_a11y.iter().any(|(_, n)| n.label == "Undo"));
 
         let mut err = ToastEntry::new(2, "Failed", Severity::Error);
         err.opacity_spring.value = 1.0;

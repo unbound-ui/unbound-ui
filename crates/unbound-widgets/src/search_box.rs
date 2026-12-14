@@ -52,8 +52,6 @@ pub const SEARCH_BOX_POPUP_RADIUS: f32 = 8.0;
 pub const SEARCH_BOX_ROW_HEIGHT: f32 = 32.0;
 /// 下拉浮层内边距（逻辑像素）。
 pub const SEARCH_BOX_POPUP_PADDING: f32 = 4.0;
-/// 默认最大弹出高度（逻辑像素）。
-pub const SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT: f32 = 320.0;
 /// 默认窄宽折叠阈值（逻辑像素）。
 pub const SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH: f32 = 100.0;
 /// 内存 MRU 历史默认上限。
@@ -365,8 +363,6 @@ pub struct SearchBoxDesc {
     pub validation_error: Option<String>,
     /// 窄宽自动折叠阈值（宽度低于该值时折叠为放大镜按钮）。
     pub collapse_below_width: Option<f32>,
-    /// 可选下拉浮层最大高度上限；为 `None` 时默认按窗口可用高度自适应展开。
-    pub max_popup_height: Option<f32>,
     /// 空查询时最多展示的历史记录条数。
     pub max_history_display: usize,
     /// 是否将提交记录写入内存 MRU 历史（隐私开关）。
@@ -408,7 +404,6 @@ impl SearchBoxDesc {
             allow_custom_input: false,
             validation_error: None,
             collapse_below_width: Some(SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH),
-            max_popup_height: None,
             max_history_display: 8,
             record_history: true,
             row_height: SEARCH_BOX_ROW_HEIGHT,
@@ -510,20 +505,6 @@ impl SearchBoxDesc {
     #[must_use]
     pub const fn with_collapse_below_width(mut self, width: Option<f32>) -> Self {
         self.collapse_below_width = width;
-        self
-    }
-
-    /// 设置显式最大弹出高度上限。
-    #[must_use]
-    pub const fn with_max_popup_height(mut self, height: f32) -> Self {
-        self.max_popup_height = Some(height);
-        self
-    }
-
-    /// [`Self::with_max_popup_height`] 的简写别名，保持调用方兼容。
-    #[must_use]
-    pub const fn max_popup_height(mut self, height: f32) -> Self {
-        self.max_popup_height = Some(height);
         self
     }
 
@@ -1360,13 +1341,8 @@ fn reduce_key(
         }
         SearchBoxKey::PageDown | SearchBoxKey::PageUp => {
             state.pointer_mode = false;
-            let effective_popup_h = state
-                .last_list_viewport_height
-                .or_else(|| {
-                    desc.max_popup_height
-                        .map(|h| (h - SEARCH_BOX_POPUP_PADDING * 2.0).max(desc.row_height.max(1.0)))
-                })
-                .unwrap_or(SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT);
+            let row_h = desc.row_height.max(1.0);
+            let effective_popup_h = state.last_list_viewport_height.unwrap_or(row_h * 8.0);
             let page_rows =
                 ((effective_popup_h / desc.row_height.max(1.0)).floor() as isize).max(1);
             let delta = if matches!(effective_key, SearchBoxKey::PageDown) {
@@ -1555,11 +1531,7 @@ fn scroll_index_into_view(desc: &SearchBoxDesc, state: &mut SearchBoxState, idx:
     let row_h = desc.row_height.max(1.0);
     let list_h = state
         .last_list_viewport_height
-        .or_else(|| {
-            desc.max_popup_height
-                .map(|h| h - SEARCH_BOX_POPUP_PADDING * 2.0)
-        })
-        .unwrap_or(SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT - SEARCH_BOX_POPUP_PADDING * 2.0)
+        .unwrap_or(row_h * 8.0)
         .max(row_h);
     let item_top = idx as f32 * row_h;
     let item_bottom = item_top + row_h;
@@ -2079,17 +2051,13 @@ fn emit_dropdown_overlay<F>(
     let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h;
     let natural_popup_height =
         (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).max(single_row_popup_h);
-    let capped_height = match desc.max_popup_height {
-        Some(limit) => natural_popup_height.min((limit + footer_h).max(single_row_popup_h)),
-        None => natural_popup_height,
-    };
     let min_popup_height =
-        (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).min(capped_height);
+        (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).min(natural_popup_height);
     let popup_width = desc.rect.width().max(desc.min_popup_width);
 
     let placed: PlacedPopup = place_adaptive_popup(
         desc.rect,
-        Vec2::new(popup_width, capped_height),
+        Vec2::new(popup_width, natural_popup_height),
         Vec2::new(popup_width, min_popup_height),
         viewport,
         Placement::BottomStart,

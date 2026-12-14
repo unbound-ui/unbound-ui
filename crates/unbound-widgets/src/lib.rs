@@ -175,11 +175,11 @@ pub use surface_fill::{
 };
 pub use tab_actions_flyout::{
     CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry,
-    TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_MAX_HEIGHT, TAB_ACTIONS_FLYOUT_PADDING,
-    TAB_ACTIONS_FLYOUT_RADIUS, TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT,
-    TAB_ACTIONS_ROW_HEIGHT, TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT,
-    TabActionsFlyoutGeometry, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
-    TabFlyoutRow, TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
+    TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_PADDING, TAB_ACTIONS_FLYOUT_RADIUS,
+    TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT, TAB_ACTIONS_ROW_HEIGHT,
+    TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT, TabActionsFlyoutGeometry,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
 };
@@ -255,8 +255,7 @@ pub use workspace_chrome::{
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 pub use workspace_spaces_flyout::{
-    WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR,
-    WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT, WORKSPACE_SPACES_FLYOUT_PADDING,
+    WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR, WORKSPACE_SPACES_FLYOUT_PADDING,
     WORKSPACE_SPACES_FLYOUT_RADIUS, WORKSPACE_SPACES_FLYOUT_WIDTH, WORKSPACE_SPACES_FOOTER_HEIGHT,
     WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT, WorkspaceSpaceEditMode,
     WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry, WorkspaceSpacesFlyoutState,
@@ -1248,7 +1247,6 @@ pub use image::{
 };
 pub use input_dropdown::{
     INPUT_DROPDOWN_BODY_FONT_SIZE, INPUT_DROPDOWN_CAPTION_FONT_SIZE,
-    INPUT_DROPDOWN_DEFAULT_MAX_HEIGHT, INPUT_DROPDOWN_DEFAULT_MAX_VISIBLE_ROWS,
     INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT, INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
     INPUT_DROPDOWN_FOOTER_HEIGHT, INPUT_DROPDOWN_INDICATOR_HEIGHT, INPUT_DROPDOWN_INDICATOR_RADIUS,
     INPUT_DROPDOWN_INDICATOR_WIDTH, INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, INPUT_DROPDOWN_PADDING,
@@ -1333,9 +1331,9 @@ pub use overlay::{
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
     FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
     OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
-    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, PopupPlacement,
+    OverlayLayerKind, OverlayStack, POPUP_GAP, PlacedPopup, Placement, PopupPlacement,
     TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, nested_hover_bridge_rect,
-    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -1394,15 +1392,14 @@ pub use scroll::{
 };
 pub use search_box::{
     CompletionMode, ResolvedSearchItem, SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH,
-    SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
-    SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX, SEARCH_BOX_POPUP_PADDING,
-    SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT, SearchBoxDesc,
-    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
-    SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
-    SearchSelectionMode, SearchSource, SearchVisibility, build_search_row_rich_text,
-    emit_search_box, emit_search_box_with_shaper, reduce_search_box, search_box_clear_node,
-    search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
-    search_box_scroll_node,
+    SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX,
+    SEARCH_BOX_POPUP_PADDING, SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT,
+    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxOutcome, SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem,
+    SearchItemKind, SearchSelectionMode, SearchSource, SearchVisibility,
+    build_search_row_rich_text, emit_search_box, emit_search_box_with_shaper, reduce_search_box,
+    search_box_clear_node, search_box_history_delete_node, search_box_overlay_key,
+    search_box_row_node, search_box_scroll_node,
 };
 pub use segmented::{
     SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,

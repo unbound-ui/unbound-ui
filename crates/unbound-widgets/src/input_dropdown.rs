@@ -19,7 +19,8 @@ use unbound_theme::Token;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ANCHORED_FLYOUT_DEFAULT_BLUR, AcrylicPreset,
-    FixedRowVirtualWindow, NestedHoverPopoverState, Placement, place_anchored_popup_detailed,
+    FixedRowVirtualWindow, NestedHoverPopoverState, POPUP_GAP, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    place_adaptive_popup,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
@@ -30,10 +31,6 @@ use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 /// 下拉列表单行默认高度（逻辑像素）。
 pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
-/// 下拉浮层默认最大高度（逻辑像素）。
-pub const INPUT_DROPDOWN_DEFAULT_MAX_HEIGHT: f32 = 340.0;
-/// 下拉浮层默认最大可见行数。
-pub const INPUT_DROPDOWN_DEFAULT_MAX_VISIBLE_ROWS: usize = 8;
 /// 下拉浮层内边距（逻辑像素）。
 pub const INPUT_DROPDOWN_PADDING: f32 = 4.0;
 /// 行内高亮胶囊圆角半径（逻辑像素，对齐 WinUI `ControlCornerRadius = 4`）。
@@ -313,12 +310,8 @@ pub struct InputDropdownDesc {
     pub selected_index: Option<usize>,
     /// 当前悬停行索引。
     pub hovered_index: Option<usize>,
-    /// 单屏最多展示的行数（默认 `8`）。
-    pub max_visible_rows: usize,
     /// 列表单行高度（默认 `36.0`）。
     pub row_height: f32,
-    /// 浮层整体最大高度（默认 `340.0`）。
-    pub max_height: f32,
     /// 可选底部 Footer（`None` 或 `visible == false` 时完全隐藏）。
     pub footer: Option<InputDropdownFooter>,
     /// 可选匹配高亮查询串。
@@ -340,9 +333,7 @@ impl InputDropdownDesc {
             show_leading_icons: true,
             selected_index: None,
             hovered_index: None,
-            max_visible_rows: INPUT_DROPDOWN_DEFAULT_MAX_VISIBLE_ROWS,
             row_height: INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT,
-            max_height: INPUT_DROPDOWN_DEFAULT_MAX_HEIGHT,
             footer: None,
             highlight_query: None,
             style: InputDropdownStyle::default(),
@@ -385,24 +376,10 @@ impl InputDropdownDesc {
         self
     }
 
-    /// 设置最大可见行数。
-    #[must_use]
-    pub const fn with_max_visible_rows(mut self, rows: usize) -> Self {
-        self.max_visible_rows = rows;
-        self
-    }
-
     /// 设置单行高度。
     #[must_use]
     pub const fn with_row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height;
-        self
-    }
-
-    /// 设置最大浮层高度。
-    #[must_use]
-    pub const fn with_max_height(mut self, max_height: f32) -> Self {
-        self.max_height = max_height;
         self
     }
 
@@ -558,16 +535,25 @@ pub fn compute_shortcut_popover_rect(
     let estimated_w =
         SHORTCUT_POPOVER_PADDING * 2.0 + (max_label_chars as f32 * 7.2) + 20.0 + max_keys_w;
     let desired_w = estimated_w.clamp(SHORTCUT_POPOVER_MIN_WIDTH, SHORTCUT_POPOVER_MAX_WIDTH);
-    let effective_vp = if viewport.is_empty() {
-        Rect::new(0.0, 0.0, 1280.0, 720.0)
-    } else {
-        viewport
-    };
-    place_anchored_popup_detailed(
+    if viewport.is_empty() {
+        return Rect::new(
+            (keyboard_rect.max().x - desired_w).max(0.0),
+            (keyboard_rect.origin.y - POPUP_GAP - desired_h).max(0.0),
+            desired_w,
+            desired_h,
+        );
+    }
+    let min_size = Vec2::new(
+        desired_w.min(SHORTCUT_POPOVER_MIN_WIDTH),
+        desired_h.min(64.0),
+    );
+    place_adaptive_popup(
         keyboard_rect,
         Vec2::new(desired_w, desired_h),
-        effective_vp,
+        min_size,
+        viewport,
         Placement::TopEnd,
+        TOOLTIP_VIEWPORT_MARGIN,
     )
     .rect
 }
@@ -589,30 +575,36 @@ fn estimate_shortcut_keys_width(keys: &[String]) -> f32 {
 pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownLayout {
     let pad = desc.style.padding.max(0.0);
     let row_h = desc.row_height.max(1.0);
-    let visible_rows = desc.items.len().min(desc.max_visible_rows.max(1)).max(1);
+    let row_count = desc.items.len().max(1);
     let footer_active = desc.footer.as_ref().filter(|f| f.is_active());
     let footer_total_h = if footer_active.is_some() {
         INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT + desc.style.footer_height.max(24.0)
     } else {
         0.0
     };
-    let natural_list_h = visible_rows as f32 * row_h;
-    let desired_h = (natural_list_h + pad * 2.0 + footer_total_h)
-        .min(desc.max_height.max(row_h + pad * 2.0 + footer_total_h));
+    let natural_list_h = row_count as f32 * row_h;
+    let desired_h = natural_list_h + pad * 2.0 + footer_total_h;
+    let min_h = (row_h * 3.0 + pad * 2.0 + footer_total_h).min(desired_h);
     let desired_w = desc.anchor_rect.width().max(200.0);
 
-    let effective_vp = if desc.viewport_rect.is_empty() {
-        Rect::new(0.0, 0.0, 1280.0, 720.0)
+    let popup_rect = if desc.viewport_rect.is_empty() {
+        Rect::new(
+            desc.anchor_rect.origin.x,
+            desc.anchor_rect.max().y + POPUP_GAP,
+            desired_w,
+            desired_h,
+        )
     } else {
-        desc.viewport_rect
+        place_adaptive_popup(
+            desc.anchor_rect,
+            Vec2::new(desired_w, desired_h),
+            Vec2::new(desired_w.min(200.0), min_h),
+            desc.viewport_rect,
+            Placement::BottomStart,
+            TOOLTIP_VIEWPORT_MARGIN,
+        )
+        .rect
     };
-    let placed = place_anchored_popup_detailed(
-        desc.anchor_rect,
-        Vec2::new(desired_w, desired_h),
-        effective_vp,
-        Placement::BottomStart,
-    );
-    let popup_rect = placed.rect;
     let list_h = (popup_rect.height() - pad * 2.0 - footer_total_h).max(0.0);
     let list_viewport = Rect::new(
         popup_rect.origin.x + pad,
@@ -656,7 +648,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
             footer_rect.height(),
         );
         let shortcut_popover_rect = kb_rect
-            .map(|r| compute_shortcut_popover_rect(r, footer, effective_vp))
+            .map(|r| compute_shortcut_popover_rect(r, footer, desc.viewport_rect))
             .filter(|r| !r.is_empty());
         InputDropdownLayout {
             popup_rect,

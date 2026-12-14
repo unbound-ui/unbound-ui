@@ -28,6 +28,7 @@ mod overlay_channel_invariants;
 mod overlay_placement;
 mod pilot_geometry;
 mod popover_arrow;
+mod popup_adaptive_viewport_contract;
 mod radio_group;
 mod schema_form_adaptive;
 mod scroll_view;

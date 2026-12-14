@@ -154,12 +154,43 @@ impl<A: Application> AppRuntime<A> {
                     .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
                     .with_shortcut("Ctrl+Shift+C"),
             );
-            let new_h = desc.content_height();
-            desc.rect.size.y = new_h;
-            let vp_h = desc.viewport.map_or(self.ctx.viewport.y, |v| v.max().y);
-            if desc.rect.max().y > vp_h {
-                desc.rect.origin.y = (vp_h - new_h).max(0.0);
+            let viewport_rect = desc
+                .viewport
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
+            let anchor_pos = self.last_right_click_pos.unwrap_or(desc.rect.origin);
+            let natural_size = Vec2::new(desc.rect.size.x, desc.content_height());
+            let min_h = (unbound_widgets::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0)
+                .min(natural_size.y.max(0.0));
+            let placed = unbound_widgets::place_adaptive_popup(
+                Rect::new(anchor_pos.x, anchor_pos.y, 0.0, 0.0),
+                natural_size,
+                Vec2::new(natural_size.x, min_h),
+                viewport_rect,
+                unbound_widgets::Placement::BottomStart,
+                unbound_widgets::TOOLTIP_VIEWPORT_MARGIN,
+            );
+            // 右键菜单以光标点为锚点，不保留控件间 `POPUP_GAP`：按最终落位方向收回单倍间距，
+            // 避免向下偏离光标或向上翻转时产生双倍 `POPUP_GAP` 偏移，并保持在视口安全区内。
+            let mut rect = placed.rect;
+            let safe_top = viewport_rect.origin.y + unbound_widgets::TOOLTIP_VIEWPORT_MARGIN;
+            let safe_bottom =
+                (viewport_rect.max().y - unbound_widgets::TOOLTIP_VIEWPORT_MARGIN).max(safe_top);
+            match placed.chosen_placement {
+                unbound_widgets::Placement::Bottom
+                | unbound_widgets::Placement::BottomStart
+                | unbound_widgets::Placement::BottomEnd => {
+                    rect.origin.y = (rect.origin.y - unbound_widgets::POPUP_GAP).max(safe_top);
+                }
+                unbound_widgets::Placement::Top
+                | unbound_widgets::Placement::TopStart
+                | unbound_widgets::Placement::TopEnd => {
+                    let max_y = (safe_bottom - rect.size.y).max(safe_top);
+                    rect.origin.y = (rect.origin.y + unbound_widgets::POPUP_GAP).min(max_y);
+                }
+                _ => {}
             }
+            desc.rect = rect;
+            desc.viewport = Some(viewport_rect);
         }
         let inspect_origin = self.last_right_click_pos.unwrap_or(desc.rect.origin);
         desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
@@ -580,12 +611,17 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
-        let visible = cp_state.visible_results(&desc);
+        let rt_scroll_y = self.ctx.scroll_offset(desc.scroll_area_id()).y;
+        let mut effective_state = cp_state.clone();
+        if rt_scroll_y > 0.0 {
+            effective_state.set_scroll_y(&desc, rt_scroll_y);
+        }
+        let visible = effective_state.visible_results(&desc);
         for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
-            if let Some(cmd) = cp_state.commands.get(cmd_idx) {
+            if let Some(cmd) = effective_state.commands.get(cmd_idx) {
                 let row_out = unbound_widgets::command_palette::emit_command_row_with_text_ctx(
                     &desc,
-                    cp_state,
+                    &effective_state,
                     vis_idx,
                     state,
                     unbound_theme::typography::font_size::BODY,

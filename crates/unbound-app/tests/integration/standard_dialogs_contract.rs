@@ -518,7 +518,7 @@ fn modal_resolve_card_rect_centers_and_clamps_in_narrow_viewports() {
         }
 
         // 超大自定义尺寸也必须严格钳制在 vp - 32px 内并居中。
-        let custom = StandardModal::new(MODAL_KEY, ModalSizePreset::Lg).custom_size(1400.0, 1000.0);
+        let custom = StandardModal::new(MODAL_KEY, ModalSizePreset::Lg).fixed_size(1400.0, 1000.0);
         let custom_rect = custom.resolve_card_rect(vp);
         assert!((custom_rect.width() - max_allowed_w).abs() <= 0.5);
         assert!((custom_rect.height() - max_allowed_h).abs() <= 0.5);
@@ -701,14 +701,13 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
             // 1. 底层悬浮亚克力浮岛（位于 WindowOverlay 层，严格低于 POPUP_BASE 与 MODAL_BASE）。
             ui.flyout_simple(
                 ISLAND_KEY,
-                unbound_app::FlyoutDesc::floating(unbound_math::Rect::new(
-                    40.0, 40.0, 620.0, 400.0,
-                ))
-                .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
-                .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
-                    20.0,
-                )))
-                .with_gap(12.0),
+                unbound_app::FlyoutDesc::floating(unbound_math::Vec2::new(40.0, 40.0), 620.0)
+                    .with_height(unbound_app::FlyoutExtent::fixed(400.0))
+                    .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                    .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
+                        20.0,
+                    )))
+                    .with_gap(12.0),
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
                     island.button(
@@ -838,7 +837,7 @@ fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
                 let modal = StandardModal::new(ROOT_MODAL_KEY, ModalSizePreset::Sm)
                     .scrim_key(SCRIM_KEY)
                     .card_key(CARD_KEY)
-                    .custom_size(320.0, 220.0)
+                    .fixed_size(320.0, 220.0)
                     .close_button(false)
                     .scrim_dismissible(true);
                 ui.modal(modal, |body| {
@@ -1000,7 +999,7 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
             // 第一层模态框贴左、第二层模态框贴右，确保两层卡片坐标互不重叠，便于精准核验各层 Z 序与落点。
             let first = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
                 .card_key(MODAL_1_CARD_KEY)
-                .custom_size(280.0, 220.0)
+                .fixed_size(280.0, 220.0)
                 .placement(ModalPlacement::DockedLeft { margin: 20.0 })
                 .title("Primary Modal");
             ui.modal(first, |body| {
@@ -1009,7 +1008,7 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
 
             let second = StandardModal::new(MODAL_2_KEY, ModalSizePreset::Sm)
                 .card_key(MODAL_2_CARD_KEY)
-                .custom_size(280.0, 220.0)
+                .fixed_size(280.0, 220.0)
                 .docked_right(20.0)
                 .title("Nested Modal");
             ui.modal(second, |body| {
@@ -1032,11 +1031,11 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
 
     // 验证非居中定位的渲染坐标与 resolve_card_rect 完全一致。
     let expected_card1 = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
-        .custom_size(280.0, 220.0)
+        .fixed_size(280.0, 220.0)
         .placement(ModalPlacement::DockedLeft { margin: 20.0 })
         .resolve_card_rect(vp);
     let expected_card2 = StandardModal::new(MODAL_2_KEY, ModalSizePreset::Sm)
-        .custom_size(280.0, 220.0)
+        .fixed_size(280.0, 220.0)
         .docked_right(20.0)
         .resolve_card_rect(vp);
     assert!((card1.origin.x - expected_card1.origin.x).abs() <= 0.5);
@@ -1090,7 +1089,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
 
     // 1. DockedRight：贴靠右边缘并垂直居中。
     let right_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 260.0)
+        .fixed_size(320.0, 260.0)
         .docked_right(16.0)
         .resolve_card_rect(vp);
     assert!((right_16.origin.x - (1000.0 - 320.0 - 16.0)).abs() <= 0.5);
@@ -1100,7 +1099,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
 
     // DockedRight 负 margin 与零 margin 均安全钳制，不越出右边缘。
     let right_neg = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 260.0)
+        .fixed_size(320.0, 260.0)
         .docked_right(-24.0)
         .resolve_card_rect(vp);
     assert!((right_neg.origin.x - (1000.0 - 320.0)).abs() <= 0.5);
@@ -1108,21 +1107,21 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
 
     // 2. DockedLeft：贴靠左边缘并垂直居中；超大 margin 自动钳制不越界。
     let left_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(300.0, 240.0)
+        .fixed_size(300.0, 240.0)
         .placement(ModalPlacement::DockedLeft { margin: 16.0 })
         .resolve_card_rect(vp);
     assert!((left_16.origin.x - 16.0).abs() <= 0.5);
     assert!((left_16.origin.y - (700.0 - 240.0) * 0.5).abs() <= 0.5);
 
     let left_clamped = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(300.0, 240.0)
+        .fixed_size(300.0, 240.0)
         .placement(ModalPlacement::DockedLeft { margin: 900.0 })
         .resolve_card_rect(vp);
     assert!(left_clamped.max().x <= vp.x + 0.5);
 
     // 3. DockedBottom：水平居中并贴靠底边缘。
     let bottom_20 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(400.0, 200.0)
+        .fixed_size(400.0, 200.0)
         .placement(ModalPlacement::DockedBottom { margin: 20.0 })
         .resolve_card_rect(vp);
     assert!((bottom_20.origin.x - (1000.0 - 400.0) * 0.5).abs() <= 0.5);
@@ -1131,7 +1130,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     // 4. Anchored：下方空间充足时落在锚点下方左对齐。
     let top_anchor = Rect::new(120.0, 100.0, 140.0, 36.0);
     let below = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 220.0)
+        .fixed_size(320.0, 220.0)
         .anchored(top_anchor)
         .resolve_card_rect(vp);
     assert!((below.origin.x - 120.0).abs() <= 0.5);
@@ -1141,7 +1140,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     // 5. Anchored：下方空间不足时自动翻转到锚点上方，且不越过安全区。
     let bottom_anchor = Rect::new(200.0, 620.0, 140.0, 36.0);
     let flipped = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 220.0)
+        .fixed_size(320.0, 220.0)
         .anchored(bottom_anchor)
         .resolve_card_rect(vp);
     assert!(
@@ -1153,7 +1152,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
     // 6. Anchored：锚点越出左右边界时严格钳制在 [16, vp - 16] 内。
     let far_right_anchor = Rect::new(940.0, 120.0, 100.0, 32.0);
     let clamped_right = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 220.0)
+        .fixed_size(320.0, 220.0)
         .anchored(far_right_anchor)
         .resolve_card_rect(vp);
     assert!(clamped_right.origin.x >= 16.0 - 0.5);
@@ -1161,7 +1160,7 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
 
     let far_left_anchor = Rect::new(-40.0, 120.0, 80.0, 32.0);
     let clamped_left = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
-        .custom_size(320.0, 220.0)
+        .fixed_size(320.0, 220.0)
         .anchored(far_left_anchor)
         .resolve_card_rect(vp);
     assert!((clamped_left.origin.x - 16.0).abs() <= 0.5);
@@ -1494,4 +1493,351 @@ fn prompt_decision_store_and_registry_contract_integration() {
         .set_window_close_action(None)
         .expect("reset to ask");
     assert_eq!(restored.window_close_action(), None);
+}
+
+// ============================================================================
+// #1577 三档视口自适应高度几何契约（StandardAlertDialog & StandardModal）
+// ============================================================================
+
+#[test]
+fn alert_dialog_three_tier_viewport_adaptive_height_contract() {
+    const DLG_KEY: u64 = 0x1577_0001;
+    const DLG_CARD_KEY: u64 = 0x1577_0002;
+    const DLG_CONFIRM_KEY: u64 = 0x1577_0003;
+    const DLG_CANCEL_KEY: u64 = 0x1577_0004;
+
+    struct AdaptiveAlertState {
+        message: String,
+    }
+
+    struct AdaptiveAlertApp {
+        initial_message: String,
+    }
+
+    impl Application for AdaptiveAlertApp {
+        type State = AdaptiveAlertState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            AdaptiveAlertState {
+                message: self.initial_message.clone(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let dialog =
+                StandardAlertDialog::new(DLG_KEY, "Adaptive Alert", state.message.as_str())
+                    .card_key(DLG_CARD_KEY)
+                    .cancel_action(DLG_CANCEL_KEY, "Cancel")
+                    .confirm_action(DLG_CONFIRM_KEY, "Confirm");
+            ui.alert_dialog(dialog);
+        }
+    }
+
+    let body_scroll_key = unbound_app::mix_key(DLG_KEY, 5);
+    let tall_vp = Vec2::new(1920.0, 1080.0);
+    let short_vp = Vec2::new(1280.0, 360.0);
+
+    // 档位 1：短正文 + 高窗（1920×1080）紧贴内容，无留白拉扯，无滚动溢出。
+    let mut short_rt = AppRuntime::new(
+        AdaptiveAlertApp {
+            initial_message: "Proceed with this quick action?".to_owned(),
+        },
+        tall_vp,
+    );
+    let _ = short_rt.frame(1.0 / 60.0);
+    let _ = short_rt.frame(1.0 / 60.0);
+
+    let short_card = short_rt
+        .widget_rect(DLG_CARD_KEY)
+        .expect("short alert card must lay out");
+    assert!(
+        short_card.height() < 320.0,
+        "short alert dialog on 1920x1080 must hug content (< 320dp), got {}",
+        short_card.height()
+    );
+    assert!(
+        ((short_card.origin.y + short_card.max().y) * 0.5 - tall_vp.y * 0.5).abs() <= 1.0,
+        "short alert dialog must stay vertically centered, got {short_card:?}"
+    );
+    let short_scroll = short_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("short alert body adaptive scroll area must exist");
+    assert!(
+        short_scroll.content_size.y <= short_scroll.viewport.height() + 0.5,
+        "short alert body must not overflow: content={} viewport={}",
+        short_scroll.content_size.y,
+        short_scroll.viewport.height()
+    );
+
+    // 档位 2：长正文 + 高窗（1920×1080）突破原 520dp/600dp 限制自然伸展至安全区（vp_h - 32 = 1048dp）并激活滚动条。
+    let long_message = (0..80)
+        .map(|i| format!("Line {i:02}: Detailed diagnostic entry explaining why the operation requires review."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut long_tall_rt = AppRuntime::new(
+        AdaptiveAlertApp {
+            initial_message: long_message.clone(),
+        },
+        tall_vp,
+    );
+    let _ = long_tall_rt.frame(1.0 / 60.0);
+    let _ = long_tall_rt.frame(1.0 / 60.0);
+
+    let long_tall_card = long_tall_rt
+        .widget_rect(DLG_CARD_KEY)
+        .expect("long tall alert card must lay out");
+    let tall_safe_max = tall_vp.y - DIALOG_VIEWPORT_INSET;
+    assert!(
+        long_tall_card.height() > 600.0,
+        "long alert dialog on 1920x1080 must expand past 600dp (no 520dp cap), got {}",
+        long_tall_card.height()
+    );
+    assert!(
+        long_tall_card.height() <= tall_safe_max + 0.5,
+        "long alert dialog on 1920x1080 must stay within safe max {tall_safe_max}, got {}",
+        long_tall_card.height()
+    );
+    assert!(long_tall_card.origin.y >= 15.5 && long_tall_card.max().y <= tall_vp.y - 15.5);
+    let long_tall_scroll = long_tall_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("long tall alert body scroll area must exist");
+    assert!(
+        long_tall_scroll.content_size.y > long_tall_scroll.viewport.height() + 1.0,
+        "very long alert body on 1920x1080 must activate vertical scrolling: content={} viewport={}",
+        long_tall_scroll.content_size.y,
+        long_tall_scroll.viewport.height()
+    );
+
+    // 档位 3：长正文 + 矮窗（1280×360）严格钳制在安全区（328dp）内零溢出，并激活按需滚动。
+    let mut long_short_rt = AppRuntime::new(
+        AdaptiveAlertApp {
+            initial_message: long_message,
+        },
+        short_vp,
+    );
+    let _ = long_short_rt.frame(1.0 / 60.0);
+    let _ = long_short_rt.frame(1.0 / 60.0);
+
+    let long_short_card = long_short_rt
+        .widget_rect(DLG_CARD_KEY)
+        .expect("long short alert card must lay out");
+    let short_safe_max = short_vp.y - DIALOG_VIEWPORT_INSET;
+    assert!(
+        long_short_card.height() <= short_safe_max + 0.5,
+        "alert dialog on 1280x360 must clamp to <= {short_safe_max}, got {}",
+        long_short_card.height()
+    );
+    assert!(long_short_card.origin.y >= 15.5 && long_short_card.max().y <= short_vp.y - 15.5);
+    let long_short_scroll = long_short_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("long short alert body scroll area must exist");
+    assert!(
+        long_short_scroll.content_size.y > long_short_scroll.viewport.height() + 1.0,
+        "long alert body on 1280x360 must activate scrolling: content={} viewport={}",
+        long_short_scroll.content_size.y,
+        long_short_scroll.viewport.height()
+    );
+}
+
+#[test]
+fn modal_three_tier_viewport_adaptive_height_contract() {
+    const MDL_KEY: u64 = 0x1577_0101;
+    const MDL_CARD_KEY: u64 = 0x1577_0102;
+    const MDL_ITEM_BASE: u64 = 0x1577_0200;
+
+    struct AdaptiveModalState {
+        row_count: usize,
+    }
+
+    struct AdaptiveModalApp {
+        row_count: usize,
+    }
+
+    impl Application for AdaptiveModalApp {
+        type State = AdaptiveModalState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            AdaptiveModalState {
+                row_count: self.row_count,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_KEY, ModalSizePreset::Md)
+                .card_key(MDL_CARD_KEY)
+                .title("Adaptive Modal");
+            ui.modal(modal, |body| {
+                for idx in 0..state.row_count {
+                    let row_desc = RawNodeDesc::container()
+                        .row()
+                        .width(unbound_abi::Dim::percent(100.0))
+                        .height(unbound_abi::Dim::px(28.0));
+                    body.container(MDL_ITEM_BASE + idx as u64, row_desc, |row| {
+                        row.text_primary(
+                            MDL_ITEM_BASE + 10_000 + idx as u64,
+                            format!("Setting row {idx}"),
+                            14.0,
+                            400,
+                        );
+                    });
+                }
+            });
+        }
+    }
+
+    let body_scroll_key = unbound_app::mix_key(MDL_KEY, 6);
+    let tall_vp = Vec2::new(1920.0, 1080.0);
+    let short_vp = Vec2::new(1280.0, 360.0);
+
+    // 档位 1：短内容 + 高窗（1920×1080）紧贴内容且宽度保持 Md 预设 560dp，无滚动溢出。
+    let mut short_rt = AppRuntime::new(AdaptiveModalApp { row_count: 2 }, tall_vp);
+    let _ = short_rt.frame(1.0 / 60.0);
+    let _ = short_rt.frame(1.0 / 60.0);
+
+    let short_card = short_rt
+        .widget_rect(MDL_CARD_KEY)
+        .expect("short modal card must lay out");
+    assert!(
+        (short_card.width() - 560.0).abs() <= 0.5,
+        "Md modal width must match preset 560dp, got {}",
+        short_card.width()
+    );
+    assert!(
+        short_card.height() < 300.0,
+        "short Md modal on 1920x1080 must hug content (< 300dp), got {}",
+        short_card.height()
+    );
+    let short_scroll = short_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("short modal body adaptive scroll area must exist");
+    assert!(
+        short_scroll.content_size.y <= short_scroll.viewport.height() + 0.5,
+        "short modal body must not overflow: content={} viewport={}",
+        short_scroll.content_size.y,
+        short_scroll.viewport.height()
+    );
+
+    // 档位 2：长内容 + 高窗（1920×1080）突破 600dp 伸展至安全区上限（1048dp）并激活滚动条。
+    let mut long_tall_rt = AppRuntime::new(AdaptiveModalApp { row_count: 35 }, tall_vp);
+    let _ = long_tall_rt.frame(1.0 / 60.0);
+    let _ = long_tall_rt.frame(1.0 / 60.0);
+
+    let long_tall_card = long_tall_rt
+        .widget_rect(MDL_CARD_KEY)
+        .expect("long tall modal card must lay out");
+    let tall_safe_max = tall_vp.y - DIALOG_VIEWPORT_INSET;
+    assert!(
+        long_tall_card.height() > 600.0,
+        "long Md modal on 1920x1080 must expand past 600dp, got {}",
+        long_tall_card.height()
+    );
+    assert!(
+        long_tall_card.height() <= tall_safe_max + 0.5,
+        "long Md modal on 1920x1080 must stay within safe max {tall_safe_max}, got {}",
+        long_tall_card.height()
+    );
+    let long_tall_scroll = long_tall_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("long tall modal body scroll area must exist");
+    assert!(
+        long_tall_scroll.content_size.y > long_tall_scroll.viewport.height() + 1.0,
+        "long modal body on 1920x1080 must activate scrolling: content={} viewport={}",
+        long_tall_scroll.content_size.y,
+        long_tall_scroll.viewport.height()
+    );
+
+    // 档位 3：长内容 + 矮窗（1280×360）严格钳制在安全区（328dp）内不溢出并激活按需滚动。
+    let mut long_short_rt = AppRuntime::new(AdaptiveModalApp { row_count: 20 }, short_vp);
+    let _ = long_short_rt.frame(1.0 / 60.0);
+    let _ = long_short_rt.frame(1.0 / 60.0);
+
+    let long_short_card = long_short_rt
+        .widget_rect(MDL_CARD_KEY)
+        .expect("long short modal card must lay out");
+    let short_safe_max = short_vp.y - DIALOG_VIEWPORT_INSET;
+    assert!(
+        long_short_card.height() <= short_safe_max + 0.5,
+        "Md modal on 1280x360 must clamp to <= {short_safe_max}, got {}",
+        long_short_card.height()
+    );
+    assert!(long_short_card.origin.y >= 15.5 && long_short_card.max().y <= short_vp.y - 15.5);
+    let long_short_scroll = long_short_rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == body_scroll_key)
+        .expect("long short modal body scroll area must exist");
+    assert!(
+        long_short_scroll.content_size.y > long_short_scroll.viewport.height() + 1.0,
+        "long modal body on 1280x360 must activate scrolling: content={} viewport={}",
+        long_short_scroll.content_size.y,
+        long_short_scroll.viewport.height()
+    );
+}
+
+#[test]
+fn modal_with_width_full_and_docked_height_semantics() {
+    let vp = Vec2::new(1920.0, 1080.0);
+
+    // 1. with_width(640) 默认启用自适应高度，宽度为 640dp，最大高度受 vp_h - 32 钳制。
+    let custom_w = StandardModal::new(MODAL_KEY, ModalSizePreset::Md).with_width(640.0);
+    assert!(custom_w.uses_adaptive_height());
+    let custom_w_rect = custom_w.resolve_card_rect(vp);
+    assert!((custom_w_rect.width() - 640.0).abs() <= 0.5);
+    assert!((custom_w_rect.height() - (vp.y - DIALOG_VIEWPORT_INSET)).abs() <= 0.5);
+
+    // 2. Full 保持 92% × 90% 近全屏工作台语义，不启用自适应高度。
+    let full = StandardModal::new(MODAL_KEY, ModalSizePreset::Full);
+    assert!(!full.uses_adaptive_height());
+    let full_rect = full.resolve_card_rect(vp);
+    assert!((full_rect.width() - vp.x * 0.92).abs() <= 0.5);
+    assert!((full_rect.height() - vp.y * 0.90).abs() <= 0.5);
+
+    // 3. DockedLeft / DockedRight 在未显式指定 fixed_size 时保持全高拉满（vp_h - 32）。
+    let docked_left = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .placement(ModalPlacement::DockedLeft { margin: 16.0 });
+    assert!(!docked_left.uses_adaptive_height());
+    let left_rect = docked_left.resolve_card_rect(vp);
+    assert!((left_rect.width() - 420.0).abs() <= 0.5);
+    assert!((left_rect.height() - (vp.y - DIALOG_VIEWPORT_INSET)).abs() <= 0.5);
+
+    let docked_right = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm).docked_right(16.0);
+    assert!(!docked_right.uses_adaptive_height());
+    let right_rect = docked_right.resolve_card_rect(vp);
+    assert!((right_rect.width() - 420.0).abs() <= 0.5);
+    assert!((right_rect.height() - (vp.y - DIALOG_VIEWPORT_INSET)).abs() <= 0.5);
+
+    // 4. fixed_size(w, h) 显式固定宽高，不启用自适应高度。
+    let fixed = StandardModal::new(MODAL_KEY, ModalSizePreset::Md).fixed_size(480.0, 320.0);
+    assert!(!fixed.uses_adaptive_height());
+    let fixed_rect = fixed.resolve_card_rect(vp);
+    assert!((fixed_rect.width() - 480.0).abs() <= 0.5);
+    assert!((fixed_rect.height() - 320.0).abs() <= 0.5);
 }

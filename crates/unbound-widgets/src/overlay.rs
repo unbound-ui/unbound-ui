@@ -2,7 +2,7 @@
 //!
 //! 弹窗面临两个控件层其余部分没有的问题：
 //!
-//! 1. **绝不能超出窗口。** [`place_anchored_popup`] 与 [`place_tooltip_in_window`] 是纯几何方案：
+//! 1. **绝不能超出窗口。** [`place_adaptive_popup`] 与 [`place_tooltip_in_window`] 是纯几何方案：
 //!    优先选择请求方向，空间不足时自动翻转（含主轴翻转与正交轴回退），最后将浮层钳制回视口安全边距内。
 //! 2. **必须按正确顺序堆叠、关闭与清理。** [`OverlayStack`] 分配单调递增的排序键，
 //!    在按下 `Escape` 或点击外部时关闭顶层，并在同一帧内清除锚点已消失的条目——
@@ -122,101 +122,6 @@ pub struct PlacedPopup {
     pub chosen_placement: Placement,
     /// 弹窗边缘最靠近锚点的点，即箭头尖端位置。
     pub arrow_tip: Vec2,
-}
-
-/// 将弹窗放置在锚点旁，始终保持在视口内。
-///
-/// 返回的矩形不会大于视口：放不下的弹窗会先缩小再定位。
-/// 翻转与平移确保结果对边缘或近边缘锚点均满足 `Rule::ViewportContainment`。
-///
-/// 新调用方可将结果绑定为 [`PlacedPopup`] 以获取选定方向与箭头尖端。
-/// 仅需矩形的现有调用点仍可正常工作，因为实现了 `Rect: From<PlacedPopup>`：
-///
-/// ```
-/// # use unbound_math::{Rect, Vec2};
-/// # use unbound_widgets::overlay::{place_anchored_popup, Placement, PlacedPopup};
-/// let anchor = Rect::new(10.0, 10.0, 40.0, 20.0);
-/// let placed: PlacedPopup =
-///     place_anchored_popup(anchor, Vec2::new(80.0, 60.0), anchor, Placement::Bottom);
-/// assert_eq!(placed.chosen_placement, Placement::Bottom);
-/// ```
-#[must_use]
-pub fn place_anchored_popup<T: From<PlacedPopup>>(
-    anchor: Rect,
-    popup_size: Vec2,
-    viewport: Rect,
-    placement: Placement,
-) -> T {
-    T::from(place_anchored_popup_detailed(
-        anchor, popup_size, viewport, placement,
-    ))
-}
-
-/// [`place_anchored_popup`] 的详细形式。
-#[must_use]
-pub fn place_anchored_popup_detailed(
-    anchor: Rect,
-    popup_size: Vec2,
-    viewport: Rect,
-    placement: Placement,
-) -> PlacedPopup {
-    let width = popup_size.x.max(0.0).min(viewport.width().max(0.0));
-    let height = popup_size.y.max(0.0).min(viewport.height().max(0.0));
-
-    let mut chosen = placement;
-    let mut origin = candidate_origin(anchor, Vec2::new(width, height), placement, POPUP_GAP);
-
-    // 当首选方向溢出且对向方向放得下时翻转。
-    if placement.vertical() {
-        let overflows = if placement.below() {
-            origin.y + height > viewport.max().y
-        } else {
-            origin.y < viewport.origin.y
-        };
-        if overflows {
-            let flipped_y = if placement.below() {
-                anchor.origin.y - POPUP_GAP - height
-            } else {
-                anchor.max().y + POPUP_GAP
-            };
-            if flipped_y >= viewport.origin.y && flipped_y + height <= viewport.max().y {
-                origin.y = flipped_y;
-                chosen = placement.flip();
-            }
-        }
-    } else {
-        let overflows = if placement.right() {
-            origin.x + width > viewport.max().x
-        } else {
-            origin.x < viewport.origin.x
-        };
-        if overflows {
-            let flipped_x = if placement.right() {
-                anchor.origin.x - POPUP_GAP - width
-            } else {
-                anchor.max().x + POPUP_GAP
-            };
-            if flipped_x >= viewport.origin.x && flipped_x + width <= viewport.max().x {
-                origin.x = flipped_x;
-                chosen = placement.flip();
-            }
-        }
-    }
-
-    // 将剩余溢出部分移回视口内。
-    let max_x = (viewport.max().x - width).max(viewport.origin.x);
-    let max_y = (viewport.max().y - height).max(viewport.origin.y);
-    origin.x = origin.x.clamp(viewport.origin.x, max_x);
-    origin.y = origin.y.clamp(viewport.origin.y, max_y);
-
-    let rect = Rect::new(origin.x, origin.y, width, height);
-    let arrow_tip = compute_arrow_tip(anchor, rect, chosen);
-
-    PlacedPopup {
-        rect,
-        chosen_placement: chosen,
-        arrow_tip,
-    }
 }
 
 /// 将弹出层按窗口主轴可用空间自适应定位在锚点旁，始终约束在 `viewport` 内缩 `margin` 后的安全区域内。
@@ -920,7 +825,7 @@ impl AnchoredFlyoutStyle {
 /// 锚定亚克力浮层壳：统一封装锚定防越界定位、内边距内容区推导与亚克力底板 [`crate::OverlaySurface`] 构建。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct AnchoredFlyoutFrame {
-    /// 经 [`place_anchored_popup_detailed`] 或 [`place_adaptive_popup`] 计算后的防越界定位结果。
+    /// 经 [`place_adaptive_popup`] 计算后的防越界定位结果。
     pub placed: PlacedPopup,
     /// 扣除四边 `padding` 后的内部内容矩形（宽高下限均为 `0.0`，防止窄宽外框下内容区越界）。
     pub inner_rect: Rect,
@@ -938,7 +843,14 @@ impl AnchoredFlyoutFrame {
         placement: Placement,
         style: AnchoredFlyoutStyle,
     ) -> Self {
-        let placed = place_anchored_popup_detailed(anchor, desired_size, viewport, placement);
+        let placed = place_adaptive_popup(
+            anchor,
+            desired_size,
+            desired_size,
+            viewport,
+            placement,
+            0.0,
+        );
         Self::from_placed(placed, style)
     }
 
@@ -2410,12 +2322,10 @@ mod tests {
     #[test]
     fn a_popup_prefers_the_requested_side() {
         let anchor = Rect::new(100.0, 100.0, 120.0, 36.0);
-        let popup: Rect = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 160.0),
-            viewport(),
-            Placement::BottomStart,
-        );
+        let size = Vec2::new(200.0, 160.0);
+        let popup: Rect =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomStart, 0.0)
+                .into();
         assert_eq!(popup.origin.x, 100.0);
         assert_eq!(popup.origin.y, 140.0);
     }
@@ -2423,12 +2333,10 @@ mod tests {
     #[test]
     fn a_popup_flips_up_when_the_bottom_edge_has_no_room() {
         let anchor = Rect::new(100.0, 650.0, 120.0, 36.0);
-        let popup: Rect = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 160.0),
-            viewport(),
-            Placement::BottomStart,
-        );
+        let size = Vec2::new(200.0, 160.0);
+        let popup: Rect =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomStart, 0.0)
+                .into();
         assert!(popup.max().y <= anchor.origin.y, "{popup:?}");
         assert_contained(popup, viewport());
     }
@@ -2436,12 +2344,9 @@ mod tests {
     #[test]
     fn a_popup_flips_left_when_the_right_edge_has_no_room() {
         let anchor = Rect::new(1200.0, 100.0, 60.0, 30.0);
-        let popup: Rect = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 100.0),
-            viewport(),
-            Placement::RightStart,
-        );
+        let size = Vec2::new(200.0, 100.0);
+        let popup: Rect =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::RightStart, 0.0).into();
         assert!(popup.max().x <= anchor.origin.x);
         assert_contained(popup, viewport());
     }
@@ -2477,7 +2382,8 @@ mod tests {
         ];
         for anchor in anchors {
             for placement in placements {
-                let popup: Rect = place_anchored_popup(anchor, size, viewport(), placement);
+                let popup: Rect =
+                    place_adaptive_popup(anchor, size, size, viewport(), placement, 0.0).into();
                 assert_contained(popup, viewport());
                 let tip = place_tooltip_in_window(anchor, size, viewport(), placement, 6.0, 8.0);
                 assert_contained(tip.rect, viewport());
@@ -2499,21 +2405,14 @@ mod tests {
     #[test]
     fn the_centred_placements_centre_on_the_anchor() {
         let anchor = Rect::new(400.0, 300.0, 100.0, 40.0);
-        let below: PlacedPopup = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 100.0),
-            viewport(),
-            Placement::Bottom,
-        );
+        let size = Vec2::new(200.0, 100.0);
+        let below: PlacedPopup =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
         assert_eq!(below.rect.center().x, anchor.center().x);
         assert_eq!(below.rect.origin.y, anchor.max().y + POPUP_GAP);
 
-        let right: PlacedPopup = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 100.0),
-            viewport(),
-            Placement::Right,
-        );
+        let right: PlacedPopup =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::Right, 0.0);
         assert_eq!(right.rect.center().y, anchor.center().y);
         assert_eq!(right.rect.origin.x, anchor.max().x + POPUP_GAP);
     }
@@ -2521,12 +2420,9 @@ mod tests {
     #[test]
     fn a_flipped_popup_reports_the_chosen_side_and_an_arrow_tip_on_its_edge() {
         let anchor = Rect::new(100.0, 650.0, 120.0, 36.0);
-        let placed: PlacedPopup = place_anchored_popup(
-            anchor,
-            Vec2::new(200.0, 160.0),
-            viewport(),
-            Placement::Bottom,
-        );
+        let size = Vec2::new(200.0, 160.0);
+        let placed: PlacedPopup =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::Bottom, 0.0);
         assert_eq!(placed.chosen_placement, Placement::Top);
         // 箭头从弹窗底边向下指向锚点。
         assert_eq!(placed.arrow_tip.y, placed.rect.max().y);
@@ -2536,12 +2432,10 @@ mod tests {
     #[test]
     fn an_oversized_popup_is_shrunk_to_the_viewport() {
         let anchor = Rect::new(0.0, 0.0, 10.0, 10.0);
-        let popup: Rect = place_anchored_popup(
-            anchor,
-            Vec2::new(4000.0, 4000.0),
-            viewport(),
-            Placement::BottomStart,
-        );
+        let size = Vec2::new(4000.0, 4000.0);
+        let popup: Rect =
+            place_adaptive_popup(anchor, size, size, viewport(), Placement::BottomStart, 0.0)
+                .into();
         assert_eq!(popup, viewport());
     }
 

@@ -6,6 +6,7 @@
 mod a11y_full_pipeline;
 mod adr0061_framework_contract;
 mod animation_keepalive_regression;
+mod app_overlay_host_adaptive_contract;
 mod appearance_ledger;
 mod asset_pipeline;
 mod atomic_window_bounds;
