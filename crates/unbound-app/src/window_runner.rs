@@ -2207,7 +2207,13 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 触发单窗 GPU 设备恢复并在达到熔断阈值时上报非 Panic 运行期故障（ADR-0069）。
     fn recover_gpu_or_trip_breaker(&mut self, window: &NativeWindow, detail: &str) -> Flow {
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "single_window_device_lost");
+        let frame = self.runtime.frame_count();
+        log::error!("[unbound-app] Single-window GPU device lost (frame={frame}): {detail}");
+        crate::crash::record_breadcrumb(
+            frame,
+            "gpu_recovery",
+            format!("single_window_device_lost ({detail})"),
+        );
         if self.gpu_recovery_breaker.record_failure(Instant::now()) {
             let failures = self.gpu_recovery_breaker.consecutive_failures();
             let _ = crate::crash::report_runtime_fault(
@@ -2215,18 +2221,18 @@ impl<A: Application> WindowedRunner<A> {
                     consecutive_failures: failures,
                 },
                 format!("GPU device lost {failures} consecutive times; halting recovery."),
-                detail,
+                format!("{detail} | frame={frame}"),
             );
             return Flow::Exit;
         }
-        if let Err(unrecoverable) = self.recover_gpu(window) {
+        if let Err((summary, unrecoverable_detail)) = self.recover_gpu(window) {
             let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
             let _ = crate::crash::report_runtime_fault(
                 crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
                     consecutive_failures: failures,
                 },
-                format!("Unrecoverable GPU device lost: {unrecoverable}"),
-                unrecoverable,
+                summary,
+                format!("{unrecoverable_detail} | origin: {detail} frame={frame}"),
             );
             return Flow::Exit;
         }
@@ -2273,7 +2279,7 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime.request_full_rebuild();
     }
 
-    fn recover_gpu(&mut self, window: &NativeWindow) -> Result<(), String> {
+    fn recover_gpu(&mut self, window: &NativeWindow) -> Result<(), (String, String)> {
         let _heartbeat_guard =
             unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
         self.devtools_window_pending = false;
@@ -2322,18 +2328,17 @@ impl<A: Application> WindowedRunner<A> {
         }
 
         if crate::multi_window::detect_rtss_vulkan_layer_loaded() {
-            let msg = format!(
-                "Detected {} during VK_ERROR_DEVICE_LOST recovery; refusing vkCreateDevice.",
-                crate::multi_window::RTSS_VULKAN_LAYER_MODULE
-            );
-            eprintln!("[unbound-app] {msg}");
-            return Err(msg);
+            let frame = self.runtime.frame_count();
+            let (summary, detail) = crate::multi_window::rtss_recovery_abort_messages(None);
+            log::error!("[unbound-app] {summary} ({detail})");
+            crate::crash::record_breadcrumb(frame, "gpu_recovery", "abort_rtss_layer_conflict");
+            return Err((summary, detail));
         }
 
         let instance_extensions = match window_instance_extensions(window) {
             Ok(extensions) => extensions,
             Err(error) => {
-                eprintln!("[unbound-app] GPU recovery cannot continue: {error}");
+                log::error!("[unbound-app] GPU recovery cannot continue: {error}");
                 return Ok(());
             }
         };
@@ -2396,7 +2401,16 @@ impl<A: Application> WindowedRunner<A> {
 
         match recovered {
             Ok(((mut renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
-                eprintln!("[unbound-app] GPU recovered successfully after {attempts} attempt(s).");
+                log::warn!("[unbound-app] GPU recovered successfully after {attempts} attempt(s).");
+                crate::multi_window::record_gpu_runtime_metadata(
+                    renderer.gpu.device_name(),
+                    crate::multi_window::detect_rtss_vulkan_layer_loaded(),
+                );
+                crate::crash::record_breadcrumb(
+                    self.runtime.frame_count(),
+                    "gpu_recovery",
+                    "single_window_recovered",
+                );
                 renderer.demote_video_upload_to_async_staging();
                 let video_tier = renderer.video_upload_capabilities().active_tier;
                 self.runtime
@@ -2425,7 +2439,7 @@ impl<A: Application> WindowedRunner<A> {
                 window.request_redraw();
             }
             Err(e) => {
-                eprintln!("[unbound-app] GPU recovery failed: {e:?}");
+                log::error!("[unbound-app] GPU recovery failed: {e:?}");
             }
         }
         Ok(())
@@ -2747,6 +2761,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
             }
         };
+        crate::multi_window::record_gpu_runtime_metadata(
+            gpu.device_name(),
+            crate::multi_window::detect_rtss_vulkan_layer_loaded(),
+        );
         self.startup_trace
             .set_pipeline_cache_hit(gpu.pipeline_cache_hit());
         self.startup_trace

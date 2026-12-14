@@ -254,9 +254,9 @@ pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
     MAX_CRASH_BREADCRUMBS, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind,
-    RuntimeFaultReport, RuntimeMetadata, clear_breadcrumbs, install_panic_hook,
-    install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs, record_breadcrumb,
-    report_runtime_fault, runtime_metadata, set_runtime_metadata,
+    RuntimeFaultReport, RuntimeMetadata, build_gpu_runtime_metadata, clear_breadcrumbs,
+    install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs,
+    record_breadcrumb, report_runtime_fault, runtime_metadata, set_runtime_metadata,
 };
 pub use floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, FloatingHost, FloatingHostState,
@@ -319,12 +319,6 @@ pub use persistence::{
     PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     clamp_popup_size_to_bounds,
 };
-pub use resizable_popup::{
-    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
-    compute_resized_size,
-};
 pub use render_capture_store::{
     ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
     DEFAULT_CAPTURE_TIMEOUT_MS, DEFAULT_TTL_SECS, MAX_BYTES as RENDER_CAPTURE_MAX_BYTES,
@@ -332,6 +326,12 @@ pub use render_capture_store::{
     RenderCaptureError, RenderCaptureRequest, RenderCaptureStore, StoredRenderCapture,
     WindowRenderability, default_private_capture_dir, default_private_vram_export_dir,
     is_include_devtools_allowed,
+};
+pub use resizable_popup::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    compute_resized_size,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
@@ -16370,7 +16370,7 @@ pub struct AppRuntime<A: Application> {
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
     spinner_phase: f32,
     scroll_persistence: ScrollPersistenceManager,
-    /// 共享弹窗拖拽缩放会话引擎（ADR-0116：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
+    /// 共享弹窗拖拽缩放会话引擎（ADR-0118：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
     popup_resize_session: PopupResizeSession,
     /// 本帧声明的可缩放标准模态框元数据表（每帧重建前清空）。
     registered_resizable_modals: Vec<dialogs::RegisteredResizableModal>,
@@ -17822,10 +17822,16 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(prim) = self.collector.primitives.get_mut(prim_idx) {
                     prim.size = [0.0; 2];
                 }
-                let _ = renderer.unbind_vram_preview();
+                let _ = renderer.wait_all_in_flight_and_unbind_preview();
             }
         }
         false
+    }
+
+    /// 返回当前窗口运行时已完成的 UI 帧序号（供崩溃面包屑与 GPU 恢复诊断记录真实帧号）。
+    #[must_use]
+    pub const fn frame_count(&self) -> u64 {
+        self.frame_count
     }
 
     /// 独立窗口模式下解析当前帧 VRAM 预览绑定目标的宿主 `vk::ImageView` 与代次校验。

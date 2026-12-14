@@ -326,6 +326,20 @@ pub fn clear_breadcrumbs() {
     ring.clear();
 }
 
+/// 基于渲染后端、图形适配器名称与 RTSS 隐式层加载状态构造 [`RuntimeMetadata`]。
+#[must_use]
+pub fn build_gpu_runtime_metadata(
+    gpu_backend: impl Into<String>,
+    gpu_adapter: impl Into<String>,
+    rtss_layer_loaded: bool,
+) -> RuntimeMetadata {
+    RuntimeMetadata {
+        gpu_backend: Some(gpu_backend.into()),
+        gpu_adapter: Some(gpu_adapter.into()),
+        extra: Some(format!("rtss_layer_loaded={rtss_layer_loaded}")),
+    }
+}
+
 /// 更新运行期环境与 GPU 元数据摘要。
 pub fn set_runtime_metadata(metadata: RuntimeMetadata) {
     let mut guard = runtime_meta_store()
@@ -1063,5 +1077,40 @@ mod tests {
             boundary_key: 0xDEAD_BEEF,
         };
         assert_eq!(kind.label(), "ViewPanic");
+    }
+
+    #[test]
+    fn build_gpu_runtime_metadata_populates_backend_adapter_and_rtss_flag() {
+        let meta = build_gpu_runtime_metadata("Vulkan", "NVIDIA GeForce RTX 5070", true);
+        assert_eq!(meta.gpu_backend.as_deref(), Some("Vulkan"));
+        assert_eq!(meta.gpu_adapter.as_deref(), Some("NVIDIA GeForce RTX 5070"));
+        assert_eq!(meta.extra.as_deref(), Some("rtss_layer_loaded=true"));
+
+        let report = RuntimeFaultReport {
+            app_name: "unbound-showcase".to_string(),
+            app_version: "0.1.0".to_string(),
+            framework_version: "0.1.0".to_string(),
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            thread_name: "main".to_string(),
+            fault_kind: RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                consecutive_failures: 1,
+            },
+            summary: "RTSS conflict".to_string(),
+            detail: "VK_ERROR_DEVICE_LOST".to_string(),
+            timestamp_unix_secs: 1_700_000_000,
+            runtime: meta,
+            breadcrumbs: Vec::new(),
+            issue_url: None,
+        };
+        let md = report.to_markdown();
+        assert!(md.contains("- **GPU Backend**: Vulkan"));
+        assert!(md.contains("- **GPU Adapter**: NVIDIA GeForce RTX 5070"));
+        assert!(md.contains("- **Mode**: rtss_layer_loaded=true"));
+        assert!(!md.contains("- **GPU Backend**: unknown"));
+        assert!(!md.contains("- **GPU Adapter**: unknown"));
+
+        let clean = build_gpu_runtime_metadata("Vulkan", "AMD Radeon RX 7900", false);
+        assert_eq!(clean.extra.as_deref(), Some("rtss_layer_loaded=false"));
     }
 }

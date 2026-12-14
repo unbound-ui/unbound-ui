@@ -387,13 +387,20 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             needs_redraw = true;
                         }
                         Err(error) => {
-                            eprintln!(
-                                "[unbound-app] Could not upload external texture {handle:?} ({width}x{height}): {error:?}"
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not upload external texture {handle:?} ({width}x{height}): {error:?}"
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not upload external texture {handle:?} ({width}x{height}): {error:?}"
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                             needs_redraw = true;
@@ -416,13 +423,20 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                     };
                     if cur_w == width && cur_h == height {
                         if let Err(error) = renderer.update_external_rgba8(slot, &rgba) {
-                            eprintln!(
-                                "[unbound-app] Could not update external texture {handle:?} (slot {slot}): {error:?}"
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not update external texture {handle:?} (slot {slot}): {error:?}"
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not update external texture {handle:?} (slot {slot}): {error:?}"
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                         }
@@ -453,14 +467,21 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                     .commit_external_texture_slot(handle, Ok(new_slot));
                             }
                             Err(error) => {
-                                eprintln!(
-                                    "[unbound-app] Could not re-upload resized external texture {handle:?} ({width}x{height}): {error:?}"
-                                );
+                                let lost = is_device_lost(&error);
+                                if lost {
+                                    log::error!(
+                                        "[unbound-app] Could not re-upload resized external texture {handle:?} ({width}x{height}): {error:?}"
+                                    );
+                                } else {
+                                    log::warn!(
+                                        "[unbound-app] Could not re-upload resized external texture {handle:?} ({width}x{height}): {error:?}"
+                                    );
+                                }
                                 self.runtime.asset_hub_mut().commit_external_texture_slot(
                                     handle,
                                     Err(format!("{error:?}")),
                                 );
-                                if is_device_lost(&error) {
+                                if lost {
                                     return true;
                                 }
                             }
@@ -552,14 +573,24 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             needs_redraw = true;
                         }
                         Err(error) => {
-                            eprintln!(
-                                "[unbound-app] Could not upload managed external texture {handle:?} ({}x{}): {error:?}",
-                                desc.width, desc.height
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not upload managed external texture {handle:?} ({}x{}): {error:?}",
+                                    desc.width,
+                                    desc.height
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not upload managed external texture {handle:?} ({}x{}): {error:?}",
+                                    desc.width,
+                                    desc.height
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                             needs_redraw = true;
@@ -585,13 +616,20 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             });
                     if same_layout {
                         if let Err(error) = renderer.update_external_texture(slot, &data) {
-                            eprintln!(
-                                "[unbound-app] Could not update managed external texture {handle:?} (slot {slot}): {error:?}"
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not update managed external texture {handle:?} (slot {slot}): {error:?}"
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not update managed external texture {handle:?} (slot {slot}): {error:?}"
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                         }
@@ -626,15 +664,25 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                     .commit_external_texture_slot(handle, Ok(new_slot));
                             }
                             Err(error) => {
-                                eprintln!(
-                                    "[unbound-app] Could not re-upload resized managed external texture {handle:?} ({}x{}): {error:?}",
-                                    desc.width, desc.height
-                                );
+                                let lost = is_device_lost(&error);
+                                if lost {
+                                    log::error!(
+                                        "[unbound-app] Could not re-upload resized managed external texture {handle:?} ({}x{}): {error:?}",
+                                        desc.width,
+                                        desc.height
+                                    );
+                                } else {
+                                    log::warn!(
+                                        "[unbound-app] Could not re-upload resized managed external texture {handle:?} ({}x{}): {error:?}",
+                                        desc.width,
+                                        desc.height
+                                    );
+                                }
                                 self.runtime.asset_hub_mut().commit_external_texture_slot(
                                     handle,
                                     Err(format!("{error:?}")),
                                 );
-                                if is_device_lost(&error) {
+                                if lost {
                                     return true;
                                 }
                             }
@@ -663,14 +711,24 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             needs_redraw = true;
                         }
                         Err(error) => {
-                            eprintln!(
-                                "[unbound-app] Could not import Win32 external texture {handle:?} ({}x{}): {error:?}",
-                                desc.width, desc.height
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not import Win32 external texture {handle:?} ({}x{}): {error:?}",
+                                    desc.width,
+                                    desc.height
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not import Win32 external texture {handle:?} ({}x{}): {error:?}",
+                                    desc.width,
+                                    desc.height
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                             needs_redraw = true;
@@ -713,13 +771,20 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             needs_redraw = true;
                         }
                         Err(error) => {
-                            eprintln!(
-                                "[unbound-app] Could not register external texture view {handle:?} ({width}x{height}): {error:?}"
-                            );
+                            let lost = is_device_lost(&error);
+                            if lost {
+                                log::error!(
+                                    "[unbound-app] Could not register external texture view {handle:?} ({width}x{height}): {error:?}"
+                                );
+                            } else {
+                                log::warn!(
+                                    "[unbound-app] Could not register external texture view {handle:?} ({width}x{height}): {error:?}"
+                                );
+                            }
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
-                            if is_device_lost(&error) {
+                            if lost {
                                 return true;
                             }
                             needs_redraw = true;
@@ -908,11 +973,20 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         }
                     }
                     Err(error) => {
-                        eprintln!(
-                            "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
-                            frame.width, frame.height
-                        );
                         let lost = is_device_lost(&error);
+                        if lost {
+                            log::error!(
+                                "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
+                                frame.width,
+                                frame.height
+                            );
+                        } else {
+                            log::warn!(
+                                "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
+                                frame.width,
+                                frame.height
+                            );
+                        }
                         let stale_slot = self
                             .runtime
                             .asset_hub_mut()
@@ -1030,13 +1104,17 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 entry.render_scale,
                 entry.physical_size,
             ) {
-                eprintln!(
+                if is_device_lost(&error) {
+                    log::error!(
+                        "[unbound-app] Could not sync 3D viewport target {:?}: {error:?}",
+                        entry.viewport_id
+                    );
+                    return true;
+                }
+                log::warn!(
                     "[unbound-app] Could not sync 3D viewport target {:?}: {error:?}",
                     entry.viewport_id
                 );
-                if is_device_lost(&error) {
-                    return true;
-                }
             }
             let committed = renderer.viewport_bindless_slot(entry.viewport_id);
             if self.runtime.viewport_slot(entry.viewport_id) != committed {
@@ -1056,12 +1134,15 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
             if let Err(error) =
                 renderer.sync_viewport_layout(id, unbound_math::Rect::ZERO, 1.0, None)
             {
-                eprintln!(
-                    "[unbound-app] Could not pause inactive 3D viewport target {id:?}: {error:?}"
-                );
                 if is_device_lost(&error) {
+                    log::error!(
+                        "[unbound-app] Could not pause inactive 3D viewport target {id:?}: {error:?}"
+                    );
                     return true;
                 }
+                log::warn!(
+                    "[unbound-app] Could not pause inactive 3D viewport target {id:?}: {error:?}"
+                );
             }
         }
         let dispatches = renderer.take_viewport_pass_dispatches();
@@ -1531,14 +1612,21 @@ pub(crate) fn apply_viewport_pass_ops<A: Application>(
                         });
                     }
                     Err(error) => {
-                        eprintln!(
-                            "[unbound-app] Could not register dynamic 3D viewport pass {actual_id:?}: {error:?}"
-                        );
+                        let lost = is_device_lost(&error);
+                        if lost {
+                            log::error!(
+                                "[unbound-app] Could not register dynamic 3D viewport pass {actual_id:?}: {error:?}"
+                            );
+                        } else {
+                            log::warn!(
+                                "[unbound-app] Could not register dynamic 3D viewport pass {actual_id:?}: {error:?}"
+                            );
+                        }
                         factories.push(RegisteredViewportPassFactory {
                             id: Some(actual_id),
                             factory: Box::new(move || factory()),
                         });
-                        if is_device_lost(&error) {
+                        if lost {
                             return (true, slot_changed);
                         }
                     }
@@ -1551,12 +1639,15 @@ pub(crate) fn apply_viewport_pass_ops<A: Application>(
                 }
                 runtime.commit_viewport_slot(id, None);
                 if let Err(error) = renderer.unregister_viewport_pass(id) {
-                    eprintln!(
-                        "[unbound-app] Could not unregister dynamic 3D viewport pass {id:?}: {error:?}"
-                    );
                     if is_device_lost(&error) {
+                        log::error!(
+                            "[unbound-app] Could not unregister dynamic 3D viewport pass {id:?}: {error:?}"
+                        );
                         return (true, slot_changed);
                     }
+                    log::warn!(
+                        "[unbound-app] Could not unregister dynamic 3D viewport pass {id:?}: {error:?}"
+                    );
                 }
             }
         }
