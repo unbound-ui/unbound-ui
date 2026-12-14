@@ -739,27 +739,54 @@ where
     /// # Errors
     /// 当图集页容量耗尽且无任何可淘汰驻留条目时返回 [`GpuError::Allocation`]。
     pub fn allocate_or_evict(&mut self, key: K) -> Result<TileAllocOutcome<K>, GpuError> {
-        let seq = self.next_lru_seq();
+        self.allocate_or_evict_matching_page(key, |_| true)
+    }
 
-        // 1. 已驻留：原地复用并刷新 LRU。
-        if let Some(entry) = self.resident.get_mut(&key) {
-            entry.last_used_frame = self.current_frame;
-            entry.lru_seq = seq;
+    /// 仅在满足 `page_allowed` 谓词的图集页（或新创建的页）上分配或按 LRU 淘汰瓦片。
+    ///
+    /// 若 `key` 已驻留但所在页不满足 `page_allowed`，或所有既有页均不满足条件且已达 `max_pages`
+    /// 上限，则直接返回 [`GpuError::InvalidArgument`]，不产生脏淘汰与僵尸槽位。
+    ///
+    /// # Errors
+    /// 当目标页不满足约束返回 [`GpuError::InvalidArgument`]，容量耗尽时返回 [`GpuError::Allocation`]。
+    pub fn allocate_or_evict_matching_page<F>(
+        &mut self,
+        key: K,
+        mut page_allowed: F,
+    ) -> Result<TileAllocOutcome<K>, GpuError>
+    where
+        F: FnMut(u32) -> bool,
+    {
+        // 1. 已驻留：先校验所在页是否满足谓词，避免在不兼容页上误触 LRU 或破坏状态。
+        if let Some(entry) = self.resident.get(&key) {
+            if !page_allowed(entry.location.page_id) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas page {} does not satisfy allocation filter",
+                    entry.location.page_id
+                )));
+            }
+            let location = entry.location;
+            let seq = self.next_lru_seq();
+            if let Some(entry_mut) = self.resident.get_mut(&key) {
+                entry_mut.last_used_frame = self.current_frame;
+                entry_mut.lru_seq = seq;
+            }
             return Ok(TileAllocOutcome {
-                location: entry.location,
+                location,
                 created_page: false,
                 evicted: None,
             });
         }
 
+        let seq = self.next_lru_seq();
         let cells_per_page = self.layout.cells_per_page();
 
-        // 2. 优先在已有占用且尚未满的活跃页分配，避免无谓激活冷页；
-        //    若不存在，再复用尚未回收的空冷页（按 page_id 升序保持确定性）。
+        // 2. 优先在满足谓词且已有占用但尚未满的活跃页分配，避免无谓激活冷页；
+        //    若不存在，再复用满足谓词的空冷页（按 page_id 升序保持确定性）。
         let mut partial_page: Option<u32> = None;
         let mut empty_page: Option<u32> = None;
         for (&page_id, page) in &self.pages {
-            if page.occupied_count < cells_per_page {
+            if page.occupied_count < cells_per_page && page_allowed(page_id) {
                 if page.occupied_count > 0 {
                     if partial_page.is_none_or(|best| page_id < best) {
                         partial_page = Some(page_id);
@@ -797,7 +824,7 @@ where
             });
         }
 
-        // 3. 所有现有页均满，若尚未达到 max_pages 上限则创建新页。
+        // 3. 所有满足条件的现有页均满（或无满足条件的现有页），若尚未达到 max_pages 上限则创建新页。
         if self.pages.len() < self.max_pages {
             let page_id = self.allocate_page_id()?;
             let mut page = TilePageState::new(cells_per_page);
@@ -826,14 +853,22 @@ where
             });
         }
 
-        // 4. 满页达到上限：找出最久未使用的驻留瓦片并原地接管其物理格。
+        // 4. 达到 max_pages 上限：仅在满足谓词的页中找出最久未使用的驻留瓦片并原地接管其物理格。
+        if self.resident.is_empty() {
+            return Err(GpuError::Allocation(
+                "tile atlas full with no evictable resident entry".into(),
+            ));
+        }
         let victim_key = self
             .resident
             .iter()
+            .filter(|(_, entry)| page_allowed(entry.location.page_id))
             .min_by_key(|(_, entry)| (entry.last_used_frame, entry.lru_seq))
             .map(|(&k, _)| k)
             .ok_or_else(|| {
-                GpuError::Allocation("tile atlas full with no evictable resident entry".into())
+                GpuError::InvalidArgument(
+                    "no eligible tile atlas page available for allocation".into(),
+                )
             })?;
         let victim_entry = self
             .resident

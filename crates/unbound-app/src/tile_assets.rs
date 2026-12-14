@@ -974,13 +974,20 @@ impl TileAtlasPool {
         let handle = TileAtlasHandle(self.next_handle_id);
         self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
 
-        let outcome = self.allocator.allocate_or_evict(handle)?;
+        let page_storage_enabled = &self.page_storage_enabled;
+        let pending_ops = &self.pending_ops;
+        let outcome = self
+            .allocator
+            .allocate_or_evict_matching_page(handle, |pid| {
+                Self::page_accepts_external_blit_ref(page_storage_enabled, pending_ops, pid)
+            })?;
         self.apply_alloc_outcome_for_external_blit(
             handle,
             content_width,
             content_height,
             outcome,
             source,
+            false,
         )?;
         Ok(handle)
     }
@@ -1016,14 +1023,39 @@ impl TileAtlasPool {
             }
         };
 
-        let outcome = self.allocator.allocate_or_evict(handle)?;
+        let was_allocated_before = self.allocator.locate(&handle).is_some();
+        let page_storage_enabled = &self.page_storage_enabled;
+        let pending_ops = &self.pending_ops;
+        let outcome = self
+            .allocator
+            .allocate_or_evict_matching_page(handle, |pid| {
+                Self::page_accepts_external_blit_ref(page_storage_enabled, pending_ops, pid)
+            })?;
         self.apply_alloc_outcome_for_external_blit(
             handle,
             content_width,
             content_height,
             outcome,
             source,
+            was_allocated_before,
         )
+    }
+
+    /// 判断指定页是否已启用 `STORAGE_BIT`，或仍在同帧 `pending_ops` 中等待创建（可原地升级）。
+    fn page_accepts_external_blit_ref(
+        page_storage_enabled: &FxHashMap<u32, bool>,
+        pending_ops: &[TileAtlasOp],
+        page_id: u32,
+    ) -> bool {
+        if page_storage_enabled.get(&page_id).copied().unwrap_or(false) {
+            return true;
+        }
+        pending_ops.iter().any(|op| {
+            matches!(
+                op,
+                TileAtlasOp::CreatePage { page_id: pid, .. } if *pid == page_id
+            )
+        })
     }
 
     /// 入队显式驱逐外部共享显存缓存键的操作，供窗口运行器在帧初转发给 GPU 渲染器。
@@ -1043,6 +1075,7 @@ impl TileAtlasPool {
         content_height: u32,
         outcome: unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>,
         source: ExternalImageDesc,
+        was_allocated_before: bool,
     ) -> Result<(), GpuError> {
         let layout = self.allocator.layout();
         if outcome.created_page {
@@ -1067,7 +1100,7 @@ impl TileAtlasPool {
             .unwrap_or(false)
         {
             // 若该页仍在同帧待创建队列中尚未提交至 GPU，则原地升级为启用 STORAGE_BIT；
-            // 否则拒绝向已创建的非 Blit 普通采样页发起计算着色器外部 Blit。
+            // 否则拒绝向已创建的非 Blit 普通采样页发起计算着色器外部 Blit，并同步清理分配器与淘汰状态。
             let mut upgraded_pending = false;
             for op in &mut self.pending_ops {
                 if let TileAtlasOp::CreatePage {
@@ -1086,7 +1119,10 @@ impl TileAtlasPool {
                 self.page_storage_enabled
                     .insert(outcome.location.page_id, true);
             } else {
-                if outcome.evicted.is_none() && !self.entries.contains_key(&handle) {
+                if let Some(evicted_owner) = outcome.evicted {
+                    self.mark_owner_evicted(evicted_owner);
+                }
+                if !was_allocated_before {
                     let _ = self.allocator.release(&handle);
                 }
                 return Err(GpuError::InvalidArgument(format!(
@@ -2173,5 +2209,142 @@ mod tests {
                 .validate_sampling_filter(resolved_std.halo_uv, ExternalTextureFilter::Lanczos3)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn external_blit_rejects_committed_non_storage_page_without_dirty_eviction_or_zombie_slots() {
+        let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
+        // 预算仅允许 1 页，且每页仅 1 格，强制触发淘汰/拒绝边界。
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes(), 60);
+
+        // 先通过 CPU 上传创建并提交（排空 pending_ops）非 STORAGE_BIT 页。
+        let h0 = pool
+            .upload_tile(vec![0x11u8; layout.cell_byte_len()])
+            .expect("cpu tile h0");
+        let ops = pool.take_ops();
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            TileAtlasOp::CreatePage {
+                page_id: 0,
+                enable_storage: false,
+                ..
+            }
+        )));
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert_eq!(pool.allocator.resident_count(), 1);
+
+        let ext_desc = ExternalImageDesc::from_format(
+            64,
+            64,
+            unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+            42,
+            64 * 64 * 4,
+        )
+        .with_heap_cache_key(0x1701);
+
+        // 1. 新句柄发起外部 Blit：唯一已提交页无 STORAGE_BIT，必须拒绝且不得脏淘汰 h0 或残留僵尸槽位。
+        let err = pool
+            .blit_tile_from_external(ext_desc)
+            .expect_err("must reject external blit when only non-storage page exists");
+        assert!(matches!(err, GpuError::InvalidArgument(_)));
+        assert!(matches!(
+            pool.state(h0),
+            Some(TileAtlasEntryState::Ready { page_id: 0, .. })
+        ));
+        assert!(pool.resolve(h0).is_some());
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert_eq!(pool.allocator.resident_count(), 1);
+        assert!(pool.take_ops().is_empty());
+
+        // 2. 已驻留于非 STORAGE_BIT 页的句柄调 update_tile_from_external：必须拒绝且保持原驻留完好。
+        let err_resident = pool
+            .update_tile_from_external(h0, ext_desc)
+            .expect_err("must reject external update on committed non-storage page");
+        assert!(matches!(err_resident, GpuError::InvalidArgument(_)));
+        assert!(matches!(
+            pool.state(h0),
+            Some(TileAtlasEntryState::Ready { page_id: 0, .. })
+        ));
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert_eq!(pool.allocator.resident_count(), 1);
+
+        // 3. 制造已淘汰句柄 h0（由 CPU 上传 h1 挤出），再对已 Evicted 句柄调 update_tile_from_external：
+        //    必须拒绝且不得脏淘汰 h1 或在分配器中残留僵尸槽位。
+        let h1 = pool
+            .upload_tile(vec![0x22u8; layout.cell_byte_len()])
+            .expect("cpu tile h1 evicts h0");
+        let _ = pool.take_ops();
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+        assert!(matches!(
+            pool.state(h1),
+            Some(TileAtlasEntryState::Ready { page_id: 0, .. })
+        ));
+        assert_eq!(pool.allocator.resident_count(), 1);
+
+        let err_evicted = pool.update_tile_from_external(h0, ext_desc).expect_err(
+            "must reject external update for evicted handle when no storage page exists",
+        );
+        assert!(matches!(err_evicted, GpuError::InvalidArgument(_)));
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+        assert!(matches!(
+            pool.state(h1),
+            Some(TileAtlasEntryState::Ready { page_id: 0, .. })
+        ));
+        assert!(pool.resolve(h1).is_some());
+        assert_eq!(pool.resident_tile_count(), 1);
+        assert_eq!(pool.allocator.resident_count(), 1);
+        assert!(pool.take_ops().is_empty());
+    }
+
+    #[test]
+    fn external_blit_routes_to_dedicated_storage_page_when_budget_allows() {
+        let layout = TileAtlasLayout::custom(64, 0, 2).expect("2x2 tile layout");
+        // 允许 2 页：page 0 已提交为非 STORAGE_BIT 采样页（仍有空槽），外部 Blit 应自动开新页 page 1。
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 60);
+
+        let h_cpu = pool
+            .upload_tile(vec![0x33u8; layout.cell_byte_len()])
+            .expect("cpu tile");
+        let _ = pool.take_ops();
+        assert_eq!(pool.page_count(), 1);
+
+        let ext_desc = ExternalImageDesc::from_format(
+            64,
+            64,
+            unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+            77,
+            64 * 64 * 4,
+        )
+        .with_heap_cache_key(0x1702);
+
+        let h_ext = pool
+            .blit_tile_from_external(ext_desc)
+            .expect("external blit allocates dedicated storage page");
+        let ops = pool.take_ops();
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            TileAtlasOp::CreatePage {
+                page_id: 1,
+                enable_storage: true,
+                ..
+            }
+        )));
+        assert_eq!(pool.page_count(), 2);
+        assert!(matches!(
+            pool.state(h_cpu),
+            Some(TileAtlasEntryState::Ready { page_id: 0, .. })
+        ));
+        assert!(matches!(
+            pool.state(h_ext),
+            Some(TileAtlasEntryState::Ready { page_id: 1, .. })
+        ));
+        assert_ne!(
+            pool.resolve(h_cpu).map(|r| r.bindless_slot),
+            pool.resolve(h_ext).map(|r| r.bindless_slot)
+        );
+        assert_eq!(pool.resident_tile_count(), 2);
+        assert_eq!(pool.allocator.resident_count(), 2);
     }
 }
