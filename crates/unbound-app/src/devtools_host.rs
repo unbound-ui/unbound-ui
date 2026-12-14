@@ -4128,9 +4128,16 @@ impl<A: Application> AppRuntime<A> {
                 let pressed = *state == unbound_platform::ButtonState::Pressed;
                 let mods = self.devtools_undocked_modifiers;
                 let app_key = translate_platform_key_for_devtools(key);
-                if pressed {
-                    let no_mods = !mods.ctrl && !mods.shift && !mods.alt && !mods.meta;
-                    if no_mods && matches!(app_key, AppKey::F(12)) {
+                if pressed && self.devtools_policy.allows_hotkeys() {
+                    let matched = self.match_devtools_shortcut_commands(
+                        app_key,
+                        mods,
+                        &[unbound_input::commands::builtin_contexts::DEVTOOLS],
+                    );
+                    if matched
+                        .iter()
+                        .any(|id| id.as_str() == unbound_input::builtin_commands::DEVTOOLS_TOGGLE)
+                    {
                         self.inspector.close();
                         self.cleanup_devtools_on_close();
                         self.ctx.devtools_open = false;

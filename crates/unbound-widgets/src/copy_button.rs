@@ -923,6 +923,12 @@ pub fn emit_read_only_input(
         focus_visual,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
+    }
 
     if desc.show_copy_button && !state.disabled {
         let copy_id = read_only_copy_node(node);

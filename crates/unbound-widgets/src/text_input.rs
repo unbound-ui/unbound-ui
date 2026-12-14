@@ -1589,6 +1589,13 @@ pub fn emit_text_input(
         text_input_mode,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
+    }
     if desc.clearable && !edit.text().is_empty() && !state.disabled && !desc.read_only {
         let clear_key = clear_button_node(node);
         let clear_rect = desc.clear_rect();

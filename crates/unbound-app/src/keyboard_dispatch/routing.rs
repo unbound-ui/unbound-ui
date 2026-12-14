@@ -116,9 +116,10 @@ pub fn resolve_intent_click_target(
             IntentHostKind::Tabs => unbound_widgets::tab_item_node(host_key, *idx),
             IntentHostKind::Generic => active_sub_key.unwrap_or(host_key),
         },
-        WidgetIntent::Toggle(_) | WidgetIntent::ValueChanged(_) | WidgetIntent::Expanded(_) => {
-            active_sub_key.unwrap_or(host_key)
-        }
+        WidgetIntent::Toggle(_)
+        | WidgetIntent::ValueChanged(_)
+        | WidgetIntent::Expanded(_)
+        | WidgetIntent::ClipboardCopy(_) => active_sub_key.unwrap_or(host_key),
     }
 }
 

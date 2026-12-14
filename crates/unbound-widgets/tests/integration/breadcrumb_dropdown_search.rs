@@ -213,10 +213,17 @@ fn typing_char_ime_preedit_and_ctrl_f_open_search_box_with_active_text_input_mod
     assert_eq!(state.breadcrumb_dropdown_search_core.preedit(), None);
     assert_eq!(state.breadcrumb_dropdown_search_query(), "文档");
 
-    // 4. Ctrl+F 立即展开空搜索框。
+    // 4. FIND_OPEN 命令立即展开空搜索框。
     state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Segment(2));
     assert!(!state.is_breadcrumb_dropdown_search_open());
-    assert!(state.handle_key(&desc, KeyChord::character('f').with_ctrl()));
+    assert!(
+        state
+            .handle_command(
+                &desc,
+                &unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_OPEN),
+            )
+            .handled
+    );
     assert!(state.is_breadcrumb_dropdown_search_open());
     assert_eq!(state.breadcrumb_dropdown_search_query(), "");
 }
@@ -388,9 +395,16 @@ fn backspace_auto_hides_two_stage_escape_and_close_resets_transient_state() {
     assert!(state.handle_key(&desc, KeyChord::named("Escape")));
     assert!(!state.is_breadcrumb_dropdown_open());
 
-    // 3. Ctrl+F 展开空搜索框后同样遵循两段 Esc 退栈。
+    // 3. FIND_OPEN 命令展开空搜索框后同样遵循两段 Esc 退栈。
     state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
-    assert!(state.handle_key(&desc, KeyChord::character('f').with_ctrl()));
+    assert!(
+        state
+            .handle_command(
+                &desc,
+                &unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_OPEN),
+            )
+            .handled
+    );
     assert!(state.is_breadcrumb_dropdown_search_open());
     assert!(state.handle_key(&desc, KeyChord::named("Escape")));
     assert!(!state.is_breadcrumb_dropdown_search_open());

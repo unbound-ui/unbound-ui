@@ -509,8 +509,67 @@ impl<A: Application> AppRuntime<A> {
                     dirty = dirty.merge(self.synthesize_keyboard_click(click_target));
                 }
             }
+            WidgetIntent::ClipboardCopy(text) => {
+                self.ctx.clipboard_set(&text);
+                if self.sync_form_binding(host_key) {
+                    self.force_rebuild = true;
+                    dirty = dirty.merge(DirtyFlags::ALL);
+                } else {
+                    dirty = dirty.merge(DirtyFlags::PAINT);
+                }
+            }
         }
         dirty
+    }
+
+    /// 响应宿主级内置调试与视口命令（DevTools、性能监测浮层、爆炸视图，ADR-0119）。
+    pub(crate) fn try_dispatch_host_command(
+        &mut self,
+        command_id: &unbound_input::CommandId,
+        phase: unbound_input::TriggerPhase,
+    ) -> Option<DirtyFlags> {
+        if phase != unbound_input::TriggerPhase::Press {
+            return None;
+        }
+        match command_id.as_str() {
+            unbound_input::builtin_commands::DEVTOOLS_TOGGLE => {
+                if self.devtools_policy.allows_hotkeys() {
+                    self.toggle_inspector();
+                    return Some(DirtyFlags::PAINT);
+                }
+                None
+            }
+            unbound_input::builtin_commands::DEVTOOLS_PICK_NODE => {
+                if self.devtools_policy.allows_hotkeys() {
+                    self.toggle_devtools_pick();
+                    return Some(DirtyFlags::PAINT);
+                }
+                None
+            }
+            unbound_input::builtin_commands::PERF_MONITOR_TOGGLE => {
+                if self.performance.toggle_overlay_if_enabled() {
+                    self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                    return Some(DirtyFlags::PAINT);
+                }
+                None
+            }
+            unbound_input::builtin_commands::EXPLODED_VIEW_TOGGLE => {
+                if !self.devtools_policy.is_disabled() {
+                    self.toggle_exploded_view();
+                    return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                None
+            }
+            unbound_input::builtin_commands::EXPLODED_VIEW_RESET_CAMERA => {
+                if self.exploded_view.is_active() {
+                    return Some(self.reset_exploded_camera());
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     /// 将单条命中的语义命令优先路由至目标（或聚焦）已挂载 `UiWidget` 的 `reduce`（ADR-0119）。
@@ -525,9 +584,36 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<DirtyFlags> {
         let route = self.resolve_mounted_widget_route(target_key)?;
         let (rect, widget) = self.mounted_widgets.get(&route.host_key).cloned()?;
-        let w_evt = unbound_widgets::WidgetInputEvent::Command {
-            id: command_id.clone(),
-            phase,
+        let w_evt = if command_id.as_str() == unbound_input::builtin_commands::TEXT_PASTE
+            && phase == unbound_input::TriggerPhase::Press
+        {
+            if let Some(clip) = self.ctx.clipboard_get()
+                && !clip.is_empty()
+            {
+                let paste_text = if self.path_picker_inputs.contains_key(&route.host_key) {
+                    unbound_widgets::normalize_path_input(&clip)
+                } else {
+                    clip
+                };
+                if !paste_text.is_empty() {
+                    unbound_widgets::WidgetInputEvent::Paste(paste_text)
+                } else {
+                    unbound_widgets::WidgetInputEvent::Command {
+                        id: command_id.clone(),
+                        phase,
+                    }
+                }
+            } else {
+                unbound_widgets::WidgetInputEvent::Command {
+                    id: command_id.clone(),
+                    phase,
+                }
+            }
+        } else {
+            unbound_widgets::WidgetInputEvent::Command {
+                id: command_id.clone(),
+                phase,
+            }
         };
         let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
         let outcome = {
@@ -580,37 +666,8 @@ impl<A: Application> AppRuntime<A> {
         self.sync_performance_commands_from_ctx();
         let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
 
-        // ── 第 1 级：引擎调试与瞬态交互层（DevTools、性能面板、AutoScroll/框选、快捷键录制）──
-        let is_devtools_toggle = (no_mods && matches!(key, AppKey::F(12)))
-            || (modifiers.ctrl
-                && modifiers.shift
-                && !modifiers.alt
-                && !modifiers.meta
-                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')))
-            || (modifiers.meta
-                && modifiers.alt
-                && !modifiers.ctrl
-                && !modifiers.shift
-                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')));
-        if pressed && is_devtools_toggle && self.devtools_policy.allows_hotkeys() {
-            self.toggle_inspector();
-            return (DirtyFlags::PAINT, true);
-        }
-        let is_devtools_pick =
-            ((modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.meta)
-                || (modifiers.meta && modifiers.shift && !modifiers.ctrl && !modifiers.alt))
-                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
-        if pressed && is_devtools_pick && self.devtools_policy.allows_hotkeys() {
-            self.toggle_devtools_pick();
-            return (DirtyFlags::PAINT, true);
-        }
-        if pressed && no_mods && self.performance.handle_key(&key) {
-            self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::PAINT;
-            return (DirtyFlags::PAINT, true);
-        }
-        if let Some(exploded_flags) = self.handle_exploded_key(key, pressed, modifiers) {
+        // ── 第 1 级：瞬态交互安全逃生与快捷键录制（DevTools/性能面板/爆炸视图热键已迁移至统一命令系统）──
+        if let Some(exploded_flags) = self.handle_exploded_escape(key, pressed) {
             return (exploded_flags, true);
         }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {

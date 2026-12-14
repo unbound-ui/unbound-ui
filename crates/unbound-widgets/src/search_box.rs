@@ -1852,7 +1852,8 @@ where
         collapsed_out.with_focus_scope(
             FocusScope::new(ScopeId::from_raw(node))
                 .with_self_focusable(true)
-                .with_enabled(!control.disabled),
+                .with_enabled(!control.disabled)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::SEARCH),
             |_| {},
         );
         return collapsed_out;
@@ -1874,17 +1875,22 @@ where
         *clip = unbound_gpu::GpuClipNode::from_aabb(text_clip_rect.to_min_max_array());
     }
     // 按 #1121 混合模型包裹外层自聚焦 FocusScope，并在内部挂载携带 TextInputMode 的编辑节点。
-    let inner_emits = core::mem::take(&mut out.focus_emits);
+    let inner_emits: Vec<_> = core::mem::take(&mut out.focus_emits)
+        .into_iter()
+        .filter(|emit| !matches!(emit, crate::FocusEmit::Node(n) if n.id == FocusId::new(node)))
+        .collect();
     let inner_input_mode = out.text_input_mode;
     out.with_focus_scope(
         FocusScope::new(ScopeId::from_raw(node))
             .with_self_focusable(true)
-            .with_enabled(!control.disabled && !desc.disabled),
+            .with_enabled(!control.disabled && !desc.disabled)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::SEARCH),
         |o| {
             o.push_focus_node(
                 FocusNode::new(FocusId::new(search_box_input_node(node)))
                     .with_enabled(!control.disabled && !desc.disabled)
-                    .with_text_input(inner_input_mode),
+                    .with_text_input(inner_input_mode)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
             );
             o.focus_emits.extend(inner_emits);
         },

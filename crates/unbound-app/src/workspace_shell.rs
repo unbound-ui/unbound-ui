@@ -2618,16 +2618,41 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
-            AppEvent::Command { id, .. } => {
-                if id.as_str() == builtin_commands::TAB_SEARCH
-                    && !self.is_underlying_interaction_blocked()
-                {
+            AppEvent::Command { id, .. } => match id.as_str() {
+                builtin_commands::TAB_SEARCH if !self.is_underlying_interaction_blocked() => {
                     self.toggle_tab_actions_flyout();
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
                 }
-            }
+                builtin_commands::TAB_REOPEN_CLOSED
+                    if !self.is_underlying_interaction_blocked()
+                        && self.reopen_last_closed(delegate) =>
+                {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                builtin_commands::TAB_TOGGLE_VERTICAL
+                    if !self.is_underlying_interaction_blocked() =>
+                {
+                    self.toggle_vertical_tabs();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                builtin_commands::TEXT_SELECT_ALL => {
+                    if let Some(editor) = self.color_group_editor.as_mut()
+                        && editor.title_edit.is_editing()
+                    {
+                        editor.title_edit.draft_mut().select_all();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+                _ => {}
+            },
             AppEvent::Wheel { pos, delta, .. } => {
                 if self.workspace_spaces_flyout.open {
                     self.workspace_spaces_flyout.scroll_y =
@@ -2868,20 +2893,6 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // Ctrl+Shift+A：唤起/切换左上角「标签操作与跨空间搜索」浮层。
-                if *pressed
-                    && modifiers.ctrl
-                    && modifiers.shift
-                    && !modifiers.alt
-                    && matches!(key, AppKey::Character('a' | 'A'))
-                    && !self.is_underlying_interaction_blocked()
-                {
-                    self.toggle_tab_actions_flyout();
-                    outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    return outcome;
-                }
-
                 if *pressed && matches!(key, AppKey::Escape) {
                     let esc_ctx = EscCancelContext {
                         has_active_drag: self.tab_drag.is_some()
@@ -2953,42 +2964,10 @@ impl WorkspaceWindowShell {
                                     outcome.dirty |= DirtyFlags::PAINT;
                                     return outcome;
                                 }
-                                AppKey::Character('a' | 'A') if modifiers.ctrl => {
-                                    editor.title_edit.draft_mut().select_all();
-                                    outcome.handled = true;
-                                    outcome.dirty |= DirtyFlags::PAINT;
-                                    return outcome;
-                                }
                                 _ => {}
                             }
                         }
                     }
-                }
-
-                // Ctrl+Shift+T：从内置 ClosedTabHistory 还原最新关闭的标签或嵌套工作台。
-                if *pressed
-                    && modifiers.ctrl
-                    && modifiers.shift
-                    && matches!(key, AppKey::Character('t' | 'T'))
-                    && !self.is_underlying_interaction_blocked()
-                    && self.reopen_last_closed(delegate)
-                {
-                    outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    return outcome;
-                }
-
-                // Ctrl+Shift+,：切换水平/垂直标签栏布局偏好。
-                if *pressed
-                    && modifiers.ctrl
-                    && modifiers.shift
-                    && matches!(key, AppKey::Character(',' | '<'))
-                    && !self.is_underlying_interaction_blocked()
-                {
-                    self.toggle_vertical_tabs();
-                    outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    return outcome;
                 }
 
                 // 活跃 Tab 拖拽中的方向键层级步进与修饰键（Ctrl/Alt）实时刷新。
