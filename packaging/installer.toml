@@ -1,6 +1,6 @@
-# Unbound UI Showcase — Windows Fluent 安装程序声明式清单（unbound-installer schema v1）
+# Unbound UI Showcase — Windows Fluent 安装程序声明式清单（unbound-installer schema v2）
 # 版本号与品牌 PNG 图标由 packaging/build-windows-installer.ps1 在打包时动态注入。
-schema_version = 1
+schema_version = 2
 
 [app]
 id = "dev.unbound-ui.showcase"
@@ -23,8 +23,6 @@ allow_scope_change = true
 min_disk_space_bytes = 52428800
 register_uninstaller = true
 running_processes = ["showcase.exe", "showcase-updater.exe"]
-data_dirs = ["%LOCALAPPDATA%\\Unbound UI Showcase"]
-cache_dirs = ["%LOCALAPPDATA%\\Unbound UI Showcase\\cache"]
 
 [[components]]
 id = "core"
@@ -34,6 +32,15 @@ required = true
 default_selected = true
 payload_prefix = "core"
 
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\Unbound UI Showcase"
+category = "user_data"
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\Unbound UI Showcase\\cache"
+category = "cache"
+prune_empty_parent = true
+
 [[shortcuts]]
 name = "Unbound UI Showcase"
 target = "showcase.exe"
@@ -41,6 +48,18 @@ description = "Launch Unbound UI Showcase"
 icon = "assets/icons/unbound-ui.ico"
 location = "start_menu_program_folder"
 component = "core"
+default_enabled = true
+optional = true
+
+[[shortcuts]]
+name = "Unbound UI Showcase"
+target = "showcase.exe"
+description = "Launch Unbound UI Showcase"
+icon = "assets/icons/unbound-ui.ico"
+location = "desktop"
+component = "core"
+default_enabled = true
+optional = true
 
 [theme]
 mode = "system"
