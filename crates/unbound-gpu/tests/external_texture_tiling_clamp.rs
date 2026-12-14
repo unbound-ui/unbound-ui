@@ -446,3 +446,142 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
         .expect("destroy mipmap external texture");
     renderer.destroy();
 }
+
+/// 场景 5（图集子区非 ClampToEdge 寻址必须置位 `subrect_tile` 回归护栏，工单 #1700 / ADR-0117）：
+/// 1. 契约层验证：`Repeat` / `MirroredRepeat`（`Non-CLAMP_TO_EDGE`）搭配 `with_image_subrect_tiling`
+///    严格保持 `image_subrect_tiling().is_some()` 且保留目标寻址模式；
+/// 2. 离屏 GPU 实测：构造 0px padding 图集页（左上 8×8 子区为高对比绿色，右/下紧邻槽位为品红警戒色），
+///    在 `Repeat` 与 `MirroredRepeat` 下置位 `subrect_tile` 渲染 3×3 平铺，逐像素断言零品红邻格渗色。
+#[test]
+fn non_clamp_to_edge_address_modes_require_subrect_tiling_for_zero_bleed_atlas_subrect() {
+    // 1. 纯 CPU 载荷契约守卫：Non-CLAMP_TO_EDGE 必须置位 subrect_tile。
+    for mode in [
+        TextureAddressMode::Repeat,
+        TextureAddressMode::MirroredRepeat,
+    ] {
+        assert_ne!(mode, TextureAddressMode::ClampToEdge);
+        let without_subrect = GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [0.5, 0.5],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Bilinear,
+            false,
+        )
+        .with_image_address_mode(mode);
+        assert!(
+            without_subrect.image_subrect_tiling().is_none(),
+            "non-CLAMP_TO_EDGE payload without subrect_tile must be distinguishable"
+        );
+
+        let with_subrect = without_subrect.with_image_subrect_tiling([0.0, 0.0], [3.0, 3.0]);
+        assert_eq!(with_subrect.image_address_mode(), mode);
+        assert_eq!(
+            with_subrect.image_subrect_tiling(),
+            Some(([0.0, 0.0], [3.0, 3.0])),
+            "non-CLAMP_TO_EDGE atlas subrect must set subrect_tile invariant"
+        );
+    }
+
+    // 2. 离屏 GPU 0px padding 图集子区平铺零邻格渗色回归校验。
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    // 16×16 模拟 0px padding 图集页：左上 8×8 为有效子区（纯绿），其余紧邻槽位为品红警戒色。
+    let mut atlas_rgba = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let color = if x < 8 && y < 8 {
+                [20u8, 220, 40, 255]
+            } else {
+                [255u8, 0, 255, 255]
+            };
+            atlas_rgba.extend_from_slice(&color);
+        }
+    }
+
+    let slot = renderer
+        .upload_external_rgba8(ManagedExternalTextureDesc::new(16, 16, true), &atlas_rgba)
+        .expect("upload 16x16 zero-padding mock atlas texture");
+
+    let cases = [
+        (
+            1u64,
+            "repeat_bilinear",
+            TextureAddressMode::Repeat,
+            ExternalTextureFilter::Bilinear,
+        ),
+        (
+            2u64,
+            "mirrored_repeat_bilinear",
+            TextureAddressMode::MirroredRepeat,
+            ExternalTextureFilter::Bilinear,
+        ),
+        (
+            3u64,
+            "repeat_nearest",
+            TextureAddressMode::Repeat,
+            ExternalTextureFilter::Nearest,
+        ),
+        (
+            4u64,
+            "mirrored_repeat_nearest",
+            TextureAddressMode::MirroredRepeat,
+            ExternalTextureFilter::Nearest,
+        ),
+    ];
+
+    for (generation, label, mode, filter) in cases {
+        let payload = GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [0.5, 0.5],
+            ImageChannelMask::Rgba,
+            true,
+            filter,
+            false,
+        )
+        .with_image_address_mode(mode)
+        .with_image_subrect_tiling([0.0, 0.0], [3.0, 3.0]);
+        assert!(
+            payload.image_subrect_tiling().is_some(),
+            "{label}: non-CLAMP_TO_EDGE mode must set subrect_tile"
+        );
+
+        let prim = image_quad(32.0, 32.0, 64.0, 64.0, slot, 0, 0);
+        let scene = SceneUpload {
+            primitives: &[prim],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload],
+            generation,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer
+            .render(&scene)
+            .expect("render zero-padding atlas subrect tiling");
+        let pixels = renderer.read_pixels().expect("read subrect tiling pixels");
+
+        for y in 32..96u32 {
+            for x in 32..96u32 {
+                let px = sample_rgba(&pixels, x, y);
+                assert!(
+                    px[1] >= 190 && px[0] <= 45 && px[2] <= 65 && px[3] >= 250,
+                    "{label}: pixel ({x},{y}) bled from adjacent 0px-padding atlas slot: {px:?}"
+                );
+            }
+        }
+    }
+
+    renderer
+        .destroy_external_texture(slot)
+        .expect("destroy mock atlas texture");
+    renderer.destroy();
+}
