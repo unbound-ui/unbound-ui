@@ -15,7 +15,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use unbound_abi::Edges;
-use unbound_anim::{Spring2, SpringPreset};
+use unbound_anim::{MotionCategory, MotionPolicy, Spring2, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, GpuTransform, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -1987,6 +1987,16 @@ impl ScrollState {
     ///
     /// 返回不透明度是否发生变化。
     pub fn tick_scrollbar(&mut self, dt: f32, hovering: bool) -> bool {
+        self.tick_scrollbar_with_policy(dt, hovering, MotionPolicy::normal())
+    }
+
+    /// 在给定 [`MotionPolicy`] 下推进滚动条淡出动画（按 `MotionCategory::SurfaceFade` 控制不透明度淡出）。
+    pub fn tick_scrollbar_with_policy(
+        &mut self,
+        dt: f32,
+        hovering: bool,
+        policy: MotionPolicy,
+    ) -> bool {
         let before = self.bar_opacity;
         let active = hovering || self.drag.is_some() || self.is_animating();
         if active {
@@ -1994,7 +2004,12 @@ impl ScrollState {
         } else {
             self.idle += dt.max(0.0);
             if self.idle > SCROLLBAR_HOLD {
-                self.bar_opacity = (self.bar_opacity - dt.max(0.0) / SCROLLBAR_FADE).max(0.0);
+                if policy.should_snap_for(MotionCategory::SurfaceFade, false) {
+                    self.bar_opacity = 0.0;
+                } else {
+                    let fade_dt = policy.effective_dt_for(MotionCategory::SurfaceFade, dt);
+                    self.bar_opacity = (self.bar_opacity - fade_dt / SCROLLBAR_FADE).max(0.0);
+                }
             }
         }
         (self.bar_opacity - before).abs() > f32::EPSILON
@@ -2005,7 +2020,19 @@ impl ScrollState {
     /// 每步都会夹紧视觉偏移：猛烈甩动时弹簧可能过冲一两像素，
     /// 而内容绝不应在首行上方露出一道空隙。
     pub fn step(&mut self, desc: &ScrollViewDesc, dt: f32) -> bool {
-        let moving = self.spring.step(dt);
+        self.step_with_policy(desc, dt, MotionPolicy::normal())
+    }
+
+    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Scrolling` 推进弹簧物理步进；仍在运动时返回 `true`。
+    pub fn step_with_policy(
+        &mut self,
+        desc: &ScrollViewDesc,
+        dt: f32,
+        policy: MotionPolicy,
+    ) -> bool {
+        let moving = self
+            .spring
+            .step_with_category(dt, policy, MotionCategory::Scrolling);
         self.offset = desc.clamp_offset(self.spring.value());
         moving
     }
@@ -2585,6 +2612,8 @@ pub struct SmoothWheelConfig {
     pub settle_epsilon: f32,
     /// 是否遵循系统减少动态效果偏好（为 `true` 时直接瞬时吸附，不执行惯性插值）。
     pub reduced_motion: bool,
+    /// 四分类动效策略（按 `MotionCategory::Scrolling` 控制瞬切与速度缩放）。
+    pub motion_policy: MotionPolicy,
 }
 
 impl Default for SmoothWheelConfig {
@@ -2593,6 +2622,7 @@ impl Default for SmoothWheelConfig {
             omega: DEFAULT_SMOOTH_WHEEL_OMEGA,
             settle_epsilon: DEFAULT_SMOOTH_WHEEL_EPSILON,
             reduced_motion: false,
+            motion_policy: MotionPolicy::normal(),
         }
     }
 }
@@ -2605,7 +2635,24 @@ impl SmoothWheelConfig {
             omega: DEFAULT_SMOOTH_WHEEL_OMEGA,
             settle_epsilon: DEFAULT_SMOOTH_WHEEL_EPSILON,
             reduced_motion: true,
+            motion_policy: MotionPolicy::reduced(),
         }
+    }
+
+    /// 绑定四分类 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn with_motion_policy(mut self, policy: MotionPolicy) -> Self {
+        self.motion_policy = policy;
+        self.reduced_motion = policy.reduced_motion;
+        self
+    }
+
+    #[must_use]
+    fn should_snap(&self) -> bool {
+        self.reduced_motion
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::Scrolling, false)
     }
 }
 
@@ -2649,6 +2696,21 @@ impl SmoothWheelHandler {
         }
     }
 
+    /// 注入滚轮脉冲并根据 [`MotionPolicy`] 的 `Scrolling` 分类决定是否瞬时吸附到位。
+    pub fn push_wheel_delta_with_policy(
+        &mut self,
+        delta: f32,
+        min: f32,
+        max: f32,
+        policy: MotionPolicy,
+    ) {
+        self.push_wheel_delta(delta, min, max);
+        if policy.should_snap_for(MotionCategory::Scrolling, false) {
+            self.current = self.target;
+            self.velocity = 0.0;
+        }
+    }
+
     /// 无动画瞬时定位到 `value` 并清零速度。
     pub fn snap_to(&mut self, value: f32) {
         self.current = value;
@@ -2679,6 +2741,11 @@ impl SmoothWheelHandler {
         )
     }
 
+    /// 按 [`MotionPolicy`] 的 `Scrolling` 分类推进单帧步进。
+    pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        self.tick_with_config(dt, SmoothWheelConfig::default().with_motion_policy(policy))
+    }
+
     /// 按给定 [`SmoothWheelConfig`] 推进单帧临界阻尼步进。
     pub fn tick_with_config(&mut self, dt: f32, config: SmoothWheelConfig) -> bool {
         if !self.target.is_finite() {
@@ -2689,7 +2756,7 @@ impl SmoothWheelHandler {
             self.velocity = 0.0;
             return false;
         }
-        if config.reduced_motion {
+        if config.should_snap() {
             self.current = self.target;
             self.velocity = 0.0;
             return false;
@@ -2703,8 +2770,11 @@ impl SmoothWheelHandler {
         }
         // 使用临界阻尼弹簧解析闭式解：对任意 dt > 0 无条件稳定，杜绝低帧率（如 dt=0.05s）下显式欧拉发散至 NaN。
         let omega = config.omega.max(1.0);
-        let step = if dt.is_finite() && dt > 0.0 {
-            dt.clamp(0.001, 0.1)
+        let scaled_dt = config
+            .motion_policy
+            .effective_dt_for(MotionCategory::Scrolling, dt);
+        let step = if scaled_dt.is_finite() && scaled_dt > 0.0 {
+            scaled_dt.clamp(0.001, 0.25)
         } else {
             return true;
         };
@@ -2812,7 +2882,20 @@ impl SmoothWheel2D {
     /// 动态切换是否遵循 `reduced_motion`。
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.config.reduced_motion = reduced;
-        if reduced {
+        self.config.motion_policy.reduced_motion = reduced;
+        if self.config.should_snap() {
+            self.x.current = self.x.target;
+            self.x.velocity = 0.0;
+            self.y.current = self.y.target;
+            self.y.velocity = 0.0;
+        }
+    }
+
+    /// 设置四分类 [`MotionPolicy`]（按 `MotionCategory::Scrolling` 控制瞬切与速度缩放）。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.config.motion_policy = policy;
+        self.config.reduced_motion = policy.reduced_motion;
+        if self.config.should_snap() {
             self.x.current = self.x.target;
             self.x.velocity = 0.0;
             self.y.current = self.y.target;
@@ -2841,7 +2924,7 @@ impl SmoothWheel2D {
     /// 任一轴是否仍在运动。
     #[must_use]
     pub fn is_moving(&self) -> bool {
-        if self.config.reduced_motion {
+        if self.config.should_snap() {
             return false;
         }
         self.x.is_moving() || self.y.is_moving()
@@ -2855,11 +2938,11 @@ impl SmoothWheel2D {
 
     /// 同时向横纵双轴注入滚轮脉冲并按 `[min, max]` 钳制。
     pub fn push_wheel_delta(&mut self, delta: Vec2, min: Vec2, max: Vec2) {
-        let reduced = self.config.reduced_motion;
+        let snap = self.config.should_snap();
         self.x
-            .push_wheel_delta_with_motion(delta.x, min.x, max.x, reduced);
+            .push_wheel_delta_with_motion(delta.x, min.x, max.x, snap);
         self.y
-            .push_wheel_delta_with_motion(delta.y, min.y, max.y, reduced);
+            .push_wheel_delta_with_motion(delta.y, min.y, max.y, snap);
     }
 
     /// 按光标锚点缩放一步并更新双轴目标偏移（滚动偏移坐标系），返回钳制后的新缩放比。
@@ -2892,7 +2975,7 @@ impl SmoothWheel2D {
         );
         self.x.target = clamped.x;
         self.y.target = clamped.y;
-        if self.config.reduced_motion {
+        if self.config.should_snap() {
             self.x.current = clamped.x;
             self.x.velocity = 0.0;
             self.y.current = clamped.y;

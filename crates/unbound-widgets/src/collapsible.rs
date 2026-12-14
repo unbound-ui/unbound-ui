@@ -2,6 +2,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -76,13 +77,23 @@ impl CollapsibleState {
 
     /// 朝目标状态 `open` 步进动画。
     pub fn tick(&mut self, dt: f32) -> bool {
+        self.tick_with_policy(dt, MotionPolicy::normal())
+    }
+
+    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 朝目标状态 `open` 步进动画。
+    pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let target = if self.open { 1.0 } else { 0.0 };
+        if policy.should_snap_for(MotionCategory::Movement, false) {
+            self.progress = target;
+            return false;
+        }
         let diff = target - self.progress;
         if diff.abs() <= 0.005 {
             self.progress = target;
             false
         } else {
-            self.progress += diff * (dt * 12.0).clamp(0.0, 1.0);
+            let scaled_dt = policy.effective_dt_for(MotionCategory::Movement, dt);
+            self.progress += diff * (scaled_dt * 12.0).clamp(0.0, 1.0);
             true
         }
     }

@@ -8,7 +8,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_anim::MotionPolicy;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -121,16 +121,16 @@ impl AnimatedIconState {
         self.phase
     }
 
-    /// 按时间步长 `dt`（秒）与全局动效策略推进自驱循环相位（周期 1.2s）。
+    /// 按时间步长 `dt`（秒）与四分类动效策略（`MotionCategory::Decorative`）推进自驱循环相位（周期 1.2s）。
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if policy.reduced_motion {
+        if policy.should_snap_for(MotionCategory::Decorative, false) {
             if self.phase.abs() > f32::EPSILON {
                 self.phase = 0.0;
                 return WidgetTickOutcome::repaint_once();
             }
             return WidgetTickOutcome::IDLE;
         }
-        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+        let effective_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
         let changed = if effective_dt > 0.0 {
             self.phase = (self.phase + effective_dt / 1.2).rem_euclid(1.0);
             true

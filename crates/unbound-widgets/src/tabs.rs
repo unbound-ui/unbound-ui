@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::{MotionPolicy, Spring};
+use unbound_anim::{MotionCategory, MotionPolicy, Spring};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -1047,10 +1047,10 @@ impl TabsState {
         self.motion_policy
     }
 
-    /// 设置全局 [`MotionPolicy`]；开启减弱动效时立即吸附指示器弹簧至目标值。
+    /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附指示器弹簧至目标值。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
-        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if self.motion_policy.reduced_motion {
+        self.motion_policy = policy;
+        if self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             let target_x = self.indicator_x.target;
             let target_w = self.indicator_w.target;
             self.indicator_x.snap_to(target_x);
@@ -1063,7 +1063,7 @@ impl TabsState {
     /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
     /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
-        if !self.initialised || self.motion_policy.reduced_motion {
+        if !self.initialised || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
             self.snap(desc);
             return;
         }
@@ -1082,8 +1082,12 @@ impl TabsState {
     /// 当 `policy.reduced_motion == true` 时单步瞬切至终态并返回 `false`；
     /// 否则按 `policy.speed_scale` 等比缩放步进时长。
     pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
-        let moving_x = self.indicator_x.step_with_policy(dt, policy);
-        let moving_w = self.indicator_w.step_with_policy(dt, policy);
+        let moving_x = self
+            .indicator_x
+            .step_with_category(dt, policy, MotionCategory::Movement);
+        let moving_w = self
+            .indicator_w
+            .step_with_category(dt, policy, MotionCategory::Movement);
         moving_x || moving_w
     }
 

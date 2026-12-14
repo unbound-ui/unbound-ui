@@ -8,7 +8,8 @@
 //! 5. `SettingsExpanderState` 展开进度 `tick` 平滑收敛与 `reduced_motion` / 瞬时切换。
 //! 6. `NavigationViewDesc::with_transparent_content` 开关与 `BreadcrumbStyle::PageHeader` 公开契约。
 
-use unbound_math::Rect;
+use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
+use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::CornerRole;
 use unbound_theme::Token;
@@ -485,7 +486,7 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
     assert!((state.progress - 1.0).abs() < f32::EPSILON);
 
     state.collapse();
-    assert!(!state.tick_with_reduced_motion(0.001, true));
+    assert!(!state.tick_with_policy(0.001, MotionPolicy::reduced()));
     assert!(state.progress.abs() < f32::EPSILON);
 
     state.set_reduced_motion(true);
@@ -613,4 +614,241 @@ fn navigation_view_transparent_content_and_breadcrumb_page_header_contract() {
             "PageHeader breadcrumb must emit separator and crumb primitives"
         );
     });
+}
+
+#[test]
+fn four_category_motion_policy_isolates_controls_and_stops_tier2_decorative_keepalive() {
+    use unbound_icons::AnimatedIconPreset;
+    use unbound_widgets::accordion::{AccordionDesc, AccordionSection, AccordionState};
+    use unbound_widgets::animated_icon::{AnimatedIconDesc, AnimatedIconState};
+    use unbound_widgets::avoidance::{
+        AvoidanceLayerId, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceSolution,
+        AvoidanceSolvedItem,
+    };
+    use unbound_widgets::collapsible::CollapsibleState;
+    use unbound_widgets::ergonomics::UiWidget;
+    use unbound_widgets::navigation_view::{
+        NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewState,
+    };
+    use unbound_widgets::progress::{ProgressDesc, ProgressState};
+    use unbound_widgets::scroll::{
+        ScrollBarVisibility, ScrollState, ScrollViewDesc, SmoothWheelHandler,
+    };
+    use unbound_widgets::skeleton::{
+        LoadingGateConfig, LoadingGateState, SkeletonDesc, SkeletonState,
+    };
+    use unbound_widgets::spinner::{SpinnerDesc, SpinnerState, emit_spinner};
+    use unbound_widgets::tabs::{TabsDesc, TabsState};
+    use unbound_widgets::toast::{ToastEntry, ToastStack};
+    use unbound_widgets::viewport_2d::Viewport2DController;
+    use unbound_widgets::{ControlState, Severity, WidgetTickOutcome};
+
+    let movement_off = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let scrolling_off = MotionPolicy::normal().with_category(
+        MotionCategory::Scrolling,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let fade_off = MotionPolicy::normal().with_category(
+        MotionCategory::SurfaceFade,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let decorative_off = MotionPolicy::normal().with_category(
+        MotionCategory::Decorative,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+
+    // 1. Movement 关闭时，位移/展开类控件瞬切收敛，不影响 Scrolling / Decorative。
+    let mut page = PageTransitionState::new(1).with_policy(movement_off);
+    page.navigate(2, NavigationTransitionInfo::SlideFromRight);
+    assert!(!page.is_animating());
+    assert!(!page.tick_with_policy(0.016, movement_off));
+    assert!((page.progress() - 1.0).abs() < f32::EPSILON);
+
+    let mut expander = SettingsExpanderState::new(false);
+    expander.set_motion_policy(movement_off);
+    expander.expand();
+    assert!((expander.progress - 1.0).abs() < f32::EPSILON);
+    assert!(!expander.tick(0.016));
+
+    let mut collapsible = CollapsibleState {
+        open: true,
+        ..Default::default()
+    };
+    assert!(!collapsible.tick_with_policy(0.016, movement_off));
+    assert!((collapsible.progress - 1.0).abs() < f32::EPSILON);
+
+    let nav_desc = NavigationViewDesc::new(
+        Rect::new(0.0, 0.0, 960.0, 600.0),
+        vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Settings")),
+        ],
+    );
+    let mut nav = NavigationViewState::from_desc(&nav_desc);
+    nav.set_motion_policy(movement_off, &nav_desc);
+    nav.set_pane_open(false, &nav_desc);
+    assert!(!nav.tick_with_policy(0.016, &nav_desc, movement_off));
+
+    let tabs_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, 40.0), &["One", "Two"]);
+    let mut tabs = TabsState::new(0);
+    tabs.sync(&tabs_desc);
+    tabs.set_motion_policy(movement_off);
+    tabs.active = 1;
+    tabs.sync(&tabs_desc);
+    assert!(!tabs.advance_with_policy(0.016, movement_off));
+
+    let acc_desc = AccordionDesc::new(
+        Rect::new(0.0, 0.0, 320.0, 300.0),
+        vec![AccordionSection::new(1, "A", 120.0)],
+    );
+    let mut acc = AccordionState::new(1);
+    acc.open(&acc_desc, 0);
+    assert!(!acc.advance_with_policy(0.016, movement_off));
+    assert!((acc.body_height(0) - 120.0).abs() < 0.1);
+
+    let mut avoid_anim = AvoidanceRectAnimator::default();
+    let sol_a = AvoidanceSolution {
+        items: vec![AvoidanceSolvedItem {
+            id: 1,
+            layer: AvoidanceLayerId::CHROME,
+            desired_rect: Rect::new(0.0, 0.0, 100.0, 40.0),
+            resolved_rect: Rect::new(0.0, 0.0, 100.0, 40.0),
+            offset: Vec2::ZERO,
+            displaced: false,
+            overlapped: false,
+            overlap_area: 0.0,
+            placement_state: AvoidancePlacementState::Full,
+        }],
+    };
+    let sol_b = AvoidanceSolution {
+        items: vec![AvoidanceSolvedItem {
+            id: 1,
+            layer: AvoidanceLayerId::CHROME,
+            desired_rect: Rect::new(80.0, 40.0, 120.0, 40.0),
+            resolved_rect: Rect::new(80.0, 40.0, 120.0, 40.0),
+            offset: Vec2::ZERO,
+            displaced: false,
+            overlapped: false,
+            overlap_area: 0.0,
+            placement_state: AvoidancePlacementState::Full,
+        }],
+    };
+    assert!(!avoid_anim.step(&sol_a, 0.016, movement_off, false));
+    assert!(!avoid_anim.step(&sol_b, 0.016, movement_off, false));
+    assert_eq!(
+        avoid_anim.rect_of(1),
+        Some(Rect::new(80.0, 40.0, 120.0, 40.0))
+    );
+
+    let mut vp = Viewport2DController::new(Vec2::new(800.0, 600.0));
+    vp.set_zoom_at_cursor(
+        Vec2::new(200.0, 150.0),
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        2.0,
+        movement_off,
+    );
+    assert!(!vp.step(0.016, movement_off));
+    assert!((vp.zoom - 2.0).abs() < 1e-4);
+
+    // 在同一 movement_off 策略下，Scrolling 与 Decorative 仍正常推进。
+    let scroll_desc =
+        ScrollViewDesc::new(Rect::new(0.0, 0.0, 300.0, 200.0), Vec2::new(300.0, 1000.0))
+            .with_scrollbar_visibility(ScrollBarVisibility::Auto);
+    let mut scroll = ScrollState::new();
+    scroll.scroll_by(&scroll_desc, Vec2::new(0.0, 120.0));
+    assert!(scroll.step_with_policy(&scroll_desc, 0.016, movement_off));
+    assert!(scroll.offset().y > 0.0 && scroll.offset().y < 120.0);
+
+    let mut wheel = SmoothWheelHandler::new(0.0);
+    wheel.push_wheel_delta_with_policy(120.0, 0.0, 500.0, movement_off);
+    assert!(wheel.tick_with_policy(0.016, movement_off));
+    assert!(wheel.current > 0.0 && wheel.current < 120.0);
+
+    // Scrolling 关闭时立即吸附。
+    let mut wheel_snap = SmoothWheelHandler::new(0.0);
+    wheel_snap.push_wheel_delta_with_policy(120.0, 0.0, 500.0, scrolling_off);
+    assert!(!wheel_snap.tick_with_policy(0.016, scrolling_off));
+    assert!((wheel_snap.current - 120.0).abs() < f32::EPSILON);
+
+    // 2. SurfaceFade 与 Movement 速度缩放及隔离（ToastStack）。
+    let mut toast_normal = ToastStack::new();
+    let mut toast_fast = ToastStack::new();
+    let mut entry_n = ToastEntry::new(1, "Saved", Severity::Info).with_duration(1000.0);
+    entry_n.opacity_spring.value = 0.0;
+    let mut entry_f = ToastEntry::new(1, "Saved", Severity::Info).with_duration(1000.0);
+    entry_f.opacity_spring.value = 0.0;
+    toast_normal.push(entry_n);
+    toast_fast.push(entry_f);
+    let fade_2x = MotionPolicy::normal().with_category(
+        MotionCategory::SurfaceFade,
+        CategoryMotionPolicy::new(true, 2.0),
+    );
+    let _ = toast_normal.tick(16.0, MotionPolicy::normal());
+    let _ = toast_fast.tick(16.0, fade_2x);
+    assert!(
+        toast_fast.entry(1).unwrap().opacity_spring.value
+            > toast_normal.entry(1).unwrap().opacity_spring.value
+    );
+
+    let mut toast_snap_fade = ToastStack::new();
+    let mut entry_sf = ToastEntry::new(2, "Done", Severity::Success).with_duration(1000.0);
+    entry_sf.opacity_spring.value = 0.0;
+    toast_snap_fade.push(entry_sf);
+    let _ = toast_snap_fade.tick(16.0, fade_off);
+    assert!((toast_snap_fade.entry(2).unwrap().opacity_spring.value - 1.0).abs() < f32::EPSILON);
+
+    // 3. Decorative 关闭时严格停止 ADR-0107 Tier 2 连续保活并降级为静态可见。
+    let mut sk_state = SkeletonState::new();
+    assert!(sk_state.tick_with_policy(0.1, true, movement_off));
+    assert!(!sk_state.tick_with_policy(0.1, true, decorative_off));
+    let sk_desc = SkeletonDesc::new(Rect::new(0.0, 0.0, 120.0, 20.0));
+    let sk_static_out = sk_desc.render_with_policy(&sk_state, decorative_off);
+    assert_eq!(sk_static_out.primitives.len(), 1);
+
+    let spin_desc = SpinnerDesc::spinning(Rect::new(0.0, 0.0, 24.0, 24.0));
+    let mut spin_state = SpinnerState::new();
+    let spin_active = spin_desc.tick(&mut spin_state, 0.2, movement_off);
+    assert!(spin_active.keep_animating);
+    assert!(spin_state.phase() > 0.0);
+    let spin_snap = spin_desc.tick(&mut spin_state, 0.2, decorative_off);
+    assert!(!spin_snap.keep_animating);
+    assert!(spin_snap.repaint);
+    assert_eq!(
+        spin_desc.tick(&mut spin_state, 0.2, decorative_off),
+        WidgetTickOutcome::IDLE
+    );
+    let spin_out = emit_spinner(&spin_desc, ControlState::default());
+    assert_eq!(spin_out.primitives.len(), 2);
+
+    let prog_desc = ProgressDesc::new(Rect::new(0.0, 0.0, 200.0, 6.0)).indeterminate();
+    let mut prog_state = ProgressState::new();
+    let prog_active = prog_desc.tick(&mut prog_state, 0.2, movement_off);
+    assert!(prog_active.keep_animating);
+    let prog_snap = prog_desc.tick(&mut prog_state, 0.2, decorative_off);
+    assert!(!prog_snap.keep_animating);
+    assert_eq!(
+        prog_desc.tick(&mut prog_state, 0.2, decorative_off),
+        WidgetTickOutcome::IDLE
+    );
+
+    let icon_desc = AnimatedIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0))
+        .with_preset(AnimatedIconPreset::Pulse);
+    let mut icon_state = AnimatedIconState::new();
+    let icon_active = icon_desc.tick(&mut icon_state, 0.2, movement_off);
+    assert!(icon_active.keep_animating);
+    let icon_snap = icon_desc.tick(&mut icon_state, 0.2, decorative_off);
+    assert!(!icon_snap.keep_animating);
+    assert_eq!(
+        icon_desc.tick(&mut icon_state, 0.2, decorative_off),
+        WidgetTickOutcome::IDLE
+    );
+
+    // LoadingGateState 在 min_visible_ms 过后、Decorative 关闭时停止连续保活。
+    let mut gate =
+        LoadingGateState::loading(LoadingGateConfig::immediate().with_min_visible_ms(100));
+    assert!(gate.tick(0.05, decorative_off));
+    assert!(!gate.tick(0.10, decorative_off));
 }

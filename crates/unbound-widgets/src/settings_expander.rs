@@ -10,6 +10,7 @@
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -104,6 +105,8 @@ pub struct SettingsExpanderState {
     pub progress: f32,
     /// 是否启用减弱动效（为 `true` 时切换立即瞬切至终态）。
     pub reduced_motion: bool,
+    /// 当前生效的四分类动效策略（按 `MotionCategory::Movement` 控制展开/收起几何）。
+    pub motion_policy: MotionPolicy,
     /// 内部线性归一化时间进度（用于 180ms 平滑缓动插值）。
     linear_progress: f32,
 }
@@ -114,6 +117,7 @@ impl Default for SettingsExpanderState {
             expanded: false,
             progress: 0.0,
             reduced_motion: false,
+            motion_policy: MotionPolicy::normal(),
             linear_progress: 0.0,
         }
     }
@@ -128,14 +132,33 @@ impl SettingsExpanderState {
             expanded,
             progress: initial,
             reduced_motion: false,
+            motion_policy: MotionPolicy::normal(),
             linear_progress: initial,
+        }
+    }
+
+    fn effective_policy(&self) -> MotionPolicy {
+        let mut policy = self.motion_policy;
+        if self.reduced_motion {
+            policy.reduced_motion = true;
+        }
+        policy
+    }
+
+    /// 更新四分类 [`MotionPolicy`]；当 `Movement` 需瞬切时立即吸附到目标终态。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = policy;
+        self.reduced_motion = policy.reduced_motion;
+        if policy.should_snap_for(MotionCategory::Movement, false) {
+            self.snap();
         }
     }
 
     /// 设置减弱动效模式（开启时立即吸附到目标终态）。
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
         self.reduced_motion = reduced_motion;
-        if reduced_motion {
+        self.motion_policy.reduced_motion = reduced_motion;
+        if self.effective_policy().should_snap_for(MotionCategory::Movement, false) {
             self.snap();
         }
     }
@@ -147,39 +170,39 @@ impl SettingsExpanderState {
         self.progress = target;
     }
 
-    /// 切换展开/收起目标状态（`reduced_motion` 下瞬切，否则由 [`Self::tick`] 以 180ms 缓动推进）。
+    /// 切换展开/收起目标状态（`Movement` 禁用或 `reduced_motion` 下瞬切，否则由 [`Self::tick`] 以 180ms 缓动推进）。
     pub fn toggle(&mut self) {
         self.expanded = !self.expanded;
-        if self.reduced_motion {
+        if self.effective_policy().should_snap_for(MotionCategory::Movement, false) {
             self.snap();
         }
     }
 
-    /// 显式展开目标状态（`reduced_motion` 下瞬切）。
+    /// 显式展开目标状态（`Movement` 禁用或 `reduced_motion` 下瞬切）。
     pub fn expand(&mut self) {
         self.expanded = true;
-        if self.reduced_motion {
+        if self.effective_policy().should_snap_for(MotionCategory::Movement, false) {
             self.snap();
         }
     }
 
-    /// 显式收起目标状态（`reduced_motion` 下瞬切）。
+    /// 显式收起目标状态（`Movement` 禁用或 `reduced_motion` 下瞬切）。
     pub fn collapse(&mut self) {
         self.expanded = false;
-        if self.reduced_motion {
+        if self.effective_policy().should_snap_for(MotionCategory::Movement, false) {
             self.snap();
         }
     }
 
     /// 以 180ms 三次缓动步进展开动画，仍在运动中时返回 `true`。
     pub fn tick(&mut self, dt_s: f32) -> bool {
-        self.tick_with_reduced_motion(dt_s, self.reduced_motion)
+        self.tick_with_policy(dt_s, self.effective_policy())
     }
 
-    /// 以显式 `reduced_motion` 参数步进 180ms 缓动动画；`reduced_motion = true` 时立即瞬切并返回 `false`。
-    pub fn tick_with_reduced_motion(&mut self, dt_s: f32, reduced_motion: bool) -> bool {
+    /// 在显式 [`MotionPolicy`] 下按 `MotionCategory::Movement` 步进 180ms 缓动动画；瞬切时返回 `false`。
+    pub fn tick_with_policy(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
         let target = if self.expanded { 1.0 } else { 0.0 };
-        if reduced_motion {
+        if policy.should_snap_for(MotionCategory::Movement, false) {
             self.linear_progress = target;
             self.progress = target;
             return false;
@@ -189,7 +212,8 @@ impl SettingsExpanderState {
             self.progress = target;
             return false;
         }
-        let step = dt_s.max(0.0) / SETTINGS_EXPANDER_ANIM_DURATION_S;
+        let scaled_dt = policy.effective_dt_for(MotionCategory::Movement, dt_s);
+        let step = scaled_dt / SETTINGS_EXPANDER_ANIM_DURATION_S;
         if target > self.linear_progress {
             self.linear_progress = (self.linear_progress + step).min(target);
         } else {

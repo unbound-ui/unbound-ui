@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::{CubicBezier, DurationToken, EasingToken, MotionPolicy, MotionToken};
+use unbound_anim::{CubicBezier, DurationToken, EasingToken, MotionCategory, MotionPolicy, MotionToken};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -430,7 +430,8 @@ impl NavigationTransitionInfo {
     /// 返回在给定 [`MotionPolicy`] 下生效的转场时长（秒）。
     #[must_use]
     pub fn effective_duration_s(self, policy: MotionPolicy) -> f32 {
-        self.duration_token().effective_secs(policy)
+        self.duration_token()
+            .effective_secs_for(policy, MotionCategory::Movement)
     }
 }
 
@@ -579,7 +580,7 @@ impl PageTransitionState {
     /// 以链式方式注入初始 [`MotionPolicy`]。
     #[must_use]
     pub fn with_policy(mut self, policy: MotionPolicy) -> Self {
-        self.policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        self.policy = policy;
         self
     }
 
@@ -652,7 +653,9 @@ impl PageTransitionState {
         self.active_route_id = next_route_id;
         self.mode = mode;
 
-        if self.policy.reduced_motion || info == NavigationTransitionInfo::Suppress {
+        if self.policy.should_snap_for(MotionCategory::Movement, false)
+            || info == NavigationTransitionInfo::Suppress
+        {
             self.outgoing_route_id = None;
             self.outgoing_renderable = false;
             self.transition = NavigationTransitionInfo::Suppress;
@@ -682,8 +685,7 @@ impl PageTransitionState {
     /// - `policy.speed_scale` 按比例缩放步进时长；
     /// - 收敛后自动清理退场路由并返回 `false`，通知调用方无需继续请求连续帧。
     pub fn tick_with_policy(&mut self, dt_s: f32, policy: MotionPolicy) -> bool {
-        let normalized = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if normalized.reduced_motion {
+        if policy.should_snap_for(MotionCategory::Movement, false) {
             self.elapsed_s = self.duration_s;
             self.outgoing_route_id = None;
             self.outgoing_renderable = false;
@@ -694,7 +696,7 @@ impl PageTransitionState {
             self.outgoing_renderable = false;
             return false;
         }
-        let scaled_dt = normalized.effective_dt(dt_s);
+        let scaled_dt = policy.effective_dt_for(MotionCategory::Movement, dt_s);
         if scaled_dt > 0.0 {
             self.elapsed_s = (self.elapsed_s + scaled_dt).min(self.duration_s);
         }
@@ -865,13 +867,15 @@ impl PageTransitionState {
     /// 返回当前是否仍有未完成的页面转场动画。
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        !self.policy.reduced_motion && self.duration_s > 0.0 && self.elapsed_s < self.duration_s
+        !self.policy.should_snap_for(MotionCategory::Movement, false)
+            && self.duration_s > 0.0
+            && self.elapsed_s < self.duration_s
     }
 
     /// 返回归一化线性进度（`0.0..=1.0`）；静止或瞬切时返回 `1.0`。
     #[must_use]
     pub fn progress(&self) -> f32 {
-        if self.policy.reduced_motion || self.duration_s <= 0.0 {
+        if self.policy.should_snap_for(MotionCategory::Movement, false) || self.duration_s <= 0.0 {
             return 1.0;
         }
         (self.elapsed_s / self.duration_s).clamp(0.0, 1.0)
@@ -905,10 +909,10 @@ impl PageTransitionState {
         self.policy
     }
 
-    /// 更新全局 [`MotionPolicy`]；开启减弱动效时立即收口当前转场并清理退场槽位。
+    /// 更新全局 [`MotionPolicy`]；当 `Movement` 分类需要瞬切时立即收口当前转场并清理退场槽位。
     pub fn set_policy(&mut self, policy: MotionPolicy) {
-        self.policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
-        if self.policy.reduced_motion {
+        self.policy = policy;
+        if self.policy.should_snap_for(MotionCategory::Movement, false) {
             self.elapsed_s = self.duration_s;
             self.outgoing_route_id = None;
             self.outgoing_renderable = false;
@@ -917,7 +921,9 @@ impl PageTransitionState {
 
     /// 设置系统减弱动效偏好；开启时立即收口当前转场动画。
     pub fn set_reduced_motion(&mut self, enabled: bool) {
-        self.set_policy(MotionPolicy::new(enabled, self.policy.speed_scale));
+        let mut policy = self.policy;
+        policy.reduced_motion = enabled;
+        self.set_policy(policy);
     }
 }
 

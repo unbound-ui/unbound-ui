@@ -7,7 +7,7 @@
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
-use unbound_anim::{MotionPolicy, MotionToken, Tween};
+use unbound_anim::{MotionCategory, MotionPolicy, MotionToken, Tween};
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
@@ -119,7 +119,7 @@ impl SkeletonDesc {
     /// - 当 `policy.reduced_motion == true` 或 `self.animated == false` 时，回退为 1 个静态底色块。
     #[must_use]
     pub fn render_with_policy(&self, state: &SkeletonState, policy: MotionPolicy) -> WidgetOutput {
-        let show_shimmer = self.animated && !policy.reduced_motion;
+        let show_shimmer = self.animated && !policy.should_snap_for(MotionCategory::Decorative, false);
         if !show_shimmer {
             return WidgetOutput {
                 primitives: vec![surface(
@@ -209,12 +209,12 @@ impl SkeletonState {
         self.tick_with_policy(dt, animated, MotionPolicy::normal())
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进扫光相位；减弱动效或未启用动画时返回 `false` 停止连续帧。
+    /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Decorative` 推进扫光相位；禁用装饰动画或减弱动效时返回 `false` 停止 Tier 2 连续保活。
     pub fn tick_with_policy(&mut self, dt: f32, animated: bool, policy: MotionPolicy) -> bool {
-        if !animated || policy.reduced_motion {
+        if !animated || policy.should_snap_for(MotionCategory::Decorative, false) {
             return false;
         }
-        let scaled_dt = policy.effective_dt(dt);
+        let scaled_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
         if scaled_dt <= 0.0 {
             return false;
         }
@@ -1292,11 +1292,15 @@ impl LoadingGateState {
         }
     }
 
-    /// 更新加载信号并在 [`MotionPolicy`] 下立即处理减弱动效瞬切。
+    /// 更新加载信号并在 [`MotionPolicy`] 下立即处理揭示过渡瞬切。
     pub fn set_loading_with_policy(&mut self, loading: bool, policy: MotionPolicy) {
         let was_visible = self.phase == LoadingGatePhase::Visible;
         self.set_loading(loading);
-        if !loading && was_visible && self.phase == LoadingGatePhase::Revealing && policy.reduced_motion
+        let reveal_cat = self.config.reveal_mode.motion_token().category();
+        if !loading
+            && was_visible
+            && self.phase == LoadingGatePhase::Revealing
+            && policy.should_snap_for(reveal_cat, false)
         {
             self.finish_ready();
         }
@@ -1374,10 +1378,10 @@ impl LoadingGateState {
         }
     }
 
-    /// 真实内容在 `Entrance` 衔接过渡期的垂直位移偏移（逻辑像素）；`CrossFade` 或减弱动效下恒为 `0.0`。
+    /// 真实内容在 `Entrance` 衔接过渡期的垂直位移偏移（逻辑像素）；`CrossFade` 或禁用 `Movement` 下恒为 `0.0`。
     #[must_use]
     pub fn content_offset_y(&self, policy: MotionPolicy) -> f32 {
-        if policy.reduced_motion
+        if policy.should_snap_for(MotionCategory::Movement, false)
             || self.phase != LoadingGatePhase::Revealing
             || self.config.reveal_mode != LoadingRevealMode::Entrance
         {
@@ -1439,17 +1443,17 @@ impl LoadingGateState {
 
     /// 判断当前门控是否需要连续 60fps 帧循环动画。
     ///
-    /// 仅在 `Visible` 或未收敛 `Revealing` 且 `!policy.reduced_motion` 时为 `true`；
-    /// `PendingDelay`、`Ready` 与 `reduced_motion == true` 恒为 `false`（绝不空转）。
+    /// 仅在 `Visible` 且允许装饰动效，或未收敛 `Revealing` 且允许对应揭示分类动效时为 `true`；
+    /// `PendingDelay`、`Ready` 与分类被抑制时恒为 `false`（绝不空转）。
     #[must_use]
     pub fn needs_continuous_animation(&self, policy: MotionPolicy) -> bool {
-        if policy.reduced_motion {
-            return false;
-        }
         match self.phase {
             LoadingGatePhase::Ready | LoadingGatePhase::PendingDelay => false,
-            LoadingGatePhase::Visible => true,
-            LoadingGatePhase::Revealing => !self.reveal_tween.is_settled(),
+            LoadingGatePhase::Visible => !policy.should_snap_for(MotionCategory::Decorative, false),
+            LoadingGatePhase::Revealing => {
+                let reveal_cat = self.config.reveal_mode.motion_token().category();
+                !policy.should_snap_for(reveal_cat, false) && !self.reveal_tween.is_settled()
+            }
         }
     }
 
@@ -1504,7 +1508,8 @@ impl LoadingGateState {
                 self.is_animating(policy)
             }
             LoadingGatePhase::Revealing => {
-                if policy.reduced_motion {
+                let reveal_cat = self.config.reveal_mode.motion_token().category();
+                if policy.should_snap_for(reveal_cat, false) {
                     self.finish_ready();
                     return false;
                 }
@@ -1539,7 +1544,8 @@ impl LoadingGateState {
     }
 
     fn begin_reveal(&mut self, policy: MotionPolicy) {
-        if policy.reduced_motion {
+        let reveal_cat = self.config.reveal_mode.motion_token().category();
+        if policy.should_snap_for(reveal_cat, false) {
             self.finish_ready();
             return;
         }
@@ -1741,7 +1747,7 @@ impl LoadingPlaceholder {
             };
         };
 
-        let animate = self.animated && !policy.reduced_motion;
+        let animate = self.animated && !policy.should_snap_for(MotionCategory::Decorative, false);
         let blocks = preset.layout(self.rect, animate, self.z);
         let mut primitives = Vec::with_capacity(blocks.len());
         let mut payloads = Vec::with_capacity(if animate { blocks.len() } else { 0 });

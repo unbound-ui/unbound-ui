@@ -2896,7 +2896,7 @@ impl UiWidget for ProgressDesc {
     ) -> WidgetTickOutcome {
         if let Some(target) = self.value {
             let clamped = target.clamp(0.0, 1.0);
-            if policy.reduced_motion {
+            if policy.should_snap_for(unbound_anim::MotionCategory::Movement, false) {
                 let prev = state.shown();
                 state.jump_to(clamped);
                 return WidgetTickOutcome {
@@ -2905,8 +2905,7 @@ impl UiWidget for ProgressDesc {
                     keep_animating: false,
                 };
             }
-            let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
-            let changed = state.tick(effective_dt, Some(clamped), false);
+            let changed = state.tick_with_policy(dt, Some(clamped), false, policy);
             let converged = (state.shown() - clamped).abs() <= 0.001;
             return WidgetTickOutcome {
                 repaint: changed,
@@ -2914,15 +2913,14 @@ impl UiWidget for ProgressDesc {
                 keep_animating: !converged,
             };
         }
-        if policy.reduced_motion {
+        if policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false) {
             if state.phase().abs() > f32::EPSILON {
                 state.reset_phase();
                 return WidgetTickOutcome::repaint_once();
             }
             return WidgetTickOutcome::IDLE;
         }
-        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
-        let changed = state.tick(effective_dt, None, true);
+        let changed = state.tick_with_policy(dt, None, true, policy);
         WidgetTickOutcome {
             repaint: changed,
             relayout: false,
