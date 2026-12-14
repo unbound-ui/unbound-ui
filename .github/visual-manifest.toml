@@ -110,3 +110,12 @@ media = "png"
 viewport = "1920x1080"
 overlay = false
 script = "cargo run -p showcase -- --page Icons"
+
+[[scenes]]
+id = "settings-three-zone-sidebar"
+module = "设置中心与三段式侧栏"
+description = "1080p 设置页 Experience / App / System 三段式侧栏分区、分组头与自定义扩展模块"
+media = "png"
+viewport = "1920x1080"
+overlay = false
+script = "cargo run -p showcase -- --page Settings"

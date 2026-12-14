@@ -109,10 +109,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
         ],
     );
 
-    // 注册 1 个自定义示例模块，演示下游业务如何零样板接入设置导航与全局搜索。
+    // 在中部 App 分区注册分组头与自定义示例模块，完整演练 Experience -> App -> System 三段式侧栏。
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
-    registry.register_module(
-        SettingsModuleDescriptor::new(
+    registry.register_app_group(
+        LocalizedText::bilingual("Showcase", "展厅扩展"),
+        [SettingsModuleDescriptor::new(
             custom_module_id.clone(),
             LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
             LocalizedText::bilingual(
@@ -157,7 +158,7 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                     "紧凑".to_owned(),
                 ],
             },
-        ]),
+        ])],
     );
 
     registry
@@ -897,5 +898,109 @@ mod tests {
             SettingsClickOutcome::Handled
         );
         assert!((state.settings_state.appearance.corner.custom_n - 3.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn showcase_settings_three_zone_sidebar_bilingual_and_custom_module_interaction() {
+        use unbound_settings::SidebarEntry;
+
+        let registry = build_showcase_settings_registry();
+
+        // 1. 验证英文与中文下均投影为 Experience(5 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(3 项)。
+        for (locale, expected_header) in [
+            (Locale::EnUs, "Showcase"),
+            (Locale::ZhCn, "展厅扩展"), // lang-allow: bilingual ZhCn header assertion
+        ] {
+            let projection = registry.project_sidebar(locale);
+            assert!(projection.footer_items.is_empty());
+            assert_eq!(projection.entries.len(), 12);
+
+            // 顶部 Experience 5 项。
+            let exp_ids: Vec<_> = projection.entries[..5]
+                .iter()
+                .map(|entry| match entry {
+                    SidebarEntry::Item { module_id, .. } => module_id.clone(),
+                    other => panic!("expected Experience item, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                exp_ids,
+                vec![
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
+                ]
+            );
+
+            // 自动分隔线 + App 分组头 + 自定义模块 + 自动分隔线。
+            assert_eq!(projection.entries[5], SidebarEntry::Separator);
+            assert_eq!(
+                projection.entries[6],
+                SidebarEntry::Header {
+                    title: expected_header.to_owned(),
+                }
+            );
+            assert!(matches!(
+                &projection.entries[7],
+                SidebarEntry::Item {
+                    module_id: SettingsModuleId::Custom(id),
+                    ..
+                } if id == SHOWCASE_CUSTOM_MODULE_ID
+            ));
+            assert_eq!(projection.entries[8], SidebarEntry::Separator);
+
+            // 末尾 System 3 项。
+            let sys_ids: Vec<_> = projection.entries[9..12]
+                .iter()
+                .map(|entry| match entry {
+                    SidebarEntry::Item { module_id, .. } => module_id.clone(),
+                    other => panic!("expected System item, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                sys_ids,
+                vec![
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
+                ]
+            );
+        }
+
+        // 2. 验证语言切换与自定义模块交互行为一致。
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        let mut updater = ShowcaseUpdater::new_default();
+
+        let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
+        apply_event(&mut state.settings_state, &zh_ev);
+        apply_settings_event_to_showcase(&mut state, &zh_ev, &mut ctx);
+        assert_eq!(state.locale, Locale::ZhCn);
+
+        let prev_telemetry = state.custom_telemetry_opt_in;
+        assert_eq!(
+            handle_settings_click(
+                ACTION_CUSTOM_TELEMETRY_OPT_IN,
+                &mut state,
+                &mut ctx,
+                &mut updater,
+            ),
+            SettingsClickOutcome::Handled
+        );
+        assert_eq!(state.custom_telemetry_opt_in, !prev_telemetry);
+
+        let prev_compact = state.custom_compact_cards;
+        assert_eq!(
+            handle_settings_click(
+                ACTION_CUSTOM_COMPACT_CARDS,
+                &mut state,
+                &mut ctx,
+                &mut updater,
+            ),
+            SettingsClickOutcome::Handled
+        );
+        assert_eq!(state.custom_compact_cards, !prev_compact);
     }
 }
