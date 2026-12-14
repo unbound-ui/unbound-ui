@@ -4122,7 +4122,7 @@ impl UiWidget for NavigationViewDesc {
                 WidgetInputEvent::PointerDrag { pos } => {
                     state.handle_pointer_drag(&laid, &layout, *pos)
                 }
-                WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
+                WidgetInputEvent::PointerUp { pos, .. } => state.handle_pointer_up(*pos),
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
                 WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
                 WidgetInputEvent::TextInput(text) if state.search_focused => {

@@ -1064,11 +1064,13 @@ mod tests {
         let mut state = ToggleSplitButtonState::new();
         let rect = disabled_desc.rect;
         let main_click = WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
             pos: disabled_desc.main_rect().center(),
             click_count: 1,
             shift: false,
         };
         let drop_click = WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
             pos: disabled_desc.dropdown_rect().center(),
             click_count: 1,
             shift: false,

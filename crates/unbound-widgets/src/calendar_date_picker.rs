@@ -862,6 +862,7 @@ mod tests {
             &mut state,
             d.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: d.icon_rect().center(),
                 click_count: 1,
                 shift: false,
@@ -883,6 +884,7 @@ mod tests {
             &mut state,
             d.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
                 shift: false,
@@ -902,6 +904,7 @@ mod tests {
             &mut state,
             d.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
                 shift: false,
@@ -922,6 +925,7 @@ mod tests {
             &mut state,
             d.rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: cal_desc.header_title_rect().center(),
                 click_count: 1,
                 shift: false,

@@ -301,7 +301,11 @@ impl Application for GalleryApp {
                     self.pointer_down(pos, target, button);
                 }
             }
-            AppEvent::PointerUp { pos, .. } => self.pointer_up(pos),
+            AppEvent::PointerUp { pos, button, .. } => {
+                if button == PointerButton::Left {
+                    self.pointer_up(pos);
+                }
+            }
             // 释放仅结束拖拽；运行时会单独上报点击，且仅当按压从未转为拖拽时才上报。
             // 第三次及之后的连击由 `count` 标出，此时按“全选”处理而不是重新定位插入符。
             AppEvent::Click { node, pos, count } => {

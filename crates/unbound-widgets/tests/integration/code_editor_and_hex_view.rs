@@ -1584,6 +1584,7 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
                 pos: p_start,
                 click_count: 1,
                 shift: false,
@@ -1613,7 +1614,10 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
         desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::PointerUp { pos: p_end },
+            &WidgetInputEvent::PointerUp {
+                pos: p_end,
+                button: unbound_input::PointerButton::Left
+            },
             &unbound_widgets::WidgetReduceCtx::default()
         )
         .consumed
@@ -2294,6 +2298,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: p_start,
                     click_count: 1,
                     shift: false,
@@ -2318,7 +2323,10 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
             .reduce(
                 &mut state,
                 rect,
-                &WidgetInputEvent::PointerUp { pos: p_end },
+                &WidgetInputEvent::PointerUp {
+                    pos: p_end,
+                    button: unbound_input::PointerButton::Left
+                },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
             .consumed

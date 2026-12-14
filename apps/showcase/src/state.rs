@@ -3958,6 +3958,7 @@ pub fn reduce_showcase_component(
                 use unbound_widgets::UiWidget;
                 let desc = unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
                 let event = unbound_widgets::WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos,
                     click_count: 1,
                     shift: false,

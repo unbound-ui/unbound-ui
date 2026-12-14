@@ -2437,7 +2437,14 @@ impl Application for StandaloneDemoApp {
                     dirty = DirtyFlags::LAYOUT;
                 }
             }
-            AppEvent::PointerUp { .. } | AppEvent::DragEnd { .. } => {
+            AppEvent::PointerUp {
+                button: PointerButton::Left,
+                ..
+            }
+            | AppEvent::DragEnd {
+                button: PointerButton::Left,
+                ..
+            } => {
                 if self.dragging_splitter {
                     self.dragging_splitter = false;
                     self.push_log(format!(

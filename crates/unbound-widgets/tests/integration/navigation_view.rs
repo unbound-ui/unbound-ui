@@ -671,6 +671,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: below_thumb,
                     click_count: 1,
                     shift: false,
@@ -689,6 +690,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: above_thumb,
                     click_count: 1,
                     shift: false,
@@ -706,6 +708,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: thumb_hit.bounds.center(),
                     click_count: 1,
                     shift: false,
@@ -737,6 +740,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 &mut state,
                 rect,
                 &WidgetInputEvent::PointerUp {
+                    button: unbound_input::PointerButton::Left,
                     pos: thumb_hit.bounds.center(),
                 },
                 &unbound_widgets::WidgetReduceCtx::default()

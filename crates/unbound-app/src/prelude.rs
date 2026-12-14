@@ -24,7 +24,10 @@ pub use crate::idle_auto_hide::{
     DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
     IdleAutoHideSuppressors,
 };
-pub use crate::input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
+pub use crate::input_arbiter::{
+    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, PointerArbiterSnapshot,
+    PointerArbitrationDecision,
+};
 pub use crate::launch::{
     LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
     strip_framework_args,
@@ -142,10 +145,11 @@ pub use unbound_input::{
     FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
     FocusVisualState, InputChord, InputKey, InputSequence, KeyChord, KeyName, KeymapOverrideEntry,
     KeymapOverrideKind, KeymapOverrides, ModifierKey, MouseButton, PointerButton, PointerEvent,
-    RovingKey, RovingPolicy, ScopeId, ShortcutBinding, ShortcutConflict, ShortcutContextFrame,
-    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TabNavigationMode,
-    TextInputMode, TriggerConfig, TriggerPhase, WheelDirection, builtin_commands, detect_conflicts,
-    is_forbidden_global_left_click, should_isolate_for_text_input,
+    PointerTargetContext, RovingKey, RovingPolicy, ScopeId, ShortcutBinding, ShortcutConflict,
+    ShortcutContextFrame, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, ShortcutMatch,
+    TabNavigationMode, TextInputMode, TriggerConfig, TriggerPhase, WheelDirection,
+    builtin_commands, detect_conflicts, is_forbidden_global_left_click, pointer_target_contexts,
+    should_isolate_for_text_input,
 };
 pub use unbound_math::{Affine2, Color, Rect, RectAnchor, Vec2};
 pub use unbound_platform::{

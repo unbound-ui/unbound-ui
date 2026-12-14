@@ -915,6 +915,7 @@ mod tests {
                 &mut state,
                 rect,
                 &crate::WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
                     pos: Vec2::new(16.0, 200.0),
                     click_count: 1,
                     shift: false,
