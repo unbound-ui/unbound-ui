@@ -14,16 +14,18 @@ use unbound_gpu::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
 use unbound_input::{DEBUG_LAYER, HitRegion};
 use unbound_math::Rect;
+use unbound_text::SpanColor;
 use unbound_theme::Token;
 use unbound_widgets::badge::{BadgeDesc, BadgeVariant, emit_badge};
 use unbound_widgets::button::{ButtonDesc, ButtonVariant, emit_button_with_tokens};
 use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
-use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
+use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface, surface_colored};
 use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 use unbound_widgets::slider::{Orientation, SliderDesc, SliderTokens, emit_slider};
 use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
 
-use crate::widget_adapter::{measure_text_line, shape_text_line};
+use crate::ExplodedZBand;
+use crate::widget_adapter::{ellipsize_text_line, measure_text_line, shape_text_line};
 
 /// 爆炸视图 2D 悬浮 HUD 热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7002`，独立于 `DEVTOOLS_KEY_BASE`）。
 pub const EXPLODED_HUD_KEY_BASE: u64 = 0xDEAD_7002_0000_0000;
@@ -84,6 +86,11 @@ const KEY_TOGGLE_HIDE_SHADOWS: u64 = 0x0018;
 const KEY_TOGGLE_FREEZE_VIEWPORT: u64 = 0x0019;
 const KEY_FILTER_MENU_SCROLL: u64 = 0x001A;
 const KEY_OVERFLOW_MENU_SCROLL: u64 = 0x001B;
+const KEY_TOGGLE_MERGE_BACKGROUNDS: u64 = 0x001C;
+/// 图层树行内动态控件键基址（`+ layer * 2` 为可见性开关，`+1` 为单层隔离）。
+const KEY_LAYER_ROW_BASE: u64 = 0x0200;
+/// 图层树行内动态控件键跨度（每层固定 2 个键）。
+const KEY_LAYER_ROW_STRIDE: u64 = 2;
 
 /// 判断给定命中键是否归属爆炸视图 2D 悬浮 HUD 命名空间。
 #[inline]
@@ -149,6 +156,12 @@ pub enum ExplodedHudControl {
     FilterMenuScroll,
     /// 窄屏溢出菜单滚动区（`ScrollPersistence::Ephemeral`）。
     OverflowMenuScroll,
+    /// 同色背景层归并开关（把与下层同色的纯背景层折叠进下层）。
+    ToggleMergeBackgrounds,
+    /// 图层树行内逐层可见性开关。
+    ToggleLayerVisibility(u16),
+    /// 图层树行内单层隔离按钮。
+    SoloLayer(u16),
 }
 
 impl ExplodedHudControl {
@@ -184,6 +197,13 @@ impl ExplodedHudControl {
             Self::ToggleFreezeViewport => KEY_TOGGLE_FREEZE_VIEWPORT,
             Self::FilterMenuScroll => KEY_FILTER_MENU_SCROLL,
             Self::OverflowMenuScroll => KEY_OVERFLOW_MENU_SCROLL,
+            Self::ToggleMergeBackgrounds => KEY_TOGGLE_MERGE_BACKGROUNDS,
+            Self::ToggleLayerVisibility(layer) => {
+                KEY_LAYER_ROW_BASE | ((layer as u64) * KEY_LAYER_ROW_STRIDE)
+            }
+            Self::SoloLayer(layer) => {
+                KEY_LAYER_ROW_BASE | ((layer as u64) * KEY_LAYER_ROW_STRIDE + 1)
+            }
         };
         EXPLODED_HUD_KEY_BASE | suffix
     }
@@ -195,7 +215,20 @@ pub const fn decode_exploded_hud_key(key: u64) -> Option<ExplodedHudControl> {
     if !is_exploded_hud_key(key) {
         return None;
     }
-    match key & 0xFFFF_FFFF {
+    let suffix = key & 0xFFFF_FFFF;
+    if suffix >= KEY_LAYER_ROW_BASE {
+        let row = suffix - KEY_LAYER_ROW_BASE;
+        let layer = row / KEY_LAYER_ROW_STRIDE;
+        if layer > u16::MAX as u64 {
+            return None;
+        }
+        return if row % KEY_LAYER_ROW_STRIDE == 1 {
+            Some(ExplodedHudControl::SoloLayer(layer as u16))
+        } else {
+            Some(ExplodedHudControl::ToggleLayerVisibility(layer as u16))
+        };
+    }
+    match suffix {
         KEY_TOP_CAPSULE_BG => Some(ExplodedHudControl::TopCapsuleBg),
         KEY_BOTTOM_CAPSULE_BG => Some(ExplodedHudControl::BottomCapsuleBg),
         KEY_Z_SPACING_SLIDER => Some(ExplodedHudControl::ZSpacingSlider),
@@ -223,8 +256,32 @@ pub const fn decode_exploded_hud_key(key: u64) -> Option<ExplodedHudControl> {
         KEY_TOGGLE_FREEZE_VIEWPORT => Some(ExplodedHudControl::ToggleFreezeViewport),
         KEY_FILTER_MENU_SCROLL => Some(ExplodedHudControl::FilterMenuScroll),
         KEY_OVERFLOW_MENU_SCROLL => Some(ExplodedHudControl::OverflowMenuScroll),
+        KEY_TOGGLE_MERGE_BACKGROUNDS => Some(ExplodedHudControl::ToggleMergeBackgrounds),
         _ => None,
     }
+}
+
+/// 图层树中的单行只读元数据与可见性状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExplodedHudLayerRow {
+    /// 压实后的逻辑层号。
+    pub layer: u16,
+    /// 行内省略截断后的展示标签（形如 `L3 · Panel · 18p`）。
+    pub label: String,
+    /// 所属五段式绘制深度分区。
+    pub z_band: ExplodedZBand,
+    /// 该层最深节点的树深。
+    pub tree_depth: u16,
+    /// 该层实际发射的可见图元数量。
+    pub primitive_count: u32,
+    /// 是否已被用户隐藏。
+    pub hidden: bool,
+    /// 是否仅包含不透明背景表面。
+    pub background_only: bool,
+    /// 是否为与下层同色的冗余背景层（开启归并后会被折叠）。
+    pub redundant_background: bool,
+    /// 该层背景主色（sRGB RGBA8，仅背景层可用）。
+    pub color_rgba: [u8; 4],
 }
 
 /// 爆炸视图投影模式。
@@ -316,6 +373,12 @@ pub struct ExplodedHudState {
     pub freeze_custom_viewports: bool,
     /// 视觉与层过滤弹出菜单是否展开。
     pub filter_menu_open: bool,
+    /// 是否把与下层同色的纯背景层折叠进下层（默认开启，减少重复背景板）。
+    pub merge_backgrounds: bool,
+    /// 当前有效图层树行（按层号升序，由宿主运行时每帧同步）。
+    pub layers: Vec<ExplodedHudLayerRow>,
+    /// 当前被用户隐藏的层数量。
+    pub hidden_layer_count: u16,
     /// 窄屏次要开关溢出弹出菜单是否展开。
     pub overflow_menu_open: bool,
     /// 当前指针悬停的 HUD 控件键。
@@ -353,6 +416,9 @@ impl Default for ExplodedHudState {
             hide_shadows: false,
             freeze_custom_viewports: false,
             filter_menu_open: false,
+            merge_backgrounds: true,
+            layers: Vec::new(),
+            hidden_layer_count: 0,
             overflow_menu_open: false,
             hovered_key: None,
             pressed_key: None,
@@ -1100,8 +1166,13 @@ fn emit_filter_popup_menu(
     anchor_btn: Rect,
     state: &ExplodedHudState,
 ) -> Rect {
-    let row_count = 5usize;
-    let content_h = (row_count as f32) * HUD_MENU_ROW_H + HUD_MENU_PAD * 2.0;
+    let header_h = 20.0;
+    let fixed_rows = 6usize;
+    let layer_rows = state.layers.len();
+    let content_h = (fixed_rows as f32) * HUD_MENU_ROW_H
+        + header_h
+        + (layer_rows as f32) * HUD_MENU_ROW_H
+        + HUD_MENU_PAD * 2.0;
     let max_h =
         (host_content_vp.size.y - EXPLODED_HUD_TOP_HEIGHT - EXPLODED_HUD_BOTTOM_HEIGHT - 28.0)
             .max(HUD_MENU_ROW_H * 2.0);
@@ -1283,6 +1354,133 @@ fn emit_filter_popup_menu(
         state,
         z_menu + 2,
     );
+    ry += HUD_MENU_ROW_H;
+
+    // Row 6: 同色背景层归并（默认开启，折叠与下层同色的纯背景层）。
+    emit_hud_pill_button(
+        out,
+        text_ctx,
+        ExplodedHudControl::ToggleMergeBackgrounds,
+        Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
+        "Merge Same BG",
+        None,
+        state.merge_backgrounds,
+        state,
+        z_menu + 2,
+    );
+    ry += HUD_MENU_ROW_H;
+
+    // 图层树标题行（只读文本，不吸收点击）。
+    let header_text = format!(
+        "LAYER TREE · {}L · {} hidden",
+        state.layer_count.max(1),
+        state.hidden_layer_count
+    );
+    let header_glyphs = shape_text_line(
+        text_ctx.as_deref_mut(),
+        &header_text,
+        Rect::new(inner_x, ry, inner_w, header_h),
+        10.0,
+        600,
+        AlignX::Left,
+        AlignY::Middle,
+    );
+    emit_glyphs(
+        &header_glyphs,
+        Token::TEXT_SECONDARY,
+        z_menu + 4,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+    ry += header_h;
+
+    // 图层树行：眼睛开关（逐层隐藏） + 主色色块 + 省略截断标签 + Solo 单层隔离。
+    for row in &state.layers {
+        let row_rect = Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0);
+        let eye_w = 24.0;
+        let solo_w = 34.0;
+        let swatch_w = 12.0;
+        let eye_rect = Rect::new(row_rect.origin.x, row_rect.origin.y, eye_w, row_rect.size.y);
+        emit_hud_pill_button(
+            out,
+            text_ctx,
+            ExplodedHudControl::ToggleLayerVisibility(row.layer),
+            eye_rect,
+            "",
+            Some(if row.hidden {
+                FluentIcon::EyeOff
+            } else {
+                FluentIcon::Eye
+            }),
+            !row.hidden,
+            state,
+            z_menu + 3,
+        );
+        let swatch_x = eye_rect.max().x + HUD_GROUP_GAP;
+        let swatch_rect = Rect::new(
+            swatch_x,
+            row_rect.origin.y + (row_rect.size.y - swatch_w) * 0.5,
+            swatch_w,
+            swatch_w,
+        );
+        out.primitives.push(surface_colored(
+            swatch_rect,
+            3.0,
+            SpanColor::Rgba(row.color_rgba),
+            z_menu + 3,
+        ));
+        let solo_rect = Rect::new(
+            row_rect.max().x - solo_w,
+            row_rect.origin.y,
+            solo_w,
+            row_rect.size.y,
+        );
+        let label_rect = Rect::new(
+            swatch_rect.max().x + HUD_GROUP_GAP,
+            row_rect.origin.y,
+            (solo_rect.origin.x - swatch_rect.max().x - HUD_GROUP_GAP * 2.0).max(24.0),
+            row_rect.size.y,
+        );
+        let label = ellipsize_text_line(
+            text_ctx.as_deref_mut(),
+            &row.label,
+            10.5,
+            500,
+            label_rect.size.x,
+        );
+        let label_glyphs = shape_text_line(
+            text_ctx.as_deref_mut(),
+            &label,
+            label_rect,
+            10.5,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_glyphs(
+            &label_glyphs,
+            if row.hidden {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z_menu + 4,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        emit_hud_pill_button(
+            out,
+            text_ctx,
+            ExplodedHudControl::SoloLayer(row.layer),
+            solo_rect,
+            "S",
+            None,
+            state.solo_layer == Some(row.layer),
+            state,
+            z_menu + 3,
+        );
+        ry += HUD_MENU_ROW_H;
+    }
 
     menu_rect
 }
