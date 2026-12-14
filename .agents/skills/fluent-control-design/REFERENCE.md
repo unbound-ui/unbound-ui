@@ -14,7 +14,7 @@
 | **容器与输入内边距** | 左右 `11.0 px` ~ `12.0 px`，上 `5.0 px`，下 `6.0 px` | `Button`、`ComboBox`、`TextBox`（上下不对称 `5/6` 用于抵消 Segoe UI / 思源黑体视觉重心偏下） |
 | **图标与文字间距** | `8.0 px` | 按钮前置图标、菜单图标、导航图标与文本标签间距 |
 | **控件级圆角（ControlCornerRadius）** | `4.0 px` | 所有内嵌交互控件（按钮、输入框、复选框 `4px`、工具栏按钮、代码行高亮、键帽） |
-| **容器/浮层圆角（OverlayCornerRadius）** | `8.0 px` | `ContentDialog`、`Flyout`、`MenuFlyout`、`TeachingTip`、`Card`、`NodeGraph` 节点、`CommandPalette` |
+| **容器/浮层圆角（OverlayCornerRadius）** | `8.0 px` | `ContentDialog`、`Flyout`、`MenuFlyout`、`TeachingTip`、`FloatingSurface`、`Card`、`NodeGraph` 节点、`CommandPalette` |
 | **全圆胶囊圆角（Pill Radius）** | `height * 0.5` | `ToggleSwitch` 轨道（`20px` 高 → `10px` 圆角）、`Slider` 轨道与拇指、`PersonPicture` |
 
 ---
@@ -78,7 +78,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 | `NodeGraph` / `PipelineView` | `Card` + `Button` + `CheckBox` | 节点背景 `CARD_BG` + `8px` 圆角；选中节点外描边 `PRIMARY`；端口悬停放大反馈同 `Slider` 拇指 |
 | `CurveEditor` / `GradientEditor` | `Slider` + `Canvas` | 槽位底色 `SURFACE_SUNKEN`；网格线 `GRID`；控制柄与色标滑块完全复用 `Slider` 拇指的三态内外环缩放规律 |
 | `TimelineTrack` / `Timeline` | `ListView` + `Slider` | 轨道行交替/悬停薄纱同 `ListView`；播放头（Playhead）使用 `PRIMARY` 竖线 + 顶部 `4px` 圆角五边形头 |
-| `CommandPalette` | `Flyout` + `AutoSuggestBox` + `ListView` | 外框 `8px` 圆角 + `OVERLAY_BG` + 解析阴影；顶部搜索栏同 `AutoSuggestBox`；结果行高亮同 `ListView` |
+| `CommandPalette` | `Flyout` + `AutoSuggestBox` + `ListView` | 外框 `8px` 圆角 + `SurfaceChrome::overlay` + 解析阴影；经声明式托管宿主接入 `OverlayManager`（焦点陷阱 + Esc 退栈）；顶部搜索栏同 `AutoSuggestBox`；结果行高亮同 `ListView` |
 | `CodeBlock` / `CodeEditor` / `TerminalView` | `ScrollView` + `TextBox` | 容器 `CODE_BG` + `CARD_BORDER` + `8px` 圆角；右上角复制按钮同 `Button (Subtle)`；行号槽使用 `TEXT_SECONDARY` |
 | `PinInput` / `HotkeyInput` / `AddressBar` | `TextBox` + `BreadcrumbBar` | 高度严格 `32px`；圆角 `4px`；激活态底部绘制 `2px` `PRIMARY` 强调线 |
 | `PropertyGrid` / `SchemaForm` / `QueryBuilder` | `Expander` + `TextBox` + `ComboBox` | 分组折叠头严格对齐 `Expander`；字段行高 `32px~36px`；内嵌输入控件与独立 `TextBox`/`ComboBox` 零差异 |
@@ -111,7 +111,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 
 ## 7. 容器、浮层与导航胶囊实测规律（Containers, Overlays & Selection Pills）
 
-本节收录基于 #46 及 WinUI 3 像素差分闭环实测校准的容器类、浮层对话框类以及导航指示条设计规律：
+本节收录基于 #46、WinUI 3 像素差分闭环以及浮层统一架构（ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0118 / 0123）锁定的容器类、浮层对话框类以及导航指示条设计规律：
 
 ### 1. 容器类（Card / Border）
 * **圆角阶梯**：统一收敛至 `8.0 px`（`OverlayCornerRadius = 8`），与内嵌输入/按钮控件的 `4.0 px`（`ControlCornerRadius`）形成 2:1 层次嵌套比，杜绝内角顶死外框。
@@ -119,16 +119,38 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 * **背景填充**：`Token::CARD_BG`（浅色为白色 70% 薄纱，深色为白色 ~5% 薄纱）。
 * **海拔阶梯**：`CARD_ELEVATIONS = [0.0, 2.0, 6.0, 12.0, 20.0]`，静止卡片默认无阴影或 `2.0 px` 微阴影。
 
-### 2. 浮层与对话框类（Flyout, MenuFlyout, TeachingTip, ContentDialog）
-* **外圆角**：浮层与弹窗标准统一为 `8.0 px`（`OverlayCornerRadius = 8`）。
-* **微描边**：统一采用 `1.0 px` `SurfaceStrokeColorFlyout`（`Token::CARD_BORDER`），与背景自然溶合。
-* **表面底色**：统一使用 `Token::OVERLAY_BG`（`SolidBackgroundFillColorQuarternary`，浅色 `#F9F9F9`，深色 `#2C2C2C`）。
+### 2. 浮层、常驻悬浮面与模态抽屉（ADR-0060 / 0069 / 0085 / 0100 / 0106 / 0109 / 0118 / 0123）
+* **唯一表面渲染原语（`SurfaceChrome::overlay`）**：
+  * **严禁手写静态 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED`、独立 `BackdropRequest` 或裸固定透明度**。所有浮层与常驻悬浮面（`Flyout`、`MenuFlyout`、`TeachingTip`、`ContentDialog`、`StandardModal`、`drawer_left/right`、`FloatingSurface`、`Tooltip`、`TaskHud`、`CanvasToolbar`、`CommandPalette` 等）必须统一调用 `SurfaceChrome::overlay(rect, z)` 发射底板、微描边与解析阴影。
+  * 自动响应全局四档 `SurfaceStyle`（ADR-0085）：`Acrylic` 启用 ADR-0069 应用内亚克力两 Pass 精确预乘合成（`backdrop_erase` + `backdrop_composite`，杜绝透明 DWM 后景漏字）；`Translucent` 为零模糊半透明薄纱；`Solid` / 高对比度 / 关闭透明效果时无抖动回退实色底板；`Flat` 弱化阴影仅靠明度与细描边分层。
+  * 拖拽或缩放过渡帧通过 `SurfaceOverride` 临时跳过模糊 Pass，保障 60fps 零卡顿。
+* **外圆角与微描边**：统一采用 `8.0 px`（`ACRYLIC_OVERLAY_RADIUS = 8.0`）与 `1.0 px` `Token::CARD_BORDER`（`SurfaceStrokeColorFlyout`）。
 * **解析阴影阶梯（Elevation Shadow Hierarchy）**：
-  * `MenuFlyout`：`18.0 px` 模糊半径（菜单层级阴影）；
-  * `Flyout`（Popover / Callout）：`24.0 px` 模糊半径（标准锚定浮层阴影）；
-  * `TeachingTip`（气泡引导）：`24.0 px` 模糊半径（浮层阴影，自带指示尖角）；
-  * `ContentDialog`（Modal 模态对话框）：`40.0 px` 模糊半径（高海拔窗口级阴影，全视口覆盖 `Token::SCRIM` 遮罩）。
+  * `MenuFlyout` / `ContextMenu`：`18.0 px` 模糊半径（菜单层级阴影）；
+  * `FloatingSurface` / 默认应用内亚克力浮层（`ACRYLIC_OVERLAY_SHADOW`）：`20.0 px` 模糊半径；
+  * `Flyout`（`Popover`）/ `TeachingTip`（含指示尖角）：`24.0 px` 模糊半径（标准锚定浮层阴影）；
+  * `ContentDialog` / `StandardModal`（模态对话框）：`40.0 px` 模糊半径 + 全视口 `Token::SCRIM` 遮罩。
 * **渲染层级管线**：解析阴影必须标记为 `SubElement::Shadow`（或 `PrimType::Shadow`）先于背景表面输出，确保在硬件片元着色器中执行正确的解析高斯盒模糊合成，避免深色阴影渗入抗锯齿边。
+* **五段式 Z 域硬分区（`ZBand`，ADR-0060 / ADR-0123）**：
+  * `ZBand::Flow`（`0..=999`）：常规布局流；
+  * `ZBand::WindowOverlay`（`1_000..=9_999`）：`FloatingSurface`（`OverlayKind::FloatingChrome`）、`WindowContentOverlay`、`TaskHud`；
+  * `ZBand::Popup`（`10_000..=49_999`，步进 `POPUP_STRIDE = 200`）：`Flyout`、`MenuFlyout`、`ComboBox`、`TeachingTip`、`Tour`；
+  * `ZBand::Modal`（`50_000..=59_999`）：`StandardModal`、`StandardAlertDialog`、`ContentDialog`、`drawer_left/right`、`CommandPalette`；
+  * `ZBand::TopMost`（`60_000..=64_999`）：`ToolTip`、`Toast` / `ToastHost`、`ScaleOsd` 与拖拽代理。
+  * 已彻底移除遗留非 Portal 常量 `FLOATING_ACRYLIC_Z_BASE`，严禁手写魔法整数 Z 值或以 `desc.z + 偏移` 内联弹层。
+* **非阻断共存不变量（ADR-0123）**：`OverlayKind::is_non_blocking()` 覆盖 `FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`，强制满足 `blocks_tooltips() == false` 与 `blocks_sibling_wheel() == false`；按需组合 `AvoidanceSession`（分层避让）与 `IdleAutoHideController`（完全隐藏态零命中穿透）。
+* **三档语义内边距（`OverlayPaddingPreset`，ADR-0123）**：
+  * `OverlayPaddingPreset::None`：`Edges::ZERO`（`0dp`，仅限纯列表、菜单或无边框媒体）；
+  * `OverlayPaddingPreset::Compact`：`Edges::all(4.0)`（四周 `4dp`，`FloatingSurface` 默认）；
+  * `OverlayPaddingPreset::Comfortable`：`Edges::ltrb(16.0, 12.0, 14.0, 12.0)`（`Flyout` / 模态 / 抽屉默认）。
+* **语义动效与减弱动效退化（`OverlayMotionKind`，ADR-0123）**：
+  * `None` / `Fade`（非空间动效，适用于 `FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`）；
+  * `PopupSlide`（`Popover` / `Menu`）、`ModalScale`（`Modal`）、`DrawerSlide`（停靠抽屉）；
+  * `reduced_motion = true` 时统一解析为 `ResolvedOverlayMotion { effective_kind: None, allow_spatial_motion: false, enter_duration_ms: 0, exit_duration_ms: 0 }`。
+* **自适应高度、键盘会话与可调尺寸作用域（ADR-0106 / ADR-0109 / ADR-0118）**：
+  * 统一通过 `FlyoutSizing` / `FlyoutExtent::auto(...)` 执行单帧测量与安全区翻转钳制，禁止硬编码经验高度上限（`320/340/360/520dp`）；
+  * 模态与停靠抽屉强制 `FocusTrapLevel::Modal`、`EscapePolicy::{Dismiss, StrongModal}`、`DefaultActionPolicy::{None, Confirm, CancelSafe}` 与活动模态背景无障碍裁剪；
+  * 可调尺寸浮层通过 `ResizableSpec` 声明 `UiStateScope::{Ephemeral, Scoped, Session, Persistent}`（框架层零磁盘 I/O）。
 
 ### 3. 导航与选择条选中胶囊条（Selection Pill Indicator）
 * **适用控件**：`NavigationView`（侧边栏项）、`ListView`（列表行）、`SelectorBar`（水平选择条）、`Dock`（活动面板标签）。

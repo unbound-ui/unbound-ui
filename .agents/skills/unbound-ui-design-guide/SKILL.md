@@ -1,7 +1,7 @@
 ---
 name: unbound-ui-design-guide
 description: >-
-  面向下游桌面应用的 unbound-ui 界面组装与「何时用什么（When-to-Use）」设计决策总入口。当在业务应用中规划页面骨架、选择密度档位（Compact / Balanced / Spacious）、按交互意图从目录控件中选型或核对材质与间距时触发。不用于框架内部造控件与 24 态门禁（见 fluent-control-design），也不替代设置页像素级契约（见 win11-settings-design）。
+  面向下游桌面应用的 unbound-ui 界面组装与「何时用什么（When-to-Use）」设计决策总入口。当在业务应用中规划页面骨架、选择密度档位（Compact / Balanced / Spacious）、按交互意图从目录控件中选型、设计浮层与悬浮 Chrome 或核对材质与间距时触发。不用于框架内部造控件与 24 态门禁（见 fluent-control-design），也不替代设置页像素级契约（见 win11-settings-design）。
 ---
 
 # unbound-ui 下游设计决策指南（When-to-Use）
@@ -26,16 +26,18 @@ description: >-
 | :--- | :--- | :--- |
 | 规划页面骨架、间距、圆角、材质层级或验证三档密度 | [density-and-layout.md](references/density-and-layout.md) | 共享基因 + 三档像素步距与页面骨架 |
 | 按交互意图挑选控件，或纠结近似控件选哪一个 | [control-selection.md](references/control-selection.md) | 交互意图决策树、分类索引与近似控件对比 |
+| 设计弹层、菜单、模态、停靠抽屉、悬浮工具条/HUD、Toast 或 Tooltip | [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) | 五类官方浮层决策树、材质/内边距/动效与交互硬契约 |
 | 设计/改造设置页、设置卡片、应用/扩展列表或更新页 | 技能 **`win11-settings-design`** | 设置页唯一像素级真源（直接转交，不重复复写） |
 | 决定图标是否上色、选单色/双色/多色或 `unbound-icons` API | `<unbound-ui-root>/docs/icon-style-guide.md` | T0–T4 五层图标色彩决策矩阵真源 |
 | 为滚动区或视图接入跨重启状态持久化与延迟水合 | `<unbound-ui-root>/docs/persistence-guide.md` | `ScrollPersistence` 与水合票据真源 |
 | 为多标签/导航切页接入方向自适应转场、保活与防闪烁加载态 | `<unbound-ui-root>/docs/adr/0110-content-transition-host-scoped-freeze-and-loading-gate.md` | 内容切换宿主、`ScopedFreeze` 与加载门控真源 |
-| 在框架内新建/改造控件、对齐 WinUI 3 24 态或能力门禁 | 技能 **`fluent-control-design`** | 框架造控件与编译期门禁真源（非下游组装） |
+| 在框架内新建/改造控件、对齐 WinUI 3 24 态或浮层/能力门禁 | 技能 **`fluent-control-design`** | 框架造控件与编译期/静态门禁真源（非下游组装） |
 
 ## 组装红线（所有档位通用）
 
 1. **禁止硬编码 RGB**：颜色一律走 `unbound_theme::Token` / 语义令牌，确保浅色、深色、高对比度三主题零适配成本。
 2. **禁止裸拼设置页**：设置项统一使用 `SettingsCard` / `SettingsExpander` 语义容器族，并遵守 `win11-settings-design` 像素契约。
-3. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
-4. **溢出与持久化显式声明**：可滚动区域显式区分 `ScrollPersistence::Persist` 与 `Ephemeral`，避免无意图落盘或丢失用户浏览位置。
-5. **不打断连续工作流**：非破坏性状态提示用 `InfoBar` / `TaskHud` / `TeachingTip`，仅在需要阻断确认时使用 `ContentDialog`。
+3. **禁止裸拼浮层与野生 Z 序**：所有浮层与常驻悬浮面必须按 [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) 走标准通道、`ZBand`、`SurfaceChrome::overlay` 与三档 `OverlayPaddingPreset`，严禁裸 `.portal_root()`、魔法 `.z_index()` 或手写 `OVERLAY_BG`。
+4. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
+5. **溢出与持久化显式声明**：可滚动区域与可调尺寸浮层显式声明 `ScrollPersistence` / `UiStateScope`，避免无意图落盘或丢失用户状态。
+6. **不打断连续工作流**：非破坏性状态提示用 `InfoBar` / `Toast` / `TaskHud` / `TeachingTip`，仅在需要阻断确认时使用 `ContentDialog` / `StandardModal`。

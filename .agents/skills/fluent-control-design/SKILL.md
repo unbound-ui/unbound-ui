@@ -7,7 +7,7 @@ description: >-
 # WinUI 3 Fluent 控件设计规律（外观与行为）
 
 > **规范状态**：**终版固化（Finalized）**<br/>
-> 全量 133 个目录变体（70 个 WinUI 3 基准对齐控件 + 20 个 Community Toolkit 扩展控件 + 43 个 Unbound 自有独有控件）已完成 Fluent 设计规律同化、多后景材质适配、控件能力边界编译期声明与自动化合规门禁看守。
+> 全量 133 个目录变体（70 个 WinUI 3 基准对齐控件 + 20 个 Community Toolkit 扩展控件 + 43 个 Unbound 自有独有控件）已完成 Fluent 设计规律同化、多后景材质适配、控件能力边界编译期声明、浮层硬门禁与自动化合规看守。
 
 本技能用于将从 **WinUI 3 基准对齐控件**（经过 `showcase --parity-run` 像素差分校准）与多后景材质体系中提炼出的视觉和行为规律，体系化地应用到所有组件——尤其是 Win11 官方不存在的 **Unbound 自有独有控件**（见 `docs/winui3-control-inventory.md` 第五节）。
 
@@ -27,16 +27,21 @@ description: >-
    - 键盘焦点环（外扩 `3px`、`2px` 宽 `Token::FOCUS_RING`）。
 6. **物理弹簧动效（Spring Motion）**：无超调临界阻尼弹簧参数，确保所有开关、滑块、展开面板与独有工作台组件手感如出一辙。
 
-### 阶段 B：将规律应用到 Unbound 自有独有控件（迁移巡检）
+### 阶段 B：将规律应用到 Unbound 自有独有控件与浮层控件（迁移巡检）
 
-在新建或改造任何 **Unbound 自有独有控件**（如 `NodeGraph`、`CurveEditor`、`TimelineTrack`、`CommandPalette`、`Dock`、`PropertyGrid`、`PinInput`、`QueryBuilder` 等）或扩展既有目录控件时，逐项执行以下检查清单：
+在新建或改造任何 **Unbound 自有独有控件**（如 `NodeGraph`、`CurveEditor`、`TimelineTrack`、`CommandPalette`、`Dock`、`PropertyGrid`、`PinInput`、`QueryBuilder` 等）、浮层类控件或扩展既有目录控件时，逐项执行以下检查清单：
 
 - [ ] **禁止硬编码 RGB 颜色**：所有图元必须绑定 `unbound_theme::Token`，保证浅色 / 深色 / 高对比度三套主题切换零重排、零实例重传。
 - [ ] **同构子部件复用同一规律**：
   - 凡是“可点击触发器/胶囊”（如 `ShortcutBar` 键帽、`AddressBar` 分段、`QueryBuilder` 算子按钮），其四态填充与描边必须与 `Button (Secondary/Subtle)` 规律一致，圆角固定 `4px`。
   - 凡是“可输入/可聚焦槽位”（如 `PinInput` 单元格、`HotkeyInput` 录制框、`PropertyGrid` 数值格），必须遵循 `TextBox` 的 `CONTROL_FILL` 背景与聚焦底部 `2px` `PRIMARY` 强调线规律。
-  - 凡是“浮动面板/画布工具栏”（如 `CanvasToolbar`、`CommandPalette`、`TaskHud`、`Minimap`），外框圆角必须为 `8px`，使用 `CARD_BG` / `OVERLAY_BG` 与 `CARD_BORDER`，并挂载标准解析阴影。
+  - 凡是“浮层 / 浮动面板 / 画布工具栏 / HUD”（如 `Flyout`、`MenuFlyout`、`CommandPalette`、`CanvasToolbar`、`TaskHud`、`Tooltip`、`FloatingSurface`），外框圆角必须为 `8px`（`ACRYLIC_OVERLAY_RADIUS`），底板**必须**经由 `SurfaceChrome::overlay` 渲染（自动承载 `CARD_BORDER` 微描边、解析阴影阶梯与全局 `SurfaceStyle` / 应用内亚克力两 Pass 合成），严禁手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED`、独立 `BackdropRequest` 或裸固定透明度。
   - 凡是“行列表/树表/时间轴轨道”（如 `TreeTable`、`TimelineTrack`、`TerminalView`），行高、悬停薄纱（`Token::HOVER`）与左侧 `3px × 16px` 选中指示条（Selection Pill）必须与 `NavigationView` / `ListView` 对齐。
+- [ ] **浮层制造硬门禁（ADR-0060 / 0069 / 0085 / 0100 / 0106 / 0109 / 0118 / 0123）**：
+  - **统一浮层通道与五段式 `ZBand`（ADR-0060 / ADR-0123）**：所有内置弹层与顶层界面必须经 `OverlaySurface` / `OverlayManager` 发射并落入 `ZBand::{WindowOverlay, Popup, Modal, TopMost}`；常驻/半常驻悬浮面必须使用 `FloatingSurface`（`OverlayKind::FloatingChrome`）并保证 `blocks_tooltips() == false` 与 `blocks_sibling_wheel() == false`；严禁在 `WidgetOutput::primitives` 中以 `desc.z + 偏移` 内联弹层，严禁回流遗留 `FLOATING_ACRYLIC_Z_BASE`。
+  - **材质与两 Pass 合成（ADR-0069 / ADR-0085）**：所有浮层底板一律走 `SurfaceChrome::overlay`，统一响应 `SurfaceStyle::{Acrylic, Translucent, Solid, Flat}` 及高对比度/无透明自动降级；拖拽或缩放过渡帧通过 `SurfaceOverride` 跳过模糊 Pass。
+  - **自适应高度、三档内边距与正交避让（ADR-0100 / ADR-0106 / ADR-0123）**：统一消费 `OverlayPaddingPreset::{None, Compact, Comfortable}` 与 `FlyoutSizing` 单帧自适应测量，严禁硬编码经验高度上限（`320/340/360/520dp`）或暴露旧非自适应定位原语；同层常驻悬浮面按需组合 `AvoidanceSession` 与 `IdleAutoHideController`（隐藏态零命中穿透）；入退场声明 `OverlayMotionKind` 并在 `reduced_motion = true` 下退化为 `0ms` 瞬切。
+  - **模态、抽屉、键盘会话与可调尺寸作用域（ADR-0087 / ADR-0109 / ADR-0113 / ADR-0118）**：左右停靠抽屉必须收敛为 `StandardModal` 停靠变体；模态与抽屉强制执行 `FocusTrapLevel::Modal`、焦点归还、`EscapePolicy::{Dismiss, StrongModal}`、`DefaultActionPolicy::{None, Confirm, CancelSafe}`、自动 `BringIntoView` 与活动模态背景无障碍裁剪；可拖拽调尺寸浮层必须通过 `ResizableSpec` 显式声明 `UiStateScope`（严守框架零磁盘 I/O，ADR-0062）。
 - [ ] **24 态图元数恒定（Stable Shape）**：同一组件在（Idle / Hovered / Pressed）×（Unfocused / Focused）×（Enabled / Disabled）×（Unselected / Selected）共 24 种控制状态组合下，发射的图元数量必须恒定（仅改变 Token、透明度或几何坐标），确保增量 diff 零抖动。
 - [ ] **能力边界维度核对（溢出 / 截断 / 空态 / 键盘 / 贴边翻转，ADR-0031）**：
   - 在 `crates/unbound-widgets/src/canonical.rs` 为该 `WidgetCatalogId` 显式声明 `WidgetCapabilities`（无通配符穷举 `match`）；
@@ -49,7 +54,7 @@ description: >-
 
 ### 阶段 C：自动化合规巡检与终版固化（Finalized）
 
-阶段 B 的清单已全面机械化看守，以下编译期门禁与测试在每次 `just check` / `just test-fast` 时自动执行，确保规律零回退：
+阶段 B 的清单已全面机械化看守，以下编译期门禁、静态脚本与契约测试在每次 `just check` / `just test-fast` 或 CI 校验时自动执行，确保规律零回退：
 
 | 门禁 / 测试 | 覆盖内容 | 固化状态 |
 | --- | --- | --- |
@@ -59,8 +64,10 @@ description: >-
 | `tests/integration/stable_shape.rs` | 全部 133 个目录组件（含 43 个自有独有控件）在 24 种 `ControlState` 组合下图元数量严格恒定 | 已固化看守 |
 | `tests/integration/pilot_geometry.rs` | 试点基准控件与标准输入行的 `32px` 高度、`4px` 圆角、`ToggleSwitch(Header)` `53px` 尺寸 | 已固化看守 |
 | `tests/integration/fluent_conformance.rs` | 43 个自有独有控件的分类与计数（43 个 `Exclusive`）、零硬编码颜色构造、生产代码圆角字面量仅允许 `0/4/8` | 已固化看守 |
+| `unbound-widgets` `overlay` 契约单测 + `unbound-app` `floating_surface_contract.rs` / `standard_dialogs_contract.rs` | `FloatingSurface` 非阻断（Tooltip 与兄弟滚轮共存）、`OverlayPaddingPreset`、`OverlayMotionKind` 减弱动效退化、`AvoidanceSession` / `IdleAutoHideController`、模态/抽屉 `EscapePolicy` 与 `DefaultActionPolicy` 契约 | 已固化看守 |
+| `scripts/check_popup_adaptive_height.py` + `scripts/check_design_guide_sync.py` | 静态拦截弹窗经验高度上限与浮层材质/通道违规回流，校验设计指南路由、链接与 `canonical.rs` 控件名实时同步 | 已固化看守 |
 
-巡检结果以 `cargo nextest run -p unbound-widgets` 为准；新增控件或修改既有控件时必须让上述编译期门禁与集成测试 100% 通过，并对照 `REFERENCE.md` 第 8 节的规约执行验收。
+巡检结果以 `cargo nextest run -p unbound-widgets`、`cargo nextest run -p unbound-app --test integration` 与静态校验脚本为准；新增控件或修改既有控件时必须让上述编译期门禁、集成测试与静态检查 100% 通过，并对照 [REFERENCE.md](./REFERENCE.md) 第 7–8 节的规约执行验收。
 
 
 ### 阶段 D：Windows 11 设置页设计规范索引
@@ -70,9 +77,9 @@ Windows 11 设置界面的全部实测像素度量、分节与卡片间距、折
 所有设置页面与设置容器开发必须遵守以下分工：
 
 - **设置页布局、交互微行为、图标分层与组件选型**：以 [`win11-settings-design`](../win11-settings-design/SKILL.md) 为唯一真相源，严禁在业务侧手写裸卡片间距、隐式空白图标缩进或文字“展开”按钮。
-- **通用 WinUI 3 控件 Token、`Stable Shape` 与能力边界门禁**：仍以本技能阶段 A–C 及 [REFERENCE.md](./REFERENCE.md) 为准。
+- **通用 WinUI 3 控件 Token、`Stable Shape`、浮层硬门禁与能力边界门禁**：仍以本技能阶段 A–C 及 [REFERENCE.md](./REFERENCE.md) 为准。
 - **响应式壳层与缩放标度**：统一消费框架设置页脚手架与侧栏导航（窄窗自动折叠，可读列限宽 `1000px`），界面缩放保持 `100% ~ 350%` 9 档（禁止低于 `100%`）。
 
 ## 详细数值与映射参考
 
-具体的 Token 映射表、WinUI 3 XAML 资源对照表、几何常数与自有组件映射矩阵见 [REFERENCE.md](./REFERENCE.md)。
+具体的 Token 映射表、WinUI 3 XAML 资源对照表、浮层表面/内边距/动效/交互契约表、几何常数与自有组件映射矩阵见 [REFERENCE.md](./REFERENCE.md)。
