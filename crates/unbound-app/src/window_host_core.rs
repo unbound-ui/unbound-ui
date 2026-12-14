@@ -2542,4 +2542,60 @@ mod tests {
         assert!(is_dark_window_icon_theme(ThemeKind::Dark));
         assert!(is_dark_window_icon_theme(ThemeKind::HighContrast));
     }
+
+    #[test]
+    fn resolve_frame_anim_dt_clamps_idle_wake_to_single_frame() {
+        use super::resolve_frame_anim_dt;
+
+        let frame_cap = 1.0_f32 / 60.0;
+        // 空闲唤醒时，超长间隔与 0.1s 均钳制至 1/60s，避免首帧吃掉短动画行程。
+        assert!((resolve_frame_anim_dt(2.5, false) - frame_cap).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.1, false) - frame_cap).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(frame_cap, false) - frame_cap).abs() < f32::EPSILON);
+
+        // 小于 1/60s 的正常高刷间隔应原样保留，确保 > 0.0 的有效推进。
+        let sub_frame = resolve_frame_anim_dt(0.008, false);
+        assert!((sub_frame - 0.008).abs() < f32::EPSILON);
+        assert!(sub_frame > 0.0 && sub_frame < frame_cap);
+
+        // 零步长原样返回 0.0。
+        assert_eq!(resolve_frame_anim_dt(0.0, false), 0.0);
+    }
+
+    #[test]
+    fn resolve_frame_anim_dt_preserves_and_caps_continuous_animation() {
+        use super::resolve_frame_anim_dt;
+
+        // 持续动画态保留 0.1s 以内的真实步长，超过 0.1s 钳制至 0.1s 防止卡顿帧过冲。
+        assert!((resolve_frame_anim_dt(0.05, true) - 0.05).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.1, true) - 0.1).abs() < f32::EPSILON);
+        assert!((resolve_frame_anim_dt(0.25, true) - 0.1).abs() < f32::EPSILON);
+        assert_eq!(resolve_frame_anim_dt(0.0, true), 0.0);
+    }
+
+    #[test]
+    fn resolve_frame_anim_dt_guards_negative_and_non_finite_inputs() {
+        use super::resolve_frame_anim_dt;
+
+        let frame_cap = 1.0_f32 / 60.0;
+        for was_animating in [false, true] {
+            for bad in [-0.1_f32, -0.0_f32, f32::NAN, f32::NEG_INFINITY] {
+                let dt = resolve_frame_anim_dt(bad, was_animating);
+                assert!(
+                    dt.is_finite() && dt >= 0.0,
+                    "expected finite non-negative dt for input {bad} (was_animating={was_animating}), got {dt}"
+                );
+                assert_eq!(dt, 0.0);
+            }
+        }
+
+        // 正无穷应按当前模式钳制到合法上限，不产生 NaN 或无穷大。
+        let idle_inf = resolve_frame_anim_dt(f32::INFINITY, false);
+        assert!(idle_inf.is_finite());
+        assert!((idle_inf - frame_cap).abs() < f32::EPSILON);
+
+        let active_inf = resolve_frame_anim_dt(f32::INFINITY, true);
+        assert!(active_inf.is_finite());
+        assert!((active_inf - 0.1).abs() < f32::EPSILON);
+    }
 }
