@@ -999,13 +999,21 @@ impl<A: Application> AppRuntime<A> {
             return Some(DirtyFlags::PAINT);
         }
 
-        // 4. `Esc` 严格礼让宿主活跃浮层/弹窗/菜单，无宿主浮层时先退 Pick Mode 再退出爆炸视图。
+        // 4. `Esc` 严格礼让 IME 预编辑、活跃按压会话、宿主浮层及聚焦态 DevTools 的 6 级退栈阶梯，
+        //    仅在无更高优先级消费者时先退 Pick Mode 再兜底退出 3D 爆炸视图。
         if key == AppKey::Escape {
             let host_has_overlay = !self.overlays.stack().is_empty()
                 || self.builtin_text_context_menu.is_some()
                 || !self.active_context_menus.is_empty()
                 || !self.active_native_popups.is_empty();
-            if host_has_overlay {
+            let devtools_owns_escape = self.inspector.enabled()
+                && self.inspector.devtools().dock.is_docked()
+                && self.devtools_panel_has_focus();
+            if host_has_overlay
+                || self.ctx.ime_preedit_active
+                || self.pressed_key_session.is_some()
+                || devtools_owns_escape
+            {
                 return None;
             }
             if self.inspector.devtools().pick_mode.is_active() {

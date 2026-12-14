@@ -1,10 +1,12 @@
-//! 检查视图窗口无关输入仲裁、无头焦点合流与热切换原子事务模块（ADR-0087/0108/0109）。
+//! 检查视图窗口无关输入仲裁、无头焦点合流、轻量浮层键盘会话与热切换原子事务模块（ADR-0087/0108/0109）。
 //!
 //! 将停靠态（`Docked`）与独立原生窗（`Undocked`）共享的：
 //! 1. 无头 [`FocusPayload`] 回放与 `SubElement::FocusRing` Focus Adorner Pass；
-//! 2. 窗口无关 Step 2–5 [`InputArbiter`] 键盘分发驱动器（含跨面板严格隔离）；
-//! 3. 停靠态与独立窗双态 IME `Preedit`/`Enabled`/`Disabled`/`Commit` 消费与光标区换算；
-//! 4. 停靠↔独立窗热切换原子清栈/焦点移交与切面板 `Return-Focus Stack` 剪枝；
+//! 2. Step 2.5 轻量 [`DevToolsOverlaySession`] 状态机（复用 `OverlayKeyboardSessionKind`、
+//!    `EscapePolicy`、首帧惯性抑制与 `Return-Focus` 单槽，独立于宿主 `self.overlays`/`UiWorld`）；
+//! 3. 窗口无关 Step 2–5 [`InputArbiter`] 键盘分发驱动器与确定性 6 级 `Esc` 退栈阶梯；
+//! 4. 4 个搜索/过滤框标准无头 `TextEditState` 编辑、选区、撤销重做与双态 IME `Preedit`/`Commit`/`Cancel`；
+//! 5. 停靠↔独立窗热切换原子清栈/焦点移交与切面板 `Return-Focus Stack` 剪枝；
 //!
 //! 统一收敛于本独立模块，最小化对 `devtools_host.rs` 与 `keyboard_dispatch/mod.rs` 的修改切面。
 
@@ -12,14 +14,18 @@ use unbound_devtools::{
     DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
     DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_SEARCH_FOCUS_ID,
     DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction,
-    DevToolsDockSide, DevToolsPanel, DevToolsPickMode, FocusPayload, is_devtools_focus_id,
-    is_devtools_text_input_focus_id,
+    DevToolsDockSide, DevToolsPanel, DevToolsPickMode, DevToolsVramCategory, FocusPayload,
+    VramChannelFilter, VramSelection, VramSortBy, devtools_dock_option_key,
+    devtools_target_window_item_key, devtools_vram_category_option_key, devtools_vram_channel_key,
+    devtools_vram_sort_column_key, is_devtools_focus_id, is_devtools_text_input_focus_id,
 };
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
-use unbound_input::{F6Result, FocusCause, FocusId, FocusManager, FocusTree};
+use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, FocusTree};
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::{TextInputDesc, TextInputEvent, reduce_text_input};
 
 use crate::input_arbiter::InputArbiter;
+use crate::overlay_manager::OverlayKeyboardSessionKind;
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, ImeUpdate, Modifiers};
 
 /// DevTools 当前承载窗口模式（用于参数化统一驱动停靠态与独立原生窗）。
@@ -29,6 +35,72 @@ pub(crate) enum DevToolsSurfaceMode {
     Docked,
     /// 独立原生窗口（使用 `AppRuntime.devtools_undocked_focus*` 无头真源，输出 `DevToolsUndockedFrame`）。
     Undocked,
+}
+
+/// DevTools Step 2.5 浮层键盘会话管理的弹出菜单类型（覆盖既有 6 类菜单）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DevToolsOverlayMenuKind {
+    /// Elements 右键上下文菜单。
+    ElementsContextMenu,
+    /// 工具栏停靠方向下拉菜单。
+    DockMenu,
+    /// 工具栏多窗口目标选择下拉菜单。
+    TargetWindowMenu,
+    /// VRAM 分类筛选下拉菜单。
+    VramCategoryDropdown,
+    /// VRAM 排序字段下拉菜单。
+    VramSortDropdown,
+    /// VRAM 通道选择下拉菜单。
+    VramChannelDropdown,
+}
+
+impl DevToolsOverlayMenuKind {
+    /// 推导复用的 [`OverlayKeyboardSessionKind`]。
+    #[must_use]
+    pub const fn session_kind(self) -> OverlayKeyboardSessionKind {
+        match self {
+            Self::ElementsContextMenu => OverlayKeyboardSessionKind::Menu,
+            Self::DockMenu
+            | Self::TargetWindowMenu
+            | Self::VramCategoryDropdown
+            | Self::VramSortDropdown
+            | Self::VramChannelDropdown => OverlayKeyboardSessionKind::Select,
+        }
+    }
+
+    /// 归属的 DevTools 顶层面板（`None` 表示全局工具栏菜单）。
+    #[must_use]
+    pub const fn owner_panel(self) -> Option<DevToolsPanel> {
+        match self {
+            Self::ElementsContextMenu => Some(DevToolsPanel::Elements),
+            Self::VramCategoryDropdown | Self::VramSortDropdown | Self::VramChannelDropdown => {
+                Some(DevToolsPanel::Vram)
+            }
+            Self::DockMenu | Self::TargetWindowMenu => None,
+        }
+    }
+}
+
+/// 轻量 DevTools Step 2.5 浮层键盘会话状态机（独立于宿主 `self.overlays` / `UiWorld`）。
+///
+/// 复用 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与
+/// `Return-Focus` 单槽契约，供停靠态与独立窗共享执行菜单导航、确认与退栈归还焦点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevToolsOverlaySession {
+    /// 当前活跃的弹出菜单类型。
+    pub menu_kind: DevToolsOverlayMenuKind,
+    /// 复用的浮层键盘会话类型（`Menu` / `Select`）。
+    pub session_kind: OverlayKeyboardSessionKind,
+    /// 复用的 `Escape` 处理策略（默认 `EscapePolicy::Dismiss`；`StrongModal` 时阻断穿透）。
+    pub escape_policy: EscapePolicy,
+    /// 浮层打开时的运行时帧号（首帧惯性抑制：`current_frame_id <= opened_frame_id` 吞没 `Enter`/`Space`）。
+    pub opened_frame_id: u64,
+    /// 浮层关闭后的焦点归还单槽（`Return-Focus`）。
+    pub return_focus: Option<FocusId>,
+    /// 所属顶层面板（切面板时自动检测并剪枝）。
+    pub owner_panel: Option<DevToolsPanel>,
+    /// 当前键盘高亮项逻辑下标（0-based）。
+    pub highlighted_index: Option<usize>,
 }
 
 /// 关闭全部 DevTools 临时右键菜单与下拉浮层（热切换、切面板与关闭事务共享）。
@@ -41,6 +113,67 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.vram.channel_dropdown_open = false;
     dt.frame.history_dropdown_open = false;
     dt.frame.texture.channel_dropdown_open = false;
+}
+
+/// 探测 `DevToolsState` 当前顶层打开的弹出菜单类型（按优先级唯一确定）。
+fn detect_open_devtools_menu(
+    dt: &unbound_devtools::DevToolsState,
+) -> Option<DevToolsOverlayMenuKind> {
+    if dt.context_menu.open && !dt.context_menu.items.is_empty() {
+        Some(DevToolsOverlayMenuKind::ElementsContextMenu)
+    } else if dt.dock_menu_open {
+        Some(DevToolsOverlayMenuKind::DockMenu)
+    } else if dt.target_menu_open && !dt.target_windows.is_empty() {
+        Some(DevToolsOverlayMenuKind::TargetWindowMenu)
+    } else if dt.vram.category_dropdown_open {
+        Some(DevToolsOverlayMenuKind::VramCategoryDropdown)
+    } else if dt.vram.sort_dropdown_open {
+        Some(DevToolsOverlayMenuKind::VramSortDropdown)
+    } else if dt.vram.channel_dropdown_open {
+        Some(DevToolsOverlayMenuKind::VramChannelDropdown)
+    } else {
+        None
+    }
+}
+
+/// 判断给定 `FocusId` 在指定激活面板下是否依然有效（防跨面板悬空焦点）。
+const fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) -> bool {
+    match focus_id {
+        DEVTOOLS_SEARCH_FOCUS_ID | DEVTOOLS_STYLE_FILTER_FOCUS_ID => {
+            matches!(panel, DevToolsPanel::Elements)
+        }
+        DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Console),
+        DEVTOOLS_VRAM_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Vram),
+        DEVTOOLS_FRAME_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Frame),
+        _ => is_devtools_focus_id(focus_id),
+    }
+}
+
+/// 在可用项掩码中查找下一个/上一个/首个/末个可用项下标。
+fn step_enabled_index(enabled: &[bool], current: Option<usize>, delta: isize) -> Option<usize> {
+    let len = enabled.len();
+    if len == 0 || !enabled.iter().any(|&ok| ok) {
+        return None;
+    }
+    let start = match current {
+        Some(idx) if idx < len => idx,
+        _ => {
+            return if delta >= 0 {
+                enabled.iter().position(|&ok| ok)
+            } else {
+                enabled.iter().rposition(|&ok| ok)
+            };
+        }
+    };
+    let step = if delta >= 0 { 1isize } else { -1isize };
+    for offset in 1..=len {
+        let candidate =
+            ((start as isize + step * offset as isize).rem_euclid(len as isize)) as usize;
+        if enabled[candidate] {
+            return Some(candidate);
+        }
+    }
+    Some(start)
 }
 
 /// 在面板合流边界消费 `#[must_use]` [`FocusPayload`]：
@@ -99,14 +232,460 @@ pub(crate) fn replay_devtools_focus_and_emit_adorner(
 }
 
 impl<A: Application> AppRuntime<A> {
+    /// 只读访问当前活跃的 DevTools Step 2.5 浮层键盘会话（供测试与诊断断言）。
+    #[must_use]
+    pub const fn devtools_overlay_session(&self) -> Option<&DevToolsOverlaySession> {
+        self.devtools_overlay_session.as_ref()
+    }
+
+    /// 覆写当前活跃 DevTools 浮层键盘会话的 [`EscapePolicy`]（用于验证 `StrongModal` 策略契约）。
+    pub fn set_devtools_overlay_escape_policy(&mut self, policy: EscapePolicy) -> bool {
+        self.sync_devtools_overlay_session();
+        if let Some(session) = self.devtools_overlay_session.as_mut() {
+            session.escape_policy = policy;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 判断当前选中的 VRAM 资源是否为单通道 R8 格式（决定 `G`/`B`/`A` 通道下拉项是否禁用）。
+    fn is_selected_vram_resource_r8(&self) -> bool {
+        let Some(snap) = self.inspector.last_snapshot() else {
+            return false;
+        };
+        let Some(inv) = snap.vram_inventory.as_ref() else {
+            return false;
+        };
+        let res_id = match self.inspector.devtools().vram.selection {
+            Some(VramSelection::Resource(id))
+            | Some(VramSelection::SubItem {
+                resource_id: id, ..
+            }) => Some(id),
+            _ => None,
+        };
+        let Some(id) = res_id else {
+            return false;
+        };
+        inv.resources
+            .iter()
+            .find(|r| r.id == id)
+            .is_some_and(|r| unbound_gpu::vram_format_is_single_channel_r8(&r.format))
+    }
+
+    /// 获取指定菜单的各项可用性掩码与初始高亮下标。
+    fn devtools_menu_item_meta(
+        &self,
+        menu_kind: DevToolsOverlayMenuKind,
+    ) -> (Vec<bool>, Option<usize>) {
+        let dt = self.inspector.devtools();
+        match menu_kind {
+            DevToolsOverlayMenuKind::ElementsContextMenu => {
+                let enabled: Vec<bool> = dt.context_menu.items.iter().map(|i| i.enabled).collect();
+                let init = dt
+                    .context_menu
+                    .hovered_index
+                    .filter(|&i| enabled.get(i).copied().unwrap_or(false))
+                    .or_else(|| enabled.iter().position(|&ok| ok));
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::DockMenu => {
+                let enabled = vec![true; DevToolsDockSide::ALL.len()];
+                let init = DevToolsDockSide::ALL.iter().position(|&s| s == dt.dock);
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::TargetWindowMenu => {
+                let enabled = vec![true; dt.target_windows.len()];
+                let active_id = dt.active_target_window().map(|w| w.id);
+                let init = active_id
+                    .and_then(|id| dt.target_windows.iter().position(|w| w.id == id))
+                    .or_else(|| (!enabled.is_empty()).then_some(0));
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::VramCategoryDropdown => {
+                let len = 1 + DevToolsVramCategory::ALL.len();
+                let enabled = vec![true; len];
+                let init = match dt.vram.category_filter {
+                    None => Some(0),
+                    Some(cat) => DevToolsVramCategory::ALL
+                        .iter()
+                        .position(|&c| c == cat)
+                        .map(|idx| idx + 1),
+                };
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::VramSortDropdown => {
+                let enabled = vec![true; VramSortBy::ALL.len()];
+                let init = VramSortBy::ALL.iter().position(|&by| by == dt.vram.sort_by);
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::VramChannelDropdown => {
+                let is_r8 = self.is_selected_vram_resource_r8();
+                let enabled: Vec<bool> = VramChannelFilter::ALL
+                    .iter()
+                    .copied()
+                    .map(|ch| {
+                        !(is_r8
+                            && matches!(
+                                ch,
+                                VramChannelFilter::Green
+                                    | VramChannelFilter::Blue
+                                    | VramChannelFilter::Alpha
+                            ))
+                    })
+                    .collect();
+                let init = VramChannelFilter::ALL
+                    .iter()
+                    .position(|&ch| ch == dt.vram.channel)
+                    .filter(|&i| enabled.get(i).copied().unwrap_or(false))
+                    .or_else(|| enabled.iter().position(|&ok| ok));
+                (enabled, init)
+            }
+        }
+    }
+
+    /// 将当前活跃 `DevToolsOverlaySession` 的高亮下标同步至 `DevToolsState` 渲染字段。
+    fn sync_devtools_overlay_highlight(&mut self) {
+        let Some(session) = self.devtools_overlay_session.as_ref() else {
+            return;
+        };
+        let menu_kind = session.menu_kind;
+        let highlighted = session.highlighted_index;
+        let dt = self.inspector.devtools_mut();
+        match menu_kind {
+            DevToolsOverlayMenuKind::ElementsContextMenu => {
+                dt.context_menu.hovered_index = highlighted;
+            }
+            DevToolsOverlayMenuKind::DockMenu => {
+                dt.hovered_key = highlighted
+                    .and_then(|idx| DevToolsDockSide::ALL.get(idx).copied())
+                    .map(devtools_dock_option_key);
+            }
+            DevToolsOverlayMenuKind::TargetWindowMenu => {
+                dt.hovered_key = highlighted
+                    .filter(|&idx| idx < dt.target_windows.len())
+                    .map(devtools_target_window_item_key);
+            }
+            DevToolsOverlayMenuKind::VramCategoryDropdown => {
+                dt.hovered_key = highlighted.and_then(|idx| {
+                    if idx == 0 {
+                        Some(devtools_vram_category_option_key(None))
+                    } else {
+                        DevToolsVramCategory::ALL
+                            .get(idx - 1)
+                            .copied()
+                            .map(|cat| devtools_vram_category_option_key(Some(cat)))
+                    }
+                });
+            }
+            DevToolsOverlayMenuKind::VramSortDropdown => {
+                dt.hovered_key = highlighted
+                    .and_then(|idx| VramSortBy::ALL.get(idx).copied())
+                    .map(devtools_vram_sort_column_key);
+            }
+            DevToolsOverlayMenuKind::VramChannelDropdown => {
+                dt.hovered_key = highlighted
+                    .and_then(|idx| VramChannelFilter::ALL.get(idx).copied())
+                    .map(devtools_vram_channel_key);
+            }
+        }
+    }
+
+    /// 同步 `DevToolsState` 菜单开关状态至轻量 Step 2.5 [`DevToolsOverlaySession`] 单槽。
+    ///
+    /// 新菜单首次打开时登记 `opened_frame_id`（首帧惯性抑制）与 `return_focus` 单槽；
+    /// 菜单已关闭时清空会话；同菜单持续打开时保留原有 `opened_frame_id`、`return_focus` 与高亮游标。
+    pub(crate) fn sync_devtools_overlay_session(&mut self) {
+        let Some(menu_kind) = detect_open_devtools_menu(self.inspector.devtools()) else {
+            self.devtools_overlay_session = None;
+            return;
+        };
+
+        let (enabled, init_idx) = self.devtools_menu_item_meta(menu_kind);
+        let already_same = self
+            .devtools_overlay_session
+            .as_ref()
+            .is_some_and(|s| s.menu_kind == menu_kind);
+
+        if already_same {
+            if let Some(session) = self.devtools_overlay_session.as_mut() {
+                let valid = session
+                    .highlighted_index
+                    .is_some_and(|idx| enabled.get(idx).copied().unwrap_or(false));
+                if !valid {
+                    session.highlighted_index = init_idx;
+                }
+            }
+        } else {
+            let return_focus = self
+                .devtools_focus_target()
+                .or(Some(DEVTOOLS_PANEL_FOCUS_ID));
+            self.devtools_overlay_session = Some(DevToolsOverlaySession {
+                menu_kind,
+                session_kind: menu_kind.session_kind(),
+                escape_policy: EscapePolicy::Dismiss,
+                opened_frame_id: self.frame_count,
+                return_focus,
+                owner_panel: menu_kind.owner_panel(),
+                highlighted_index: init_idx,
+            });
+        }
+        self.sync_devtools_overlay_highlight();
+    }
+
+    /// 归还 `DevToolsOverlaySession` 的 `Return-Focus` 单槽（若已失效则安全退回 `DEVTOOLS_PANEL_FOCUS_ID`）。
+    fn restore_devtools_overlay_return_focus(&mut self, return_focus: Option<FocusId>) {
+        let active_panel = self.inspector.devtools().active_panel;
+        let target = return_focus
+            .filter(|&fid| is_devtools_focus_valid_for_panel(fid, active_panel))
+            .unwrap_or(DEVTOOLS_PANEL_FOCUS_ID);
+        self.set_devtools_focus(Some(target), FocusCause::Keyboard);
+    }
+
+    /// Step 2.5：驱动轻量 [`DevToolsOverlaySession`] 键盘会话（方向键 / `Home` / `End` / `Enter` / `Space` / `Esc`）。
+    fn handle_devtools_overlay_key(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<(DirtyFlags, bool)> {
+        self.sync_devtools_overlay_session();
+        let session = self.devtools_overlay_session.clone()?;
+
+        let no_mods = !modifiers.ctrl && !modifiers.alt && !modifiers.meta && !modifiers.shift;
+        let is_session_key = no_mods
+            && matches!(
+                key,
+                AppKey::Up
+                    | AppKey::Down
+                    | AppKey::Home
+                    | AppKey::End
+                    | AppKey::Enter
+                    | AppKey::Space
+                    | AppKey::Escape
+            );
+        if !is_session_key {
+            // 活跃菜单展开期间拦截其余非导航/编辑/快捷键，严禁向 Step 3/4/5 穿透误改底层搜索框或面板状态。
+            return Some((DirtyFlags::NONE, true));
+        }
+        if !pressed {
+            return Some((DirtyFlags::NONE, true));
+        }
+
+        match key {
+            AppKey::Escape => {
+                if matches!(session.escape_policy, EscapePolicy::StrongModal) {
+                    // StrongModal 强模态硬屏障：吞没 Esc，严禁关闭或向下穿透。
+                    return Some((DirtyFlags::NONE, true));
+                }
+                close_all_devtools_menus(self.inspector.devtools_mut());
+                self.devtools_overlay_session = None;
+                self.restore_devtools_overlay_return_focus(session.return_focus);
+                Some((self.mark_devtools_paint(), true))
+            }
+            AppKey::Down | AppKey::Up | AppKey::Home | AppKey::End => {
+                let (enabled, _) = self.devtools_menu_item_meta(session.menu_kind);
+                let next_idx = match key {
+                    AppKey::Down => step_enabled_index(&enabled, session.highlighted_index, 1),
+                    AppKey::Up => step_enabled_index(&enabled, session.highlighted_index, -1),
+                    AppKey::Home => enabled.iter().position(|&ok| ok),
+                    AppKey::End => enabled.iter().rposition(|&ok| ok),
+                    _ => session.highlighted_index,
+                };
+                if let Some(active) = self.devtools_overlay_session.as_mut() {
+                    active.highlighted_index = next_idx;
+                }
+                self.sync_devtools_overlay_highlight();
+                Some((self.mark_devtools_paint(), true))
+            }
+            AppKey::Enter | AppKey::Space => {
+                // 首帧惯性抑制：呼出浮层当帧（current_frame_id <= opened_frame_id）吞没 Enter/Space，防误确认。
+                if self.frame_count <= session.opened_frame_id {
+                    return Some((DirtyFlags::NONE, true));
+                }
+                let (enabled, _) = self.devtools_menu_item_meta(session.menu_kind);
+                let Some(idx) = session
+                    .highlighted_index
+                    .filter(|&i| enabled.get(i).copied().unwrap_or(false))
+                else {
+                    return Some((DirtyFlags::NONE, true));
+                };
+
+                let return_focus = session.return_focus;
+                let viewport = self.full_viewport;
+                self.devtools_overlay_session = None;
+
+                let mut flags = DirtyFlags::NONE;
+                let mut should_restore_focus = true;
+
+                match session.menu_kind {
+                    DevToolsOverlayMenuKind::ElementsContextMenu => {
+                        let action = self
+                            .inspector
+                            .devtools()
+                            .context_menu
+                            .items
+                            .get(idx)
+                            .filter(|item| item.enabled)
+                            .map(|item| item.action);
+                        if let Some(act) = action {
+                            self.execute_devtools_context_action(act);
+                            // 若动作实际将焦点迁入搜索框（如 FilterByTag），保留动作赋予的焦点，否则照常归还 Return-Focus。
+                            if matches!(act, unbound_devtools::DevToolsContextAction::FilterByTag)
+                                && self.devtools_focus_target() == Some(DEVTOOLS_SEARCH_FOCUS_ID)
+                            {
+                                should_restore_focus = false;
+                            }
+                        }
+                        self.inspector.devtools_mut().close_context_menu();
+                    }
+                    DevToolsOverlayMenuKind::DockMenu => {
+                        if let Some(&side) = DevToolsDockSide::ALL.get(idx) {
+                            let was_docked = self.inspector.devtools().dock.is_docked();
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::SetDockSide(side),
+                                viewport,
+                            ));
+                            let now_docked = self.inspector.devtools().dock.is_docked();
+                            if was_docked != now_docked {
+                                // 停靠↔独立窗热切换已执行原子焦点移交事务，不覆盖目标窗焦点。
+                                should_restore_focus = false;
+                            }
+                        } else {
+                            self.inspector.devtools_mut().dock_menu_open = false;
+                        }
+                    }
+                    DevToolsOverlayMenuKind::TargetWindowMenu => {
+                        let win_id = self
+                            .inspector
+                            .devtools()
+                            .target_windows
+                            .get(idx)
+                            .map(|w| w.id);
+                        if let Some(id) = win_id {
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::SelectTargetWindow(id),
+                                viewport,
+                            ));
+                        } else {
+                            self.inspector.devtools_mut().target_menu_open = false;
+                        }
+                    }
+                    DevToolsOverlayMenuKind::VramCategoryDropdown => {
+                        let cat = if idx == 0 {
+                            None
+                        } else {
+                            DevToolsVramCategory::ALL.get(idx - 1).copied()
+                        };
+                        flags = flags.merge(self.handle_devtools_action(
+                            DevToolsAction::VramSetCategoryFilter(cat),
+                            viewport,
+                        ));
+                    }
+                    DevToolsOverlayMenuKind::VramSortDropdown => {
+                        if let Some(&by) = VramSortBy::ALL.get(idx) {
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::VramClickSortColumn(by),
+                                viewport,
+                            ));
+                        } else {
+                            self.inspector.devtools_mut().vram.sort_dropdown_open = false;
+                        }
+                    }
+                    DevToolsOverlayMenuKind::VramChannelDropdown => {
+                        if let Some(&ch) = VramChannelFilter::ALL.get(idx) {
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::VramSetChannelFilter(ch),
+                                viewport,
+                            ));
+                        } else {
+                            self.inspector.devtools_mut().vram.channel_dropdown_open = false;
+                        }
+                    }
+                }
+
+                if should_restore_focus {
+                    self.restore_devtools_overlay_return_focus(return_focus);
+                }
+                self.sync_devtools_overlay_session();
+                Some((flags.merge(self.mark_devtools_paint()), true))
+            }
+            _ => None,
+        }
+    }
+
+    /// 同步搜索框文本变更后的面板副作用（重置滚动条与 Elements 搜索匹配游标）。
+    fn sync_devtools_search_side_effects(&mut self, text_fid: FocusId) {
+        match text_fid {
+            DEVTOOLS_SEARCH_FOCUS_ID => {
+                self.inspector
+                    .devtools_mut()
+                    .tree_scroll
+                    .set_offset_unclamped(Vec2::ZERO);
+                if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                    self.inspector.devtools_mut().sync_search_matches(&snapshot);
+                }
+            }
+            DEVTOOLS_VRAM_SEARCH_FOCUS_ID => {
+                self.inspector
+                    .devtools_mut()
+                    .vram
+                    .list_scroll
+                    .set_offset_unclamped(Vec2::ZERO);
+            }
+            DEVTOOLS_STYLE_FILTER_FOCUS_ID => {
+                self.inspector
+                    .devtools_mut()
+                    .detail_scroll
+                    .set_offset_unclamped(Vec2::ZERO);
+            }
+            _ => {}
+        }
+    }
+
+    /// 将常规文本输入通过无头 `TextEditState` 归约至当前聚焦的 DevTools 搜索/过滤框。
+    pub(crate) fn apply_devtools_text_insert(&mut self, text: &str) -> Option<DirtyFlags> {
+        if !self.inspector.enabled() {
+            return None;
+        }
+        let text_fid = self
+            .devtools_focus_target()
+            .filter(|id| is_devtools_text_input_focus_id(*id))?;
+        let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+        if filtered.is_empty() {
+            return Some(DirtyFlags::NONE);
+        }
+        let desc = TextInputDesc::new(Rect::ZERO);
+        let changed = self
+            .inspector
+            .devtools_mut()
+            .search_edit_mut_for_focus(text_fid)
+            .is_some_and(|edit| {
+                reduce_text_input(&desc, edit, &TextInputEvent::Insert(filtered)).changed
+            });
+        if changed {
+            self.sync_devtools_search_side_effects(text_fid);
+            Some(self.mark_devtools_paint())
+        } else {
+            Some(DirtyFlags::NONE)
+        }
+    }
+
     /// 判断指定模式下的 DevTools 当前是否处于 IME 预编辑激活态。
     #[must_use]
     pub(crate) fn is_devtools_ime_preedit_active(&self, mode: DevToolsSurfaceMode) -> bool {
+        let edit_has_preedit = self
+            .devtools_focus_target()
+            .and_then(|fid| self.inspector.devtools().search_edit_for_focus(fid))
+            .is_some_and(|edit| edit.preedit().is_some());
         match mode {
             DevToolsSurfaceMode::Docked => {
-                self.ctx.ime_preedit_active && self.is_devtools_text_input_focused()
+                (self.ctx.ime_preedit_active && self.is_devtools_text_input_focused())
+                    || edit_has_preedit
             }
-            DevToolsSurfaceMode::Undocked => self.devtools_undocked_ime_preedit_active,
+            DevToolsSurfaceMode::Undocked => {
+                self.devtools_undocked_ime_preedit_active || edit_has_preedit
+            }
         }
     }
 
@@ -195,42 +774,102 @@ impl<A: Application> AppRuntime<A> {
         Some((x, y, w, h))
     }
 
-    /// 停靠态 DevTools 聚焦文本框时的 IME 事件消费（正确维护 `ime_preedit_active`，严禁抢吃组合键）。
+    /// 停靠态 DevTools 聚焦文本框时的 IME 事件消费（驱动无头 `TextEditState` Preedit/Commit/Cancel）。
     pub(crate) fn handle_docked_devtools_ime(&mut self, update: &ImeUpdate) -> Option<DirtyFlags> {
-        if !self.inspector.enabled()
-            || !self.inspector.devtools().dock.is_docked()
-            || !self.is_devtools_text_input_focused()
-        {
+        if !self.inspector.enabled() || !self.inspector.devtools().dock.is_docked() {
             return None;
         }
+        let text_fid = self
+            .devtools_focus_target()
+            .filter(|id| is_devtools_text_input_focus_id(*id))?;
+        let desc = TextInputDesc::new(Rect::ZERO);
         if update.cancelled {
             self.ctx.ime_preedit_active = false;
+            if let Some(edit) = self
+                .inspector
+                .devtools_mut()
+                .search_edit_mut_for_focus(text_fid)
+            {
+                let _ = reduce_text_input(&desc, edit, &TextInputEvent::ImeCancel);
+            }
             return Some(self.mark_devtools_paint());
         }
         if let Some(commit) = update.commit.as_deref() {
             self.ctx.ime_preedit_active = false;
-            return self
-                .handle_devtools_text(commit)
-                .or(Some(self.mark_devtools_paint()));
+            let filtered: String = commit.chars().filter(|c| !c.is_control()).collect();
+            let changed = self
+                .inspector
+                .devtools_mut()
+                .search_edit_mut_for_focus(text_fid)
+                .is_some_and(|edit| {
+                    reduce_text_input(&desc, edit, &TextInputEvent::ImeCommit { text: filtered })
+                        .changed
+                });
+            if changed {
+                self.sync_devtools_search_side_effects(text_fid);
+            }
+            return Some(self.mark_devtools_paint());
         }
-        self.ctx.ime_preedit_active = update.enabled && !update.preedit.is_empty();
+        let active = update.enabled && !update.preedit.is_empty();
+        self.ctx.ime_preedit_active = active;
+        if let Some(edit) = self
+            .inspector
+            .devtools_mut()
+            .search_edit_mut_for_focus(text_fid)
+        {
+            if active {
+                let cursor = update.cursor_range.map(|(start, _)| start);
+                let _ = reduce_text_input(
+                    &desc,
+                    edit,
+                    &TextInputEvent::ImePreedit {
+                        text: update.preedit.clone(),
+                        cursor,
+                    },
+                );
+            } else {
+                let _ = reduce_text_input(&desc, edit, &TextInputEvent::ImeCancel);
+            }
+        }
         Some(self.mark_devtools_paint())
     }
 
-    /// 独立 DevTools 窗口完整 IME 事件消费（覆盖 `Enabled`/`Preedit`/`Commit`/`Disabled`）。
+    /// 独立 DevTools 窗口完整 IME 事件消费（覆盖 `Enabled`/`Preedit`/`Commit`/`Disabled`，直驱 `TextEditState`）。
     pub(crate) fn handle_undocked_devtools_ime(
         &mut self,
         event: &unbound_platform::ImeEvent,
     ) -> bool {
+        let text_fid = self
+            .devtools_focus_target()
+            .filter(|id| is_devtools_text_input_focus_id(*id));
+        let desc = TextInputDesc::new(Rect::ZERO);
         match event {
             unbound_platform::ImeEvent::Enabled => false,
-            unbound_platform::ImeEvent::Preedit(text, _cursor) => {
+            unbound_platform::ImeEvent::Preedit(text, cursor) => {
                 let active = !text.is_empty();
-                let changed = self.devtools_undocked_ime_preedit_active != active
+                let mut changed = self.devtools_undocked_ime_preedit_active != active
                     || self.devtools_undocked_ime_preedit != *text;
                 self.devtools_undocked_ime_preedit_active = active;
                 self.devtools_undocked_ime_preedit.clear();
                 self.devtools_undocked_ime_preedit.push_str(text);
+                if let Some(fid) = text_fid
+                    && let Some(edit) = self.inspector.devtools_mut().search_edit_mut_for_focus(fid)
+                {
+                    if active {
+                        changed |= reduce_text_input(
+                            &desc,
+                            edit,
+                            &TextInputEvent::ImePreedit {
+                                text: text.clone(),
+                                cursor: cursor.map(|(start, _)| start),
+                            },
+                        )
+                        .changed;
+                    } else {
+                        changed |=
+                            reduce_text_input(&desc, edit, &TextInputEvent::ImeCancel).changed;
+                    }
+                }
                 changed
             }
             unbound_platform::ImeEvent::Commit(text) => {
@@ -238,16 +877,36 @@ impl<A: Application> AppRuntime<A> {
                     || !self.devtools_undocked_ime_preedit.is_empty();
                 self.devtools_undocked_ime_preedit_active = false;
                 self.devtools_undocked_ime_preedit.clear();
-                let committed = self
-                    .handle_devtools_text(text)
-                    .is_some_and(|flags| flags != DirtyFlags::NONE);
+                let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+                let mut committed = false;
+                if let Some(fid) = text_fid {
+                    committed = self
+                        .inspector
+                        .devtools_mut()
+                        .search_edit_mut_for_focus(fid)
+                        .is_some_and(|edit| {
+                            reduce_text_input(
+                                &desc,
+                                edit,
+                                &TextInputEvent::ImeCommit { text: filtered },
+                            )
+                            .changed
+                        });
+                    if committed {
+                        self.sync_devtools_search_side_effects(fid);
+                    }
+                }
                 committed || had_preedit
             }
             unbound_platform::ImeEvent::Disabled => {
-                let changed = self.devtools_undocked_ime_preedit_active
+                let mut changed = self.devtools_undocked_ime_preedit_active
                     || !self.devtools_undocked_ime_preedit.is_empty();
                 self.devtools_undocked_ime_preedit_active = false;
                 self.devtools_undocked_ime_preedit.clear();
+                changed |= self
+                    .inspector
+                    .devtools_mut()
+                    .cancel_all_search_compositions();
                 changed
             }
         }
@@ -269,18 +928,24 @@ impl<A: Application> AppRuntime<A> {
         let now_docked = self.inspector.devtools().dock.is_docked();
 
         if was_docked == now_docked {
+            self.sync_devtools_overlay_session();
             return;
         }
 
-        // 关闭全部临时菜单与拖拽态，避免跨窗口残留。
+        // 关闭全部临时菜单、浮层会话与拖拽态，避免跨窗口残留。
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
         close_all_devtools_menus(self.inspector.devtools_mut());
+        self.devtools_overlay_session = None;
 
         // 清空两端 IME 预编辑与按压会话。
         self.ctx.ime_preedit_active = false;
         self.devtools_undocked_ime_preedit_active = false;
         self.devtools_undocked_ime_preedit.clear();
+        let _ = self
+            .inspector
+            .devtools_mut()
+            .cancel_all_search_compositions();
         let _ = self.clear_pressed_key_session();
 
         // 原子清栈：清理宿主中归属 DevTools 的恢复栈条目与独立窗全部恢复栈/陷阱。
@@ -312,16 +977,21 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 关闭或禁用 DevTools 时的统一清理事务：
-    /// 彻底清理两端 DevTools 焦点、`focused_rect`、IME 预编辑、临时菜单、拖拽态以及两端
+    /// 彻底清理两端 DevTools 焦点、`focused_rect`、IME 预编辑、临时菜单、浮层会话、拖拽态以及两端
     /// `Return-Focus Stack` 与 `FocusTrap` 残留，杜绝关闭后悬空焦点或脏预编辑。
     pub(crate) fn cleanup_devtools_on_close(&mut self) {
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
         close_all_devtools_menus(self.inspector.devtools_mut());
+        self.devtools_overlay_session = None;
 
         self.ctx.ime_preedit_active = false;
         self.devtools_undocked_ime_preedit_active = false;
         self.devtools_undocked_ime_preedit.clear();
+        let _ = self
+            .inspector
+            .devtools_mut()
+            .cancel_all_search_compositions();
         let _ = self.clear_pressed_key_session();
 
         self.focus
@@ -340,67 +1010,42 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_focus_mirrors();
     }
 
-    /// 切换 DevTools 顶层面板后执行焦点防悬空迁移与 `Return-Focus Stack` 剪枝。
+    /// 切换 DevTools 顶层面板后执行焦点防悬空迁移与 `Return-Focus Stack` / 浮层会话剪枝。
     pub(crate) fn on_devtools_panel_switched(&mut self) {
         let active_panel = self.inspector.devtools().active_panel;
         close_all_devtools_menus(self.inspector.devtools_mut());
+        self.devtools_overlay_session = None;
 
         // 清理两端失效的 DevTools 恢复栈条目，杜绝跨面板退栈指向已卸载控件。
         self.focus
             .retain_return_focus(|entry| entry.overlay_scope != DEVTOOLS_FOCUS_SCOPE_ID);
         self.devtools_undocked_focus.clear_return_focus_stack();
 
-        // 若当前焦点仍停留在不再可见的旧面板搜索框，则原子迁回面板主容器。
+        // 若当前焦点仍停留在不再可见的旧面板搜索框，则原子迁回面板主容器并清理残留组合态。
         let focused = self.devtools_focus_target();
-        let still_valid = match focused {
-            Some(DEVTOOLS_SEARCH_FOCUS_ID | DEVTOOLS_STYLE_FILTER_FOCUS_ID) => {
-                active_panel == DevToolsPanel::Elements
-            }
-            Some(DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Console,
-            Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Vram,
-            Some(DEVTOOLS_FRAME_SEARCH_FOCUS_ID) => active_panel == DevToolsPanel::Frame,
-            _ => true,
-        };
+        let still_valid =
+            focused.is_none_or(|fid| is_devtools_focus_valid_for_panel(fid, active_panel));
         if !still_valid {
             self.ctx.ime_preedit_active = false;
             self.devtools_undocked_ime_preedit_active = false;
             self.devtools_undocked_ime_preedit.clear();
+            let _ = self
+                .inspector
+                .devtools_mut()
+                .cancel_all_search_compositions();
             self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Programmatic);
         }
     }
 
-    /// 关闭当前 DevTools 顶层任意打开的菜单/下拉浮层（Step 2.5 退栈逻辑，为 #1603 预留扩展点）。
-    fn dismiss_top_devtools_menu(&mut self) -> bool {
-        let dt = self.inspector.devtools_mut();
-        if dt.context_menu.open {
-            dt.close_context_menu();
-            return true;
-        }
-        if dt.dock_menu_open || dt.target_menu_open {
-            dt.dock_menu_open = false;
-            dt.target_menu_open = false;
-            return true;
-        }
-        if dt.vram.category_dropdown_open
-            || dt.vram.sort_dropdown_open
-            || dt.vram.channel_dropdown_open
-            || dt.frame.history_dropdown_open
-            || dt.frame.texture.channel_dropdown_open
-        {
-            dt.vram.category_dropdown_open = false;
-            dt.vram.sort_dropdown_open = false;
-            dt.vram.channel_dropdown_open = false;
-            dt.frame.history_dropdown_open = false;
-            dt.frame.texture.channel_dropdown_open = false;
-            return true;
-        }
-        false
-    }
-
     /// 窗口无关的 Step 2–5 [`InputArbiter`] DevTools 键盘分发驱动器（停靠态与独立窗共用）。
     ///
-    /// 返回 `Some((dirty, consumed))` 表示事件已由 DevTools 仲裁消费或按文本保护放行；
-    /// 返回 `None` 表示事件应继续沿宿主 `keyboard_dispatch` 后续阶段（如宿主 Step 4 Tab/F6）流转。
+    /// 落地确定性 6 级 `Esc` 退栈阶梯：
+    /// 1. Step 2：取消活跃 IME `Preedit`；
+    /// 2. Step 2 尾：取消活跃 `PressedKeySession`；
+    /// 3. Step 2.5：关闭顶层活跃 DevTools 菜单（[`DevToolsOverlaySession`]）并恢复 `Return-Focus`；
+    /// 4. Step 3/4：DevTools 搜索框有文本先清空、空文本失焦退回当前面板主容器；
+    /// 5. Step 5：退出 `Pick Mode`（或取消拖拽）；
+    /// 6. Step 5 兜底：退出 3D 爆炸视图。
     pub(crate) fn dispatch_devtools_key_via_arbiter(
         &mut self,
         mode: DevToolsSurfaceMode,
@@ -422,7 +1067,7 @@ impl<A: Application> AppRuntime<A> {
         let panel_focused = focus_target.is_some();
         let devtools_owns_escape = mode == DevToolsSurfaceMode::Undocked || panel_focused;
 
-        // ── Step 2：IME 组合态独占保护（preedit 非空时严禁任何单键或快捷键抢吃）──
+        // ── 第 1 级（Step 2）：IME 组合态独占保护（preedit 非空时严禁任何单键或快捷键抢吃）──
         if self.is_devtools_ime_preedit_active(mode)
             && InputArbiter::is_ime_exclusive_key(key, modifiers)
         {
@@ -436,12 +1081,16 @@ impl<A: Application> AppRuntime<A> {
                         self.devtools_undocked_ime_preedit.clear();
                     }
                 }
+                let _ = self
+                    .inspector
+                    .devtools_mut()
+                    .cancel_all_search_compositions();
                 return Some((self.mark_devtools_paint(), true));
             }
             return Some((DirtyFlags::NONE, true));
         }
 
-        // ── Step 2 尾：取消活跃键盘按压会话（独立窗与聚焦停靠态统一遵循 6 级 Esc 退栈）──
+        // ── 第 2 级（Step 2 尾）：取消活跃键盘按压会话 ──
         if pressed
             && key == AppKey::Escape
             && devtools_owns_escape
@@ -450,18 +1099,16 @@ impl<A: Application> AppRuntime<A> {
             return Some((self.mark_devtools_paint(), true));
         }
 
-        // ── Step 2.5：顶层 DevTools 菜单/下拉浮层退栈（非聚焦停靠态绝不抢吃宿主 Escape）──
-        if pressed
-            && key == AppKey::Escape
-            && devtools_owns_escape
-            && self.dismiss_top_devtools_menu()
+        // ── 第 3 级（Step 2.5）：轻量 DevToolsOverlaySession（6 类弹出菜单导航、确认与 Esc 退栈）──
+        if devtools_owns_escape
+            && let Some(overlay_res) = self.handle_devtools_overlay_key(key, pressed, modifiers)
         {
-            return Some((self.mark_devtools_paint(), true));
+            return Some(overlay_res);
         }
 
         let is_primary_mod = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
 
-        // ── Step 3：聚焦 DevTools 搜索/过滤文本框键位处理与文本输入保护 ──
+        // ── 第 4 级（Step 3）：聚焦 DevTools 4 个无头 TextEditState 搜索/过滤框键位与文本输入保护 ──
         if let Some(text_fid) = focus_target.filter(|id| is_devtools_text_input_focus_id(*id)) {
             // Tab / Shift+Tab / F6 / Shift+F6 放行至 Step 4 执行标准焦点导航，避免被单行搜索框困死。
             let is_framework_nav = InputArbiter::framework_tab_key(key, modifiers).is_some()
@@ -618,7 +1265,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── Step 5：DevTools 作用域快捷键与 Escape 兜底 ──
+        // ── Step 5：DevTools 作用域快捷键与 Escape 退栈第 5/6 级 ──
         if pressed && panel_focused && is_primary_mod && !modifiers.shift {
             // PrimaryMod+F：按当前激活面板聚焦对应搜索框（Performance 无搜索框，绝不误聚焦 Elements）。
             if matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f')) {
@@ -717,7 +1364,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // Step 5 Escape 兜底：退出 Pick Mode、取消拖拽或清除 Frame 锁定像素（非聚焦停靠态绝不抢吃宿主 Escape）。
+        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素，再兜底退出 3D 爆炸视图 ──
         if pressed && key == AppKey::Escape && devtools_owns_escape {
             if self.inspector.devtools().pick_mode.is_active() {
                 self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
@@ -742,12 +1389,16 @@ impl<A: Application> AppRuntime<A> {
                     true,
                 ));
             }
+            if self.exploded_view.is_active() {
+                self.set_exploded_view_enabled(false);
+                return Some((DirtyFlags::LAYOUT | DirtyFlags::PAINT, true));
+            }
         }
 
         None
     }
 
-    /// 处理聚焦于 DevTools 4 个搜索/过滤文本框之一时的编辑与提交键位。
+    /// 处理聚焦于 DevTools 4 个无头 `TextEditState` 搜索/过滤框之一时的编辑、选区、撤销与提交键位。
     fn handle_devtools_text_input_key(
         &mut self,
         text_fid: FocusId,
@@ -755,119 +1406,8 @@ impl<A: Application> AppRuntime<A> {
         modifiers: Modifiers,
         is_primary_mod: bool,
     ) -> Option<DirtyFlags> {
-        if is_primary_mod
-            && !modifiers.shift
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'v'))
-        {
-            if let Some(clip) = self.ctx.clipboard_get() {
-                let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
-                if !filtered.is_empty() {
-                    return self.handle_devtools_text(&filtered);
-                }
-            }
-            return Some(DirtyFlags::NONE);
-        }
-
-        match text_fid {
-            DEVTOOLS_SEARCH_FOCUS_ID => match key {
-                AppKey::Backspace => {
-                    let popped = self.inspector.devtools_mut().search_query.pop().is_some();
-                    if popped {
-                        self.inspector
-                            .devtools_mut()
-                            .tree_scroll
-                            .set_offset_unclamped(Vec2::ZERO);
-                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                            self.inspector.devtools_mut().sync_search_matches(&snapshot);
-                        }
-                        return Some(self.mark_devtools_paint());
-                    }
-                    Some(DirtyFlags::NONE)
-                }
-                AppKey::Enter => {
-                    let has_query = !self.inspector.devtools().search_query.trim().is_empty();
-                    if has_query {
-                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                            if modifiers.shift {
-                                let _ = self.inspector.devtools_mut().search_prev_match(&snapshot);
-                            } else {
-                                let _ = self.inspector.devtools_mut().search_next_match(&snapshot);
-                            }
-                        }
-                        return Some(self.mark_devtools_paint());
-                    }
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                AppKey::Escape => {
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                _ => None,
-            },
-            DEVTOOLS_VRAM_SEARCH_FOCUS_ID => match key {
-                AppKey::Backspace => {
-                    let popped = self
-                        .inspector
-                        .devtools_mut()
-                        .vram
-                        .search_query
-                        .pop()
-                        .is_some();
-                    if popped {
-                        self.inspector
-                            .devtools_mut()
-                            .vram
-                            .list_scroll
-                            .set_offset_unclamped(Vec2::ZERO);
-                        return Some(self.mark_devtools_paint());
-                    }
-                    Some(DirtyFlags::NONE)
-                }
-                AppKey::Escape | AppKey::Enter => {
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                _ => None,
-            },
-            DEVTOOLS_STYLE_FILTER_FOCUS_ID => match key {
-                AppKey::Backspace => {
-                    let popped = self.inspector.devtools_mut().style_filter.pop().is_some();
-                    if popped {
-                        self.inspector
-                            .devtools_mut()
-                            .detail_scroll
-                            .set_offset_unclamped(Vec2::ZERO);
-                        return Some(self.mark_devtools_paint());
-                    }
-                    Some(DirtyFlags::NONE)
-                }
-                AppKey::Escape | AppKey::Enter => {
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                _ => None,
-            },
-            DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => match key {
-                AppKey::Backspace => {
-                    if self
-                        .inspector
-                        .devtools_mut()
-                        .console_search_query
-                        .pop()
-                        .is_some()
-                    {
-                        return Some(self.mark_devtools_paint());
-                    }
-                    Some(DirtyFlags::NONE)
-                }
-                AppKey::Escape | AppKey::Enter => {
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                _ => None,
-            },
-            DEVTOOLS_FRAME_SEARCH_FOCUS_ID => match key {
+        if text_fid == DEVTOOLS_FRAME_SEARCH_FOCUS_ID {
+            return match key {
                 AppKey::Backspace => {
                     if self
                         .inspector
@@ -891,8 +1431,192 @@ impl<A: Application> AppRuntime<A> {
                     Some(self.mark_devtools_paint())
                 }
                 _ => None,
-            },
+            };
+        }
+
+        let desc = TextInputDesc::new(Rect::ZERO);
+
+        // 第 4 级 Esc：有文本先清空（保持焦点在搜索框），空文本再失焦退回当前面板主容器。
+        if key == AppKey::Escape && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+            let has_text = self
+                .inspector
+                .devtools()
+                .search_edit_for_focus(text_fid)
+                .is_some_and(|edit| !edit.text().is_empty());
+            if has_text {
+                if let Some(edit) = self
+                    .inspector
+                    .devtools_mut()
+                    .search_edit_mut_for_focus(text_fid)
+                {
+                    edit.set_text("");
+                }
+                self.sync_devtools_search_side_effects(text_fid);
+                return Some(self.mark_devtools_paint());
+            }
+            self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
+            return Some(self.mark_devtools_paint());
+        }
+
+        // Enter：Elements 搜索框有查询词时在匹配项间跳转，其余场景失焦退回面板主容器。
+        if key == AppKey::Enter && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+            if text_fid == DEVTOOLS_SEARCH_FOCUS_ID {
+                let has_query = !self.inspector.devtools().search_query().trim().is_empty();
+                if has_query {
+                    if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                        if modifiers.shift {
+                            let _ = self.inspector.devtools_mut().search_prev_match(&snapshot);
+                        } else {
+                            let _ = self.inspector.devtools_mut().search_next_match(&snapshot);
+                        }
+                    }
+                    return Some(self.mark_devtools_paint());
+                }
+            }
+            self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
+            return Some(self.mark_devtools_paint());
+        }
+
+        // 剪贴板粘贴（PrimaryMod+V）。
+        if is_primary_mod
+            && !modifiers.shift
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'v'))
+        {
+            if let Some(clip) = self.ctx.clipboard_get() {
+                let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
+                if !filtered.is_empty() {
+                    let changed = self
+                        .inspector
+                        .devtools_mut()
+                        .search_edit_mut_for_focus(text_fid)
+                        .is_some_and(|edit| {
+                            reduce_text_input(&desc, edit, &TextInputEvent::Paste(filtered)).changed
+                        });
+                    if changed {
+                        self.sync_devtools_search_side_effects(text_fid);
+                        return Some(self.mark_devtools_paint());
+                    }
+                }
+            }
+            return Some(DirtyFlags::NONE);
+        }
+
+        // 标准无头 TextEditState 键盘编辑映射（光标移动、选区、按词编辑、全选、复制/剪切、撤销/重做）。
+        let text_event = match key {
+            AppKey::Backspace if !modifiers.alt => {
+                if is_primary_mod {
+                    Some(TextInputEvent::DeleteWordBack)
+                } else {
+                    Some(TextInputEvent::Backspace)
+                }
+            }
+            AppKey::Delete if !modifiers.alt => {
+                if is_primary_mod {
+                    Some(TextInputEvent::DeleteWordForward)
+                } else {
+                    Some(TextInputEvent::Delete)
+                }
+            }
+            AppKey::Left if !modifiers.alt => {
+                if is_primary_mod {
+                    Some(TextInputEvent::MoveWordLeft {
+                        extend: modifiers.shift,
+                    })
+                } else {
+                    Some(TextInputEvent::MoveLeft {
+                        extend: modifiers.shift,
+                    })
+                }
+            }
+            AppKey::Right if !modifiers.alt => {
+                if is_primary_mod {
+                    Some(TextInputEvent::MoveWordRight {
+                        extend: modifiers.shift,
+                    })
+                } else {
+                    Some(TextInputEvent::MoveRight {
+                        extend: modifiers.shift,
+                    })
+                }
+            }
+            AppKey::Home if !modifiers.alt && !is_primary_mod => Some(TextInputEvent::Home {
+                extend: modifiers.shift,
+            }),
+            AppKey::End if !modifiers.alt && !is_primary_mod => Some(TextInputEvent::End {
+                extend: modifiers.shift,
+            }),
+            AppKey::Character(c)
+                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'a') =>
+            {
+                Some(TextInputEvent::SelectAll)
+            }
+            AppKey::Character(c)
+                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'c') =>
+            {
+                Some(TextInputEvent::Copy)
+            }
+            AppKey::Character(c)
+                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'x') =>
+            {
+                Some(TextInputEvent::Cut)
+            }
+            AppKey::Character(c)
+                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'z') =>
+            {
+                Some(TextInputEvent::Undo)
+            }
+            AppKey::Character(c)
+                if is_primary_mod
+                    && ((modifiers.shift && c.eq_ignore_ascii_case(&'z'))
+                        || (!modifiers.shift && c.eq_ignore_ascii_case(&'y'))) =>
+            {
+                Some(TextInputEvent::Redo)
+            }
             _ => None,
+        }?;
+
+        let prev_text_len = self
+            .inspector
+            .devtools()
+            .search_edit_for_focus(text_fid)
+            .map(|e| e.text().len());
+        let outcome = self
+            .inspector
+            .devtools_mut()
+            .search_edit_mut_for_focus(text_fid)
+            .map(|edit| reduce_text_input(&desc, edit, &text_event))?;
+
+        if let Some(copied) = outcome.copied {
+            self.ctx.clipboard_set(&copied);
+        }
+        if let Some(cut) = outcome.cut {
+            self.ctx.clipboard_set(&cut);
+        }
+
+        let text_mutated = matches!(
+            text_event,
+            TextInputEvent::Backspace
+                | TextInputEvent::Delete
+                | TextInputEvent::DeleteWordBack
+                | TextInputEvent::DeleteWordForward
+                | TextInputEvent::Cut
+                | TextInputEvent::Undo
+                | TextInputEvent::Redo
+        ) && (outcome.changed
+            || self
+                .inspector
+                .devtools()
+                .search_edit_for_focus(text_fid)
+                .map(|e| e.text().len())
+                != prev_text_len);
+
+        if text_mutated {
+            self.sync_devtools_search_side_effects(text_fid);
+        }
+        if outcome.changed {
+            Some(self.mark_devtools_paint())
+        } else {
+            Some(DirtyFlags::NONE)
         }
     }
 
@@ -932,7 +1656,7 @@ impl<A: Application> AppRuntime<A> {
                     return Some(self.mark_devtools_paint());
                 }
             }
-            AppKey::Enter if !self.inspector.devtools().search_query.trim().is_empty() => {
+            AppKey::Enter if !self.inspector.devtools().search_query().trim().is_empty() => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     if modifiers.shift {
                         let _ = self.inspector.devtools_mut().search_prev_match(&snapshot);

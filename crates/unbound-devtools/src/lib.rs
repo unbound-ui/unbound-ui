@@ -26,6 +26,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::ansi::AnsiSpan;
 use unbound_text::search::{SearchField, SearchMatcher};
 
+use unbound_widgets::TextEditState;
 use unbound_widgets::performance_monitor::{
     CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
     TelemetryMode, VramLedgerSnapshot,
@@ -1319,8 +1320,8 @@ pub struct VramInspectorState {
     pub sort_order: VramSortOrder,
     /// 当前分类过滤器（`None` 表示全部 12 类）。
     pub category_filter: Option<VramCategory>,
-    /// 搜索过滤关键词。
-    pub search_query: String,
+    /// 搜索过滤输入框无头编辑状态（单源真相，支持光标/选区/撤销/IME Preedit）。
+    pub search_edit: TextEditState,
     /// 搜索输入框是否聚焦。
     pub search_focused: bool,
     /// 分类筛选下拉菜单是否展开。
@@ -1394,7 +1395,7 @@ impl VramInspectorState {
             sort_by: VramSortBy::Bytes,
             sort_order: VramSortOrder::Desc,
             category_filter: None,
-            search_query: String::new(),
+            search_edit: TextEditState::new(),
             search_focused: false,
             category_dropdown_open: false,
             sort_dropdown_open: false,
@@ -1424,6 +1425,12 @@ impl VramInspectorState {
             props_scroll: ScrollState::new(),
             props_scroll_persistence: ScrollPersistence::Ephemeral,
         }
+    }
+
+    /// 只读访问 VRAM 搜索过滤关键词（零双写镜像，直接投影无头 `TextEditState`）。
+    #[must_use]
+    pub fn search_query(&self) -> &str {
+        self.search_edit.committed_text()
     }
 
     /// 首次见到非空分类时自动展开其 Level 0 行，同时允许用户后续手动折叠。
@@ -4232,8 +4239,8 @@ pub struct DevToolsState {
     pub hovered_key: Option<u64>,
     /// 内部搜索框是否聚焦（独立于主应用 `FocusManager`）。
     pub search_focused: bool,
-    /// 当前节点树过滤搜索词。
-    pub search_query: String,
+    /// Elements 节点树搜索框无头编辑状态（单源真相，支持光标/选区/撤销/IME Preedit）。
+    pub search_edit: TextEditState,
     /// 当前搜索匹配游标（0-based）。
     pub search_match_index: usize,
     /// 最近一次同步的搜索匹配总数。
@@ -4244,8 +4251,8 @@ pub struct DevToolsState {
     pub forced_states: FxHashMap<u64, ForcedPseudoStates>,
     /// Styles 页签 `:hov` 强制伪状态栏是否展开。
     pub show_force_state_bar: bool,
-    /// Styles 页签样式属性过滤词。
-    pub style_filter: String,
+    /// Styles 页签样式属性过滤框无头编辑状态（单源真相）。
+    pub style_filter_edit: TextEditState,
     /// Styles 页签样式属性过滤框是否聚焦。
     pub style_filter_focused: bool,
     /// 滚动帧耗时环形历史与扩展渲染统计。
@@ -4276,8 +4283,8 @@ pub struct DevToolsState {
     pub console_level_mask: u8,
     /// Console 来源过滤器（`All` / `Stdout` / `Stderr` / `Log` / `Tracing`）。
     pub console_source_filter: ConsoleSourceFilter,
-    /// Console 过滤搜索词。
-    pub console_search_query: String,
+    /// Console 面板搜索框无头编辑状态（单源真相）。
+    pub console_search_edit: TextEditState,
     /// Console 搜索框是否聚焦（独立于主应用 `FocusManager`）。
     pub console_search_focused: bool,
     /// Console 是否开启自动折行（默认 `false`，保持 O(1) 虚拟化行高）。
@@ -4359,13 +4366,13 @@ impl DevToolsState {
             hovered_tree_key: None,
             hovered_key: None,
             search_focused: false,
-            search_query: String::new(),
+            search_edit: TextEditState::new(),
             search_match_index: 0,
             search_match_count: 0,
             hidden_nodes: FxHashSet::default(),
             forced_states: FxHashMap::default(),
             show_force_state_bar: false,
-            style_filter: String::new(),
+            style_filter_edit: TextEditState::new(),
             style_filter_focused: false,
             perf_stats: DevToolsPerfStats::default(),
             events_paused: false,
@@ -4381,7 +4388,7 @@ impl DevToolsState {
             console_follow_tail: true,
             console_level_mask: ConsoleLevel::MASK_DEFAULT,
             console_source_filter: ConsoleSourceFilter::All,
-            console_search_query: String::new(),
+            console_search_edit: TextEditState::new(),
             console_search_focused: false,
             console_wrap_lines: false,
             console_show_timestamps: true,
@@ -4629,10 +4636,73 @@ impl DevToolsState {
         )
     }
 
+    /// 只读访问 Elements 搜索关键词（零双写镜像）。
+    #[must_use]
+    pub fn search_query(&self) -> &str {
+        self.search_edit.committed_text()
+    }
+
+    /// 只读访问 Styles 属性过滤词（零双写镜像）。
+    #[must_use]
+    pub fn style_filter(&self) -> &str {
+        self.style_filter_edit.committed_text()
+    }
+
+    /// 只读访问 Console 日志搜索词（零双写镜像）。
+    #[must_use]
+    pub fn console_search_query(&self) -> &str {
+        self.console_search_edit.committed_text()
+    }
+
+    /// 只读访问 VRAM 资源搜索词（零双写镜像）。
+    #[must_use]
+    pub fn vram_search_query(&self) -> &str {
+        self.vram.search_query()
+    }
+
+    /// 按聚焦节点 ID 只读获取对应的无头 `TextEditState`。
+    #[must_use]
+    pub fn search_edit_for_focus(
+        &self,
+        focus_id: unbound_input::FocusId,
+    ) -> Option<&TextEditState> {
+        match focus_id {
+            DEVTOOLS_SEARCH_FOCUS_ID => Some(&self.search_edit),
+            DEVTOOLS_STYLE_FILTER_FOCUS_ID => Some(&self.style_filter_edit),
+            DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => Some(&self.console_search_edit),
+            DEVTOOLS_VRAM_SEARCH_FOCUS_ID => Some(&self.vram.search_edit),
+            _ => None,
+        }
+    }
+
+    /// 按聚焦节点 ID 可变获取对应的无头 `TextEditState`。
+    pub fn search_edit_mut_for_focus(
+        &mut self,
+        focus_id: unbound_input::FocusId,
+    ) -> Option<&mut TextEditState> {
+        match focus_id {
+            DEVTOOLS_SEARCH_FOCUS_ID => Some(&mut self.search_edit),
+            DEVTOOLS_STYLE_FILTER_FOCUS_ID => Some(&mut self.style_filter_edit),
+            DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => Some(&mut self.console_search_edit),
+            DEVTOOLS_VRAM_SEARCH_FOCUS_ID => Some(&mut self.vram.search_edit),
+            _ => None,
+        }
+    }
+
+    /// 取消全部 4 个搜索/过滤框上可能残留的 IME 预编辑组合态。
+    pub fn cancel_all_search_compositions(&mut self) -> bool {
+        let mut cancelled = false;
+        cancelled |= self.search_edit.cancel_composition();
+        cancelled |= self.style_filter_edit.cancel_composition();
+        cancelled |= self.console_search_edit.cancel_composition();
+        cancelled |= self.vram.search_edit.cancel_composition();
+        cancelled
+    }
+
     /// 预计算当前搜索词的小写形式（供批量过滤循环外仅分配一次）。
     #[must_use]
     pub fn console_search_query_lower(&self) -> Option<String> {
-        let q = self.console_search_query.trim();
+        let q = self.console_search_edit.committed_text().trim();
         if q.is_empty() {
             None
         } else {
@@ -4789,7 +4859,7 @@ impl DevToolsState {
     ///   子串匹配，自动保留全部匹配节点及其祖先路径，且绝不修改 `expanded_keys`，清空搜索词后无损恢复。
     #[must_use]
     pub fn visible_tree_row_indices(&self, nodes: &[DevToolsNodeItem]) -> Vec<usize> {
-        let trimmed = self.search_query.trim();
+        let trimmed = self.search_edit.committed_text().trim();
         if trimmed.is_empty() {
             return self.visible_indices_unfiltered(nodes);
         }
@@ -4811,7 +4881,7 @@ impl DevToolsState {
     /// 返回直接命中当前搜索词的节点下标列表（不含仅为路径保留的祖先节点）。
     #[must_use]
     pub fn matching_node_indices(&self, nodes: &[DevToolsNodeItem]) -> Vec<usize> {
-        let trimmed = self.search_query.trim();
+        let trimmed = self.search_edit.committed_text().trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
@@ -4884,7 +4954,7 @@ impl DevToolsState {
 
     /// 清空搜索过滤词、重置匹配游标与计数，并将树区滚动归零。
     pub fn clear_search(&mut self) {
-        self.search_query.clear();
+        self.search_edit.set_text("");
         self.search_match_index = 0;
         self.search_match_count = 0;
         self.tree_scroll.set_offset_unclamped(Vec2::ZERO);
@@ -4954,7 +5024,7 @@ impl DevToolsState {
         if !node.has_children {
             return false;
         }
-        let search_active = !self.search_query.trim().is_empty();
+        let search_active = !self.search_edit.committed_text().trim().is_empty();
         if !search_active && !self.is_node_expanded(node) {
             self.has_toggled_any = true;
             self.initialized_roots.insert(node.key);
@@ -4988,7 +5058,7 @@ impl DevToolsState {
             return false;
         };
         let node = &snapshot.nodes[node_idx];
-        let search_active = !self.search_query.trim().is_empty();
+        let search_active = !self.search_edit.committed_text().trim().is_empty();
         if !search_active && node.has_children && self.is_node_expanded(node) {
             self.has_toggled_any = true;
             self.initialized_roots.insert(node.key);
@@ -5157,6 +5227,9 @@ impl DevToolsState {
                 if self.dock_menu_open {
                     self.target_menu_open = false;
                     self.close_context_menu();
+                    self.vram.category_dropdown_open = false;
+                    self.vram.sort_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
                 }
             }
             DevToolsAction::ToggleTargetMenu => {
@@ -5164,6 +5237,9 @@ impl DevToolsState {
                 if self.target_menu_open {
                     self.dock_menu_open = false;
                     self.close_context_menu();
+                    self.vram.category_dropdown_open = false;
+                    self.vram.sort_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
                 }
             }
             DevToolsAction::SelectTargetWindow(window_id) => {
@@ -5227,7 +5303,7 @@ impl DevToolsState {
                 }
             }
             DevToolsAction::SetSearchQuery(query) => {
-                self.search_query = query;
+                self.search_edit.set_text(query);
                 self.search_match_index = 0;
                 self.tree_scroll.set_offset_unclamped(Vec2::ZERO);
             }
@@ -5254,7 +5330,7 @@ impl DevToolsState {
                 }
             }
             DevToolsAction::SetStyleFilter(filter) => {
-                self.style_filter = filter;
+                self.style_filter_edit.set_text(filter);
                 self.detail_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::ToggleEventsPaused => {
@@ -5369,10 +5445,10 @@ impl DevToolsState {
                 }
             }
             DevToolsAction::SetConsoleSearchQuery(query) => {
-                self.console_search_query = query;
+                self.console_search_edit.set_text(query);
             }
             DevToolsAction::ClearConsoleSearch => {
-                self.console_search_query.clear();
+                self.console_search_edit.set_text("");
             }
             DevToolsAction::SelectConsoleLine { seq, extend } => {
                 if extend {
@@ -5661,11 +5737,11 @@ impl DevToolsState {
                 }
             }
             DevToolsAction::VramSetSearchQuery(query) => {
-                self.vram.search_query = query;
+                self.vram.search_edit.set_text(query);
                 self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::VramClearSearch => {
-                self.vram.search_query.clear();
+                self.vram.search_edit.set_text("");
                 self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::VramToggleCategoryDropdown => {
@@ -5673,6 +5749,9 @@ impl DevToolsState {
                 if self.vram.category_dropdown_open {
                     self.vram.sort_dropdown_open = false;
                     self.vram.channel_dropdown_open = false;
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                    self.close_context_menu();
                 }
             }
             DevToolsAction::VramToggleSortDropdown => {
@@ -5680,6 +5759,9 @@ impl DevToolsState {
                 if self.vram.sort_dropdown_open {
                     self.vram.category_dropdown_open = false;
                     self.vram.channel_dropdown_open = false;
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                    self.close_context_menu();
                 }
             }
             DevToolsAction::VramToggleChannelDropdown => {
@@ -5687,6 +5769,9 @@ impl DevToolsState {
                 if self.vram.channel_dropdown_open {
                     self.vram.category_dropdown_open = false;
                     self.vram.sort_dropdown_open = false;
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                    self.close_context_menu();
                 }
             }
             DevToolsAction::VramSetSort { by, order } => {
@@ -6814,7 +6899,7 @@ mod tests {
         assert_eq!(state.search_match_index, 1);
 
         state.clear_search();
-        assert!(state.search_query.is_empty());
+        assert!(state.search_query().is_empty());
         assert_eq!(state.search_match_count, 0);
         assert_eq!(state.search_match_index, 0);
     }

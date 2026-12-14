@@ -713,7 +713,7 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
                 + 4.0
                 + 4.0 * DETAIL_ROW_HEIGHT
                 + 6.0;
-            let filtered = filter_style_groups(&detail.style_groups, &state.style_filter);
+            let filtered = filter_style_groups(&detail.style_groups, state.style_filter());
             for (_, props) in filtered {
                 h += SECTION_HEADER_HEIGHT + 4.0;
                 h += (props.len() as f32) * DETAIL_ROW_HEIGHT;
@@ -3712,7 +3712,6 @@ fn emit_search_bar(
     );
     let search_desc = TextInputDesc::new(input_rect)
         .with_placeholder(DevToolsStrings::for_locale(state.locale).search_placeholder);
-    let search_edit = TextEditState::with_text(state.search_query.clone());
     let search_visual = TextInputVisual::default();
     emit_native_text_input(
         out,
@@ -3728,7 +3727,7 @@ fn emit_search_bar(
             focused: state.search_focused,
             ..ControlState::default()
         },
-        &search_edit,
+        &state.search_edit,
         &search_visual,
         "",
         input_rect,
@@ -3759,7 +3758,7 @@ fn emit_search_bar(
     );
 
     let strings = DevToolsStrings::for_locale(state.locale);
-    let has_query = !state.search_query.trim().is_empty();
+    let has_query = !state.search_query().trim().is_empty();
     let mut right_edge = input_rect.max().x - 3.0;
     if has_query && input_rect.size.x > 110.0 {
         let btn_size = 20.0_f32.min((input_rect.size.y - 2.0).max(16.0));
@@ -3858,10 +3857,11 @@ fn emit_search_bar(
         }
     }
 
-    let (display_text, color) = if state.search_query.is_empty() {
+    let edit_text = state.search_edit.text();
+    let (display_text, color) = if edit_text.is_empty() {
         (strings.search_placeholder, Token::TEXT_SECONDARY)
     } else {
-        (state.search_query.as_str(), Token::TEXT_PRIMARY)
+        (edit_text, Token::TEXT_PRIMARY)
     };
     let text_x = search_icon_rect.max().x + 4.0;
     let text_rect = Rect::new(
@@ -3902,7 +3902,7 @@ fn emit_tree_pane(
 
     if visible_indices.is_empty() {
         let strings = DevToolsStrings::for_locale(state.locale);
-        let empty_msg = if state.search_query.trim().is_empty() {
+        let empty_msg = if state.search_query().trim().is_empty() {
             strings.tree_empty_no_nodes
         } else {
             strings.tree_empty_no_matches
@@ -3935,7 +3935,7 @@ fn emit_tree_pane(
     let start = first_idx.min(visible_indices.len());
     let end = last_idx.min(visible_indices.len());
     let clip = ClipRect::new(*tree_rect);
-    let search_active = !state.search_query.trim().is_empty();
+    let search_active = !state.search_query().trim().is_empty();
     let strings = DevToolsStrings::for_locale(state.locale);
 
     for (offset, &node_idx) in visible_indices[start..end].iter().enumerate() {
@@ -4506,14 +4506,14 @@ fn emit_styles_tab(
                 filter_w,
                 (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
             );
-            let display_text = if state.style_filter.is_empty() {
+            let style_edit_text = state.style_filter_edit.text();
+            let display_text = if style_edit_text.is_empty() {
                 strings.style_filter_placeholder
             } else {
-                state.style_filter.as_str()
+                style_edit_text
             };
             let filter_desc =
                 TextInputDesc::new(filter_rect).with_placeholder(strings.style_filter_placeholder);
-            let filter_edit = TextEditState::with_text(state.style_filter.clone());
             emit_native_text_input(
                 out,
                 emitter,
@@ -4528,7 +4528,7 @@ fn emit_styles_tab(
                     focused: state.style_filter_focused,
                     ..ControlState::default()
                 },
-                &filter_edit,
+                &state.style_filter_edit,
                 &TextInputVisual::default(),
                 display_text,
                 Rect::new(
@@ -4786,7 +4786,7 @@ fn emit_styles_tab(
     y += 6.0;
 
     // 3. 按 `style_filter` 实时过滤后的样式属性分组列表（含 10x10 颜色小方块预览）。
-    let filtered_groups = filter_style_groups(&detail.style_groups, &state.style_filter);
+    let filtered_groups = filter_style_groups(&detail.style_groups, state.style_filter());
     for (group_title, props) in filtered_groups {
         let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
         if rect_intersects_y(header_rect, *detail_rect) {
@@ -7497,7 +7497,7 @@ mod tests {
             state.active_panel = panel;
             state.dock = DevToolsDockSide::Right;
             state.panel_size = 520.0;
-            state.search_query = "Item".to_owned();
+            state.search_edit.set_text("Item");
             state.dock_menu_open = true;
             state.target_windows = target_windows.clone();
 
@@ -7879,7 +7879,7 @@ mod tests {
                 let mut state = DevToolsState::new();
                 state.open = true;
                 state.locale = locale;
-                state.search_query = "Item".to_owned();
+                state.search_edit.set_text("Item");
                 state.hovered_key = Some(target_key);
 
                 let (panel_rect, texts) = emit_texts(&state);
@@ -7929,7 +7929,7 @@ mod tests {
         for empty_query in ["", "   "] {
             let mut state = DevToolsState::new();
             state.open = true;
-            state.search_query = empty_query.to_owned();
+            state.search_edit.set_text(empty_query);
             let emitted = emit_devtools_panel(&snapshot, &state);
             let search_rect = emitted.layout.search_rect;
 
@@ -7963,7 +7963,7 @@ mod tests {
         // 2. 有查询词时发射前置 Search 图标与右侧 prev/next/clear 3 枚按钮热区及矢量图标。
         let mut active_state = DevToolsState::new();
         active_state.open = true;
-        active_state.search_query = "Item".to_owned();
+        active_state.search_edit.set_text("Item");
         let emitted = emit_devtools_panel(&snapshot, &active_state);
         let search_rect = emitted.layout.search_rect;
 

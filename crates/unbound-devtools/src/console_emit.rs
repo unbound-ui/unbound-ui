@@ -23,8 +23,8 @@ use unbound_widgets::primitive::{surface, surface_colored};
 use unbound_widgets::rich_text_line::DIM_GLYPH_OPACITY;
 use unbound_widgets::terminal_view::TERMINAL_LINE_HEIGHT;
 use unbound_widgets::{
-    ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc, TextInputVisual,
-    ToggleButtonDesc, WidgetOutput,
+    ButtonDesc, ControlState, PointerPhase, TextInputDesc, TextInputVisual, ToggleButtonDesc,
+    WidgetOutput,
 };
 
 use super::emit::{
@@ -415,7 +415,7 @@ pub(super) fn emit_console_sub_toolbar(
     if search_w >= 64.0 {
         let search_key = devtools_console_search_box_key();
         let search_rect = Rect::new(sx, sy, search_w, btn_h);
-        let has_query = !state.console_search_query.is_empty();
+        let has_query = !state.console_search_query().is_empty();
         let clear_btn_w = if has_query { 18.0 } else { 0.0 };
         let text_rect = Rect::new(
             search_rect.origin.x + 6.0,
@@ -423,14 +423,14 @@ pub(super) fn emit_console_sub_toolbar(
             (search_rect.size.x - 10.0 - clear_btn_w).max(0.0),
             search_rect.size.y,
         );
-        let display_text = if has_query {
-            state.console_search_query.as_str()
-        } else {
+        let edit_text = state.console_search_edit.text();
+        let display_text = if edit_text.is_empty() {
             strings.console_search_placeholder
+        } else {
+            edit_text
         };
         let search_desc =
             TextInputDesc::new(search_rect).with_placeholder(strings.console_search_placeholder);
-        let search_edit = TextEditState::with_text(state.console_search_query.clone());
         emit_native_text_input(
             out,
             emitter,
@@ -445,7 +445,7 @@ pub(super) fn emit_console_sub_toolbar(
                 focused: state.console_search_focused,
                 ..ControlState::default()
             },
-            &search_edit,
+            &state.console_search_edit,
             &TextInputVisual::default(),
             display_text,
             text_rect,

@@ -1725,6 +1725,7 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.devtools_mut().apply_action(other, viewport);
             }
         }
+        self.sync_devtools_overlay_session();
         self.ctx.devtools_layout_snapshot = self.inspector.devtools().layout_snapshot();
         if needs_layout && self.sync_devtools_content_viewport() {
             return self.mark_devtools_paint() | DirtyFlags::LAYOUT;
@@ -2933,6 +2934,7 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(action) = maybe_action {
                             self.execute_devtools_context_action(action);
                             self.inspector.devtools_mut().close_context_menu();
+                            self.sync_devtools_overlay_session();
                             return Some(self.mark_devtools_paint());
                         }
                         return Some(DirtyFlags::NONE);
@@ -2942,11 +2944,13 @@ impl<A: Application> AppRuntime<A> {
                     }
                     _ => {
                         self.inspector.devtools_mut().close_context_menu();
+                        self.sync_devtools_overlay_session();
                         return Some(self.mark_devtools_paint());
                     }
                 },
                 PointerButton::Right => {
                     self.inspector.devtools_mut().close_context_menu();
+                    self.sync_devtools_overlay_session();
                     if !layout.panel_rect.contains_point(pos) {
                         return Some(self.mark_devtools_paint());
                     }
@@ -3131,6 +3135,7 @@ impl<A: Application> AppRuntime<A> {
                                 }
                             }
                         }
+                        self.sync_devtools_overlay_session();
                         return self.mark_devtools_paint();
                     }
                 }
@@ -3140,6 +3145,7 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector
                     .devtools_mut()
                     .open_detail_context_menu(span_id, pos);
+                self.sync_devtools_overlay_session();
                 self.mark_devtools_paint()
             }
             _ => DirtyFlags::NONE,
@@ -3147,7 +3153,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 执行 DevTools 独立右键菜单语义动作（写入剪贴板、子树展开/折叠、选中父节点、隐显覆写、切盒模型或填过滤词）。
-    fn execute_devtools_context_action(&mut self, action: unbound_devtools::DevToolsContextAction) {
+    pub(crate) fn execute_devtools_context_action(
+        &mut self,
+        action: unbound_devtools::DevToolsContextAction,
+    ) {
         let viewport = self.full_viewport;
         let target = self.inspector.devtools().context_menu.target;
         match target {
@@ -3262,6 +3271,10 @@ impl<A: Application> AppRuntime<A> {
                     {
                         let _ = self.handle_devtools_action(
                             unbound_devtools::DevToolsAction::SetSearchQuery(node.tag.clone()),
+                            viewport,
+                        );
+                        let _ = self.handle_devtools_action(
+                            unbound_devtools::DevToolsAction::FocusSearch(true),
                             viewport,
                         );
                     }
@@ -3495,52 +3508,20 @@ impl<A: Application> AppRuntime<A> {
 
     /// 处理 DevTools 搜索框与样式过滤框聚焦期间的文本输入隔离（严防泄漏给主应用 `FocusManager` 或输入框）。
     pub(super) fn handle_devtools_text(&mut self, text: &str) -> Option<DirtyFlags> {
-        if !self.inspector.enabled() {
-            return None;
-        }
-        let focus_target = self.devtools_focus_target();
-        let search_focused = focus_target == Some(DEVTOOLS_SEARCH_FOCUS_ID);
-        let style_focused = focus_target == Some(DEVTOOLS_STYLE_FILTER_FOCUS_ID);
-        let console_focused = focus_target == Some(DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID);
-        let vram_search_focused = focus_target == Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID);
-        let frame_search_focused =
-            focus_target == Some(unbound_devtools::DEVTOOLS_FRAME_SEARCH_FOCUS_ID);
-        if !search_focused
-            && !style_focused
-            && !console_focused
-            && !vram_search_focused
-            && !frame_search_focused
+        if self.inspector.enabled()
+            && self.devtools_focus_target()
+                == Some(unbound_devtools::DEVTOOLS_FRAME_SEARCH_FOCUS_ID)
         {
-            return None;
-        }
-        let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
-        if filtered.is_empty() {
-            return Some(DirtyFlags::NONE);
-        }
-        if search_focused {
-            let dt = self.inspector.devtools_mut();
-            dt.search_query.push_str(&filtered);
-            dt.tree_scroll.set_offset_unclamped(Vec2::ZERO);
-            if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                self.inspector.devtools_mut().sync_search_matches(&snapshot);
+            let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+            if filtered.is_empty() {
+                return Some(DirtyFlags::NONE);
             }
-        } else if frame_search_focused {
             let dt = self.inspector.devtools_mut();
             dt.frame.search_query.push_str(&filtered);
             dt.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
-        } else if vram_search_focused {
-            let dt = self.inspector.devtools_mut();
-            dt.vram.search_query.push_str(&filtered);
-            dt.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
-        } else if style_focused {
-            let dt = self.inspector.devtools_mut();
-            dt.style_filter.push_str(&filtered);
-            dt.detail_scroll.set_offset_unclamped(Vec2::ZERO);
-        } else {
-            let dt = self.inspector.devtools_mut();
-            dt.console_search_query.push_str(&filtered);
+            return Some(self.mark_devtools_paint());
         }
-        Some(self.mark_devtools_paint())
+        self.apply_devtools_text_insert(text)
     }
 
     /// 在独立 DevTools 窗口中以全窗 `devtools_viewport` 发射面板完整渲染数据包，
@@ -4086,6 +4067,7 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(action) = maybe_action {
                                     self.execute_devtools_context_action(action);
                                     self.inspector.devtools_mut().close_context_menu();
+                                    self.sync_devtools_overlay_session();
                                     return true;
                                 }
                                 return cleared_focus_ring;
@@ -4095,14 +4077,17 @@ impl<A: Application> AppRuntime<A> {
                             }
                             _ => {
                                 self.inspector.devtools_mut().close_context_menu();
+                                self.sync_devtools_overlay_session();
                                 return true;
                             }
                         },
                         PointerButton::Right => {
                             self.inspector.devtools_mut().close_context_menu();
+                            self.sync_devtools_overlay_session();
                         }
                         _ => {
                             self.inspector.devtools_mut().close_context_menu();
+                            self.sync_devtools_overlay_session();
                             return true;
                         }
                     }

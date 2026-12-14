@@ -218,11 +218,25 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
     assert!(harness.runtime().devtools_state().vram.search_focused);
     harness.text_input("Glyph");
     assert_eq!(
-        harness.runtime().devtools_state().vram.search_query,
+        harness.runtime().devtools_state().vram.search_query(),
         "Glyph"
     );
     harness.key_tap(AppKey::Backspace, Modifiers::default());
-    assert_eq!(harness.runtime().devtools_state().vram.search_query, "Glyp");
+    assert_eq!(
+        harness.runtime().devtools_state().vram.search_query(),
+        "Glyp"
+    );
+    // #1603 六级 Esc 阶梯第 4 级：有文本先清空且保持焦点，空文本再次按 Esc 失焦。
+    harness.key_tap(AppKey::Escape, Modifiers::default());
+    assert!(
+        harness
+            .runtime()
+            .devtools_state()
+            .vram
+            .search_query()
+            .is_empty()
+    );
+    assert!(harness.runtime().devtools_state().vram.search_focused);
     harness.key_tap(AppKey::Escape, Modifiers::default());
     assert!(!harness.runtime().devtools_state().vram.search_focused);
 

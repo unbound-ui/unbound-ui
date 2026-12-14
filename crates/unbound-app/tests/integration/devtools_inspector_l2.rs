@@ -418,7 +418,7 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
 
     harness.text_input("target");
     harness.step_frames(1, 1.0 / 60.0);
-    assert_eq!(harness.runtime().devtools_state().search_query, "target");
+    assert_eq!(harness.runtime().devtools_state().search_query(), "target");
     assert_eq!(
         harness.runtime().state().received_keys.len(),
         keys_before,
@@ -460,7 +460,7 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         harness.key_tap(AppKey::Backspace, Modifiers::default());
     }
     harness.step_frames(1, 1.0 / 60.0);
-    assert!(harness.runtime().devtools_state().search_query.is_empty());
+    assert!(harness.runtime().devtools_state().search_query().is_empty());
     {
         let snap = harness.runtime().inspector().last_snapshot().unwrap();
         let visible = harness
@@ -1363,7 +1363,7 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     // 8. FilterByTag（FileBrowser 的 role_name 为 Region）
     open_browser_menu(&mut rt);
     click_devtools_menu_action(&mut rt, DevToolsContextAction::FilterByTag);
-    assert_eq!(rt.devtools_state().search_query, "Region");
+    assert_eq!(rt.devtools_state().search_query(), "Region");
 }
 
 #[test]

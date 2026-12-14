@@ -1440,7 +1440,8 @@ fn e2e_1496_f12_frame_panel_telemetry_isolation_and_keyboard_guard() {
         .runtime_mut()
         .inspector_mut()
         .devtools_mut()
-        .search_query = "Render".to_owned();
+        .search_edit
+        .set_text("Render");
 
     for panel in [
         DevToolsPanel::Frame,

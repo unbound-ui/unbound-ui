@@ -57,8 +57,8 @@ use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc,
-    TextInputVisual, ToastEntry, ToggleButtonDesc, WidgetOutput,
+    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TextInputDesc, TextInputVisual, ToastEntry,
+    ToggleButtonDesc, WidgetOutput,
 };
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
@@ -822,7 +822,7 @@ fn filtered_sorted_resource_indices(
     state: &VramInspectorState,
     strings: &DevToolsStrings,
 ) -> Vec<usize> {
-    let query = state.search_query.trim();
+    let query = state.search_query().trim();
     let matcher = SearchMatcher::new();
     let mut indices: Vec<usize> = snapshot
         .resources
@@ -856,7 +856,7 @@ fn build_visible_rows(
     state: &DevToolsState,
     strings: &DevToolsStrings,
 ) -> Vec<VramVisibleRow> {
-    let query = state.vram.search_query.trim();
+    let query = state.vram.search_query().trim();
     let search_active = !query.is_empty();
     let matcher = SearchMatcher::new();
 
@@ -1035,7 +1035,7 @@ fn build_visible_rows_with_subs(
     state: &DevToolsState,
     strings: &DevToolsStrings,
 ) -> Vec<VramVisibleRow> {
-    let query = state.vram.search_query.trim();
+    let query = state.vram.search_query().trim();
     let search_active = !query.is_empty();
     let matcher = SearchMatcher::new();
 
@@ -1862,12 +1862,13 @@ fn emit_vram_controls_bar(
     let search_w = ((rect.max().x - right_reserve) - x).clamp(72.0, 200.0);
     let search_rect = Rect::new(x, row1_y, search_w, btn_h);
     let search_key = devtools_vram_search_box_key();
-    let has_query = !state.vram.search_query.is_empty();
+    let has_query = !state.vram.search_query().is_empty();
     let clear_reserve = if has_query { 20.0 } else { 4.0 };
-    let search_text = if has_query {
-        state.vram.search_query.as_str()
-    } else {
+    let edit_text = state.vram.search_edit.text();
+    let search_text = if edit_text.is_empty() {
         strings.vram_search_placeholder
+    } else {
+        edit_text
     };
     let search_text_rect = Rect::new(
         search_rect.origin.x + 22.0,
@@ -1877,7 +1878,6 @@ fn emit_vram_controls_bar(
     );
     let search_desc =
         TextInputDesc::new(search_rect).with_placeholder(strings.vram_search_placeholder);
-    let search_edit = TextEditState::with_text(state.vram.search_query.clone());
     emit_native_text_input(
         out,
         emitter,
@@ -1892,7 +1892,7 @@ fn emit_vram_controls_bar(
             focused: state.vram.search_focused,
             ..ControlState::default()
         },
-        &search_edit,
+        &state.vram.search_edit,
         &TextInputVisual::default(),
         search_text,
         search_text_rect,
@@ -2299,7 +2299,7 @@ fn emit_vram_list_pane(
     let body_start = out.primitives.len();
 
     if rows.is_empty() {
-        let msg = if state.vram.search_query.trim().is_empty() {
+        let msg = if state.vram.search_query().trim().is_empty() {
             strings.vram_no_allocated_resources
         } else {
             strings.vram_no_matching_resources
@@ -4266,7 +4266,7 @@ mod tests {
         state.open = true;
         state.locale = DevToolsLocale::EnUs;
         state.active_panel = DevToolsPanel::Vram;
-        state.vram.search_query = "Main Image Atlas".to_string();
+        state.vram.search_edit.set_text("Main Image Atlas");
 
         let mut emitted_texts: Vec<String> = Vec::new();
         let _ = crate::emit::emit_devtools_panel_with_shaper(

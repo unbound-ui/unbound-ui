@@ -328,7 +328,7 @@ fn gate_4_ime_preedit_zero_key_stealing_and_commit_both_modes() {
             "{mode:?}: IME Preedit must block H from toggling hidden nodes"
         );
         assert!(
-            h.runtime().inspector().devtools().search_query.is_empty(),
+            h.runtime().inspector().devtools().search_query().is_empty(),
             "{mode:?}: IME Preedit must not prematurely mutate search query"
         );
 
@@ -344,7 +344,7 @@ fn gate_4_ime_preedit_zero_key_stealing_and_commit_both_modes() {
         h.send_devtools_ime_preedit(mode, "btn", UNDOCKED_VP);
         h.send_devtools_ime_commit(mode, "button", UNDOCKED_VP);
         assert_eq!(
-            h.runtime().inspector().devtools().search_query,
+            h.runtime().inspector().devtools().search_query(),
             "button",
             "{mode:?}: IME Commit must insert text into focused DevTools search input"
         );
@@ -620,4 +620,724 @@ fn gate_6_cross_panel_shortcuts_zero_bleed_both_modes() {
         DirtyFlags::NONE,
         "Host-focused Escape must not be stolen by docked DevTools"
     );
+}
+
+/// #1603 门禁 A：4 个搜索/过滤框无头 `TextEditState` 完整编辑、光标移动、选区、PrimaryMod+A、
+/// 撤销重做与中文 IME `Preedit`/`Cancel`/`Commit`（双态参数化 + 零 `UiWorld` 污染）。
+#[test]
+fn gate_1603_four_search_boxes_text_edit_selection_undo_redo_and_ime_both_modes() {
+    use unbound_devtools::DEVTOOLS_STYLE_FILTER_FOCUS_ID;
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    let cases = [
+        (
+            "elements_search",
+            DevToolsPanel::Elements,
+            DevToolsAction::FocusSearch(true),
+            DEVTOOLS_SEARCH_FOCUS_ID,
+        ),
+        (
+            "style_filter",
+            DevToolsPanel::Elements,
+            DevToolsAction::FocusStyleFilter(true),
+            DEVTOOLS_STYLE_FILTER_FOCUS_ID,
+        ),
+        (
+            "console_search",
+            DevToolsPanel::Console,
+            DevToolsAction::FocusConsoleSearch(true),
+            DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
+        ),
+        (
+            "vram_search",
+            DevToolsPanel::Vram,
+            DevToolsAction::VramFocusSearch(true),
+            DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
+        ),
+    ];
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        for (label, panel, focus_action, expected_fid) in &cases {
+            h.select_devtools_panel(*panel);
+            let vp = h.runtime().context().viewport;
+            h.runtime_mut()
+                .dispatch_devtools_action(focus_action.clone(), vp);
+            let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+            assert_eq!(
+                h.runtime().devtools_active_focus_id(),
+                Some(*expected_fid),
+                "{mode:?}/{label}: must focus expected search box"
+            );
+
+            // 1. 键入初始文本并通过 Left/Home/Shift+Right 进行光标移动与选区替换。
+            h.send_devtools_text(mode, "hello", UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "hello",
+                "{mode:?}/{label}: typing must write into TextEditState"
+            );
+
+            // Home 移到开头 -> Shift+Right 选中 'h' -> 键入 'H' 替换选区。
+            h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+            h.send_devtools_key_tap(mode, AppKey::Right, shift, UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .selected_text(),
+                Some("h"),
+                "{mode:?}/{label}: Home + Shift+Right must select first character"
+            );
+            h.send_devtools_text(mode, "H", UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "Hello",
+                "{mode:?}/{label}: typing over selection must replace selected text"
+            );
+
+            // 2. PrimaryMod+A 全选 + PrimaryMod+C 复制 + 键入覆盖 + PrimaryMod+Z 撤销 + PrimaryMod+Shift+Z 重做。
+            h.send_devtools_key_tap(mode, AppKey::Character('a'), ctrl, UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .selected_text(),
+                Some("Hello"),
+                "{mode:?}/{label}: PrimaryMod+A must select all text"
+            );
+            h.send_devtools_text(mode, "world", UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "world"
+            );
+            h.send_devtools_key_tap(mode, AppKey::Character('z'), ctrl, UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "Hello",
+                "{mode:?}/{label}: PrimaryMod+Z must undo to previous buffer"
+            );
+            h.send_devtools_key_tap(mode, AppKey::Character('z'), ctrl_shift, UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "world",
+                "{mode:?}/{label}: PrimaryMod+Shift+Z must redo"
+            );
+
+            // 3. 中文 IME Preedit：组合态写入 preedit 区间，Esc 取消回滚原缓冲，随后 Preedit + Commit 正确落盘。
+            h.send_devtools_ime_preedit(mode, "zhong", UNDOCKED_VP);
+            assert!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .preedit()
+                    .is_some(),
+                "{mode:?}/{label}: IME Preedit must populate TextEditState::preedit"
+            );
+            // Esc 取消 Preedit：恢复为 "world" 且保持搜索框焦点。
+            h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .preedit(),
+                None
+            );
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "world",
+                "{mode:?}/{label}: Esc during Preedit must cancel composition and restore buffer"
+            );
+            assert_eq!(
+                h.runtime().devtools_active_focus_id(),
+                Some(*expected_fid),
+                "{mode:?}/{label}: Esc cancelling Preedit must keep search focus"
+            );
+
+            // 再次 Preedit + Commit 提交中文。
+            h.send_devtools_ime_preedit(mode, "zhongwen", UNDOCKED_VP);
+            h.send_devtools_ime_commit(mode, "中文", UNDOCKED_VP); // lang-ok: Chinese IME commit verification
+            assert_eq!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text(),
+                "world中文", // lang-ok: Chinese IME commit verification
+                "{mode:?}/{label}: IME Commit must append committed CJK text into TextEditState"
+            );
+
+            // 清空缓冲供下一轮干净验证。
+            h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+            assert!(
+                h.runtime()
+                    .inspector()
+                    .devtools()
+                    .search_edit_for_focus(*expected_fid)
+                    .unwrap()
+                    .text()
+                    .is_empty(),
+                "{mode:?}/{label}: first Esc on non-empty search box must clear text"
+            );
+            assert_eq!(
+                h.runtime().devtools_active_focus_id(),
+                Some(*expected_fid),
+                "{mode:?}/{label}: first Esc clearing text must keep focus in search box"
+            );
+        }
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: 4 search boxes editing & IME must never mutate host UiWorld"
+        );
+    }
+}
+
+/// #1603 门禁 B：既有 6 类弹出菜单全部接入 Step 2.5 `DevToolsOverlaySession`，
+/// 验证方向键/`Home`/`End`/`Enter` 选择、首帧惯性抑制、`EscapePolicy::StrongModal` 与 `Return-Focus` 归还。
+#[test]
+fn gate_1603_six_popup_menus_overlay_session_navigation_inertia_and_return_focus_both_modes() {
+    use unbound_app::DevToolsOverlayMenuKind;
+    use unbound_devtools::{DevToolsDockSide, DevToolsTargetWindow, VramChannelFilter, VramSortBy};
+    use unbound_input::EscapePolicy;
+
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        let baseline_world = h.host_world_node_count();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+
+        // 1. DockMenu：聚焦 Elements 搜索框后打开停靠菜单，验证首帧惯性抑制 + Down/Enter 选择 + Return-Focus 归还。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::FocusSearch(true), vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::ToggleDockMenu, vp);
+        let session = h
+            .runtime()
+            .devtools_overlay_session()
+            .expect("DockMenu must register DevToolsOverlaySession");
+        assert_eq!(session.menu_kind, DevToolsOverlayMenuKind::DockMenu);
+        assert_eq!(session.escape_policy, EscapePolicy::Dismiss);
+        assert_eq!(session.return_focus, Some(DEVTOOLS_SEARCH_FOCUS_ID));
+
+        // 首帧惯性抑制：打开当帧按 Enter 必须被吞没，不关闭也不误确认。
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            h.runtime().inspector().devtools().dock_menu_open,
+            "{mode:?}: first-frame Enter must be suppressed on DockMenu"
+        );
+
+        // 推进一帧后，用 Home/Down/Enter 选择 Bottom（Docked）或 Esc 取消（Undocked，避免切窗改变模式）。
+        h.settle_frame();
+        if mode == DevToolsHarnessMode::Docked {
+            // DevToolsDockSide::ALL = [Undocked, Left, Bottom, Right]，Home+Down+Down 命中 Bottom。
+            h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+            h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+            h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+            h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+            assert!(
+                !h.runtime().inspector().devtools().dock_menu_open,
+                "{mode:?}: Enter after settle_frame must close DockMenu"
+            );
+            assert_eq!(
+                h.runtime().inspector().devtools().dock,
+                DevToolsDockSide::Bottom,
+                "{mode:?}: Home+Down+Enter on DockMenu must select Bottom"
+            );
+            assert_eq!(
+                h.runtime().devtools_active_focus_id(),
+                Some(DEVTOOLS_SEARCH_FOCUS_ID),
+                "{mode:?}: DockMenu confirmation must restore Return-Focus"
+            );
+            // 恢复 Right 停靠以便后续测试。
+            h.runtime_mut()
+                .dispatch_devtools_action(DevToolsAction::SetDockSide(DevToolsDockSide::Right), vp);
+        } else {
+            // 验证 StrongModal 吞没 Esc，切回 Dismiss 后 Esc 关闭并归还 Return-Focus。
+            assert!(
+                h.runtime_mut()
+                    .set_devtools_overlay_escape_policy(EscapePolicy::StrongModal)
+            );
+            h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+            assert!(
+                h.runtime().inspector().devtools().dock_menu_open,
+                "{mode:?}: StrongModal must swallow Escape without dismissing menu"
+            );
+            assert!(
+                h.runtime_mut()
+                    .set_devtools_overlay_escape_policy(EscapePolicy::Dismiss)
+            );
+            h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+            assert!(!h.runtime().inspector().devtools().dock_menu_open);
+            assert_eq!(
+                h.runtime().devtools_active_focus_id(),
+                Some(DEVTOOLS_SEARCH_FOCUS_ID),
+                "{mode:?}: Escape closing DockMenu must restore Return-Focus"
+            );
+        }
+
+        // 2. TargetWindowMenu：填充两个目标窗，用 End + Enter 选择第二个目标窗。
+        h.runtime_mut()
+            .inspector_mut()
+            .devtools_mut()
+            .target_windows = vec![
+            DevToolsTargetWindow {
+                id: 101,
+                title: "Main".to_owned(),
+                is_active: true,
+                is_ghost: false,
+            },
+            DevToolsTargetWindow {
+                id: 202,
+                title: "Secondary".to_owned(),
+                is_active: false,
+                is_ghost: false,
+            },
+        ];
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::ToggleTargetMenu, vp);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::TargetWindowMenu)
+        );
+        h.settle_frame();
+        h.send_devtools_key_tap(mode, AppKey::End, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(!h.runtime().inspector().devtools().target_menu_open);
+        assert_eq!(
+            h.runtime().inspector().devtools().selected_target_window,
+            Some(202),
+            "{mode:?}: End+Enter on TargetWindowMenu must select second window"
+        );
+        assert!(h.runtime().devtools_overlay_session().is_none());
+
+        // 3. ElementsContextMenu：移除静默守卫，硬断言快照非空；验证非导航键拦截、Esc 取消与 Enter 确认关闭及焦点归还。
+        let snap = h
+            .runtime()
+            .inspector()
+            .last_snapshot()
+            .cloned()
+            .expect("Elements snapshot must exist after rendering DevTools");
+        assert!(
+            !snap.nodes.is_empty(),
+            "{mode:?}: Elements snapshot must contain at least one node"
+        );
+        // 先写入搜索文本用于验证菜单展开期间非导航键（Backspace/H）不会穿透编辑底层搜索框或隐藏节点。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::FocusSearch(true), vp);
+        h.send_devtools_text(mode, "keep", UNDOCKED_VP);
+        assert_eq!(h.runtime().inspector().devtools().search_query(), "keep");
+        let hidden_before = h.runtime().inspector().devtools().hidden_nodes.len();
+
+        h.runtime_mut()
+            .inspector_mut()
+            .devtools_mut()
+            .open_tree_context_menu(&snap, 0, Vec2::new(24.0, 24.0));
+        // 发送 Down 触发同步并移动高亮；非导航键 Backspace/H 必须被活跃菜单拦截不穿透。
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::ElementsContextMenu)
+        );
+        h.send_devtools_key_tap(mode, AppKey::Backspace, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(
+            mode,
+            AppKey::Character('h'),
+            Modifiers::default(),
+            UNDOCKED_VP,
+        );
+        assert_eq!(
+            h.runtime().inspector().devtools().search_query(),
+            "keep",
+            "{mode:?}: non-navigation keys during open menu must not mutate underlying search box"
+        );
+        assert_eq!(
+            h.runtime().inspector().devtools().hidden_nodes.len(),
+            hidden_before,
+            "{mode:?}: non-navigation keys during open menu must not trigger Elements shortcuts"
+        );
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(!h.runtime().inspector().devtools().context_menu.open);
+        assert!(h.runtime().devtools_overlay_session().is_none());
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_SEARCH_FOCUS_ID),
+            "{mode:?}: Esc on ElementsContextMenu must restore Return-Focus"
+        );
+
+        // 重新打开 ElementsContextMenu，推进一帧后 Home + Enter 确认首项，必须关闭菜单、清空会话并归还 Return-Focus。
+        h.runtime_mut()
+            .inspector_mut()
+            .devtools_mut()
+            .open_tree_context_menu(&snap, 0, Vec2::new(24.0, 24.0));
+        h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::ElementsContextMenu)
+        );
+        h.settle_frame();
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime().inspector().devtools().context_menu.open,
+            "{mode:?}: Enter confirmation on ElementsContextMenu must close context_menu"
+        );
+        assert!(
+            h.runtime().devtools_overlay_session().is_none(),
+            "{mode:?}: Enter confirmation on ElementsContextMenu must clear DevToolsOverlaySession without rebuilding"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_SEARCH_FOCUS_ID),
+            "{mode:?}: Enter confirmation on ElementsContextMenu must restore Return-Focus"
+        );
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::SetSearchQuery(String::new()), vp);
+
+        // 4–6. VRAM 三类下拉菜单（Category / Sort / Channel）。
+        h.select_devtools_panel(DevToolsPanel::Vram);
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramFocusSearch(true), vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+
+        // 4. VramCategoryDropdown：Home + Down + Enter 选中第一个具体分类。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramToggleCategoryDropdown, vp);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::VramCategoryDropdown)
+        );
+        h.settle_frame();
+        h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime()
+                .inspector()
+                .devtools()
+                .vram
+                .category_dropdown_open
+        );
+        assert!(
+            h.runtime()
+                .inspector()
+                .devtools()
+                .vram
+                .category_filter
+                .is_some(),
+            "{mode:?}: Home+Down+Enter on VramCategoryDropdown must select first category"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID),
+            "{mode:?}: VramCategoryDropdown must restore Return-Focus to VRAM search box"
+        );
+
+        // 5. VramSortDropdown：End + Enter 选中最后一个排序字段（Category）。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramToggleSortDropdown, vp);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::VramSortDropdown)
+        );
+        h.settle_frame();
+        h.send_devtools_key_tap(mode, AppKey::End, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(!h.runtime().inspector().devtools().vram.sort_dropdown_open);
+        assert_eq!(
+            h.runtime().inspector().devtools().vram.sort_by,
+            VramSortBy::Category,
+            "{mode:?}: End+Enter on VramSortDropdown must select Category"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID)
+        );
+
+        // 6. VramChannelDropdown：Home + Down + Enter 选中 RGB 通道。
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramToggleChannelDropdown, vp);
+        assert_eq!(
+            h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+            Some(DevToolsOverlayMenuKind::VramChannelDropdown)
+        );
+        h.settle_frame();
+        h.send_devtools_key_tap(mode, AppKey::Home, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Down, Modifiers::default(), UNDOCKED_VP);
+        h.send_devtools_key_tap(mode, AppKey::Enter, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime()
+                .inspector()
+                .devtools()
+                .vram
+                .channel_dropdown_open
+        );
+        assert_eq!(
+            h.runtime().inspector().devtools().vram.channel,
+            VramChannelFilter::Rgb,
+            "{mode:?}: Home+Down+Enter on VramChannelDropdown must select Rgb"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID)
+        );
+
+        assert_eq!(
+            h.host_world_node_count(),
+            baseline_world,
+            "{mode:?}: 6 popup menus via DevToolsOverlaySession must never mutate host UiWorld"
+        );
+    }
+}
+
+/// #1603 门禁 C：确定性 6 级 `Esc` 退栈阶梯全链路验证（双态参数化）：
+/// 1. IME Preedit → 2. PressedKeySession → 3. 顶层活跃菜单 → 4a. 搜索框非空先清空 / 4b. 空搜索框失焦退回面板主容器
+///    → 5. 退出 Pick Mode → 6. 兜底退出 3D 爆炸视图。
+#[test]
+fn gate_1603_six_level_escape_dismiss_ladder_both_modes() {
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+
+        // 逐层搭建 6 级退栈现场（从底层到顶层）：
+        // Level 6: 开启 3D 爆炸视图（开启 reduced_motion 以 0ms 立即完成退出断言）
+        h.runtime_mut().set_reduced_motion(true);
+        h.runtime_mut().set_exploded_view_enabled(true);
+        assert!(h.runtime().is_exploded_view_active());
+
+        // Level 5: 开启 Pick Mode
+        h.runtime_mut().inspector_mut().devtools_mut().pick_mode =
+            unbound_devtools::DevToolsPickMode::Element;
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+
+        // Level 4: 聚焦 Elements 搜索框并输入非空文本 "alpha"
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::FocusSearch(true), vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        h.send_devtools_text(mode, "alpha", UNDOCKED_VP);
+        assert_eq!(h.runtime().inspector().devtools().search_query(), "alpha");
+
+        // Level 3: 打开顶层菜单（DockMenu）
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::ToggleDockMenu, vp);
+        assert!(h.runtime().inspector().devtools().dock_menu_open);
+
+        // Level 2: 激活键盘按压会话（PressedKeySession）
+        h.set_pressed_key_session(Some(unbound_app::PressedKeySession {
+            node: DEVTOOLS_PANEL_FOCUS_ID.raw(),
+            key: unbound_app::ActivationKey::Space,
+            policy: unbound_input::ActivationPolicy::Button,
+        }));
+        assert!(
+            h.pressed_key_session().is_some(),
+            "{mode:?}: PressedKeySession must be active before Esc 1"
+        );
+
+        // Level 1: 激活 IME Preedit
+        h.send_devtools_ime_preedit(mode, "pin", UNDOCKED_VP);
+        assert!(
+            h.runtime()
+                .inspector()
+                .devtools()
+                .search_edit
+                .preedit()
+                .is_some(),
+            "{mode:?}: IME Preedit must be active before Esc 1"
+        );
+
+        // ── Esc #1（第 1 级）：取消 IME Preedit，第 2–6 级全部保持不变 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().inspector().devtools().search_edit.preedit(),
+            None,
+            "{mode:?}: Esc #1 must cancel IME Preedit"
+        );
+        assert!(
+            h.pressed_key_session().is_some(),
+            "{mode:?}: Esc #1 cancelling IME Preedit must not clear Level 2 PressedKeySession"
+        );
+        assert_eq!(h.runtime().inspector().devtools().search_query(), "alpha");
+        assert!(h.runtime().inspector().devtools().dock_menu_open);
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+        assert!(h.runtime().is_exploded_view_active());
+
+        // ── Esc #2（第 2 级）：取消活跃 PressedKeySession，第 3–6 级全部保持不变 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            h.pressed_key_session().is_none(),
+            "{mode:?}: Esc #2 must cancel active PressedKeySession"
+        );
+        assert!(
+            h.runtime().inspector().devtools().dock_menu_open,
+            "{mode:?}: Esc #2 cancelling PressedKeySession must not close Level 3 menu yet"
+        );
+        assert_eq!(h.runtime().inspector().devtools().search_query(), "alpha");
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+        assert!(h.runtime().is_exploded_view_active());
+
+        // ── Esc #3（第 3 级）：关闭顶层活跃菜单并恢复焦点至搜索框，文本与下层保持不变 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime().inspector().devtools().dock_menu_open,
+            "{mode:?}: Esc #3 must dismiss top DevTools menu"
+        );
+        assert!(h.runtime().devtools_overlay_session().is_none());
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_SEARCH_FOCUS_ID)
+        );
+        assert_eq!(h.runtime().inspector().devtools().search_query(), "alpha");
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+        assert!(h.runtime().is_exploded_view_active());
+
+        // ── Esc #3（对应第 4a 级）：非空搜索框先清空文本，焦点仍保留在搜索框 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            h.runtime().inspector().devtools().search_query().is_empty(),
+            "{mode:?}: Esc #3 must clear non-empty search box text first"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_SEARCH_FOCUS_ID),
+            "{mode:?}: Esc #3 clearing text must keep focus in search box"
+        );
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+        assert!(h.runtime().is_exploded_view_active());
+
+        // ── Esc #4（对应第 4b 级）：空搜索框失焦退回当前面板主容器 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_PANEL_FOCUS_ID),
+            "{mode:?}: Esc #4 on empty search box must blur back to DEVTOOLS_PANEL_FOCUS_ID"
+        );
+        assert!(h.runtime().inspector().devtools().pick_mode.is_active());
+        assert!(h.runtime().is_exploded_view_active());
+
+        // ── Esc #5（对应第 5 级）：退出 Pick Mode，3D 爆炸视图仍保持激活 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime().inspector().devtools().pick_mode.is_active(),
+            "{mode:?}: Esc #5 must exit Pick Mode"
+        );
+        assert!(
+            h.runtime().is_exploded_view_active(),
+            "{mode:?}: Esc #5 exiting Pick Mode must not exit 3D exploded view yet"
+        );
+
+        // ── Esc #6（对应第 6 级）：兜底退出 3D 爆炸视图 ──
+        h.send_devtools_key_tap(mode, AppKey::Escape, Modifiers::default(), UNDOCKED_VP);
+        assert!(
+            !h.runtime().is_exploded_view_active(),
+            "{mode:?}: Esc #6 must fallback-exit 3D exploded view"
+        );
+    }
+}
+
+/// #1603 门禁 D：切面板时自动关闭活跃菜单、清理 `DevToolsOverlaySession` 并剪枝失效的 `Return-Focus Stack`。
+#[test]
+fn gate_1603_panel_switch_prunes_overlay_session_and_return_focus_stack_both_modes() {
+    for mode in [DevToolsHarnessMode::Docked, DevToolsHarnessMode::Undocked] {
+        let mut h = new_harness();
+        h.open_devtools(mode);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        let vp = h.runtime().context().viewport;
+
+        h.select_devtools_panel(DevToolsPanel::Vram);
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramFocusSearch(true), vp);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        h.runtime_mut()
+            .dispatch_devtools_action(DevToolsAction::VramToggleCategoryDropdown, vp);
+        h.runtime_mut().push_devtools_return_focus_for_test();
+        assert!(h.runtime().devtools_overlay_session().is_some());
+        assert!(h.runtime().devtools_return_focus_residue_count() > 0);
+
+        // 切回 Elements 面板：必须自动关闭菜单、清除 DevToolsOverlaySession、剪枝 Return-Focus Stack，
+        // 并将悬空焦点迁移至 DEVTOOLS_PANEL_FOCUS_ID。
+        h.select_devtools_panel(DevToolsPanel::Elements);
+        let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);
+        assert!(
+            !h.runtime()
+                .inspector()
+                .devtools()
+                .vram
+                .category_dropdown_open,
+            "{mode:?}: panel switch must close open VRAM dropdown"
+        );
+        assert!(
+            h.runtime().devtools_overlay_session().is_none(),
+            "{mode:?}: panel switch must clear DevToolsOverlaySession"
+        );
+        assert_eq!(
+            h.runtime().devtools_return_focus_residue_count(),
+            0,
+            "{mode:?}: panel switch must prune Return-Focus Stack"
+        );
+        assert_eq!(
+            h.runtime().devtools_active_focus_id(),
+            Some(DEVTOOLS_PANEL_FOCUS_ID),
+            "{mode:?}: panel switch must migrate stale search focus to DEVTOOLS_PANEL_FOCUS_ID"
+        );
+    }
 }

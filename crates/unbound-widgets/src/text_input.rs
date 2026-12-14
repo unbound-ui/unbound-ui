@@ -545,10 +545,18 @@ impl TextEditState {
         }
     }
 
-    /// 文本缓冲区引用。
+    /// 文本缓冲区引用（含活跃 IME 预编辑组合串，供渲染层绘制下划线组合态）。
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// 返回已提交文本快照（IME 预编辑期间返回组合前文本，避免未提交内容污染实时过滤）。
+    #[must_use]
+    pub fn committed_text(&self) -> &str {
+        self.preedit_origin
+            .as_ref()
+            .map_or(self.text.as_str(), |origin| origin.text.as_str())
     }
 
     /// 光标字节偏移量。
