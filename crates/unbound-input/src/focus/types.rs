@@ -669,6 +669,10 @@ pub struct FocusScope {
     pub roving: Option<RovingPolicy>,
     /// Step 3.5 作用域按键捕获让渡策略（默认空集）。
     pub key_capture: KeyCapturePolicy,
+    /// 可选作用域级快捷键语义上下文（例如 `"TabView"`、`"ReorderableItem"`），
+    /// 聚焦在其子树内时自动沿祖先链拼入活跃快捷键上下文栈（ADR-0119）。
+    #[serde(default, skip_deserializing)]
+    pub shortcut_context: Option<&'static str>,
     /// 是否启用；为 `false` 时整棵子树不可聚焦。
     pub enabled: bool,
 }
@@ -684,6 +688,7 @@ impl FocusScope {
             self_focusable: false,
             roving: None,
             key_capture: KeyCapturePolicy::EMPTY,
+            shortcut_context: None,
             enabled: true,
         }
     }
@@ -723,6 +728,13 @@ impl FocusScope {
         self
     }
 
+    /// 设置作用域级快捷键语义上下文（ADR-0119）。
+    #[must_use]
+    pub const fn with_shortcut_context(mut self, shortcut_context: &'static str) -> Self {
+        self.shortcut_context = Some(shortcut_context);
+        self
+    }
+
     /// 设置是否启用。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
@@ -748,6 +760,10 @@ pub struct FocusNode {
     pub text_input: TextInputMode,
     /// 节点的标准键盘激活策略（默认 [`ActivationPolicy::None`]）。
     pub activation: ActivationPolicy,
+    /// 可选组件级快捷键语义上下文（例如 `"TextInput"`、`"TreeView"`、`"MediaTransport"`），
+    /// 聚焦时自动作为最内层帧拼入活跃快捷键上下文栈（ADR-0119）。
+    #[serde(default, skip_deserializing)]
+    pub shortcut_context: Option<&'static str>,
 }
 
 impl FocusNode {
@@ -762,6 +778,7 @@ impl FocusNode {
             focusable_when_disabled: false,
             text_input: TextInputMode::None,
             activation: ActivationPolicy::None,
+            shortcut_context: None,
         }
     }
 
@@ -804,6 +821,13 @@ impl FocusNode {
     #[must_use]
     pub const fn with_activation(mut self, activation: ActivationPolicy) -> Self {
         self.activation = activation;
+        self
+    }
+
+    /// 设置组件级快捷键语义上下文（ADR-0119）。
+    #[must_use]
+    pub const fn with_shortcut_context(mut self, shortcut_context: &'static str) -> Self {
+        self.shortcut_context = Some(shortcut_context);
         self
     }
 }

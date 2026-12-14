@@ -52,7 +52,25 @@ impl fmt::Display for CommandId {
     }
 }
 
-/// 内置标准组件命令 ID 常量集。
+/// 内置标准快捷键语义上下文常量集（供 `FocusNode::with_shortcut_context` 与命令注册复用，ADR-0119）。
+pub mod builtin_contexts {
+    pub const TEXT_INPUT: &str = "TextInput";
+    pub const LIST: &str = "List";
+    pub const MODAL: &str = "Modal";
+    pub const TAB_VIEW: &str = "TabView";
+    pub const TREE_VIEW: &str = "TreeView";
+    pub const MEDIA_TRANSPORT: &str = "MediaTransport";
+    pub const ADDRESS_BAR: &str = "AddressBar";
+    pub const SEARCH: &str = "Search";
+    pub const INLINE_EDIT: &str = "InlineEdit";
+    pub const PASSWORD_BOX: &str = "PasswordBox";
+    pub const DROPDOWN: &str = "Dropdown";
+    pub const REORDERABLE_ITEM: &str = "ReorderableItem";
+    pub const DEVTOOLS: &str = "DevTools";
+    pub const EXPLODED_VIEW: &str = "ExplodedView";
+}
+
+/// 内置标准组件与宿主命令 ID 常量集（ADR-0119）。
 pub mod builtin_commands {
     pub const TEXT_COPY: &str = "unbound.text_input.copy";
     pub const TEXT_CUT: &str = "unbound.text_input.cut";
@@ -84,6 +102,43 @@ pub mod builtin_commands {
 
     pub const TREE_EXPAND: &str = "unbound.tree_view.expand";
     pub const TREE_COLLAPSE: &str = "unbound.tree_view.collapse";
+
+    pub const MEDIA_PLAY_PAUSE: &str = "unbound.media.play_pause";
+    pub const MEDIA_SEEK_BACKWARD: &str = "unbound.media.seek_backward";
+    pub const MEDIA_SEEK_FORWARD: &str = "unbound.media.seek_forward";
+    pub const MEDIA_SEEK_START: &str = "unbound.media.seek_start";
+    pub const MEDIA_SEEK_END: &str = "unbound.media.seek_end";
+
+    pub const ADDRESS_BAR_FOCUS: &str = "unbound.address_bar.focus";
+    pub const ADDRESS_BAR_DELETE_HISTORY: &str = "unbound.address_bar.delete_history";
+    pub const ADDRESS_BAR_NEXT_CANDIDATE: &str = "unbound.address_bar.next_candidate";
+    pub const ADDRESS_BAR_PREV_CANDIDATE: &str = "unbound.address_bar.prev_candidate";
+
+    pub const FIND_OPEN: &str = "unbound.search.find";
+    pub const FIND_NEXT: &str = "unbound.search.find_next";
+    pub const FIND_PREV: &str = "unbound.search.find_prev";
+
+    pub const INLINE_RENAME: &str = "unbound.inline_edit.rename";
+    pub const PASSWORD_TOGGLE_REVEAL: &str = "unbound.password_box.toggle_reveal";
+
+    pub const DROPDOWN_OPEN: &str = "unbound.dropdown.open";
+    pub const DROPDOWN_CLOSE: &str = "unbound.dropdown.close";
+
+    pub const REORDER_MOVE_UP: &str = "unbound.reorder.move_up";
+    pub const REORDER_MOVE_DOWN: &str = "unbound.reorder.move_down";
+    pub const REORDER_MOVE_TOP: &str = "unbound.reorder.move_top";
+    pub const REORDER_MOVE_BOTTOM: &str = "unbound.reorder.move_bottom";
+
+    pub const VIEW_ZOOM_IN: &str = "unbound.view.zoom_in";
+    pub const VIEW_ZOOM_OUT: &str = "unbound.view.zoom_out";
+    pub const VIEW_ZOOM_RESET: &str = "unbound.view.zoom_reset";
+
+    pub const DEVTOOLS_TOGGLE: &str = "unbound.devtools.toggle";
+    pub const DEVTOOLS_PICK_NODE: &str = "unbound.devtools.pick_node";
+    pub const DEVTOOLS_CLEAR_CONSOLE: &str = "unbound.devtools.clear_console";
+    pub const PERF_MONITOR_TOGGLE: &str = "unbound.perf_monitor.toggle";
+    pub const EXPLODED_VIEW_TOGGLE: &str = "unbound.exploded_view.toggle";
+    pub const EXPLODED_VIEW_RESET_CAMERA: &str = "unbound.exploded_view.reset_camera";
 
     pub const PALETTE_TOGGLE: &str = "unbound.command_palette.toggle";
     pub const SHORTCUT_MANAGER_TOGGLE: &str = "unbound.shortcut_manager.toggle";
@@ -313,9 +368,45 @@ impl CommandRegistry {
                 )),
             CommandMeta::new(builtin_commands::NAV_DOWN, "Move Down", "Navigation")
                 .with_source(CommandSource::Builtin)
-                .with_context("List")
+                .with_context(builtin_contexts::LIST)
                 .with_default_binding(DefaultBinding::new(
                     InputChord::named("ArrowDown"),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::NAV_LEFT, "Move Left", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::named("ArrowLeft"),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::NAV_RIGHT, "Move Right", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::named("ArrowRight"),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::NAV_HOME, "Move to First", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::press(InputChord::named("Home"))),
+            CommandMeta::new(builtin_commands::NAV_END, "Move to Last", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::press(InputChord::named("End"))),
+            CommandMeta::new(builtin_commands::NAV_PAGE_UP, "Page Up", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::named("PageUp"),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::NAV_PAGE_DOWN, "Page Down", "Navigation")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::LIST)
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::named("PageDown"),
                     TriggerPhase::PressRepeat,
                 )),
             CommandMeta::new(
@@ -397,8 +488,268 @@ impl CommandRegistry {
                 .with_default_binding(DefaultBinding::press(InputChord::named("ArrowRight"))),
             CommandMeta::new(builtin_commands::TREE_COLLAPSE, "Collapse Node", "Tree")
                 .with_source(CommandSource::Builtin)
-                .with_context("TreeView")
+                .with_context(builtin_contexts::TREE_VIEW)
                 .with_default_binding(DefaultBinding::press(InputChord::named("ArrowLeft"))),
+            CommandMeta::new(builtin_commands::MEDIA_PLAY_PAUSE, "Play / Pause", "Media")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::MEDIA_TRANSPORT)
+                .with_keywords(&["media", "play", "pause", "toggle"])
+                .with_default_binding(DefaultBinding::press(InputChord::named("Space"))),
+            CommandMeta::new(
+                builtin_commands::MEDIA_SEEK_BACKWARD,
+                "Seek Backward",
+                "Media",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::MEDIA_TRANSPORT)
+            .with_keywords(&["media", "seek", "rewind", "backward"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::named("ArrowLeft"),
+                TriggerPhase::PressRepeat,
+            )),
+            CommandMeta::new(
+                builtin_commands::MEDIA_SEEK_FORWARD,
+                "Seek Forward",
+                "Media",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::MEDIA_TRANSPORT)
+            .with_keywords(&["media", "seek", "forward"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::named("ArrowRight"),
+                TriggerPhase::PressRepeat,
+            )),
+            CommandMeta::new(builtin_commands::MEDIA_SEEK_START, "Seek to Start", "Media")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::MEDIA_TRANSPORT)
+                .with_keywords(&["media", "seek", "start", "home"])
+                .with_default_binding(DefaultBinding::press(InputChord::named("Home"))),
+            CommandMeta::new(builtin_commands::MEDIA_SEEK_END, "Seek to End", "Media")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::MEDIA_TRANSPORT)
+                .with_keywords(&["media", "seek", "end"])
+                .with_default_binding(DefaultBinding::press(InputChord::named("End"))),
+            CommandMeta::new(
+                builtin_commands::ADDRESS_BAR_FOCUS,
+                "Focus Address Bar",
+                "Address Bar",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::ADDRESS_BAR)
+            .with_keywords(&["address", "url", "location", "focus"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('l').with_ctrl(),
+            )),
+            CommandMeta::new(
+                builtin_commands::ADDRESS_BAR_DELETE_HISTORY,
+                "Delete History Entry",
+                "Address Bar",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::ADDRESS_BAR)
+            .with_keywords(&["address", "history", "delete", "remove"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::named("Delete").with_shift(),
+            )),
+            CommandMeta::new(
+                builtin_commands::ADDRESS_BAR_NEXT_CANDIDATE,
+                "Next Suggestion",
+                "Address Bar",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::ADDRESS_BAR)
+            .with_keywords(&["address", "suggestion", "next"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::character('n').with_ctrl(),
+                TriggerPhase::PressRepeat,
+            )),
+            CommandMeta::new(
+                builtin_commands::ADDRESS_BAR_PREV_CANDIDATE,
+                "Previous Suggestion",
+                "Address Bar",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::ADDRESS_BAR)
+            .with_keywords(&["address", "suggestion", "previous"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::character('p').with_ctrl(),
+                TriggerPhase::PressRepeat,
+            )),
+            CommandMeta::new(builtin_commands::FIND_OPEN, "Find", "Search")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::SEARCH)
+                .with_keywords(&["find", "search", "filter"])
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('f').with_ctrl(),
+                )),
+            CommandMeta::new(builtin_commands::FIND_NEXT, "Find Next Match", "Search")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::SEARCH)
+                .with_keywords(&["find", "next", "match"])
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::function(3),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::FIND_PREV, "Find Previous Match", "Search")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::SEARCH)
+                .with_keywords(&["find", "previous", "match"])
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::function(3).with_shift(),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(builtin_commands::INLINE_RENAME, "Rename Inline", "Editing")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::INLINE_EDIT)
+                .with_keywords(&["rename", "edit", "inline"])
+                .with_default_binding(DefaultBinding::press(InputChord::function(2))),
+            CommandMeta::new(
+                builtin_commands::PASSWORD_TOGGLE_REVEAL,
+                "Toggle Password Visibility",
+                "Editing",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::PASSWORD_BOX)
+            .with_keywords(&["password", "reveal", "show", "hide"])
+            .with_default_binding(DefaultBinding::press(InputChord::function(8).with_alt())),
+            CommandMeta::new(
+                builtin_commands::DROPDOWN_OPEN,
+                "Open Dropdown",
+                "Navigation",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::DROPDOWN)
+            .with_keywords(&["dropdown", "open", "expand", "popup"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::named("ArrowDown").with_alt(),
+            )),
+            CommandMeta::new(
+                builtin_commands::DROPDOWN_CLOSE,
+                "Close Dropdown",
+                "Navigation",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::DROPDOWN)
+            .with_keywords(&["dropdown", "close", "collapse", "popup"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::named("ArrowUp").with_alt(),
+            )),
+            CommandMeta::new(builtin_commands::REORDER_MOVE_UP, "Move Item Up", "Reorder")
+                .with_source(CommandSource::Builtin)
+                .with_context(builtin_contexts::REORDERABLE_ITEM)
+                .with_keywords(&["reorder", "move", "up", "sort"])
+                .with_default_binding(DefaultBinding::new(
+                    InputChord::named("ArrowUp").with_ctrl().with_shift(),
+                    TriggerPhase::PressRepeat,
+                )),
+            CommandMeta::new(
+                builtin_commands::REORDER_MOVE_DOWN,
+                "Move Item Down",
+                "Reorder",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::REORDERABLE_ITEM)
+            .with_keywords(&["reorder", "move", "down", "sort"])
+            .with_default_binding(DefaultBinding::new(
+                InputChord::named("ArrowDown").with_ctrl().with_shift(),
+                TriggerPhase::PressRepeat,
+            )),
+            CommandMeta::new(
+                builtin_commands::REORDER_MOVE_TOP,
+                "Move Item to Top",
+                "Reorder",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::REORDERABLE_ITEM)
+            .with_keywords(&["reorder", "move", "top", "first", "sort"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::named("Home").with_ctrl().with_shift(),
+            )),
+            CommandMeta::new(
+                builtin_commands::REORDER_MOVE_BOTTOM,
+                "Move Item to Bottom",
+                "Reorder",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::REORDERABLE_ITEM)
+            .with_keywords(&["reorder", "move", "bottom", "last", "sort"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::named("End").with_ctrl().with_shift(),
+            )),
+            CommandMeta::new(builtin_commands::VIEW_ZOOM_IN, "Zoom In", "View")
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["zoom", "scale", "in", "enlarge"])
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('=').with_ctrl(),
+                )),
+            CommandMeta::new(builtin_commands::VIEW_ZOOM_OUT, "Zoom Out", "View")
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["zoom", "scale", "out", "shrink"])
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('-').with_ctrl(),
+                )),
+            CommandMeta::new(builtin_commands::VIEW_ZOOM_RESET, "Reset Zoom", "View")
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["zoom", "scale", "reset"])
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('0').with_ctrl(),
+                )),
+            CommandMeta::new(
+                builtin_commands::DEVTOOLS_TOGGLE,
+                "Toggle DevTools",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["devtools", "inspector", "debug"])
+            .with_default_binding(DefaultBinding::press(InputChord::function(12))),
+            CommandMeta::new(
+                builtin_commands::DEVTOOLS_PICK_NODE,
+                "Toggle Node Picker",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["devtools", "picker", "inspect", "element"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('c').with_ctrl().with_shift(),
+            )),
+            CommandMeta::new(
+                builtin_commands::DEVTOOLS_CLEAR_CONSOLE,
+                "Clear Console",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::DEVTOOLS)
+            .with_keywords(&["devtools", "console", "clear"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('l').with_ctrl(),
+            )),
+            CommandMeta::new(
+                builtin_commands::PERF_MONITOR_TOGGLE,
+                "Toggle Performance Monitor",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["performance", "fps", "monitor", "hud"])
+            .with_default_binding(DefaultBinding::press(InputChord::function(9))),
+            CommandMeta::new(
+                builtin_commands::EXPLODED_VIEW_TOGGLE,
+                "Toggle Exploded View",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["exploded", "3d", "layers", "inspector"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('e').with_ctrl().with_shift(),
+            )),
+            CommandMeta::new(
+                builtin_commands::EXPLODED_VIEW_RESET_CAMERA,
+                "Reset Exploded View Camera",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context(builtin_contexts::EXPLODED_VIEW)
+            .with_keywords(&["exploded", "camera", "reset"])
+            .with_default_binding(DefaultBinding::press(InputChord::character('r').with_alt())),
             CommandMeta::new(
                 builtin_commands::PALETTE_TOGGLE,
                 "Toggle Command Palette",
@@ -1238,5 +1589,110 @@ mod tests {
                 .resolve_target_with_pointer(ctrl_w[0].context.as_deref(), Some(&pointer_target),),
             Some(10)
         );
+    }
+
+    #[test]
+    fn all_builtin_commands_registered_without_hard_conflicts() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let overrides = KeymapOverrides::new();
+        let effective = registry.resolve_effective_bindings(&overrides);
+
+        let expected_ids = [
+            builtin_commands::TEXT_COPY,
+            builtin_commands::TEXT_CUT,
+            builtin_commands::TEXT_PASTE,
+            builtin_commands::TEXT_SELECT_ALL,
+            builtin_commands::TEXT_UNDO,
+            builtin_commands::TEXT_REDO,
+            builtin_commands::TEXT_SUBMIT,
+            builtin_commands::NAV_UP,
+            builtin_commands::NAV_DOWN,
+            builtin_commands::NAV_LEFT,
+            builtin_commands::NAV_RIGHT,
+            builtin_commands::NAV_HOME,
+            builtin_commands::NAV_END,
+            builtin_commands::NAV_PAGE_UP,
+            builtin_commands::NAV_PAGE_DOWN,
+            builtin_commands::NAV_CONFIRM,
+            builtin_commands::NAV_CANCEL,
+            builtin_commands::TAB_CLOSE,
+            builtin_commands::TAB_CLOSE_TARGET,
+            builtin_commands::TAB_DUPLICATE,
+            builtin_commands::TAB_REOPEN_CLOSED,
+            builtin_commands::TAB_TOGGLE_VERTICAL,
+            builtin_commands::TAB_SEARCH,
+            builtin_commands::TAB_NEXT,
+            builtin_commands::TAB_PREV,
+            builtin_commands::TREE_EXPAND,
+            builtin_commands::TREE_COLLAPSE,
+            builtin_commands::MEDIA_PLAY_PAUSE,
+            builtin_commands::MEDIA_SEEK_BACKWARD,
+            builtin_commands::MEDIA_SEEK_FORWARD,
+            builtin_commands::MEDIA_SEEK_START,
+            builtin_commands::MEDIA_SEEK_END,
+            builtin_commands::ADDRESS_BAR_FOCUS,
+            builtin_commands::ADDRESS_BAR_DELETE_HISTORY,
+            builtin_commands::ADDRESS_BAR_NEXT_CANDIDATE,
+            builtin_commands::ADDRESS_BAR_PREV_CANDIDATE,
+            builtin_commands::FIND_OPEN,
+            builtin_commands::FIND_NEXT,
+            builtin_commands::FIND_PREV,
+            builtin_commands::INLINE_RENAME,
+            builtin_commands::PASSWORD_TOGGLE_REVEAL,
+            builtin_commands::DROPDOWN_OPEN,
+            builtin_commands::DROPDOWN_CLOSE,
+            builtin_commands::REORDER_MOVE_UP,
+            builtin_commands::REORDER_MOVE_DOWN,
+            builtin_commands::REORDER_MOVE_TOP,
+            builtin_commands::REORDER_MOVE_BOTTOM,
+            builtin_commands::VIEW_ZOOM_IN,
+            builtin_commands::VIEW_ZOOM_OUT,
+            builtin_commands::VIEW_ZOOM_RESET,
+            builtin_commands::DEVTOOLS_TOGGLE,
+            builtin_commands::DEVTOOLS_PICK_NODE,
+            builtin_commands::DEVTOOLS_CLEAR_CONSOLE,
+            builtin_commands::PERF_MONITOR_TOGGLE,
+            builtin_commands::EXPLODED_VIEW_TOGGLE,
+            builtin_commands::EXPLODED_VIEW_RESET_CAMERA,
+            builtin_commands::PALETTE_TOGGLE,
+            builtin_commands::SHORTCUT_MANAGER_TOGGLE,
+        ];
+
+        assert_eq!(registry.all().len(), expected_ids.len());
+        for raw_id in expected_ids {
+            let id = CommandId::new(raw_id);
+            let meta = registry
+                .get(&id)
+                .unwrap_or_else(|| panic!("builtin command {raw_id} must be registered"));
+            assert!(
+                meta.default_binding.is_some(),
+                "builtin command {raw_id} must have a default binding"
+            );
+        }
+
+        // 校验全部出厂默认绑定之间零 Hard 冲突。
+        for binding in &effective {
+            let seq = binding
+                .sequence
+                .as_ref()
+                .expect("all builtins have default sequence");
+            let conflicts = detect_conflicts(
+                &binding.command_id,
+                seq,
+                binding.phase,
+                binding.context.as_deref(),
+                &effective,
+            );
+            let hard: Vec<_> = conflicts
+                .into_iter()
+                .filter(|c| c.severity == ConflictSeverity::Hard)
+                .collect();
+            assert!(
+                hard.is_empty(),
+                "builtin command {} has hard conflicts: {:?}",
+                binding.command_id,
+                hard
+            );
+        }
     }
 }

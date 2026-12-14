@@ -364,6 +364,56 @@ impl FocusTree {
         chain
     }
 
+    /// 查询节点或自聚焦作用域自身声明的快捷键语义上下文（ADR-0119）。
+    #[must_use]
+    pub fn node_shortcut_context(&self, id: FocusId) -> Option<&'static str> {
+        if let Some(&node_idx) = self.node_map.get(&id) {
+            return self
+                .nodes
+                .get(node_idx as usize)
+                .and_then(|entry| entry.config.shortcut_context);
+        }
+        if let Some(&scope_idx) = self.scope_map.get(&ScopeId::new(id)) {
+            return self
+                .scopes
+                .get(scope_idx as usize)
+                .and_then(|entry| entry.config.shortcut_context);
+        }
+        None
+    }
+
+    /// 沿焦点祖先链自动收集快捷键语义上下文列表（外层在前、内层在后，每项携带声明者的 [`FocusId`]）。
+    ///
+    /// 顺序严格对应：根祖先 `FocusScope` → 嵌套 `FocusScope` → 当前聚焦 `FocusNode`（最内层）；
+    /// 若内外层声明了同名上下文，保留更内层声明者的条目以符合由内向外冒泡路由（ADR-0119）。
+    #[must_use]
+    pub fn shortcut_contexts(&self, id: FocusId) -> SmallVec<[(&'static str, FocusId); 8]> {
+        let mut contexts: SmallVec<[(&'static str, FocusId); 8]> = SmallVec::new();
+        let push_dedup = |out: &mut SmallVec<[(&'static str, FocusId); 8]>,
+                          ctx: &'static str,
+                          owner: FocusId| {
+            if let Some(pos) = out.iter().position(|(existing, _)| *existing == ctx) {
+                out.remove(pos);
+            }
+            out.push((ctx, owner));
+        };
+
+        for scope_id in self.ancestors(id).into_iter().rev() {
+            if let Some(ctx) = self.scope(scope_id).and_then(|s| s.shortcut_context) {
+                push_dedup(&mut contexts, ctx, scope_id.as_focus_id());
+            }
+        }
+        if let Some(&node_idx) = self.node_map.get(&id)
+            && let Some(ctx) = self
+                .nodes
+                .get(node_idx as usize)
+                .and_then(|entry| entry.config.shortcut_context)
+        {
+            push_dedup(&mut contexts, ctx, id);
+        }
+        contexts
+    }
+
     /// 判断节点 `id` 是否位于作用域 `scope` 内部（包含自聚焦作用域自身）。
     #[must_use]
     pub fn is_within_scope(&self, id: FocusId, scope: ScopeId) -> bool {
@@ -906,6 +956,19 @@ impl FocusTree {
         self.fingerprint = self.fingerprint.wrapping_mul(FNV_PRIME);
     }
 
+    fn mix_opt_str(&mut self, value: Option<&str>) {
+        match value {
+            None => self.mix_u64(0),
+            Some(s) => {
+                self.mix_u64(1);
+                self.mix_u64(s.len() as u64);
+                for &b in s.as_bytes() {
+                    self.mix_u64(u64::from(b));
+                }
+            }
+        }
+    }
+
     fn mix_scope_fingerprint(&mut self, tag: u64, scope: &FocusScope) {
         self.mix_u64(tag);
         self.mix_u64(scope.id.raw());
@@ -958,6 +1021,7 @@ impl FocusTree {
                 self.mix_u64((3 << 8) | (act_bit << 4) | u64::from(wrap));
             }
         }
+        self.mix_opt_str(scope.shortcut_context);
     }
 
     fn mix_node_fingerprint(&mut self, node: &FocusNode) {
@@ -981,5 +1045,61 @@ impl FocusTree {
             | (text_bits << 3)
             | (activation_bits << 5);
         self.mix_u64(flags);
+        self.mix_opt_str(node.shortcut_context);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_context_tests {
+    use super::*;
+
+    #[test]
+    fn collects_shortcut_contexts_from_outer_scope_to_focused_node() {
+        let mut tree = FocusTree::new();
+        let outer_scope = ScopeId::from_raw(100);
+        let inner_scope = ScopeId::from_raw(200);
+        let leaf = FocusId::new(300);
+
+        tree.begin_scope(FocusScope::new(outer_scope).with_shortcut_context("Workspace"));
+        tree.begin_scope(FocusScope::new(inner_scope).with_shortcut_context("ReorderableItem"));
+        tree.push_node(FocusNode::new(leaf).with_shortcut_context("TextInput"));
+        tree.end_scope();
+        tree.end_scope();
+
+        assert_eq!(tree.node_shortcut_context(leaf), Some("TextInput"));
+        let collected = tree.shortcut_contexts(leaf);
+        assert_eq!(
+            collected.as_slice(),
+            &[
+                ("Workspace", outer_scope.as_focus_id()),
+                ("ReorderableItem", inner_scope.as_focus_id()),
+                ("TextInput", leaf),
+            ]
+        );
+    }
+
+    #[test]
+    fn inner_duplicate_context_overrides_outer_target_owner() {
+        let mut tree = FocusTree::new();
+        let outer_scope = ScopeId::from_raw(10);
+        let inner_node = FocusId::new(20);
+
+        tree.begin_scope(FocusScope::new(outer_scope).with_shortcut_context("List"));
+        tree.push_node(FocusNode::new(inner_node).with_shortcut_context("List"));
+        tree.end_scope();
+
+        let collected = tree.shortcut_contexts(inner_node);
+        assert_eq!(collected.as_slice(), &[("List", inner_node)]);
+    }
+
+    #[test]
+    fn shortcut_context_change_updates_tree_fingerprint() {
+        let mut tree_a = FocusTree::new();
+        tree_a.push_node(FocusNode::new(FocusId::new(1)).with_shortcut_context("List"));
+
+        let mut tree_b = FocusTree::new();
+        tree_b.push_node(FocusNode::new(FocusId::new(1)).with_shortcut_context("TreeView"));
+
+        assert_ne!(tree_a.fingerprint(), tree_b.fingerprint());
     }
 }

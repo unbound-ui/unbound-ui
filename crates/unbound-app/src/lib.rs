@@ -17128,15 +17128,30 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回当前帧合并后的完整活跃快捷键上下文栈（包含显式上下文栈、`FocusScope` 祖先链与聚焦 `FocusNode::shortcut_context`）。
+    #[must_use]
+    pub fn active_shortcut_context_stack(&self) -> ShortcutContextStack {
+        self.collect_active_shortcut_context_stack()
+    }
+
     fn dispatch_shortcut_matches(
         &mut self,
         matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
     ) -> DirtyFlags {
+        let active_stack = self.collect_active_shortcut_context_stack();
+        self.dispatch_shortcut_matches_with_stack(matches, &active_stack)
+    }
+
+    pub(crate) fn dispatch_shortcut_matches_with_stack(
+        &mut self,
+        matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
+        active_stack: &ShortcutContextStack,
+    ) -> DirtyFlags {
         let mut dirty = DirtyFlags::NONE;
         for m in matches {
-            let target = self
-                .shortcut_context_stack
-                .resolve_target_for_context(m.context.as_deref());
+            let target = active_stack
+                .resolve_target_for_context(m.context.as_deref())
+                .or_else(|| self.ctx.focused_raw());
             dirty = dirty.merge(self.dispatch(AppEvent::Command {
                 id: m.action,
                 target,
@@ -21472,37 +21487,50 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 收集当前快捷键匹配上下文列表（外层在前、内层在后，配合 `ShortcutEngine::context_rank` 的 `rposition` 由内向外优先匹配）。
-    fn collect_active_shortcut_contexts(&self) -> Vec<String> {
-        let mut contexts = Vec::new();
-        for name in self.shortcut_context_stack.context_names() {
-            if !contexts.iter().any(|c| c == name) {
-                contexts.push(name.to_owned());
-            }
+    /// 收集当前完整活跃快捷键上下文栈（外层在前、内层在后，携带每层目标节点 ID；ADR-0119）。
+    ///
+    /// 合并顺序（由外向内）：
+    /// 1. 宿主显式压栈的 `shortcut_context_stack`；
+    /// 2. 兼容单值 `key_context`；
+    /// 3. 沿焦点 `FocusTree` 祖先 `FocusScope` 链声明的 `FocusScope::shortcut_context`
+    ///    与 `ViewBuilder::bind_scope_shortcut_context`；
+    /// 4. 当前聚焦 `FocusNode::shortcut_context`（最内层最高优先级）。
+    pub(crate) fn collect_active_shortcut_context_stack(&self) -> ShortcutContextStack {
+        let mut ordered: Vec<(String, Option<u64>)> = Vec::new();
+        let push_dedup =
+            |out: &mut Vec<(String, Option<u64>)>, ctx: String, target: Option<u64>| {
+                if let Some(pos) = out.iter().position(|(existing, _)| *existing == ctx) {
+                    out.remove(pos);
+                }
+                out.push((ctx, target));
+            };
+
+        for frame in self.shortcut_context_stack.frames() {
+            push_dedup(&mut ordered, frame.context.clone(), frame.target_node);
         }
         if let Some(ref kc) = self.key_context {
-            if let Some(pos) = contexts.iter().position(|c| c == kc) {
-                contexts.remove(pos);
-            }
-            contexts.push(kc.clone());
+            push_dedup(&mut ordered, kc.clone(), self.ctx.focused_raw());
         }
         if let Some(focused_id) = self.ctx.focused_id() {
-            for scope_id in self
-                .collector
-                .focus_tree()
-                .ancestors(focused_id)
-                .into_iter()
-                .rev()
-            {
+            let tree = self.collector.focus_tree();
+            for scope_id in tree.ancestors(focused_id).into_iter().rev() {
+                if let Some(name) = tree.scope(scope_id).and_then(|s| s.shortcut_context) {
+                    push_dedup(&mut ordered, name.to_owned(), Some(scope_id.raw()));
+                }
                 if let Some(name) = self.scope_shortcut_contexts.get(&scope_id) {
-                    if let Some(pos) = contexts.iter().position(|c| c == name) {
-                        contexts.remove(pos);
-                    }
-                    contexts.push(name.clone());
+                    push_dedup(&mut ordered, name.clone(), Some(scope_id.raw()));
                 }
             }
+            if let Some(name) = tree.node(focused_id).and_then(|node| node.shortcut_context) {
+                push_dedup(&mut ordered, name.to_owned(), Some(focused_id.raw()));
+            }
         }
-        contexts
+
+        let mut stack = ShortcutContextStack::new();
+        for (ctx, target) in ordered {
+            stack.push(ctx, target);
+        }
+        stack
     }
 
     /// 判断命中节点 `node_key` 是否等于 `ancestor_key` 或位于其逻辑子树内。

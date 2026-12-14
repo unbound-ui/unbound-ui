@@ -53,6 +53,7 @@ mod headless_launch;
 mod key_scope_action;
 mod keyboard_a11y_gates;
 mod keyboard_p1_28_controls;
+mod keyboard_rebound_tests;
 mod layout_runtime;
 mod managed_snapshot_sandbox;
 mod marquee;
