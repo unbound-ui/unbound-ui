@@ -538,7 +538,7 @@ impl Default for MotionSettingsWire {
     }
 }
 
-/// 动效与滚动偏好配置（ADR-0114 四分类模型）。
+/// 动效与滚动偏好配置（ADR-0123 四分类模型）。
 ///
 /// 保持顶级 `motion` 键名与旧版 JSON 向后兼容反序列化，新序列化不再重复写出顶级 `smooth_scrolling`。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -609,17 +609,6 @@ impl Default for MotionSettings {
 }
 
 impl MotionSettings {
-    /// 返回平滑滚动分类（[`MotionCategory::Scrolling`]）的启用状态。
-    #[must_use]
-    pub const fn smooth_scrolling(&self) -> bool {
-        self.categories.scrolling.enabled
-    }
-
-    /// 设置平滑滚动分类（[`MotionCategory::Scrolling`]）的启用状态。
-    pub fn set_smooth_scrolling(&mut self, enabled: bool) {
-        self.categories.scrolling.enabled = enabled;
-    }
-
     /// 结合操作系统减弱动态效果标志，解析实际是否应启用减弱动态效果。
     #[must_use]
     pub const fn effective_reduced_motion(&self, os_reduced_motion: bool) -> bool {
@@ -862,7 +851,7 @@ mod tests {
     fn motion_settings_resolves_reduced_motion_and_speed_scale() {
         let mut motion = MotionSettings::default();
         assert!(motion.enabled);
-        assert!(motion.smooth_scrolling());
+        assert!(motion.categories.scrolling.enabled);
         assert!(!motion.effective_reduced_motion(false));
         assert!(motion.effective_reduced_motion(true));
         assert!((motion.effective_speed_scale(false) - 1.0).abs() < 1e-6);
@@ -943,7 +932,7 @@ mod tests {
             reduced_motion: ReducedMotionMode::AlwaysOff,
             categories: Default::default(),
         };
-        motion.set_smooth_scrolling(false);
+        motion.categories.scrolling.enabled = false;
         let motion_json = match serde_json::to_string(&motion) {
             Ok(s) => s,
             Err(err) => panic!("failed to serialize MotionSettings: {err}"),

@@ -1,6 +1,6 @@
 //! 两级动效令牌、四分类动效策略（[`MotionCategory`] / [`MotionPolicy`]）与时间轴缓动状态机（[`Tween`]）。
 //!
-//! 遵循 ADR 0037 与 ADR 0114：
+//! 遵循 ADR 0037 与 ADR 0123：
 //! - 基础层定义 [`DurationToken`] 与 [`EasingToken`]，提供单一事实源的时长档位与 Fluent 缓动曲线；
 //! - 语义层定义 [`MotionToken`]，将业务动效意图映射为基础令牌组合与所属 [`MotionCategory`]；
 //! - [`MotionPolicy`] 以定长 `Copy` 纯值统一治理总开关、减弱动画瞬切与四分类独立开关/速率倍率，
@@ -24,7 +24,7 @@ fn clamp_speed_scale(speed_scale: f32) -> f32 {
     }
 }
 
-/// 四分类正交动效类别（ADR-0114）。
+/// 四分类正交动效类别（ADR-0123）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MotionCategory {
     /// 空间位移与转场：页面滑动/下钻/入场转场、面板展开/折叠、导航轨与标签页指示条弹簧、

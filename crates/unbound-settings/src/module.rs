@@ -1,12 +1,11 @@
 //! lang-allow: 内置五语种设置元数据与语种自称
 //! 模块化设置注册表与开放扩展契约。
 //!
-//! 提供八大内置设置模块（Appearance、Background、Display、Language、Motion、Network、
+//! 提供七大内置设置模块（Appearance、Background、Display、Language、Network、
 //! Updates、PromptsAndBehavior）的五语种标准化描述符、原生复合模块（[`SettingsModuleKind::Composite`]）、
 //! 侧栏轻量分组头与置底定位（[`SettingsModulePlacement`]）、开放多语种列表 [`LocaleOption`]，
 //! 以及允许宿主应用一行裁剪内置模块、注册自定义或复合业务模块、重排导航顺序或向模块追加
 //! 可搜索行插槽的 [`SettingsRegistry`]。
-
 use serde::{Deserialize, Serialize};
 use unbound_icons::{FluentColorIcon, FluentIcon};
 use unbound_widgets::WidgetIcon;
@@ -16,10 +15,10 @@ use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
 
 use super::i18n::{LocalizedText, SettingsStrings};
 
-/// 八大内置设置模块枚举。
+/// 七大内置设置模块枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
-    /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、后景材质）。
+    /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、圆角系统与四分类动画）。
     Appearance,
     /// 个性化背景（壁纸、纯色、幻灯片与可读性薄纱）。
     Background,
@@ -27,8 +26,6 @@ pub enum BuiltinSettingsModule {
     Display,
     /// 语言与区域（开放式 BCP-47 语种选择器）。
     Language,
-    /// 动效与滚动（动画速度、减弱动态效果、平滑滚动）。
-    Motion,
     /// 网络与代理（共享网络档案、代理配置、URL 镜像重写与测速）。
     Network,
     /// 应用更新（检查更新、增量差分下载、脱敏更新日志与重启交接）。
@@ -38,13 +35,12 @@ pub enum BuiltinSettingsModule {
 }
 
 impl BuiltinSettingsModule {
-    /// 全部八大内置模块的权威默认注册顺序（Experience 5 项 + System 3 项，Updates 沉底）。
-    pub const ALL: [Self; 8] = [
+    /// 全部七大内置模块的权威默认注册顺序（Experience 4 项 + System 3 项，Updates 沉底）。
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Background,
         Self::Display,
         Self::Language,
-        Self::Motion,
         Self::Network,
         Self::PromptsAndBehavior,
         Self::Updates,
@@ -54,7 +50,7 @@ impl BuiltinSettingsModule {
     #[must_use]
     pub const fn default_zone(self) -> SettingsSidebarZone {
         match self {
-            Self::Appearance | Self::Background | Self::Display | Self::Language | Self::Motion => {
+            Self::Appearance | Self::Background | Self::Display | Self::Language => {
                 SettingsSidebarZone::Experience
             }
             Self::Network | Self::PromptsAndBehavior | Self::Updates => SettingsSidebarZone::System,
@@ -69,7 +65,6 @@ impl BuiltinSettingsModule {
             Self::Background => "background",
             Self::Display => "display",
             Self::Language => "language",
-            Self::Motion => "motion",
             Self::Network => "network",
             Self::Updates => "updates",
             Self::PromptsAndBehavior => "prompts_and_behavior",
@@ -84,7 +79,6 @@ impl BuiltinSettingsModule {
             Self::Background => FluentIcon::Image,
             Self::Display => FluentIcon::Desktop,
             Self::Language => FluentIcon::Globe,
-            Self::Motion => FluentIcon::Sparkles,
             Self::Network => FluentIcon::Cloud,
             Self::Updates => FluentIcon::Sync,
             Self::PromptsAndBehavior => FluentIcon::Settings,
@@ -99,7 +93,6 @@ impl BuiltinSettingsModule {
             Self::Background => FluentColorIcon::Background,
             Self::Display => FluentColorIcon::Display,
             Self::Language => FluentColorIcon::Language,
-            Self::Motion => FluentColorIcon::Motion,
             Self::Network => FluentColorIcon::Network,
             Self::Updates => FluentColorIcon::Updates,
             Self::PromptsAndBehavior => FluentColorIcon::Settings,
@@ -114,7 +107,6 @@ impl BuiltinSettingsModule {
             "background" => Some(Self::Background),
             "display" => Some(Self::Display),
             "language" => Some(Self::Language),
-            "motion" => Some(Self::Motion),
             "network" => Some(Self::Network),
             "updates" => Some(Self::Updates),
             "prompts_and_behavior" => Some(Self::PromptsAndBehavior),
@@ -1205,6 +1197,186 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                         "平滑",
                     ],
                 ),
+                builtin_item(
+                    module,
+                    "appearance.animations",
+                    five_locale(
+                        "Animations",
+                        "动画",
+                        "動畫",
+                        "アニメーション",
+                        "애니메이션",
+                    ),
+                    five_locale(
+                        "Control global animations, speed, reduced motion, and per-category motion policies",
+                        "控制全局动画总开关、默认速率、减弱动态效果及四分类动效策略",
+                        "控制全域動畫總開關、預設速率、減弱動態效果與四分類動效策略",
+                        "全体のアニメーション、速度、視差効果低減およびカテゴリ別モーションを制御します",
+                        "전역 애니메이션, 속도, 동작 줄이기 및 카테고리별 모션 정책을 제어합니다",
+                    ),
+                    &[
+                        "animations",
+                        "motion",
+                        "动画",
+                        "动效",
+                        "过渡",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.reduced_motion",
+                    five_locale(
+                        "Reduced motion",
+                        "减弱动态效果",
+                        "減弱動態效果",
+                        "視差効果を減らす",
+                        "동작 줄이기",
+                    ),
+                    five_locale(
+                        "Follow system accessibility preference or force reduced motion on or off",
+                        "跟随系统无障碍偏好，或始终开启/关闭减弱动态效果",
+                        "跟隨系統無障礙偏好，或始終開啟/關閉減弱動態效果",
+                        "システムのアクセシビリティ設定に従うか、視差効果低減を常にオン/オフにします",
+                        "시스템 접근성 설정을 따르거나 동작 줄이기를 항상 켜고 끕니다",
+                    ),
+                    &[
+                        "reduced motion",
+                        "accessibility",
+                        "a11y",
+                        "减弱动态效果",
+                        "无障碍",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.speed",
+                    five_locale(
+                        "Default animation speed",
+                        "默认动画速度",
+                        "預設動畫速度",
+                        "既定のアニメーション速度",
+                        "기본 애니메이션 속도",
+                    ),
+                    five_locale(
+                        "Adjust global default animation speed multiplier from 0.5x to 2.0x",
+                        "在 0.5x 至 2.0x 范围内调整全局默认动画速度倍率",
+                        "在 0.5x 至 2.0x 範圍內調整全域預設動畫速度倍率",
+                        "全体の既定アニメーション速度倍率を 0.5x から 2.0x の範囲で調整します",
+                        "전역 기본 애니메이션 속도 배율을 0.5x에서 2.0x 사이로 조정합니다",
+                    ),
+                    &[
+                        "animation speed",
+                        "default speed",
+                        "默认动画速度",
+                        "动画速度",
+                        "倍率",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.movement",
+                    five_locale(
+                        "Movement & transitions",
+                        "移动与转场动画",
+                        "移動與轉場動畫",
+                        "移動・画面遷移アニメーション",
+                        "이동 및 전환 애니메이션",
+                    ),
+                    five_locale(
+                        "Page slides, panel collapse, spring indicators, and spatial transitions",
+                        "页面滑动、折叠面板、弹簧指示条及空间位移动效",
+                        "頁面滑動、摺疊面板、彈簧指示條與空間位移動效",
+                        "ページスライド、パネル折りたたみ、スプリングインジケーターおよび空間遷移",
+                        "페이지 슬라이드, 패널 접기, 스프링 표시기 및 공간 전환 애니메이션",
+                    ),
+                    &[
+                        "movement",
+                        "page transition",
+                        "accordion",
+                        "移动与转场",
+                        "页面切换",
+                        "折叠",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.surface_fade",
+                    five_locale(
+                        "Fades & surface transitions",
+                        "显隐与材质过渡",
+                        "顯隱與材質過渡",
+                        "表示・マテリアル遷移",
+                        "표시 및 재질 전환",
+                    ),
+                    five_locale(
+                        "Toast, OSD, theme color LUT cross-fades, and surface opacity transitions",
+                        "轻通知、缩放浮窗、主题颜色渐变与表面材质显隐过渡",
+                        "輕通知、縮放浮窗、主題色彩漸變與表面材質顯隱過渡",
+                        "トースト、OSD、テーマカラー遷移およびサーフェス不透明度フェード",
+                        "토스트, OSD, 테마 색상 전환 및 표면 불투명도 페이드",
+                    ),
+                    &[
+                        "surface transitions",
+                        "fade",
+                        "toast",
+                        "显隐与材质",
+                        "淡入淡出",
+                        "主题过渡",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.scrolling",
+                    five_locale(
+                        "Smooth scrolling & inertia",
+                        "平滑滚动与惯性",
+                        "平滑捲動與慣性",
+                        "スムーズスクロールと慣性",
+                        "부드러운 스크롤 및 관성",
+                    ),
+                    five_locale(
+                        "Smooth wheel deceleration, fling inertia, and scrollbar fade transitions",
+                        "平滑滚轮减速、惯性滚动及滚动条显隐过渡",
+                        "平滑滾輪減速、慣性捲動與捲動條顯隱過渡",
+                        "滑らかなホイール減速、慣性スクロールおよびスクロールバーフェード",
+                        "부드러운 휠 감속, 관성 스크롤 및 스크롤바 페이드 전환",
+                    ),
+                    &[
+                        "smooth scrolling",
+                        "scroll",
+                        "inertia",
+                        "平滑滚动",
+                        "惯性滚动",
+                        "滚轮",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.animations.decorative",
+                    five_locale(
+                        "Decorative & ambient",
+                        "装饰与循环动效",
+                        "裝飾與循環動效",
+                        "装飾・ループモーション",
+                        "장식 및 반복 모션",
+                    ),
+                    five_locale(
+                        "Skeleton shimmer, loading spinners, indeterminate progress, and ambient loops",
+                        "骨架屏扫光、加载环、不确定进度条与循环装饰动效",
+                        "骨架屏掃光、載入環、不確定進度條與循環裝飾動效",
+                        "スケルトンシマー、ローディングスピナー、不定プログレスおよびループ装飾",
+                        "스켈레톤 시머, 로딩 스피너, 불확정 진행 표시줄 및 반복 장식 모션",
+                    ),
+                    &[
+                        "decorative",
+                        "skeleton",
+                        "spinner",
+                        "shimmer",
+                        "装饰与循环",
+                        "骨架屏",
+                        "加载环",
+                    ],
+                ),
             ],
         },
         BuiltinSettingsModule::Background => SettingsModuleDescriptor {
@@ -1577,82 +1749,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                     "国际化",
                 ],
             )],
-        },
-        BuiltinSettingsModule::Motion => SettingsModuleDescriptor {
-            id: SettingsModuleId::Builtin(module),
-            kind: SettingsModuleKind::Builtin(module),
-            title: localized_from_strings(|s| s.motion_title),
-            description: localized_from_strings(|s| s.motion_description),
-            icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
-            placement: SettingsModulePlacement::Primary,
-            items: vec![
-                builtin_item(
-                    module,
-                    "motion.animation_speed",
-                    five_locale(
-                        "Animation speed",
-                        "动画速度",
-                        "動畫速度",
-                        "アニメーション速度",
-                        "애니메이션 속도",
-                    ),
-                    five_locale(
-                        "Control transition speed multiplier or disable animations",
-                        "调节过渡动画速度倍率或关闭动画",
-                        "調整過渡動畫速度倍率或關閉動畫",
-                        "トランジション速度倍率を調整するかアニメーションを無効にします",
-                        "전환 속도 배율을 제어하거나 애니메이션을 비활성화합니다",
-                    ),
-                    &["animation", "speed", "transition", "动画", "速度", "动效"],
-                ),
-                builtin_item(
-                    module,
-                    "motion.reduced_motion",
-                    five_locale(
-                        "Reduced motion",
-                        "减弱动态效果",
-                        "減弱動態效果",
-                        "視差効果を減らす",
-                        "동작 줄이기",
-                    ),
-                    five_locale(
-                        "Follow system accessibility preference or force reduced motion",
-                        "跟随系统无障碍设置或始终开启/关闭减弱动态效果",
-                        "跟隨系統無障礙設定或始終開啟/關閉減弱動態效果",
-                        "システムのアクセシビリティ設定に追従するか、モーション軽減を強制します",
-                        "시스템 접근성 설정을 따르거나 동작 줄이기를 강제 적용합니다",
-                    ),
-                    &[
-                        "reduced motion",
-                        "accessibility",
-                        "a11y",
-                        "motion",
-                        "减弱动态效果",
-                        "无障碍",
-                        "减少动画",
-                    ],
-                ),
-                builtin_item(
-                    module,
-                    "motion.smooth_scrolling",
-                    five_locale(
-                        "Smooth scrolling",
-                        "平滑滚动",
-                        "平滑捲動",
-                        "スムーズスクロール",
-                        "부드러운 스크롤",
-                    ),
-                    five_locale(
-                        "Enable smooth wheel deceleration and animated scroll transitions",
-                        "启用平滑滚轮减速与惯性滚动过渡",
-                        "啟用平滑滾輪減速與慣性捲動過渡",
-                        "滑らかなホイール減速とアニメーション付きスクロール遷移を有効にします",
-                        "부드러운 휠 감속 및 애니메이션 스크롤 전환을 활성화합니다",
-                    ),
-                    &["scroll", "smooth", "wheel", "滚动", "平滑滚动", "滚轮"],
-                ),
-            ],
         },
         BuiltinSettingsModule::Network => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),

@@ -2,6 +2,9 @@
 
 - **状态**：已采纳（2026-12-07）
 - **关联议题**：#846（六顶思考帽评审）、#847（寻路地图）、#848（主 Spec）
+
+> **后续演进（ADR-0123）**：独立 `BuiltinSettingsModule::Motion` 已退休并收口至 `BuiltinSettingsModule::Appearance` 内的「动画（Animations）」`SettingsExpander` 折叠块，内置模块总数为 7 个；详见 `docs/adr/0123-categorized-motion-policy-and-appearance-animations.md`。
+
 - **关联文档**：`ADR-0034`（4 KiB 主题 LUT 过渡）、`ADR-0037`（两级动效令牌）、`ADR-0062`（UI 状态持久化与零磁盘 I/O 红线）、`ADR-0069`（应用内亚克力材质）、`ADR-0078`（统一图标系统）
 
 ## 背景

@@ -1841,6 +1841,7 @@ impl SettingsState {
         match module {
             BuiltinSettingsModule::Appearance => {
                 self.appearance = AppearanceSettings::default();
+                self.motion = MotionSettings::default();
             }
             BuiltinSettingsModule::Background => {
                 self.background = BackgroundSettings::default();
@@ -1850,9 +1851,6 @@ impl SettingsState {
             }
             BuiltinSettingsModule::Language => {
                 self.language = LanguageSettings::default();
-            }
-            BuiltinSettingsModule::Motion => {
-                self.motion = MotionSettings::default();
             }
             BuiltinSettingsModule::Network => {
                 self.network = NetworkSettingsState::default();

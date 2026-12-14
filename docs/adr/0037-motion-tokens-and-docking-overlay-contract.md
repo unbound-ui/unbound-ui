@@ -2,6 +2,8 @@
 
 **Status**: accepted
 
+> **后续演进（ADR-0123）**：`MotionPolicy` 与 `MotionToken` 已演进为四分类正交模型（`MotionCategory::{Movement, SurfaceFade, Scrolling, Decorative}`），并支持 `enabled` 总开关与分类独立开关/非乘法速度覆写；详见 `docs/adr/0123-categorized-motion-policy-and-appearance-animations.md`。
+
 ## Context
 
 1. **动效分散治理与无障碍缺失**：`unbound-anim` 当前仅提供 4 组 `SpringPreset` 与 3 个 `CubicBezier` 常量，缺少统一的时长令牌（`DurationToken`）、基于单调 `dt` 采样的时间轴缓动状态机（`Tween`）以及集中式的 `reduced_motion` / 全局速率倍率治理；各消费方只能在业务层零散读取平台减弱动画开关，高刷新率（120Hz–240Hz）下的连续插值与统一瞬切语义缺少单一事实源。
