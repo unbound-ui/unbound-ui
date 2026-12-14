@@ -354,3 +354,157 @@ fn l0_guardrail_protects_text_edit_ime_tab_and_escape_from_single_key_hijack() {
     rt.key(AppKey::Character('c'), true, ctrl);
     assert_eq!(widget_cmds.lock().expect("lock widget_cmds").len(), 1);
 }
+
+struct TextInputRebindApp;
+
+impl Application for TextInputRebindApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.add(
+            WIDGET_KEY,
+            TextInputDesc::new(Rect::new(0.0, 0.0, 240.0, 32.0)),
+        );
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn a_class_text_input_rebind_and_unbind_clipboard_commands() {
+    let mut rt = AppRuntime::new(TextInputRebindApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.016);
+    rt.focus_node(Some(WIDGET_KEY));
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+
+    // 1. 默认 Ctrl+V 粘贴 + Ctrl+A 全选 + Ctrl+C 复制写入剪贴板。
+    rt.clipboard_set("hello-uui-1663");
+    rt.key(AppKey::Character('v'), true, ctrl);
+    rt.clipboard_clear();
+    rt.key(AppKey::Character('a'), true, ctrl);
+    rt.key(AppKey::Character('c'), true, ctrl);
+    assert_eq!(rt.clipboard_get().as_deref(), Some("hello-uui-1663"));
+
+    // 2. 动态改键 TEXT_COPY -> Ctrl+Shift+Y：旧键 Ctrl+C 失效，新键生效。
+    rt.clipboard_clear();
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::TEXT_COPY),
+        InputSequence::single(InputChord::character('y').with_ctrl().with_shift()),
+        TriggerPhase::Press,
+        Some(builtin_contexts::TEXT_INPUT.to_owned()),
+    ));
+    rt.key(AppKey::Character('c'), true, ctrl);
+    assert_eq!(rt.clipboard_get(), None);
+
+    rt.key(AppKey::Character('y'), true, ctrl_shift);
+    assert_eq!(rt.clipboard_get().as_deref(), Some("hello-uui-1663"));
+
+    // 3. 解绑 TEXT_COPY：旧键与新键均不触发复制。
+    rt.clipboard_clear();
+    let mut overrides = rt.keymap_overrides().clone();
+    overrides.unbind(CommandId::new(builtin_commands::TEXT_COPY));
+    rt.set_keymap_overrides(overrides);
+    rt.key(AppKey::Character('c'), true, ctrl);
+    rt.key(AppKey::Character('y'), true, ctrl_shift);
+    assert_eq!(rt.clipboard_get(), None);
+}
+
+#[test]
+fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
+    let widget_cmds = Arc::new(Mutex::new(Vec::new()));
+    let widget_keys = Arc::new(Mutex::new(Vec::new()));
+    let app = ReboundTestApp {
+        scope_context: None,
+        widget: CommandProbeWidget {
+            shortcut_context: None,
+            text_input: TextInputMode::None,
+            consume_commands: Vec::new(),
+            received_commands: widget_cmds,
+            received_keys: widget_keys,
+        },
+        app_commands: Vec::new(),
+        app_keys: Vec::new(),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
+    rt.set_motion_policy(MotionPolicy {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    let _ = rt.frame(0.016);
+
+    let press = |rt: &mut AppRuntime<ReboundTestApp>, key: AppKey, mods: Modifiers| {
+        rt.key(key, true, mods);
+        rt.key(key, false, mods);
+    };
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+
+    // 1. DEVTOOLS_TOGGLE 默认 F12 打开，改键至 Alt+F11 后旧键 F12 失效、新键生效。
+    assert!(!rt.devtools_state_mut().open);
+    press(&mut rt, AppKey::F(12), Modifiers::default());
+    assert!(rt.devtools_state_mut().open);
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::DEVTOOLS_TOGGLE),
+        InputSequence::single(InputChord::function(11).with_alt()),
+        TriggerPhase::Press,
+        None,
+    ));
+    press(&mut rt, AppKey::F(12), Modifiers::default());
+    assert!(rt.devtools_state_mut().open);
+    press(&mut rt, AppKey::F(11), alt);
+    assert!(!rt.devtools_state_mut().open);
+
+    // 2. EXPLODED_VIEW_TOGGLE 默认 Ctrl+Shift+E 打开并关闭。
+    assert!(!rt.exploded_view_mut().is_active());
+    press(&mut rt, AppKey::Character('e'), ctrl_shift);
+    assert!(rt.exploded_view_mut().is_active());
+    press(&mut rt, AppKey::Character('e'), ctrl_shift);
+    assert!(!rt.exploded_view_mut().is_active());
+
+    // 3. 动态改键 EXPLODED_VIEW_TOGGLE -> Alt+F10：旧键 Ctrl+Shift+E 失效，新键生效。
+    assert!(rt.apply_keymap_override(
+        CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE),
+        InputSequence::single(InputChord::function(10).with_alt()),
+        TriggerPhase::Press,
+        None,
+    ));
+    press(&mut rt, AppKey::Character('e'), ctrl_shift);
+    assert!(!rt.exploded_view_mut().is_active());
+    press(&mut rt, AppKey::F(10), alt);
+    assert!(rt.exploded_view_mut().is_active());
+
+    // 4. 解绑 EXPLODED_VIEW_TOGGLE：Alt+F10 不再切换爆炸视图，Escape 安全退出仍保留。
+    let mut overrides = rt.keymap_overrides().clone();
+    overrides.unbind(CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE));
+    rt.set_keymap_overrides(overrides);
+    press(&mut rt, AppKey::F(10), alt);
+    assert!(rt.exploded_view_mut().is_active());
+    press(&mut rt, AppKey::Escape, Modifiers::default());
+    assert!(!rt.exploded_view_mut().is_active());
+}

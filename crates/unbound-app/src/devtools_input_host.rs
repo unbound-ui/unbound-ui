@@ -1117,13 +1117,14 @@ impl<A: Application> AppRuntime<A> {
                 if !pressed {
                     return Some((DirtyFlags::NONE, false));
                 }
-                if let Some(flags) =
-                    self.handle_devtools_text_input_key(text_fid, key, modifiers, is_primary_mod)
-                {
+                if let Some(flags) = self.handle_devtools_text_input_key(text_fid, key, modifiers) {
                     return Some((flags, true));
                 }
-                // 其余可打印字符键返回 consumed=false 以便原生窗口层继续补发 Text 事件，但阻止落入 L4/L5 快捷键。
-                return Some((DirtyFlags::NONE, false));
+                // 文本编辑保护键返回 consumed=false 以便原生窗口层继续补发 Text 事件；全局功能键/修饰键组合放行至统一命令管线。
+                if InputArbiter::is_text_edit_protected_key(key, modifiers) {
+                    return Some((DirtyFlags::NONE, false));
+                }
+                return None;
             }
         }
 
@@ -1265,37 +1266,97 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── Step 5：DevTools 作用域快捷键与 Escape 退栈第 5/6 级 ──
-        if pressed && panel_focused && is_primary_mod && !modifiers.shift {
-            // PrimaryMod+F：按当前激活面板聚焦对应搜索框（Performance 无搜索框，绝不误聚焦 Elements）。
-            if matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f')) {
-                let viewport = self.full_viewport;
-                let maybe_action = match active_panel {
-                    DevToolsPanel::Elements => Some(DevToolsAction::FocusSearch(true)),
-                    DevToolsPanel::Console => Some(DevToolsAction::FocusConsoleSearch(true)),
-                    DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
-                    DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
-                    DevToolsPanel::Performance => None,
-                };
-                if let Some(action) = maybe_action {
-                    return Some((self.handle_devtools_action(action, viewport), true));
+        // ── Step 5：DevTools 作用域统一命令与 Escape 兜底 ──
+        if pressed && panel_focused {
+            let matched = self.match_devtools_shortcut_commands(
+                key,
+                modifiers,
+                &[
+                    unbound_input::commands::builtin_contexts::DEVTOOLS,
+                    unbound_input::commands::builtin_contexts::SEARCH,
+                    unbound_input::commands::builtin_contexts::TEXT_INPUT,
+                ],
+            );
+            for cmd in &matched {
+                match cmd.as_str() {
+                    unbound_input::builtin_commands::FIND_OPEN => {
+                        let viewport = self.full_viewport;
+                        let maybe_action = match active_panel {
+                            DevToolsPanel::Elements => Some(DevToolsAction::FocusSearch(true)),
+                            DevToolsPanel::Console => {
+                                Some(DevToolsAction::FocusConsoleSearch(true))
+                            }
+                            DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
+                            DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
+                            DevToolsPanel::Performance => None,
+                        };
+                        if let Some(action) = maybe_action {
+                            return Some((self.handle_devtools_action(action, viewport), true));
+                        }
+                        return None;
+                    }
+                    unbound_input::builtin_commands::DEVTOOLS_CLEAR_CONSOLE
+                        if active_panel == DevToolsPanel::Console =>
+                    {
+                        let viewport = self.full_viewport;
+                        return Some((
+                            self.handle_devtools_action(DevToolsAction::ClearConsole, viewport),
+                            true,
+                        ));
+                    }
+                    unbound_input::builtin_commands::TEXT_COPY => {
+                        if let Some(selected_text) = self.inspector.devtools().selected_text() {
+                            self.ctx.clipboard_set(&selected_text);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                            return Some((self.mark_devtools_paint(), true));
+                        }
+                        if active_panel == DevToolsPanel::Console {
+                            let viewport = self.full_viewport;
+                            return Some((
+                                self.handle_devtools_action(
+                                    DevToolsAction::CopyConsoleSelection,
+                                    viewport,
+                                ),
+                                true,
+                            ));
+                        }
+                        if active_panel == DevToolsPanel::Elements {
+                            let node_text = self.inspector.last_snapshot().and_then(|snap| {
+                                snap.selected
+                                    .as_ref()
+                                    .map(unbound_devtools::format_diagnostic_summary)
+                                    .or_else(|| {
+                                        let sel_key = self.inspector.devtools().selected_key?;
+                                        snap.nodes.iter().find(|n| n.key == sel_key).map(|n| {
+                                            n.display_name
+                                                .clone()
+                                                .filter(|s| !s.trim().is_empty())
+                                                .unwrap_or_else(|| {
+                                                    if !n.label.trim().is_empty() {
+                                                        n.label.clone()
+                                                    } else {
+                                                        n.tag.clone()
+                                                    }
+                                                })
+                                        })
+                                    })
+                            });
+                            if let Some(text) = node_text {
+                                self.ctx.clipboard_set(&text);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                                return Some((self.mark_devtools_paint(), true));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                return None;
-            }
-
-            // PrimaryMod+L：仅 Console 面板清空日志。
-            if active_panel == DevToolsPanel::Console
-                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'l'))
-            {
-                let viewport = self.full_viewport;
-                return Some((
-                    self.handle_devtools_action(DevToolsAction::ClearConsole, viewport),
-                    true,
-                ));
             }
 
             // PrimaryMod+R：仅限 DevTools 聚焦且当前面板支持刷新（VRAM / Performance）时触发。
-            if matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r')) {
+            if is_primary_mod
+                && !modifiers.shift
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
+            {
                 let viewport = self.full_viewport;
                 match active_panel {
                     DevToolsPanel::Vram => {
@@ -1316,55 +1377,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // PrimaryMod+C：严格门控 panel_focused，复制 DevTools 文本选区 / Console 选区 / Elements 节点摘要。
-        if pressed
-            && panel_focused
-            && is_primary_mod
-            && !modifiers.shift
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'))
-        {
-            if let Some(selected_text) = self.inspector.devtools().selected_text() {
-                self.ctx.clipboard_set(&selected_text);
-                self.inspector.devtools_mut().trigger_copy_feedback();
-                return Some((self.mark_devtools_paint(), true));
-            }
-            if panel_focused && active_panel == DevToolsPanel::Console {
-                let viewport = self.full_viewport;
-                return Some((
-                    self.handle_devtools_action(DevToolsAction::CopyConsoleSelection, viewport),
-                    true,
-                ));
-            }
-            if panel_focused && active_panel == DevToolsPanel::Elements {
-                let node_text = self.inspector.last_snapshot().and_then(|snap| {
-                    snap.selected
-                        .as_ref()
-                        .map(unbound_devtools::format_diagnostic_summary)
-                        .or_else(|| {
-                            let sel_key = self.inspector.devtools().selected_key?;
-                            snap.nodes.iter().find(|n| n.key == sel_key).map(|n| {
-                                n.display_name
-                                    .clone()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or_else(|| {
-                                        if !n.label.trim().is_empty() {
-                                            n.label.clone()
-                                        } else {
-                                            n.tag.clone()
-                                        }
-                                    })
-                            })
-                        })
-                });
-                if let Some(text) = node_text {
-                    self.ctx.clipboard_set(&text);
-                    self.inspector.devtools_mut().trigger_copy_feedback();
-                    return Some((self.mark_devtools_paint(), true));
-                }
-            }
-        }
-
-        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素，再兜底退出 3D 爆炸视图 ──
+        // Step 5 Escape 兜底：退出 Pick Mode、取消拖拽或清除 Frame 锁定像素（非聚焦停靠态绝不抢吃宿主 Escape）。
         if pressed && key == AppKey::Escape && devtools_owns_escape {
             if self.inspector.devtools().pick_mode.is_active() {
                 self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
@@ -1398,15 +1411,57 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 处理聚焦于 DevTools 4 个无头 `TextEditState` 搜索/过滤框之一时的编辑、选区、撤销与提交键位。
+    /// 在给定 DevTools 上下文栈下通过统一 `ShortcutEngine` 匹配按压命令。
+    pub(crate) fn match_devtools_shortcut_commands(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+        contexts: &[&str],
+    ) -> Vec<unbound_input::CommandId> {
+        let input_chord = unbound_input::InputChord::from(key.chord(modifiers));
+        self.shortcut_engine
+            .process(
+                unbound_input::ShortcutInputEvent::Press {
+                    chord: input_chord,
+                    position: self.ctx.pointer,
+                    now: self.time,
+                },
+                contexts,
+            )
+            .into_iter()
+            .map(|m| m.action)
+            .collect()
+    }
+
+    /// 处理聚焦于 DevTools 4 个搜索/过滤文本框之一时的编辑与提交键位。
     fn handle_devtools_text_input_key(
         &mut self,
         text_fid: FocusId,
         key: AppKey,
         modifiers: Modifiers,
-        is_primary_mod: bool,
     ) -> Option<DirtyFlags> {
+        let is_primary_mod = modifiers.ctrl || modifiers.meta;
+        let matched = self.match_devtools_shortcut_commands(
+            key,
+            modifiers,
+            &[
+                unbound_input::commands::builtin_contexts::DEVTOOLS,
+                unbound_input::commands::builtin_contexts::TEXT_INPUT,
+            ],
+        );
         if text_fid == DEVTOOLS_FRAME_SEARCH_FOCUS_ID {
+            if matched
+                .iter()
+                .any(|id| id.as_str() == unbound_input::builtin_commands::TEXT_PASTE)
+            {
+                if let Some(clip) = self.ctx.clipboard_get() {
+                    let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
+                    if !filtered.is_empty() {
+                        return self.handle_devtools_text(&filtered);
+                    }
+                }
+                return Some(DirtyFlags::NONE);
+            }
             return match key {
                 AppKey::Backspace => {
                     if self
@@ -1477,10 +1532,10 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // 剪贴板粘贴（PrimaryMod+V）。
-        if is_primary_mod
-            && !modifiers.shift
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'v'))
+        // 剪贴板粘贴（TEXT_PASTE 统一命令）。
+        if matched
+            .iter()
+            .any(|id| id.as_str() == unbound_input::builtin_commands::TEXT_PASTE)
         {
             if let Some(clip) = self.ctx.clipboard_get() {
                 let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
@@ -1545,34 +1600,19 @@ impl<A: Application> AppRuntime<A> {
             AppKey::End if !modifiers.alt && !is_primary_mod => Some(TextInputEvent::End {
                 extend: modifiers.shift,
             }),
-            AppKey::Character(c)
-                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'a') =>
-            {
-                Some(TextInputEvent::SelectAll)
-            }
-            AppKey::Character(c)
-                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'c') =>
-            {
-                Some(TextInputEvent::Copy)
-            }
-            AppKey::Character(c)
-                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'x') =>
-            {
-                Some(TextInputEvent::Cut)
-            }
-            AppKey::Character(c)
-                if is_primary_mod && !modifiers.shift && c.eq_ignore_ascii_case(&'z') =>
-            {
-                Some(TextInputEvent::Undo)
-            }
-            AppKey::Character(c)
-                if is_primary_mod
-                    && ((modifiers.shift && c.eq_ignore_ascii_case(&'z'))
-                        || (!modifiers.shift && c.eq_ignore_ascii_case(&'y'))) =>
-            {
-                Some(TextInputEvent::Redo)
-            }
-            _ => None,
+            _ => matched
+                .iter()
+                .find_map(|id| TextInputEvent::from_command(id, None))
+                .or_else(|| {
+                    if is_primary_mod
+                        && modifiers.shift
+                        && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'z'))
+                    {
+                        Some(TextInputEvent::Redo)
+                    } else {
+                        None
+                    }
+                }),
         }?;
 
         let prev_text_len = self

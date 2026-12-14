@@ -1551,6 +1551,19 @@ pub fn emit_terminal_view_with_colored_glyphs(
             .disabled(control.disabled),
     );
     out.focusable = !control.disabled;
+    if out.focusable {
+        let scope_id = unbound_input::ScopeId::from_raw(node ^ 0x5445_524D_5343_4F50);
+        out.with_focus_scope(
+            unbound_input::FocusScope::new(scope_id)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+            |o| {
+                o.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::SEARCH),
+                );
+            },
+        );
+    }
     out
 }
 

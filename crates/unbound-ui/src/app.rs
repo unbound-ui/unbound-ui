@@ -1790,6 +1790,7 @@ struct RunnerHost<A: UnboundApp> {
     #[cfg(feature = "control-plane")]
     control_offscreen_size_override: Option<(u32, u32)>,
     devtools_policy: DevToolsPolicy,
+    shortcut_engine: unbound_app::ShortcutEngine<unbound_app::CommandId>,
     console_devtools: DevToolsState,
     console_subscription: Option<ConsoleSubscriptionGuard>,
     console_last_observed_revision: u64,
@@ -2567,19 +2568,91 @@ impl<A: UnboundApp> RunnerHost<A> {
         true
     }
 
+    fn platform_key_to_input_chord(&self, key: &PlatformKey) -> Option<unbound_app::InputChord> {
+        let mut chord = match key {
+            PlatformKey::Named(name) => {
+                if let Some(num) = name.strip_prefix('F').or_else(|| name.strip_prefix('f'))
+                    && let Ok(n) = num.parse::<u8>()
+                    && (1..=24).contains(&n)
+                {
+                    unbound_app::InputChord::function(n)
+                } else {
+                    return None;
+                }
+            }
+            PlatformKey::Character(s) => {
+                let mut chars = s.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                let normalized = match ch {
+                    '+' => '=',
+                    '_' => '-',
+                    other => other.to_ascii_lowercase(),
+                };
+                unbound_app::InputChord::character(normalized)
+            }
+            PlatformKey::Other(_) => return None,
+        };
+        if self.modifiers.control {
+            chord = chord.with_ctrl();
+        }
+        if self.modifiers.shift {
+            chord = chord.with_shift();
+        }
+        if self.modifiers.alt {
+            chord = chord.with_alt();
+        }
+        if self.modifiers.meta {
+            chord = chord.with_meta();
+        }
+        Some(chord)
+    }
+
+    fn match_runner_commands(
+        &mut self,
+        key: &PlatformKey,
+        contexts: &[&str],
+    ) -> Vec<unbound_app::CommandId> {
+        let Some(chord) = self.platform_key_to_input_chord(key) else {
+            return Vec::new();
+        };
+        self.shortcut_engine
+            .process(
+                unbound_app::ShortcutInputEvent::Press {
+                    chord,
+                    position: Vec2::ZERO,
+                    now: self.started_at.elapsed().as_secs_f64(),
+                },
+                contexts,
+            )
+            .into_iter()
+            .map(|m| m.action)
+            .collect()
+    }
+
     fn handle_console_drawer_key(
         &mut self,
         key: &PlatformKey,
         physical_key: Option<&PlatformKey>,
     ) -> bool {
         let effective = physical_key.unwrap_or(key);
-        let is_f12 =
-            matches!(effective, PlatformKey::Named(name) if name.eq_ignore_ascii_case("F12"));
-        let is_ctrl_shift_i = self.modifiers.control
-            && self.modifiers.shift
-            && !self.modifiers.alt
-            && matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("i"));
-        if self.devtools_policy.allows_hotkeys() && (is_f12 || is_ctrl_shift_i) {
+        let contexts: &[&str] = if self.console_devtools.open {
+            &[
+                unbound_app::builtin_contexts::DEVTOOLS,
+                unbound_app::builtin_contexts::SEARCH,
+                unbound_app::builtin_contexts::TEXT_INPUT,
+            ]
+        } else {
+            &[]
+        };
+        let matched = self.match_runner_commands(effective, contexts);
+        if self.devtools_policy.allows_hotkeys()
+            && matched
+                .iter()
+                .any(|id| id.as_str() == unbound_app::builtin_commands::DEVTOOLS_TOGGLE)
+        {
             self.toggle_console_drawer();
             return true;
         }
@@ -2597,24 +2670,27 @@ impl<A: UnboundApp> RunnerHost<A> {
             return true;
         }
 
-        if self.modifiers.control && !self.modifiers.alt {
-            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("f")) {
-                self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(true));
-                return true;
-            }
-            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("l")) {
-                self.apply_console_drawer_action(DevToolsAction::ClearConsole);
-                return true;
-            }
-            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("c"))
-                && !self.console_devtools.console_search_focused
-            {
-                if self.console_devtools.console_selected_seq_range().is_some() {
-                    self.apply_console_drawer_action(DevToolsAction::CopyConsoleSelection);
-                } else {
-                    self.apply_console_drawer_action(DevToolsAction::CopyConsoleAll);
+        for cmd in &matched {
+            match cmd.as_str() {
+                unbound_app::builtin_commands::FIND_OPEN => {
+                    self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(true));
+                    return true;
                 }
-                return true;
+                unbound_app::builtin_commands::DEVTOOLS_CLEAR_CONSOLE => {
+                    self.apply_console_drawer_action(DevToolsAction::ClearConsole);
+                    return true;
+                }
+                unbound_app::builtin_commands::TEXT_COPY
+                    if !self.console_devtools.console_search_focused =>
+                {
+                    if self.console_devtools.console_selected_seq_range().is_some() {
+                        self.apply_console_drawer_action(DevToolsAction::CopyConsoleSelection);
+                    } else {
+                        self.apply_console_drawer_action(DevToolsAction::CopyConsoleAll);
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
 
@@ -3780,29 +3856,35 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         }
                         return Flow::Continue;
                     }
-                    let osd_handled = match &key {
-                        PlatformKey::Named(name)
-                            if name == "Escape" && self.ctx.is_scale_osd_visible() =>
-                        {
-                            self.ctx.dismiss_scale_osd();
-                            true
+                    let osd_handled = if matches!(&key, PlatformKey::Named(name) if name == "Escape")
+                        && self.ctx.is_scale_osd_visible()
+                    {
+                        self.ctx.dismiss_scale_osd();
+                        true
+                    } else {
+                        let zoom_cmds = self.match_runner_commands(&key, &[]);
+                        let mut handled = false;
+                        for cmd in &zoom_cmds {
+                            match cmd.as_str() {
+                                unbound_app::builtin_commands::VIEW_ZOOM_IN => {
+                                    let _ = self.ctx.step_ui_scale(1);
+                                    handled = true;
+                                    break;
+                                }
+                                unbound_app::builtin_commands::VIEW_ZOOM_OUT => {
+                                    let _ = self.ctx.step_ui_scale(-1);
+                                    handled = true;
+                                    break;
+                                }
+                                unbound_app::builtin_commands::VIEW_ZOOM_RESET => {
+                                    let _ = self.ctx.set_ui_scale(1.0);
+                                    handled = true;
+                                    break;
+                                }
+                                _ => {}
+                            }
                         }
-                        PlatformKey::Character(ch) if self.modifiers.control => match ch.as_str() {
-                            "+" | "=" => {
-                                let _ = self.ctx.step_ui_scale(1);
-                                true
-                            }
-                            "-" | "_" => {
-                                let _ = self.ctx.step_ui_scale(-1);
-                                true
-                            }
-                            "0" => {
-                                let _ = self.ctx.set_ui_scale(1.0);
-                                true
-                            }
-                            _ => false,
-                        },
-                        _ => false,
+                        handled
                     };
                     if osd_handled {
                         state.pacer.request_immediate(Instant::now());
@@ -4637,6 +4719,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         #[cfg(feature = "control-plane")]
         control_offscreen_size_override: None,
         devtools_policy: config.devtools_policy,
+        shortcut_engine: unbound_app::CommandRegistry::with_builtin_defaults()
+            .build_engine(&unbound_app::KeymapOverrides::new()),
         console_devtools: {
             let mut dt = DevToolsState::default();
             dt.active_panel = DevToolsPanel::Console;

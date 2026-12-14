@@ -509,11 +509,16 @@ pub(crate) fn reduce_notice_selection(
             state.selection_mut().update_drag(full_text, idx)
         }
         WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
-        WidgetInputEvent::KeyDown(chord) => match chord.key {
-            KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => state.select_all(full_text),
-            KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
+        WidgetInputEvent::Command { id, .. } => match id.as_str() {
+            unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
+                state.select_all(full_text)
+            }
+            unbound_input::commands::builtin_commands::TEXT_COPY => {
                 state.queue_copy_selection(full_text).is_some()
             }
+            _ => false,
+        },
+        WidgetInputEvent::KeyDown(chord) => match chord.key {
             KeyName::Named("Escape") => state.clear_selection(),
             _ => false,
         },
@@ -824,14 +829,21 @@ pub fn emit_selectable_text(
         .unwrap_or(&desc.text);
     let a11y = A11yNode::new(Role::Label, a11y_label, desc.rect).disabled(control.disabled);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
         ..WidgetOutput::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
     }
+    out
 }
 
 /// 发射通用只读可选文本图元（合并圆角选区高亮 + 文本字形 + 文本光标命中区）。
@@ -897,14 +909,21 @@ pub fn render_selectable_text(
         .unwrap_or(&desc.text);
     let a11y = A11yNode::new(Role::Label, a11y_label, desc.rect).disabled(control.disabled);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
         ..WidgetOutput::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
     }
+    out
 }
 
 impl UiWidget for SelectableTextDesc {
@@ -969,11 +988,21 @@ impl UiWidget for SelectableTextDesc {
                     state.selection_mut().update_drag(&self.text, idx)
                 }
                 WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
-                WidgetInputEvent::KeyDown(chord) => match chord.key {
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => state.select_all(),
-                    KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
-                        state.queue_copy_selection().is_some()
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
+                        state.select_all()
                     }
+                    unbound_input::commands::builtin_commands::TEXT_COPY => {
+                        if let Some(copied) = state.queue_copy_selection() {
+                            return WidgetReduceOutcome::with_intent(
+                                crate::ergonomics::WidgetIntent::ClipboardCopy(copied),
+                            );
+                        }
+                        false
+                    }
+                    _ => false,
+                },
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("Escape") => state.clear_selection(),
                     _ => false,
                 },
@@ -1000,7 +1029,6 @@ impl UiWidget for SelectableTextDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_input::KeyChord;
 
     #[test]
     fn drag_selection_extracts_expected_substring() {
@@ -1056,24 +1084,18 @@ mod tests {
         let desc = SelectableTextDesc::new(rect, "Sync complete");
         let mut state = desc.initial_state();
 
-        let ctrl_a = KeyChord {
-            key: KeyName::Char('a'),
-            ctrl: true,
-            alt: false,
-            shift: false,
-            meta: false,
+        let cmd_select_all = WidgetInputEvent::Command {
+            id: unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_SELECT_ALL),
+            phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_a), &crate::WidgetReduceCtx::default()).consumed);
+        assert!(desc.reduce(&mut state, rect, &cmd_select_all, &crate::WidgetReduceCtx::default()).consumed);
         assert_eq!(state.selected_text(), Some("Sync complete"));
 
-        let ctrl_c = KeyChord {
-            key: KeyName::Char('c'),
-            ctrl: true,
-            alt: false,
-            shift: false,
-            meta: false,
+        let cmd_copy = WidgetInputEvent::Command {
+            id: unbound_input::CommandId::new(unbound_input::builtin_commands::TEXT_COPY),
+            phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_c), &crate::WidgetReduceCtx::default()).consumed);
+        assert!(desc.reduce(&mut state, rect, &cmd_copy, &crate::WidgetReduceCtx::default()).consumed);
         assert_eq!(
             state.take_pending_clipboard_copy().as_deref(),
             Some("Sync complete")

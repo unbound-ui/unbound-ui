@@ -799,6 +799,8 @@ pub enum WidgetIntent {
     ValueChanged(f32),
     /// 折叠或展开状态变更（如 `SettingsExpander`、`Expander`）。
     Expanded(bool),
+    /// 控件通过统一命令系统请求将文本写入系统剪贴板（如 `TEXT_COPY` / `TEXT_CUT`）。
+    ClipboardCopy(String),
 }
 
 /// [`UiWidget::reduce`] 的归约结果，统一表达事件消费状态与可选语义意图。
@@ -1930,6 +1932,29 @@ impl UiWidget for TextInputDesc {
                     }
                     changed
                 }
+                WidgetInputEvent::Command { id, .. } => {
+                    let input_ev =
+                        if id.as_str() == unbound_input::commands::builtin_commands::TEXT_SUBMIT {
+                            Some(TextInputEvent::Submit)
+                        } else {
+                            TextInputEvent::from_command(id, None)
+                        };
+                    if let Some(ev) = input_ev {
+                        let outcome = reduce_text_input(&desc, state, &ev);
+                        if outcome.changed {
+                            let text_r =
+                                desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                        }
+                        if let Some(copied) = outcome.copied.or(outcome.cut) {
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::ClipboardCopy(
+                                copied,
+                            ));
+                        }
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
                 WidgetInputEvent::KeyDown(chord) => {
                     let ev = match chord.key {
                         KeyName::Named("Backspace") => {
@@ -1974,22 +1999,6 @@ impl UiWidget for TextInputDesc {
                         KeyName::Named("End") => Some(TextInputEvent::End {
                             extend: chord.shift,
                         }),
-                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                            Some(TextInputEvent::SelectAll)
-                        }
-                        KeyName::Char('z' | 'Z')
-                            if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
-                        {
-                            Some(TextInputEvent::Undo)
-                        }
-                        KeyName::Char('z' | 'Z')
-                            if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                        {
-                            Some(TextInputEvent::Redo)
-                        }
-                        KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                            Some(TextInputEvent::Redo)
-                        }
                         KeyName::Named("Enter") if !chord.ctrl && !chord.alt && !chord.meta => {
                             Some(TextInputEvent::Submit)
                         }
@@ -3892,6 +3901,57 @@ impl UiWidget for CodeEditorDesc {
                     changed
                 }
                 WidgetInputEvent::ImeCancel => state.cancel_ime(),
+                WidgetInputEvent::Paste(text) => {
+                    if !read_only && !text.is_empty() {
+                        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                        if state.insert_text(&normalized) {
+                            ensure_visible(state);
+                        }
+                    }
+                    true
+                }
+                WidgetInputEvent::Command { id, .. } => {
+                    use unbound_input::commands::builtin_commands;
+                    match id.as_str() {
+                        builtin_commands::TEXT_SELECT_ALL => {
+                            state.select_all();
+                            true
+                        }
+                        builtin_commands::TEXT_COPY => {
+                            if let Some(text) = state.selected_text() {
+                                return WidgetReduceOutcome::with_intent(
+                                    WidgetIntent::ClipboardCopy(text),
+                                );
+                            }
+                            true
+                        }
+                        builtin_commands::TEXT_CUT => {
+                            if !read_only {
+                                if let Some(text) = state.cut_selected_text() {
+                                    ensure_visible(state);
+                                    return WidgetReduceOutcome::with_intent(
+                                        WidgetIntent::ClipboardCopy(text),
+                                    );
+                                }
+                            }
+                            true
+                        }
+                        builtin_commands::TEXT_PASTE => true,
+                        builtin_commands::TEXT_UNDO => {
+                            if !read_only && state.undo() {
+                                ensure_visible(state);
+                            }
+                            true
+                        }
+                        builtin_commands::TEXT_REDO => {
+                            if !read_only && state.redo() {
+                                ensure_visible(state);
+                            }
+                            true
+                        }
+                        _ => false,
+                    }
+                }
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
                         state.move_left(chord.shift);
@@ -3963,10 +4023,6 @@ impl UiWidget for CodeEditorDesc {
                         ensure_visible(state);
                         true
                     }
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                        state.select_all();
-                        true
-                    }
                     KeyName::Named("Enter") => {
                         if !read_only && state.insert_text("\n") {
                             ensure_visible(state);
@@ -3998,36 +4054,6 @@ impl UiWidget for CodeEditorDesc {
                         } else {
                             false
                         }
-                    }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
-                    {
-                        if !read_only && state.undo() {
-                            ensure_visible(state);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                    {
-                        if !read_only && state.redo() {
-                            ensure_visible(state);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    KeyName::Char('y' | 'Y')
-                        if !read_only
-                            && chord.ctrl
-                            && !chord.alt
-                            && !chord.meta
-                            && state.redo() =>
-                    {
-                        ensure_visible(state);
-                        true
                     }
                     _ => false,
                 },
@@ -5444,6 +5470,47 @@ impl UiWidget for TerminalViewDesc {
                     }
                     false
                 }
+                WidgetInputEvent::Command { id, .. } => {
+                    if row_count == 0 {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let last_row = row_count - 1;
+                    use unbound_input::commands::builtin_commands;
+                    match id.as_str() {
+                        builtin_commands::TEXT_SELECT_ALL => {
+                            let last_src = state
+                                .visible_indices
+                                .get(last_row)
+                                .copied()
+                                .unwrap_or(last_row);
+                            let last_len =
+                                plain_text_for_source_row(&desc, last_src).chars().count();
+                            state.selection = Some(((0, 0), (last_row, last_len)));
+                            true
+                        }
+                        builtin_commands::FIND_NEXT => {
+                            if let Some(target_row) = state.next_match() {
+                                state.scroll_y = vlist
+                                    .scroll_offset_for_index_f64(target_row, viewport_h)
+                                    .clamp(0.0, max_scroll);
+                                state.follow_tail_active = false;
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            false
+                        }
+                        builtin_commands::FIND_PREV => {
+                            if let Some(target_row) = state.prev_match() {
+                                state.scroll_y = vlist
+                                    .scroll_offset_for_index_f64(target_row, viewport_h)
+                                    .clamp(0.0, max_scroll);
+                                state.follow_tail_active = false;
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            false
+                        }
+                        _ => false,
+                    }
+                }
                 WidgetInputEvent::KeyDown(chord) => {
                     if row_count == 0 {
                         return WidgetReduceOutcome::ignored();
@@ -5508,32 +5575,6 @@ impl UiWidget for TerminalViewDesc {
                             state.scroll_y = max_scroll;
                             state.follow_tail_active = true;
                             true
-                        }
-                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                            let last_src = state
-                                .visible_indices
-                                .get(last_row)
-                                .copied()
-                                .unwrap_or(last_row);
-                            let last_len =
-                                plain_text_for_source_row(&desc, last_src).chars().count();
-                            state.selection = Some(((0, 0), (last_row, last_len)));
-                            true
-                        }
-                        KeyName::Named("F3") => {
-                            let target = if chord.shift {
-                                state.prev_match()
-                            } else {
-                                state.next_match()
-                            };
-                            if let Some(target_row) = target {
-                                state.scroll_y = vlist
-                                    .scroll_offset_for_index_f64(target_row, viewport_h)
-                                    .clamp(0.0, max_scroll);
-                                state.follow_tail_active = false;
-                                return WidgetReduceOutcome::consumed();
-                            }
-                            false
                         }
                         _ => false,
                     }
@@ -5869,9 +5910,23 @@ impl UiWidget for AddressBarDesc {
                 }
                 WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
                 WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
+                WidgetInputEvent::Paste(text) => {
+                    state
+                        .handle_text_event(&desc, &TextInputEvent::Paste(text.clone()))
+                        .changed
+                }
+                WidgetInputEvent::Command { id, .. } => {
+                    let out = state.handle_command(&desc, id);
+                    if let Some(copied) = out.copied.or(out.cut) {
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::ClipboardCopy(
+                            copied,
+                        ));
+                    }
+                    out.handled
+                }
                 WidgetInputEvent::KeyDown(chord) => {
                     // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
-                    // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
+                    // `KeyDown` 仅处理导航与基础编辑控制键，避免 `KeyChord` 归一化小写。
                     if matches!(chord.key, KeyName::Char(_))
                         && !chord.ctrl
                         && !chord.alt
@@ -9176,6 +9231,57 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     }
                     handled
                 }
+                WidgetInputEvent::Command { id, .. } => {
+                    if let Some(ev) = TextInputEvent::from_command(id, None) {
+                        match ev {
+                            TextInputEvent::Copy | TextInputEvent::Cut => {
+                                let ti_desc = desc.text_input_desc();
+                                let out = reduce_text_input(&ti_desc, &mut state.edit, &ev);
+                                if out.changed {
+                                    let text_r = desc.text_content_rect(
+                                        !state.edit.text().is_empty(),
+                                        desc.disabled,
+                                    );
+                                    sync_edit_scroll_estimate(
+                                        &mut state.edit,
+                                        text_r.width(),
+                                        desc.font_size,
+                                    );
+                                }
+                                if let Some(copied) = out.copied.or(out.cut) {
+                                    return WidgetReduceOutcome::with_intent(
+                                        WidgetIntent::ClipboardCopy(copied),
+                                    );
+                                }
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            TextInputEvent::Paste(_) => {
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            other => {
+                                let handled = crate::search_box::reduce_search_box(
+                                    &desc,
+                                    state,
+                                    &crate::search_box::SearchBoxEvent::Text(other),
+                                )
+                                .handled;
+                                if handled {
+                                    let text_r = desc.text_content_rect(
+                                        !state.edit.text().is_empty(),
+                                        desc.disabled,
+                                    );
+                                    sync_edit_scroll_estimate(
+                                        &mut state.edit,
+                                        text_r.width(),
+                                        desc.font_size,
+                                    );
+                                }
+                                return WidgetReduceOutcome::consumed();
+                            }
+                        }
+                    }
+                    false
+                }
                 WidgetInputEvent::KeyDown(chord) => {
                     // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
                     let nav_key = match chord.key {
@@ -9264,22 +9370,6 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                         KeyName::Named("End") => Some(TextInputEvent::End {
                             extend: chord.shift,
                         }),
-                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                            Some(TextInputEvent::SelectAll)
-                        }
-                        KeyName::Char('z' | 'Z')
-                            if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
-                        {
-                            Some(TextInputEvent::Undo)
-                        }
-                        KeyName::Char('z' | 'Z')
-                            if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                        {
-                            Some(TextInputEvent::Redo)
-                        }
-                        KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                            Some(TextInputEvent::Redo)
-                        }
                         _ => None,
                     };
                     if let Some(ev) = text_ev {
@@ -9683,15 +9773,23 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                     }
                     false
                 }
-                WidgetInputEvent::KeyDown(chord) => match chord.key {
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => {
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
                         state.select_all();
                         true
                     }
-                    KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
-                        let _ = state.queue_copy_selection_or_all();
+                    unbound_input::commands::builtin_commands::TEXT_COPY => {
+                        let copied = state.queue_copy_selection_or_all();
+                        if !copied.is_empty() {
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::ClipboardCopy(
+                                copied,
+                            ));
+                        }
                         true
                     }
+                    _ => false,
+                },
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
                         let ev = if chord.ctrl {
                             TextInputEvent::MoveWordLeft {

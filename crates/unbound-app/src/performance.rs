@@ -725,6 +725,15 @@ impl PerformanceCollector {
         self.managed_hotkey = hotkey;
     }
 
+    /// 响应统一命令 `PERF_MONITOR_TOGGLE`：若未禁用托管热键则切换浮层显隐与 `F9_HUD` 消费者位，并返回 `true`。
+    pub fn toggle_overlay_if_enabled(&mut self) -> bool {
+        if self.managed_hotkey.is_some() {
+            let _ = self.toggle_visible();
+            return true;
+        }
+        false
+    }
+
     /// 处理按键事件：命中托管热键时切换 F9 浮层显隐与 `F9_HUD` 消费者位，并返回 `true`。
     pub fn handle_key(&mut self, key: &AppKey) -> bool {
         if self.managed_hotkey.as_ref() == Some(key) {

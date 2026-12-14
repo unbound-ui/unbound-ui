@@ -203,7 +203,17 @@ impl PasswordBoxState {
         self.text.clear();
     }
 
-    /// 处理键盘按键输入，若状态发生改变则返回 `true`。
+    /// 处理统一命令系统的密码显隐切换命令（`PASSWORD_TOGGLE_REVEAL`）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
+        if id.as_str() == unbound_input::commands::builtin_commands::PASSWORD_TOGGLE_REVEAL {
+            self.toggle_reveal();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 处理基础键盘输入（退格、清空与原生字符插入），若状态发生改变则返回 `true`。
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
         match chord.key {
             KeyName::Named("Backspace") => self.backspace(),
@@ -214,10 +224,6 @@ impl PasswordBoxState {
                 } else {
                     false
                 }
-            }
-            KeyName::Named("F8") if chord.alt => {
-                self.toggle_reveal();
-                true
             }
             KeyName::Char(c) if !chord.ctrl && !chord.alt && !chord.meta && !c.is_control() => {
                 self.text.push(c);
@@ -274,6 +280,7 @@ impl UiWidget for PasswordBoxDesc {
                         true
                     }
                 }
+                WidgetInputEvent::Command { id, .. } => state.handle_command(id),
                 WidgetInputEvent::TextInput(text) => {
                     state.insert_text(text);
                     true
@@ -504,6 +511,13 @@ pub fn emit_password_box(
         text_input_mode,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::PASSWORD_BOX),
+        );
+    }
 
     if !disabled {
         let eye_key = reveal_button_node(node);
@@ -659,9 +673,9 @@ mod tests {
         assert!(state.handle_key(&chord_bs));
         assert_eq!(state.text, "123");
 
-        let mut chord_reveal = KeyChord::named("F8");
-        chord_reveal.alt = true;
-        assert!(state.handle_key(&chord_reveal));
+        assert!(state.handle_command(&unbound_input::CommandId::new(
+            unbound_input::builtin_commands::PASSWORD_TOGGLE_REVEAL,
+        )));
         assert!(state.reveal);
 
         let chord_esc = KeyChord::named("Escape");

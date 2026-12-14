@@ -1,6 +1,6 @@
 //! 开始页强类型事件流、确定性动作键编解码器与纯函数状态归约器。
 
-use unbound_app::{AppContext, AppEvent, AppKey};
+use unbound_app::{AppContext, AppEvent};
 
 use super::model::{WelcomeCardInteraction, WelcomePageModel, WelcomeQuickAction, WelcomeSection};
 use super::state::WelcomeViewState;
@@ -269,7 +269,7 @@ impl WelcomeActionDecoder {
         }
     }
 
-    /// 统一解码 [`AppEvent`]（支持指针点击与焦点控件的 `Enter` / `Space` 键盘激活）。
+    /// 统一解码 [`AppEvent`]（支持指针点击与统一导航确认命令 `NAV_CONFIRM`）。
     ///
     /// 宿主在 `Application::reduce` 中仅需一行调用即可同时承接鼠标点击与键盘无障碍激活。
     #[must_use]
@@ -281,12 +281,12 @@ impl WelcomeActionDecoder {
     ) -> Option<WelcomeEvent> {
         match event {
             AppEvent::Click { node, .. } => Self::decode(*node, model, view_state),
-            AppEvent::Key {
-                key: AppKey::Enter | AppKey::Space,
-                pressed: true,
-                modifiers,
-            } if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
-                let focused = ctx.focused_raw()?;
+            AppEvent::Command {
+                id,
+                target,
+                phase: unbound_input::TriggerPhase::Press,
+            } if id.as_str() == unbound_input::builtin_commands::NAV_CONFIRM => {
+                let focused = (*target).or_else(|| ctx.focused_raw())?;
                 Self::decode(focused, model, view_state)
             }
             _ => None,

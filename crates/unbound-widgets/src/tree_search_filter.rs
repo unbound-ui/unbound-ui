@@ -245,15 +245,12 @@ impl TreeSearchFilter {
         self.matched_order.get(prev).copied()
     }
 
-    /// 处理跳转快捷键（`"F3"` 与 `shift` 修饰键），返回跳转后的节点 ID。
-    pub fn handle_jump_key(&mut self, key: &str, shift: bool) -> Option<u64> {
-        if key != "F3" {
-            return None;
-        }
-        if shift {
-            self.prev_match()
-        } else {
-            self.next_match()
+    /// 处理统一命令系统的查找跳转命令（`FIND_NEXT` / `FIND_PREV`），返回跳转后的节点 ID。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> Option<u64> {
+        match id.as_str() {
+            unbound_input::commands::builtin_commands::FIND_NEXT => self.next_match(),
+            unbound_input::commands::builtin_commands::FIND_PREV => self.prev_match(),
+            _ => None,
         }
     }
 
@@ -521,9 +518,11 @@ mod tests {
         assert_eq!(filter.active_match(), Some(3));
         assert_eq!(filter.active_match_position(), Some((1, 2)));
 
-        assert_eq!(filter.handle_jump_key("F3", false), Some(4));
+        let find_next = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_NEXT);
+        let find_prev = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_PREV);
+        assert_eq!(filter.handle_command(&find_next), Some(4));
         assert_eq!(filter.active_match_position(), Some((2, 2)));
-        assert_eq!(filter.handle_jump_key("F3", false), Some(3));
-        assert_eq!(filter.handle_jump_key("F3", true), Some(4));
+        assert_eq!(filter.handle_command(&find_next), Some(3));
+        assert_eq!(filter.handle_command(&find_prev), Some(4));
     }
 }

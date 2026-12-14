@@ -284,15 +284,26 @@ impl CalendarDatePickerState {
         self.date.map(NaiveDate::to_iso).unwrap_or_default()
     }
 
-    /// 处理键盘按键输入，若状态改变则返回 `true`。
+    /// 处理统一命令系统的下拉展开/收起命令（`DROPDOWN_OPEN` / `DROPDOWN_CLOSE`）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> bool {
+        match id.as_str() {
+            unbound_input::commands::builtin_commands::DROPDOWN_OPEN if !self.open => {
+                self.expand();
+                true
+            }
+            unbound_input::commands::builtin_commands::DROPDOWN_CLOSE if self.open => {
+                self.collapse();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 处理基础键盘导航与确认取消输入，若状态改变则返回 `true`。
     pub fn handle_key(&mut self, chord: &KeyChord) -> bool {
         if self.open {
             return match chord.key {
                 KeyName::Named("Escape") => {
-                    self.collapse();
-                    true
-                }
-                KeyName::Named("ArrowUp") if chord.alt => {
                     self.collapse();
                     true
                 }
@@ -311,10 +322,6 @@ impl CalendarDatePickerState {
         }
         match chord.key {
             KeyName::Named("Enter") | KeyName::Named("Space") => {
-                self.expand();
-                true
-            }
-            KeyName::Named("ArrowDown") if chord.alt => {
                 self.expand();
                 true
             }
@@ -394,6 +401,7 @@ impl UiWidget for CalendarDatePickerDesc {
                         false
                     }
                 }
+                WidgetInputEvent::Command { id, .. } => state.handle_command(id),
                 WidgetInputEvent::Wheel { delta } if state.open => state.calendar.handle_wheel(delta.y),
                 WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
                 _ => false,
@@ -652,6 +660,12 @@ fn emit_calendar_date_picker_with_icon(
         focus_visual,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+    }
 
     if !disabled {
         let key = calendar_icon_node(node);

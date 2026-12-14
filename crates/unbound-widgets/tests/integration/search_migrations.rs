@@ -167,9 +167,11 @@ fn tree_search_filter_highlight_jump_preserves_visibility_and_cycles() {
     // F3 / Shift+F3 循环跳转应按 matched_order 首尾回绕
     let first = filter.next_match();
     assert_eq!(first, Some(expected_order[0]));
-    let second = filter.handle_jump_key("F3", false);
+    let find_next = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_NEXT);
+    let find_prev = unbound_input::CommandId::new(unbound_input::builtin_commands::FIND_PREV);
+    let second = filter.handle_command(&find_next);
     assert_eq!(second, Some(expected_order[1]));
-    let back_to_first = filter.handle_jump_key("F3", true);
+    let back_to_first = filter.handle_command(&find_prev);
     assert_eq!(back_to_first, Some(expected_order[0]));
     let wrap_last = filter.prev_match();
     assert_eq!(wrap_last, Some(expected_order[count - 1]));
@@ -185,7 +187,11 @@ fn tree_search_filter_highlight_jump_preserves_visibility_and_cycles() {
     assert!(empty_snap.matched_order.is_empty());
     assert!(filter.next_match().is_none());
     assert!(filter.prev_match().is_none());
-    assert!(filter.handle_jump_key("Enter", false).is_none());
+    assert!(
+        filter
+            .handle_command(&unbound_input::CommandId::new("unbound.nav.confirm"))
+            .is_none()
+    );
 }
 
 #[test]
@@ -283,7 +289,10 @@ fn address_bar_mru_history_delete_and_shift_delete_event() {
 
     // 选中首条历史并用 Shift+Delete 删除
     let _ = state.handle_key(&desc, KeyChord::named("ArrowDown"));
-    let _ = state.handle_key(&desc, KeyChord::named("Delete").with_shift());
+    let _ = state.handle_command(
+        &desc,
+        &unbound_input::CommandId::new(unbound_input::builtin_commands::ADDRESS_BAR_DELETE_HISTORY),
+    );
 
     let events = state.drain_events();
     assert!(events.iter().any(|ev| {

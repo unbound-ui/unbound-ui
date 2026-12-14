@@ -42,12 +42,15 @@ use unbound_gpu::data::{
     BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
     SubElement,
 };
+pub use unbound_input::{
+    CommandId, CommandRegistry, InputChord, KeymapOverrides, ShortcutEngine, ShortcutInputEvent,
+    TriggerPhase,
+};
 use unbound_input::{
-    CommandId, CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding,
-    EffectiveBinding, FocusManager, InputChord, InputSequence, KeyChord, KeyName, KeymapOverrides,
-    MouseButton, PointerButton, PointerConfig, PointerEvent, Router, ShortcutConflict,
-    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase, WheelDirection,
-    detect_conflicts, is_forbidden_global_left_click,
+    CommandMeta, CommandSource, CursorKind, EffectiveBinding, FocusManager, InputSequence,
+    KeyChord, KeyName, MouseButton, PointerButton, PointerConfig, PointerEvent, Router,
+    ShortcutConflict, ShortcutContextStack, WheelDirection, detect_conflicts,
+    is_forbidden_global_left_click,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -525,10 +528,11 @@ pub use unbound_gpu::{
     HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
     ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode, VideoUploadTier,
 };
+pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
     FocusVisualPolicy, FocusVisualState, RovingKey, RovingPolicy, ScopeId, TabNavigationMode,
-    TextInputMode,
+    TextInputMode, builtin_commands,
 };
 pub use unbound_platform::{
     HostMemoryTelemetry, MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot,
@@ -16069,18 +16073,8 @@ struct AutoScrollSession {
 
 /// 构造 `AppRuntime` 默认命令目录，预注册 UI DevTools 与性能监测器标准命令。
 fn default_runtime_command_registry() -> CommandRegistry {
-    let mut registry = CommandRegistry::new();
-    let commands = [
-        CommandMeta::new("devtools.toggle", "Toggle UI DevTools", "Developer")
-            .with_source(CommandSource::Builtin)
-            .with_keywords(&["devtools", "inspector", "elements", "debug"])
-            .with_default_binding(DefaultBinding::press(InputChord::function(12))),
-        CommandMeta::new("devtools.pick_element", "Pick UI Element", "Developer")
-            .with_source(CommandSource::Builtin)
-            .with_keywords(&["devtools", "pick", "inspect", "element"])
-            .with_default_binding(DefaultBinding::press(
-                InputChord::character('c').with_ctrl().with_shift(),
-            )),
+    let mut registry = CommandRegistry::with_builtin_defaults();
+    registry.register(
         CommandMeta::new(
             "devtools.toggle_dock",
             "Toggle DevTools Dock Side",
@@ -16088,18 +16082,7 @@ fn default_runtime_command_registry() -> CommandRegistry {
         )
         .with_source(CommandSource::Builtin)
         .with_keywords(&["devtools", "dock", "right", "bottom"]),
-        CommandMeta::new(
-            "perf_monitor.toggle",
-            "Toggle Performance Monitor",
-            "Developer",
-        )
-        .with_source(CommandSource::Builtin)
-        .with_keywords(&["performance", "fps", "monitor", "telemetry"])
-        .with_default_binding(DefaultBinding::press(InputChord::function(9))),
-    ];
-    for meta in commands {
-        registry.register(meta);
-    }
+    );
     registry
 }
 
@@ -16648,9 +16631,12 @@ impl<A: Application> AppRuntime<A> {
             async_rx,
             scope_shortcut_contexts: FxHashMap::default(),
             key_context: None,
+            shortcut_engine: {
+                let reg = default_runtime_command_registry();
+                reg.build_engine(&KeymapOverrides::new())
+            },
             command_registry: default_runtime_command_registry(),
             keymap_overrides: KeymapOverrides::new(),
-            shortcut_engine: ShortcutEngine::new(),
             shortcut_context_stack: ShortcutContextStack::new(),
             on_keymap_override_changed: None,
             last_focused: None,
@@ -17153,6 +17139,10 @@ impl<A: Application> AppRuntime<A> {
     ) -> DirtyFlags {
         let mut dirty = DirtyFlags::NONE;
         for m in matches {
+            if let Some(host_dirty) = self.try_dispatch_host_command(&m.action, m.phase) {
+                dirty = dirty.merge(host_dirty);
+                continue;
+            }
             let target = active_stack
                 .resolve_target_for_context(m.context.as_deref())
                 .or_else(|| self.ctx.focused_raw());
@@ -21509,6 +21499,25 @@ impl<A: Application> AppRuntime<A> {
                 out.push((ctx, target));
             };
 
+        if self.exploded_view.is_active() {
+            push_dedup(
+                &mut ordered,
+                unbound_input::commands::builtin_contexts::EXPLODED_VIEW.to_owned(),
+                None,
+            );
+        }
+        if self.devtools_panel_has_focus() {
+            push_dedup(
+                &mut ordered,
+                unbound_input::commands::builtin_contexts::DEVTOOLS.to_owned(),
+                None,
+            );
+            push_dedup(
+                &mut ordered,
+                unbound_input::commands::builtin_contexts::SEARCH.to_owned(),
+                None,
+            );
+        }
         for frame in self.shortcut_context_stack.frames() {
             push_dedup(&mut ordered, frame.context.clone(), frame.target_node);
         }
@@ -29813,196 +29822,10 @@ impl<A: Application> AppRuntime<A> {
                         }
                     } else {
                         let mut clipboard_handled = false;
-                        if let Some(ed_desc) = widget
-                            .as_any()
-                            .downcast_ref::<unbound_widgets::CodeEditorDesc>()
-                        {
-                            let is_copy = *key == AppKey::Copy
-                                || (matches!(*key, AppKey::Character('c' | 'C'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            let is_cut = *key == AppKey::Cut
-                                || (matches!(*key, AppKey::Character('x' | 'X'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            let is_paste = *key == AppKey::Paste
-                                || (matches!(*key, AppKey::Character('v' | 'V'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            if is_copy {
-                                let copied = self
-                                    .widget_state
-                                    .borrow()
-                                    .get::<unbound_widgets::CodeEditorState>(target_key)
-                                    .and_then(unbound_widgets::CodeEditorState::selected_text);
-                                if let Some(text) = copied {
-                                    self.ctx.clipboard_set(&text);
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            } else if is_cut {
-                                let cut_text = if ed_desc.read_only {
-                                    None
-                                } else {
-                                    let mut store = self.widget_state.borrow_mut();
-                                    if let Some(ed_state) = store
-                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
-                                    {
-                                        let out = ed_state.cut_selected_text();
-                                        if out.is_some() {
-                                            ed_state.ensure_cursor_visible(rect);
-                                        }
-                                        out
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(text) = cut_text {
-                                    self.ctx.clipboard_set(&text);
-                                    if self.sync_form_binding(target_key) {
-                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                    } else {
-                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                                    }
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            } else if is_paste {
-                                if !ed_desc.read_only
-                                    && let Some(clip) = self.ctx.clipboard_get()
-                                    && !clip.is_empty()
-                                {
-                                    let normalized = clip.replace("\r\n", "\n").replace('\r', "\n");
-                                    let mut store = self.widget_state.borrow_mut();
-                                    let pasted = store
-                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
-                                        .is_some_and(|ed_state| {
-                                            let ok = ed_state.insert_text(&normalized);
-                                            if ok {
-                                                ed_state.ensure_cursor_visible(rect);
-                                            }
-                                            ok
-                                        });
-                                    drop(store);
-                                    if pasted {
-                                        if self.sync_form_binding(target_key) {
-                                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                        } else {
-                                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                                        }
-                                    }
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            }
-                        } else if let Some(ti_desc) = widget
-                            .as_any()
-                            .downcast_ref::<unbound_widgets::TextInputDesc>()
-                        {
-                            let is_copy = *key == AppKey::Copy
-                                || (matches!(*key, AppKey::Character('c' | 'C'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            let is_cut = *key == AppKey::Cut
-                                || (matches!(*key, AppKey::Character('x' | 'X'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            let is_paste = *key == AppKey::Paste
-                                || (matches!(*key, AppKey::Character('v' | 'V'))
-                                    && modifiers.ctrl
-                                    && !modifiers.alt
-                                    && !modifiers.meta);
-                            if is_copy {
-                                let copied = {
-                                    let mut store = self.widget_state.borrow_mut();
-                                    let st =
-                                        store.entry::<unbound_widgets::TextEditState>(target_key);
-                                    unbound_widgets::reduce_text_input(
-                                        ti_desc,
-                                        st,
-                                        &unbound_widgets::TextInputEvent::Copy,
-                                    )
-                                    .copied
-                                };
-                                if let Some(text) = copied {
-                                    self.ctx.clipboard_set(&text);
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            } else if is_cut {
-                                let outcome = {
-                                    let mut store = self.widget_state.borrow_mut();
-                                    let st =
-                                        store.entry::<unbound_widgets::TextEditState>(target_key);
-                                    unbound_widgets::reduce_text_input(
-                                        ti_desc,
-                                        st,
-                                        &unbound_widgets::TextInputEvent::Cut,
-                                    )
-                                };
-                                if let Some(text) = outcome.cut {
-                                    self.ctx.clipboard_set(&text);
-                                }
-                                if outcome.changed {
-                                    if self.sync_form_binding(target_key) {
-                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                    } else {
-                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                                    }
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            } else if is_paste {
-                                if !ti_desc.disabled
-                                    && !ti_desc.read_only
-                                    && let Some(clip) = self.ctx.clipboard_get()
-                                    && !clip.is_empty()
-                                {
-                                    let paste_text =
-                                        if self.path_picker_inputs.contains_key(&target_key) {
-                                            unbound_widgets::normalize_path_input(&clip)
-                                        } else {
-                                            clip
-                                        };
-                                    if !paste_text.is_empty() {
-                                        let w_evt =
-                                            unbound_widgets::WidgetInputEvent::Paste(paste_text);
-                                        let reduce_ctx =
-                                            unbound_widgets::WidgetReduceCtx::new(target_key);
-                                        let mut store = self.widget_state.borrow_mut();
-                                        let pasted = widget
-                                            .reduce_erased(
-                                                target_key,
-                                                rect,
-                                                &w_evt,
-                                                &reduce_ctx,
-                                                &mut store,
-                                            )
-                                            .consumed;
-                                        drop(store);
-                                        if pasted {
-                                            if self.sync_form_binding(target_key) {
-                                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                            } else {
-                                                widget_dirty =
-                                                    widget_dirty.merge(DirtyFlags::PAINT);
-                                            }
-                                        }
-                                    }
-                                }
-                                widget_consumed = true;
-                                clipboard_handled = true;
-                            }
-                        } else if keyboard_dispatch::is_path_picker_browse_activation_key(
-                            *key, *modifiers,
-                        ) && (self.trigger_managed_path_picker_browse(focused_target)
-                            || (target_key != focused_target
-                                && self.trigger_managed_path_picker_browse(target_key)))
+                        if keyboard_dispatch::is_path_picker_browse_activation_key(*key, *modifiers)
+                            && (self.trigger_managed_path_picker_browse(focused_target)
+                                || (target_key != focused_target
+                                    && self.trigger_managed_path_picker_browse(target_key)))
                         {
                             widget_consumed = true;
                             clipboard_handled = true;

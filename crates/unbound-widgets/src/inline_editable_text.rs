@@ -239,12 +239,38 @@ impl InlineEditableTextState {
         InlineEditEvent::Cancelled
     }
 
-    /// 响应键盘确认/取消快捷键（`"Enter"` 提交，`"Escape"` 取消，展示态 `"Enter"`/`"F2"` 进入编辑）。
+    /// 响应统一命令系统的语义命令（`INLINE_RENAME` / `TEXT_SUBMIT` / `NAV_CANCEL`）。
+    pub fn handle_command(&mut self, id: &unbound_input::CommandId) -> InlineEditEvent {
+        self.handle_command_with_validator(id, |_| Ok(()))
+    }
+
+    /// 带自定义校验器的语义命令响应。
+    pub fn handle_command_with_validator<F>(
+        &mut self,
+        id: &unbound_input::CommandId,
+        validator: F,
+    ) -> InlineEditEvent
+    where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
+        match id.as_str() {
+            unbound_input::commands::builtin_commands::INLINE_RENAME if !self.editing => {
+                self.begin_edit()
+            }
+            unbound_input::commands::builtin_commands::TEXT_SUBMIT if self.editing => {
+                self.commit_with_validator(validator)
+            }
+            unbound_input::commands::builtin_commands::NAV_CANCEL if self.editing => self.cancel(),
+            _ => InlineEditEvent::None,
+        }
+    }
+
+    /// 响应基础确认/取消按键（编辑态 `"Enter"` 提交、`"Escape"` 取消；展示态 `"Enter"` 进入编辑）。
     pub fn handle_named_key(&mut self, key: &str) -> InlineEditEvent {
         self.handle_named_key_with_validator(key, |_| Ok(()))
     }
 
-    /// 带自定义校验器的键盘响应。
+    /// 带自定义校验器的基础确认/取消按键响应。
     pub fn handle_named_key_with_validator<F>(&mut self, key: &str, validator: F) -> InlineEditEvent
     where
         F: FnOnce(&str) -> Result<(), String>,
@@ -255,7 +281,7 @@ impl InlineEditableTextState {
                 "Escape" => self.cancel(),
                 _ => InlineEditEvent::None,
             }
-        } else if key == "Enter" || key == "F2" {
+        } else if key == "Enter" {
             self.begin_edit()
         } else {
             InlineEditEvent::None
@@ -556,7 +582,7 @@ pub fn emit_inline_editable_text(
         unbound_input::TextInputMode::None
     };
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -564,7 +590,15 @@ pub fn emit_inline_editable_text(
         focusable: !state.disabled,
         text_input_mode,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::INLINE_EDIT),
+        );
     }
+    out
 }
 
 #[cfg(test)]

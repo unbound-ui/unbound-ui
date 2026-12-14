@@ -8,7 +8,6 @@
 //! - 检查器逐层双通道拾取（含可见图元与 `clip` 校验）与 Elements 树双向联动；
 //! - 非侵入键盘仲裁（全局 `Ctrl/Cmd+Shift+E` / `Alt+R`、DevTools 非文本焦点单键 `R`、`Esc` 礼让宿主浮层）。
 
-use crate::Modifiers;
 use unbound_devtools::{
     ExplodedHudControl, ExplodedZBand, decode_exploded_hud_key, emit_exploded_hud_with_text_ctx,
     is_exploded_hud_key, z_spacing_from_slider_x,
@@ -935,99 +934,50 @@ impl<A: Application> AppRuntime<A> {
         self.exploded_view.hud.pressed_key = None;
     }
 
-    /// 爆炸视图非侵入键盘仲裁（`#1538` Q5）：
-    /// - 全局组合键：`Ctrl/Cmd+Shift+E` 切换爆炸视图、`Alt+R` 复位相机；
-    /// - 单键 `R` 复位：严格限定焦点位于 DevTools 面板且非文本输入框聚焦，绝不劫持宿主文本输入；
-    /// - `Esc`：严格礼让宿主活跃弹窗/菜单，仅在无宿主弹窗时依次退出 `Pick Mode` → 退出爆炸视图。
-    pub(crate) fn handle_exploded_key(
+    /// 复位爆炸视图相机与自适应层间距（供 `EXPLODED_VIEW_RESET_CAMERA` 统一命令调用）。
+    pub(crate) fn reset_exploded_camera(&mut self) -> DirtyFlags {
+        let reduced = self.exploded_reduced_motion();
+        self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
+        self.exploded_view.reset_camera(reduced);
+        self.sync_exploded_router_resolver();
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        DirtyFlags::PAINT
+    }
+
+    /// 爆炸视图 `Esc` 安全退出仲裁：严格礼让 IME 预编辑、活跃按压会话、宿主浮层及聚焦态 DevTools 的退栈阶梯，
+    /// 仅在无更高优先级消费者时先退 Pick Mode 再兜底退出 3D 爆炸视图。
+    pub(crate) fn handle_exploded_escape(
         &mut self,
         key: AppKey,
         pressed: bool,
-        modifiers: Modifiers,
     ) -> Option<DirtyFlags> {
-        if !pressed {
+        if !pressed || !self.exploded_view.is_active() || key != AppKey::Escape {
             return None;
         }
-        let cmd_or_ctrl = modifiers.ctrl || modifiers.meta;
-
-        // 1. 全局组合键：Ctrl/Cmd + Shift + E 切换爆炸视图。
-        if cmd_or_ctrl
-            && modifiers.shift
-            && !modifiers.alt
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'e'))
+        let host_has_overlay = !self.overlays.stack().is_empty()
+            || self.builtin_text_context_menu.is_some()
+            || !self.active_context_menus.is_empty()
+            || !self.active_native_popups.is_empty();
+        let devtools_owns_escape = self.inspector.enabled()
+            && self.inspector.devtools().dock.is_docked()
+            && self.devtools_panel_has_focus();
+        if host_has_overlay
+            || self.ctx.ime_preedit_active
+            || self.pressed_key_session.is_some()
+            || devtools_owns_escape
         {
-            if !self.devtools_policy.is_disabled() {
-                self.toggle_exploded_view();
-                return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-            }
             return None;
         }
-
-        if !self.exploded_view.is_active() {
-            return None;
-        }
-
-        // 2. 全局组合键：Alt + R 复位相机与自适应层间距。
-        if modifiers.alt
-            && !cmd_or_ctrl
-            && !modifiers.shift
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
-        {
-            let reduced = self.exploded_reduced_motion();
-            self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
-            self.exploded_view.reset_camera(reduced);
-            self.sync_exploded_router_resolver();
+        if self.inspector.devtools().pick_mode.is_active() {
+            self.inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Off;
+            let _ = self.inspector.clear_pick();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
             return Some(DirtyFlags::PAINT);
         }
-
-        // 3. 单键 `R` 仅限 DevTools 面板聚焦且非文本输入聚焦时复位，严禁劫持宿主文本输入。
-        if !cmd_or_ctrl
-            && !modifiers.alt
-            && !modifiers.shift
-            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
-            && self.devtools_panel_has_focus()
-            && !self.is_devtools_text_input_focused()
-        {
-            let reduced = self.exploded_reduced_motion();
-            self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
-            self.exploded_view.reset_camera(reduced);
-            self.sync_exploded_router_resolver();
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::PAINT;
-            return Some(DirtyFlags::PAINT);
-        }
-
-        // 4. `Esc` 严格礼让 IME 预编辑、活跃按压会话、宿主浮层及聚焦态 DevTools 的 6 级退栈阶梯，
-        //    仅在无更高优先级消费者时先退 Pick Mode 再兜底退出 3D 爆炸视图。
-        if key == AppKey::Escape {
-            let host_has_overlay = !self.overlays.stack().is_empty()
-                || self.builtin_text_context_menu.is_some()
-                || !self.active_context_menus.is_empty()
-                || !self.active_native_popups.is_empty();
-            let devtools_owns_escape = self.inspector.enabled()
-                && self.inspector.devtools().dock.is_docked()
-                && self.devtools_panel_has_focus();
-            if host_has_overlay
-                || self.ctx.ime_preedit_active
-                || self.pressed_key_session.is_some()
-                || devtools_owns_escape
-            {
-                return None;
-            }
-            if self.inspector.devtools().pick_mode.is_active() {
-                self.inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Off;
-                let _ = self.inspector.clear_pick();
-                self.force_rebuild = true;
-                self.dirty |= DirtyFlags::PAINT;
-                return Some(DirtyFlags::PAINT);
-            }
-            self.set_exploded_view_enabled(false);
-            return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-        }
-
-        None
+        self.set_exploded_view_enabled(false);
+        Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     }
 
     /// 发射独立于 `if docked` 门控的双胶囊 2D 悬浮 HUD 到 2D 叠加段（`DEBUG_LAYER = 255`）。

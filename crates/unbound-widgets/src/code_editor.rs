@@ -3512,7 +3512,7 @@ fn render_code_editor_chrome<'a>(
         unbound_input::TextInputMode::None
     };
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -3520,7 +3520,15 @@ fn render_code_editor_chrome<'a>(
         focusable: !state.disabled,
         text_input_mode,
         ..Default::default()
+    };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
     }
+    out
 }
 
 /// 发射带多色语法字形与片段装饰的代码编辑器（严格维持所有 24 种 [`ControlState`] 组合下恒定图元数）。

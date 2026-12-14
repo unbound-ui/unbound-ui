@@ -253,10 +253,28 @@ fn breadcrumb_dropdown_filter_selection_clamp_and_arrow_wraparound() {
     assert!(state.handle_key(&desc, KeyChord::named("ArrowUp")));
     assert_eq!(state.breadcrumb_dropdown_highlighted, Some(second_orig));
 
-    // Ctrl+N / Ctrl+P 同样在过滤集内环绕。
-    assert!(state.handle_key(&desc, KeyChord::character('n').with_ctrl()));
+    // ADDRESS_BAR_NEXT_CANDIDATE / ADDRESS_BAR_PREV_CANDIDATE 同样在过滤集内环绕。
+    assert!(
+        state
+            .handle_command(
+                &desc,
+                &unbound_input::CommandId::new(
+                    unbound_input::builtin_commands::ADDRESS_BAR_NEXT_CANDIDATE
+                ),
+            )
+            .handled
+    );
     assert_eq!(state.breadcrumb_dropdown_highlighted, Some(first_orig));
-    assert!(state.handle_key(&desc, KeyChord::character('p').with_ctrl()));
+    assert!(
+        state
+            .handle_command(
+                &desc,
+                &unbound_input::CommandId::new(
+                    unbound_input::builtin_commands::ADDRESS_BAR_PREV_CANDIDATE
+                ),
+            )
+            .handled
+    );
     assert_eq!(state.breadcrumb_dropdown_highlighted, Some(second_orig));
 
     // 模拟外部状态注入越界高亮下标（Some(99)）：ArrowDown 钳位到过滤首项，Enter 亦安全回退至过滤首项。

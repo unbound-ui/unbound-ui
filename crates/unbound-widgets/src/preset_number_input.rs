@@ -143,10 +143,29 @@ impl PresetNumberInputState {
         }
     }
 
-    /// 响应键盘按键：
+    /// 响应统一命令系统的下拉展开/收起命令（`DROPDOWN_OPEN` / `DROPDOWN_CLOSE`）。
+    pub fn handle_command(
+        &mut self,
+        id: &unbound_input::CommandId,
+        desc: &PresetNumberInputDesc,
+    ) -> bool {
+        match id.as_str() {
+            unbound_input::commands::builtin_commands::DROPDOWN_OPEN if !self.popup_open => {
+                self.open_popup(&desc.presets);
+                self.popup_open
+            }
+            unbound_input::commands::builtin_commands::DROPDOWN_CLOSE if self.popup_open => {
+                self.close_popup();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 响应基础键盘导航按键：
     /// - 菜单打开时：`ArrowDown`/`ArrowUp` 循环高亮预设，`Enter` 选中高亮预设，`Escape` 关闭菜单；
-    /// - 菜单关闭时：`ArrowUp`/`ArrowDown` 复用 `NumberInputState::step_by` 微调数值，`Alt+ArrowDown` 打开菜单。
-    pub fn handle_named_key(&mut self, key: &str, alt: bool, desc: &PresetNumberInputDesc) -> bool {
+    /// - 菜单关闭时：`ArrowUp`/`ArrowDown` 复用 `NumberInputState::step_by` 微调数值。
+    pub fn handle_named_key(&mut self, key: &str, _alt: bool, desc: &PresetNumberInputDesc) -> bool {
         if self.popup_open {
             let len = desc.presets.len();
             if len == 0 {
@@ -182,10 +201,6 @@ impl PresetNumberInputState {
             }
         } else {
             match key {
-                "ArrowDown" if alt => {
-                    self.open_popup(&desc.presets);
-                    self.popup_open
-                }
                 "ArrowUp" => self.number.step_by(1, &desc.number),
                 "ArrowDown" => self.number.step_by(-1, &desc.number),
                 _ => false,
@@ -509,6 +524,13 @@ pub fn emit_preset_number_input(
         text_input_mode,
         ..Default::default()
     };
+    if out.focusable {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_text_input(text_input_mode)
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+        );
+    }
 
     if !state.disabled {
         let drop_id = preset_dropdown_node(node);
@@ -654,8 +676,11 @@ mod tests {
         let mut st = PresetNumberInputState::new(60.0);
         assert_eq!(st.matched_preset_index(&desc.presets), Some(1));
 
-        // Alt+ArrowDown 打开菜单并同步到 OverlayStack。
-        assert!(st.handle_named_key("ArrowDown", true, &desc));
+        // DROPDOWN_OPEN 打开菜单并同步到 OverlayStack。
+        assert!(st.handle_command(
+            &unbound_input::CommandId::new(unbound_input::builtin_commands::DROPDOWN_OPEN),
+            &desc,
+        ));
         assert!(st.popup_open);
         assert_eq!(st.highlighted_preset, Some(1));
 
