@@ -1961,7 +1961,7 @@ impl NavigationViewState {
             if cmd == unbound_input::commands::builtin_commands::NAV_CANCEL {
                 return self.cancel_inline_rename(desc);
             }
-            if cmd == unbound_input::commands::builtin_commands::NAV_ACTIVATE {
+            if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
                 return self.commit_inline_rename(desc);
             }
             return false;

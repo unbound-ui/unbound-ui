@@ -20,8 +20,9 @@ use crate::{
     SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSidebarReorderOps,
     SettingsSidebarZone, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
     SidebarContextTarget, SidebarEntry, SidebarReorderOutcome, apply_event, encode_action_key,
-    project_settings_sidebar_for_store, render_settings_view, settings_mirror_rule_expander_key,
-    settings_sidebar_group_key, settings_sidebar_user_sep_key,
+    project_settings_sidebar_for_store, render_settings_view,
+    settings_mirror_rule_expander_key_for_id, settings_sidebar_group_key,
+    settings_sidebar_user_sep_key,
 };
 
 fn build_registry_with_two_footer_items() -> SettingsRegistry {
@@ -624,8 +625,9 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         Some("appearance".to_owned())
     );
 
-    // 2. 镜像规则列表键盘置顶：焦点在第 3 项（idx=2），发射 MirrorRuleReordered { from: 2, to: 0 } 且焦点跟随至新位置 idx=0。
-    rt.focus_node(Some(settings_mirror_rule_expander_key(2)));
+    // 2. 镜像规则列表键盘置顶：焦点在第 3 项（id="m3", idx=2），发射 MirrorRuleReordered { from: 2, to: 0 } 且焦点跟随至稳定 ID 键。
+    let m3_key = settings_mirror_rule_expander_key_for_id("m3");
+    rt.focus_node(Some(m3_key));
     assert!(SettingsSidebarReorderOps::is_reorderable_item_focused(
         rt.context(),
         &settings,
@@ -645,7 +647,7 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         mirror_out,
         SidebarReorderOutcome::Event {
             event: SettingsEvent::MirrorRuleReordered { from: 2, to: 0 },
-            focus_node: Some(settings_mirror_rule_expander_key(0)),
+            focus_node: Some(m3_key),
         }
     );
     if let SidebarReorderOutcome::Event { event, .. } = mirror_out {

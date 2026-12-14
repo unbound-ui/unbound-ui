@@ -34,6 +34,7 @@ use super::module::{SettingsModuleId, SettingsRegistry, SidebarEntry, SidebarPro
 use super::state::SettingsState;
 use super::view::{
     SettingsKeyOutcome, SettingsViewConfig, encode_action_key, settings_mirror_rule_expander_key,
+    settings_mirror_rule_expander_key_for_id,
 };
 
 /// 设置侧边栏主滚动区排序布局的确定性默认 [`PersistKey`]（ADR-0124）。
@@ -999,8 +1000,10 @@ impl SettingsSidebarReorderOps {
                 super::module::BuiltinSettingsModule::Network,
             )
         {
-            for idx in 0..state.network.mirror_rules.len() {
-                if node_key == settings_mirror_rule_expander_key(idx) {
+            for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                if node_key == settings_mirror_rule_expander_key_for_id(&rule.id)
+                    || node_key == settings_mirror_rule_expander_key(idx)
+                {
                     view_state
                         .sidebar_reorder
                         .mirror_drag
@@ -1157,12 +1160,14 @@ impl SettingsSidebarReorderOps {
                     .source_id()
                     .and_then(|s| s.parse::<usize>().ok());
                 let mut hit = None;
-                for idx in 0..state.network.mirror_rules.len() {
-                    let key = settings_mirror_rule_expander_key(idx);
+                for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                    let key_id = settings_mirror_rule_expander_key_for_id(&rule.id);
+                    let key_idx = settings_mirror_rule_expander_key(idx);
                     if let Some(rect) = view_state
                         .sidebar_reorder
                         .last_item_rects
-                        .get(&key)
+                        .get(&key_id)
+                        .or_else(|| view_state.sidebar_reorder.last_item_rects.get(&key_idx))
                         .copied()
                         && !rect.is_empty()
                         && pos.y >= rect.origin.y
@@ -1442,8 +1447,10 @@ impl SettingsSidebarReorderOps {
         {
             let len = state.network.mirror_rules.len();
             if len >= 2 {
-                for idx in 0..len {
-                    if focused == settings_mirror_rule_expander_key(idx) {
+                for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                    let key_id = settings_mirror_rule_expander_key_for_id(&rule.id);
+                    let matched_by_id = focused == key_id;
+                    if matched_by_id || focused == settings_mirror_rule_expander_key(idx) {
                         let to = match direction {
                             ReorderMoveDirection::Up => idx.saturating_sub(1),
                             ReorderMoveDirection::Down => (idx + 1).min(len - 1),
@@ -1451,9 +1458,14 @@ impl SettingsSidebarReorderOps {
                             ReorderMoveDirection::Bottom => len - 1,
                         };
                         if to != idx {
+                            let focus_node = if matched_by_id {
+                                key_id
+                            } else {
+                                settings_mirror_rule_expander_key(to)
+                            };
                             return SidebarReorderOutcome::Event {
                                 event: SettingsEvent::MirrorRuleReordered { from: idx, to },
-                                focus_node: Some(settings_mirror_rule_expander_key(to)),
+                                focus_node: Some(focus_node),
                             };
                         }
                         return SidebarReorderOutcome::Consumed {
@@ -1537,8 +1549,10 @@ impl SettingsSidebarReorderOps {
                 super::module::BuiltinSettingsModule::Network,
             )
         {
-            for idx in 0..state.network.mirror_rules.len() {
-                if focused == settings_mirror_rule_expander_key(idx) {
+            for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                if focused == settings_mirror_rule_expander_key_for_id(&rule.id)
+                    || focused == settings_mirror_rule_expander_key(idx)
+                {
                     return true;
                 }
             }
