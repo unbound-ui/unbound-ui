@@ -102,6 +102,7 @@ pub use dialogs::{
 pub mod avoidance_session;
 mod devtools_host;
 mod devtools_input_host;
+pub use devtools_input_host::{DevToolsOverlayMenuKind, DevToolsOverlaySession};
 pub mod devtools_window;
 mod exploded_host;
 pub mod exploded_view;
@@ -16285,6 +16286,8 @@ pub struct AppRuntime<A: Application> {
     devtools_undocked_focused_rect: Option<Rect>,
     /// 停靠态 DevTools 当前聚焦节点的逻辑矩形（用于宿主窗口 `set_ime_cursor_area`）。
     devtools_docked_focused_rect: Option<Rect>,
+    /// 轻量 DevTools Step 2.5 浮层键盘会话单槽（独立于宿主 `self.overlays` 与 `UiWorld`）。
+    devtools_overlay_session: Option<devtools_input_host::DevToolsOverlaySession>,
     /// 独立 DevTools 窗口最近指针逻辑坐标。
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
@@ -16667,6 +16670,7 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_ime_preedit: String::new(),
             devtools_undocked_focused_rect: None,
             devtools_docked_focused_rect: None,
+            devtools_overlay_session: None,
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,

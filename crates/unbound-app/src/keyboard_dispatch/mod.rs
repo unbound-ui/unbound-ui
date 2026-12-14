@@ -56,6 +56,12 @@ impl<A: Application> AppRuntime<A> {
         self.pressed_key_session
     }
 
+    /// 写入当前窗口的 `PressedKeySession`（供无头键盘测试构造按压会话场景）。
+    pub(crate) fn set_pressed_key_session(&mut self, session: Option<PressedKeySession>) {
+        self.pressed_key_session = session;
+        self.ctx.pressed = self.effective_pressed_node();
+    }
+
     /// 返回当前应对渲染/控件暴露的按压节点键（指针按压优先，其次键盘 `PressedKeySession`）。
     #[must_use]
     pub(crate) fn effective_pressed_node(&self) -> Option<u64> {

@@ -263,6 +263,11 @@ impl<A: Application> KeyboardA11yHarness<A> {
         self.runtime().pressed_key_session()
     }
 
+    /// 注入按压激活会话（用于双态 6 级 `Esc` 退栈阶梯端到端测试）。
+    pub fn set_pressed_key_session(&mut self, session: Option<PressedKeySession>) {
+        self.runtime_mut().set_pressed_key_session(session);
+    }
+
     /// 断言当前聚焦节点与预期一致。
     #[track_caller]
     pub fn assert_focused(&self, expected: Option<u64>) {
@@ -613,6 +618,51 @@ impl<A: Application> KeyboardA11yHarness<A> {
                 let _ = self
                     .runtime_mut()
                     .handle_undocked_devtools_window_event(&up, undocked_viewport);
+            }
+        }
+    }
+
+    /// 向指定模式下的 DevTools 派发文本输入（停靠态走 `runtime.text`，独立窗逐字符走 `KeyInput`）。
+    pub fn send_devtools_text(
+        &mut self,
+        mode: DevToolsHarnessMode,
+        text: &str,
+        undocked_viewport: Vec2,
+    ) {
+        match mode {
+            DevToolsHarnessMode::Docked => {
+                let _ = self.runtime_mut().text(text.to_string());
+            }
+            DevToolsHarnessMode::Undocked => {
+                let mods_evt = unbound_platform::PlatformEvent::ModifiersChanged(
+                    unbound_platform::Modifiers::default(),
+                );
+                let _ = self
+                    .runtime_mut()
+                    .handle_undocked_devtools_window_event(&mods_evt, undocked_viewport);
+                for ch in text.chars() {
+                    let platform_key = unbound_platform::PlatformKey::Character(ch.to_string());
+                    let down = unbound_platform::PlatformEvent::KeyInput {
+                        state: unbound_platform::ButtonState::Pressed,
+                        key: platform_key.clone(),
+                        repeat: false,
+                        scan_code: 0,
+                        physical_key: Some(platform_key.clone()),
+                    };
+                    let up = unbound_platform::PlatformEvent::KeyInput {
+                        state: unbound_platform::ButtonState::Released,
+                        key: platform_key.clone(),
+                        repeat: false,
+                        scan_code: 0,
+                        physical_key: Some(platform_key),
+                    };
+                    let _ = self
+                        .runtime_mut()
+                        .handle_undocked_devtools_window_event(&down, undocked_viewport);
+                    let _ = self
+                        .runtime_mut()
+                        .handle_undocked_devtools_window_event(&up, undocked_viewport);
+                }
             }
         }
     }

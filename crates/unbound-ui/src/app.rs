@@ -2621,7 +2621,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         if self.console_devtools.console_search_focused {
             match key {
                 PlatformKey::Named(name) if name.eq_ignore_ascii_case("Backspace") => {
-                    let mut next = self.console_devtools.console_search_query.clone();
+                    let mut next = self.console_devtools.console_search_query().to_owned();
                     next.pop();
                     self.apply_console_drawer_action(DevToolsAction::SetConsoleSearchQuery(next));
                     return true;
@@ -2635,7 +2635,7 @@ impl<A: UnboundApp> RunnerHost<A> {
                 {
                     let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !filtered.is_empty() {
-                        let mut next = self.console_devtools.console_search_query.clone();
+                        let mut next = self.console_devtools.console_search_query().to_owned();
                         next.push_str(&filtered);
                         self.apply_console_drawer_action(DevToolsAction::SetConsoleSearchQuery(
                             next,
