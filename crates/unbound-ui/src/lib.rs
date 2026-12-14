@@ -236,11 +236,17 @@ pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
+pub use unbound_app::floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
 pub use unbound_app::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
+};
+pub use unbound_app::idle_auto_hide::{
+    DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
+    DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
+    IdleAutoHideSuppressors,
 };
 pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
@@ -259,6 +265,9 @@ pub use unbound_app::{
     step_tree_view_chevron_dirty,
 };
 pub use unbound_widgets::PersistKey;
+pub use unbound_widgets::overlay::{
+    OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
+};
 
 #[cfg(test)]
 mod reexport_tests {
@@ -461,5 +470,25 @@ mod a11y_facade_tests {
         let region = SemanticRegion::new(42, Role::Region, "Preview", crate::Rect::ZERO)
             .with_space(SemanticRegionSpace::Viewport);
         assert_eq!(region.key, 42);
+    }
+
+    #[test]
+    fn facade_reexports_floating_surface_padding_preset_and_motion_contract() {
+        let mut idle = super::IdleAutoHideController::default();
+        let desc = super::FloatingSurfaceDesc::row(super::Vec2::new(24.0, 24.0))
+            .with_padding_preset(super::OverlayPaddingPreset::Compact)
+            .with_motion(super::OverlayMotionKind::Fade)
+            .with_idle_auto_hide(&idle);
+        assert!(desc.is_visible());
+        assert_eq!(desc.padding, super::OverlayPaddingPreset::Compact);
+        assert_eq!(
+            desc.resolved_motion(true).effective_kind,
+            super::OverlayMotionKind::None
+        );
+        assert!(!super::OverlayKind::FloatingChrome.blocks_tooltips());
+        let _ = idle.tick(10.0, super::MotionPolicy::reduced());
+        let hidden_desc = super::FloatingSurfaceDesc::row(super::Vec2::new(24.0, 24.0))
+            .with_idle_auto_hide(&idle);
+        assert!(!hidden_desc.is_visible());
     }
 }

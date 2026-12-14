@@ -1361,9 +1361,10 @@ pub use overlay::{
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
     FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
     OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
-    OverlayLayerKind, OverlayStack, POPUP_GAP, PlacedPopup, Placement, PopupPlacement,
-    TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, nested_hover_bridge_rect,
-    place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
+    OverlayLayerKind, OverlayMotionKind, OverlayPaddingPreset, OverlayStack, POPUP_GAP,
+    PlacedPopup, Placement, PopupPlacement, ResolvedOverlayMotion, TOOLTIP_VIEWPORT_MARGIN,
+    acrylic_surface_primitives, nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup,
+    place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -2166,6 +2167,12 @@ impl OverlaySurface {
             clip_to_bounds: true,
             ..Self::default()
         }
+    }
+
+    /// 创建常驻或半常驻非阻断悬浮面表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    #[must_use]
+    pub fn floating_chrome(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::FloatingChrome, bounds)
     }
 
     /// 创建窗口级常驻非模态浮层表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
@@ -4560,7 +4567,8 @@ impl SceneCollector {
             }
         }
         let z = match kind {
-            crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            crate::overlay::OverlayKind::FloatingChrome
+            | crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {

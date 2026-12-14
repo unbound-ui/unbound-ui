@@ -113,6 +113,7 @@ mod exploded_host;
 pub mod exploded_layers;
 pub mod exploded_view;
 pub mod floating_host;
+pub mod floating_surface;
 pub mod flyout;
 pub mod form;
 pub mod gesture;
@@ -145,11 +146,15 @@ pub use avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
+pub use floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
 pub use flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
+};
+pub use unbound_widgets::overlay::{
+    OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
 pub mod performance;
 pub mod persistence;
@@ -451,32 +456,12 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-/// 非 Portal 全悬浮亚克力浮岛（经 `SurfaceChrome::overlay` 或 `Flyout` 承载）的默认基准绘制深度。
-///
-/// 位于 `ZBand::Flow` 顶部（严格高于常规流控件、画布选框 `950` 与标题栏图元，
-/// 同时严格低于 [`PORTAL_Z_BASE`] `1000`），从而：
-/// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
-///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
-/// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
-/// 3. 子控件叠加后的最高深度对齐 `ZBand::WindowOverlay` 上界（`9_999`），严格低于 `ZBand::POPUP_BASE`（`10_000`），
-///    既避免被 `ZBand::Flow (999)` 误钳制压扁浮岛内部子控件 Z 序，又不遮挡右键菜单与弹层。
-pub const FLOATING_ACRYLIC_Z_BASE: u16 = 960;
-
 pub use unbound_widgets::ZBandOverflowRecord;
 
 /// 解析节点根 `z_base` 对应的 `ZBand` 上界守卫。
-///
-/// `FLOATING_ACRYLIC_Z_BASE`（`960..ZBand::WINDOW_OVERLAY_BASE`）为非 Portal 全悬浮亚克力浮岛通道：
-/// 它刻意低于 [`PORTAL_Z_BASE`]（`1_000`）以维持 `UI_LAYER` 非 Portal 命中语义（不拦截兄弟滚动区与画布滚轮），
-/// 同时其浮岛背板与子控件（`960 + 700..=705`）共享 [`unbound_abi::ZBand::WindowOverlay`] 上界（`9_999`），
-/// 避免被 `Flow (999)` 误钳制压扁内部 Z 序，亦严禁越过 [`unbound_abi::ZBand::POPUP_BASE`]（`10_000`）。
 #[must_use]
 pub(crate) const fn z_band_for_base(z_base: u16) -> unbound_abi::ZBand {
-    if z_base >= FLOATING_ACRYLIC_Z_BASE && z_base < unbound_abi::ZBand::WINDOW_OVERLAY_BASE {
-        unbound_abi::ZBand::WindowOverlay
-    } else {
-        unbound_abi::ZBand::classify(z_base)
-    }
+    unbound_abi::ZBand::classify(z_base)
 }
 
 /// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
@@ -10576,7 +10561,8 @@ impl<'a> ViewBuilder<'a> {
 
         let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
         match kind {
-            unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+            unbound_widgets::overlay::OverlayKind::FloatingChrome
+            | unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
             unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
                 .min(TOPMOST_SUBBAND_MAX),
@@ -10663,7 +10649,8 @@ impl<'a> ViewBuilder<'a> {
                 entry.focus_scope = Some(sid);
                 Some(sid)
             }
-            unbound_widgets::overlay::OverlayKind::Tooltip
+            unbound_widgets::overlay::OverlayKind::FloatingChrome
+            | unbound_widgets::overlay::OverlayKind::Tooltip
             | unbound_widgets::overlay::OverlayKind::Toast => {
                 entry.focus_scope = None;
                 None
@@ -19259,18 +19246,12 @@ impl<A: Application> AppRuntime<A> {
             };
             return entries[menu_idx + 1..]
                 .iter()
-                .any(|e| e.kind != unbound_widgets::overlay::OverlayKind::Tooltip);
+                .any(|e| e.kind.blocks_tooltips());
         }
-        for entry in self.overlays.stack().entries() {
-            if entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip {
-                continue;
-            }
-            if anchor.is_some_and(|a| self.is_key_in_overlay_subtree(a, entry.node)) {
-                continue;
-            }
-            return true;
-        }
-        false
+        self.overlays
+            .has_tooltip_blocking_overlay(anchor, |a, overlay_node| {
+                self.is_key_in_overlay_subtree(a, overlay_node)
+            })
     }
 
     fn has_tooltip_blocking_overlay(&self) -> bool {
@@ -19985,7 +19966,15 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    /// 判断指定节点是否归属于非阻断浮层（`FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`）子树。
+    fn is_node_in_non_blocking_overlay(&self, node: u64) -> bool {
+        self.overlays.stack().entries().iter().any(|entry| {
+            entry.kind.is_non_blocking()
+                && (entry.node == node || self.is_key_in_overlay_subtree(node, entry.node))
+        })
+    }
+
+    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或 `PORTAL_LAYER` 浮层遮挡。
     fn is_scroll_target_blocked_by_overlay(&self, area_id: u64, area_layer: u8, pos: Vec2) -> bool {
         let top_hit_wheel_path = self
             .router
@@ -20004,11 +19993,12 @@ impl<A: Application> AppRuntime<A> {
             return true;
         }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
-        let has_portal_layer =
-            overlay_blocks
-                || self.router.regions().iter().any(|r| {
-                    r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
-                });
+        let has_portal_layer = overlay_blocks
+            || self.router.regions().iter().any(|r| {
+                r.layer == unbound_input::PORTAL_LAYER
+                    && r.bounds.contains_point(pos)
+                    && !self.is_node_in_non_blocking_overlay(r.node)
+            });
         if !has_portal_layer {
             return false;
         }
@@ -22085,11 +22075,12 @@ impl<A: Application> AppRuntime<A> {
         }
         // 若当前存在不透明窗口内容覆盖层或 Portal 遮罩，背景层的滚动区不得越界抢夺滚轮。
         let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
-        let has_portal_layer =
-            overlay_blocks_wheel
-                || self.router.regions().iter().any(|r| {
-                    r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
-                });
+        let has_portal_layer = overlay_blocks_wheel
+            || self.router.regions().iter().any(|r| {
+                r.layer == unbound_input::PORTAL_LAYER
+                    && r.bounds.contains_point(pos)
+                    && !self.is_node_in_non_blocking_overlay(r.node)
+            });
         // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
         // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
         let top_hit_path = if exploded_wheel_resolved {
@@ -29453,21 +29444,28 @@ impl<A: Application> AppRuntime<A> {
                 .is_some_and(|data| data.desc.has(NodeFlags::STOP_POINTER_BUBBLE))
     }
 
-    /// 滚轮通道冒泡边界（浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；不因 `STOP_POINTER_BUBBLE` 阻断父级 `ScrollView`）。
+    /// 滚轮通道冒泡边界（阻断型浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；
+    /// 非阻断悬浮面 `FloatingChrome` / `WindowOverlay` 除非显式声明 `STOP_WHEEL_BUBBLE`，否则不截断兄弟滚动区滚轮）。
     fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
+        let stop_wheel = self
+            .world
+            .get(id)
+            .is_some_and(|data| data.desc.has(NodeFlags::STOP_WHEEL_BUBBLE));
+        if stop_wheel {
+            return true;
+        }
+        if self.overlays.is_non_blocking_overlay(key) {
+            return false;
+        }
         self.is_overlay_or_portal_root(key, id)
-            || self
-                .world
-                .get(id)
-                .is_some_and(|data| data.desc.has(NodeFlags::STOP_WHEEL_BUBBLE))
     }
 
     /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
     fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
-        if self.overlays.stack().contains(key)
-            || self.is_active_context_menu_boundary(key)
-            || self.is_active_select_popup_boundary(key)
-        {
+        if self.is_active_context_menu_boundary(key) || self.is_active_select_popup_boundary(key) {
+            return true;
+        }
+        if self.overlays.stack().contains(key) && !self.overlays.is_non_blocking_overlay(key) {
             return true;
         }
         let id = self
@@ -41478,43 +41476,28 @@ mod tests {
             }
 
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-                let prev_z = core::mem::replace(&mut ui.z_base, FLOATING_ACRYLIC_Z_BASE);
-                let chrome = unbound_widgets::SurfaceChrome::overlay(
-                    Rect::new(24.0, 24.0, 280.0, 120.0),
-                    FLOATING_ACRYLIC_Z_BASE,
-                )
-                .with_node(ISLAND_KEY);
-                ui.push(
-                    ISLAND_KEY,
-                    unbound_widgets::WidgetOutput::default().with_surface(chrome),
-                );
-                ui.container(
-                    0x1222_0010,
-                    RawNodeDesc::container()
-                        .column()
-                        .absolute()
-                        .bounds(24.0, 24.0, 280.0, 120.0)
-                        .gap(8.0),
-                    |island| {
-                        island.button(
-                            ISLAND_BTN_KEY,
-                            unbound_widgets::ButtonDesc::label("Floating Action")
-                                .variant(unbound_widgets::ButtonVariant::Primary),
-                        );
-                        island.text_primary(ISLAND_TEXT_KEY, "Island Caption", 14.0, 500);
-                        if self.inject_overflow_backdrop {
-                            let req = unbound_widgets::BackdropRequest::new(
-                                OVERFLOW_BD_KEY,
-                                Rect::new(24.0, 24.0, 120.0, 48.0),
-                                18.0,
-                            )
-                            .expect("valid backdrop")
-                            .with_z(10_500);
-                            island.request_backdrop(req);
-                        }
-                    },
-                );
-                ui.z_base = prev_z;
+                let desc = FloatingSurfaceDesc::column(Vec2::new(24.0, 24.0))
+                    .with_width(crate::flyout::FlyoutExtent::Fixed(280.0))
+                    .with_height(crate::flyout::FlyoutExtent::Fixed(120.0))
+                    .with_gap(8.0);
+                let _ = ui.floating_surface(ISLAND_KEY, desc, |island| {
+                    island.button(
+                        ISLAND_BTN_KEY,
+                        unbound_widgets::ButtonDesc::label("Floating Action")
+                            .variant(unbound_widgets::ButtonVariant::Primary),
+                    );
+                    island.text_primary(ISLAND_TEXT_KEY, "Island Caption", 14.0, 500);
+                    if self.inject_overflow_backdrop {
+                        let req = unbound_widgets::BackdropRequest::new(
+                            OVERFLOW_BD_KEY,
+                            Rect::new(24.0, 24.0, 120.0, 48.0),
+                            18.0,
+                        )
+                        .expect("valid backdrop")
+                        .with_z(10_500);
+                        island.request_backdrop(req);
+                    }
+                });
             }
         }
 
@@ -41527,22 +41510,21 @@ mod tests {
         rt.set_theme(ThemeKind::Dark);
         rt.frame(1.0 / 60.0);
 
-        // 1. 浮岛背板(960) < 按钮背景(960+703) <= 按钮文字(960+703) < 子文字(960+705) < POPUP_BASE(10_000)，
-        //    绝不被 ZBand::Flow(999) 误钳制压扁内部层级。
+        // 1. FloatingSurface 背板落入 ZBand::WINDOW_OVERLAY_BASE (1_000)，子控件层级保持在 WindowOverlay 带内。
         let island_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == ISLAND_KEY)
-            .expect("floating acrylic island must emit backdrop");
-        assert_eq!(island_bd.z, FLOATING_ACRYLIC_Z_BASE);
+            .expect("floating surface must emit backdrop");
+        assert_eq!(island_bd.z, unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
 
         let btn_span = rt
             .scene()
             .node_spans
             .get(&ISLAND_BTN_KEY)
             .copied()
-            .expect("floating acrylic button must emit primitive span");
+            .expect("floating surface button must emit primitive span");
         let btn_prims = &rt.scene().primitives[btn_span.0 as usize..btn_span.1 as usize];
         let bg_max_z = btn_prims
             .iter()
@@ -41561,7 +41543,7 @@ mod tests {
             .node_spans
             .get(&ISLAND_TEXT_KEY)
             .copied()
-            .expect("floating acrylic text must emit primitive span");
+            .expect("floating surface text must emit primitive span");
         let caption_min_z = rt.scene().primitives[caption_span.0 as usize..caption_span.1 as usize]
             .iter()
             .map(|p| p.depth_u16())
@@ -41573,34 +41555,23 @@ mod tests {
                 && bg_max_z <= btn_text_min_z
                 && btn_text_min_z < caption_min_z
                 && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
-            "floating acrylic child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
+            "floating surface child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
             island_bd.z,
             bg_max_z,
             btn_text_min_z,
             caption_min_z
         );
 
-        // 2. 按钮命中热区保持非 Portal 的 UI_LAYER，不误拦截常规流兄弟滚动区/画布滚轮。
-        let btn_hit = rt
-            .router()
-            .regions()
-            .iter()
-            .find(|r| r.node == ISLAND_BTN_KEY)
-            .expect("floating acrylic button must emit hit region");
-        assert_eq!(
-            btn_hit.layer,
-            unbound_input::UI_LAYER,
-            "FLOATING_ACRYLIC_Z_BASE button hit must remain on non-portal UI_LAYER"
-        );
-
-        // 3. 合法浮岛严禁触发任何 ZBand 越界诊断。
+        // 2. 合法 FloatingSurface 严禁触发任何 ZBand 越界诊断，且在 OverlayManager 中登记为非阻断 FloatingChrome。
+        assert!(rt.overlays().is_non_blocking_overlay(ISLAND_KEY));
+        assert!(!rt.overlays().has_blocking_overlay());
         assert!(
             rt.last_frame_z_band_overflows().is_empty(),
-            "valid FLOATING_ACRYLIC_Z_BASE island must emit zero overflows, got {:?}",
+            "valid floating surface must emit zero overflows, got {:?}",
             rt.last_frame_z_band_overflows()
         );
 
-        // 4. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
+        // 3. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
         //    必须按 WindowOverlay 上界 (9_999) 钳制并记录越界诊断。
         let mut rt_ov = AppRuntime::new(
             FloatingAcrylicBaseApp {
@@ -41621,7 +41592,7 @@ mod tests {
             rt_ov.last_frame_z_band_overflows().iter().any(|r| {
                 r.key == OVERFLOW_BD_KEY
                     && r.band == unbound_abi::ZBand::WindowOverlay
-                    && r.z_base == FLOATING_ACRYLIC_Z_BASE
+                    && r.z_base == unbound_abi::ZBand::WINDOW_OVERLAY_BASE
                     && r.attempted_z == 10_500
                     && r.clamped_z == unbound_abi::ZBand::WINDOW_OVERLAY_MAX
             }),
