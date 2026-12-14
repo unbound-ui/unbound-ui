@@ -47,19 +47,20 @@ pub use unbound_settings::{
     SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
     SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
-    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
-    SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
-    SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-    SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsBadge, SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsKeyOutcome,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
-    SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex,
-    SettingsSearchResultMode, SettingsSidebarSurface, SettingsState, SettingsStrings,
-    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
-    UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, UpdateChannel, UpdateDeltaSummary,
-    UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState,
-    UpdateVerificationLevel, apply_event, apply_settings_to_context,
+    SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT,
+    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+    SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
+    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsBadge, SettingsEvent,
+    SettingsExtensionSlot, SettingsItemMeta, SettingsKeyOutcome, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsSearchResultMode,
+    SettingsSidebarSurface, SettingsSidebarZone, SettingsState, SettingsStrings,
+    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, SidebarEntry, SidebarFooterItem,
+    SidebarProjection, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, UpdateChannel,
+    UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
+    UpdateSettingsState, UpdateVerificationLevel, apply_event, apply_settings_to_context,
     backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key, format_hex_rgb,
     mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card, render_settings_view,
     render_theme_preview_card_selector, sanitize_backdrop_strength, sanitize_release_notes_groups,
@@ -248,5 +249,382 @@ mod tests {
             BackdropPreference::Acrylic
         );
         assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn declarative_settings_sidebar_projects_three_zones_footer_and_independent_scroll() {
+        use unbound_app::{
+            AppContext, AppEvent, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
+            ViewBuilder, mix_key,
+        };
+        use unbound_icons::FluentIcon;
+        use unbound_settings::{
+            BuiltinSettingsModule, LocalizedText, NoopSettingsHooks, SettingsEvent,
+            SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSidebarZone,
+            SettingsViewConfig, SettingsViewState, encode_action_key, render_settings_view,
+        };
+        use unbound_theme::typography;
+
+        const ROOT_KEY: u64 = 0x5E77_1637;
+        const KIND_NAV_MODULE: u16 = 0x0001;
+
+        struct SettingsFacadeTestApp {
+            registry: SettingsRegistry,
+        }
+
+        impl Application for SettingsFacadeTestApp {
+            type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                (
+                    SettingsState::default(),
+                    SettingsViewState::new(),
+                    self.registry.clone(),
+                )
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event
+                    && let Some(ev) = ctx.take_action::<SettingsEvent>(node)
+                {
+                    if let SettingsEvent::ModuleNavigated { module_id, .. } = &ev {
+                        state.1.active_module = module_id.clone();
+                    }
+                    super::apply_event(&mut state.0, &ev);
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::new(super::Locale::EnUs);
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+            }
+        }
+
+        // 先验证默认注册表（Footer 为空）时不渲染底部分隔线与置底容器（零高度）。
+        let empty_footer_reg = SettingsRegistry::with_default_modules();
+        let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
+        let footer_divider_key = mix_key(sidebar_key, 0x30);
+        let footer_container_key = mix_key(sidebar_key, 0x31);
+        let mut default_harness = KeyboardA11yHarness::new(
+            SettingsFacadeTestApp {
+                registry: empty_footer_reg,
+            },
+            1280,
+            720,
+        );
+        let _ = default_harness.settle_frame();
+        assert!(
+            default_harness
+                .runtime()
+                .widget_rect(footer_divider_key)
+                .is_none(),
+            "Footer divider must not render when footer is empty"
+        );
+        assert!(
+            default_harness
+                .runtime()
+                .widget_rect(footer_container_key)
+                .is_none(),
+            "Footer container must not render when footer is empty"
+        );
+
+        // 再验证三段式分区（Experience -> Separator -> App Header/Items -> Separator -> System）与固定底栏。
+        let mut reg = SettingsRegistry::with_default_modules();
+        reg.register_app_group(
+            LocalizedText::new("Workspace"),
+            vec![
+                SettingsModuleDescriptor::new(
+                    "shortcuts",
+                    LocalizedText::new("Shortcuts"),
+                    LocalizedText::new("Keyboard shortcuts"),
+                    FluentIcon::Keyboard,
+                ),
+                SettingsModuleDescriptor::new(
+                    "plugins",
+                    LocalizedText::new("Plugins"),
+                    LocalizedText::new("Extension modules"),
+                    FluentIcon::Settings,
+                ),
+            ],
+        );
+        reg.register_footer_module(SettingsModuleDescriptor::new(
+            "about",
+            LocalizedText::new("About"),
+            LocalizedText::new("Version info"),
+            FluentIcon::Info,
+        ));
+        let projection = reg.project_sidebar(super::Locale::EnUs);
+        assert_eq!(projection.footer_items.len(), 1);
+        assert!(
+            projection
+                .entries
+                .iter()
+                .any(|e| matches!(e, super::SidebarEntry::Header { .. })),
+            "Projection should contain App group header"
+        );
+        let _ = SettingsSidebarZone::System;
+        assert!(
+            projection.entries.iter().any(|e| matches!(
+                e,
+                super::SidebarEntry::Item {
+                    module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
+                    ..
+                }
+            )),
+            "Projection should contain System zone modules"
+        );
+
+        // 在矮窗（1280x360）下验证几何对齐、固定底栏与侧栏独立滚轮滚动。
+        let mut h = KeyboardA11yHarness::new(SettingsFacadeTestApp { registry: reg }, 1280, 360);
+        let _ = h.settle_frame();
+
+        let sidebar_rect = h
+            .runtime()
+            .widget_rect(sidebar_key)
+            .expect("sidebar root rect");
+        let expected_left_x =
+            sidebar_rect.origin.x + typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
+
+        // Experience(5 项) 后索引 5 为 Separator，索引 6 为 App Header，索引 7/8 为 App Items。
+        let sep_rect = h
+            .runtime()
+            .widget_rect(mix_key(sidebar_key, 0x5e9a_0000 ^ 5))
+            .expect("Separator rect");
+        let hdr_rect = h
+            .runtime()
+            .widget_rect(mix_key(sidebar_key, 0x9100_0000 ^ 6))
+            .expect("Header rect");
+        let exp_first_rect = h
+            .runtime()
+            .widget_rect(encode_action_key(KIND_NAV_MODULE, 0))
+            .expect("first nav item rect");
+        let exp_second_rect = h
+            .runtime()
+            .widget_rect(encode_action_key(KIND_NAV_MODULE, 1))
+            .expect("second nav item rect");
+
+        assert!(
+            (sep_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT).abs() < 0.5
+        );
+        assert!(
+            (hdr_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT).abs()
+                < 0.5
+        );
+        assert!((exp_first_rect.size.y - 36.0).abs() < 0.5);
+        assert!(((exp_second_rect.origin.y - exp_first_rect.origin.y) - 40.0).abs() < 0.5);
+        assert!((sep_rect.origin.x - expected_left_x).abs() < 0.5);
+        assert!((hdr_rect.origin.x - expected_left_x).abs() < 0.5);
+        assert!((exp_first_rect.origin.x - expected_left_x).abs() < 0.5);
+
+        let footer_div_rect = h
+            .runtime()
+            .widget_rect(footer_divider_key)
+            .expect("footer divider rect");
+        let footer_rect_before = h
+            .runtime()
+            .widget_rect(footer_container_key)
+            .expect("footer container rect");
+        assert!(footer_div_rect.size.y >= 0.5);
+        assert!(
+            footer_rect_before.origin.y > exp_second_rect.origin.y,
+            "Footer must be pinned below the primary nav scroll viewport"
+        );
+
+        let nav_scroll_id = h.state().1.nav_scroll.id;
+        let scroll_max = h.runtime().context().scroll_max_offset(nav_scroll_id);
+        assert!(
+            scroll_max.y > 0.0,
+            "Short window sidebar must produce vertical scroll overflow, got {scroll_max:?}"
+        );
+
+        // 触发侧栏独立滚轮滚动，确认主列表向下滚动触达 System 末尾项 Updates，同时 Footer 保持静止。
+        let updates_idx = h
+            .state()
+            .2
+            .modules()
+            .iter()
+            .position(|m| m.id == SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
+            .expect("Updates module index");
+        let updates_key = encode_action_key(KIND_NAV_MODULE, updates_idx as u32);
+        let updates_rect_before = h
+            .runtime()
+            .widget_rect(updates_key)
+            .expect("Updates item rect before scroll");
+
+        let scroll_pos = Vec2::new(
+            sidebar_rect.origin.x + sidebar_rect.size.x * 0.5,
+            exp_second_rect.origin.y + 10.0,
+        );
+        let _ = h.runtime_mut().wheel(scroll_pos, Vec2::new(0.0, -8.0));
+        let _ = h.settle_frame();
+
+        let offset_after = h.runtime().context().scroll_offset(nav_scroll_id);
+        assert!(
+            offset_after.y > 0.0,
+            "Independent sidebar wheel must scroll NAV_SCROLL_PERSIST_KEY downward, got {offset_after:?}"
+        );
+        let clicked_updates_y =
+            updates_rect_before.origin.y - offset_after.y + updates_rect_before.size.y * 0.5;
+        assert!(
+            clicked_updates_y < footer_div_rect.origin.y,
+            "Scrolled Updates item must sit above footer divider"
+        );
+        let _ = h.click(Vec2::new(
+            updates_rect_before.origin.x + updates_rect_before.size.x * 0.5,
+            clicked_updates_y,
+        ));
+        let _ = h.settle_frame();
+        assert_eq!(
+            h.state().1.active_module,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates)
+        );
+        let footer_rect_after = h
+            .runtime()
+            .widget_rect(footer_container_key)
+            .expect("footer container rect after scroll");
+        assert!(
+            (footer_rect_after.origin.y - footer_rect_before.origin.y).abs() < 0.5,
+            "Pinned footer must not scroll with the primary nav list"
+        );
+    }
+
+    #[test]
+    fn declarative_settings_sidebar_keyboard_and_click_decode_kind_nav_module_1_to_1() {
+        use unbound_app::{
+            AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome,
+            KeyboardA11yHarness, Modifiers, ViewBuilder,
+        };
+        use unbound_icons::FluentIcon;
+        use unbound_settings::{
+            BuiltinSettingsModule, LocalizedText, NoopSettingsHooks, SettingsActionDecoder,
+            SettingsEvent, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+            SettingsViewConfig, SettingsViewState, encode_action_key, render_settings_view,
+        };
+
+        const ROOT_KEY: u64 = 0x5E77_1638;
+        const KIND_NAV_MODULE: u16 = 0x0001;
+
+        struct NavFacadeApp {
+            registry: SettingsRegistry,
+        }
+
+        impl Application for NavFacadeApp {
+            type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                (
+                    SettingsState::default(),
+                    SettingsViewState::new(),
+                    self.registry.clone(),
+                )
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event
+                    && let Some(ev) = ctx.take_action::<SettingsEvent>(node)
+                {
+                    if let SettingsEvent::ModuleNavigated { module_id, .. } = &ev {
+                        state.1.active_module = module_id.clone();
+                    }
+                    super::apply_event(&mut state.0, &ev);
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::new(super::Locale::EnUs);
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+            }
+        }
+
+        let mut reg = SettingsRegistry::with_default_modules();
+        reg.register_app_group(
+            LocalizedText::new("Workspace"),
+            vec![SettingsModuleDescriptor::new(
+                "shortcuts",
+                LocalizedText::new("Shortcuts"),
+                LocalizedText::new("Keyboard shortcuts"),
+                FluentIcon::Keyboard,
+            )],
+        );
+        reg.register_footer_module(SettingsModuleDescriptor::new(
+            "about",
+            LocalizedText::new("About"),
+            LocalizedText::new("Version info"),
+            FluentIcon::Info,
+        ));
+
+        let mut h = KeyboardA11yHarness::new(NavFacadeApp { registry: reg }, 1280, 900);
+        let _ = h.settle_frame();
+
+        let motion_key = encode_action_key(KIND_NAV_MODULE, 4);
+        let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 5);
+        let network_key = encode_action_key(KIND_NAV_MODULE, 6);
+        let updates_idx = h
+            .state()
+            .2
+            .modules()
+            .iter()
+            .position(|m| m.id == SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
+            .expect("Updates module index");
+        let updates_key = encode_action_key(KIND_NAV_MODULE, updates_idx as u32);
+
+        // 键盘 ArrowDown / ArrowUp 跳过 Separator 与 Header。
+        h.runtime_mut().focus_node(Some(motion_key));
+        let _ = h.settle_frame();
+        let bare = Modifiers::default();
+        let _ = h.key_down(AppKey::Down, bare);
+        let _ = h.key_up(AppKey::Down, bare);
+        let _ = h.settle_frame();
+        assert_eq!(h.focused(), Some(shortcuts_key));
+
+        let _ = h.key_down(AppKey::Down, bare);
+        let _ = h.key_up(AppKey::Down, bare);
+        let _ = h.settle_frame();
+        assert_eq!(h.focused(), Some(network_key));
+
+        let _ = h.key_down(AppKey::Up, bare);
+        let _ = h.key_up(AppKey::Up, bare);
+        let _ = h.settle_frame();
+        assert_eq!(h.focused(), Some(shortcuts_key));
+
+        // 验证 KIND_NAV_MODULE 1:1 解码与点击激活。
+        let mut vs_for_decode = h.state().1.clone();
+        let decoded = SettingsActionDecoder::decode(
+            updates_key,
+            &h.state().0,
+            &mut vs_for_decode,
+            &h.state().2,
+        );
+        assert_eq!(
+            decoded,
+            Some(SettingsEvent::ModuleNavigated {
+                module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
+                subpage_id: None,
+            })
+        );
+        let _ = h.click_node(updates_key);
+        let _ = h.settle_frame();
+        assert_eq!(
+            h.state().1.active_module,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates)
+        );
     }
 }
