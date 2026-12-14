@@ -14,11 +14,14 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::AppKey;
 use crate::telemetry::DEFAULT_RAM_SAMPLE_INTERVAL_MS;
+use unbound_devtools::FocusPayload;
 use unbound_gpu::{FrameStats, FrameTiming, GpuMemoryWatermark, TlsfTopologySnapshot};
+use unbound_input::{FocusId, ScopeId};
 use unbound_widgets::{
-    CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP, GpuStageTiming,
-    PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorCorner,
-    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+    CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP,
+    FocusVisualSpec, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, WidgetOutput,
 };
 
 pub use unbound_widgets::{
@@ -32,6 +35,57 @@ pub const IDLE_WAKE_THRESHOLD_MS: f32 = 250.0;
 pub const DISPLAY_THROTTLE_MS: f64 = 150.0;
 /// 窗口级托管浮动性能监测器的稳定节点键。
 pub const MANAGED_PERF_MONITOR_KEY: u64 = 0x554E_4250_4552_464D;
+/// 窗口级托管浮动性能监测器的独立地标焦点作用域标识（`is_landmark = true`）。
+pub const PERF_MONITOR_FOCUS_SCOPE_ID: ScopeId = ScopeId::from_raw(MANAGED_PERF_MONITOR_KEY);
+
+/// 判断给定焦点标识是否属于 `F9` 托管性能监测器浮层内的可聚焦控制项。
+#[must_use]
+pub const fn is_perf_monitor_focus_id(id: FocusId) -> bool {
+    unbound_widgets::performance_monitor::is_performance_monitor_focus_key(
+        MANAGED_PERF_MONITOR_KEY,
+        id.raw(),
+    )
+}
+
+/// 基于 `PerformanceMonitor` 纯发射输出构建无头 [`FocusPayload`]（遵循 ADR-0087）。
+///
+/// 严守动态入环契约：
+/// - `click_through == true` 时返回空 [`FocusPayload`]（零焦点作用域、零焦点节点、零焦点环视觉）；
+/// - `!click_through` 时透传 `focus_emits` 并为全部可见交互子控件登记双层 `FocusVisualSpec`。
+pub(crate) fn build_perf_monitor_focus_payload(
+    out: &WidgetOutput,
+    mode: PerformanceMonitorMode,
+    click_through: bool,
+) -> FocusPayload {
+    let mut payload = FocusPayload::new();
+    if click_through {
+        return payload;
+    }
+    payload.focus_emits.extend(out.focus_emits.iter().copied());
+    match mode {
+        PerformanceMonitorMode::Compact => {
+            if let Some(ref hit) = out.hit
+                && is_perf_monitor_focus_id(FocusId::new(hit.node))
+            {
+                let radius = (hit.bounds.size.y * 0.5).min(16.0);
+                payload.push_visual(
+                    FocusId::new(hit.node),
+                    FocusVisualSpec::standard(hit.bounds, radius),
+                    None,
+                );
+            }
+        }
+        PerformanceMonitorMode::Standard | PerformanceMonitorMode::Expanded => {
+            for sub in &out.sub_hits {
+                let fid = FocusId::new(sub.node);
+                if is_perf_monitor_focus_id(fid) {
+                    payload.push_visual(fid, FocusVisualSpec::standard(sub.bounds, 4.0), None);
+                }
+            }
+        }
+    }
+    payload
+}
 /// 单次录制会话保留的最大帧样本上限（约 60 FPS 下 2 分钟），防止长时录制无限膨胀。
 pub const MAX_RECORDING_SAMPLES: usize = 7200;
 /// 单次录制会话保留的最大掉帧尖峰记录上限。
@@ -743,13 +797,18 @@ impl PerformanceCollector {
         false
     }
 
-    /// 处理托管浮层子部件点击（折叠/展开、切换曲线指标）；命中返回 `true`。
-    pub fn handle_click(&mut self, clicked_key: u64) -> bool {
+    /// 处理托管浮层子部件激活并返回完整语义动作（折叠/展开、暂停、停靠角、指标切换与复制摘要）。
+    pub fn handle_action(&mut self, clicked_key: u64) -> PerformanceMonitorAction {
         if !self.monitor_state.visible {
-            return false;
+            return PerformanceMonitorAction::None;
         }
         self.monitor_state
-            .handle_click(MANAGED_PERF_MONITOR_KEY, clicked_key)
+            .handle_action(MANAGED_PERF_MONITOR_KEY, clicked_key)
+    }
+
+    /// 处理托管浮层子部件点击（折叠/展开、切换曲线指标）；命中返回 `true`。
+    pub fn handle_click(&mut self, clicked_key: u64) -> bool {
+        self.handle_action(clicked_key) != PerformanceMonitorAction::None
     }
 
     /// 检查当前是否已进入按需重绘空闲静止状态（不改动上次有效工作耗时）。

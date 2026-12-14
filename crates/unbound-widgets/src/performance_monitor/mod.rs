@@ -14,17 +14,22 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPayload;
 use unbound_gpu::{FrameTiming, GpuMemoryWatermark, GpuPrimitiveInstance};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{
+    ActivationPolicy, CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation,
+    RovingPolicy, ScopeId, TabNavigationMode,
+};
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::overlay::{
-    acrylic_surface_primitives, AcrylicPreset, BackdropRequest, ACRYLIC_OVERLAY_RADIUS,
-    ACRYLIC_OVERLAY_SHADOW,
+    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest,
+    acrylic_surface_primitives,
 };
-use crate::primitive::{curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface};
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::primitive::{
+    curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
+};
+use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 pub mod status_bar_item;
 pub mod telemetry_types;
@@ -103,6 +108,36 @@ pub const fn copy_button_key(node: u64) -> u64 {
 #[must_use]
 pub const fn metric_tab_key(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (METRIC_TAB_KEY_BASE + index as u64)
+}
+
+/// 判断给定节点键是否属于以 `node` 为根的 `PerformanceMonitor` 可聚焦子控件。
+#[must_use]
+pub const fn is_performance_monitor_focus_key(node: u64, key: u64) -> bool {
+    key == toggle_button_key(node)
+        || key == metric_button_key(node)
+        || key == pause_button_key(node)
+        || key == corner_button_key(node)
+        || key == expand_button_key(node)
+        || key == copy_button_key(node)
+        || key == metric_tab_key(node, 0)
+        || key == metric_tab_key(node, 1)
+        || key == metric_tab_key(node, 2)
+        || key == metric_tab_key(node, 3)
+}
+
+/// 构造 `PerformanceMonitor` 独立的地标漫游焦点作用域（`is_landmark = true` + 单停点 `Roving`）。
+#[must_use]
+const fn perf_monitor_focus_scope(node: u64) -> FocusScope {
+    FocusScope::new(ScopeId::from_raw(node))
+        .with_landmark(true)
+        .with_navigation(TabNavigationMode::Once)
+        .with_roving(RovingPolicy::linear(RovingOrientation::Both, true))
+}
+
+/// 构造 `PerformanceMonitor` 内部标准按钮/分段标签的焦点节点。
+#[must_use]
+const fn perf_monitor_button_focus_node(key: u64) -> FocusNode {
+    FocusNode::new(FocusId::new(key)).with_activation(ActivationPolicy::Button)
 }
 
 /// 单帧 CPU 分阶段耗时（毫秒）。
@@ -1168,14 +1203,19 @@ fn emit_compact<T>(
     );
 
     if !desc.click_through {
+        let toggle_key = toggle_button_key(node);
         out.hit = Some(
-            HitRegion::new(toggle_button_key(node), LAYER, u32::from(z), rect)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(toggle_key, LAYER, u32::from(z), rect).with_cursor(CursorKind::Pointer),
         );
         out.sub_a11y.push((
-            toggle_button_key(node),
+            toggle_key,
             A11yNode::new(Role::Button, "Expand performance monitor", rect),
         ));
+        out.focus_emits
+            .push(FocusEmit::BeginScope(perf_monitor_focus_scope(node)));
+        out.focus_emits
+            .push(FocusEmit::Node(perf_monitor_button_focus_node(toggle_key)));
+        out.focus_emits.push(FocusEmit::EndScope);
     }
 }
 
@@ -1231,7 +1271,8 @@ fn emit_standard<T>(
         btn_w,
         btn_h,
     );
-    let pause_rect = Rect::new(corner_rect.origin.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
+    let copy_rect = Rect::new(corner_rect.origin.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
+    let pause_rect = Rect::new(copy_rect.origin.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
 
     let status_label = if desc.paused {
         "PAUSED".to_owned()
@@ -1253,9 +1294,10 @@ fn emit_standard<T>(
         z + 2,
     );
 
-    // 绘制四个工具按钮底板与解析矢量图标
+    // 绘制五个工具按钮底板与解析矢量图标（Pause / Copy / Corner / Collapse / Expand）
     for (btn_rect, active) in [
         (pause_rect, desc.paused),
+        (copy_rect, false),
         (corner_rect, false),
         (collapse_rect, false),
         (expand_rect, false),
@@ -1333,6 +1375,28 @@ fn emit_standard<T>(
             &mut out.payloads,
         );
     }
+
+    // Copy 图标（双层重叠卡片）
+    let kcx = copy_rect.center().x;
+    let kcy = copy_rect.center().y;
+    out.primitives.push(outlined(
+        Rect::new(kcx - 3.5, kcy - 2.0, 5.5, 6.0),
+        1.0,
+        Token::NONE,
+        Token::TEXT_PRIMARY,
+        1.1,
+        0.0,
+        z + 3,
+    ));
+    out.primitives.push(outlined(
+        Rect::new(kcx - 1.5, kcy - 4.0, 5.5, 6.0),
+        1.0,
+        Token::SURFACE_RAISED,
+        Token::TEXT_PRIMARY,
+        1.1,
+        0.0,
+        z + 3,
+    ));
 
     // Corner Snap 图标（角落折角）
     let ccx = corner_rect.center().x;
@@ -1645,9 +1709,11 @@ fn emit_standard<T>(
         );
     }
 
-    // 6. 交互热区与无障碍节点
+    // 6. 交互热区、无障碍节点与动态焦点作用域（仅 `!click_through` 发射）
     if !desc.click_through {
         out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
+        out.focus_emits
+            .push(FocusEmit::BeginScope(perf_monitor_focus_scope(node)));
         for (key, r, label) in [
             (
                 pause_button_key(node),
@@ -1657,6 +1723,11 @@ fn emit_standard<T>(
                 } else {
                     "Pause performance monitor"
                 },
+            ),
+            (
+                copy_button_key(node),
+                copy_rect,
+                "Copy performance snapshot",
             ),
             (
                 corner_button_key(node),
@@ -1679,6 +1750,8 @@ fn emit_standard<T>(
             );
             out.sub_a11y
                 .push((key, A11yNode::new(Role::Button, label, r)));
+            out.focus_emits
+                .push(FocusEmit::Node(perf_monitor_button_focus_node(key)));
         }
         for (idx, &metric) in PerformanceChartMetric::ALL.iter().enumerate() {
             let key = metric_tab_key(node, idx);
@@ -1690,7 +1763,10 @@ fn emit_standard<T>(
                 key,
                 A11yNode::new(Role::Tab, format!("Show {} chart", metric.label()), r),
             ));
+            out.focus_emits
+                .push(FocusEmit::Node(perf_monitor_button_focus_node(key)));
         }
+        out.focus_emits.push(FocusEmit::EndScope);
     }
 }
 
@@ -2128,35 +2204,34 @@ fn emit_expanded<T>(
 
     if !desc.click_through {
         out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
-        out.sub_hits.push(
-            HitRegion::new(
-                metric_button_key(node),
-                LAYER,
-                u32::from(z + 3),
-                metric_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        out.sub_a11y.push((
-            metric_button_key(node),
-            A11yNode::new(Role::Button, "Switch chart metric", metric_rect),
-        ));
-        out.sub_hits.push(
-            HitRegion::new(pause_button_key(node), LAYER, u32::from(z + 3), pause_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        out.sub_a11y.push((
-            pause_button_key(node),
-            A11yNode::new(Role::Button, "Freeze performance monitor", pause_rect),
-        ));
-        out.sub_hits.push(
-            HitRegion::new(copy_button_key(node), LAYER, u32::from(z + 3), copy_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        out.sub_a11y.push((
-            copy_button_key(node),
-            A11yNode::new(Role::Button, "Copy performance snapshot", copy_rect),
-        ));
+        out.focus_emits
+            .push(FocusEmit::BeginScope(perf_monitor_focus_scope(node)));
+        for (key, r, label) in [
+            (metric_button_key(node), metric_rect, "Switch chart metric"),
+            (
+                pause_button_key(node),
+                pause_rect,
+                if desc.paused {
+                    "Resume performance monitor"
+                } else {
+                    "Freeze performance monitor"
+                },
+            ),
+            (
+                copy_button_key(node),
+                copy_rect,
+                "Copy performance snapshot",
+            ),
+        ] {
+            out.sub_hits.push(
+                HitRegion::new(key, LAYER, u32::from(z + 3), r).with_cursor(CursorKind::Pointer),
+            );
+            out.sub_a11y
+                .push((key, A11yNode::new(Role::Button, label, r)));
+            out.focus_emits
+                .push(FocusEmit::Node(perf_monitor_button_focus_node(key)));
+        }
+        out.focus_emits.push(FocusEmit::EndScope);
     }
 }
 
@@ -2390,18 +2465,23 @@ mod tests {
             snap.clone(),
         )
         .with_click_through(true);
+        assert!(!out_c.focus_emits.is_empty());
+
         let out_s = emit_performance_monitor(11, &standard, ControlState::default());
         assert!(out_s.hit.is_none());
         assert!(out_s.sub_hits.is_empty());
+        assert!(out_s.focus_emits.is_empty());
 
         let expanded = PerformanceMonitorDesc::embedded(Rect::new(0.0, 0.0, 640.0, 320.0), snap);
         let out_e = emit_performance_monitor(12, &expanded, ControlState::default());
         assert!(!out_e.primitives.is_empty());
         assert!(expanded.backdrop_request(12).is_none());
-        assert!(out_e
-            .sub_hits
-            .iter()
-            .any(|h| h.node == metric_button_key(12)));
+        assert!(
+            out_e
+                .sub_hits
+                .iter()
+                .any(|h| h.node == metric_button_key(12))
+        );
     }
 
     #[test]

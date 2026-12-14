@@ -316,9 +316,9 @@ pub use overlay_manager::OverlayManager;
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
     MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,
-    PerformanceBaselineSample, PerformanceCollector, PerformanceDiffReport, PerformanceMetricDelta,
-    PerformanceRecordingSummary, TelemetryConsumer, TelemetryConsumers, TelemetryMode,
-    compute_performance_diff,
+    PERF_MONITOR_FOCUS_SCOPE_ID, PerformanceBaselineSample, PerformanceCollector,
+    PerformanceDiffReport, PerformanceMetricDelta, PerformanceRecordingSummary, TelemetryConsumer,
+    TelemetryConsumers, TelemetryMode, compute_performance_diff, is_perf_monitor_focus_id,
 };
 pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
@@ -16392,6 +16392,8 @@ pub struct AppRuntime<A: Application> {
     devtools_docked_focused_rect: Option<Rect>,
     /// 轻量 DevTools Step 2.5 浮层键盘会话单槽（独立于宿主 `self.overlays` 与 `UiWorld`）。
     devtools_overlay_session: Option<devtools_input_host::DevToolsOverlaySession>,
+    /// 焦点进入 `F9` 独立性能监测器浮层前的宿主焦点归还槽位（按 `Esc` 时归还且不关闭浮层）。
+    perf_monitor_return_focus: Option<unbound_input::FocusId>,
     /// 独立 DevTools 窗口最近指针逻辑坐标。
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
@@ -16782,6 +16784,7 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_focused_rect: None,
             devtools_docked_focused_rect: None,
             devtools_overlay_session: None,
+            perf_monitor_return_focus: None,
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
@@ -18402,17 +18405,91 @@ impl<A: Application> AppRuntime<A> {
         }
         if let Some(vis) = self.ctx.pending_perf_visible.take() {
             self.performance.set_visible(vis);
+            if !vis && self.focus.focused().is_some_and(is_perf_monitor_focus_id) {
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
         }
         if let Some(corner) = self.ctx.pending_perf_corner.take() {
             self.performance.set_corner(corner);
         }
         if let Some(ct) = self.ctx.pending_perf_click_through.take() {
             self.performance.click_through = ct;
+            if ct && self.focus.focused().is_some_and(is_perf_monitor_focus_id) {
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
         }
         if let Some(hotkey) = self.ctx.pending_perf_hotkey.take() {
             self.performance.set_hotkey(hotkey);
         }
         self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
+    }
+
+    /// 记录焦点切入 `F9` 独立性能监测器浮层前的宿主焦点归还槽位。
+    pub(crate) fn record_perf_monitor_return_focus(
+        &mut self,
+        from: Option<unbound_input::FocusId>,
+        to: Option<unbound_input::FocusId>,
+    ) {
+        if to.is_some_and(is_perf_monitor_focus_id)
+            && from.is_none_or(|id| !is_perf_monitor_focus_id(id))
+        {
+            self.perf_monitor_return_focus = from;
+        }
+    }
+
+    /// 执行 `F9` 独立性能监测器控制项激活（含紧凑/展开、暂停/继续、切换指标、切换停靠角与复制摘要）。
+    pub(crate) fn handle_perf_monitor_control_action(
+        &mut self,
+        target_key: u64,
+    ) -> Option<DirtyFlags> {
+        if !self.performance.managed_overlay
+            || !self.performance.is_overlay_visible()
+            || self.performance.click_through
+        {
+            return None;
+        }
+        match self.performance.handle_action(target_key) {
+            unbound_widgets::PerformanceMonitorAction::None => None,
+            unbound_widgets::PerformanceMonitorAction::CopySnapshot => {
+                let summary = self.performance.snapshot().format_summary();
+                self.ctx.clipboard_set(&summary);
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                Some(DirtyFlags::PAINT)
+            }
+            unbound_widgets::PerformanceMonitorAction::ModeChanged(_)
+            | unbound_widgets::PerformanceMonitorAction::MetricChanged(_)
+            | unbound_widgets::PerformanceMonitorAction::CornerChanged(_)
+            | unbound_widgets::PerformanceMonitorAction::PausedChanged(_) => {
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                Some(DirtyFlags::PAINT)
+            }
+        }
+    }
+
+    /// 将焦点从 `F9` 独立性能监测器浮层归还至先前的宿主焦点（保持浮层可见状态不变）。
+    pub(crate) fn restore_perf_monitor_return_focus(&mut self, cause: FocusCause) -> bool {
+        let return_target = self.perf_monitor_return_focus.take();
+        if let Some(prev) = return_target
+            && !is_perf_monitor_focus_id(prev)
+            && self.collector.focus_tree().is_focusable(prev)
+            && self
+                .focus
+                .is_allowed_by_trap(self.collector.focus_tree(), prev)
+        {
+            let _ = self
+                .focus
+                .request_focus_in_tree(self.collector.focus_tree(), prev, cause);
+        } else {
+            let _ = self.focus.blur();
+        }
+        self.sync_focus_context();
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        true
     }
 
     /// 开启或关闭每帧无头检查器通道。
@@ -20147,6 +20224,12 @@ impl<A: Application> AppRuntime<A> {
         &self.focus
     }
 
+    /// 获取最近一帧采集的焦点树快照，供外壳与自动化门禁检查 `FocusScope` 拓扑。
+    #[must_use]
+    pub fn focus_tree(&self) -> &unbound_input::FocusTree {
+        self.collector.focus_tree()
+    }
+
     /// 不经过事件直接聚焦节点（或失焦）。
     ///
     /// host 将其用于窗口激活状态变更；测试用它复现运行时指针策略会解析出的焦点。
@@ -20710,11 +20793,22 @@ impl<A: Application> AppRuntime<A> {
             && self.performance.is_overlay_visible()
             && !self.performance.click_through
         {
-            if let Some(hit) = self.router.pick(pos) {
-                if self.performance.handle_click(hit.node) {
-                    self.force_rebuild = true;
-                    self.dirty |= DirtyFlags::PAINT;
-                    return DirtyFlags::PAINT;
+            if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
+                let fid = FocusId::new(hit_node);
+                if is_perf_monitor_focus_id(fid) {
+                    let prev_focus = self.focus.focused();
+                    self.record_perf_monitor_return_focus(prev_focus, Some(fid));
+                    if self.collector.focus_tree().is_focusable(fid) {
+                        let _ = self.focus.request_focus_in_tree(
+                            self.collector.focus_tree(),
+                            fid,
+                            FocusCause::Pointer,
+                        );
+                        self.sync_focus_context();
+                    }
+                }
+                if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
+                    return perf_dirty;
                 }
             }
         }
@@ -24804,6 +24898,7 @@ impl<A: Application> AppRuntime<A> {
                 self.performance.snapshot().clone(),
             )
             .with_metric(self.performance.monitor_state.metric)
+            .with_paused(self.performance.monitor_state.paused)
             .with_click_through(self.performance.click_through);
             if self.ctx.theme == ThemeKind::HighContrast {
                 desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
@@ -24824,6 +24919,11 @@ impl<A: Application> AppRuntime<A> {
                     text_ctx.shape_line(text, r, size, weight, align_x, align_y)
                 },
             );
+            let perf_focus_payload = crate::performance::build_perf_monitor_focus_payload(
+                &out,
+                self.performance.monitor_state.mode,
+                self.performance.click_through,
+            );
             if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
                 self.backdrops.push(req);
             }
@@ -24836,11 +24936,25 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.collector.primitives.push(prim);
             }
-            if let Some(hit) = out.hit {
+            if let Some(mut hit) = out.hit {
+                hit.layer = unbound_input::DEBUG_LAYER;
                 regions.push(hit);
             }
-            for sub in out.sub_hits {
+            for mut sub in out.sub_hits {
+                sub.layer = unbound_input::DEBUG_LAYER;
                 regions.push(sub);
+            }
+            if !self.performance.click_through {
+                let _ = crate::devtools_input_host::replay_perf_monitor_focus_and_emit_adorner(
+                    perf_focus_payload,
+                    &mut self.collector.focus_tree,
+                    &mut self.focus,
+                    &mut self.collector.primitives,
+                    &mut self.collector.clips,
+                );
+                self.sync_focus_context();
+            } else {
+                debug_assert!(perf_focus_payload.is_empty());
             }
         }
 
@@ -30985,7 +31099,15 @@ impl<A: Application> AppRuntime<A> {
                     .focus
                     .pending_focus()
                     .is_some_and(|(id, _)| unbound_devtools::is_devtools_focus_id(id)));
-        let changed = if defer_docked_devtools_reconcile {
+        let defer_perf_monitor_reconcile = self.performance.managed_overlay
+            && self.performance.is_overlay_visible()
+            && !self.performance.click_through
+            && (self.focus.focused().is_some_and(is_perf_monitor_focus_id)
+                || self
+                    .focus
+                    .pending_focus()
+                    .is_some_and(|(id, _)| is_perf_monitor_focus_id(id)));
+        let changed = if defer_docked_devtools_reconcile || defer_perf_monitor_reconcile {
             None
         } else {
             self.focus.reconcile(self.collector.focus_tree())
