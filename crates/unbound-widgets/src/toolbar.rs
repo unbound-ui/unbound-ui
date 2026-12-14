@@ -11,8 +11,9 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape, ShortcutDisplaySpec,
-    parse_shortcut_str,
+    CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName, KeymapOverrides,
+    PointerButton, PointerEvent, Shape, ShortcutDisplaySpec, builtin_commands,
+    commands::builtin_contexts, parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -20,7 +21,15 @@ use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{glyphs, instance, outlined};
+use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::reorder::{
+    DragFinish, DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
+    MAX_USER_NODES_PER_CONTAINER, PersistedReorderLayout, REORDER_INSERTION_LINE_THICKNESS_DP,
+    ReorderAxis, ReorderDragSession, ReorderDropTarget, ReorderMoveDirection,
+    compute_drop_placement_in_rect, derive_disambiguated_keys, reconcile_linear,
+    sanitize_linear_overlay,
+};
+use crate::scroll::PersistKey;
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -79,6 +88,8 @@ pub struct ToolbarItem {
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
     /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
+    /// 可选稳定持久化键（默认 `None`，未设置时按 `item:{id}` 或分隔线/标签序号确定性派生）。
+    pub persist_id: Option<String>,
 }
 
 impl ToolbarItem {
@@ -94,6 +105,7 @@ impl ToolbarItem {
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
     }
 
@@ -109,6 +121,7 @@ impl ToolbarItem {
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
     }
 
@@ -124,6 +137,7 @@ impl ToolbarItem {
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
     }
 
@@ -139,6 +153,7 @@ impl ToolbarItem {
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
     }
 
@@ -154,6 +169,7 @@ impl ToolbarItem {
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            persist_id: None,
         }
     }
 
@@ -212,6 +228,14 @@ impl ToolbarItem {
         self
     }
 
+    /// 显式指定工具栏项的稳定持久化键（零破坏可选扩展）。
+    #[must_use]
+    pub fn with_persist_id(mut self, id: impl Into<String>) -> Self {
+        let raw = id.into();
+        self.persist_id = (!raw.is_empty()).then_some(raw);
+        self
+    }
+
     /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
     #[must_use]
     pub fn resolved_tooltip_shortcut(
@@ -249,10 +273,14 @@ pub struct ToolbarDesc {
     pub z: u16,
     /// 可选窗口逻辑视口矩形（供溢出菜单经 [`place_adaptive_popup`] 自适应翻转与压缩）。
     pub viewport: Option<Rect>,
+    /// 是否允许主区非 `pinned_right` 项与分隔线水平拖拽及键盘重排（默认 `true`）。
+    pub allow_reorder: bool,
+    /// 可选排序持久化键（默认 `None` 对应 `Session` 作用域，传入 `PersistKey` 即持久化）。
+    pub persist_key: Option<PersistKey>,
 }
 
 impl ToolbarDesc {
-    /// 使用默认尺寸创建的工具栏。
+    /// 使用默认尺寸创建的工具栏（默认 `allow_reorder = true`）。
     #[must_use]
     pub fn new(rect: Rect, items: Vec<ToolbarItem>) -> Self {
         Self {
@@ -264,7 +292,56 @@ impl ToolbarDesc {
             gap: 4.0,
             z: 680,
             viewport: None,
+            allow_reorder: true,
+            persist_key: None,
         }
+    }
+
+    /// 控制是否允许主区工具项与分隔线拖拽及键盘重排。
+    #[must_use]
+    pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
+        self.allow_reorder = allow;
+        self
+    }
+
+    /// 绑定工具栏排序持久化键（传入即接入 `PersistedReorderLayout` 持久化并启用脏标追踪）。
+    #[must_use]
+    pub fn with_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
+        self.persist_key = Some(key.into());
+        self
+    }
+
+    /// 为全部主区（非 `pinned_right`）项派生确定性稳定键序列 `(source_index, key)`。
+    #[must_use]
+    pub fn resolved_main_item_keys(&self) -> Vec<(usize, String)> {
+        let mut source_indices = Vec::new();
+        let mut fallbacks = Vec::new();
+        for (idx, item) in self.items.iter().enumerate() {
+            if item.pinned_right {
+                continue;
+            }
+            source_indices.push(idx);
+            let fallback = if item.id != 0 {
+                format!("item:{}", item.id)
+            } else {
+                match item.kind {
+                    ToolbarItemKind::Separator => "sep".to_owned(),
+                    ToolbarItemKind::Spacer => "spacer".to_owned(),
+                    ToolbarItemKind::Label => format!("label:{}", item.label),
+                    ToolbarItemKind::Button | ToolbarItemKind::Toggle => {
+                        format!("item:{}", item.label)
+                    }
+                }
+            };
+            fallbacks.push(fallback);
+        }
+        let keys = derive_disambiguated_keys(source_indices.iter().zip(fallbacks.iter()).map(
+            |(&idx, fb)| {
+                let explicit = self.items[idx].persist_id.as_deref();
+                (explicit, fb.as_str())
+            },
+        ));
+        source_indices.into_iter().zip(keys).collect()
     }
 
     /// 设置溢出菜单定位所依据的窗口视口矩形。
@@ -630,8 +707,32 @@ impl ToolbarLayout {
     }
 }
 
+/// 工具栏离散交互与重排事件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarEvent {
+    /// 点击或激活了指定 `id` 的工具栏按钮或切换按钮。
+    ItemClicked {
+        /// 被点击工具栏项的稳定数字标识。
+        id: u64,
+    },
+    /// 主区非 `pinned_right` 工具项或分隔线通过拖拽/键盘提交了新顺序。
+    ItemReordered {
+        /// 被移动项在原始 `desc.items` 中的源索引。
+        item_index: usize,
+        /// 移动前在主区中的视觉索引。
+        from_visual_index: usize,
+        /// 移动后在主区中的视觉索引。
+        to_visual_index: usize,
+    },
+    /// 切换了 `...` 溢出弹出菜单展开状态。
+    OverflowToggled {
+        /// 切换后的溢出菜单是否处于打开状态。
+        open: bool,
+    },
+}
+
 /// 工具栏的实时状态。
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarState {
     /// 当前处于开启状态的切换按钮集合。
     pub toggles: FxHashSet<u64>,
@@ -639,6 +740,43 @@ pub struct ToolbarState {
     pub overflow_open: bool,
     /// 溢出菜单列表纵向滚动偏移（逻辑像素）。
     pub overflow_scroll_y: f32,
+    /// 当前聚焦的工具栏项源索引（键盘重排时焦点跟随被移动项）。
+    pub focused_item_index: Option<usize>,
+    /// 主区一维排序覆盖层（仅覆盖非 `pinned_right` 项与分隔线，`None` 表示默认顺序）。
+    #[doc(hidden)]
+    pub reorder_overlay: Option<LinearOrderOverlay>,
+    /// 主区水平拖拽排序瞬态会话（Preview 与 Commit 严格隔离）。
+    #[doc(hidden)]
+    pub reorder_drag: ReorderDragSession,
+    /// 当前按下的右侧固定区项源索引（豁免排序，仅触发普通点击）。
+    #[doc(hidden)]
+    pub pressed_pinned_item: Option<usize>,
+    /// 持久化排序脏标记（仅在绑定 `PersistKey` 且发生 Commit 时置位）。
+    #[doc(hidden)]
+    pub persisted_reorder_dirty: bool,
+    /// 持久化排序提交修订号（水合与 `Esc` 取消不递增）。
+    #[doc(hidden)]
+    pub persisted_reorder_revision: u64,
+    /// 待业务层消费的离散交互事件队列。
+    #[doc(hidden)]
+    pub events: Vec<ToolbarEvent>,
+}
+
+impl Default for ToolbarState {
+    fn default() -> Self {
+        Self {
+            toggles: FxHashSet::default(),
+            overflow_open: false,
+            overflow_scroll_y: 0.0,
+            focused_item_index: None,
+            reorder_overlay: None,
+            reorder_drag: ReorderDragSession::new(ReorderAxis::Horizontal),
+            pressed_pinned_item: None,
+            persisted_reorder_dirty: false,
+            persisted_reorder_revision: 0,
+            events: Vec::new(),
+        }
+    }
 }
 
 impl ToolbarState {
@@ -646,6 +784,151 @@ impl ToolbarState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 取出并清空当前累积的离散交互事件。
+    pub fn drain_events(&mut self) -> Vec<ToolbarEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// 当前是否正处于主区项水平拖拽排序 Preview 态。
+    #[must_use]
+    pub const fn is_reordering(&self) -> bool {
+        self.reorder_drag.is_dragging()
+    }
+
+    /// 返回当前拖拽 Preview 投放目标。
+    #[must_use]
+    pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
+        self.reorder_drag.drop_target()
+    }
+
+    /// 设置当前聚焦的工具栏项源索引。
+    pub fn set_focused_item(&mut self, item_index: Option<usize>) {
+        self.focused_item_index = item_index;
+    }
+
+    /// 返回当前聚焦的工具栏项源索引。
+    #[must_use]
+    pub const fn focused_item(&self) -> Option<usize> {
+        self.focused_item_index
+    }
+
+    /// 返回经无损调和后的主区（非 `pinned_right`）视觉项源索引序列。
+    #[must_use]
+    pub fn projected_main_item_indices(&self, desc: &ToolbarDesc) -> Vec<usize> {
+        let main_keys = desc.resolved_main_item_keys();
+        let Some(overlay) = &self.reorder_overlay else {
+            return main_keys.into_iter().map(|(idx, _)| idx).collect();
+        };
+        let key_strs: Vec<&str> = main_keys.iter().map(|(_, k)| k.as_str()).collect();
+        let reconciled = reconcile_linear(&key_strs, overlay, MAX_USER_NODES_PER_CONTAINER);
+        let mut indices = Vec::with_capacity(main_keys.len());
+        for node in reconciled.projected {
+            if let LinearReconciledNode::Item(key) = node
+                && let Some((src_idx, _)) = main_keys.iter().find(|(_, k)| k == &key)
+            {
+                indices.push(*src_idx);
+            }
+        }
+        indices
+    }
+
+    /// 生成应用当前主区排序覆盖层后的投影 [`ToolbarDesc`]（`pinned_right` 固定区始终锚定不变）。
+    #[must_use]
+    pub fn projected_desc(&self, desc: &ToolbarDesc) -> ToolbarDesc {
+        let Some(overlay) = &self.reorder_overlay else {
+            return desc.clone();
+        };
+        let main_keys = desc.resolved_main_item_keys();
+        let key_strs: Vec<&str> = main_keys.iter().map(|(_, k)| k.as_str()).collect();
+        let reconciled = reconcile_linear(&key_strs, overlay, MAX_USER_NODES_PER_CONTAINER);
+        let mut items = Vec::with_capacity(desc.items.len());
+        for node in reconciled.projected {
+            match node {
+                LinearReconciledNode::Item(key) => {
+                    if let Some((src_idx, _)) = main_keys.iter().find(|(_, k)| k == &key)
+                        && let Some(item) = desc.items.get(*src_idx)
+                    {
+                        items.push(item.clone());
+                    }
+                }
+                LinearReconciledNode::UserSeparator { id } => {
+                    items.push(ToolbarItem::separator().with_persist_id(id));
+                }
+            }
+        }
+        for item in &desc.items {
+            if item.pinned_right {
+                items.push(item.clone());
+            }
+        }
+        ToolbarDesc {
+            items,
+            ..desc.clone()
+        }
+    }
+
+    /// 从持久化布局快照水合主区排序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
+    pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
+        let PersistedReorderLayout::Linear(overlay) = layout else {
+            return false;
+        };
+        self.reorder_overlay = Some(sanitize_linear_overlay(
+            overlay,
+            MAX_USER_NODES_PER_CONTAINER,
+        ));
+        self.reorder_drag.cancel();
+        true
+    }
+
+    /// 导出当前主区排序的无损持久化快照（保留已移除项的孤立引用并纳入新增项）。
+    #[must_use]
+    pub fn export_reorder_layout(&self, desc: &ToolbarDesc) -> Option<PersistedReorderLayout> {
+        let overlay = self.reorder_overlay.as_ref()?;
+        let main_keys = desc.resolved_main_item_keys();
+        let key_strs: Vec<&str> = main_keys.iter().map(|(_, k)| k.as_str()).collect();
+        let reconciled = reconcile_linear(&key_strs, overlay, MAX_USER_NODES_PER_CONTAINER);
+        Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
+    }
+
+    /// 恢复开发者默认工具栏顺序；若此前存在自定义顺序且绑定了 `PersistKey` 则置脏并递增修订号。
+    pub fn reset_reorder_layout(&mut self, desc: &ToolbarDesc) -> bool {
+        self.reorder_drag.cancel();
+        let changed = self.reorder_overlay.take().is_some();
+        if changed && desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        changed
+    }
+
+    /// 查询是否存在尚未刷盘的持久化排序变更。
+    #[must_use]
+    pub const fn is_persisted_reorder_dirty(&self) -> bool {
+        self.persisted_reorder_dirty
+    }
+
+    /// 取出并清零持久化排序脏标记。
+    pub fn take_persisted_reorder_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.persisted_reorder_dirty, false)
+    }
+
+    /// 返回持久化排序单调递增提交修订号。
+    #[must_use]
+    pub const fn persisted_reorder_revision(&self) -> u64 {
+        self.persisted_reorder_revision
+    }
+
+    /// 中止并回滚当前拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
+    pub fn cancel_reorder_drag(&mut self) -> bool {
+        let cancelled = self.reorder_drag.cancel();
+        self.pressed_pinned_item = None;
+        cancelled
+    }
+
+    fn mark_persisted_reorder_dirty(&mut self) {
+        self.persisted_reorder_dirty = true;
+        self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
     }
 
     /// 查询切换按钮是否开启。
@@ -777,6 +1060,451 @@ impl ToolbarState {
         self.overflow_open = false;
         None
     }
+
+    /// 统一处理工具栏指针事件：主区非 `pinned_right` 项与分隔线支持 `4dp` 阈值水平拖拽换序，
+    /// 未超阈值点击正常触发按钮动作，`pinned_right` 固定区完全豁免排序。
+    pub fn handle_pointer_event(&mut self, desc: &ToolbarDesc, event: PointerEvent) -> bool {
+        match event {
+            PointerEvent::Down {
+                position,
+                button: PointerButton::Left,
+                ..
+            } => {
+                let projected = self.projected_desc(desc);
+                let layout = projected.layout();
+
+                if layout.overflow.is_some_and(|r| r.contains_point(position)) {
+                    self.reorder_drag.cancel();
+                    self.pressed_pinned_item = None;
+                    let open = self.toggle_overflow();
+                    self.events.push(ToolbarEvent::OverflowToggled { open });
+                    return true;
+                }
+
+                if let Some((src_idx, key, pinned_right)) =
+                    self.hit_test_projected_item(desc, &projected, &layout, position)
+                {
+                    self.overflow_open = false;
+                    self.focused_item_index = Some(src_idx);
+                    if pinned_right || !desc.allow_reorder {
+                        self.reorder_drag.cancel();
+                        self.pressed_pinned_item = Some(src_idx);
+                        return true;
+                    }
+                    self.pressed_pinned_item = None;
+                    self.reorder_drag.begin_press(key, position);
+                    return true;
+                }
+
+                self.reorder_drag.cancel();
+                self.pressed_pinned_item = None;
+                self.overflow_open = false;
+                false
+            }
+            PointerEvent::Move { position, .. }
+            | PointerEvent::DragStart { position, .. }
+            | PointerEvent::Drag { position, .. } => {
+                if desc.allow_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    let _ = self.reorder_drag.update_pointer(position);
+                    if self.reorder_drag.is_dragging() {
+                        let target = self.compute_main_zone_drop_target(desc, position);
+                        self.reorder_drag.set_drop_target(target);
+                    }
+                    return true;
+                }
+                false
+            }
+            PointerEvent::Up {
+                position,
+                button: PointerButton::Left,
+                ..
+            } => {
+                let projected = self.projected_desc(desc);
+                let layout = projected.layout();
+
+                if let Some(pinned_src_idx) = self.pressed_pinned_item.take() {
+                    if let Some((hit_idx, _, _)) =
+                        self.hit_test_projected_item(desc, &projected, &layout, position)
+                        && hit_idx == pinned_src_idx
+                        && let Some(item) = desc.items.get(pinned_src_idx)
+                        && item.interactive()
+                    {
+                        if item.kind == ToolbarItemKind::Toggle {
+                            self.toggle(item.id);
+                        }
+                        self.events.push(ToolbarEvent::ItemClicked { id: item.id });
+                        return true;
+                    }
+                    return false;
+                }
+
+                if desc.allow_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    match self.reorder_drag.finish_pointer_up() {
+                        DragFinish::Click { item_id } => {
+                            let main_keys = desc.resolved_main_item_keys();
+                            if let Some((src_idx, _)) =
+                                main_keys.iter().find(|(_, k)| k == &item_id)
+                                && let Some(item) = desc.items.get(*src_idx)
+                                && item.interactive()
+                            {
+                                if item.kind == ToolbarItemKind::Toggle {
+                                    self.toggle(item.id);
+                                }
+                                self.events.push(ToolbarEvent::ItemClicked { id: item.id });
+                                return true;
+                            }
+                            return false;
+                        }
+                        DragFinish::Drop { source_id, target } => {
+                            if let Some(drop_target) = target {
+                                let linear_pos = match drop_target.placement {
+                                    DropPlacement::Before => LinearDropPosition::Before,
+                                    DropPlacement::After | DropPlacement::IntoGroup => {
+                                        LinearDropPosition::After
+                                    }
+                                };
+                                self.commit_reorder_move(
+                                    desc,
+                                    &source_id,
+                                    &drop_target.target_id,
+                                    linear_pos,
+                                );
+                            }
+                            return true;
+                        }
+                        DragFinish::None => return false,
+                    }
+                }
+                false
+            }
+            PointerEvent::CaptureLost { .. } => {
+                let had_pinned = self.pressed_pinned_item.take().is_some();
+                let had_drag = self.reorder_drag.cancel();
+                had_pinned || had_drag
+            }
+            _ => false,
+        }
+    }
+
+    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 水平映射为左/右/首/尾）。
+    ///
+    /// 仅对非 `pinned_right` 主区项与分隔线生效，`pinned_right` 项豁免返回 `false`。
+    pub fn handle_reorder_command(&mut self, desc: &ToolbarDesc, command_id: &str) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        let direction = match command_id {
+            builtin_commands::REORDER_MOVE_UP => ReorderMoveDirection::Up,
+            builtin_commands::REORDER_MOVE_DOWN => ReorderMoveDirection::Down,
+            builtin_commands::REORDER_MOVE_TOP => ReorderMoveDirection::Top,
+            builtin_commands::REORDER_MOVE_BOTTOM => ReorderMoveDirection::Bottom,
+            _ => return false,
+        };
+        self.reorder_focused_item(desc, direction)
+    }
+
+    /// 处理工具栏键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+方向/Home/End` 触发水平重排。
+    pub fn handle_key_event(&mut self, desc: &ToolbarDesc, chord: &KeyChord) -> bool {
+        if chord.key == KeyName::Named("Escape")
+            && !chord.ctrl
+            && !chord.alt
+            && !chord.meta
+            && !chord.shift
+        {
+            return self.cancel_reorder_drag();
+        }
+        if !desc.allow_reorder || !chord.ctrl || !chord.shift || chord.alt || chord.meta {
+            return false;
+        }
+        let direction = match chord.key {
+            KeyName::Named("ArrowLeft" | "ArrowUp") => ReorderMoveDirection::Up,
+            KeyName::Named("ArrowRight" | "ArrowDown") => ReorderMoveDirection::Down,
+            KeyName::Named("Home") => ReorderMoveDirection::Top,
+            KeyName::Named("End") => ReorderMoveDirection::Bottom,
+            _ => return false,
+        };
+        self.reorder_focused_item(desc, direction)
+    }
+
+    fn hit_test_projected_item(
+        &self,
+        desc: &ToolbarDesc,
+        projected: &ToolbarDesc,
+        layout: &ToolbarLayout,
+        point: Vec2,
+    ) -> Option<(usize, String, bool)> {
+        let main_order = self.projected_main_item_indices(desc);
+        let main_keys = desc.resolved_main_item_keys();
+        let pinned_indices: Vec<usize> = desc
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.pinned_right)
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let mut main_cursor = 0usize;
+        let mut pinned_cursor = 0usize;
+
+        for (proj_idx, rect_opt) in layout.rects.iter().enumerate() {
+            let Some(item) = projected.items.get(proj_idx) else {
+                continue;
+            };
+            if item.pinned_right {
+                let src_idx = pinned_indices.get(pinned_cursor).copied();
+                pinned_cursor = pinned_cursor.saturating_add(1);
+                if let (Some(r), Some(src)) = (rect_opt, src_idx)
+                    && r.contains_point(point)
+                {
+                    return Some((src, String::new(), true));
+                }
+            } else {
+                let is_user_sep = item.kind == ToolbarItemKind::Separator
+                    && item
+                        .persist_id
+                        .as_deref()
+                        .is_some_and(crate::reorder::is_user_separator_id);
+                if is_user_sep {
+                    continue;
+                }
+                let src_idx = main_order.get(main_cursor).copied();
+                main_cursor = main_cursor.saturating_add(1);
+                if let (Some(r), Some(src)) = (rect_opt, src_idx) {
+                    if item.kind == ToolbarItemKind::Spacer {
+                        continue;
+                    }
+                    let hit_rect = if desc.allow_reorder && item.kind == ToolbarItemKind::Separator
+                    {
+                        Rect::new(r.origin.x - 4.0, r.origin.y, r.size.x + 8.0, r.size.y)
+                    } else {
+                        *r
+                    };
+                    if hit_rect.contains_point(point)
+                        && let Some((_, key)) = main_keys.iter().find(|(i, _)| *i == src)
+                    {
+                        return Some((src, key.clone(), false));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn compute_main_zone_drop_target(
+        &self,
+        desc: &ToolbarDesc,
+        position: Vec2,
+    ) -> Option<ReorderDropTarget> {
+        let projected = self.projected_desc(desc);
+        let layout = projected.layout();
+        let main_order = self.projected_main_item_indices(desc);
+        let main_keys = desc.resolved_main_item_keys();
+
+        let mut visible_main: Vec<(String, Rect)> = Vec::new();
+        let mut main_cursor = 0usize;
+        for (proj_idx, rect_opt) in layout.rects.iter().enumerate() {
+            let Some(item) = projected.items.get(proj_idx) else {
+                continue;
+            };
+            if item.pinned_right {
+                continue;
+            }
+            let is_user_sep = item.kind == ToolbarItemKind::Separator
+                && item
+                    .persist_id
+                    .as_deref()
+                    .is_some_and(crate::reorder::is_user_separator_id);
+            if is_user_sep {
+                if let (Some(r), Some(id)) = (rect_opt, item.persist_id.as_ref()) {
+                    visible_main.push((id.clone(), *r));
+                }
+                continue;
+            }
+            let src_idx = main_order.get(main_cursor).copied();
+            main_cursor = main_cursor.saturating_add(1);
+            if let (Some(r), Some(src)) = (rect_opt, src_idx)
+                && item.kind != ToolbarItemKind::Spacer
+                && let Some((_, key)) = main_keys.iter().find(|(i, _)| *i == src)
+            {
+                visible_main.push((key.clone(), *r));
+            }
+        }
+
+        let (first_key, first_rect) = visible_main.first()?;
+        let (last_key, last_rect) = visible_main.last()?;
+
+        if position.x < first_rect.origin.x {
+            return Some(ReorderDropTarget::new(
+                first_key.clone(),
+                DropPlacement::Before,
+            ));
+        }
+        if position.x >= last_rect.max().x {
+            return Some(ReorderDropTarget::new(
+                last_key.clone(),
+                DropPlacement::After,
+            ));
+        }
+        for (key, rect) in &visible_main {
+            let expanded = if rect.size.x < 8.0 {
+                Rect::new(rect.origin.x - 4.0, rect.origin.y, rect.size.x + 8.0, rect.size.y)
+            } else {
+                *rect
+            };
+            if position.x >= expanded.origin.x && position.x < expanded.max().x {
+                let placement = compute_drop_placement_in_rect(
+                    position,
+                    expanded,
+                    ReorderAxis::Horizontal,
+                    false,
+                );
+                return Some(ReorderDropTarget::new(key.clone(), placement));
+            }
+        }
+        // 指针落在项间 gap 中时吸附至最近的左/右项
+        let mut best: Option<(&str, Rect, f32)> = None;
+        for (key, rect) in &visible_main {
+            let center_x = rect.origin.x + rect.size.x * 0.5;
+            let dist = (position.x - center_x).abs();
+            if best.is_none_or(|(_, _, best_d)| dist < best_d) {
+                best = Some((key.as_str(), *rect, dist));
+            }
+        }
+        best.map(|(key, rect, _)| {
+            let placement =
+                compute_drop_placement_in_rect(position, rect, ReorderAxis::Horizontal, false);
+            ReorderDropTarget::new(key.to_owned(), placement)
+        })
+    }
+
+    fn commit_reorder_move(
+        &mut self,
+        desc: &ToolbarDesc,
+        source_key: &str,
+        target_key: &str,
+        position: LinearDropPosition,
+    ) -> bool {
+        let main_keys = desc.resolved_main_item_keys();
+        let Some((item_index, _)) = main_keys.iter().find(|(_, k)| k == source_key) else {
+            return false;
+        };
+        let item_index = *item_index;
+        let key_strs: Vec<&str> = main_keys.iter().map(|(_, k)| k.as_str()).collect();
+        let before_order = self.projected_main_item_indices(desc);
+        let Some(from_visual_index) = before_order.iter().position(|&idx| idx == item_index) else {
+            return false;
+        };
+
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| {
+                reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay
+            })
+            .unwrap_or_else(|| {
+                LinearOrderOverlay::from_item_ids(main_keys.iter().map(|(_, k)| k.clone()))
+            });
+
+        if !overlay.move_node(source_key, target_key, position) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&key_strs, &overlay, MAX_USER_NODES_PER_CONTAINER);
+        let after_order: Vec<usize> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => {
+                    main_keys.iter().find(|(_, k)| k == key).map(|(i, _)| *i)
+                }
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_visual_index) = after_order.iter().position(|&idx| idx == item_index) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.focused_item_index = Some(item_index);
+        if desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        self.events.push(ToolbarEvent::ItemReordered {
+            item_index,
+            from_visual_index,
+            to_visual_index,
+        });
+        true
+    }
+
+    fn reorder_focused_item(
+        &mut self,
+        desc: &ToolbarDesc,
+        direction: ReorderMoveDirection,
+    ) -> bool {
+        let Some(item_index) = self
+            .focused_item_index
+            .filter(|&idx| desc.items.get(idx).is_some_and(|it| !it.pinned_right))
+        else {
+            return false;
+        };
+        let main_keys = desc.resolved_main_item_keys();
+        let Some((_, source_key)) = main_keys.iter().find(|(i, _)| *i == item_index) else {
+            return false;
+        };
+        let key_strs: Vec<&str> = main_keys.iter().map(|(_, k)| k.as_str()).collect();
+        let before_order = self.projected_main_item_indices(desc);
+        let Some(from_visual_index) = before_order.iter().position(|&idx| idx == item_index) else {
+            return false;
+        };
+
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| {
+                reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay
+            })
+            .unwrap_or_else(|| {
+                LinearOrderOverlay::from_item_ids(main_keys.iter().map(|(_, k)| k.clone()))
+            });
+
+        if !overlay.reorder_step(source_key, direction) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&key_strs, &overlay, MAX_USER_NODES_PER_CONTAINER);
+        let after_order: Vec<usize> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => {
+                    main_keys.iter().find(|(_, k)| k == key).map(|(i, _)| *i)
+                }
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_visual_index) = after_order.iter().position(|&idx| idx == item_index) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.focused_item_index = Some(item_index);
+        if desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        self.events.push(ToolbarEvent::ItemReordered {
+            item_index,
+            from_visual_index,
+            to_visual_index,
+        });
+        true
+    }
 }
 
 /// 工具栏绘制所用的颜色槽位。
@@ -870,6 +1598,79 @@ pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
     WidgetOutput {
         primitives,
         hit,
+        ..WidgetOutput::default()
+    }
+}
+
+/// 输出工具栏主区拖拽 Preview 态的 `2px Token::PRIMARY` 垂直插入指示线（静态默认零图元）。
+#[must_use]
+pub fn render_toolbar_reorder_indicator(
+    desc: &ToolbarDesc,
+    state: &ToolbarState,
+) -> WidgetOutput {
+    if !desc.allow_reorder || !state.is_reordering() {
+        return WidgetOutput::default();
+    }
+    let Some(drop_target) = state.reorder_drop_target() else {
+        return WidgetOutput::default();
+    };
+    let projected = state.projected_desc(desc);
+    let layout = projected.layout();
+    let main_order = state.projected_main_item_indices(desc);
+    let main_keys = desc.resolved_main_item_keys();
+
+    let mut target_rect: Option<Rect> = None;
+    let mut main_cursor = 0usize;
+    for (proj_idx, rect_opt) in layout.rects.iter().enumerate() {
+        let Some(item) = projected.items.get(proj_idx) else {
+            continue;
+        };
+        if item.pinned_right {
+            continue;
+        }
+        let is_user_sep = item.kind == ToolbarItemKind::Separator
+            && item
+                .persist_id
+                .as_deref()
+                .is_some_and(crate::reorder::is_user_separator_id);
+        if is_user_sep {
+            if item.persist_id.as_deref() == Some(drop_target.target_id.as_str()) {
+                target_rect = *rect_opt;
+                break;
+            }
+            continue;
+        }
+        let src_idx = main_order.get(main_cursor).copied();
+        main_cursor = main_cursor.saturating_add(1);
+        if let Some(src) = src_idx
+            && main_keys
+                .iter()
+                .any(|(i, k)| *i == src && k == &drop_target.target_id)
+        {
+            target_rect = *rect_opt;
+            break;
+        }
+    }
+
+    let Some(rect) = target_rect else {
+        return WidgetOutput::default();
+    };
+    let thickness = REORDER_INSERTION_LINE_THICKNESS_DP;
+    let raw_x = match drop_target.placement {
+        DropPlacement::Before => rect.origin.x,
+        DropPlacement::After | DropPlacement::IntoGroup => rect.max().x - thickness,
+    };
+    let max_x = (desc.rect.max().x - thickness).max(desc.rect.origin.x);
+    let line_x = raw_x.clamp(desc.rect.origin.x, max_x);
+    let line_y = desc.rect.origin.y + 4.0;
+    let line_h = (desc.rect.size.y - 8.0).max(2.0);
+    WidgetOutput {
+        primitives: vec![surface(
+            Rect::new(line_x, line_y, thickness, line_h),
+            0.0,
+            Token::PRIMARY,
+            desc.z.saturating_add(4),
+        )],
         ..WidgetOutput::default()
     }
 }
@@ -1006,10 +1807,12 @@ pub fn emit_toolbar_item(
                 ..Default::default()
             };
             if !disabled {
-                out.push_focus_node(
-                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item.id))
-                        .with_activation(unbound_input::ActivationPolicy::Button),
-                );
+                let mut fnode = unbound_input::FocusNode::new(unbound_input::FocusId::new(item.id))
+                    .with_activation(unbound_input::ActivationPolicy::Button);
+                if desc.allow_reorder && !item.pinned_right {
+                    fnode = fnode.with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
+                }
+                out.push_focus_node(fnode);
             }
             out
         }
@@ -1796,5 +2599,255 @@ mod tests {
             first_before, first_after,
             "wheel scroll must advance visible rows in toolbar overflow menu"
         );
+    }
+
+    #[test]
+    fn toolbar_defaults_allow_reorder_true_and_exempts_pinned_right() {
+        let d = ToolbarDesc::new(
+            Rect::new(0.0, 0.0, 400.0, TOOLBAR_HEIGHT),
+            vec![
+                ToolbarItem::button(1, "New"),
+                ToolbarItem::separator(),
+                ToolbarItem::button(2, "Open"),
+                ToolbarItem::button(3, "Save"),
+                ToolbarItem::button(99, "Settings").pinned_right(),
+            ],
+        )
+        .with_persist_key("toolbar/editor/main");
+        assert!(d.allow_reorder);
+        let mut state = ToolbarState::new();
+
+        // 1. 未超 4dp 阈值点击按钮正常触发 ItemClicked，不置脏标
+        let layout = d.layout();
+        let btn1 = layout.rects[0].expect("btn1");
+        let btn1_center = Vec2::new(btn1.origin.x + 16.0, btn1.origin.y + 16.0);
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Down {
+                target: Some(1),
+                position: btn1_center,
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(btn1_center.x + 2.0, btn1_center.y),
+                delta: Vec2::new(2.0, 0.0),
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(btn1_center.x + 2.0, btn1_center.y),
+                button: PointerButton::Left,
+            },
+        ));
+        assert_eq!(state.drain_events(), vec![ToolbarEvent::ItemClicked { id: 1 }]);
+        assert!(!state.is_persisted_reorder_dirty());
+
+        // 2. pinned_right 项不可拖拽重排，仅触发普通点击
+        let pinned_rect = layout.rects[4].expect("pinned");
+        let pinned_center = Vec2::new(pinned_rect.origin.x + 16.0, pinned_rect.origin.y + 16.0);
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Down {
+                target: Some(99),
+                position: pinned_center,
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(!state.handle_pointer_event(
+            &d,
+            PointerEvent::Move {
+                target: Some(99),
+                position: Vec2::new(20.0, pinned_center.y),
+                delta: Vec2::new(-300.0, 0.0),
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Up {
+                target: Some(99),
+                position: pinned_center,
+                button: PointerButton::Left,
+            },
+        ));
+        assert_eq!(state.drain_events(), vec![ToolbarEvent::ItemClicked { id: 99 }]);
+        assert!(!state.is_persisted_reorder_dirty());
+
+        // 3. pinned_right 项聚焦时键盘重排也豁免
+        state.set_focused_item(Some(4));
+        assert!(!state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_UP));
+        assert!(!state.is_persisted_reorder_dirty());
+    }
+
+    #[test]
+    fn toolbar_main_zone_drag_separator_isomorphic_reorder_and_insertion_line() {
+        let d = ToolbarDesc::new(
+            Rect::new(0.0, 0.0, 400.0, TOOLBAR_HEIGHT),
+            vec![
+                ToolbarItem::button(1, "New"),
+                ToolbarItem::separator(),
+                ToolbarItem::button(2, "Open"),
+                ToolbarItem::button(3, "Save"),
+                ToolbarItem::button(99, "Settings").pinned_right(),
+            ],
+        )
+        .with_persist_key("toolbar/editor/main");
+        let mut state = ToolbarState::new();
+        let layout = d.layout();
+
+        // 静态未拖拽时插入指示线零图元
+        assert!(render_toolbar_reorder_indicator(&d, &state).primitives.is_empty());
+
+        // 拖拽主区按钮 New(0) 越过 Save(3) 后方
+        let btn1 = layout.rects[0].expect("btn1");
+        let btn3 = layout.rects[3].expect("btn3");
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(btn1.origin.x + 10.0, btn1.origin.y + 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(btn3.max().x - 2.0, btn1.origin.y + 16.0),
+                delta: Vec2::new(100.0, 0.0),
+            },
+        ));
+        assert!(state.is_reordering());
+        assert!(!state.is_persisted_reorder_dirty());
+
+        let indicator = render_toolbar_reorder_indicator(&d, &state);
+        assert_eq!(indicator.primitives.len(), 1);
+        assert!((indicator.primitives[0].size[0] - REORDER_INSERTION_LINE_THICKNESS_DP).abs() < 0.01);
+        assert_eq!(
+            indicator.primitives[0].fill_token_or_uv as u16,
+            Token::PRIMARY.raw()
+        );
+
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(btn3.max().x - 2.0, btn1.origin.y + 16.0),
+                button: PointerButton::Left,
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert_eq!(state.projected_main_item_indices(&d), vec![1, 2, 3, 0]);
+        assert!(state.take_persisted_reorder_dirty());
+
+        // 验证 pinned_right 仍锚定在投影尾部
+        let projected = state.projected_desc(&d);
+        assert_eq!(projected.items.last().map(|i| i.id), Some(99));
+        assert!(projected.items.last().is_some_and(|i| i.pinned_right));
+
+        // 验证分隔线(源索引 1)支持同构键盘重排且焦点跟随
+        state.set_focused_item(Some(1));
+        assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_DOWN));
+        assert_eq!(state.projected_main_item_indices(&d), vec![2, 1, 3, 0]);
+        assert_eq!(state.focused_item(), Some(1));
+        assert!(state.take_persisted_reorder_dirty());
+    }
+
+    #[test]
+    fn toolbar_esc_cancel_zero_dirty_persist_roundtrip_and_focus_context() {
+        let d = ToolbarDesc::new(
+            Rect::new(0.0, 0.0, 400.0, TOOLBAR_HEIGHT),
+            vec![
+                ToolbarItem::button(1, "New"),
+                ToolbarItem::button(2, "Open"),
+                ToolbarItem::button(3, "Save"),
+                ToolbarItem::button(99, "Pin").pinned_right(),
+            ],
+        )
+        .with_persist_key("toolbar/main");
+        let mut state = ToolbarState::new();
+        state.set_focused_item(Some(2));
+
+        // 键盘移至首位
+        assert!(state.handle_reorder_command(&d, builtin_commands::REORDER_MOVE_TOP));
+        assert_eq!(state.projected_main_item_indices(&d), vec![2, 0, 1]);
+        assert!(state.take_persisted_reorder_dirty());
+
+        // 拖拽中按 Esc 回滚且绝不置脏标
+        let layout = state.projected_desc(&d).layout();
+        let first = layout.rects[0].expect("first");
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Down {
+                target: Some(3),
+                position: Vec2::new(first.origin.x + 10.0, first.origin.y + 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &d,
+            PointerEvent::Move {
+                target: Some(3),
+                position: Vec2::new(first.origin.x + 120.0, first.origin.y + 16.0),
+                delta: Vec2::new(110.0, 0.0),
+            },
+        ));
+        assert!(state.is_reordering());
+        assert!(state.handle_key_event(&d, &KeyChord::new(KeyName::Named("Escape"))));
+        assert!(!state.is_reordering());
+        assert!(!state.is_persisted_reorder_dirty());
+        assert_eq!(state.projected_main_item_indices(&d), vec![2, 0, 1]);
+
+        // 持久化导出与水合（零脏标）
+        let exported = state.export_reorder_layout(&d).expect("exported");
+        let mut restored = ToolbarState::new();
+        assert!(restored.hydrate_reorder_layout(&exported));
+        assert!(!restored.is_persisted_reorder_dirty());
+        assert_eq!(restored.persisted_reorder_revision(), 0);
+        assert_eq!(restored.projected_main_item_indices(&d), vec![2, 0, 1]);
+
+        // FocusNode：主区项激活 REORDERABLE_ITEM，pinned_right 项不激活
+        let tokens = ToolbarTokens::standard();
+        let main_out = emit_toolbar_item(
+            &d,
+            &state,
+            0,
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        assert!(main_out.focus_emits.iter().any(|emit| {
+            matches!(
+                emit,
+                crate::FocusEmit::Node(n) if n.shortcut_context == Some(builtin_contexts::REORDERABLE_ITEM)
+            )
+        }));
+        let pinned_out = emit_toolbar_item(
+            &d,
+            &state,
+            3,
+            Rect::new(360.0, 0.0, 32.0, 32.0),
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        assert!(pinned_out.focus_emits.iter().all(|emit| {
+            matches!(
+                emit,
+                crate::FocusEmit::Node(n) if n.shortcut_context.is_none()
+            )
+        }));
     }
 }

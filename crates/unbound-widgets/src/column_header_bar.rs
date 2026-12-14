@@ -11,7 +11,10 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PointerButton, PointerEvent};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, HitRegion, KeyChord, KeyName, PointerButton, PointerEvent,
+    builtin_commands, commands::builtin_contexts,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -20,6 +23,13 @@ use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
+use crate::reorder::{
+    DragFinish, DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
+    PersistedReorderLayout, REORDER_INSERTION_LINE_THICKNESS_DP, ReorderAxis, ReorderDragSession,
+    ReorderDropTarget, ReorderMoveDirection, compute_drop_placement_in_rect,
+    derive_disambiguated_keys, reconcile_linear, sanitize_linear_overlay,
+};
+use crate::scroll::PersistKey;
 use crate::table::SortDir;
 use crate::{ControlState, WidgetOutput};
 
@@ -85,6 +95,8 @@ pub struct ColumnHeaderSpec {
     pub filterable: bool,
     /// 当前列是否已激活过滤条件（激活时列尾 `⌄` 常驻高亮显示）。
     pub filter_active: bool,
+    /// 可选稳定持久化标识（默认 `None`，未提供时按列标题与重名序号确定性回退）。
+    pub persist_id: Option<String>,
 }
 
 impl ColumnHeaderSpec {
@@ -101,7 +113,16 @@ impl ColumnHeaderSpec {
             resizable: true,
             filterable: true,
             filter_active: false,
+            persist_id: None,
         }
+    }
+
+    /// 显式指定列头持久化稳定键（零破坏可选扩展，未设置时回退到列标题）。
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        let raw = id.into();
+        self.persist_id = (!raw.is_empty()).then_some(raw);
+        self
     }
 
     /// 设置列标题水平对齐方式。
@@ -181,6 +202,10 @@ pub struct ColumnHeaderBarDesc {
     pub font_size: f32,
     /// 是否绘制 1px 列间竖分隔线（默认 `true`）。
     pub show_dividers: bool,
+    /// 是否允许列头水平拖拽与键盘换序（默认 `true`，静态无额外视觉图元）。
+    pub allow_column_reorder: bool,
+    /// 可选列序持久化键（默认 `None` 对应 `Session` 作用域，传入 `PersistKey` 即持久化）。
+    pub persist_key: Option<PersistKey>,
     /// 绘制顺序深度键。
     pub z: u16,
 }
@@ -197,8 +222,34 @@ impl ColumnHeaderBarDesc {
             leading_inset: 0.0,
             font_size: 12.0,
             show_dividers: true,
+            allow_column_reorder: true,
+            persist_key: None,
             z: DEFAULT_COLUMN_HEADER_Z,
         }
+    }
+
+    /// 控制是否允许列头水平拖拽与键盘换序。
+    #[must_use]
+    pub const fn with_allow_column_reorder(mut self, allow: bool) -> Self {
+        self.allow_column_reorder = allow;
+        self
+    }
+
+    /// 绑定列序持久化键（传入即接入 `PersistedReorderLayout` 持久化并启用脏标追踪）。
+    #[must_use]
+    pub fn with_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
+        self.persist_key = Some(key.into());
+        self
+    }
+
+    /// 按确定性规则派生全部列的稳定键（优先 `persist_id`，否则按列标题与 `#2`/`#3` 消歧）。
+    #[must_use]
+    pub fn resolved_column_keys(&self) -> Vec<String> {
+        derive_disambiguated_keys(
+            self.columns
+                .iter()
+                .map(|col| (col.persist_id.as_deref(), col.title.as_str())),
+        )
     }
 
     /// 设置当前排序列与排序方向。
@@ -293,6 +344,15 @@ pub enum ColumnHeaderEvent {
         column_index: usize,
         anchor_rect: [i32; 4],
     },
+    /// 列头通过拖拽或键盘重排提交了新的列视觉顺序。
+    ColumnReordered {
+        /// 被移动列在原始 `desc.columns` 中的源索引。
+        column_index: usize,
+        /// 移动前的视觉列索引。
+        from_visual_index: usize,
+        /// 移动后的视觉列索引。
+        to_visual_index: usize,
+    },
 }
 
 /// 单列表头单元格的确定性几何布局（已计入 `scroll_x` 偏移）。
@@ -330,15 +390,36 @@ pub struct ColumnHeaderBarLayout {
 /// 计算表头控件各列及子热区的确定性几何布局。
 #[must_use]
 pub fn compute_column_header_layout(desc: &ColumnHeaderBarDesc) -> ColumnHeaderBarLayout {
+    let default_order: Vec<usize> = (0..desc.columns.len()).collect();
+    compute_column_header_layout_for_order(desc, &default_order)
+}
+
+/// 按交互状态中当前调和后的列视觉顺序计算表头几何布局。
+#[must_use]
+pub fn compute_column_header_layout_with_state(
+    desc: &ColumnHeaderBarDesc,
+    state: &ColumnHeaderBarState,
+) -> ColumnHeaderBarLayout {
+    let order = state.projected_column_indices(desc);
+    compute_column_header_layout_for_order(desc, &order)
+}
+
+fn compute_column_header_layout_for_order(
+    desc: &ColumnHeaderBarDesc,
+    order: &[usize],
+) -> ColumnHeaderBarLayout {
     let scroll_x = desc.scroll_x.max(0.0);
     let leading_inset = desc.leading_inset.max(0.0);
     let bar_y = desc.rect.origin.y;
     let bar_h = desc.rect.size.y.max(0.0);
     let mut cursor_x = desc.rect.origin.x + leading_inset - scroll_x;
-    let mut cells = Vec::with_capacity(desc.columns.len());
+    let mut cells = Vec::with_capacity(order.len());
     let mut content_width = leading_inset;
 
-    for (idx, col) in desc.columns.iter().enumerate() {
+    for &idx in order {
+        let Some(col) = desc.columns.get(idx) else {
+            continue;
+        };
         let w = col.width.max(1.0);
         content_width += w;
 
@@ -428,7 +509,7 @@ pub struct ColumnResizeDrag {
 }
 
 /// 表头控件交互状态。
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColumnHeaderBarState {
     /// 当前悬停的子热区（可由运行时按子节点键反解或由调用方直接维护）。
     pub hovered_hit: Option<ColumnHeaderHitKind>,
@@ -438,8 +519,35 @@ pub struct ColumnHeaderBarState {
     pub active_resize: Option<ColumnResizeDrag>,
     /// 与下方列表共享的横向滚动偏移（逻辑像素）。
     pub scroll_x: f32,
+    /// 当前焦点所在的源列索引（供键盘重排与焦点跟随使用）。
+    pub focused_column: Option<usize>,
+    /// 一维列序覆盖层（`None` 表示遵循开发者声明顺序）。
+    reorder_overlay: Option<LinearOrderOverlay>,
+    /// 水平列拖拽排序瞬态会话（Preview 与 Commit 严格隔离）。
+    reorder_drag: ReorderDragSession,
+    /// 持久化列序脏标记（仅在绑定 `PersistKey` 且发生 Commit 时置位）。
+    persisted_reorder_dirty: bool,
+    /// 持久化列序提交修订号（水合与 `Esc` 取消不递增）。
+    persisted_reorder_revision: u64,
     /// 待业务层消费的离散交互事件队列。
     events: Vec<ColumnHeaderEvent>,
+}
+
+impl Default for ColumnHeaderBarState {
+    fn default() -> Self {
+        Self {
+            hovered_hit: None,
+            pressed_hit: None,
+            active_resize: None,
+            scroll_x: 0.0,
+            focused_column: None,
+            reorder_overlay: None,
+            reorder_drag: ReorderDragSession::new(ReorderAxis::Horizontal),
+            persisted_reorder_dirty: false,
+            persisted_reorder_revision: 0,
+            events: Vec::new(),
+        }
+    }
 }
 
 impl ColumnHeaderBarState {
@@ -447,6 +555,117 @@ impl ColumnHeaderBarState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 当前是否正处于列头水平拖拽换序 Preview 态。
+    #[must_use]
+    pub const fn is_reordering(&self) -> bool {
+        self.reorder_drag.is_dragging()
+    }
+
+    /// 若正处于列头水平拖拽换序，返回当前被拖拽列的稳定键。
+    #[must_use]
+    pub fn reordering_column_key(&self) -> Option<&str> {
+        self.reorder_drag.source_id()
+    }
+
+    /// 返回当前列头拖拽 Preview 投放目标。
+    #[must_use]
+    pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
+        self.reorder_drag.drop_target()
+    }
+
+    /// 设置当前聚焦的源列索引。
+    pub fn set_focused_column(&mut self, column_index: Option<usize>) {
+        self.focused_column = column_index;
+    }
+
+    /// 返回当前聚焦的源列索引。
+    #[must_use]
+    pub const fn focused_column(&self) -> Option<usize> {
+        self.focused_column
+    }
+
+    /// 返回经无损调和后的视觉列索引序列（元素为 `desc.columns` 中的源列索引）。
+    #[must_use]
+    pub fn projected_column_indices(&self, desc: &ColumnHeaderBarDesc) -> Vec<usize> {
+        let Some(overlay) = &self.reorder_overlay else {
+            return (0..desc.columns.len()).collect();
+        };
+        let keys = desc.resolved_column_keys();
+        let reconciled = reconcile_linear(&keys, overlay, 0);
+        let mut indices = Vec::with_capacity(desc.columns.len());
+        for node in reconciled.projected {
+            if let LinearReconciledNode::Item(key) = node
+                && let Some(idx) = keys.iter().position(|k| k == &key)
+            {
+                indices.push(idx);
+            }
+        }
+        indices
+    }
+
+    /// 从持久化布局快照水合列序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
+    pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
+        let PersistedReorderLayout::Linear(overlay) = layout else {
+            return false;
+        };
+        self.reorder_overlay = Some(sanitize_linear_overlay(overlay, 0));
+        self.reorder_drag.cancel();
+        true
+    }
+
+    /// 导出当前列序的无损持久化快照（保留已卸载列的孤立引用并纳入新增列）。
+    #[must_use]
+    pub fn export_reorder_layout(
+        &self,
+        desc: &ColumnHeaderBarDesc,
+    ) -> Option<PersistedReorderLayout> {
+        let overlay = self.reorder_overlay.as_ref()?;
+        let keys = desc.resolved_column_keys();
+        let reconciled = reconcile_linear(&keys, overlay, 0);
+        Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
+    }
+
+    /// 恢复开发者默认列序；若此前存在自定义列序且绑定了 `PersistKey` 则置脏并递增修订号。
+    pub fn reset_reorder_layout(&mut self, desc: &ColumnHeaderBarDesc) -> bool {
+        self.reorder_drag.cancel();
+        let changed = self.reorder_overlay.take().is_some();
+        if changed && desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        changed
+    }
+
+    /// 查询是否存在尚未刷盘的持久化列序变更。
+    #[must_use]
+    pub const fn is_persisted_reorder_dirty(&self) -> bool {
+        self.persisted_reorder_dirty
+    }
+
+    /// 取出并清零持久化列序脏标记。
+    pub fn take_persisted_reorder_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.persisted_reorder_dirty, false)
+    }
+
+    /// 返回持久化列序单调递增提交修订号。
+    #[must_use]
+    pub const fn persisted_reorder_revision(&self) -> u64 {
+        self.persisted_reorder_revision
+    }
+
+    /// 中止并回滚当前列头拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
+    pub fn cancel_reorder_drag(&mut self) -> bool {
+        let cancelled = self.reorder_drag.cancel();
+        if cancelled {
+            self.pressed_hit = None;
+        }
+        cancelled
+    }
+
+    fn mark_persisted_reorder_dirty(&mut self) {
+        self.persisted_reorder_dirty = true;
+        self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
     }
 
     /// 取出并清空当前累积的离散交互事件。
@@ -483,7 +702,7 @@ impl ColumnHeaderBarState {
         if !desc.rect.contains_point(point) {
             return None;
         }
-        let layout = compute_column_header_layout(desc);
+        let layout = compute_column_header_layout_with_state(desc, self);
 
         // 1. 列边界 8px 调宽热区优先级最高，防止拖拽边界时误触发相邻列排序或过滤。
         for cell in &layout.cells {
@@ -538,6 +757,7 @@ impl ColumnHeaderBarState {
 
     /// 统一处理指针事件（`Down/Move/DragStart/Drag/Up/DoubleClick/CaptureLost`）。
     ///
+    /// 严格守卫热区正交优先级：`右边缘 8px 调宽 > 列尾 ⌄ 过滤 > 列主体 4dp 水平拖拽换序 > 未超阈值点击触发 sortable`。
     /// 返回 `true` 表示事件被表头控件消费或引起了交互状态变化。
     pub fn handle_pointer_event(
         &mut self,
@@ -548,6 +768,11 @@ impl ColumnHeaderBarState {
             PointerEvent::Move { position, .. } => {
                 if self.active_resize.is_some() {
                     return self.update_resize_drag(desc, position.x);
+                }
+                if desc.allow_column_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    return self.update_reorder_drag(desc, position);
                 }
                 let next_hover = self.hit_test(desc, position);
                 let changed = next_hover != self.hovered_hit;
@@ -563,41 +788,78 @@ impl ColumnHeaderBarState {
                 let hit = self.hit_test(desc, position);
                 self.hovered_hit = hit;
                 self.pressed_hit = hit;
-                if let Some(ColumnHeaderHitKind::ResizeHandle(idx)) = hit {
-                    if click_count < 2 {
-                        if let Some(col) = desc.columns.get(idx) {
-                            self.active_resize = Some(ColumnResizeDrag {
-                                column_index: idx,
-                                start_x: position.x,
-                                initial_width: col.width,
-                                current_width: col.width,
-                                moved: false,
-                            });
+                match hit {
+                    Some(ColumnHeaderHitKind::ResizeHandle(idx)) => {
+                        self.reorder_drag.cancel();
+                        if click_count < 2 {
+                            if let Some(col) = desc.columns.get(idx) {
+                                self.active_resize = Some(ColumnResizeDrag {
+                                    column_index: idx,
+                                    start_x: position.x,
+                                    initial_width: col.width,
+                                    current_width: col.width,
+                                    moved: false,
+                                });
+                            }
+                        } else {
+                            self.active_resize = None;
                         }
-                    } else {
-                        self.active_resize = None;
+                        true
                     }
-                    return true;
+                    Some(ColumnHeaderHitKind::FilterButton(_)) => {
+                        self.reorder_drag.cancel();
+                        true
+                    }
+                    Some(ColumnHeaderHitKind::Column(idx)) => {
+                        self.focused_column = Some(idx);
+                        if desc.allow_column_reorder {
+                            let keys = desc.resolved_column_keys();
+                            if let Some(key) = keys.get(idx) {
+                                self.reorder_drag.begin_press(key.clone(), position);
+                            }
+                        }
+                        true
+                    }
+                    None => {
+                        self.reorder_drag.cancel();
+                        false
+                    }
                 }
-                hit.is_some()
             }
             PointerEvent::DragStart { position, .. } => {
-                if self.active_resize.is_none() {
-                    if let Some(ColumnHeaderHitKind::ResizeHandle(idx)) = self.pressed_hit {
-                        if let Some(col) = desc.columns.get(idx) {
-                            self.active_resize = Some(ColumnResizeDrag {
-                                column_index: idx,
-                                start_x: position.x,
-                                initial_width: col.width,
-                                current_width: col.width,
-                                moved: false,
-                            });
-                        }
-                    }
+                if self.active_resize.is_none()
+                    && let Some(ColumnHeaderHitKind::ResizeHandle(idx)) = self.pressed_hit
+                    && let Some(col) = desc.columns.get(idx)
+                {
+                    self.active_resize = Some(ColumnResizeDrag {
+                        column_index: idx,
+                        start_x: position.x,
+                        initial_width: col.width,
+                        current_width: col.width,
+                        moved: false,
+                    });
                 }
-                self.active_resize.is_some()
+                if self.active_resize.is_some() {
+                    return true;
+                }
+                if desc.allow_column_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    return self.update_reorder_drag(desc, position);
+                }
+                false
             }
-            PointerEvent::Drag { position, .. } => self.update_resize_drag(desc, position.x),
+            PointerEvent::Drag { position, .. } => {
+                if self.active_resize.is_some() {
+                    return self.update_resize_drag(desc, position.x);
+                }
+                if desc.allow_column_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    return self.update_reorder_drag(desc, position);
+                }
+                false
+            }
             PointerEvent::Up {
                 position,
                 button: PointerButton::Left,
@@ -614,6 +876,43 @@ impl ColumnHeaderBarState {
                     }
                     return true;
                 }
+                if desc.allow_column_reorder
+                    && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
+                {
+                    let pressed = self.pressed_hit.take();
+                    match self.reorder_drag.finish_pointer_up() {
+                        DragFinish::Drop { source_id, target } => {
+                            if let Some(drop_target) = target {
+                                let linear_pos = match drop_target.placement {
+                                    DropPlacement::Before => LinearDropPosition::Before,
+                                    DropPlacement::After | DropPlacement::IntoGroup => {
+                                        LinearDropPosition::After
+                                    }
+                                };
+                                self.commit_reorder_move(
+                                    desc,
+                                    &source_id,
+                                    &drop_target.target_id,
+                                    linear_pos,
+                                );
+                            }
+                            return true;
+                        }
+                        DragFinish::Click { .. } => {
+                            let released = self.hit_test(desc, position);
+                            if let Some(ColumnHeaderHitKind::Column(idx)) = pressed
+                                && released == Some(ColumnHeaderHitKind::Column(idx))
+                                && desc.columns.get(idx).is_some_and(|c| c.sortable)
+                            {
+                                self.events
+                                    .push(ColumnHeaderEvent::ColumnClicked { column_index: idx });
+                                return true;
+                            }
+                            return false;
+                        }
+                        DragFinish::None => return false,
+                    }
+                }
                 let Some(pressed) = self.pressed_hit.take() else {
                     return false;
                 };
@@ -623,10 +922,11 @@ impl ColumnHeaderBarState {
                 }
                 match pressed {
                     ColumnHeaderHitKind::FilterButton(idx) => {
-                        let layout = compute_column_header_layout(desc);
+                        let layout = compute_column_header_layout_with_state(desc, self);
                         let anchor = layout
                             .cells
-                            .get(idx)
+                            .iter()
+                            .find(|cell| cell.index == idx)
                             .map(|cell| {
                                 let clipped = cell.cell_rect.intersect(&desc.rect);
                                 if clipped.is_empty() {
@@ -658,6 +958,7 @@ impl ColumnHeaderBarState {
                 if let Some(ColumnHeaderHitKind::ResizeHandle(idx)) = self.hit_test(desc, position)
                 {
                     self.active_resize = None;
+                    self.reorder_drag.cancel();
                     self.pressed_hit = None;
                     self.events
                         .push(ColumnHeaderEvent::ColumnAutoFitRequested { column_index: idx });
@@ -666,12 +967,204 @@ impl ColumnHeaderBarState {
                 false
             }
             PointerEvent::CaptureLost { .. } => {
-                let had_active = self.active_resize.take().is_some();
+                let had_resize = self.active_resize.take().is_some();
+                let had_reorder = self.reorder_drag.cancel();
                 self.pressed_hit = None;
-                had_active
+                had_resize || had_reorder
             }
             _ => false,
         }
+    }
+
+    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 水平映射为左/右/首/尾）。
+    ///
+    /// 每次按键原子提交、置脏标（若绑定 `PersistKey`）并保持 `focused_column` 跟随被移动列。
+    pub fn handle_reorder_command(&mut self, desc: &ColumnHeaderBarDesc, command_id: &str) -> bool {
+        if !desc.allow_column_reorder || desc.columns.len() < 2 {
+            return false;
+        }
+        let direction = match command_id {
+            builtin_commands::REORDER_MOVE_UP => ReorderMoveDirection::Up,
+            builtin_commands::REORDER_MOVE_DOWN => ReorderMoveDirection::Down,
+            builtin_commands::REORDER_MOVE_TOP => ReorderMoveDirection::Top,
+            builtin_commands::REORDER_MOVE_BOTTOM => ReorderMoveDirection::Bottom,
+            _ => return false,
+        };
+        self.reorder_focused_column(desc, direction)
+    }
+
+    /// 处理列头键盘事件：`Esc` 回滚拖拽预览态（零脏标），`Ctrl+Shift+方向/Home/End` 触发水平键盘换序。
+    pub fn handle_key_event(&mut self, desc: &ColumnHeaderBarDesc, chord: &KeyChord) -> bool {
+        if chord.key == KeyName::Named("Escape")
+            && !chord.ctrl
+            && !chord.alt
+            && !chord.meta
+            && !chord.shift
+        {
+            return self.cancel_reorder_drag();
+        }
+        if !desc.allow_column_reorder || !chord.ctrl || !chord.shift || chord.alt || chord.meta {
+            return false;
+        }
+        let direction = match chord.key {
+            KeyName::Named("ArrowLeft" | "ArrowUp") => ReorderMoveDirection::Up,
+            KeyName::Named("ArrowRight" | "ArrowDown") => ReorderMoveDirection::Down,
+            KeyName::Named("Home") => ReorderMoveDirection::Top,
+            KeyName::Named("End") => ReorderMoveDirection::Bottom,
+            _ => return false,
+        };
+        self.reorder_focused_column(desc, direction)
+    }
+
+    fn update_reorder_drag(&mut self, desc: &ColumnHeaderBarDesc, position: Vec2) -> bool {
+        let _ = self.reorder_drag.update_pointer(position);
+        if self.reorder_drag.is_dragging() {
+            let target = self.compute_horizontal_drop_target(desc, position);
+            self.reorder_drag.set_drop_target(target);
+        }
+        true
+    }
+
+    fn compute_horizontal_drop_target(
+        &self,
+        desc: &ColumnHeaderBarDesc,
+        position: Vec2,
+    ) -> Option<ReorderDropTarget> {
+        let layout = compute_column_header_layout_with_state(desc, self);
+        let keys = desc.resolved_column_keys();
+        let first = layout.cells.first()?;
+        let last = layout.cells.last()?;
+
+        if position.x < first.cell_rect.origin.x {
+            let key = keys.get(first.index)?;
+            return Some(ReorderDropTarget::new(key.clone(), DropPlacement::Before));
+        }
+        if position.x >= last.cell_rect.max().x {
+            let key = keys.get(last.index)?;
+            return Some(ReorderDropTarget::new(key.clone(), DropPlacement::After));
+        }
+        for cell in &layout.cells {
+            if position.x >= cell.cell_rect.origin.x && position.x < cell.cell_rect.max().x {
+                let placement = compute_drop_placement_in_rect(
+                    position,
+                    cell.cell_rect,
+                    ReorderAxis::Horizontal,
+                    false,
+                );
+                let key = keys.get(cell.index)?;
+                return Some(ReorderDropTarget::new(key.clone(), placement));
+            }
+        }
+        None
+    }
+
+    fn commit_reorder_move(
+        &mut self,
+        desc: &ColumnHeaderBarDesc,
+        source_key: &str,
+        target_key: &str,
+        position: LinearDropPosition,
+    ) -> bool {
+        let keys = desc.resolved_column_keys();
+        let Some(column_index) = keys.iter().position(|k| k == source_key) else {
+            return false;
+        };
+        let before_order = self.projected_column_indices(desc);
+        let Some(from_visual_index) = before_order.iter().position(|&idx| idx == column_index)
+        else {
+            return false;
+        };
+
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| reconcile_linear(&keys, ov, 0).export_overlay)
+            .unwrap_or_else(|| LinearOrderOverlay::from_item_ids(keys.iter().cloned()));
+
+        if !overlay.move_node(source_key, target_key, position) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&keys, &overlay, 0);
+        let after_order: Vec<usize> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => keys.iter().position(|k| k == key),
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_visual_index) = after_order.iter().position(|&idx| idx == column_index) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.focused_column = Some(column_index);
+        if desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        self.events.push(ColumnHeaderEvent::ColumnReordered {
+            column_index,
+            from_visual_index,
+            to_visual_index,
+        });
+        true
+    }
+
+    fn reorder_focused_column(
+        &mut self,
+        desc: &ColumnHeaderBarDesc,
+        direction: ReorderMoveDirection,
+    ) -> bool {
+        let Some(column_index) = self.focused_column.filter(|&idx| idx < desc.columns.len()) else {
+            return false;
+        };
+        let keys = desc.resolved_column_keys();
+        let Some(source_key) = keys.get(column_index) else {
+            return false;
+        };
+        let before_order = self.projected_column_indices(desc);
+        let Some(from_visual_index) = before_order.iter().position(|&idx| idx == column_index)
+        else {
+            return false;
+        };
+
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| reconcile_linear(&keys, ov, 0).export_overlay)
+            .unwrap_or_else(|| LinearOrderOverlay::from_item_ids(keys.iter().cloned()));
+
+        if !overlay.reorder_step(source_key, direction) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&keys, &overlay, 0);
+        let after_order: Vec<usize> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => keys.iter().position(|k| k == key),
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_visual_index) = after_order.iter().position(|&idx| idx == column_index) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.focused_column = Some(column_index);
+        if desc.persist_key.is_some() {
+            self.mark_persisted_reorder_dirty();
+        }
+        self.events.push(ColumnHeaderEvent::ColumnReordered {
+            column_index,
+            from_visual_index,
+            to_visual_index,
+        });
+        true
     }
 
     fn update_resize_drag(&mut self, desc: &ColumnHeaderBarDesc, pointer_x: f32) -> bool {
@@ -707,7 +1200,7 @@ pub fn emit_column_header_bar_chrome(
     state: &ColumnHeaderBarState,
     control: ControlState,
 ) -> WidgetOutput {
-    let layout = compute_column_header_layout(desc);
+    let layout = compute_column_header_layout_with_state(desc, state);
     let z = desc.z;
     let mut primitives = Vec::with_capacity(desc.columns.len() * 6 + 2);
     let payloads = Vec::new();
@@ -838,6 +1331,35 @@ pub fn emit_column_header_bar_chrome(
         }
     }
 
+    // 4.5 列头水平拖拽 Preview 态：渲染 2px Token::PRIMARY 垂直插入指示线（静态默认零侵入）
+    if !control.disabled
+        && desc.allow_column_reorder
+        && state.is_reordering()
+        && let Some(drop_target) = state.reorder_drop_target()
+    {
+        let keys = desc.resolved_column_keys();
+        if let Some(target_cell) = layout.cells.iter().find(|c| {
+            keys.get(c.index)
+                .is_some_and(|k| k == &drop_target.target_id)
+        }) {
+            let thickness = REORDER_INSERTION_LINE_THICKNESS_DP;
+            let raw_x = match drop_target.placement {
+                DropPlacement::Before => target_cell.cell_rect.origin.x,
+                DropPlacement::After | DropPlacement::IntoGroup => {
+                    target_cell.cell_rect.max().x - thickness
+                }
+            };
+            let max_x = (desc.rect.max().x - thickness).max(desc.rect.origin.x);
+            let line_x = raw_x.clamp(desc.rect.origin.x, max_x);
+            primitives.push(surface(
+                Rect::new(line_x, desc.rect.origin.y, thickness, desc.rect.size.y),
+                0.0,
+                Token::PRIMARY,
+                z + 4,
+            ));
+        }
+    }
+
     // 5. 表头底部 1px 横向分隔线
     if desc.rect.size.x > 0.0 && desc.rect.size.y > 0.0 {
         let bottom_line = Rect::new(
@@ -889,8 +1411,14 @@ pub fn emit_column_header_bar_chrome(
                     HitRegion::new(col_key, LAYER, u32::from(z) + 1, clipped_cell)
                         .with_cursor(col_cursor),
                     A11yNode::new(Role::ColumnHeader, col.title.clone(), clipped_cell).clickable(),
-                    col.sortable,
+                    col.sortable || desc.allow_column_reorder,
                 );
+                if desc.allow_column_reorder {
+                    out.push_focus_node(
+                        FocusNode::new(FocusId::new(col_key))
+                            .with_shortcut_context(builtin_contexts::REORDERABLE_ITEM),
+                    );
+                }
             }
 
             // 列尾 `⌄` 下拉过滤子热区
@@ -1245,5 +1773,254 @@ mod tests {
             })
             .count();
         assert_eq!(border_count, 4);
+    }
+
+    #[test]
+    fn column_header_spec_persist_id_and_deterministic_disambiguation() {
+        let desc = ColumnHeaderBarDesc::new(
+            Rect::new(0.0, 0.0, 480.0, COLUMN_HEADER_BAR_HEIGHT),
+            vec![
+                ColumnHeaderSpec::new("Name", 120.0).with_id("col_name"),
+                ColumnHeaderSpec::new("Value", 120.0),
+                ColumnHeaderSpec::new("Value", 120.0),
+                ColumnHeaderSpec::new("Value", 120.0),
+            ],
+        );
+        assert!(desc.allow_column_reorder);
+        assert!(desc.persist_key.is_none());
+        assert_eq!(
+            desc.resolved_column_keys(),
+            vec!["col_name", "Value", "Value#2", "Value#3"]
+        );
+    }
+
+    #[test]
+    fn column_header_orthogonal_priority_resize_filter_drag_and_sort() {
+        let desc = sample_desc().with_persist_key("table/files/columns");
+        let mut state = ColumnHeaderBarState::new();
+
+        // 1. 右边缘 8px 优先触发调宽，不进入列换序
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(200.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.is_resizing());
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(230.0, 16.0),
+                delta: Vec2::new(30.0, 0.0),
+            },
+        ));
+        assert!(state.is_resizing());
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(230.0, 16.0),
+                button: PointerButton::Left,
+            },
+        ));
+        assert!(!state.is_persisted_reorder_dirty());
+        let _ = state.drain_events();
+
+        // 2. 列尾过滤按钮优先触发过滤，不进入列换序
+        let filter_pt = Vec2::new(335.0, 16.0);
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: filter_pt,
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: filter_pt,
+                button: PointerButton::Left,
+            },
+        ));
+        assert_eq!(
+            state.drain_events(),
+            vec![ColumnHeaderEvent::ColumnFilterRequested {
+                column_index: 1,
+                anchor_rect: [200, 0, 150, 32],
+            }]
+        );
+
+        // 3. 列主体未超 4dp 阈值点击触发 sortable 排序，不置列序脏标
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(60.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(62.0, 16.0),
+                delta: Vec2::new(2.0, 0.0),
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(62.0, 16.0),
+                button: PointerButton::Left,
+            },
+        ));
+        assert_eq!(
+            state.drain_events(),
+            vec![ColumnHeaderEvent::ColumnClicked { column_index: 0 }]
+        );
+        assert!(!state.is_persisted_reorder_dirty());
+
+        // 4. 列主体超 4dp 水平拖拽进入 Preview（渲染 2px Token::PRIMARY 指示线、零脏标），松手提交换序
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(60.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(430.0, 16.0),
+                delta: Vec2::new(370.0, 0.0),
+            },
+        ));
+        assert!(state.is_reordering());
+        assert!(!state.is_persisted_reorder_dirty());
+        let drag_out = emit_column_header_bar(10, &desc, &state, ControlState::default(), &[]);
+        assert!(drag_out.primitives.iter().any(|p| {
+            (p.size[0] - REORDER_INSERTION_LINE_THICKNESS_DP).abs() < 0.01
+                && (p.fill_token_or_uv as u16) == Token::PRIMARY.raw()
+        }));
+
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(430.0, 16.0),
+                button: PointerButton::Left,
+            },
+        ));
+        assert!(!state.is_reordering());
+        assert_eq!(state.projected_column_indices(&desc), vec![1, 2, 0]);
+        assert!(state.is_persisted_reorder_dirty());
+        assert_eq!(state.persisted_reorder_revision(), 1);
+        assert_eq!(
+            state.drain_events(),
+            vec![ColumnHeaderEvent::ColumnReordered {
+                column_index: 0,
+                from_visual_index: 0,
+                to_visual_index: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn column_header_keyboard_reorder_esc_cancel_and_persist_roundtrip() {
+        let desc = sample_desc().with_persist_key("table/files/columns");
+        let mut state = ColumnHeaderBarState::new();
+        state.set_focused_column(Some(2));
+
+        // 键盘 REORDER_MOVE_UP（左移一位）并保持焦点跟随列 2
+        assert!(state.handle_reorder_command(&desc, builtin_commands::REORDER_MOVE_UP));
+        assert_eq!(state.projected_column_indices(&desc), vec![0, 2, 1]);
+        assert_eq!(state.focused_column(), Some(2));
+        assert!(state.take_persisted_reorder_dirty());
+        assert_eq!(state.persisted_reorder_revision(), 1);
+
+        // 键盘 REORDER_MOVE_TOP（移至首列）
+        assert!(state.handle_reorder_command(&desc, builtin_commands::REORDER_MOVE_TOP));
+        assert_eq!(state.projected_column_indices(&desc), vec![2, 0, 1]);
+        assert_eq!(state.focused_column(), Some(2));
+        assert!(state.take_persisted_reorder_dirty());
+
+        // 拖拽中按 Esc 立即回滚预览态且绝不置脏标
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+        ));
+        assert!(state.handle_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(380.0, 16.0),
+                delta: Vec2::new(340.0, 0.0),
+            },
+        ));
+        assert!(state.is_reordering());
+        let esc = KeyChord::new(KeyName::Named("Escape"));
+        assert!(state.handle_key_event(&desc, &esc));
+        assert!(!state.is_reordering());
+        assert!(!state.is_persisted_reorder_dirty());
+        assert_eq!(state.projected_column_indices(&desc), vec![2, 0, 1]);
+
+        // 导出快照 -> 新状态水合（零脏标）-> 源码新增/移除列无损调和
+        let exported = state.export_reorder_layout(&desc).expect("exported layout");
+        let mut restored = ColumnHeaderBarState::new();
+        assert!(restored.hydrate_reorder_layout(&exported));
+        assert!(!restored.is_persisted_reorder_dirty());
+        assert_eq!(restored.persisted_reorder_revision(), 0);
+        assert_eq!(restored.projected_column_indices(&desc), vec![2, 0, 1]);
+
+        // 新增列自动追加末尾，旧列卸载后仍保留在导出快照中
+        let upgraded = ColumnHeaderBarDesc::new(
+            Rect::new(0.0, 0.0, 480.0, COLUMN_HEADER_BAR_HEIGHT),
+            vec![
+                ColumnHeaderSpec::new("Name", 200.0),
+                ColumnHeaderSpec::new("Size", 100.0),
+                ColumnHeaderSpec::new("Type", 90.0),
+            ],
+        );
+        assert_eq!(restored.projected_column_indices(&upgraded), vec![1, 0, 2]);
+        let re_exported = restored
+            .export_reorder_layout(&upgraded)
+            .expect("re-exported");
+        let PersistedReorderLayout::Linear(ov) = re_exported else {
+            panic!("expected linear overlay");
+        };
+        assert!(ov.nodes.iter().any(|n| n.id() == "Date Modified"));
+    }
+
+    #[test]
+    fn column_header_session_scope_does_not_mark_persisted_dirty() {
+        let desc = sample_desc();
+        assert!(desc.persist_key.is_none());
+        let mut state = ColumnHeaderBarState::new();
+        state.set_focused_column(Some(0));
+        assert!(state.handle_reorder_command(&desc, builtin_commands::REORDER_MOVE_BOTTOM));
+        assert_eq!(state.projected_column_indices(&desc), vec![1, 2, 0]);
+        assert!(!state.is_persisted_reorder_dirty());
+        assert_eq!(state.persisted_reorder_revision(), 0);
     }
 }
