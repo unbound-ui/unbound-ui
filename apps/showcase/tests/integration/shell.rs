@@ -4715,3 +4715,142 @@ fn showcase_navigation_pane_forwards_overlay_surfaces_and_keeps_docked_transpare
         first_prim.size
     );
 }
+
+/// Overlays 页卡 2 可缩放锚定 `Flyout`（`TopEnd` 3 向）与居中 `StandardModal`（8 向对称）
+/// 端到端验证：热区掩码、Preview vs Commit 隔离、双击复位与 `Scoped` 级联释放。
+#[test]
+fn overlays_resizable_popups_demo_supports_anchored_flyout_symmetric_modal_and_scopes() {
+    use showcase::pages::layout::{
+        RESIZABLE_FLYOUT_DEFAULT_SIZE, RESIZABLE_FLYOUT_KEY, RESIZABLE_MODAL_DEFAULT_SIZE,
+        RESIZABLE_MODAL_KEY, RESIZABLE_POPUPS_CARD, RESIZABLE_RELEASE_SCOPED_PART,
+        encode_resizable_handle_part, resizable_flyout_spec, resizable_modal_spec,
+    };
+    use unbound_app::ResizeHandle;
+
+    const OVERLAYS_VIEWPORT: (f32, f32) = (1440.0, 1600.0);
+    let mut app = app();
+    app.navigate(PageId::Overlays);
+    app.rebuild(OVERLAYS_VIEWPORT);
+    let page_idx = PageId::Overlays.index() as u8;
+
+    let flyout_tl = target::id(Target::Demo(
+        page_idx,
+        RESIZABLE_POPUPS_CARD,
+        encode_resizable_handle_part(false, ResizeHandle::TopLeft),
+    ));
+    let flyout_right = target::id(Target::Demo(
+        page_idx,
+        RESIZABLE_POPUPS_CARD,
+        encode_resizable_handle_part(false, ResizeHandle::Right),
+    ));
+    let modal_right = target::id(Target::Demo(
+        page_idx,
+        RESIZABLE_POPUPS_CARD,
+        encode_resizable_handle_part(true, ResizeHandle::Right),
+    ));
+
+    // 1) 右下角锚定 Flyout 仅开放 Left/Top/TopLeft 3 向，不开放 Right 锚定侧；Modal 开放全部 8 向。
+    assert!(
+        app.regions.iter().any(|r| r.node == flyout_tl),
+        "anchored TopEnd flyout must register TopLeft free handle"
+    );
+    assert!(
+        !app.regions.iter().any(|r| r.node == flyout_right),
+        "anchored TopEnd flyout must lock Right edge and not register Right handle"
+    );
+    assert!(
+        app.regions.iter().any(|r| r.node == modal_right),
+        "centered StandardModal must register 8-way handles including Right"
+    );
+
+    // 2) 拖拽 Flyout TopLeft 向左上移动 (-30, -20)：Preview 期不置脏标，释放提交后增大并置脏标。
+    let start = rect_of(&app, flyout_tl).center();
+    app.pointer_down(start, 0.0);
+    app.pointer_move(start + Vec2::new(-30.0, -20.0));
+    assert!(app.state.demo.resizable_popups.session.is_dragging());
+    assert!(
+        !app.state.demo.resizable_popups.store.is_persistent_dirty(),
+        "preview drag must not mark persistent popup sizes dirty"
+    );
+    app.pointer_up(start + Vec2::new(-30.0, -20.0), 0.1);
+    app.rebuild(OVERLAYS_VIEWPORT);
+
+    let flyout_spec = resizable_flyout_spec(3);
+    let committed_flyout = app
+        .state
+        .demo
+        .resizable_popups
+        .store
+        .get(RESIZABLE_FLYOUT_KEY, &flyout_spec.scope)
+        .expect("committed flyout desired_size must be stored in Persistent scope");
+    assert!((committed_flyout.x - (RESIZABLE_FLYOUT_DEFAULT_SIZE.x + 30.0)).abs() < 0.5);
+    assert!((committed_flyout.y - (RESIZABLE_FLYOUT_DEFAULT_SIZE.y + 20.0)).abs() < 0.5);
+    assert!(app.state.demo.resizable_popups.store.is_persistent_dirty());
+
+    // 3) 双击 Flyout 热区立即复位默认尺寸。
+    app.double_click_demo(Target::Demo(
+        page_idx,
+        RESIZABLE_POPUPS_CARD,
+        encode_resizable_handle_part(false, ResizeHandle::TopLeft),
+    ));
+    assert!(
+        app.state
+            .demo
+            .resizable_popups
+            .store
+            .get(RESIZABLE_FLYOUT_KEY, &flyout_spec.scope)
+            .is_none(),
+        "double-click handle must reset stored desired_size"
+    );
+    assert_eq!(app.state.demo.resizable_popups.reset_count, 1);
+
+    // 4) 居中 StandardModal 拖拽 Right (+20, 0) 按 2x 对称缩放 (+40 width)。
+    let modal_start = rect_of(&app, modal_right).center();
+    app.pointer_down(modal_start, 0.2);
+    app.pointer_move(modal_start + Vec2::new(20.0, 0.0));
+    app.pointer_up(modal_start + Vec2::new(20.0, 0.0), 0.3);
+    let modal_spec = resizable_modal_spec(3);
+    let committed_modal = app
+        .state
+        .demo
+        .resizable_popups
+        .store
+        .get(RESIZABLE_MODAL_KEY, &modal_spec.scope)
+        .expect("committed modal desired_size must be stored");
+    assert!((committed_modal.x - (RESIZABLE_MODAL_DEFAULT_SIZE.x + 40.0)).abs() < 0.5);
+
+    // 5) 切换旋钮至 Scoped (index 1)，写入后点击 Release Scoped 验证级联清理。
+    app.state
+        .set_knob(PageId::Overlays, RESIZABLE_POPUPS_CARD as usize, 0, 1.0);
+    app.rebuild(OVERLAYS_VIEWPORT);
+    let scoped_spec = resizable_flyout_spec(1);
+    app.state.demo.resizable_popups.store.set(
+        RESIZABLE_FLYOUT_KEY,
+        &scoped_spec.scope,
+        Vec2::new(280.0, 180.0),
+    );
+    assert!(
+        app.state
+            .demo
+            .resizable_popups
+            .store
+            .get(RESIZABLE_FLYOUT_KEY, &scoped_spec.scope)
+            .is_some()
+    );
+    let release_btn = target::id(Target::Demo(
+        page_idx,
+        RESIZABLE_POPUPS_CARD,
+        RESIZABLE_RELEASE_SCOPED_PART,
+    ));
+    let release_pos = rect_of(&app, release_btn).center();
+    app.click(release_btn, release_pos);
+    assert!(
+        app.state
+            .demo
+            .resizable_popups
+            .store
+            .get(RESIZABLE_FLYOUT_KEY, &scoped_spec.scope)
+            .is_none(),
+        "Release Scoped button must cascade-clear Scoped(#1) popup sizes"
+    );
+}

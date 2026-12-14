@@ -17,13 +17,19 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::SurfaceOverride;
 use unbound_widgets::Placement;
-use unbound_widgets::avoidance::{AvoidanceItem, AvoidanceLayoutConfig, ExclusionZone};
-use unbound_widgets::overlay::{POPUP_GAP, place_adaptive_popup};
+use unbound_widgets::avoidance::{
+    AvoidanceItem, AvoidanceLayoutConfig, AvoidanceRole, ExclusionZone,
+};
+use unbound_widgets::overlay::{OverlayKind, POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
 use crate::flyout::{
-    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutPlacement, FrameExclusionZoneDecl,
-    PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers, resolve_flyout_surface_override,
+    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutPlacement,
+    FrameExclusionZoneDecl, PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers,
+    resolve_flyout_surface_override,
+};
+use crate::resizable_popup::{
+    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, compute_handle_rects,
 };
 use crate::{AppRuntime, Application, DirtyFlags, WidgetSpec, scale_text_style};
 
@@ -70,6 +76,7 @@ impl<A: Application> AppRuntime<A> {
     ) -> FxHashSet<NodeId> {
         self.flyout_subtree_relayout_count = 0;
         self.pending_flyout_auto_focus_scopes.clear();
+        self.active_resizable_flyouts.clear();
         let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
         if placements.is_empty() {
@@ -120,12 +127,13 @@ impl<A: Application> AppRuntime<A> {
                         measured_size.x.max(1.0),
                         measured_size.y.max(1.0),
                     );
-                    let min_sz = p.sizing.min_size(safe_for_sizing.size);
-                    avoidance_items.push(avoid_cfg.to_avoidance_item(
-                        p.overlay_key,
-                        desired,
-                        Some(min_sz),
-                    ));
+                    let min_sz = p.resolved_min_size(safe_for_sizing.size);
+                    let mut item =
+                        avoid_cfg.to_avoidance_item(p.overlay_key, desired, Some(min_sz));
+                    if self.is_popup_resizing_node(p.overlay_key) {
+                        item.role = AvoidanceRole::Dragging;
+                    }
+                    avoidance_items.push(item);
                 }
             }
         }
@@ -158,10 +166,13 @@ impl<A: Application> AppRuntime<A> {
                 if item.is_suspended() {
                     suspended_keys.insert(item.id);
                 } else {
-                    let anim_rect = self
-                        .avoidance_session
-                        .animated_rect_of(item.id)
-                        .unwrap_or(item.resolved_rect);
+                    let anim_rect = if self.is_popup_resizing_node(item.id) {
+                        item.resolved_rect
+                    } else {
+                        self.avoidance_session
+                            .animated_rect_of(item.id)
+                            .unwrap_or(item.resolved_rect)
+                    };
                     avoidance_rects.insert(item.id, anim_rect);
                 }
             }
@@ -170,7 +181,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let mut suspended_nodes: FxHashSet<NodeId> = FxHashSet::default();
-        let mut active_surviving: Vec<&PendingFlyoutPlacement> =
+        let mut active_surviving: Vec<(&PendingFlyoutPlacement, Rect, Option<Placement>)> =
             Vec::with_capacity(surviving.len());
         let mut batch_inputs: Vec<FlyoutBatchInput> = Vec::with_capacity(surviving.len());
 
@@ -203,9 +214,9 @@ impl<A: Application> AppRuntime<A> {
                 .compute_safe_viewport(viewport_rect, margin);
             // 与基础 `margin` 内缩视口取交集，确保已由排除区扣减的边界不再被二次扣减 `safe_margin`。
             let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
-            let min_size = p.sizing.min_size(effective_safe.size);
+            let min_size = p.resolved_min_size(effective_safe.size);
 
-            let placed_rect = match p.placement {
+            let (placed_rect, chosen_anchored_placement) = match p.placement {
                 FlyoutPlacement::Anchored {
                     anchor_key,
                     placement,
@@ -221,28 +232,32 @@ impl<A: Application> AppRuntime<A> {
                             placement,
                             0.0,
                         );
-                        placed.rect
+                        (placed.rect, Some(placed.chosen_placement))
                     } else {
-                        clamp_floating_to_safe(
-                            Rect::new(
-                                measured_rect.origin.x,
-                                measured_rect.origin.y,
-                                measured_size.x,
-                                measured_size.y,
+                        (
+                            clamp_floating_to_safe(
+                                Rect::new(
+                                    measured_rect.origin.x,
+                                    measured_rect.origin.y,
+                                    measured_size.x,
+                                    measured_size.y,
+                                ),
+                                effective_safe,
                             ),
-                            effective_safe,
+                            Some(placement),
                         )
                     }
                 }
                 FlyoutPlacement::Floating { origin } => {
-                    if let Some(&solved_rect) = avoidance_rects.get(&p.overlay_key) {
+                    let rect = if let Some(&solved_rect) = avoidance_rects.get(&p.overlay_key) {
                         solved_rect
                     } else {
                         clamp_floating_to_safe(
                             Rect::new(origin.x, origin.y, measured_size.x, measured_size.y),
                             effective_safe,
                         )
-                    }
+                    };
+                    (rect, None)
                 }
             };
 
@@ -312,7 +327,7 @@ impl<A: Application> AppRuntime<A> {
                 .map_or(placed_rect, |n| n.world_rect);
             let _ = self.overlays.set_entry_bounds(p.overlay_key, final_rect);
 
-            active_surviving.push(p);
+            active_surviving.push((p, final_rect, chosen_anchored_placement));
             batch_inputs.push(FlyoutBatchInput {
                 key: p.overlay_key,
                 bounds: final_rect,
@@ -325,17 +340,59 @@ impl<A: Application> AppRuntime<A> {
         let assignments = assign_non_overlapping_flyout_tiers(&batch_inputs);
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
-        for (p, assign) in active_surviving.iter().zip(assignments.iter()) {
+        for ((p, final_rect, chosen_anchored_placement), assign) in
+            active_surviving.iter().zip(assignments.iter())
+        {
             let rendered_in_native_popup =
                 self.detached_native_popup_overlays.contains(&p.overlay_key);
+            let is_dragging =
+                p.is_dragging_or_resizing || self.is_popup_resizing_node(p.overlay_key);
             let resolved_override = resolve_flyout_surface_override(
                 p.explicit_surface_override,
                 assign.tier_rank,
-                p.is_dragging_or_resizing,
+                is_dragging,
                 runtime_resizing,
                 rendered_in_native_popup,
             );
             node_batch_map.insert(p.overlay_node, (assign.batched_z, resolved_override));
+
+            // 挂载可拖拽调尺寸边/角热区，并将 hit_owners 归属到浮层根节点保证 Light-Dismiss 子树保护。
+            if p.kind != OverlayKind::Tooltip
+                && let Some(ref spec) = p.resizable
+            {
+                let handle_mask = match chosen_anchored_placement {
+                    Some(placement) => spec.edges.resolve_mask_for_anchored(*placement),
+                    None => spec.edges.resolve_mask_for_floating(),
+                };
+                if handle_mask != 0 {
+                    for (handle, handle_rect) in compute_handle_rects(
+                        *final_rect,
+                        handle_mask,
+                        DEFAULT_RESIZE_EDGE_THICKNESS_DP,
+                        DEFAULT_RESIZE_CORNER_SIZE_DP,
+                    ) {
+                        let handle_key = handle.handle_node_key(p.overlay_key);
+                        let z_offset: u16 = if handle.is_corner() { 930 } else { 920 };
+                        let handle_z = u32::from(assign.batched_z.saturating_add(z_offset));
+                        self.collector.regions.push(
+                            unbound_input::HitRegion::new(
+                                handle_key,
+                                unbound_input::PORTAL_LAYER,
+                                handle_z,
+                                handle_rect,
+                            )
+                            .with_cursor(handle.cursor()),
+                        );
+                        self.collector.hit_owners.push((handle_key, p.overlay_key));
+                    }
+                    self.active_resizable_flyouts.push(ActiveResizableFlyout {
+                        overlay_key: p.overlay_key,
+                        spec: spec.clone(),
+                        rect: *final_rect,
+                        handle_mask,
+                    });
+                }
+            }
         }
 
         for entry in &mut self.pending {

@@ -659,6 +659,34 @@ impl WorkspaceSpacesDemoState {
     }
 }
 
+/// Overlays 页卡 2（可缩放锚定 `Flyout` 与居中对称 `StandardModal`）的实时交互状态。
+#[derive(Debug)]
+pub struct ResizablePopupDemoState {
+    /// 按四级 `UiStateScope` 分层存储弹窗期望尺寸（`desired_size`）的真实框架存储。
+    pub store: unbound_app::PopupSizeStore,
+    /// 共享 Preview vs Commit 弹窗拖拽缩放会话引擎。
+    pub session: unbound_app::PopupResizeSession,
+    /// 最近一次交互反馈（拖拽预览、释放提交、双击复位、Scoped 级联释放）。
+    pub last_feedback: String,
+    /// 累计复位次数（双击热区或点击 Reset 按钮）。
+    pub reset_count: u32,
+    /// 累计 `release_scope` 清理次数。
+    pub scope_release_count: u32,
+}
+
+impl Default for ResizablePopupDemoState {
+    fn default() -> Self {
+        Self {
+            store: unbound_app::PopupSizeStore::new(),
+            session: unbound_app::PopupResizeSession::new(),
+            last_feedback: "Ready · drag edges/corners or double-click any handle to reset"
+                .to_owned(),
+            reset_count: 0,
+            scope_release_count: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct DemoState {
     /// 文本输入框演示的共享编辑状态。
@@ -737,6 +765,8 @@ pub struct DemoState {
     pub curve_editor: CurveEditorState,
     /// `DragDrop` 卡 1（`workspace_spaces`）的持久化工作空间与标签状态。
     pub workspace_spaces: WorkspaceSpacesDemoState,
+    /// `Overlays` 卡 2（可缩放锚定 `Flyout` 与居中对称 `StandardModal`）的实时交互状态。
+    pub resizable_popups: ResizablePopupDemoState,
 }
 
 impl Default for DemoState {
@@ -831,6 +861,7 @@ impl Default for DemoState {
             frame_history: VecDeque::new(),
             curve_editor: CurveEditorState::new(),
             workspace_spaces: WorkspaceSpacesDemoState::default(),
+            resizable_popups: ResizablePopupDemoState::default(),
         }
     }
 }

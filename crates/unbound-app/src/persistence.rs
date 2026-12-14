@@ -56,6 +56,141 @@ impl PersistedScrollEntry {
     }
 }
 
+/// 单条持久化弹窗逻辑像素尺寸记录（ADR-0116）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistedPopupSize {
+    /// 逻辑宽度（dp）。
+    pub width: f32,
+    /// 逻辑高度（dp）。
+    pub height: f32,
+}
+
+impl PersistedPopupSize {
+    /// 使用逻辑宽高构造持久化弹窗尺寸条目。
+    #[must_use]
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    /// 从二维尺寸向量构造持久化条目。
+    #[must_use]
+    pub const fn from_vec2(size: Vec2) -> Self {
+        Self {
+            width: size.x,
+            height: size.y,
+        }
+    }
+
+    /// 若二维尺寸为有限正数则构造持久化条目，否则返回 `None`。
+    #[must_use]
+    pub fn try_from_vec2(size: Vec2) -> Option<Self> {
+        let entry = Self::from_vec2(size);
+        entry.is_valid().then_some(entry)
+    }
+
+    /// 校验宽高是否均为有限正数（过滤 `NaN`、`Inf` 与非正值）。
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.width.is_finite() && self.height.is_finite() && self.width > 0.0 && self.height > 0.0
+    }
+
+    /// 转换为经过合法性校验的二维逻辑尺寸向量。
+    #[must_use]
+    pub fn to_sanitized_vec2(self) -> Option<Vec2> {
+        self.is_valid().then(|| Vec2::new(self.width, self.height))
+    }
+
+    /// 清洗并按 `[min_size, max_size]` 与当前 `viewport_size - 2 * safe_margin` 边界钳制尺寸。
+    #[must_use]
+    pub fn clamp_to_bounds(
+        self,
+        min_size: Vec2,
+        max_size: Vec2,
+        viewport_size: Vec2,
+        safe_margin: f32,
+    ) -> Option<Vec2> {
+        let raw = self.to_sanitized_vec2()?;
+        clamp_popup_size_to_bounds(raw, min_size, max_size, viewport_size, safe_margin)
+    }
+}
+
+/// 将弹窗期望尺寸按 `[min_size, max_size]` 与 `viewport_size - 2 * safe_margin` 安全钳制。
+///
+/// 过滤 `NaN`、`Inf` 与非正数；当视口临时小于 `min_size` 时优雅收窄至可用视口，绝不发生 `clamp` panic。
+#[must_use]
+pub fn clamp_popup_size_to_bounds(
+    desired_size: Vec2,
+    min_size: Vec2,
+    max_size: Vec2,
+    viewport_size: Vec2,
+    safe_margin: f32,
+) -> Option<Vec2> {
+    if !desired_size.x.is_finite()
+        || !desired_size.y.is_finite()
+        || desired_size.x <= 0.0
+        || desired_size.y <= 0.0
+    {
+        return None;
+    }
+
+    let margin = if safe_margin.is_finite() {
+        safe_margin.max(0.0)
+    } else {
+        0.0
+    };
+    let avail_w = if viewport_size.x.is_finite() && viewport_size.x > 0.0 {
+        (viewport_size.x - margin * 2.0).max(1.0)
+    } else {
+        f32::INFINITY
+    };
+    let avail_h = if viewport_size.y.is_finite() && viewport_size.y > 0.0 {
+        (viewport_size.y - margin * 2.0).max(1.0)
+    } else {
+        f32::INFINITY
+    };
+
+    let raw_max_w = if max_size.x.is_nan() {
+        f32::INFINITY
+    } else if max_size.x.is_infinite() {
+        if max_size.x.is_sign_positive() {
+            f32::INFINITY
+        } else {
+            1.0
+        }
+    } else {
+        max_size.x.max(1.0)
+    };
+    let raw_max_h = if max_size.y.is_nan() {
+        f32::INFINITY
+    } else if max_size.y.is_infinite() {
+        if max_size.y.is_sign_positive() {
+            f32::INFINITY
+        } else {
+            1.0
+        }
+    } else {
+        max_size.y.max(1.0)
+    };
+
+    let upper_w = raw_max_w.min(avail_w).max(1.0);
+    let upper_h = raw_max_h.min(avail_h).max(1.0);
+    let lower_w = if min_size.x.is_finite() {
+        min_size.x.max(1.0).min(upper_w)
+    } else {
+        1.0_f32.min(upper_w)
+    };
+    let lower_h = if min_size.y.is_finite() {
+        min_size.y.max(1.0).min(upper_h)
+    } else {
+        1.0_f32.min(upper_h)
+    };
+
+    Some(Vec2::new(
+        desired_size.x.clamp(lower_w, upper_w),
+        desired_size.y.clamp(lower_h, upper_h),
+    ))
+}
+
 /// 清洗持久化 `f64` 归一化滚动比例至 `[0.0, 1.0]`。
 fn sanitize_persisted_ratio(ratio: f64) -> f64 {
     if ratio.is_nan() {
@@ -80,6 +215,9 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的虚拟视口 `f64` 归一化逻辑滚动比例表（ADR-0062）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logical_scroll_ratios: BTreeMap<PersistKey, f64>,
+    /// 按稳定语义键索引的弹窗逻辑像素期望尺寸表（ADR-0116）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
@@ -91,6 +229,7 @@ impl Default for PersistedUiStateSnapshot {
             schema_version: PERSISTED_UI_STATE_SCHEMA_VERSION,
             scroll_offsets: BTreeMap::new(),
             logical_scroll_ratios: BTreeMap::new(),
+            popup_sizes: BTreeMap::new(),
             extensions: BTreeMap::new(),
         }
     }
@@ -253,6 +392,7 @@ impl ScrollPersistenceManager {
             schema_version: PERSISTED_UI_STATE_SCHEMA_VERSION,
             scroll_offsets: offsets,
             logical_scroll_ratios: logical_ratios,
+            popup_sizes: BTreeMap::new(),
             extensions: self.extensions.clone(),
         }
     }

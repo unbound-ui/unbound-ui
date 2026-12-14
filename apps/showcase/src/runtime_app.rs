@@ -371,6 +371,7 @@ impl Application for GalleryApp {
                     ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
                 } else if let Some(target) = target::decode(node) {
                     self.double_click_editor(target, pos);
+                    self.double_click_demo(target);
                 }
             }
             AppEvent::ContextMenu { node, pos } => {

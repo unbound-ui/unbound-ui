@@ -228,12 +228,20 @@ pub use unbound_app::flyout::{
     assign_non_overlapping_flyout_tiers,
 };
 pub use unbound_app::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize,
+    PersistedUiStateSnapshot, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    PopupSizeStore, ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, UiStateScope,
+    clamp_popup_size_to_bounds,
+};
+pub use unbound_app::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
     collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
     collapsible_split_spacer_key, compute_collapsible_split_geometry,
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
 };
+pub use unbound_widgets::PersistKey;
 
 #[cfg(test)]
 mod reexport_tests {
@@ -246,6 +254,33 @@ mod reexport_tests {
     #[test]
     fn facade_and_widgets_reexport_rect_anchor() {
         assert_eq!(RectAnchor::default(), unbound_widgets::RectAnchor::Center);
+    }
+
+    #[test]
+    fn facade_reexports_resizable_popup_and_ui_state_scope_types() {
+        use super::{
+            PersistKey, PersistedPopupSize, PersistedUiStateSnapshot, PopupResizeSession,
+            PopupSizeStore, ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle,
+            UiStateScope, Vec2, clamp_popup_size_to_bounds,
+        };
+        let key = PersistKey::new("demo.popup");
+        let spec = ResizableSpec::new(UiStateScope::Persistent(key))
+            .with_edges(ResizeEdges::AutoFromPlacement);
+        assert!(spec.double_click_reset);
+        let _store = PopupSizeStore::new();
+        let _session = PopupResizeSession::new();
+        let _mode = ResizeBehaviorMode::SymmetricCenter;
+        let _handle = ResizeHandle::BottomRight;
+        let _entry = PersistedPopupSize::new(320.0, 240.0);
+        let _snapshot = PersistedUiStateSnapshot::default();
+        let clamped = clamp_popup_size_to_bounds(
+            Vec2::new(400.0, 300.0),
+            Vec2::new(200.0, 150.0),
+            Vec2::new(600.0, 500.0),
+            Vec2::new(800.0, 600.0),
+            16.0,
+        );
+        assert_eq!(clamped, Some(Vec2::new(400.0, 300.0)));
     }
 
     #[test]

@@ -3,8 +3,13 @@
 
 use accesskit::Role;
 use unbound_abi::{Align, Justify, RawNodeDesc};
+use unbound_app::{
+    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, ResizableSpec, ResizeEdges,
+    ResizeHandle, UiStateScope, compute_handle_rects,
+};
 use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::PersistKey;
 use unbound_widgets::overlay::Placement;
 use unbound_widgets::tooltip::TooltipDesc;
 use unbound_widgets::{workspace_space_color_label, workspace_space_swatch_token};
@@ -25,12 +30,14 @@ pub const FLEX_INFO: PageInfo = PageInfo {
 pub const OVERLAYS_INFO: PageInfo = PageInfo {
     title: "Portals & overlays",
     short: "Portals",
-    description: "Menus, dialogs and tooltips paint above the page on portal layers. Tooltips automatically flip and clamp within the window bounds.",
+    description: "Menus, dialogs, tooltips and resizable popups paint above the page on portal layers. Anchored flyouts auto-enable free edges while centered modals resize symmetrically with four-tier UiStateScope.",
     crates: &[
         "unbound-widgets/src/tooltip.rs",
         "unbound-widgets/src/overlay.rs",
+        "unbound-app/src/resizable_popup.rs",
+        "unbound-app/src/ui_state_scope.rs",
     ],
-    keywords: "portal overlay modal dialog dropdown menu tooltip popup z order auto flip clamp",
+    keywords: "portal overlay modal dialog dropdown menu tooltip popup flyout resizable scope desired effective z order auto flip clamp",
 };
 
 pub const DRAG_INFO: PageInfo = PageInfo {
@@ -111,6 +118,30 @@ let placed = tip.placed();"#,
         DemoKind::Overlays { tooltips: true },
     )
     .with_height(260.0),
+    ExampleDef::new(
+        "Resizable Flyout & StandardModal",
+        "Drag the anchored Flyout's free edges/corner (TopEnd: Left, Top, TopLeft) without anchor drift, or drag any of the 8 handles on the centered StandardModal for symmetric scaling. Double-click any handle to reset; switch UiStateScope to inspect lifecycle & dirty tracking.",
+        &[
+            "unbound-app/src/resizable_popup.rs",
+            "unbound-app/src/ui_state_scope.rs",
+            "unbound-app/src/persistence.rs",
+        ],
+        r#"let flyout_spec = ResizableSpec::new(UiStateScope::persistent(PersistKey::new(
+    "showcase/overlays/anchored_flyout",
+)))
+.with_edges(ResizeEdges::AutoFromPlacement)
+.with_size_bounds(Vec2::new(172.0, 108.0), Vec2::new(360.0, 232.0));
+let modal_spec = ResizableSpec::new(UiStateScope::session("showcase/overlays/standard_modal"))
+    .with_edges(ResizeEdges::AutoFromPlacement);"#,
+        "Interactive anchored resizable Flyout (TopEnd 3-way) and centered symmetric StandardModal (8-way) with live desired/effective size, UiStateScope selector, and double-click reset feedback.",
+        &[
+            KnobSpec::segmented("Scope", &["Ephemeral", "Scoped", "Session", "Persistent"], 3),
+            KnobSpec::segmented("Target", &["Anchored Flyout", "StandardModal", "Split Compare"], 2),
+            KnobSpec::toggle("Show handles", true),
+        ],
+        DemoKind::ResizablePopups,
+    )
+    .with_height(380.0),
 ];
 
 pub const DRAG_EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
@@ -1367,5 +1398,706 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 is_cur,
             );
         }
+    }
+}
+/// Overlays 页中可缩放弹窗演示卡片的索引。
+pub const RESIZABLE_POPUPS_CARD: u8 = 2;
+
+/// 可缩放锚定 `Flyout` 演示节点键。
+pub const RESIZABLE_FLYOUT_KEY: u64 = 0x5250_0001;
+
+/// 可缩放居中 `StandardModal` 演示节点键。
+pub const RESIZABLE_MODAL_KEY: u64 = 0x5250_0002;
+
+/// `UiStateScope::Scoped` 演示使用的作用域标识。
+pub const RESIZABLE_DEMO_SCOPE_ID: u64 = 1;
+
+/// 锚定 `Flyout` 默认逻辑尺寸（dp）。
+pub const RESIZABLE_FLYOUT_DEFAULT_SIZE: Vec2 = Vec2::new(236.0, 148.0);
+
+/// 居中 `StandardModal` 默认逻辑尺寸（dp）。
+pub const RESIZABLE_MODAL_DEFAULT_SIZE: Vec2 = Vec2::new(248.0, 152.0);
+
+/// 复位锚定 `Flyout` 按钮部件 ID。
+pub const RESIZABLE_RESET_FLYOUT_PART: u16 = 1;
+
+/// 复位居中 `StandardModal` 按钮部件 ID。
+pub const RESIZABLE_RESET_MODAL_PART: u16 = 2;
+
+/// 触发 `release_scope` 清理 `Scoped` 条目按钮部件 ID。
+pub const RESIZABLE_RELEASE_SCOPED_PART: u16 = 3;
+
+/// 锚定 `Flyout` 缩放热区起始部件 ID（`100..=107`）。
+pub const RESIZABLE_FLYOUT_HANDLE_BASE: u16 = 100;
+
+/// 居中 `StandardModal` 缩放热区起始部件 ID（`110..=117`）。
+pub const RESIZABLE_MODAL_HANDLE_BASE: u16 = 110;
+
+/// 演示 `Flyout` 持久化/作用域逻辑键。
+pub const RESIZABLE_FLYOUT_STATE_KEY: &str = "showcase/overlays/anchored_flyout";
+
+/// 演示 `StandardModal` 持久化/作用域逻辑键。
+pub const RESIZABLE_MODAL_STATE_KEY: &str = "showcase/overlays/standard_modal";
+
+/// 根据旋钮下标构造四级 [`UiStateScope`]。
+#[must_use]
+pub fn resizable_demo_scope(scope_idx: usize, key: &str) -> UiStateScope {
+    match scope_idx {
+        0 => UiStateScope::Ephemeral,
+        1 => UiStateScope::scoped(RESIZABLE_DEMO_SCOPE_ID, key),
+        2 => UiStateScope::session(key),
+        _ => UiStateScope::persistent(PersistKey::new(key)),
+    }
+}
+
+/// 返回四级 [`UiStateScope`] 的可读短名称。
+#[must_use]
+pub const fn resizable_scope_label(scope_idx: usize) -> &'static str {
+    match scope_idx {
+        0 => "Ephemeral",
+        1 => "Scoped(#1)",
+        2 => "Session",
+        _ => "Persistent",
+    }
+}
+
+/// 构造锚定 `Flyout` 的 [`ResizableSpec`]（`AutoFromPlacement`，右下角锚定 `TopEnd` 仅开放 3 向）。
+#[must_use]
+pub fn resizable_flyout_spec(scope_idx: usize) -> ResizableSpec {
+    ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_FLYOUT_STATE_KEY))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_size_bounds(Vec2::new(172.0, 108.0), Vec2::new(360.0, 232.0))
+        .with_double_click_reset(true)
+}
+
+/// 构造居中 `StandardModal` 的 [`ResizableSpec`]（`AutoFromPlacement`，8 向对称缩放）。
+#[must_use]
+pub fn resizable_modal_spec(scope_idx: usize) -> ResizableSpec {
+    ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_MODAL_STATE_KEY))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_size_bounds(Vec2::new(176.0, 112.0), Vec2::new(380.0, 236.0))
+        .with_double_click_reset(true)
+}
+
+/// 将 [`ResizeHandle`] 编码为对应弹窗的唯一热区部件 ID。
+#[must_use]
+pub const fn encode_resizable_handle_part(is_modal: bool, handle: ResizeHandle) -> u16 {
+    let base = if is_modal {
+        RESIZABLE_MODAL_HANDLE_BASE
+    } else {
+        RESIZABLE_FLYOUT_HANDLE_BASE
+    };
+    base + (handle.discriminant_u64() as u16 - 1)
+}
+
+/// 将热区部件 ID 反解为 `(is_modal, ResizeHandle)`。
+#[must_use]
+pub const fn decode_resizable_handle_part(part: u16) -> Option<(bool, ResizeHandle)> {
+    let (is_modal, offset) =
+        if part >= RESIZABLE_MODAL_HANDLE_BASE && part < RESIZABLE_MODAL_HANDLE_BASE + 8 {
+            (true, part - RESIZABLE_MODAL_HANDLE_BASE)
+        } else if part >= RESIZABLE_FLYOUT_HANDLE_BASE && part < RESIZABLE_FLYOUT_HANDLE_BASE + 8 {
+            (false, part - RESIZABLE_FLYOUT_HANDLE_BASE)
+        } else {
+            return None;
+        };
+    let handle = match offset {
+        0 => ResizeHandle::Top,
+        1 => ResizeHandle::Bottom,
+        2 => ResizeHandle::Left,
+        3 => ResizeHandle::Right,
+        4 => ResizeHandle::TopLeft,
+        5 => ResizeHandle::TopRight,
+        6 => ResizeHandle::BottomLeft,
+        7 => ResizeHandle::BottomRight,
+        _ => return None,
+    };
+    Some((is_modal, handle))
+}
+
+/// 绘制单个可缩放弹窗的边/角拖拽热区并注册到 Portal 命中层。
+fn draw_and_register_resize_handles(
+    ctx: &mut DemoCtx<'_, '_>,
+    popup_rect: Rect,
+    mask: u8,
+    is_modal: bool,
+    show_handles: bool,
+    active_handle: Option<ResizeHandle>,
+) {
+    let palette = *ctx.canvas.palette;
+    let handles = compute_handle_rects(
+        popup_rect,
+        mask,
+        DEFAULT_RESIZE_EDGE_THICKNESS_DP,
+        DEFAULT_RESIZE_CORNER_SIZE_DP,
+    );
+    for (handle, h_rect) in handles {
+        let part = encode_resizable_handle_part(is_modal, handle);
+        let visual = ctx.canvas.visual(ctx.part(part), false);
+        let is_active = active_handle == Some(handle);
+        if show_handles || visual.is_hovered() || is_active {
+            let fill = if is_active {
+                palette.primary
+            } else if visual.is_hovered() {
+                palette.primary_hover
+            } else if handle.is_corner() {
+                palette.primary
+            } else {
+                palette.primary_soft
+            };
+            let radius = if handle.is_corner() { 3.0 } else { 2.0 };
+            let draw_r = if handle.is_corner() {
+                Rect::new(
+                    h_rect.origin.x + 2.0,
+                    h_rect.origin.y + 2.0,
+                    (h_rect.width() - 4.0).max(4.0),
+                    (h_rect.height() - 4.0).max(4.0),
+                )
+            } else {
+                h_rect
+            };
+            ctx.canvas.rect(draw_r, radius, fill, 0, 0.0, 0.0);
+        }
+        let label = if is_modal {
+            match handle {
+                ResizeHandle::Top => "Resize modal top edge",
+                ResizeHandle::Bottom => "Resize modal bottom edge",
+                ResizeHandle::Left => "Resize modal left edge",
+                ResizeHandle::Right => "Resize modal right edge",
+                ResizeHandle::TopLeft => "Resize modal top-left corner",
+                ResizeHandle::TopRight => "Resize modal top-right corner",
+                ResizeHandle::BottomLeft => "Resize modal bottom-left corner",
+                ResizeHandle::BottomRight => "Resize modal bottom-right corner",
+            }
+        } else {
+            match handle {
+                ResizeHandle::Top => "Resize flyout top edge",
+                ResizeHandle::Bottom => "Resize flyout bottom edge",
+                ResizeHandle::Left => "Resize flyout left edge",
+                ResizeHandle::Right => "Resize flyout right edge",
+                ResizeHandle::TopLeft => "Resize flyout top-left corner",
+                ResizeHandle::TopRight => "Resize flyout top-right corner",
+                ResizeHandle::BottomLeft => "Resize flyout bottom-left corner",
+                ResizeHandle::BottomRight => "Resize flyout bottom-right corner",
+            }
+        };
+        ctx.canvas.control_on_layer(
+            ctx.part(part),
+            h_rect,
+            Role::Slider,
+            label,
+            handle.cursor(),
+            false,
+            false,
+            2,
+        );
+    }
+}
+
+/// 可缩放锚定 `Flyout`（右下角 `TopEnd` 3 向自由扩展）与居中对称 `StandardModal`（8 向对称）演示。
+pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+    let scope_idx = ctx.knob(0) as usize;
+    let target_mode = ctx.knob(1) as usize;
+    let show_handles = ctx.knob_on(2);
+
+    let flyout_spec = resizable_flyout_spec(scope_idx);
+    let modal_spec = resizable_modal_spec(scope_idx);
+
+    let rp = &ctx.state.demo.resizable_popups;
+    let dirty = rp.store.is_persistent_dirty();
+    let revision = rp.store.persistent_revision();
+    let reset_count = rp.reset_count;
+    let scope_releases = rp.scope_release_count;
+    let feedback_text = rp.last_feedback.clone();
+
+    let flyout_dragging = rp.session.is_dragging_popup(RESIZABLE_FLYOUT_KEY);
+    let modal_dragging = rp.session.is_dragging_popup(RESIZABLE_MODAL_KEY);
+    let active_handle = rp.session.active().map(|drag| drag.handle);
+
+    let flyout_desired = rp
+        .session
+        .resolve_desired_size(RESIZABLE_FLYOUT_KEY, &flyout_spec, &rp.store)
+        .unwrap_or(RESIZABLE_FLYOUT_DEFAULT_SIZE);
+    let modal_desired = rp
+        .session
+        .resolve_desired_size(RESIZABLE_MODAL_KEY, &modal_spec, &rp.store)
+        .unwrap_or(RESIZABLE_MODAL_DEFAULT_SIZE);
+
+    // 顶部状态与快捷控制栏。
+    let bar = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y + 8.0,
+        rect.width() - 24.0,
+        30.0,
+    );
+    ctx.canvas
+        .rect(bar, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+
+    let scope_badge = Rect::new(bar.origin.x + 6.0, bar.origin.y + 4.0, 148.0, 22.0);
+    ctx.canvas.rect(
+        scope_badge,
+        6.0,
+        if dirty {
+            palette.warning_soft
+        } else {
+            palette.primary_soft
+        },
+        0,
+        0.0,
+        0.0,
+    );
+    let scope_text = format!(
+        "{} · rev {}{}",
+        resizable_scope_label(scope_idx),
+        revision,
+        if dirty { " *" } else { "" }
+    );
+    ctx.canvas.text(
+        &scope_text,
+        scope_badge,
+        10.0,
+        if dirty {
+            palette.warning
+        } else {
+            palette.primary
+        },
+        AlignX::Center,
+        AlignY::Center,
+    );
+
+    let btn_w = 88.0;
+    let release_w = 104.0;
+    let release_btn = Rect::new(
+        bar.max().x - release_w - 6.0,
+        bar.origin.y + 3.0,
+        release_w,
+        24.0,
+    );
+    let reset_modal_btn = Rect::new(
+        release_btn.origin.x - btn_w - 6.0,
+        bar.origin.y + 3.0,
+        btn_w,
+        24.0,
+    );
+    let reset_flyout_btn = Rect::new(
+        reset_modal_btn.origin.x - btn_w - 6.0,
+        bar.origin.y + 3.0,
+        btn_w,
+        24.0,
+    );
+
+    widgets::button(
+        ctx.canvas,
+        ctx.part(RESIZABLE_RESET_FLYOUT_PART),
+        reset_flyout_btn,
+        locale.pick("Reset Flyout", "复位浮层"),
+        ButtonVariant::Subtle,
+        true,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(RESIZABLE_RESET_MODAL_PART),
+        reset_modal_btn,
+        locale.pick("Reset Modal", "复位模态"),
+        ButtonVariant::Subtle,
+        true,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(RESIZABLE_RELEASE_SCOPED_PART),
+        release_btn,
+        locale.pick("Release Scoped", "释放作用域"),
+        ButtonVariant::Secondary,
+        true,
+    );
+
+    let feedback_r = Rect::new(
+        scope_badge.max().x + 8.0,
+        bar.origin.y,
+        (reset_flyout_btn.origin.x - scope_badge.max().x - 16.0).max(40.0),
+        bar.height(),
+    );
+    let status_line = format!("{feedback_text} (resets: {reset_count}, gc: {scope_releases})");
+    ctx.canvas.text(
+        &status_line,
+        feedback_r,
+        9.5,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // 主演示舞台区。
+    let stage = Rect::new(
+        rect.origin.x + 12.0,
+        bar.max().y + 8.0,
+        rect.width() - 24.0,
+        (rect.max().y - bar.max().y - 18.0).max(160.0),
+    );
+
+    let show_modal = target_mode == 1 || target_mode == 2;
+    let show_flyout = target_mode == 0 || target_mode == 2;
+
+    let (modal_stage, flyout_stage) = if target_mode == 2 {
+        let gap = 12.0;
+        let half_w = ((stage.width() - gap) * 0.5).max(180.0);
+        (
+            Rect::new(stage.origin.x, stage.origin.y, half_w, stage.height()),
+            Rect::new(
+                stage.origin.x + half_w + gap,
+                stage.origin.y,
+                (stage.width() - half_w - gap).max(180.0),
+                stage.height(),
+            ),
+        )
+    } else {
+        (stage, stage)
+    };
+
+    // 1) 居中对称 StandardModal 演示舞台（8 向对称缩放保居中）。
+    if show_modal {
+        ctx.canvas.rect(
+            modal_stage,
+            10.0,
+            palette.stage_bg,
+            palette.stage_grid,
+            1.0,
+            0.0,
+        );
+        ctx.canvas
+            .rect(modal_stage, 10.0, palette.overlay_scrim, 0, 0.0, 0.0);
+        // 舞台顶栏标题。
+        ctx.canvas.text(
+            locale.pick(
+                "StandardModal · Centered 8-way Symmetric (2× delta)",
+                "StandardModal · 居中 8 向对称缩放（2× 位移保居中）",
+            ),
+            Rect::new(
+                modal_stage.origin.x + 10.0,
+                modal_stage.origin.y + 6.0,
+                modal_stage.width() - 20.0,
+                18.0,
+            ),
+            10.0,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+
+        let safe_box = Vec2::new(
+            (modal_stage.width() - 24.0).max(120.0),
+            (modal_stage.height() - 42.0).max(90.0),
+        );
+        let modal_eff = modal_spec
+            .resolve_effective_size(modal_desired, safe_box, 4.0)
+            .unwrap_or(RESIZABLE_MODAL_DEFAULT_SIZE);
+        let center_y = modal_stage.origin.y + 26.0 + (modal_stage.height() - 32.0) * 0.5;
+        let modal_rect = Rect::new(
+            modal_stage.center().x - modal_eff.x * 0.5,
+            center_y - modal_eff.y * 0.5,
+            modal_eff.x,
+            modal_eff.y,
+        );
+
+        // 中心十字辅助线，直观呈现对称缩放保居中。
+        ctx.canvas.rect(
+            Rect::new(
+                modal_stage.center().x - 0.5,
+                modal_stage.origin.y + 26.0,
+                1.0,
+                modal_stage.height() - 34.0,
+            ),
+            0.0,
+            palette.stage_grid,
+            0,
+            0.0,
+            0.0,
+        );
+        ctx.canvas.rect(
+            Rect::new(
+                modal_stage.origin.x + 8.0,
+                center_y - 0.5,
+                modal_stage.width() - 16.0,
+                1.0,
+            ),
+            0.0,
+            palette.stage_grid,
+            0,
+            0.0,
+            0.0,
+        );
+
+        ctx.canvas.rect(
+            modal_rect,
+            12.0,
+            palette.overlay_bg,
+            if modal_dragging {
+                palette.primary
+            } else {
+                palette.card_border
+            },
+            if modal_dragging { 1.6 } else { 1.0 },
+            22.0,
+        );
+
+        ctx.canvas.text(
+            locale.pick("Diagnostics Modal", "诊断配置模态弹窗"),
+            Rect::new(
+                modal_rect.origin.x + 14.0,
+                modal_rect.origin.y + 12.0,
+                (modal_rect.width() - 28.0).max(40.0),
+                20.0,
+            ),
+            12.5,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let mode_tag = if modal_dragging {
+            locale.pick("Preview (Translucent)", "拖拽预览（材质降级）")
+        } else {
+            locale.pick(
+                "Committed · Double-click edge to reset",
+                "已提交 · 双击热区复位",
+            )
+        };
+        ctx.canvas.text(
+            mode_tag,
+            Rect::new(
+                modal_rect.origin.x + 14.0,
+                modal_rect.origin.y + 34.0,
+                (modal_rect.width() - 28.0).max(40.0),
+                16.0,
+            ),
+            9.5,
+            if modal_dragging {
+                palette.primary
+            } else {
+                palette.text_muted
+            },
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let size_line = format!(
+            "desired {:.0}×{:.0} · eff {:.0}×{:.0} dp",
+            modal_desired.x, modal_desired.y, modal_eff.x, modal_eff.y
+        );
+        ctx.canvas.text(
+            &size_line,
+            Rect::new(
+                modal_rect.origin.x + 14.0,
+                modal_rect.origin.y + 56.0,
+                (modal_rect.width() - 28.0).max(40.0),
+                18.0,
+            ),
+            10.5,
+            palette.primary,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            locale.pick(
+                "8 handles enabled · center locked",
+                "8 向热区全开 · 中心坐标锁定",
+            ),
+            Rect::new(
+                modal_rect.origin.x + 14.0,
+                modal_rect.max().y - 26.0,
+                (modal_rect.width() - 28.0).max(40.0),
+                16.0,
+            ),
+            9.5,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+
+        let modal_mask = modal_spec.edges.resolve_mask_for_centered_modal();
+        draw_and_register_resize_handles(
+            ctx,
+            modal_rect,
+            modal_mask,
+            true,
+            show_handles,
+            if modal_dragging { active_handle } else { None },
+        );
+    }
+
+    // 2) 右下角锚定 Flyout 演示舞台（Placement::TopEnd + AutoFromPlacement -> Left/Top/TopLeft 3 向）。
+    if show_flyout {
+        ctx.canvas.rect(
+            flyout_stage,
+            10.0,
+            palette.stage_bg,
+            palette.stage_grid,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.text(
+            locale.pick(
+                "Anchored Flyout · TopEnd AutoFromPlacement (Left / Top / TopLeft)",
+                "锚定 Flyout · 右下角 TopEnd 自动仅开左/上/左上 3 向",
+            ),
+            Rect::new(
+                flyout_stage.origin.x + 10.0,
+                flyout_stage.origin.y + 6.0,
+                flyout_stage.width() - 20.0,
+                18.0,
+            ),
+            10.0,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+
+        // 右下角固定锚点按钮（拖拽期间绝不漂移）。
+        let anchor_btn = Rect::new(
+            flyout_stage.max().x - 118.0,
+            flyout_stage.max().y - 38.0,
+            104.0,
+            28.0,
+        );
+        ctx.canvas.rect(
+            anchor_btn,
+            7.0,
+            palette.primary_soft,
+            palette.primary,
+            1.2,
+            0.0,
+        );
+        ctx.canvas.text(
+            locale.pick("Shortcuts ?", "快捷键 ?"),
+            anchor_btn,
+            10.5,
+            palette.primary,
+            AlignX::Center,
+            AlignY::Center,
+        );
+
+        let avail_w = (anchor_btn.max().x - flyout_stage.origin.x - 16.0).max(120.0);
+        let avail_h = (anchor_btn.origin.y - flyout_stage.origin.y - 34.0).max(88.0);
+        let flyout_eff = flyout_spec
+            .resolve_effective_size(flyout_desired, Vec2::new(avail_w, avail_h), 0.0)
+            .unwrap_or(RESIZABLE_FLYOUT_DEFAULT_SIZE);
+
+        // 右下角对齐锚点上方：向左与向上扩展，右下角贴齐 anchor_btn 右缘与上缘。
+        let flyout_rect = Rect::new(
+            (anchor_btn.max().x - flyout_eff.x).max(flyout_stage.origin.x + 10.0),
+            (anchor_btn.origin.y - 8.0 - flyout_eff.y).max(flyout_stage.origin.y + 26.0),
+            flyout_eff.x,
+            flyout_eff.y,
+        );
+
+        ctx.canvas.rect(
+            flyout_rect,
+            10.0,
+            palette.overlay_bg,
+            if flyout_dragging {
+                palette.primary
+            } else {
+                palette.card_border
+            },
+            if flyout_dragging { 1.6 } else { 1.0 },
+            18.0,
+        );
+
+        // 锚点锁定小标记（右下角固定点）。
+        let pin_r = Rect::new(
+            flyout_rect.max().x - 10.0,
+            flyout_rect.max().y - 10.0,
+            6.0,
+            6.0,
+        );
+        ctx.canvas.rect(pin_r, 3.0, palette.success, 0, 0.0, 0.0);
+
+        ctx.canvas.text(
+            locale.pick("Shortcuts Cheat Sheet", "快捷键速查浮层"),
+            Rect::new(
+                flyout_rect.origin.x + 14.0,
+                flyout_rect.origin.y + 12.0,
+                (flyout_rect.width() - 28.0).max(40.0),
+                20.0,
+            ),
+            12.5,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let f_mode = if flyout_dragging {
+            locale.pick(
+                "Preview (SyncNativePopup locked)",
+                "拖拽预览（原生窗切换锁定）",
+            )
+        } else {
+            locale.pick(
+                "Anchor locked · Light-Dismiss safe",
+                "锚点锁定 · 轻触保护子树",
+            )
+        };
+        ctx.canvas.text(
+            f_mode,
+            Rect::new(
+                flyout_rect.origin.x + 14.0,
+                flyout_rect.origin.y + 34.0,
+                (flyout_rect.width() - 28.0).max(40.0),
+                16.0,
+            ),
+            9.5,
+            if flyout_dragging {
+                palette.primary
+            } else {
+                palette.text_muted
+            },
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let f_size_line = format!(
+            "desired {:.0}×{:.0} · eff {:.0}×{:.0} dp",
+            flyout_desired.x, flyout_desired.y, flyout_eff.x, flyout_eff.y
+        );
+        ctx.canvas.text(
+            &f_size_line,
+            Rect::new(
+                flyout_rect.origin.x + 14.0,
+                flyout_rect.origin.y + 56.0,
+                (flyout_rect.width() - 28.0).max(40.0),
+                18.0,
+            ),
+            10.5,
+            palette.primary,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            locale.pick(
+                "3 free handles (L / T / TL) · double-click reset",
+                "3 向自由热区（左/上/左上）· 双击复位",
+            ),
+            Rect::new(
+                flyout_rect.origin.x + 14.0,
+                flyout_rect.max().y - 26.0,
+                (flyout_rect.width() - 28.0).max(40.0),
+                16.0,
+            ),
+            9.5,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+
+        let flyout_mask = flyout_spec
+            .edges
+            .resolve_mask_for_anchored(Placement::TopEnd);
+        draw_and_register_resize_handles(
+            ctx,
+            flyout_rect,
+            flyout_mask,
+            false,
+            show_handles,
+            if flyout_dragging { active_handle } else { None },
+        );
     }
 }

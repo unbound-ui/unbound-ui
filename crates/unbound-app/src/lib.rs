@@ -155,6 +155,7 @@ pub use prompt_decisions::{
     PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
     window_close_prompt_descriptor,
 };
+pub mod resizable_popup;
 pub mod resource;
 pub mod router;
 pub mod scale_osd;
@@ -172,6 +173,7 @@ pub mod theme_driver;
 pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
+pub mod ui_state_scope;
 pub mod video;
 pub mod viewport_2d_state;
 pub mod window_content_overlay;
@@ -313,8 +315,15 @@ pub use performance::{
 };
 pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
-    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry, PersistedUiStateSnapshot,
-    ScrollPersistenceManager, ScrollRestoreTicket,
+    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedScrollEntry,
+    PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
+    clamp_popup_size_to_bounds,
+};
+pub use resizable_popup::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    compute_resized_size,
 };
 pub use render_capture_store::{
     ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
@@ -380,6 +389,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use ui_state_scope::{PopupSizeStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
@@ -6594,6 +6604,10 @@ pub struct ViewBuilder<'a> {
     extra_atlas_uploads: &'a mut Vec<AtlasUpload>,
     /// 子树记忆化缓存与嵌套捕获栈。
     memo_cache: &'a mut ViewMemoCache,
+    /// 只读访问共享弹窗缩放会话引擎（供 `StandardModal` 读取 Preview 尺寸与拖拽降级态）。
+    popup_resize_session: &'a PopupResizeSession,
+    /// 本帧声明的可缩放标准模态框元数据列表（供 `AppRuntime` 指针拖拽与双击复位接线）。
+    registered_resizable_modals: &'a mut Vec<dialogs::RegisteredResizableModal>,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -15935,6 +15949,11 @@ struct ActiveContextMenuSliderMeta {
 }
 
 /// 正在进行指针捕获拖拽的上下文菜单嵌入式滑块会话。
+#[derive(Copy, Clone, Debug)]
+struct ActiveFlyoutResizeDrag {
+    moved: bool,
+}
+
 #[derive(Clone, Debug)]
 struct ActiveContextMenuSliderDrag {
     /// 所属上下文菜单的用户键（`ViewBuilder::context_menu` 有效键）。
@@ -16351,6 +16370,16 @@ pub struct AppRuntime<A: Application> {
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
     spinner_phase: f32,
     scroll_persistence: ScrollPersistenceManager,
+    /// 共享弹窗拖拽缩放会话引擎（ADR-0116：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
+    popup_resize_session: PopupResizeSession,
+    /// 本帧声明的可缩放标准模态框元数据表（每帧重建前清空）。
+    registered_resizable_modals: Vec<dialogs::RegisteredResizableModal>,
+    /// 当前是否由 `AppRuntime` 指针命中标准模态框手柄启动的缩放拖拽（避免劫持外部直接驱动的 `PopupResizeSession`）。
+    active_modal_resize_drag: bool,
+    /// 本次弹窗缩放拖拽是否已实际发生指针位移（区分纯点击与真实拖拽提交）。
+    popup_resize_drag_moved: bool,
+    /// 抑制紧随弹窗缩放手柄按压/释放后的 `Click` 事件冒泡至卡片或遮罩层。
+    suppress_popup_resize_click: bool,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
@@ -16474,6 +16503,8 @@ pub struct AppRuntime<A: Application> {
     native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    active_resizable_flyouts: Vec<crate::flyout::ActiveResizableFlyout>,
+    active_flyout_resize_drag: Option<ActiveFlyoutResizeDrag>,
     /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
     pending_flyout_auto_focus_scopes: Vec<(u64, ScopeId)>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
@@ -16685,6 +16716,11 @@ impl<A: Application> AppRuntime<A> {
             shimmer_phase: 0.0,
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
+            popup_resize_session: PopupResizeSession::new(),
+            registered_resizable_modals: Vec::new(),
+            active_modal_resize_drag: false,
+            popup_resize_drag_moved: false,
+            suppress_popup_resize_click: false,
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
@@ -16752,6 +16788,8 @@ impl<A: Application> AppRuntime<A> {
             resize_settle_deadline_ms: None,
             native_popup_dismiss_suppress: None,
             pending_flyout_placements: Vec::new(),
+            active_resizable_flyouts: Vec::new(),
+            active_flyout_resize_drag: None,
             pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
@@ -20105,7 +20143,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             self.router.pointer_move(pos)
         };
-        if self.router.pointer().capture().is_none() {
+        if self.router.pointer().capture().is_none() && !self.popup_resize_session.is_dragging() {
             self.app_cursor_override = None;
         }
         // Sync router hover state to `ctx` so `reduce_pointer` and rendering see the latest hover target.
@@ -21569,12 +21607,31 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 查找命中节点是否属于某个已声明的可缩放标准模态框的边/角手柄。
+    fn find_resizable_modal_handle(&self, target: u64) -> Option<(usize, ResizeHandle)> {
+        for (idx, modal) in self.registered_resizable_modals.iter().enumerate().rev() {
+            for &(handle, handle_key) in &modal.handles {
+                if handle_key == target {
+                    return Some((idx, handle));
+                }
+            }
+        }
+        None
+    }
+
     /// 在 `OverlayManager::handle_escape` 退栈指定浮层后，同步清理运行时托管状态并派发关闭回执。
     fn finalize_escape_dismissed_overlay(
         &mut self,
         node: u64,
         mut flags: DirtyFlags,
     ) -> DirtyFlags {
+        if self.popup_resize_session.is_dragging_popup(node) {
+            let _ = self.cancel_popup_resize();
+            self.active_flyout_resize_drag = None;
+            self.active_modal_resize_drag = false;
+            self.popup_resize_drag_moved = false;
+            self.suppress_popup_resize_click = false;
+        }
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
         self.context_menu_runtime_states.remove(&node);
@@ -21583,6 +21640,7 @@ impl<A: Application> AppRuntime<A> {
             .as_ref()
             .is_some_and(|drag| drag.menu_owner_key == node)
         {
+            self.active_flyout_resize_drag = None;
             self.active_context_menu_slider_drag = None;
             self.suppress_context_menu_slider_click = false;
             let _ = self.router.cancel();
@@ -23122,6 +23180,7 @@ impl<A: Application> AppRuntime<A> {
             self.form_bindings.clear();
             self.bound_action_keys.clear();
             self.registered_selects.clear();
+            self.registered_resizable_modals.clear();
             self.registered_path_pickers.clear();
             self.path_picker_inputs.clear();
             self.managed_path_pickers.clear();
@@ -23243,6 +23302,8 @@ impl<A: Application> AppRuntime<A> {
                 devtools_top_inset_hint: None,
                 extra_atlas_uploads: &mut self.deferred_atlas_uploads,
                 memo_cache: &mut self.memo_cache,
+                popup_resize_session: &self.popup_resize_session,
+                registered_resizable_modals: &mut self.registered_resizable_modals,
             };
             crate::crash::record_breadcrumb(
                 self.frame_count,
@@ -24641,18 +24702,171 @@ impl<A: Application> AppRuntime<A> {
         &self.logical_viewports
     }
 
-    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域的纯数据持久化快照（零磁盘 I/O）。
+    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域与 `UiStateScope::Persistent`
+    /// 弹窗尺寸的纯数据持久化快照（零磁盘 I/O）。
     #[must_use]
     pub fn export_persisted_ui_state(&self) -> PersistedUiStateSnapshot {
-        self.scroll_persistence.export()
+        let mut snapshot = self.scroll_persistence.export();
+        snapshot.popup_sizes = self.widget_state.borrow().popup_sizes().export_persisted();
+        snapshot
     }
 
-    /// 将持久化快照水合至运行时，并为每个语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
+    /// 将持久化快照水合至运行时：同步恢复持久化弹窗期望尺寸（过滤非法浮点与非正值），
+    /// 并为每个滚动语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
     pub fn hydrate_persisted_ui_state(&mut self, snapshot: PersistedUiStateSnapshot) {
         let now_ms = self.now_ms();
+        self.widget_state
+            .borrow_mut()
+            .popup_sizes_mut()
+            .hydrate_persisted(&snapshot.popup_sizes);
         self.scroll_persistence.hydrate(snapshot, now_ms);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 释放指定作用域并级联清理 `WidgetStateStore` 冻结态及其关联的全部 `UiStateScope::Scoped` 弹窗尺寸。
+    pub fn release_scope(&mut self, scope_id: u64) -> usize {
+        let released = self.widget_state.borrow_mut().release_scope(scope_id);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        released
+    }
+
+    /// 只读访问共享弹窗拖拽缩放会话引擎。
+    #[must_use]
+    pub const fn popup_resize_session(&self) -> &PopupResizeSession {
+        &self.popup_resize_session
+    }
+
+    /// 查询当前是否正处于弹窗拖拽缩放会话中。
+    #[must_use]
+    pub const fn is_popup_resizing(&self) -> bool {
+        self.popup_resize_session.is_dragging()
+    }
+
+    /// 查询指定弹窗节点当前是否正在拖拽缩放（可用于触发 ADR-0106 材质降级）。
+    #[must_use]
+    pub const fn is_popup_resizing_node(&self, popup_key: u64) -> bool {
+        self.popup_resize_session.is_dragging_popup(popup_key)
+    }
+
+    /// 查询当前是否因弹窗拖拽缩放而抑制 `WindowCommand::SyncNativePopup` 原生弹出窗切换。
+    #[must_use]
+    pub const fn is_native_popup_sync_suppressed(&self) -> bool {
+        self.popup_resize_session.suppresses_native_popup_sync()
+    }
+
+    /// 启动弹窗拖拽缩放会话，立即锁定对应方向的缩放光标并置位原生弹出窗切换抑制标志。
+    pub fn begin_popup_resize(
+        &mut self,
+        popup_key: u64,
+        spec: &ResizableSpec,
+        handle: ResizeHandle,
+        mode: ResizeBehaviorMode,
+        start_pointer: Vec2,
+        start_size: Vec2,
+    ) -> CursorKind {
+        let cursor = self.popup_resize_session.begin_drag(
+            popup_key,
+            spec,
+            handle,
+            mode,
+            start_pointer,
+            start_size,
+        );
+        self.app_cursor_override = Some(cursor);
+        self.ctx.cursor = cursor;
+        self.mark(DirtyFlags::PAINT);
+        cursor
+    }
+
+    /// 拖拽移动过程中更新弹窗预览尺寸（仅更新 Preview 态，不写作用域存储，不置持久化脏标）。
+    pub fn update_popup_resize_preview(&mut self, current_pointer: Vec2) -> Option<Vec2> {
+        let preview = self.popup_resize_session.drag_to_preview(current_pointer)?;
+        if let Some(cursor) = self.popup_resize_session.active_cursor() {
+            self.app_cursor_override = Some(cursor);
+            self.ctx.cursor = cursor;
+        }
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(preview)
+    }
+
+    /// 指针释放时一次性提交弹窗缩放结果至目标 `UiStateScope` 存储，并释放光标锁定与原生窗抑制。
+    pub fn commit_popup_resize(&mut self) -> Option<PopupResizeCommit> {
+        let commit = {
+            let mut store = self.widget_state.borrow_mut();
+            self.popup_resize_session
+                .commit_drag(store.popup_sizes_mut())
+        }?;
+        self.app_cursor_override = None;
+        self.sync_router_context();
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(commit)
+    }
+
+    /// 取消当前进行中的弹窗拖拽缩放会话（丢弃预览尺寸，不写存储且不置脏标）。
+    pub fn cancel_popup_resize(&mut self) -> bool {
+        if self.popup_resize_session.cancel_drag().is_none() {
+            return false;
+        }
+        self.app_cursor_override = None;
+        self.sync_router_context();
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        true
+    }
+
+    /// 双击边缘或角点时复位弹窗默认尺寸（仅 `Persistent` 作用域实际移除记录时置持久化脏标）。
+    pub fn reset_popup_size(
+        &mut self,
+        popup_key: u64,
+        spec: &ResizableSpec,
+    ) -> Option<PopupResizeReset> {
+        let reset = {
+            let mut store = self.widget_state.borrow_mut();
+            self.popup_resize_session
+                .double_click_reset(popup_key, spec, store.popup_sizes_mut())
+        }?;
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(reset)
+    }
+
+    /// 解析指定弹窗当帧应使用的期望尺寸（拖拽期间优先返回 Preview 尺寸，屏蔽外部覆盖）。
+    #[must_use]
+    pub fn resolve_popup_desired_size(&self, popup_key: u64, spec: &ResizableSpec) -> Option<Vec2> {
+        let store = self.widget_state.borrow();
+        self.popup_resize_session
+            .resolve_desired_size(popup_key, spec, store.popup_sizes())
+    }
+
+    /// 查询持久化弹窗尺寸是否存在尚未消费的变更脏标。
+    #[must_use]
+    pub fn is_persisted_popup_sizes_dirty(&self) -> bool {
+        self.widget_state
+            .borrow()
+            .popup_sizes()
+            .is_persistent_dirty()
+    }
+
+    /// 消费并返回持久化弹窗尺寸脏标（供宿主触发防抖落盘与跨窗同步）。
+    #[must_use]
+    pub fn take_persisted_popup_sizes_dirty(&mut self) -> bool {
+        self.widget_state
+            .borrow_mut()
+            .popup_sizes_mut()
+            .take_persistent_dirty()
+    }
+
+    /// 返回持久化弹窗尺寸单调递增版本号。
+    #[must_use]
+    pub fn persisted_popup_sizes_revision(&self) -> u64 {
+        self.widget_state
+            .borrow()
+            .popup_sizes()
+            .persistent_revision()
     }
 
     /// 显式标记指定持久化滚动区异步内容已就绪，允许票据在下一帧立即落位。
@@ -26175,6 +26389,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 检查当前活跃浮层是否越出主窗口客户区，并生成 `SyncNativePopup` / `CloseNativePopup` 命令。
     fn sync_native_popups(&mut self) {
+        if self.popup_resize_session.suppresses_native_popup_sync() {
+            return;
+        }
         let vp_w = self.ctx.viewport.x;
         let vp_h = self.ctx.viewport.y;
         let scale = self.ctx.effective_scale();
@@ -26827,6 +27044,75 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    fn resolve_resizable_flyout_handle(
+        &self,
+        node_key: u64,
+    ) -> Option<(u64, ResizeHandle, ResizableSpec, Rect)> {
+        for entry in self.active_resizable_flyouts.iter().rev() {
+            if let Some(handle) = ResizeHandle::decode_handle_node_key(entry.overlay_key, node_key)
+                && (entry.handle_mask & handle.bit()) != 0
+            {
+                return Some((entry.overlay_key, handle, entry.spec.clone(), entry.rect));
+            }
+        }
+        None
+    }
+
+    fn try_drag_active_flyout_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        let drag = self.active_flyout_resize_drag.as_mut()?;
+        if let Some(active) = self.popup_resize_session.active()
+            && (position - active.start_pointer).length_squared() > 1e-4
+        {
+            drag.moved = true;
+        }
+        let _ = self.update_popup_resize_preview(position);
+        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        self.mark(dirty);
+        Some(dirty)
+    }
+
+    fn try_drag_active_modal_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        if !self.active_modal_resize_drag || !self.popup_resize_session.is_dragging() {
+            return None;
+        }
+        if let Some(active) = self.popup_resize_session.active()
+            && (position - active.start_pointer).length_squared() > 1e-4
+        {
+            self.popup_resize_drag_moved = true;
+        }
+        let _ = self.update_popup_resize_preview(position);
+        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        self.mark(dirty);
+        Some(dirty)
+    }
+
+    /// 帧布局完成后校验由指针启动的弹窗缩放会话目标是否仍在当前帧存活；
+    /// 若弹窗已被外部状态卸载，则自动取消会话并清理光标锁定与原生弹出窗同步抑制。
+    pub(crate) fn reconcile_active_popup_resize_after_layout(&mut self) {
+        if self.active_flyout_resize_drag.is_none() && !self.active_modal_resize_drag {
+            return;
+        }
+        let still_alive = match self.popup_resize_session.active() {
+            Some(active) if self.active_flyout_resize_drag.is_some() => self
+                .active_resizable_flyouts
+                .iter()
+                .any(|f| f.overlay_key == active.popup_key),
+            Some(active) if self.active_modal_resize_drag => self
+                .registered_resizable_modals
+                .iter()
+                .any(|m| m.overlay_key == active.popup_key),
+            _ => false,
+        };
+        if !still_alive {
+            self.active_flyout_resize_drag = None;
+            self.active_modal_resize_drag = false;
+            self.popup_resize_drag_moved = false;
+            self.suppress_popup_resize_click = false;
+            let _ = self.cancel_popup_resize();
+            let _ = self.router.cancel();
+        }
+    }
+
     fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
         match event {
             PointerEvent::Down {
@@ -26841,8 +27127,68 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_scrollbar_double_click = false;
                     self.suppress_next_double_click = false;
                     self.suppress_context_menu_slider_click = false;
+                    self.suppress_popup_resize_click = false;
                     self.last_click_consumed_target = None;
+                    if let Some(node) = target
+                        && let Some((modal_idx, handle)) = self.find_resizable_modal_handle(node)
+                    {
+                        let modal = self.registered_resizable_modals[modal_idx].clone();
+                        self.popup_resize_drag_moved = false;
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        if click_count >= 2 {
+                            if modal.spec.double_click_reset {
+                                let _ = self.reset_popup_size(modal.overlay_key, &modal.spec);
+                            }
+                            self.suppress_popup_resize_click = true;
+                            self.suppress_next_double_click = true;
+                            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            self.mark(dirty);
+                            return dirty;
+                        }
+                        let _ = self.begin_popup_resize(
+                            modal.overlay_key,
+                            &modal.spec,
+                            handle,
+                            modal.mode,
+                            position,
+                            modal.card_rect.size,
+                        );
+                        self.active_modal_resize_drag = true;
+                        let dirty = DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
                     if let Some(node) = target {
+                        if let Some((overlay_key, handle, spec, rect)) =
+                            self.resolve_resizable_flyout_handle(node)
+                        {
+                            if click_count >= 2 {
+                                if spec.double_click_reset {
+                                    let _ = self.reset_popup_size(overlay_key, &spec);
+                                }
+                                self.active_flyout_resize_drag = None;
+                                self.suppress_popup_resize_click = true;
+                                self.suppress_next_double_click = true;
+                            } else {
+                                let _ = self.begin_popup_resize(
+                                    overlay_key,
+                                    &spec,
+                                    handle,
+                                    ResizeBehaviorMode::SingleEdge,
+                                    position,
+                                    rect.size,
+                                );
+                                self.active_flyout_resize_drag =
+                                    Some(ActiveFlyoutResizeDrag { moved: false });
+                            }
+                            self.last_pointer_down_target = None;
+                            self.last_pointer_down_path.clear();
+                            self.force_rebuild = true;
+                            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            self.mark(dirty);
+                            return dirty;
+                        }
                         if let Some((menu_owner_key, path, slider)) =
                             self.resolve_context_menu_slider(node)
                         {
@@ -27076,6 +27422,12 @@ impl<A: Application> AppRuntime<A> {
                 delta: _,
                 target,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
+                if let Some(dirty) = self.try_drag_active_modal_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -27094,6 +27446,12 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
+                if let Some(dirty) = self.try_drag_active_modal_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -27112,6 +27470,12 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
+                if let Some(dirty) = self.try_drag_active_modal_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -27130,6 +27494,13 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if button == PointerButton::Left
+                    && (self.active_flyout_resize_drag.is_some()
+                        || (self.active_modal_resize_drag
+                            && self.popup_resize_session.is_dragging()))
+                {
+                    return DirtyFlags::NONE;
+                }
                 if button == PointerButton::Left && self.active_context_menu_slider_drag.is_some() {
                     return DirtyFlags::NONE;
                 }
@@ -27154,6 +27525,35 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } => {
                 if button == PointerButton::Left {
+                    if let Some(drag) = self.active_flyout_resize_drag.take() {
+                        if drag.moved {
+                            let _ = self.commit_popup_resize();
+                        } else {
+                            let _ = self.cancel_popup_resize();
+                        }
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        self.force_rebuild = true;
+                        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
+                    if core::mem::take(&mut self.active_modal_resize_drag)
+                        && self.popup_resize_session.is_dragging()
+                    {
+                        let moved = core::mem::take(&mut self.popup_resize_drag_moved);
+                        if moved {
+                            let _ = self.commit_popup_resize();
+                        } else {
+                            let _ = self.cancel_popup_resize();
+                        }
+                        self.suppress_popup_resize_click = true;
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
                     if let Some(drag) = self.active_context_menu_slider_drag.take() {
                         let value = drag.spec.value_from_track_x(drag.track_rect, position.x);
                         self.update_active_context_menu_slider_value(
@@ -27300,6 +27700,14 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
+                if core::mem::take(&mut self.suppress_popup_resize_click)
+                    || self.resolve_resizable_flyout_handle(target).is_some()
+                    || self.find_resizable_modal_handle(target).is_some()
+                {
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    return DirtyFlags::NONE;
+                }
                 if core::mem::take(&mut self.suppress_context_menu_slider_click) {
                     self.suppress_next_double_click = true;
                     self.last_pointer_down_target = None;
@@ -27506,6 +27914,29 @@ impl<A: Application> AppRuntime<A> {
             PointerEvent::DoubleClick { target, position } => {
                 let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
                     || core::mem::take(&mut self.suppress_next_double_click);
+                if let Some((overlay_key, _, spec, _)) =
+                    self.resolve_resizable_flyout_handle(target)
+                {
+                    if !suppressed && spec.double_click_reset {
+                        let _ = self.reset_popup_size(overlay_key, &spec);
+                        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
+                    return DirtyFlags::NONE;
+                }
+                if let Some((modal_idx, _)) = self.find_resizable_modal_handle(target) {
+                    if !suppressed {
+                        let modal = self.registered_resizable_modals[modal_idx].clone();
+                        if modal.spec.double_click_reset {
+                            let _ = self.reset_popup_size(modal.overlay_key, &modal.spec);
+                            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            self.mark(dirty);
+                            return dirty;
+                        }
+                    }
+                    return DirtyFlags::NONE;
+                }
                 if suppressed
                     || self.is_scrollbar_target(target)
                     || self.is_context_menu_target(target)
@@ -27570,15 +28001,25 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
+        self.active_flyout_resize_drag = None;
+        self.active_modal_resize_drag = false;
+        self.popup_resize_drag_moved = false;
+        self.suppress_popup_resize_click = false;
+        let mut dirty = DirtyFlags::NONE;
+        if self.popup_resize_session.cancel_drag().is_some() {
+            self.app_cursor_override = None;
+            self.force_rebuild = true;
+            dirty = dirty.merge(DirtyFlags::ALL);
+        }
         if let Some(split_key) = self.active_split_drag.take() {
             let mut store = self.widget_state.borrow_mut();
             if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
                 st.end_drag();
                 self.force_rebuild = true;
-                return DirtyFlags::ALL;
+                dirty = dirty.merge(DirtyFlags::ALL);
             }
         }
-        DirtyFlags::NONE
+        dirty
     }
 
     /// 向应用报告挂载 / 卸载差集与焦点变更。
@@ -29813,9 +30254,14 @@ impl<A: Application> AppRuntime<A> {
                 .filter(|&k| !unbound_devtools::is_devtools_key(k)),
         );
         self.ctx.pressed = self.effective_pressed_node();
-        self.ctx.cursor = self
-            .app_cursor_override
-            .unwrap_or_else(|| self.router.cursor());
+        if let Some(resize_cursor) = self.popup_resize_session.active_cursor() {
+            self.app_cursor_override = Some(resize_cursor);
+            self.ctx.cursor = resize_cursor;
+        } else {
+            self.ctx.cursor = self
+                .app_cursor_override
+                .unwrap_or_else(|| self.router.cursor());
+        }
     }
 
     /// 在布局发射完成、图元定稿前对 `FocusTree` 执行帧内调和与 `PendingFocus` 兑现。
