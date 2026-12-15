@@ -3454,18 +3454,15 @@ mod tests {
         let labels = DragHudLabels::default();
 
         // 80 项中前 64 项为文件夹、后 16 项因上限未探测：不得误报为 "80 folders"。
-        let partial_dirs =
-            format_classified_entries(80, Some("Docs"), 64, 0, 16, &labels);
+        let partial_dirs = format_classified_entries(80, Some("Docs"), 64, 0, 16, &labels);
         assert_eq!(partial_dirs, "Docs (+79 more)");
 
         // 部分文件 + 部分未知：不得误报为 "10 files"。
-        let partial_files =
-            format_classified_entries(10, Some("note.txt"), 0, 4, 6, &labels);
+        let partial_files = format_classified_entries(10, Some("note.txt"), 0, 4, 6, &labels);
         assert_eq!(partial_files, "note.txt (+9 more)");
 
         // 文件夹 + 文件 + 未知：不得丢失未知条目数。
-        let mixed_unknown =
-            format_classified_entries(80, None, 30, 34, 16, &labels);
+        let mixed_unknown = format_classified_entries(80, None, 30, 34, 16, &labels);
         assert_eq!(mixed_unknown, "80 unknown items");
     }
 }

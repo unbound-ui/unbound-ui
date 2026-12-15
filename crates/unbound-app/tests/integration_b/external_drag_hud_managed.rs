@@ -240,7 +240,8 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
     let probe = rt.external_drag_probe_handle();
     let start = Instant::now();
     loop {
-        if probe.try_snapshot().is_some_and(|s| s.completed) && wake_hits.load(Ordering::Acquire) >= 1
+        if probe.try_snapshot().is_some_and(|s| s.completed)
+            && wake_hits.load(Ordering::Acquire) >= 1
         {
             break;
         }

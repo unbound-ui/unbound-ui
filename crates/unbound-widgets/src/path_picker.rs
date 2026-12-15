@@ -1234,7 +1234,9 @@ fn format_drop_zone_label_parts(
                 guidance.to_owned()
             }
         }
-        PathPickerDropVisualState::HoverReject(reason) => labels.format_drop_rejection(mode, reason),
+        PathPickerDropVisualState::HoverReject(reason) => {
+            labels.format_drop_rejection(mode, reason)
+        }
     }
 }
 
@@ -1248,12 +1250,10 @@ fn compose_drop_zone_summary_with_guidance(
     if available_width < PATH_PICKER_DROP_SUMMARY_MIN_WIDTH {
         return guidance.to_owned();
     }
-    let summary = description
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            let ph = placeholder.trim();
-            (!ph.is_empty() && !labels.matches_any_default_placeholder(ph)).then_some(ph)
-        });
+    let summary = description.filter(|s| !s.trim().is_empty()).or_else(|| {
+        let ph = placeholder.trim();
+        (!ph.is_empty() && !labels.matches_any_default_placeholder(ph)).then_some(ph)
+    });
     match summary {
         Some(text) if text != guidance => format!("{text} · {guidance}"),
         _ => guidance.to_owned(),
