@@ -621,8 +621,8 @@ pub fn emit_combobox_trigger(
         Token::NONE,
         if control.disabled {
             Token::CONTROL_DISABLED_BORDER
-        } else if control.focused || state.open {
-            // ComboBoxBackgroundBorderBrushFocused = FocusStrokeColorOuter。
+        } else if control.focus_visible {
+            // 仅键盘焦点可见时使用强描边，鼠标展开态保持柔和 `CONTROL_STROKE`。
             Token::OUTLINE_STRONG
         } else {
             // ComboBoxBorderBrush = ControlElevationBorderBrush。
@@ -1182,5 +1182,49 @@ mod tests {
             l_rest.luminance() > l_hover.luminance() && l_hover.luminance() > l_pressed.luminance(),
             "light ComboBox must darken monotonically on hover and pressed"
         );
+    }
+
+    #[test]
+    fn mouse_open_keeps_control_stroke_and_only_keyboard_focus_visible_uses_outline_strong() {
+        let d = desc();
+        let mut open_state = ComboboxState::new(&d);
+        open_state.open = true;
+
+        // 鼠标点击展开态保持柔和 CONTROL_STROKE，不误亮深色强边框。
+        let mouse_open = emit_combobox_trigger(
+            1,
+            &d,
+            &open_state,
+            ControlState {
+                focused: true,
+                focus_visible: false,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert_eq!(
+            mouse_open.primitives[1].border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert!(mouse_open.focus_visual.is_none());
+
+        // 键盘焦点可见态（focus_visible=true）切换强描边与焦点环。
+        let closed_state = ComboboxState::new(&d);
+        let kb_focused = emit_combobox_trigger(
+            1,
+            &d,
+            &closed_state,
+            ControlState {
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert_eq!(
+            kb_focused.primitives[1].border_token_or_tex,
+            u32::from(Token::OUTLINE_STRONG.raw())
+        );
+        assert!(kb_focused.focus_visual.is_some());
     }
 }

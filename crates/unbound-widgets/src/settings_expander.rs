@@ -579,8 +579,8 @@ pub fn shape_and_emit_settings_expander(
     } else {
         match control.phase {
             PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
-            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER_HOVER),
-            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER_HOVER),
+            PointerPhase::Hovered => (Token::CARD_BG_HOVER, Token::CARD_BORDER_HOVER),
+            PointerPhase::Pressed => (Token::CARD_BG_PRESSED, Token::CARD_BORDER_HOVER),
         }
     };
     let hover_edge_opacity = if !disabled && control.phase == PointerPhase::Hovered {
@@ -1356,7 +1356,7 @@ mod tests {
         );
         assert_eq!(
             expanded_header_hover.fill_token_or_uv,
-            u32::from(Token::HOVER.raw())
+            u32::from(Token::CARD_BG_HOVER.raw())
         );
         assert!(expanded_header_hover.local_pos[1] + expanded_header_hover.size[1] <= desc.header_rect().max().y + 0.01);
         assert_eq!(
@@ -1381,7 +1381,7 @@ mod tests {
         assert_eq!(expanded_outer_pressed.fill_token_or_uv, u32::from(Token::NONE.raw()));
         assert_eq!(
             expanded_header_pressed.fill_token_or_uv,
-            u32::from(Token::PRESSED.raw())
+            u32::from(Token::CARD_BG_PRESSED.raw())
         );
         assert_eq!(
             expanded_body_pressed.fill_token_or_uv,

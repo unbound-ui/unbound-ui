@@ -134,8 +134,8 @@ impl SurfaceRecipe {
         match (effective_style, role) {
             (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
                 fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                // 暗色瞬态浮层底板适度抬高不透明度，配合低饱和亚克力配方消除彩色底图透脏。
-                fill_opacity: if is_light { 0.30 } else { 0.38 },
+                // 浅色瞬态浮层大幅下调二次白纱不透明度以防洗白；暗色维持 0.38 防止彩色底图透脏（ADR-0127）。
+                fill_opacity: if is_light { 0.08 } else { 0.38 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
                 top_highlight_token: Token::NONE,
@@ -325,6 +325,12 @@ mod tests {
                 Some(AcrylicPreset::Transient.default_blur())
             );
             assert!(overlay.fill_opacity > 0.0 && overlay.fill_opacity < 1.0);
+            let expected_overlay_opacity = if matches!(theme, ThemeKind::Light) {
+                0.08
+            } else {
+                0.38
+            };
+            assert!((overlay.fill_opacity - expected_overlay_opacity).abs() < 1e-6);
         }
     }
 
@@ -442,7 +448,7 @@ mod tests {
             SurfaceRole::Overlay,
             true,
         );
-        assert_eq!(light_overlay.fill_opacity, 0.30);
+        assert_eq!(light_overlay.fill_opacity, 0.08);
         assert_eq!(light_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
 
         for style in SurfaceStyle::ALL {
