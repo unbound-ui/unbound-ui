@@ -21,7 +21,6 @@ use unbound_settings::{
     UpdateInstallCapability, UpdatePhaseState,
 };
 use unbound_updater_core::{PackManifestOptions, pack_manifest};
-use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use unbound_updater_ui::{
     AppUpdaterConfig, AppUpdaterRuntime, ArtifactFetcher, BridgeEventOutcome, BridgeHostAction,
     DetectedSystemProxy, DownloadChunkCallback, ExternalUpdaterLaunchPlan, HttpDownloadResponse,
