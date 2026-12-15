@@ -569,6 +569,7 @@ define_widget_catalog! {
         chart_wasdk,
         reorderable_list,
         wizard_steps,
+        transfer_stage,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -806,6 +807,7 @@ define_widget_catalog! {
         CornerPreview => corner_preview,
         CopyButton => copy_button,
         WizardSteps => wizard_steps,
+        TransferStage => transfer_stage,
     ],
 }
 
@@ -1541,6 +1543,11 @@ pub use tooltip::{
 };
 pub use tour::{TourDesc, TourState, TourStep, emit_tour};
 pub use transfer::{TransferDesc, TransferItem, TransferState, emit_transfer};
+pub use transfer_stage::{
+    TRANSFER_STAGE_DEFAULT_HEIGHT, TRANSFER_STAGE_FLYER_SLOTS, TRANSFER_STAGE_MIN_WIDTH,
+    TRANSFER_STAGE_SHEET_SLOTS, TransferEndpoint, TransferPace, TransferStageDesc,
+    TransferStagePhase, TransferStageState, emit_transfer_stage, emit_transfer_stage_with_shaper,
+};
 pub use tree_table::{
     TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT, TreeTableDesc, TreeTableRow, TreeTableState,
     emit_tree_table, emit_tree_table_with_glyphs,
