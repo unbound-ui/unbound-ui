@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use rustc_hash::FxHashMap;
 
+/// 「跟随系统语言」哨兵标签（用于配置存储与设置模块首选项）。
+pub const AUTO_LOCALE_TAG: &str = "auto";
+
 /// 内置标准语言区域预设（默认 `English`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -98,6 +101,30 @@ impl Locale {
         }
     }
 
+    /// 尝试将单个语言标签匹配至内置支持的 [`Locale`]；若标签不在内置 5 语种范围内则返回 `None`。
+    #[must_use]
+    fn match_supported_tag(tag: &str) -> Option<Self> {
+        let normalized = unbound_platform::normalize_locale_tag(tag)?;
+        let lower = normalized.to_ascii_lowercase();
+        if lower.starts_with("zh-hant")
+            || lower.starts_with("zh-tw")
+            || lower.starts_with("zh-hk")
+            || lower.starts_with("zh-mo")
+        {
+            Some(Self::ZhTw)
+        } else if lower == "zh" || lower.starts_with("zh-") {
+            Some(Self::ZhCn)
+        } else if lower == "ja" || lower.starts_with("ja-") {
+            Some(Self::JaJp)
+        } else if lower == "ko" || lower.starts_with("ko-") {
+            Some(Self::KoKr)
+        } else if lower == "en" || lower.starts_with("en-") {
+            Some(Self::EnUs)
+        } else {
+            None
+        }
+    }
+
     /// 从任意 BCP-47 标签字符串解析内置 [`Locale`]（不区分大小写与 `_`/`-` 分隔符）。
     ///
     /// 支持 `zh-TW` / `zh-HK` / `zh-MO` / `zh-Hant` 映射至 [`Self::ZhTw`]，
@@ -105,21 +132,41 @@ impl Locale {
     /// `ko*` 映射至 [`Self::KoKr`]，其余未知标签统一回退至 [`Self::EnUs`]。
     #[must_use]
     pub fn from_tag(tag: &str) -> Self {
-        let lower = tag.trim().to_ascii_lowercase().replace('_', "-");
-        if lower.starts_with("zh-hant")
-            || lower.starts_with("zh-tw")
-            || lower.starts_with("zh-hk")
-            || lower.starts_with("zh-mo")
+        Self::match_supported_tag(tag).unwrap_or(Self::EnUs)
+    }
+
+    /// 按偏好顺序遍历语言标签列表，返回首个命中内置支持语种的 [`Locale`]；
+    /// 若列表中无匹配内置语种或列表为空，则回退至 [`Self::EnUs`]。
+    #[must_use]
+    pub fn from_preferred_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Self {
+        for raw in tags {
+            if let Some(locale) = Self::match_supported_tag(raw) {
+                return locale;
+            }
+        }
+        Self::EnUs
+    }
+
+    /// 探测当前操作系统首选语言并映射至最匹配的内置 [`Locale`]；
+    /// 无法探测或系统语言不在内置语种范围内时回退至 [`Self::EnUs`]。
+    #[must_use]
+    pub fn from_system() -> Self {
+        let preferred = unbound_platform::system_preferred_locales();
+        Self::from_preferred_tags(preferred.iter().map(String::as_str))
+    }
+
+    /// 解析配置语言标签：当 `tag` 忽略大小写等于 `"auto"`、`"system"` 或为空串时
+    /// 走 [`Self::from_system`] 系统探测，其余情况按 [`Self::from_tag`] 解析。
+    #[must_use]
+    pub fn resolve_tag_or_system(tag: &str) -> Self {
+        let trimmed = tag.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case(AUTO_LOCALE_TAG)
+            || trimmed.eq_ignore_ascii_case("system")
         {
-            Self::ZhTw
-        } else if lower == "zh" || lower.starts_with("zh-") {
-            Self::ZhCn
-        } else if lower == "ja" || lower.starts_with("ja-") {
-            Self::JaJp
-        } else if lower == "ko" || lower.starts_with("ko-") {
-            Self::KoKr
+            Self::from_system()
         } else {
-            Self::EnUs
+            Self::from_tag(trimmed)
         }
     }
 
@@ -616,5 +663,87 @@ mod tests {
             assert_eq!(bundle.locale(), locale.tag());
         }
         bundle.set_locale_enum(Locale::EnUs);
+    }
+
+    #[test]
+    fn from_preferred_tags_picks_first_supported_locale_and_falls_back_to_en_us() {
+        assert_eq!(
+            Locale::from_preferred_tags(["fr-FR", "zh-CN", "en-US"]),
+            Locale::ZhCn
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["de-DE", "zh_Hant_TW.UTF-8", "ja-JP"]),
+            Locale::ZhTw
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["es-ES", "ja_JP.UTF-8", "zh-CN"]),
+            Locale::JaJp
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["pt-BR", "ko-KR"]),
+            Locale::KoKr
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["de-DE", "en-GB", "zh-CN"]),
+            Locale::EnUs
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["fr-FR", "de-DE"]),
+            Locale::EnUs
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(std::iter::empty::<&str>()),
+            Locale::EnUs
+        );
+    }
+
+    #[test]
+    fn from_system_and_resolve_tag_or_system_honor_unbound_locale_override() {
+        use std::sync::Mutex;
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        struct EnvGuard(Option<String>);
+        impl EnvGuard {
+            fn set(val: &str) -> Self {
+                let prev = std::env::var("UNBOUND_LOCALE").ok();
+                // SAFETY: 测试内通过互斥锁串行化环境变量写入，并在 Drop 时恢复原值。
+                unsafe {
+                    std::env::set_var("UNBOUND_LOCALE", val);
+                }
+                Self(prev)
+            }
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => {
+                        // SAFETY: 还原测试前环境变量状态。
+                        unsafe {
+                            std::env::set_var("UNBOUND_LOCALE", prev);
+                        }
+                    }
+                    None => {
+                        // SAFETY: 清理测试写入的环境变量。
+                        unsafe {
+                            std::env::remove_var("UNBOUND_LOCALE");
+                        }
+                    }
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = EnvGuard::set("fr-FR:zh_CN.UTF-8");
+
+        assert_eq!(AUTO_LOCALE_TAG, "auto");
+        assert_eq!(Locale::from_system(), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system(AUTO_LOCALE_TAG), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("AUTO"), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("system"), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("  System  "), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system(""), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("   "), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("ja-JP"), Locale::JaJp);
+        assert_eq!(Locale::resolve_tag_or_system("en-US"), Locale::EnUs);
     }
 }

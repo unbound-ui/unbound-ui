@@ -49,6 +49,7 @@ pub mod resize;
 pub mod screen_capture;
 pub mod stdio_capture;
 pub mod system_accent;
+pub mod system_locale;
 pub mod telemetry;
 pub mod tray;
 #[cfg(windows)]
@@ -225,6 +226,9 @@ pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB, SystemAccentPalette, decode_abgr_accent, decode_argb_colorization,
     read_system_accent_color, read_system_accent_palette, read_system_accent_srgb8,
     system_accent_color,
+};
+pub use system_locale::{
+    normalize_locale_tag, parse_posix_locale_env, system_locale_tag, system_preferred_locales,
 };
 pub use telemetry::{
     HostMemoryTelemetry, ProcessRamSample, parse_proc_meminfo, parse_proc_status_detailed,

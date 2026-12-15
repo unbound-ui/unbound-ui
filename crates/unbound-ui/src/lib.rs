@@ -108,7 +108,7 @@ pub use welcome::{
 };
 
 pub use unbound_app::{
-    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy, Edges, F6Result,
+    A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy, Edges, F6Result,
     FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
     FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions,
     LayoutDirection, Live, MotionCategory, MotionPolicy, OperationSilenceGuard,
@@ -133,7 +133,8 @@ pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
     MonitorBounds, ScreenRect, TopologyAnchorKind, TopologySolveRequest, TopologySolveResult,
     WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
-    is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
+    is_rect_contained_in_work_areas, maximal_work_area_rects, normalize_locale_tag,
+    solve_window_topology, system_locale_tag, system_preferred_locales,
 };
 pub use unbound_text::{
     FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
@@ -473,6 +474,21 @@ mod reexport_tests {
         ));
         assert!(layout_store.is_persistent_dirty());
         assert_eq!(layout_store.persistent_revision(), 1);
+    }
+
+    #[test]
+    fn facade_reexports_system_locale_detection_and_auto_locale_tag() {
+        assert_eq!(super::AUTO_LOCALE_TAG, "auto");
+        assert_eq!(
+            super::normalize_locale_tag("zh_CN.UTF-8"),
+            Some("zh-CN".to_owned())
+        );
+        assert_eq!(
+            super::Locale::from_preferred_tags(["fr-FR", "ja-JP"]),
+            super::Locale::JaJp
+        );
+        let _preferred: Vec<String> = super::system_preferred_locales();
+        let _primary: Option<String> = super::system_locale_tag();
     }
 }
 
