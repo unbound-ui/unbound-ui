@@ -989,13 +989,13 @@ pub(crate) mod win32 {
         InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
         ReleaseDC, SetWindowRgn, VREFRESH,
     };
+    use ::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
         CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_CHILDREN, IACE_DEFAULT,
         ImmAssociateContextEx, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow,
         ImmSetCompositionWindow,
     };
-    use ::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
         GetCapture, GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         ReleaseCapture, SendInput, SetActiveWindow, SetCapture, VIRTUAL_KEY, VK_MENU,
@@ -1005,10 +1005,9 @@ pub(crate) mod win32 {
         CreatePopupMenu, DestroyCaret, DestroyMenu, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
         GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongPtrW,
         GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HCURSOR, HTCAPTION,
-        HWND_NOTOPMOST,
-        HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
-        IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
-        LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible,
+        IsZoomed, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
         MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
         SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
         SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
