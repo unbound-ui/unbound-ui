@@ -331,6 +331,18 @@ impl DragFeedbackHudSpec {
         }
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置拖拽反馈 HUD 文案表。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_labels(DragHudLabels::for_locale(locale))
+    }
+
+    /// 判断当前拖拽反馈规格是否已显式注入自定义文案表。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        matches!(self, Self::Localized { .. })
+    }
+
     /// 返回当前规格注入的自定义本地化标签集（未注入时返回 `None`，渲染回退英文默认）。
     #[must_use]
     pub fn labels(&self) -> Option<&DragHudLabels> {
@@ -556,7 +568,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
     {
         build_drag_hud_layout_with_labels(inner, labels)
     } else {
-        build_drag_hud_layout_with_labels(spec, &DragHudLabels::default())
+        build_drag_hud_layout_with_labels(spec, &DragHudLabels::for_locale(crate::global_locale()))
     }
 }
 

@@ -13,6 +13,7 @@
 //!
 
 pub mod corner;
+pub mod locale;
 pub mod outline;
 pub mod presets;
 pub mod settings_model;
@@ -27,6 +28,7 @@ pub use corner::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     ResolvedCorner, WindowCornerTier,
 };
+pub use locale::{AUTO_LOCALE_TAG, Locale, global_locale, set_global_locale};
 pub use outline::{
     DEFAULT_FOCUS_RING_INNER_BASE_WIDTH, DEFAULT_FOCUS_RING_OUTER_BASE_WIDTH,
     DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, LIGHT_FOCUS_OUTLINE_WIDTH_RATIO,

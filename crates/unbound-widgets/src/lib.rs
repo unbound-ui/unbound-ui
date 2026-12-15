@@ -25,6 +25,7 @@ pub mod docking_overlay;
 pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
+pub mod i18n;
 pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
@@ -1642,6 +1643,7 @@ pub use grid_panel::{
     GridCell, GridPanelDesc, GridTrack, emit_grid_panel, emit_grid_panel_with_shaper,
     solve_grid_cells,
 };
+pub use i18n::{BuiltinWidgetLabels, Locale, global_locale, set_global_locale};
 pub use image_icon::{ImageIconDesc, emit_image_icon};
 pub use ink_canvas::{InkCanvasDesc, emit_ink_canvas, emit_ink_canvas_with_shaper};
 pub use ink_presenter::{InkPresenterDesc, emit_ink_presenter};

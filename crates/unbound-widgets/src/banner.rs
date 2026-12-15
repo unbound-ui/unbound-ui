@@ -342,7 +342,12 @@ pub fn emit_banner(
         && !state.disabled
     {
         let copy_id = banner_copy_node(node);
-        let btn_label = if desc.copied { "Copied" } else { "Copy" };
+        let builtin = crate::BuiltinWidgetLabels::current();
+        let btn_label = if desc.copied {
+            builtin.copied
+        } else {
+            builtin.copy
+        };
         out.with_sub_control(
             copy_id,
             HitRegion::new(copy_id, CONTROL_LAYER, u32::from(desc.z + 2), copy_r)

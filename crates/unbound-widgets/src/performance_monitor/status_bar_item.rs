@@ -522,6 +522,18 @@ impl PerfStatusBarItemDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置状态栏性能监视器文案表。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_labels(PerfStatusLabels::for_locale(locale))
+    }
+
+    /// 判断当前性能监视器描述符是否已显式覆盖默认文案表。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        self.labels != PerfStatusLabels::default()
+    }
+
     #[must_use]
     pub const fn with_style(mut self, style: PerfStatusBarStyle) -> Self {
         self.style = style;

@@ -416,7 +416,11 @@ pub fn emit_modal(
     if let Some(button) = desc.close_button_rect() {
         sub_a11y.push((
             node ^ 0x4D4F_444C_434C,
-            unbound_a11y::A11yNode::new(Role::Button, "Close", button)
+            unbound_a11y::A11yNode::new(
+                Role::Button,
+                crate::BuiltinWidgetLabels::current().close,
+                button,
+            )
                 .clickable()
                 .disabled(state.disabled),
         ));

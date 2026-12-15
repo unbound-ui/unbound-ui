@@ -509,6 +509,18 @@ impl ShortcutManagerDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置快捷键面板文案表。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_labels(ShortcutManagerLabels::for_locale(locale))
+    }
+
+    /// 判断当前快捷键管理面板是否已显式覆盖默认文案表。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        self.labels != ShortcutManagerLabels::default()
+    }
+
     /// 设置是否在命令行标题后拼接 `[context_id]` 后缀。
     #[must_use]
     pub const fn with_show_context_suffix(mut self, show: bool) -> Self {
@@ -571,9 +583,17 @@ pub fn emit_shortcut_manager(
     control: ControlState,
     text_ctx: &mut TextCtx<'_>,
 ) -> WidgetOutput {
+    let localized;
+    let effective_desc = if !desc.has_custom_labels() && crate::global_locale() != crate::Locale::EnUs
+    {
+        localized = desc.clone().with_locale(crate::global_locale());
+        &localized
+    } else {
+        desc
+    };
     emit_shortcut_manager_with_shaper(
         node,
-        desc,
+        effective_desc,
         state,
         registry,
         overrides,

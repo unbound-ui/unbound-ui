@@ -420,6 +420,17 @@ impl CopyButtonState {
     pub const fn status_label(&self) -> &'static str {
         if self.copied { "Copied" } else { "Copy" }
     }
+
+    /// 按指定 [`crate::Locale`] 返回当前复制状态提示文案。
+    #[must_use]
+    pub const fn status_label_for_locale(&self, locale: crate::Locale) -> &'static str {
+        let labels = crate::BuiltinWidgetLabels::for_locale(locale);
+        if self.copied {
+            labels.copied
+        } else {
+            labels.copy
+        }
+    }
 }
 
 /// 一键复制按钮描述符。
@@ -479,6 +490,19 @@ impl CopyButtonDesc {
         self.label = label.into();
         self.copied_label = copied_label.into();
         self
+    }
+
+    /// 按指定 [`crate::Locale`] 注入内置复制按钮常态与成功态文案。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        let labels = crate::BuiltinWidgetLabels::for_locale(locale);
+        self.with_labels(labels.copy, labels.copied)
+    }
+
+    /// 判断当前复制按钮是否已显式覆盖默认文案。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        self.label != "Copy" || self.copied_label != "Copied"
     }
 
     /// 设置按钮的无障碍名称并提供可读文字（由控件内部自行塑形）。
@@ -1191,7 +1215,12 @@ pub fn emit_read_only_input(
 
     if desc.show_copy_button && !state.disabled {
         let copy_id = read_only_copy_node(node);
-        let btn_label = if desc.copied { "Copied" } else { "Copy" };
+        let builtin = crate::BuiltinWidgetLabels::current();
+        let btn_label = if desc.copied {
+            builtin.copied
+        } else {
+            builtin.copy
+        };
         out.with_sub_control(
             copy_id,
             HitRegion::new(copy_id, CONTROL_LAYER, u32::from(z) + 1, copy_r)

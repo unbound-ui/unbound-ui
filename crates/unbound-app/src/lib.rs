@@ -7541,10 +7541,15 @@ impl<'a> ViewBuilder<'a> {
         let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
         let focused = self.ctx.window_focused;
         let backdrop_active = self.ctx.backdrop_active;
+        let caption_labels = if desc.has_custom_caption_labels() {
+            desc.caption_labels
+        } else {
+            unbound_widgets::WindowCaptionLabels::for_locale(self.ctx.locale)
+        };
         let caption = desc
             .caption_buttons(focused)
             .maximized(is_maximized)
-            .labels(desc.caption_labels);
+            .labels(caption_labels);
         let root_key = desc.id;
         self.register_title_bar_binding_with_caption_width(
             root_key,
@@ -7775,10 +7780,15 @@ impl<'a> ViewBuilder<'a> {
         }
         let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
         let focused = self.ctx.window_focused;
+        let caption_labels = if desc.has_custom_caption_labels() {
+            desc.caption_labels
+        } else {
+            unbound_widgets::WindowCaptionLabels::for_locale(self.ctx.locale)
+        };
         let caption = desc
             .caption_buttons(focused)
             .maximized(is_maximized)
-            .labels(desc.caption_labels);
+            .labels(caption_labels);
         let root_key = desc.id;
         let overlay_z = i32::from(unbound_widgets::WorkspaceZLayer::TitleBarControls.z_base());
         self.register_title_bar_binding_with_caption_width(
@@ -9029,7 +9039,9 @@ impl<'a> ViewBuilder<'a> {
         let row_key = mix_key(effective_root, 1);
 
         if !desc.has_custom_labels() {
-            desc = desc.with_labels(crate::i18n::path_picker_labels(self.ctx.locale));
+            desc = desc.with_labels(unbound_widgets::PathPickerLabels::for_locale(
+                self.ctx.locale,
+            ));
         }
 
         self.registered_path_pickers.push(effective_root);
@@ -9518,7 +9530,10 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明式复制按钮快捷方式（图标 + 可选可读文字，由控件内部自行塑形）。
     #[track_caller]
-    pub fn copy_button(&mut self, key: u64, desc: unbound_widgets::CopyButtonDesc) -> NodeId {
+    pub fn copy_button(&mut self, key: u64, mut desc: unbound_widgets::CopyButtonDesc) -> NodeId {
+        if !desc.has_custom_labels() {
+            desc = desc.with_locale(self.ctx.locale);
+        }
         self.add(key, desc)
     }
 
@@ -9667,7 +9682,10 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明式 Schema 驱动表单快捷方式。
     #[track_caller]
-    pub fn schema_form(&mut self, key: u64, desc: unbound_widgets::SchemaFormDesc) -> NodeId {
+    pub fn schema_form(&mut self, key: u64, mut desc: unbound_widgets::SchemaFormDesc) -> NodeId {
+        if !desc.has_custom_inheritance_labels() {
+            desc = desc.with_locale(self.ctx.locale);
+        }
         self.add(key, desc)
     }
 
@@ -9763,6 +9781,9 @@ impl<'a> ViewBuilder<'a> {
         key: u64,
         mut desc: unbound_widgets::PerfStatusBarItemDesc,
     ) -> NodeId {
+        if !desc.has_custom_labels() {
+            desc = desc.with_locale(self.ctx.locale);
+        }
         if desc.viewport.width() <= 0.0 || desc.viewport.height() <= 0.0 {
             desc.viewport = self.viewport_rect();
         }

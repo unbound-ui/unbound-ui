@@ -1698,7 +1698,7 @@ pub fn emit_tab_close(
         .items
         .get(index)
         .map(|item| format!("Close {}", item.title))
-        .unwrap_or_else(|| "Close".to_owned());
+        .unwrap_or_else(|| crate::BuiltinWidgetLabels::current().close.to_owned());
     WidgetOutput {
         primitives,
         payloads,

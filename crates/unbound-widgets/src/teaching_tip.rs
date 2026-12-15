@@ -346,7 +346,12 @@ pub fn emit_teaching_tip(
                 key,
                 HitRegion::new(key, BUTTON_LAYER, u32::from(z) + 4, desc.close_rect())
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::Button, "Close", desc.close_rect()).clickable(),
+                A11yNode::new(
+                    Role::Button,
+                    crate::BuiltinWidgetLabels::current().close,
+                    desc.close_rect(),
+                )
+                .clickable(),
                 true,
             );
         }

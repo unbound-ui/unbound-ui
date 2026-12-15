@@ -1776,7 +1776,12 @@ pub fn emit_toast(
         );
     }
     if let Some(ref copy_h) = copy_hit {
-        let btn_label = if entry.copied { "Copied" } else { "Copy" };
+        let builtin = crate::BuiltinWidgetLabels::current();
+        let btn_label = if entry.copied {
+            builtin.copied
+        } else {
+            builtin.copy
+        };
         overlay.with_sub_control(
             toast_copy_node(node),
             copy_h.clone(),
