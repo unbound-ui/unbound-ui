@@ -623,13 +623,13 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let ghost = meta
         .windows
         .iter()
-        .find(|w| w.purpose == "custom(77)")
-        .expect("tearOutPreview ghost window metadata");
+        .find(|w| w.purpose == "dragProxy")
+        .expect("dragProxy ghost window metadata");
     assert_eq!(ghost.role, "ghost");
     assert!(ghost.visible);
     assert_eq!(
         ghost.z_index, 2,
-        "ghost tearOutPreview window must composite above standard windows"
+        "ghost dragProxy window must composite above standard windows"
     );
 
     let (st, _) = http_req(
