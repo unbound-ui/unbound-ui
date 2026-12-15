@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use showcase::pages::settings::build_showcase_settings_registry;
 use showcase::shell::{GalleryApp, Interaction};
 use showcase::state::TrayIconMode;
@@ -27,6 +26,7 @@ use unbound_app::AppRuntime;
 use unbound_math::Vec2;
 use unbound_platform::{TrayIconSource, TrayStatus};
 use unbound_settings::{BuiltinSettingsModule, SettingsEvent, SettingsModuleId, UpdatePhaseState};
+use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use unbound_updater_ui::{
     AppUpdaterConfig, ArtifactFetcher, DetectedSystemProxy, DownloadChunkCallback,
     ExternalUpdaterLaunchPlan, HttpDownloadResponse, InstallCapability, MirrorLatencyBand,

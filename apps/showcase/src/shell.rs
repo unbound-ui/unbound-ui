@@ -1386,7 +1386,8 @@ impl GalleryApp {
     /// 应用正常退出临界区钩子：交接已暂存待应用的更新事务。
     pub fn on_app_exit(
         &self,
-    ) -> unbound_updater_ui::UpdaterResult<Option<unbound_updater_ui::ExternalUpdaterLaunchPlan>> {
+    ) -> unbound_updater_ui::UpdaterResult<Option<unbound_updater_ui::ExternalUpdaterLaunchPlan>>
+    {
         self.updater.on_exit()
     }
 
