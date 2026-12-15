@@ -31730,7 +31730,19 @@ impl<A: Application> AppRuntime<A> {
                     .focus
                     .pending_focus()
                     .is_some_and(|(id, _)| is_perf_monitor_focus_id(id)));
-        let changed = if defer_docked_devtools_reconcile || defer_perf_monitor_reconcile {
+        let defer_exploded_hud_reconcile = self.exploded_view.is_active()
+            && (self
+                .focus
+                .focused()
+                .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
+                || self
+                    .focus
+                    .pending_focus()
+                    .is_some_and(|(id, _)| unbound_devtools::is_exploded_hud_focus_id(id)));
+        let changed = if defer_docked_devtools_reconcile
+            || defer_perf_monitor_reconcile
+            || defer_exploded_hud_reconcile
+        {
             None
         } else {
             self.focus.reconcile(self.collector.focus_tree())

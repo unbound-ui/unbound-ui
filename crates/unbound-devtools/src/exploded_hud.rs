@@ -12,7 +12,10 @@
 
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
-use unbound_input::{DEBUG_LAYER, HitRegion};
+use unbound_input::{
+    ActivationPolicy, DEBUG_LAYER, FocusId, FocusNode, FocusScope, HitRegion, RovingActivation,
+    RovingOrientation, RovingPolicy, ScopeId,
+};
 use unbound_math::Rect;
 use unbound_text::SpanColor;
 use unbound_theme::Token;
@@ -22,10 +25,12 @@ use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface, surface_colored};
 use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 use unbound_widgets::slider::{Orientation, SliderDesc, SliderTokens, emit_slider};
-use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
+use unbound_widgets::{ControlState, FocusVisualSpec, PointerPhase, WidgetOutput};
 
 use crate::ExplodedZBand;
-use crate::widget_adapter::{ellipsize_text_line, measure_text_line, shape_text_line};
+use crate::widget_adapter::{
+    FocusPayload, ellipsize_text_line, measure_text_line, shape_text_line,
+};
 
 /// 爆炸视图 2D 悬浮 HUD 热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7002`，独立于 `DEVTOOLS_KEY_BASE`）。
 pub const EXPLODED_HUD_KEY_BASE: u64 = 0xDEAD_7002_0000_0000;
@@ -92,11 +97,33 @@ const KEY_LAYER_ROW_BASE: u64 = 0x0200;
 /// 图层树行内动态控件键跨度（每层固定 2 个键）。
 const KEY_LAYER_ROW_STRIDE: u64 = 2;
 
+/// 3D 爆炸视图双胶囊 HUD 外层地标焦点作用域标识（`is_landmark = true`，接入 `F6` 环）。
+pub const EXPLODED_HUD_FOCUS_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0100);
+/// 3D 爆炸视图顶栏胶囊水平 Roving 焦点作用域标识（单 Tab 停点）。
+pub const EXPLODED_HUD_TOP_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0101);
+/// 3D 爆炸视图底栏胶囊水平 Roving 焦点作用域标识（单 Tab 停点）。
+pub const EXPLODED_HUD_BOTTOM_SCOPE_ID: ScopeId = ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0102);
+/// 3D 爆炸视图视觉与层过滤弹出菜单焦点作用域标识。
+pub const EXPLODED_HUD_FILTER_MENU_SCOPE_ID: ScopeId =
+    ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0103);
+/// 3D 爆炸视图窄屏溢出弹出菜单焦点作用域标识。
+pub const EXPLODED_HUD_OVERFLOW_MENU_SCOPE_ID: ScopeId =
+    ScopeId::from_raw(EXPLODED_HUD_KEY_BASE | 0x0104);
+/// 3D 爆炸视图视口自身焦点标识（支持键盘直接聚焦 3D 视口执行相机操控）。
+pub const EXPLODED_VIEWPORT_FOCUS_ID: FocusId = FocusId::new(EXPLODED_HUD_KEY_BASE | 0x0105);
+
 /// 判断给定命中键是否归属爆炸视图 2D 悬浮 HUD 命名空间。
 #[inline]
 #[must_use]
 pub const fn is_exploded_hud_key(key: u64) -> bool {
     (key & EXPLODED_HUD_KEY_MASK) == EXPLODED_HUD_KEY_BASE
+}
+
+/// 判断给定焦点标识是否归属 3D 爆炸视图视口或其双胶囊 HUD 作用域。
+#[inline]
+#[must_use]
+pub const fn is_exploded_hud_focus_id(id: FocusId) -> bool {
+    is_exploded_hud_key(id.raw())
 }
 
 /// 爆炸视图 HUD 交互控件语义标识。
@@ -206,6 +233,59 @@ impl ExplodedHudControl {
             }
         };
         EXPLODED_HUD_KEY_BASE | suffix
+    }
+
+    /// 返回该 HUD 控件是否为可聚焦、可键盘激活的交互控件（排除背景防穿透壳与滚动容器）。
+    #[inline]
+    #[must_use]
+    pub const fn is_interactive(self) -> bool {
+        !matches!(
+            self,
+            Self::TopCapsuleBg
+                | Self::BottomCapsuleBg
+                | Self::FilterMenuBg
+                | Self::OverflowMenuBg
+                | Self::FilterMenuScroll
+                | Self::OverflowMenuScroll
+        )
+    }
+
+    /// 返回该 HUD 控件声明式激活策略（遵循 ADR-0109：开关类为 `Toggle`，滑块为 `Custom`，其余动作按钮为 `Button`）。
+    #[inline]
+    #[must_use]
+    pub const fn activation_policy(self) -> ActivationPolicy {
+        match self {
+            Self::TopCapsuleBg
+            | Self::BottomCapsuleBg
+            | Self::FilterMenuBg
+            | Self::OverflowMenuBg
+            | Self::FilterMenuScroll
+            | Self::OverflowMenuScroll => ActivationPolicy::None,
+            Self::ZSpacingSlider => ActivationPolicy::Custom,
+            Self::ToggleProjection
+            | Self::TogglePick
+            | Self::ToggleLockCamera
+            | Self::ToggleGrouping
+            | Self::ToggleFreeze
+            | Self::ToggleSolo
+            | Self::ToggleLayerWireframe
+            | Self::ToggleHideShadows
+            | Self::ToggleFreezeViewport
+            | Self::ToggleMergeBackgrounds
+            | Self::ToggleLayerVisibility(_) => ActivationPolicy::Toggle,
+            Self::PresetIso
+            | Self::PresetTop
+            | Self::PresetSide
+            | Self::Reset
+            | Self::Close
+            | Self::ToggleFilterMenu
+            | Self::ToggleOverflowMenu
+            | Self::LayerMinDec
+            | Self::LayerMinInc
+            | Self::LayerMaxDec
+            | Self::LayerMaxInc
+            | Self::SoloLayer(_) => ActivationPolicy::Button,
+        }
     }
 }
 
@@ -385,6 +465,10 @@ pub struct ExplodedHudState {
     pub hovered_key: Option<u64>,
     /// 当前指针按下的 HUD 控件键。
     pub pressed_key: Option<u64>,
+    /// 当前逻辑聚焦的 HUD 控件键（由宿主 `FocusManager` 每帧同步）。
+    pub focused_key: Option<u64>,
+    /// 当前是否处于键盘焦点可见态（`FocusCause::Keyboard` 才允许显示焦点环）。
+    pub focus_visible: bool,
     /// 视觉与层过滤弹出面板滚动状态（强制 `ScrollPersistence::Ephemeral`，ADR-0062）。
     pub filter_menu_scroll: ScrollState,
     /// 窄屏溢出弹出面板滚动状态（强制 `ScrollPersistence::Ephemeral`，ADR-0062）。
@@ -422,6 +506,8 @@ impl Default for ExplodedHudState {
             overflow_menu_open: false,
             hovered_key: None,
             pressed_key: None,
+            focused_key: None,
+            focus_visible: false,
             filter_menu_scroll: ScrollState::default(),
             overflow_menu_scroll: ScrollState::default(),
         }
@@ -454,6 +540,43 @@ pub struct ExplodedHudOutput {
     pub output: WidgetOutput,
     /// 本帧双胶囊与弹出菜单的确定性几何布局。
     pub layout: ExplodedHudLayout,
+    /// 无头焦点合流载荷（包含地标作用域、顶/底 Roving 作用域、全部可见控件焦点节点与焦点环规格）。
+    pub focus_payload: FocusPayload,
+}
+
+/// 返回视觉与层过滤弹出菜单中全部可键盘导航控件的确定性有序列表（与 `DevToolsOverlaySession` 单源共享）。
+#[must_use]
+pub fn exploded_filter_menu_controls(state: &ExplodedHudState) -> Vec<ExplodedHudControl> {
+    let mut items = Vec::with_capacity(9 + state.layers.len() * 2);
+    items.extend_from_slice(&[
+        ExplodedHudControl::ToggleSolo,
+        ExplodedHudControl::LayerMinDec,
+        ExplodedHudControl::LayerMinInc,
+        ExplodedHudControl::LayerMaxDec,
+        ExplodedHudControl::LayerMaxInc,
+        ExplodedHudControl::ToggleLayerWireframe,
+        ExplodedHudControl::ToggleHideShadows,
+        ExplodedHudControl::ToggleFreezeViewport,
+        ExplodedHudControl::ToggleMergeBackgrounds,
+    ]);
+    for row in &state.layers {
+        items.push(ExplodedHudControl::ToggleLayerVisibility(row.layer));
+        items.push(ExplodedHudControl::SoloLayer(row.layer));
+    }
+    items
+}
+
+/// 返回窄屏溢出弹出菜单中全部 6 个可键盘导航控件的确定性有序列表（与 `DevToolsOverlaySession` 单源共享）。
+#[must_use]
+pub const fn exploded_overflow_menu_controls() -> [ExplodedHudControl; 6] {
+    [
+        ExplodedHudControl::ToggleProjection,
+        ExplodedHudControl::PresetIso,
+        ExplodedHudControl::PresetTop,
+        ExplodedHudControl::PresetSide,
+        ExplodedHudControl::ToggleGrouping,
+        ExplodedHudControl::ToggleFreeze,
+    ]
 }
 
 /// 根据指针水平坐标与滑块轨道矩形换算 Z 轴层间距（`[0.0, 96.0] px`，默认 `1.0px` 步进，Shift `0.5px` 精细步进）。
@@ -507,8 +630,35 @@ const fn map_hud_z(z_base: u16, raw_z: u16, raw_min_z: u16) -> u16 {
     }
 }
 
-/// 将 `unbound-widgets` 子输出合流至爆炸视图 HUD 输出，强制映射深度至 `65_150..=65_199` 且 `DEBUG_LAYER`。
-fn merge_hud_child(target: &mut WidgetOutput, child: WidgetOutput, z_base: u16) {
+/// 将 `unbound-widgets` 子输出合流至爆炸视图 HUD 输出，强制映射深度至 `65_150..=65_199` 且 `DEBUG_LAYER`，
+/// 并透传提取 `focus_emits` 与 `focus_visual` 至无头 [`FocusPayload`]。
+fn merge_hud_child(
+    target: &mut WidgetOutput,
+    focus_payload: &mut FocusPayload,
+    mut child: WidgetOutput,
+    z_base: u16,
+    clip_rect: Option<Rect>,
+) {
+    let primary_focus_id = child
+        .hit
+        .as_ref()
+        .map(|h| FocusId::new(h.node))
+        .or_else(|| {
+            child.focus_emits.iter().find_map(|emit| match *emit {
+                unbound_widgets::FocusEmit::Node(node) => Some(node.id),
+                _ => None,
+            })
+        })
+        .or_else(|| child.sub_hits.first().map(|h| FocusId::new(h.node)));
+    focus_payload
+        .focus_emits
+        .extend(child.focus_emits.drain(..));
+    if let Some(spec) = child.focus_visual.take()
+        && let Some(fid) = primary_focus_id
+    {
+        focus_payload.push_visual(fid, spec, clip_rect);
+    }
+
     let raw_min_z = child
         .primitives
         .iter()
@@ -569,8 +719,11 @@ fn control_state_for(state: &ExplodedHudState, control: ExplodedHudControl) -> C
     } else {
         PointerPhase::Idle
     };
+    let focused = state.focused_key == Some(key);
     ControlState {
         phase,
+        focused,
+        focus_visible: focused && state.focus_visible,
         ..ControlState::default()
     }
 }
@@ -579,6 +732,7 @@ fn control_state_for(state: &ExplodedHudState, control: ExplodedHudControl) -> C
 #[allow(clippy::too_many_arguments)]
 fn emit_hud_pill_button(
     out: &mut WidgetOutput,
+    focus_payload: &mut FocusPayload,
     text_ctx: &mut Option<&mut TextCtx<'_>>,
     control: ExplodedHudControl,
     rect: Rect,
@@ -587,6 +741,7 @@ fn emit_hud_pill_button(
     active: bool,
     state: &ExplodedHudState,
     z_base: u16,
+    clip_rect: Option<Rect>,
 ) {
     let mut desc = ButtonDesc::new(rect, label)
         .with_radius(6.0)
@@ -621,14 +776,32 @@ fn emit_hud_pill_button(
             AlignY::Middle,
         )
     };
-    let child = emit_button_with_tokens(
+    let mut child = emit_button_with_tokens(
         control.key(),
         &desc,
         control_state_for(state, control),
         tokens,
         &mut glyphs,
     );
-    merge_hud_child(out, child, z_base);
+    let fid = FocusId::new(control.key());
+    let activation = control.activation_policy();
+    // 统一按钮与开关的声明式激活策略，并确保无论当前是否聚焦均登记焦点视觉规格供 Adorner Pass 消费。
+    let mut updated_node = false;
+    for emit in &mut child.focus_emits {
+        if let unbound_widgets::FocusEmit::Node(node) = emit
+            && node.id == fid
+        {
+            node.activation = activation;
+            updated_node = true;
+        }
+    }
+    if !updated_node && control.is_interactive() {
+        child.push_focus_node(FocusNode::new(fid).with_activation(activation));
+    }
+    merge_hud_child(out, focus_payload, child, z_base, clip_rect);
+    if control.is_interactive() {
+        focus_payload.push_visual(fid, FocusVisualSpec::standard(rect, 6.0), clip_rect);
+    }
 }
 
 /// 发射胶囊内 1px 语义分隔竖线。
@@ -648,13 +821,18 @@ fn emit_exploded_hud_inner(
 ) -> ExplodedHudOutput {
     let mut out = WidgetOutput::default();
     let mut layout = ExplodedHudLayout::default();
+    let mut focus_payload = FocusPayload::new();
 
     if host_content_vp.size.x < 120.0 || host_content_vp.size.y < 80.0 {
         return ExplodedHudOutput {
             output: out,
             layout,
+            focus_payload,
         };
     }
+
+    // 顶层 3D 爆炸视图 HUD 地标作用域（接入 F6 环，零宿主 UiWorld 污染）。
+    focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_FOCUS_SCOPE_ID).with_landmark(true));
 
     let is_narrow = host_content_vp.size.x < EXPLODED_HUD_NARROW_BREAKPOINT;
     layout.is_narrow = is_narrow;
@@ -764,7 +942,13 @@ fn emit_exploded_hud_inner(
         &BadgeDesc::new(mode_rect, &mode_badge_text).variant(BadgeVariant::Primary),
         &mode_glyphs,
     );
-    merge_hud_child(&mut out, mode_badge, EXPLODED_HUD_Z_BASE + 2);
+    merge_hud_child(
+        &mut out,
+        &mut focus_payload,
+        mode_badge,
+        EXPLODED_HUD_Z_BASE + 2,
+        None,
+    );
     cx += mode_badge_w;
 
     // 1.2 瞬态帧冻结语义徽章（FROZEN）
@@ -784,13 +968,28 @@ fn emit_exploded_hud_inner(
             &BadgeDesc::new(frozen_rect, "FROZEN").variant(BadgeVariant::Warning),
             &frozen_glyphs,
         );
-        merge_hud_child(&mut out, frozen_badge, EXPLODED_HUD_Z_BASE + 2);
+        merge_hud_child(
+            &mut out,
+            &mut focus_payload,
+            frozen_badge,
+            EXPLODED_HUD_Z_BASE + 2,
+            None,
+        );
         cx += frozen_badge_w;
     }
 
     cx += HUD_SECTION_GAP;
     emit_hud_divider(&mut out, cx, div_y, div_h, EXPLODED_HUD_Z_BASE + 1);
     cx += 1.0 + HUD_SECTION_GAP;
+
+    // 顶栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
+    focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_TOP_SCOPE_ID).with_roving(
+        RovingPolicy::Linear {
+            orientation: RovingOrientation::Horizontal,
+            wrap: true,
+            activation: RovingActivation::ManualActivate,
+        },
+    ));
 
     // 1.3 Z 轴层间距滑块（[0.0, 96.0] px）与实时数值读数
     let slider_rect = Rect::new(cx, ctrl_y, slider_w, HUD_TOP_CTRL_H);
@@ -821,7 +1020,23 @@ fn emit_exploded_hud_inner(
         &[],
         SliderTokens::standard(),
     );
-    merge_hud_child(&mut out, slider_out, EXPLODED_HUD_Z_BASE + 2);
+    let mut slider_out = slider_out;
+    let slider_fid = FocusId::new(ExplodedHudControl::ZSpacingSlider.key());
+    for emit in &mut slider_out.focus_emits {
+        if let unbound_widgets::FocusEmit::Node(node) = emit
+            && node.id == slider_fid
+        {
+            node.activation = ActivationPolicy::Custom;
+        }
+    }
+    merge_hud_child(
+        &mut out,
+        &mut focus_payload,
+        slider_out,
+        EXPLODED_HUD_Z_BASE + 2,
+        None,
+    );
+    focus_payload.push_visual(slider_fid, FocusVisualSpec::slider(slider_rect, 4.0), None);
     cx += slider_w + HUD_GROUP_GAP;
 
     let readout_rect = Rect::new(cx, ctrl_y, z_readout_w, HUD_TOP_CTRL_H);
@@ -850,6 +1065,7 @@ fn emit_exploded_hud_inner(
 
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::ToggleProjection,
             Rect::new(cx, ctrl_y, proj_w, HUD_TOP_CTRL_H),
@@ -858,6 +1074,7 @@ fn emit_exploded_hud_inner(
             state.projection == ExplodedProjectionMode::Orthographic,
             state,
             EXPLODED_HUD_Z_BASE + 2,
+            None,
         );
         cx += proj_w + HUD_SECTION_GAP;
         emit_hud_divider(&mut out, cx, div_y, div_h, EXPLODED_HUD_Z_BASE + 1);
@@ -865,6 +1082,7 @@ fn emit_exploded_hud_inner(
 
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::PresetIso,
             Rect::new(cx, ctrl_y, iso_w, HUD_TOP_CTRL_H),
@@ -873,11 +1091,13 @@ fn emit_exploded_hud_inner(
             state.active_preset == Some(ExplodedCameraPreset::Iso),
             state,
             EXPLODED_HUD_Z_BASE + 2,
+            None,
         );
         cx += iso_w + HUD_GROUP_GAP;
 
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::PresetTop,
             Rect::new(cx, ctrl_y, top_w, HUD_TOP_CTRL_H),
@@ -886,11 +1106,13 @@ fn emit_exploded_hud_inner(
             state.active_preset == Some(ExplodedCameraPreset::Top),
             state,
             EXPLODED_HUD_Z_BASE + 2,
+            None,
         );
         cx += top_w + HUD_GROUP_GAP;
 
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::PresetSide,
             Rect::new(cx, ctrl_y, side_w, HUD_TOP_CTRL_H),
@@ -899,6 +1121,7 @@ fn emit_exploded_hud_inner(
             state.active_preset == Some(ExplodedCameraPreset::Side),
             state,
             EXPLODED_HUD_Z_BASE + 2,
+            None,
         );
         cx += side_w + HUD_SECTION_GAP;
     }
@@ -917,6 +1140,7 @@ fn emit_exploded_hud_inner(
     }
     emit_hud_pill_button(
         &mut out,
+        &mut focus_payload,
         &mut text_ctx,
         ExplodedHudControl::Reset,
         Rect::new(reset_x, ctrl_y, reset_w, HUD_TOP_CTRL_H),
@@ -925,9 +1149,11 @@ fn emit_exploded_hud_inner(
         false,
         state,
         EXPLODED_HUD_Z_BASE + 2,
+        None,
     );
     emit_hud_pill_button(
         &mut out,
+        &mut focus_payload,
         &mut text_ctx,
         ExplodedHudControl::Close,
         Rect::new(close_x, ctrl_y, close_w, HUD_TOP_CTRL_H),
@@ -936,7 +1162,9 @@ fn emit_exploded_hud_inner(
         false,
         state,
         EXPLODED_HUD_Z_BASE + 2,
+        None,
     );
+    focus_payload.end_scope();
 
     // =========================================================================
     // 2. 底栏开关与提示胶囊（28px 高，距底边 8px 水平居中）
@@ -1008,8 +1236,18 @@ fn emit_exploded_hud_inner(
     let b_ctrl_y = bottom_rect.origin.y + (EXPLODED_HUD_BOTTOM_HEIGHT - HUD_BOTTOM_CTRL_H) * 0.5;
     let mut bx = bottom_rect.origin.x + HUD_SECTION_GAP;
 
+    // 底栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
+    focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_BOTTOM_SCOPE_ID).with_roving(
+        RovingPolicy::Linear {
+            orientation: RovingOrientation::Horizontal,
+            wrap: true,
+            activation: RovingActivation::ManualActivate,
+        },
+    ));
+
     emit_hud_pill_button(
         &mut out,
+        &mut focus_payload,
         &mut text_ctx,
         ExplodedHudControl::TogglePick,
         Rect::new(bx, b_ctrl_y, pick_w, HUD_BOTTOM_CTRL_H),
@@ -1018,11 +1256,13 @@ fn emit_exploded_hud_inner(
         state.pick_mode,
         state,
         EXPLODED_HUD_Z_BASE + 12,
+        None,
     );
     bx += pick_w + HUD_GROUP_GAP;
 
     emit_hud_pill_button(
         &mut out,
+        &mut focus_payload,
         &mut text_ctx,
         ExplodedHudControl::ToggleLockCamera,
         Rect::new(bx, b_ctrl_y, lock_w, HUD_BOTTOM_CTRL_H),
@@ -1031,12 +1271,14 @@ fn emit_exploded_hud_inner(
         state.lock_camera,
         state,
         EXPLODED_HUD_Z_BASE + 12,
+        None,
     );
     bx += lock_w + HUD_GROUP_GAP;
 
     if !is_narrow {
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::ToggleGrouping,
             Rect::new(bx, b_ctrl_y, group_w, HUD_BOTTOM_CTRL_H),
@@ -1045,11 +1287,13 @@ fn emit_exploded_hud_inner(
             state.grouping == ExplodedGroupingMode::ZBandOnly,
             state,
             EXPLODED_HUD_Z_BASE + 12,
+            None,
         );
         bx += group_w + HUD_GROUP_GAP;
 
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::ToggleFreeze,
             Rect::new(bx, b_ctrl_y, freeze_w, HUD_BOTTOM_CTRL_H),
@@ -1058,6 +1302,7 @@ fn emit_exploded_hud_inner(
             state.frozen,
             state,
             EXPLODED_HUD_Z_BASE + 12,
+            None,
         );
         bx += freeze_w + HUD_GROUP_GAP;
     }
@@ -1070,6 +1315,7 @@ fn emit_exploded_hud_inner(
         || state.freeze_custom_viewports;
     emit_hud_pill_button(
         &mut out,
+        &mut focus_payload,
         &mut text_ctx,
         ExplodedHudControl::ToggleFilterMenu,
         filter_btn_rect,
@@ -1078,6 +1324,7 @@ fn emit_exploded_hud_inner(
         filter_active,
         state,
         EXPLODED_HUD_Z_BASE + 12,
+        None,
     );
     bx += filter_w + HUD_GROUP_GAP;
 
@@ -1086,6 +1333,7 @@ fn emit_exploded_hud_inner(
         overflow_btn_rect = Rect::new(bx, b_ctrl_y, more_w, HUD_BOTTOM_CTRL_H);
         emit_hud_pill_button(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             ExplodedHudControl::ToggleOverflowMenu,
             overflow_btn_rect,
@@ -1094,6 +1342,7 @@ fn emit_exploded_hud_inner(
             state.overflow_menu_open,
             state,
             EXPLODED_HUD_Z_BASE + 12,
+            None,
         );
     } else if show_hint {
         bx += HUD_SECTION_GAP - HUD_GROUP_GAP;
@@ -1124,12 +1373,25 @@ fn emit_exploded_hud_inner(
         );
     }
 
+    focus_payload.end_scope();
+
+    // 3D 爆炸视口自身焦点节点（支持键盘 Tab 落焦至 3D 视口直接操控相机，零宿主 UiWorld 污染）。
+    focus_payload.push_node(
+        FocusNode::new(EXPLODED_VIEWPORT_FOCUS_ID).with_activation(ActivationPolicy::Custom),
+    );
+    focus_payload.push_visual(
+        EXPLODED_VIEWPORT_FOCUS_ID,
+        FocusVisualSpec::new(host_content_vp, 0.0),
+        None,
+    );
+
     // =========================================================================
     // 3. 视觉与层过滤弹出菜单（Solo / Layer Range / Layer Wireframe / Hide Shadows / Freeze Viewport）
     // =========================================================================
     if state.filter_menu_open {
         let menu_rect = emit_filter_popup_menu(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             host_content_vp,
             filter_btn_rect,
@@ -1144,6 +1406,7 @@ fn emit_exploded_hud_inner(
     if is_narrow && state.overflow_menu_open {
         let menu_rect = emit_overflow_popup_menu(
             &mut out,
+            &mut focus_payload,
             &mut text_ctx,
             host_content_vp,
             overflow_btn_rect,
@@ -1152,15 +1415,19 @@ fn emit_exploded_hud_inner(
         layout.overflow_menu_rect = Some(menu_rect);
     }
 
+    focus_payload.end_scope();
+
     ExplodedHudOutput {
         output: out,
         layout,
+        focus_payload,
     }
 }
 
 /// 发射视觉与层过滤弹出面板（`Z = 65_170..=65_184`，显式声明 `ScrollPersistence::Ephemeral`）。
 fn emit_filter_popup_menu(
     out: &mut WidgetOutput,
+    focus_payload: &mut FocusPayload,
     text_ctx: &mut Option<&mut TextCtx<'_>>,
     host_content_vp: Rect,
     anchor_btn: Rect,
@@ -1219,6 +1486,14 @@ fn emit_filter_popup_menu(
     let inner_w = (menu_rect.size.x - HUD_MENU_PAD * 2.0).max(40.0);
     let mut ry = menu_rect.origin.y + HUD_MENU_PAD - state.filter_menu_scroll.offset().y;
 
+    focus_payload.begin_scope(
+        FocusScope::new(EXPLODED_HUD_FILTER_MENU_SCOPE_ID).with_roving(RovingPolicy::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: true,
+            activation: RovingActivation::ManualActivate,
+        }),
+    );
+
     // Row 1: Solo 单层隔离
     let solo_label = match state.solo_layer {
         Some(layer) => format!("Solo Layer (L{layer})"),
@@ -1226,6 +1501,7 @@ fn emit_filter_popup_menu(
     };
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::ToggleSolo,
         Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1234,6 +1510,7 @@ fn emit_filter_popup_menu(
         state.solo_layer.is_some(),
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
@@ -1247,6 +1524,7 @@ fn emit_filter_popup_menu(
     let mut rx = inner_x;
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::LayerMinDec,
         Rect::new(rx, ry, step_w, HUD_MENU_ROW_H - 2.0),
@@ -1255,10 +1533,12 @@ fn emit_filter_popup_menu(
         false,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     rx += step_w + HUD_GROUP_GAP;
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::LayerMinInc,
         Rect::new(rx, ry, step_w, HUD_MENU_ROW_H - 2.0),
@@ -1267,6 +1547,7 @@ fn emit_filter_popup_menu(
         false,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     rx += step_w + HUD_GROUP_GAP;
 
@@ -1291,6 +1572,7 @@ fn emit_filter_popup_menu(
 
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::LayerMaxDec,
         Rect::new(rx, ry, step_w, HUD_MENU_ROW_H - 2.0),
@@ -1299,10 +1581,12 @@ fn emit_filter_popup_menu(
         false,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     rx += step_w + HUD_GROUP_GAP;
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::LayerMaxInc,
         Rect::new(rx, ry, step_w, HUD_MENU_ROW_H - 2.0),
@@ -1311,12 +1595,14 @@ fn emit_filter_popup_menu(
         false,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
     // Row 3: Layer Wireframe
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::ToggleLayerWireframe,
         Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1325,12 +1611,14 @@ fn emit_filter_popup_menu(
         state.layer_wireframe,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
     // Row 4: Hide Shadows
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::ToggleHideShadows,
         Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1339,12 +1627,14 @@ fn emit_filter_popup_menu(
         state.hide_shadows,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
     // Row 5: Freeze Viewport
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::ToggleFreezeViewport,
         Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1353,12 +1643,14 @@ fn emit_filter_popup_menu(
         state.freeze_custom_viewports,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
     // Row 6: 同色背景层归并（默认开启，折叠与下层同色的纯背景层）。
     emit_hud_pill_button(
         out,
+        focus_payload,
         text_ctx,
         ExplodedHudControl::ToggleMergeBackgrounds,
         Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1367,6 +1659,7 @@ fn emit_filter_popup_menu(
         state.merge_backgrounds,
         state,
         z_menu + 2,
+        Some(menu_rect),
     );
     ry += HUD_MENU_ROW_H;
 
@@ -1411,6 +1704,7 @@ fn emit_filter_popup_menu(
         let eye_rect = Rect::new(row_rect.origin.x, row_rect.origin.y, eye_w, row_rect.size.y);
         emit_hud_pill_button(
             out,
+            focus_payload,
             text_ctx,
             ExplodedHudControl::ToggleLayerVisibility(row.layer),
             eye_rect,
@@ -1423,6 +1717,7 @@ fn emit_filter_popup_menu(
             !row.hidden,
             state,
             z_menu + 3,
+            Some(menu_rect),
         );
         let swatch_x = eye_rect.max().x + HUD_GROUP_GAP;
         let swatch_rect = Rect::new(
@@ -1478,6 +1773,7 @@ fn emit_filter_popup_menu(
         );
         emit_hud_pill_button(
             out,
+            focus_payload,
             text_ctx,
             ExplodedHudControl::SoloLayer(row.layer),
             solo_rect,
@@ -1486,16 +1782,19 @@ fn emit_filter_popup_menu(
             state.solo_layer == Some(row.layer),
             state,
             z_menu + 3,
+            Some(menu_rect),
         );
         ry += HUD_MENU_ROW_H;
     }
 
+    focus_payload.end_scope();
     menu_rect
 }
 
 /// 发射窄屏（`< 720px`）次要开关溢出弹出面板（`Z = 65_185..=65_199`，显式声明 `ScrollPersistence::Ephemeral`）。
 fn emit_overflow_popup_menu(
     out: &mut WidgetOutput,
+    focus_payload: &mut FocusPayload,
     text_ctx: &mut Option<&mut TextCtx<'_>>,
     host_content_vp: Rect,
     anchor_btn: Rect,
@@ -1582,9 +1881,18 @@ fn emit_overflow_popup_menu(
         ),
     ];
 
+    focus_payload.begin_scope(
+        FocusScope::new(EXPLODED_HUD_OVERFLOW_MENU_SCOPE_ID).with_roving(RovingPolicy::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: true,
+            activation: RovingActivation::ManualActivate,
+        }),
+    );
+
     for (ctrl, label, active) in items {
         emit_hud_pill_button(
             out,
+            focus_payload,
             text_ctx,
             ctrl,
             Rect::new(inner_x, ry, inner_w, HUD_MENU_ROW_H - 2.0),
@@ -1593,9 +1901,77 @@ fn emit_overflow_popup_menu(
             active,
             state,
             z_menu + 2,
+            Some(menu_rect),
         );
         ry += HUD_MENU_ROW_H;
     }
 
+    focus_payload.end_scope();
     menu_rect
+}
+
+#[cfg(test)]
+mod focus_payload_tests {
+    use super::*;
+    use unbound_input::FocusTree;
+
+    #[test]
+    fn exploded_hud_emits_focus_payload_with_roving_and_menus() {
+        let mut state = ExplodedHudState {
+            filter_menu_open: true,
+            layers: vec![
+                ExplodedHudLayerRow {
+                    layer: 0,
+                    label: "L0 · Root · 4p".to_string(),
+                    z_band: ExplodedZBand::Flow,
+                    tree_depth: 0,
+                    primitive_count: 4,
+                    hidden: false,
+                    background_only: true,
+                    redundant_background: false,
+                    color_rgba: [0x33, 0x66, 0x99, 0xFF],
+                },
+                ExplodedHudLayerRow {
+                    layer: 1,
+                    label: "L1 · Card · 6p".to_string(),
+                    z_band: ExplodedZBand::Popup,
+                    tree_depth: 1,
+                    primitive_count: 6,
+                    hidden: false,
+                    background_only: false,
+                    redundant_background: false,
+                    color_rgba: [0xCC, 0x88, 0x44, 0xFF],
+                },
+            ],
+            ..ExplodedHudState::default()
+        };
+        let vp = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let out = emit_exploded_hud(vp, &state);
+        assert!(
+            !out.focus_payload.is_empty(),
+            "exploded HUD must emit headless FocusPayload"
+        );
+
+        let mut tree = FocusTree::new();
+        out.focus_payload.replay_into(&mut tree);
+        assert!(tree.is_focusable(EXPLODED_VIEWPORT_FOCUS_ID));
+        assert!(tree.is_focusable(FocusId::new(ExplodedHudControl::ToggleProjection.key())));
+        assert!(tree.is_focusable(FocusId::new(ExplodedHudControl::ToggleFilterMenu.key())));
+        assert!(tree.is_focusable(FocusId::new(ExplodedHudControl::ZSpacingSlider.key())));
+        assert!(tree.is_focusable(FocusId::new(ExplodedHudControl::ToggleLayerWireframe.key())));
+        assert!(
+            out.focus_payload
+                .find_visual(FocusId::new(ExplodedHudControl::ToggleProjection.key()))
+                .is_some()
+        );
+
+        state.filter_menu_open = false;
+        state.overflow_menu_open = true;
+        let narrow_vp = Rect::new(0.0, 0.0, 640.0, 800.0);
+        let out_ov = emit_exploded_hud(narrow_vp, &state);
+        let mut tree_ov = FocusTree::new();
+        out_ov.focus_payload.replay_into(&mut tree_ov);
+        assert!(tree_ov.is_focusable(FocusId::new(ExplodedHudControl::ToggleProjection.key())));
+        assert!(tree_ov.is_focusable(FocusId::new(ExplodedHudControl::ToggleFreeze.key())));
+    }
 }

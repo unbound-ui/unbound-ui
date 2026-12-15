@@ -79,13 +79,17 @@ pub use emit::{
     emit_devtools_panel_with_text_ctx, project_exploded_box_screen_aabb,
 };
 pub use exploded_hud::{
-    EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_KEY_BASE, EXPLODED_HUD_KEY_MASK,
-    EXPLODED_HUD_NARROW_BREAKPOINT, EXPLODED_HUD_TOP_HEIGHT, EXPLODED_HUD_Z_BASE,
-    EXPLODED_HUD_Z_MAX, EXPLODED_Z_SPACING_FINE_STEP, EXPLODED_Z_SPACING_MAX,
-    EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode,
-    ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudOutput,
-    ExplodedHudState, ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
-    emit_exploded_hud_with_text_ctx, is_exploded_hud_key, z_spacing_from_slider_x,
+    EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_BOTTOM_SCOPE_ID, EXPLODED_HUD_FILTER_MENU_SCOPE_ID,
+    EXPLODED_HUD_FOCUS_SCOPE_ID, EXPLODED_HUD_KEY_BASE, EXPLODED_HUD_KEY_MASK,
+    EXPLODED_HUD_NARROW_BREAKPOINT, EXPLODED_HUD_OVERFLOW_MENU_SCOPE_ID, EXPLODED_HUD_TOP_HEIGHT,
+    EXPLODED_HUD_TOP_SCOPE_ID, EXPLODED_HUD_Z_BASE, EXPLODED_HUD_Z_MAX, EXPLODED_VIEWPORT_FOCUS_ID,
+    EXPLODED_Z_SPACING_FINE_STEP, EXPLODED_Z_SPACING_MAX, EXPLODED_Z_SPACING_MIN,
+    EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode, ExplodedHudControl,
+    ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudOutput, ExplodedHudState,
+    ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
+    emit_exploded_hud_with_text_ctx, exploded_filter_menu_controls,
+    exploded_overflow_menu_controls, is_exploded_hud_focus_id, is_exploded_hud_key,
+    z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
     DevToolsFocusVisualEntry, DevToolsWidgetAdapter, FocusPayload, ellipsize_text_line,

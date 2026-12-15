@@ -33,9 +33,9 @@ use crate::exploded_layers::{
 /// 展开/退出/预设/聚焦平滑过渡时长（秒，`220ms` Ease-Out-Cubic）。
 pub const EXPLODED_TRANSITION_DURATION_SECS: f32 = 0.220;
 
-/// 拖拽判定死区（逻辑像素）：位移超过 `3.0px` 进入轨道旋转/平移并吞噬配对 `pointer_up`，
-/// `<= 3.0px` 放行常规右键点击或 `Shift+右键`/`Alt+左键` 拾取。
-pub const EXPLODED_DRAG_SLOP_PX: f32 = 3.0;
+/// 拖拽判定死区（逻辑像素）：位移达到 `>= 4.0px` 进入轨道旋转/平移并吞噬配对 `pointer_up`，
+/// `< 4.0px` 放行常规右键上下文菜单点击或 `Shift+右键`/`Alt+左键` 拾取。
+pub const EXPLODED_DRAG_SLOP_PX: f32 = 4.0;
 
 /// 轨道旋转灵敏度（度 / 逻辑像素）。
 pub const EXPLODED_ORBIT_DEG_PER_PX: f32 = 0.35;

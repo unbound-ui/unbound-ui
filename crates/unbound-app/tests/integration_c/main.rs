@@ -15,6 +15,7 @@ mod devtools_focus_a11y_gates;
 mod devtools_inspector_l3;
 mod devtools_vram_focus_input;
 mod devtools_vram_suite;
+mod exploded_view_1606;
 mod external_texture_tiling_clamp;
 mod floating_surface_contract;
 mod focus_architecture_e2e;

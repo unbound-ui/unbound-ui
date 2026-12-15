@@ -517,6 +517,9 @@ impl<A: Application> AppRuntime<A> {
         if let Some(perf_dirty) = self.handle_perf_monitor_control_action(target_key) {
             return perf_dirty;
         }
+        if let Some(exploded_dirty) = self.handle_exploded_hud_control_key_action(target_key) {
+            return exploded_dirty;
+        }
         let pos = self.widget_rect(target_key).map_or(self.ctx.pointer, |r| {
             Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
         });
@@ -840,6 +843,13 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             return (flags, true);
         }
+        if let Some((exploded_ov_dirty, consumed)) =
+            self.handle_exploded_hud_overlay_key(key, pressed, modifiers)
+        {
+            flags = flags.merge(exploded_ov_dirty);
+            self.mark(flags);
+            return (flags, consumed);
+        }
 
         // 浮层与聚焦控件的 Escape 三段降级（含 EscapePolicy::StrongModal 零穿透硬屏障）：
         if pressed && key == AppKey::Escape {
@@ -953,10 +963,13 @@ impl<A: Application> AppRuntime<A> {
                     || self.is_node_descendant_of_overlay(fid.raw(), entry.node)
             })
         });
-        let active_step3_focus = self
+        let focused_in_exploded_hud = self
             .ctx
-            .focused_raw()
-            .filter(|_| !occludes_workspace || focused_in_active_overlay);
+            .focused_id()
+            .is_some_and(unbound_devtools::is_exploded_hud_focus_id);
+        let active_step3_focus = self.ctx.focused_raw().filter(|_| {
+            !focused_in_exploded_hud && (!occludes_workspace || focused_in_active_overlay)
+        });
 
         let mut step28_shortcut_evaluated = false;
         let mut step28_active_stack: Option<unbound_input::ShortcutContextStack> = None;
@@ -1201,6 +1214,12 @@ impl<A: Application> AppRuntime<A> {
                         || fc
                             .to
                             .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                        || fc
+                            .from
+                            .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
+                        || fc
+                            .to
+                            .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
                     {
                         self.force_rebuild = true;
                     }
@@ -1228,6 +1247,12 @@ impl<A: Application> AppRuntime<A> {
                             || fc
                                 .to
                                 .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                            || fc
+                                .from
+                                .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
+                            || fc
+                                .to
+                                .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
                         {
                             self.force_rebuild = true;
                         }
@@ -1293,6 +1318,39 @@ impl<A: Application> AppRuntime<A> {
                                 return (flags, true);
                             }
                         }
+                        // 当 3D 爆炸视图 HUD 作为唯一非模态地标存在时，支持 `F6` / `Shift+F6` 在宿主与爆炸 HUD 地标间切入切出。
+                        if self.exploded_view.is_active()
+                            && self.focus.active_modal_scope().is_none()
+                            && let Some(hud_first) =
+                                self.collector.focus_tree().first_focusable_in_scope(
+                                    unbound_devtools::EXPLODED_HUD_FOCUS_SCOPE_ID,
+                                )
+                        {
+                            let in_hud = self
+                                .focus
+                                .focused()
+                                .is_some_and(unbound_devtools::is_exploded_hud_focus_id);
+                            let next_target = if in_hud {
+                                self.collector
+                                    .focus_tree()
+                                    .first_focusable_in_scope(ScopeId::ROOT)
+                                    .filter(|&id| !unbound_devtools::is_exploded_hud_focus_id(id))
+                            } else {
+                                Some(hud_first)
+                            };
+                            if let Some(target) = next_target {
+                                let _ = self.focus.request_focus_in_tree(
+                                    self.collector.focus_tree(),
+                                    target,
+                                    unbound_input::FocusCause::Keyboard,
+                                );
+                                self.force_rebuild = true;
+                                self.sync_focus_context();
+                                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                                self.mark(flags);
+                                return (flags, true);
+                            }
+                        }
                     }
                 }
             }
@@ -1330,6 +1388,12 @@ impl<A: Application> AppRuntime<A> {
                         || changed
                             .to
                             .is_some_and(crate::performance::is_perf_monitor_focus_id)
+                        || changed
+                            .from
+                            .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
+                        || changed
+                            .to
+                            .is_some_and(unbound_devtools::is_exploded_hud_focus_id)
                     {
                         self.force_rebuild = true;
                     }
@@ -1450,6 +1514,14 @@ impl<A: Application> AppRuntime<A> {
             if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 4f+. 3D 爆炸视口与双胶囊 HUD 作用域专属键盘交互（`[`/`]`/`S`/裸 `R`/视角预设/相机键鼠操控）。
+        if let Some(exploded_key_dirty) = self.handle_exploded_viewport_key(key, pressed, modifiers)
+        {
+            flags = flags.merge(exploded_key_dirty);
             self.mark(flags);
             return (flags, true);
         }
