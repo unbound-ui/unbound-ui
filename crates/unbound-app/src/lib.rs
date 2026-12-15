@@ -8105,6 +8105,10 @@ impl<'a> ViewBuilder<'a> {
         let depth_z = base_depth_z
             .saturating_add(sub_portal_z)
             .min(ZBand::FLOW_MAX);
+        // 非交互容器的命中阻断屏障与 `BoxSurface` 背景表面必须封顶于 `480`
+        // （与 `base_depth_z` 上界对齐，严格低于 `>= 500` 的子交互控件与 `705` 文本层），
+        // 避免显式 sub-portal `z_index` 容器反向压过其内部子交互控件与子文本。
+        let surface_depth_z = depth_z.min(480);
         let has_clip = desc.has(NodeFlags::CLIP);
         let clip_kind = if desc.has(NodeFlags::SCROLL_X) || desc.has(NodeFlags::SCROLL_Y) {
             unbound_widgets::ClipKind::ScrollViewport
@@ -8153,7 +8157,7 @@ impl<'a> ViewBuilder<'a> {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
             // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
             // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
-            let hit_z = next_z_base.saturating_add(depth_z);
+            let hit_z = next_z_base.saturating_add(surface_depth_z);
             let barrier_key = if effective_key != 0 {
                 effective_key
             } else {
@@ -8177,7 +8181,7 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let surface_z = next_z_base.saturating_add(depth_z);
+            let surface_z = next_z_base.saturating_add(surface_depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -41425,6 +41429,255 @@ mod tests {
         let picked = rt.router().pick(pt).expect("top hit region");
         assert_eq!(picked.node, CORNER_KEY);
         assert_eq!(picked.cursor, Some(CursorKind::ResizeNorthWestSouthEast));
+    }
+
+    #[test]
+    fn sub_portal_z_index_non_interactive_container_caps_surface_and_barrier_below_child_controls()
+    {
+        const ROOT_KEY: u64 = 0xAA01_2000;
+        const WRAP_KEY: u64 = 0xAA01_2001;
+        const PANEL_KEY: u64 = 0xAA01_2002;
+        const CHILD_BTN_KEY: u64 = 0xAA01_2003;
+
+        struct SubPortalBarrierApp;
+        impl Application for SubPortalBarrierApp {
+            type State = Vec<u64>;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                Vec::new()
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    state.push(node);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    ROOT_KEY,
+                    RawNodeDesc::container().size(400.0, 300.0),
+                    |root| {
+                        root.container(
+                            WRAP_KEY,
+                            RawNodeDesc::container().size(400.0, 300.0),
+                            |wrap| {
+                                // 非交互容器设置高 sub-portal z_index(600)（未封顶时会达到 80+12+600=692，
+                                // 深层嵌套甚至会达到 716 > 703），其 BoxSurface 与阻断屏障均应封顶于 480。
+                                wrap.container(
+                                    PANEL_KEY,
+                                    RawNodeDesc::container()
+                                        .column()
+                                        .absolute()
+                                        .bounds(20.0, 20.0, 220.0, 120.0)
+                                        .z_index(600)
+                                        .fill_token(u32::from(
+                                            unbound_theme::Token::SURFACE_RAISED.raw(),
+                                        )),
+                                    |panel| {
+                                        panel.button(
+                                            CHILD_BTN_KEY,
+                                            ButtonDesc::new(
+                                                Rect::new(0.0, 0.0, 140.0, 36.0),
+                                                "Action",
+                                            ),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(SubPortalBarrierApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let panel_surface_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+            .map(|p| p.depth_u16())
+            .expect("panel BoxSurface primitive");
+        assert!(
+            panel_surface_z <= 480,
+            "non-interactive container BoxSurface depth must be capped at 480, got {panel_surface_z}"
+        );
+
+        let panel_barrier_z = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == PANEL_KEY)
+            .map(|r| r.z)
+            .expect("panel barrier HitRegion");
+        let (button_z, button_bounds) = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == CHILD_BTN_KEY)
+            .map(|r| (r.z, r.bounds))
+            .expect("child button HitRegion");
+
+        assert!(
+            panel_barrier_z <= 480,
+            "non-interactive container barrier hit z must be capped at 480, got {panel_barrier_z}"
+        );
+        assert!(
+            panel_barrier_z < button_z,
+            "panel barrier z ({panel_barrier_z}) must stay strictly below child button z ({button_z})"
+        );
+
+        let center = button_bounds.center();
+        let picked = rt.router().pick(center).expect("hit at child button");
+        assert_eq!(picked.node, CHILD_BTN_KEY);
+
+        let _ = rt.pointer_move(center);
+        let _ = rt.pointer_down(center, unbound_input::PointerButton::Left);
+        let _ = rt.pointer_up(center, unbound_input::PointerButton::Left);
+        assert_eq!(rt.state().first().copied(), Some(CHILD_BTN_KEY));
+    }
+
+    #[test]
+    fn batched_non_overlapping_flyout_rebases_box_surface_hit_barrier_and_outline_z() {
+        const FIRST_FLYOUT_KEY: u64 = 0x1588_0001;
+        const SECOND_FLYOUT_KEY: u64 = 0x1588_0002;
+        const SECOND_PANEL_KEY: u64 = 0x1588_0003;
+        const SECOND_BTN_KEY: u64 = 0x1588_0004;
+
+        struct BatchedFlyoutBarrierApp;
+        impl Application for BatchedFlyoutBarrierApp {
+            type State = Vec<u64>;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                Vec::new()
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    state.push(node);
+                }
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 两个非重叠自由定位 Flyout：第二个 Flyout 构建期分配 initial_z=11000，
+                // 合批后与第一个共享 batched_z=10000。
+                let first_desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 200.0)
+                    .with_sizing(FlyoutSizing::fixed_width_auto_height(200.0, 80.0))
+                    .with_padding(FlyoutPadding::Compact);
+                ui.flyout(FIRST_FLYOUT_KEY, first_desc, |slots| {
+                    slots.body(|body| {
+                        body.container(
+                            0x1588_1001,
+                            RawNodeDesc::container().size(160.0, 40.0),
+                            |_| {},
+                        );
+                    });
+                });
+
+                let second_desc = FlyoutDesc::floating(Vec2::new(420.0, 40.0), 260.0)
+                    .with_sizing(FlyoutSizing::fixed_width_auto_height(260.0, 120.0))
+                    .with_padding(FlyoutPadding::Compact);
+                ui.flyout(SECOND_FLYOUT_KEY, second_desc, |slots| {
+                    slots.body(|body| {
+                        // 带填充背景与外框的非交互容器：构建期预烘焙 BoxSurface、InteractiveHit 屏障与 BoxOutline。
+                        body.container(
+                            SECOND_PANEL_KEY,
+                            RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(80.0))
+                                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                                .outline(u32::from(unbound_theme::Token::ACCENT.raw()), 2.0)
+                                .outline_offset(1.0),
+                            |panel| {
+                                panel.button(
+                                    SECOND_BTN_KEY,
+                                    ButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 36.0), "Click Me"),
+                                );
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(BatchedFlyoutBarrierApp, Vec2::new(1000.0, 600.0));
+        let _ = rt.frame(0.016);
+
+        let panel_barrier_z = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == SECOND_PANEL_KEY)
+            .map(|r| r.z)
+            .expect("second flyout container barrier HitRegion");
+        let (button_z, button_bounds) = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == SECOND_BTN_KEY)
+            .map(|r| (r.z, r.bounds))
+            .expect("second flyout child button HitRegion");
+
+        assert!(
+            panel_barrier_z < 11_000,
+            "batched flyout container barrier z must rebase from 11000 tier to 10000 tier, got {panel_barrier_z}"
+        );
+        assert!(
+            panel_barrier_z < button_z,
+            "batched flyout container barrier z ({panel_barrier_z}) must stay strictly below child button z ({button_z})"
+        );
+
+        let panel_surface_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+            .map(|p| p.depth_u16())
+            .expect("second flyout container BoxSurface primitive");
+        assert!(
+            panel_surface_z < 11_000 && u32::from(panel_surface_z) < button_z,
+            "batched flyout BoxSurface z ({panel_surface_z}) must rebase to 10000 tier and stay below child button z ({button_z})"
+        );
+
+        let panel_outline_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::PrimType::Stroke
+                    && p.border_token_or_tex == u32::from(unbound_theme::Token::ACCENT.raw())
+            })
+            .map(|p| p.depth_u16())
+            .expect("second flyout container BoxOutline primitive");
+        assert!(
+            panel_outline_z < 11_000,
+            "batched flyout BoxOutline z must rebase to 10000 tier, got {panel_outline_z}"
+        );
+
+        let center = button_bounds.center();
+        let picked = rt
+            .router()
+            .pick(center)
+            .expect("hit at batched flyout button");
+        assert_eq!(picked.node, SECOND_BTN_KEY);
+
+        let _ = rt.pointer_move(center);
+        let _ = rt.pointer_down(center, unbound_input::PointerButton::Left);
+        let _ = rt.pointer_up(center, unbound_input::PointerButton::Left);
+        assert_eq!(rt.state().first().copied(), Some(SECOND_BTN_KEY));
     }
 
     #[test]

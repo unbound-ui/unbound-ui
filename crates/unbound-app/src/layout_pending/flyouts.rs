@@ -410,10 +410,25 @@ impl<A: Application> AppRuntime<A> {
             else {
                 continue;
             };
+            let prev_z_base = entry.z_base;
             entry.z_base = batched_z;
-            if let WidgetSpec::SurfaceChrome(chrome) = &mut entry.spec {
-                chrome.z = batched_z;
-                chrome.surface_override = resolved_override;
+            match &mut entry.spec {
+                WidgetSpec::SurfaceChrome(chrome) => {
+                    chrome.z = batched_z;
+                    chrome.surface_override = resolved_override;
+                }
+                // `BoxSurface`、`InteractiveHit` 与 `BoxOutline` 在构建期已预烘焙 `prev_z_base`，
+                // 非重叠 Flyout 合批回写 `z_base` 后必须按相对偏移同步重基准，
+                // 防止容器表面或命中屏障残留旧层深度并反向压过内部子交互控件。
+                WidgetSpec::BoxSurface { z, .. }
+                | WidgetSpec::BoxOutline { z, .. }
+                | WidgetSpec::InteractiveHit { z, .. }
+                    if batched_z != prev_z_base =>
+                {
+                    let offset = z.saturating_sub(prev_z_base);
+                    *z = batched_z.saturating_add(offset);
+                }
+                _ => {}
             }
         }
 
