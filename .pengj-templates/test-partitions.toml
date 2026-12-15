@@ -100,7 +100,9 @@ apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 [partition.env]
 UNBOUND_L3_REQUIRED = "1"
 # 实测证据（adhoc run 49469482457）：默认 4 路并发编译 unbound-app 测试目标时内存 4 分钟内从 1.7 GiB
-# 冲到 15.4 GiB、swap 耗尽后被 OOM 杀掉（exit 143），因此必须限制并发；2 路在多次 20 分钟运行中未触发 OOM。
+# 冲到 15.4 GiB、swap 耗尽后被 OOM 杀掉（exit 143），因此必须限制并发；2 路在多次运行中未触发 OOM。
+# 代价：unbound-app 源码一旦变更，sccache 需重编该 crate，冷编译 + 1336 用例 > 34 分钟
+# （run 49481175480 在 30 分钟门限被取消），故 app 分区超时由 ci.yml 的 `partition_timeouts` 覆盖为 50 分钟。
 CARGO_BUILD_JOBS = "2"
 
 [[partition]]
