@@ -332,6 +332,8 @@ struct WaylandWindowShared {
     scale_bits: AtomicU64,
     maximized: AtomicBool,
     fullscreen: AtomicBool,
+    click_through: AtomicBool,
+    visual_stealth: AtomicBool,
     visible: AtomicBool,
     destroyed: AtomicBool,
     redraw_requested: AtomicBool,
@@ -459,10 +461,35 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn set_click_through(&self, click_through: bool) {
+        self.shared
+            .click_through
+            .store(click_through, Ordering::Release);
+        let effective = click_through || self.shared.visual_stealth.load(Ordering::Acquire);
         self.send(WaylandCommand::SetClickThrough {
             id: self.shared.id,
-            click_through,
+            click_through: effective,
         });
+    }
+
+    pub(crate) fn is_click_through(&self) -> bool {
+        self.shared.click_through.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_visual_stealth(&self, stealth: bool) {
+        // Wayland 协议不支持全局透明隐身与跨窗捕获，仅安全维护状态机并同步输入穿透区域。
+        let prev = self.shared.visual_stealth.swap(stealth, Ordering::AcqRel);
+        if prev == stealth {
+            return;
+        }
+        let effective = stealth || self.shared.click_through.load(Ordering::Acquire);
+        self.send(WaylandCommand::SetClickThrough {
+            id: self.shared.id,
+            click_through: effective,
+        });
+    }
+
+    pub(crate) fn is_visual_stealth(&self) -> bool {
+        self.shared.visual_stealth.load(Ordering::Acquire)
     }
 
     pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
@@ -1021,6 +1048,8 @@ impl WaylandState {
             scale_bits: AtomicU64::new(init_scale.to_bits()),
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
+            click_through: AtomicBool::new(config.floating_policy.click_through),
+            visual_stealth: AtomicBool::new(false),
             visible: AtomicBool::new(config.visible),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -1172,6 +1201,8 @@ impl WaylandState {
             scale_bits: AtomicU64::new(owner_scale.to_bits()),
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
+            click_through: AtomicBool::new(config.click_through),
+            visual_stealth: AtomicBool::new(false),
             visible: AtomicBool::new(true),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
