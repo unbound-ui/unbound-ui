@@ -5252,8 +5252,6 @@ impl WorkspaceWindowShell {
                         now_ms: self.clock_ms,
                         scale_factor: self.window_scale_factor,
                     });
-                self.active_hud_spec = None;
-                self.active_hud_rect = None;
                 return true;
             }
 
@@ -5336,8 +5334,6 @@ impl WorkspaceWindowShell {
                         now_ms: self.clock_ms,
                         scale_factor: self.window_scale_factor,
                     });
-                self.active_hud_spec = None;
-                self.active_hud_rect = None;
                 return true;
             }
             let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
