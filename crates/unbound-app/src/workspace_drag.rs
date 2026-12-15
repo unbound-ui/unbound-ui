@@ -891,6 +891,12 @@ pub struct WorkspaceDragCoordinator {
     drag_probe: Arc<dyn PlatformDragProbe>,
     /// 拖拽期间需排除在 OS Z 序探测之外的原生句柄（源窗、拆出临时窗、幽灵窗与隐藏复用窗）。
     excluded_native_handles: Vec<isize>,
+    /// 当前活跃拖拽会话中动态绑定的阶段 1 临时活窗原生句柄（提交或取消时自动清理）。
+    bound_ephemeral_native_handles: FxHashMap<WorkspaceWindowId, isize>,
+    /// 逻辑 `dp` 与物理 `screen_px` 双向换算器（专供未显式传物理像素时换算 OS Z 序探测点）。
+    dpi_converter: DragDpiConverter,
+    /// 调用方是否通过 [`Self::set_dpi_converter`] 显式注入了多屏/自定义 DPI 换算器。
+    has_explicit_dpi_converter: bool,
     live_tab_drag: Option<LiveTabDragSession>,
     last_live_rollback: Option<LiveTabDragStep>,
     /// 最近一次实时停靠提交或取消回滚后的最终多窗工作区快照（含松手写入的 1 条原子撤销记录）。
@@ -913,6 +919,14 @@ impl fmt::Debug for WorkspaceDragCoordinator {
             .field("monitor_bounds", &self.monitor_bounds)
             .field("watchdog", &self.watchdog)
             .field("excluded_native_handles", &self.excluded_native_handles)
+            .field(
+                "bound_ephemeral_native_handles",
+                &self.bound_ephemeral_native_handles,
+            )
+            .field(
+                "has_explicit_dpi_converter",
+                &self.has_explicit_dpi_converter,
+            )
             .field("live_tab_drag", &self.live_tab_drag.is_some())
             .field("split_resize", &self.split_resize.is_some())
             .field("hidden_temp_window_id", &self.hidden_temp_window_id)
@@ -941,6 +955,9 @@ impl WorkspaceDragCoordinator {
             watchdog: DragWatchdog::default(),
             drag_probe: Arc::new(NativePlatformDragProbe),
             excluded_native_handles: Vec::new(),
+            bound_ephemeral_native_handles: FxHashMap::default(),
+            dpi_converter: DragDpiConverter::default(),
+            has_explicit_dpi_converter: false,
             live_tab_drag: None,
             last_live_rollback: None,
             last_live_windows: Vec::new(),
@@ -973,6 +990,88 @@ impl WorkspaceDragCoordinator {
     #[must_use]
     pub fn excluded_native_handles(&self) -> &[isize] {
         &self.excluded_native_handles
+    }
+
+    /// 配置用于将逻辑 `dp` 指针换算为物理屏幕像素（`screen_px`）的 [`DragDpiConverter`]。
+    ///
+    /// 在多屏混合 DPI（如 `100% + 150%` / `100% + 200%`）下，协调器通过该换算器将逻辑坐标
+    /// 转换为精确物理屏幕像素专供 [`PlatformDragProbe::probe_topmost_window_at_point`] 使用，
+    /// 逻辑 `dp` 则专供工作区热区与拓扑命中。
+    pub fn set_dpi_converter(&mut self, converter: DragDpiConverter) {
+        self.dpi_converter = converter;
+        self.has_explicit_dpi_converter = true;
+    }
+
+    /// 读取当前生效的逻辑/物理 DPI 坐标换算器。
+    #[must_use]
+    pub const fn dpi_converter(&self) -> &DragDpiConverter {
+        &self.dpi_converter
+    }
+
+    /// 在活跃实时拖拽会话期间动态绑定或更新指定窗口（特别是阶段 1 临时活窗）的平台原生句柄。
+    ///
+    /// - 同步写入底层 [`LiveTabDragSession`] 的窗口条目；
+    /// - 若该窗口为阶段 1 临时活窗，则自动将其原生句柄纳入 `excluded_native_handles` 防止 OS Z 序
+    ///   探测命中浮于光标正下方的临时活窗自身；更新或解绑时同步清理旧句柄，拖拽结束或取消时自动清空。
+    /// - 当存在活跃会话且目标窗口在会话中存在时返回 `true`。
+    pub fn bind_live_window_native_handle(
+        &mut self,
+        window_id: WorkspaceWindowId,
+        native_handle: Option<isize>,
+    ) -> bool {
+        let Some(session) = self.live_tab_drag.as_mut() else {
+            return false;
+        };
+        let found = session.set_window_native_handle(window_id, native_handle);
+        let is_ephemeral = session.is_ephemeral_window(window_id)
+            || self.bound_ephemeral_native_handles.contains_key(&window_id);
+        if found && is_ephemeral {
+            if let Some(old_hwnd) = self.bound_ephemeral_native_handles.remove(&window_id)
+                && !self
+                    .bound_ephemeral_native_handles
+                    .values()
+                    .any(|&h| h == old_hwnd)
+            {
+                self.excluded_native_handles.retain(|&h| h != old_hwnd);
+            }
+            if let Some(hwnd) = native_handle {
+                self.bound_ephemeral_native_handles.insert(window_id, hwnd);
+                if !self.excluded_native_handles.contains(&hwnd) {
+                    self.excluded_native_handles.push(hwnd);
+                }
+            }
+        }
+        found
+    }
+
+    /// 解除活跃实时拖拽会话中指定窗口的平台原生句柄绑定，并同步从临时活窗排除集中移除。
+    pub fn unbind_live_window_native_handle(&mut self, window_id: WorkspaceWindowId) -> bool {
+        self.bind_live_window_native_handle(window_id, None)
+    }
+
+    fn clear_bound_ephemeral_native_handles(&mut self) {
+        for (_, hwnd) in self.bound_ephemeral_native_handles.drain() {
+            self.excluded_native_handles.retain(|&h| h != hwnd);
+        }
+    }
+
+    fn is_bound_ephemeral_native_handle(&self, hwnd: isize) -> bool {
+        self.bound_ephemeral_native_handles
+            .values()
+            .any(|&h| h == hwnd)
+    }
+
+    fn sync_default_dpi_converter(&mut self, dpi_scale: f32) {
+        if !self.has_explicit_dpi_converter {
+            self.dpi_converter = DragDpiConverter::from_uniform_scale(f64::from(dpi_scale));
+        }
+    }
+
+    fn logical_dp_to_probe_screen_px(&self, cursor_logical_dp: Point2D) -> (i32, i32) {
+        let px = self
+            .dpi_converter
+            .logical_dp_to_screen_px(cursor_logical_dp);
+        (px.x.round() as i32, px.y.round() as i32)
     }
 
     /// 设置全局动效策略。
@@ -1293,6 +1392,8 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.clear_bound_ephemeral_native_handles();
+        self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -1357,6 +1458,8 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.clear_bound_ephemeral_native_handles();
+        self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -1421,17 +1524,21 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.clear_bound_ephemeral_native_handles();
+        self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
     }
 
-    /// 构造实时拖拽期间的 OS 顶层窗口约束提示，自动排除拆出活窗与试停期隐藏窗口句柄。
+    /// 构造实时拖拽期间的 OS 顶层窗口约束提示，使用物理屏幕像素（`screen_px`）执行探测，
+    /// 并自动排除当前拆出活窗、全部阶段 1 临时活窗与试停期隐藏窗口句柄。
     fn compute_live_tab_drag_os_hint(
         drag_probe: &dyn PlatformDragProbe,
         excluded_native_handles: &[isize],
+        bound_ephemeral_native_handles: &FxHashMap<WorkspaceWindowId, isize>,
         session: &LiveTabDragSession,
-        cursor: Point2D,
+        cursor_screen_px: (i32, i32),
     ) -> OsTopmostWindowHint {
         let detached_win_id = match session.phase() {
             Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
@@ -1440,7 +1547,8 @@ impl WorkspaceDragCoordinator {
             _ => None,
         };
         let hidden_ids = session.hidden_window_ids();
-        let mut extra_excluded = Vec::new();
+        let mut extra_excluded: Vec<isize> =
+            bound_ephemeral_native_handles.values().copied().collect();
         for &hidden_id in &hidden_ids {
             if let Some(hidden_entry) = session.hidden_window(hidden_id)
                 && let Some(h) = hidden_entry.native_handle
@@ -1451,7 +1559,10 @@ impl WorkspaceDragCoordinator {
         let mut candidate_handles = Vec::new();
         let mut opaque_reject_handles = Vec::new();
         for entry in session.windows() {
-            if detached_win_id == Some(entry.window_id) || hidden_ids.contains(&entry.window_id) {
+            if detached_win_id == Some(entry.window_id)
+                || hidden_ids.contains(&entry.window_id)
+                || session.is_ephemeral_window(entry.window_id)
+            {
                 if let Some(h) = entry.native_handle {
                     extra_excluded.push(h);
                 }
@@ -1464,17 +1575,30 @@ impl WorkspaceDragCoordinator {
         resolve_os_topmost_hint_with_probe(
             drag_probe,
             excluded_native_handles,
-            cursor,
+            cursor_screen_px,
             &candidate_handles,
             &opaque_reject_handles,
             &extra_excluded,
         )
     }
 
-    /// 推进实时停靠拖拽（无外部时钟时启用即时驻留）。
+    /// 推进实时停靠拖拽（无外部时钟时启用即时驻留）；自动通过 [`DragDpiConverter`] 将逻辑 `dp`
+    /// 换算为物理屏幕像素（`screen_px`）用于 OS Z 序探测。
     pub fn update_live_tab_drag(
         &mut self,
         cursor: Point2D,
+        modifiers: WorkspaceDragModifiers,
+    ) -> Option<LiveTabDragStep> {
+        let cursor_screen_px = self.logical_dp_to_probe_screen_px(cursor);
+        self.update_live_tab_drag_with_screen_px(cursor, cursor_screen_px, modifiers)
+    }
+
+    /// 显式分离逻辑 `dp` 与物理 `screen_px` 推进实时停靠拖拽（无外部时钟时启用即时驻留）：
+    /// `cursor_screen_px` 专供 OS 顶层 Z 序探测，`cursor_logical_dp` 专供工作区热区与拓扑命中。
+    pub fn update_live_tab_drag_with_screen_px(
+        &mut self,
+        cursor_logical_dp: Point2D,
+        cursor_screen_px: (i32, i32),
         modifiers: WorkspaceDragModifiers,
     ) -> Option<LiveTabDragStep> {
         let session = self.live_tab_drag.as_mut()?;
@@ -1483,17 +1607,34 @@ impl WorkspaceDragCoordinator {
         let os_hint = Self::compute_live_tab_drag_os_hint(
             self.drag_probe.as_ref(),
             &self.excluded_native_handles,
+            &self.bound_ephemeral_native_handles,
             session,
-            cursor,
+            cursor_screen_px,
         );
         session.set_os_topmost_hint(os_hint);
-        session.update(cursor, modifiers.ctrl, modifiers.alt).ok()
+        session
+            .update(cursor_logical_dp, modifiers.ctrl, modifiers.alt)
+            .ok()
     }
 
-    /// 带单调时间戳推进实时停靠拖拽（支持可配置 `live_dock_dwell_ms` 防掠过迟滞与 OS Z 序短路）。
+    /// 带单调时间戳推进实时停靠拖拽（支持可配置 `live_dock_dwell_ms` 防掠过迟滞与 OS Z 序短路）；
+    /// 自动通过 [`DragDpiConverter`] 将逻辑 `dp` 换算为物理屏幕像素（`screen_px`）用于 OS Z 序探测。
     pub fn update_live_tab_drag_at(
         &mut self,
         cursor: Point2D,
+        modifiers: WorkspaceDragModifiers,
+        now_ms: u64,
+    ) -> Option<LiveTabDragStep> {
+        let cursor_screen_px = self.logical_dp_to_probe_screen_px(cursor);
+        self.update_live_tab_drag_at_with_screen_px(cursor, cursor_screen_px, modifiers, now_ms)
+    }
+
+    /// 显式分离逻辑 `dp` 与物理 `screen_px` 并带单调时间戳推进实时停靠拖拽：
+    /// `cursor_screen_px` 专供 OS 顶层 Z 序探测，`cursor_logical_dp` 专供工作区热区与拓扑命中。
+    pub fn update_live_tab_drag_at_with_screen_px(
+        &mut self,
+        cursor_logical_dp: Point2D,
+        cursor_screen_px: (i32, i32),
         modifiers: WorkspaceDragModifiers,
         now_ms: u64,
     ) -> Option<LiveTabDragStep> {
@@ -1503,11 +1644,18 @@ impl WorkspaceDragCoordinator {
         let os_hint = Self::compute_live_tab_drag_os_hint(
             self.drag_probe.as_ref(),
             &self.excluded_native_handles,
+            &self.bound_ephemeral_native_handles,
             session,
-            cursor,
+            cursor_screen_px,
         );
         session
-            .update_with_context(cursor, modifiers.ctrl, modifiers.alt, now_ms, os_hint)
+            .update_with_context(
+                cursor_logical_dp,
+                modifiers.ctrl,
+                modifiers.alt,
+                now_ms,
+                os_hint,
+            )
             .ok()
     }
 
@@ -1521,6 +1669,7 @@ impl WorkspaceDragCoordinator {
         let mut session = self.live_tab_drag.take()?;
         let _ = self.arbitrator.force_cancel();
         self.watchdog.disarm();
+        self.clear_bound_ephemeral_native_handles();
         self.last_ghost_directive = None;
         let step = session.commit().ok()?;
         self.last_live_windows = session.windows().to_vec();
@@ -1652,7 +1801,9 @@ impl WorkspaceDragCoordinator {
         for ws_win_id in &step.shown_windows {
             if let Some(&plat_id) = window_map.get(ws_win_id) {
                 let _ = coordinator.set_target_window_visible(plat_id, true);
-                if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
+                if let Some(hwnd) = coordinator.window_hwnd(plat_id)
+                    && !self.is_bound_ephemeral_native_handle(hwnd)
+                {
                     self.excluded_native_handles.retain(|&h| h != hwnd);
                 }
             }
@@ -1717,6 +1868,10 @@ impl WorkspaceDragCoordinator {
                 self.detached_temp_workspace_window = Some(*new_window_id);
                 if let Some(reused_plat_id) = self.hidden_temp_window_id.take() {
                     window_map.insert(*new_window_id, reused_plat_id);
+                    let _ = self.bind_live_window_native_handle(
+                        *new_window_id,
+                        coordinator.window_hwnd(reused_plat_id),
+                    );
                     let _ = coordinator.set_target_window_outer_position(reused_plat_id, x, y);
                     let _ = coordinator.set_target_window_visible(reused_plat_id, true);
                     return None;
@@ -1840,6 +1995,7 @@ impl WorkspaceDragCoordinator {
         self.last_ghost_directive = None;
         self.tear_out_snapshot = None;
         self.detached_temp_workspace_window = None;
+        self.clear_bound_ephemeral_native_handles();
         self.last_cancel_reason = Some(reason);
         prev
     }
@@ -1913,7 +2069,7 @@ pub enum WorkspaceDragStartError {
 fn resolve_os_topmost_hint_with_probe(
     drag_probe: &dyn PlatformDragProbe,
     base_excluded: &[isize],
-    cursor: Point2D,
+    screen_px: (i32, i32),
     candidate_handles: &[(WorkspaceWindowId, Option<isize>)],
     opaque_reject_handles: &[Option<isize>],
     extra_excluded: &[isize],
@@ -1935,8 +2091,7 @@ fn resolve_os_topmost_hint_with_probe(
     if filter.app_target_hwnds.is_empty() && !has_probeable_opaque_reject {
         return OsTopmostWindowHint::Unconstrained;
     }
-    let screen_pt = (cursor.x.round() as i32, cursor.y.round() as i32);
-    match drag_probe.probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter) {
+    match drag_probe.probe_topmost_window_at_point(screen_px.0, screen_px.1, &filter) {
         ZOrderHitTarget::AppWindow { hwnd, .. } => candidate_handles
             .iter()
             .find_map(|&(wid, h)| (h == Some(hwnd)).then_some(OsTopmostWindowHint::AppWindow(wid)))
@@ -2308,5 +2463,616 @@ mod tests {
                 WindowConfig::default()
             });
         assert_eq!(mw.take_pending_window_activations(), vec![temp_plat]);
+    }
+
+    #[derive(Clone, Debug)]
+    struct MockZOrderWindow {
+        hwnd: isize,
+        pid: u32,
+        is_external: bool,
+        physical_bounds: ScreenRect,
+    }
+
+    #[derive(Clone, Debug)]
+    struct RecordedZOrderProbe {
+        screen_x: i32,
+        screen_y: i32,
+        excluded_hwnds: Vec<isize>,
+    }
+
+    /// 模拟真实 OS 物理像素 Z 序探测器的测试桩，记录每次探测坐标与排除句柄集。
+    struct RecordingZOrderProbe {
+        windows_top_to_bottom: std::sync::Mutex<Vec<MockZOrderWindow>>,
+        recorded: std::sync::Mutex<Vec<RecordedZOrderProbe>>,
+    }
+
+    impl RecordingZOrderProbe {
+        fn new(windows_top_to_bottom: Vec<MockZOrderWindow>) -> Self {
+            Self {
+                windows_top_to_bottom: std::sync::Mutex::new(windows_top_to_bottom),
+                recorded: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn set_windows(&self, windows_top_to_bottom: Vec<MockZOrderWindow>) {
+            *self
+                .windows_top_to_bottom
+                .lock()
+                .expect("lock mock windows") = windows_top_to_bottom;
+        }
+
+        fn last_probe(&self) -> Option<RecordedZOrderProbe> {
+            self.recorded.lock().expect("lock recorded").last().cloned()
+        }
+    }
+
+    impl PlatformDragProbe for RecordingZOrderProbe {
+        fn current_process_elevation(&self) -> unbound_platform::ProcessElevationLevel {
+            unbound_platform::ProcessElevationLevel::Standard
+        }
+
+        fn current_process_integrity(&self) -> unbound_platform::ProcessIntegrityLevel {
+            unbound_platform::ProcessIntegrityLevel::Medium
+        }
+
+        fn probe_topmost_window_at_point(
+            &self,
+            screen_x: i32,
+            screen_y: i32,
+            filter: &ZOrderProbeFilter,
+        ) -> ZOrderHitTarget {
+            self.recorded
+                .lock()
+                .expect("lock recorded")
+                .push(RecordedZOrderProbe {
+                    screen_x,
+                    screen_y,
+                    excluded_hwnds: filter.excluded_hwnds.clone(),
+                });
+            let windows = self
+                .windows_top_to_bottom
+                .lock()
+                .expect("lock mock windows");
+            for win in windows.iter() {
+                if filter.is_excluded(win.hwnd) {
+                    continue;
+                }
+                let r = win.physical_bounds;
+                let in_x = screen_x >= r.x && screen_x < r.x + r.width as i32;
+                let in_y = screen_y >= r.y && screen_y < r.y + r.height as i32;
+                if !in_x || !in_y {
+                    continue;
+                }
+                if win.is_external {
+                    return ZOrderHitTarget::ExternalWindow {
+                        hwnd: win.hwnd,
+                        process_id: win.pid,
+                        rect: r,
+                    };
+                }
+                return ZOrderHitTarget::AppWindow {
+                    hwnd: win.hwnd,
+                    rect: r,
+                };
+            }
+            ZOrderHitTarget::DesktopBlank
+        }
+
+        fn probe_external_drag_feedback(
+            &self,
+            _cursor_screen: (i32, i32),
+            _source_integrity: unbound_platform::ProcessIntegrityLevel,
+            _negotiated_effect: unbound_platform::FileDragEffect,
+            _filter: &ZOrderProbeFilter,
+        ) -> unbound_platform::ExternalDragFeedback {
+            unbound_platform::ExternalDragFeedback {
+                target_hwnd: None,
+                target_process_id: None,
+                target_process_name: None,
+                target_integrity: unbound_platform::ProcessIntegrityLevel::Medium,
+                cursor_is_no_drop: false,
+                negotiated_effect: unbound_platform::FileDragEffect::None,
+                reject_reason: None,
+            }
+        }
+
+        fn sample_elevated_drag_hover(
+            &self,
+            _filter: &ZOrderProbeFilter,
+        ) -> (bool, Option<isize>, (i32, i32)) {
+            (false, None, (0, 0))
+        }
+    }
+
+    #[test]
+    fn zorder_probe_uses_physical_screen_px_across_100_125_150_200_dpi_scales() {
+        for scale in [1.0_f64, 1.25_f64, 1.5_f64, 2.0_f64] {
+            let (win1, slots1) = make_live_window(
+                1,
+                true,
+                LayoutRect::new(200.0, 100.0, 800.0, 600.0),
+                &[1, 2],
+            );
+            let win1 = win1.with_native_handle(Some(0x1001));
+
+            let phys_x = (200.0 * scale).round() as i32;
+            let phys_y = (100.0 * scale).round() as i32;
+            let phys_w = (800.0 * scale).round() as u32;
+            let phys_h = (600.0 * scale).round() as u32;
+            let probe = Arc::new(RecordingZOrderProbe::new(vec![MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(phys_x, phys_y, phys_w, phys_h),
+            }]));
+
+            let mut coord = WorkspaceDragCoordinator::new();
+            coord.set_drag_probe(probe.clone());
+            let _ = coord
+                .begin_live_tab_drag(
+                    vec![win1],
+                    LiveTabDragStartParams {
+                        source_window: WorkspaceWindowId::new(1),
+                        slot_id: slots1[0],
+                        press_cursor: Point2D::new(280.0, 118.0),
+                        duplicate_requested: false,
+                        is_singleton: false,
+                        next_window_id: 100,
+                    },
+                    DragPolicy::default(),
+                    0,
+                    scale as f32,
+                )
+                .expect("begin live tab drag");
+
+            // 拖出阈值拆出临时活窗。
+            let detach_dp = Point2D::new(280.0, 320.0);
+            let detach_step = coord
+                .update_live_tab_drag_at(detach_dp, WorkspaceDragModifiers::default(), 16)
+                .expect("detach tab");
+            assert!(matches!(
+                detach_step.action,
+                LiveTabDragAction::DetachedToNewLiveWindow { .. }
+            ));
+
+            // 移回原窗右侧标签栏：在 125%/150%/200% 下，若误把逻辑 dp 当物理 px 传入，
+            // 探测点会落在物理矩形左上角外（x < phys_x 或 y < phys_y）导致 DesktopBlank。
+            let reattach_dp = Point2D::new(360.0, 118.0);
+            let expected_px = (
+                (reattach_dp.x * scale).round() as i32,
+                (reattach_dp.y * scale).round() as i32,
+            );
+            let reattach_step = coord
+                .update_live_tab_drag_at(reattach_dp, WorkspaceDragModifiers::default(), 32)
+                .expect("reattach at high dpi");
+            let recorded = probe.last_probe().expect("probe recorded");
+            assert_eq!(
+                (recorded.screen_x, recorded.screen_y),
+                expected_px,
+                "scale={scale}: probe must receive physical screen_px, not logical dp"
+            );
+            assert!(
+                matches!(
+                    reattach_step.action,
+                    LiveTabDragAction::ReattachedToTabStrip {
+                        target_window_id,
+                        ..
+                    } if target_window_id == WorkspaceWindowId::new(1)
+                ),
+                "scale={scale}: high-DPI reattach should hit target window accurately"
+            );
+        }
+    }
+
+    #[test]
+    fn zorder_probe_uses_physical_screen_px_on_mixed_dpi_dual_monitors() {
+        let monitors = vec![
+            MonitorWorkArea {
+                work_area: ScreenRect::new(0, 0, 1920, 1040),
+                monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            MonitorWorkArea {
+                work_area: ScreenRect::new(1920, 0, 3840, 2080),
+                monitor_bounds: ScreenRect::new(1920, 0, 3840, 2160),
+                scale_factor: 2.0,
+                is_primary: false,
+            },
+        ];
+        let converter = DragDpiConverter::from_monitors(&monitors);
+
+        // 副屏（200% DPI）逻辑区域为 x in [1920, 3840), y in [0, 1080)。
+        // 窗口 2 位于副屏逻辑 (2120, 100, 800, 600) => 物理 (2320, 200, 1600, 1200)。
+        let win1_logical = LayoutRect::new(100.0, 100.0, 800.0, 600.0);
+        let win2_logical = LayoutRect::new(2120.0, 100.0, 800.0, 600.0);
+        let win2_phys = converter.logical_rect_to_screen_rect(win2_logical);
+        assert_eq!(win2_phys, ScreenRect::new(2320, 200, 1600, 1200));
+
+        let (win1, slots1) = make_live_window(1, true, win1_logical, &[1, 2]);
+        let win1 = win1.with_native_handle(Some(0x1001));
+        let (win2, _) = make_live_window(2, false, win2_logical, &[3]);
+        let win2 = win2.with_native_handle(Some(0x1002));
+
+        let probe = Arc::new(RecordingZOrderProbe::new(vec![
+            MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(100, 100, 800, 600),
+            },
+            MockZOrderWindow {
+                hwnd: 0x1002,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: win2_phys,
+            },
+        ]));
+
+        let mut coord = WorkspaceDragCoordinator::new();
+        coord.set_drag_probe(probe.clone());
+        coord.set_dpi_converter(converter);
+
+        let _ = coord
+            .begin_live_tab_drag(
+                vec![win1, win2],
+                LiveTabDragStartParams {
+                    source_window: WorkspaceWindowId::new(1),
+                    slot_id: slots1[0],
+                    press_cursor: Point2D::new(180.0, 118.0),
+                    duplicate_requested: false,
+                    is_singleton: false,
+                    next_window_id: 100,
+                },
+                DragPolicy::default(),
+                0,
+                1.0,
+            )
+            .expect("begin mixed-dpi drag");
+
+        // 在主屏撕出标签。
+        let _ = coord
+            .update_live_tab_drag_at(
+                Point2D::new(180.0, 320.0),
+                WorkspaceDragModifiers::default(),
+                16,
+            )
+            .expect("detach on primary monitor");
+
+        // 跨屏移至 200% 副屏窗口 2 标签栏：逻辑 (2420, 118) => 物理 (2920, 236)。
+        let cursor_dp = Point2D::new(2420.0, 118.0);
+        let step = coord
+            .update_live_tab_drag_at(cursor_dp, WorkspaceDragModifiers::default(), 32)
+            .expect("reattach on 200% secondary monitor");
+        let recorded = probe.last_probe().expect("probe recorded");
+        assert_eq!((recorded.screen_x, recorded.screen_y), (2920, 236));
+        assert!(matches!(
+            step.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                target_window_id,
+                ..
+            } if target_window_id == WorkspaceWindowId::new(2)
+        ));
+
+        // 显式传入物理 screen_px 时直接透传给探测器，同时保持逻辑热区命中。
+        let _ = coord
+            .update_live_tab_drag_at_with_screen_px(
+                Point2D::new(2460.0, 118.0),
+                (3001, 237),
+                WorkspaceDragModifiers::default(),
+                48,
+            )
+            .expect("explicit screen_px update");
+        let recorded_explicit = probe.last_probe().expect("explicit probe recorded");
+        assert_eq!(
+            (recorded_explicit.screen_x, recorded_explicit.screen_y),
+            (3001, 237)
+        );
+    }
+
+    #[test]
+    fn dynamic_ephemeral_window_handle_binding_prevents_self_occlusion_and_cleans_up() {
+        let (win1, slots1) =
+            make_live_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20]);
+        let win1 = win1.with_native_handle(Some(0x1001));
+
+        let probe = Arc::new(RecordingZOrderProbe::new(vec![MockZOrderWindow {
+            hwnd: 0x1001,
+            pid: std::process::id(),
+            is_external: false,
+            physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+        }]));
+
+        let mut coord = WorkspaceDragCoordinator::new();
+        coord.set_drag_probe(probe.clone());
+        let _ = coord
+            .begin_live_tab_drag(
+                vec![win1],
+                LiveTabDragStartParams {
+                    source_window: WorkspaceWindowId::new(1),
+                    slot_id: slots1[0],
+                    press_cursor: Point2D::new(80.0, 18.0),
+                    duplicate_requested: false,
+                    is_singleton: false,
+                    next_window_id: 100,
+                },
+                DragPolicy::default(),
+                0,
+                1.0,
+            )
+            .expect("begin drag");
+
+        let detach_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(80.0, 220.0),
+                WorkspaceDragModifiers::default(),
+                16,
+            )
+            .expect("detach to ephemeral window");
+        let temp_id = match detach_step.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+
+        // 模拟 OS 创建阶段 1 临时活窗（HWND = 0x9001）并浮于光标正下方最顶层。
+        probe.set_windows(vec![
+            MockZOrderWindow {
+                hwnd: 0x9001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+            MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+        ]);
+
+        // 尚未绑定临时活窗句柄前：OS Z 序命中临时活窗自身并短路 OccludedOrExternal，无法吸回。
+        let blocked_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(260.0, 18.0),
+                WorkspaceDragModifiers::default(),
+                32,
+            )
+            .expect("blocked move before binding");
+        assert!(
+            matches!(
+                blocked_step.action,
+                LiveTabDragAction::MovedLiveWindow { .. }
+            ),
+            "unbound ephemeral window should self-occlude and block reattach"
+        );
+        assert_eq!(
+            coord
+                .live_tab_drag_session()
+                .map(LiveTabDragSession::os_topmost_hint),
+            Some(OsTopmostWindowHint::OccludedOrExternal)
+        );
+
+        // 动态绑定阶段 1 临时活窗句柄：自动纳入排除集并同步至 LiveTabDragSession。
+        assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9001)));
+        assert!(coord.excluded_native_handles().contains(&0x9001));
+        assert_eq!(
+            coord
+                .live_tab_drag_session()
+                .and_then(|s| s.window_native_handle(temp_id)),
+            Some(0x9001)
+        );
+
+        // 更新句柄时自动移除旧句柄、纳入新句柄。
+        assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9002)));
+        assert!(!coord.excluded_native_handles().contains(&0x9001));
+        assert!(coord.excluded_native_handles().contains(&0x9002));
+        probe.set_windows(vec![
+            MockZOrderWindow {
+                hwnd: 0x9002,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+            MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+        ]);
+
+        // 再次移回源窗标签栏：临时活窗被排除，准确命中源窗 0x1001 并 0ms 即时吸回。
+        let reattach_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(260.0, 18.0),
+                WorkspaceDragModifiers::default(),
+                48,
+            )
+            .expect("reattach after binding ephemeral handle");
+        let last = probe.last_probe().expect("probe recorded");
+        assert!(last.excluded_hwnds.contains(&0x9002));
+        assert!(matches!(
+            reattach_step.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                target_window_id,
+                ..
+            } if target_window_id == WorkspaceWindowId::new(1)
+        ));
+
+        // 拖拽提交后自动清理动态绑定的临时活窗排除句柄。
+        let _ = coord.commit_live_tab_drag().expect("commit drag");
+        assert!(!coord.excluded_native_handles().contains(&0x9002));
+
+        // 取消路径同样自动清理动态绑定的临时活窗排除句柄。
+        let (win1_b, slots1_b) =
+            make_live_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20]);
+        let _ = coord
+            .begin_live_tab_drag(
+                vec![win1_b.with_native_handle(Some(0x1001))],
+                LiveTabDragStartParams {
+                    source_window: WorkspaceWindowId::new(1),
+                    slot_id: slots1_b[0],
+                    press_cursor: Point2D::new(80.0, 18.0),
+                    duplicate_requested: false,
+                    is_singleton: false,
+                    next_window_id: 200,
+                },
+                DragPolicy::default(),
+                100,
+                1.0,
+            )
+            .expect("begin second drag");
+        let detach_b = coord
+            .update_live_tab_drag_at(
+                Point2D::new(80.0, 220.0),
+                WorkspaceDragModifiers::default(),
+                116,
+            )
+            .expect("detach second drag");
+        let temp_id_b = match detach_b.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        assert!(coord.bind_live_window_native_handle(temp_id_b, Some(0x9003)));
+        assert!(coord.excluded_native_handles().contains(&0x9003));
+        let _ = coord
+            .cancel_live_tab_drag(DragCancelReason::EscapeKey)
+            .expect("cancel drag");
+        assert!(!coord.excluded_native_handles().contains(&0x9003));
+    }
+
+    #[test]
+    fn third_party_and_opaque_reject_windows_still_occlude_without_penetration() {
+        let (win1, slots1) =
+            make_live_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20]);
+        let win1 = win1.with_native_handle(Some(0x1001));
+        let (reject_win, _) =
+            make_live_window(2, false, LayoutRect::new(100.0, 0.0, 600.0, 400.0), &[30]);
+        let reject_win = reject_win
+            .with_native_handle(Some(0x2001))
+            .with_accepts_dock_drop(false);
+
+        let probe = Arc::new(RecordingZOrderProbe::new(vec![MockZOrderWindow {
+            hwnd: 0x1001,
+            pid: std::process::id(),
+            is_external: false,
+            physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+        }]));
+
+        let mut coord = WorkspaceDragCoordinator::new();
+        coord.set_drag_probe(probe.clone());
+        let _ = coord
+            .begin_live_tab_drag(
+                vec![reject_win, win1],
+                LiveTabDragStartParams {
+                    source_window: WorkspaceWindowId::new(1),
+                    slot_id: slots1[0],
+                    press_cursor: Point2D::new(80.0, 18.0),
+                    duplicate_requested: false,
+                    is_singleton: false,
+                    next_window_id: 100,
+                },
+                DragPolicy::default(),
+                0,
+                1.0,
+            )
+            .expect("begin drag");
+
+        let detach_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(80.0, 220.0),
+                WorkspaceDragModifiers::default(),
+                16,
+            )
+            .expect("detach tab");
+        let temp_id = match detach_step.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        assert!(coord.bind_live_window_native_handle(temp_id, Some(0x9001)));
+
+        // 1. 第三方外部窗口覆盖在源窗之上：即使临时活窗已排除，也绝不穿透。
+        probe.set_windows(vec![
+            MockZOrderWindow {
+                hwnd: 0x9001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+            MockZOrderWindow {
+                hwnd: 0xDEAD,
+                pid: std::process::id().wrapping_add(1),
+                is_external: true,
+                physical_bounds: ScreenRect::new(150, 0, 500, 300),
+            },
+            MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+        ]);
+        let ext_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(260.0, 18.0),
+                WorkspaceDragModifiers::default(),
+                32,
+            )
+            .expect("third-party occluded move");
+        assert!(matches!(
+            ext_step.action,
+            LiveTabDragAction::MovedLiveWindow {
+                indicator: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            coord
+                .live_tab_drag_session()
+                .map(LiveTabDragSession::os_topmost_hint),
+            Some(OsTopmostWindowHint::OccludedOrExternal)
+        );
+
+        // 2. 应用内实体拒收窗（accepts_dock_drop = false）覆盖在源窗之上：同样短路不穿透。
+        probe.set_windows(vec![
+            MockZOrderWindow {
+                hwnd: 0x9001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+            MockZOrderWindow {
+                hwnd: 0x2001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(100, 0, 600, 400),
+            },
+            MockZOrderWindow {
+                hwnd: 0x1001,
+                pid: std::process::id(),
+                is_external: false,
+                physical_bounds: ScreenRect::new(0, 0, 1000, 600),
+            },
+        ]);
+        let reject_step = coord
+            .update_live_tab_drag_at(
+                Point2D::new(260.0, 18.0),
+                WorkspaceDragModifiers::default(),
+                48,
+            )
+            .expect("opaque reject occluded move");
+        assert!(matches!(
+            reject_step.action,
+            LiveTabDragAction::MovedLiveWindow {
+                indicator: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            coord
+                .live_tab_drag_session()
+                .map(LiveTabDragSession::os_topmost_hint),
+            Some(OsTopmostWindowHint::OccludedOrExternal)
+        );
     }
 }
