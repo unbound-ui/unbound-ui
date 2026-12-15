@@ -588,3 +588,101 @@ fn tour_host_integrates_overlay_manager_focus_escape_and_surface_style() {
     );
     assert_eq!(docked_left.resolved_content_padding(), Edges::all(4.0));
 }
+
+// ============================================================================
+// 5. 运行时托管 Drawer：消费 MotionPolicy（reduced_motion / speed_scale）与自动步进
+// ============================================================================
+
+const MANAGED_DRAWER_KEY: u64 = 0xD173_4090;
+const MANAGED_DRAWER_CHILD_KEY: u64 = 0xD173_4091;
+
+struct ManagedDrawerState {
+    open: bool,
+    side: unbound_widgets::DrawerSide,
+}
+
+struct ManagedDrawerApp;
+
+impl Application for ManagedDrawerApp {
+    type State = ManagedDrawerState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        ManagedDrawerState {
+            open: false,
+            side: unbound_widgets::DrawerSide::Right,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.drawer(
+            MANAGED_DRAWER_KEY,
+            state.side,
+            280.0,
+            state.open,
+            |drawer| {
+                drawer.button(MANAGED_DRAWER_CHILD_KEY, ButtonDesc::label("Drawer Item"));
+            },
+        );
+    }
+}
+
+#[test]
+fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale() {
+    // 1. 默认策略：打开抽屉后由 AppRuntime 自动步进直至收敛，收敛后次帧零唤醒。
+    let mut rt = AppRuntime::new(ManagedDrawerApp, Vec2::new(960.0, 640.0));
+    rt.frame(0.0);
+    assert_eq!(rt.drawer_openness(MANAGED_DRAWER_KEY), Some(0.0));
+    assert!(!rt.has_active_animations());
+
+    rt.state_mut().open = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.has_active_animations());
+
+    let mid_dirty = rt.tick(1.0 / 60.0);
+    let _ = rt.frame(0.0);
+    assert!(mid_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    let normal_openness = rt.drawer_openness(MANAGED_DRAWER_KEY).unwrap();
+    assert!(normal_openness > 0.0 && normal_openness < 1.0);
+
+    for _ in 0..80 {
+        let _ = rt.tick(1.0 / 60.0);
+        let _ = rt.frame(0.0);
+    }
+    assert!((rt.drawer_openness(MANAGED_DRAWER_KEY).unwrap() - 1.0).abs() < 1e-4);
+    assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
+    assert!(!rt.has_active_animations());
+
+    // 2. 2.0x 倍速推进比 1.0x 更快。
+    let mut fast_rt = AppRuntime::new(ManagedDrawerApp, Vec2::new(960.0, 640.0));
+    fast_rt.set_motion_policy(unbound_anim::MotionPolicy::new(false, 2.0));
+    fast_rt.frame(0.0);
+    fast_rt.state_mut().open = true;
+    fast_rt.invalidate();
+    fast_rt.frame(0.0);
+    let _ = fast_rt.tick(1.0 / 60.0);
+    let _ = fast_rt.frame(0.0);
+    let fast_openness = fast_rt.drawer_openness(MANAGED_DRAWER_KEY).unwrap();
+    assert!(
+        fast_openness > normal_openness,
+        "2.0x speed_scale should open drawer faster: fast={fast_openness} vs normal={normal_openness}"
+    );
+
+    // 3. reduced_motion 0ms 瞬切且零唤醒。
+    rt.set_motion_policy(unbound_anim::MotionPolicy::reduced());
+    rt.state_mut().open = false;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(rt.drawer_openness(MANAGED_DRAWER_KEY), Some(0.0));
+    assert!(!rt.has_active_animations());
+    assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
+}

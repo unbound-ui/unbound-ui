@@ -2,7 +2,7 @@
 //! lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
 
 use accesskit::Role;
-use unbound_app::compute_collapsible_split_geometry;
+use unbound_app::{CollapsibleSplitConfig, compute_collapsible_split_geometry};
 use unbound_icons::FluentIcon;
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
@@ -87,7 +87,7 @@ emit_curve_editor(node, &desc, &curve, control);"#,
         &["unbound-anim", "unbound-widgets", "unbound-app"],
         r#"let mut animator = CollapsiblePaneAnimator::settled(0.0);
 animator.appear();
-let geom = compute_collapsible_split_geometry(&desc, ratio, &animator);
+let geom = compute_collapsible_split_geometry(&desc, ratio, &animator, CollapsibleSplitConfig::default());
 tree.step_chevron_animations(dt, motion_policy);"#,
         "Interactive collapsible split pane hosting a TreeView; trigger Appear, Expand, Collapse, mid-flight Toggle, or click tree folders.",
         &[
@@ -1197,8 +1197,12 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
         .with_ratio_bounds(0.20, 0.70)
         .with_handle(6.0);
     let animator = &ctx.state.demo.collapsible_pane;
-    let geom =
-        compute_collapsible_split_geometry(&split_desc, ctx.state.demo.collapsible_ratio, animator);
+    let geom = compute_collapsible_split_geometry(
+        &split_desc,
+        ctx.state.demo.collapsible_ratio,
+        animator,
+        CollapsibleSplitConfig::default(),
+    );
 
     // 左侧可折叠面板：外层裁切槽位 + 内层定宽目标宽度 + GPU 轴向位移。
     if geom.mount_first && geom.first_slot_rect.width() > 0.5 {

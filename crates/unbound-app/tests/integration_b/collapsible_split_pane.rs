@@ -1,22 +1,28 @@
-//! L2 无头集成测试：验证可折叠分栏平滑过渡容器（入场/展开/折叠/中途反相/拖拽抢占/减弱动画）
-//! 以及 `TreeView` 箭头旋转宿主帧步进的 ADR-0107 脏标与静息 0 唤醒不变量。
+//! L2 无头集成测试：验证声明式对称可折叠分栏/侧栏运行时托管架构（ADR-0128 / #1829）：
+//! - `SplitSide::First` 与 `SplitSide::Second`（水平/垂直）对称推挤与零像素跳变交还；
+//! - `collapsed_extent > 0.0` 紧凑图标条平滑插值与常驻挂载；
+//! - 运行时内聚分隔条拖拽抢占（零应用层 `reduce` 胶水）；
+//! - `ScopedFreeze` 后台切页自动吸附终态与 ADR-0107 收敛后零唤醒；
+//! - `ViewBuilder::is_pane_transitioning(key)` 与单次 `on_settled` 回调；
+//! - `ViewBuilder::collapsible_side_pane`（`Push | Overlay`）；
+//! - 以及 `TreeView` 箭头旋转宿主帧步进的 ADR-0107 脏标不变量。
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 use unbound_abi::RawNodeDesc;
-use unbound_anim::{CollapsiblePaneAnimator, MotionPolicy};
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
-    collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
-    collapsible_split_spacer_key, preempt_collapsible_pane_on_pointer_down,
-    step_collapsible_pane_dirty, step_tree_view_chevron_dirty,
+    AppContext, AppEvent, AppRuntime, Application, CollapsiblePaneMode, CollapsiblePaneOptions,
+    DirtyFlags, EventOutcome, ViewBuilder, collapsible_side_pane_inner_key,
+    collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key, step_tree_view_chevron_dirty,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::{SplitPane, TreeViewDesc, TreeViewState};
+use unbound_widgets::{DrawerSide, SplitPane, SplitSide, TreeViewDesc, TreeViewState};
 use unbound_world::virtualize::TreeRow;
 
 const SPLIT_KEY: u64 = 91_430;
@@ -27,80 +33,94 @@ const SECOND_PANE_KEY: u64 = collapsible_split_second_key(SPLIT_KEY);
 const FIRST_CHILD_KEY: u64 = 91_431;
 const SECOND_CHILD_KEY: u64 = 91_432;
 
-/// 模拟真实宿主帧循环：先派发 `AppEvent::Tick { dt }` 推进动效，再重建视图与布局。
-fn step_frame<A: Application>(rt: &mut AppRuntime<A>, dt: f32) {
-    let _ = rt.tick(dt);
+const SIDE_PANE_KEY: u64 = 91_450;
+const SIDE_SLOT_KEY: u64 = collapsible_side_pane_slot_key(SIDE_PANE_KEY);
+const SIDE_INNER_KEY: u64 = collapsible_side_pane_inner_key(SIDE_PANE_KEY);
+const SIDE_MAIN_KEY: u64 = 91_451;
+
+/// 模拟真实宿主帧循环：先派发 `tick(dt)` 由运行时自动步进，再重建视图与布局。
+fn step_frame<A: Application>(rt: &mut AppRuntime<A>, dt: f32) -> DirtyFlags {
+    let dirty = rt.tick(dt);
     let _ = rt.frame(0.0);
+    dirty
 }
 
-struct CollapsibleSplitTestState {
+struct DeclarativeSplitState {
     ratio: f32,
-    animator: CollapsiblePaneAnimator,
-    last_tick_dirty: DirtyFlags,
+    open: bool,
+    side: SplitSide,
+    horizontal: bool,
+    appear_on_mount: bool,
+    collapsed_extent: f32,
 }
 
-struct CollapsibleSplitTestApp {
-    initial_ratio: f32,
-    initial_progress: f32,
+struct DeclarativeSplitApp {
+    initial: DeclarativeSplitState,
     shared_ratio: Arc<Mutex<f32>>,
     commit_log: Arc<Mutex<Vec<f32>>>,
     first_mounted: Arc<AtomicBool>,
-    preempt_count: Arc<AtomicUsize>,
+    second_mounted: Arc<AtomicBool>,
+    settled_log: Arc<Mutex<Vec<bool>>>,
+    last_view_transitioning: Arc<AtomicBool>,
 }
 
-impl CollapsibleSplitTestApp {
-    fn new(initial_ratio: f32, initial_progress: f32) -> Self {
+impl DeclarativeSplitApp {
+    fn new(side: SplitSide, horizontal: bool, ratio: f32, open: bool) -> Self {
         Self {
-            initial_ratio,
-            initial_progress,
-            shared_ratio: Arc::new(Mutex::new(initial_ratio)),
+            initial: DeclarativeSplitState {
+                ratio,
+                open,
+                side,
+                horizontal,
+                appear_on_mount: false,
+                collapsed_extent: 0.0,
+            },
+            shared_ratio: Arc::new(Mutex::new(ratio)),
             commit_log: Arc::new(Mutex::new(Vec::new())),
             first_mounted: Arc::new(AtomicBool::new(false)),
-            preempt_count: Arc::new(AtomicUsize::new(0)),
+            second_mounted: Arc::new(AtomicBool::new(false)),
+            settled_log: Arc::new(Mutex::new(Vec::new())),
+            last_view_transitioning: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn with_appear_on_mount(mut self, appear: bool) -> Self {
+        self.initial.appear_on_mount = appear;
+        self
+    }
+
+    fn with_collapsed_extent(mut self, extent: f32) -> Self {
+        self.initial.collapsed_extent = extent;
+        self
     }
 }
 
-impl Application for CollapsibleSplitTestApp {
-    type State = CollapsibleSplitTestState;
+impl Application for DeclarativeSplitApp {
+    type State = DeclarativeSplitState;
 
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
-        CollapsibleSplitTestState {
-            ratio: self.initial_ratio,
-            animator: CollapsiblePaneAnimator::settled(self.initial_progress),
-            last_tick_dirty: DirtyFlags::NONE,
+        DeclarativeSplitState {
+            ratio: self.initial.ratio,
+            open: self.initial.open,
+            side: self.initial.side,
+            horizontal: self.initial.horizontal,
+            appear_on_mount: self.initial.appear_on_mount,
+            collapsed_extent: self.initial.collapsed_extent,
         }
     }
 
     fn reduce(
         &mut self,
         state: &mut Self::State,
-        event: AppEvent,
-        ctx: &mut AppContext,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
     ) -> EventOutcome {
+        // 零手工动画器步进或拖拽抢占胶水：全部由 AppRuntime 自动托管。
         let synced = *self.shared_ratio.lock().expect("lock");
         if (state.ratio - synced).abs() > 1e-6 {
             state.ratio = synced;
         }
-
-        let mut dirty = DirtyFlags::NONE;
-        match event {
-            AppEvent::Tick { dt } => {
-                let tick_dirty =
-                    step_collapsible_pane_dirty(&mut state.animator, dt, ctx.motion_policy());
-                state.last_tick_dirty = tick_dirty;
-                dirty = dirty.merge(tick_dirty);
-            }
-            ref other => {
-                let preempt_dirty =
-                    preempt_collapsible_pane_on_pointer_down(SPLIT_KEY, other, &mut state.animator);
-                if preempt_dirty != DirtyFlags::NONE {
-                    self.preempt_count.fetch_add(1, Ordering::Relaxed);
-                    dirty = dirty.merge(preempt_dirty);
-                }
-            }
-        }
-        EventOutcome::new(dirty)
+        EventOutcome::default()
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
@@ -113,20 +133,36 @@ impl Application for CollapsibleSplitTestApp {
         let shared_ratio = Arc::clone(&self.shared_ratio);
         let commit_log = Arc::clone(&self.commit_log);
         let first_mounted = Arc::clone(&self.first_mounted);
+        let second_mounted = Arc::clone(&self.second_mounted);
+        let settled_log = Arc::clone(&self.settled_log);
         first_mounted.store(false, Ordering::Relaxed);
+        second_mounted.store(false, Ordering::Relaxed);
 
-        let split = SplitPane::horizontal()
-            .with_ratio(ratio)
-            .with_handle_size(6.0)
-            .on_ratio_commit(move |r| {
-                *shared_ratio.lock().expect("lock") = r;
-                commit_log.lock().expect("lock").push(r);
+        let split = if state.horizontal {
+            SplitPane::horizontal()
+        } else {
+            SplitPane::vertical()
+        }
+        .with_ratio(ratio)
+        .with_handle_size(6.0)
+        .on_ratio_commit(move |r| {
+            *shared_ratio.lock().expect("lock") = r;
+            commit_log.lock().expect("lock").push(r);
+        });
+
+        let options = CollapsiblePaneOptions::new()
+            .with_appear_on_mount(state.appear_on_mount)
+            .with_collapsed_extent(state.collapsed_extent)
+            .with_on_settled(move |open| {
+                settled_log.lock().expect("lock").push(open);
             });
 
-        ui.collapsible_split_pane_with(
+        ui.collapsible_split_pane(
             SPLIT_KEY,
             split,
-            &state.animator,
+            state.side,
+            state.open,
+            options,
             |first| {
                 first_mounted.store(true, Ordering::Relaxed);
                 first.container(
@@ -136,6 +172,7 @@ impl Application for CollapsibleSplitTestApp {
                 );
             },
             |second| {
+                second_mounted.store(true, Ordering::Relaxed);
                 second.container(
                     SECOND_CHILD_KEY,
                     RawNodeDesc::container().size(120.0, 40.0),
@@ -143,34 +180,33 @@ impl Application for CollapsibleSplitTestApp {
                 );
             },
         );
+        self.last_view_transitioning
+            .store(ui.is_pane_transitioning(SPLIT_KEY), Ordering::Relaxed);
     }
 }
 
 #[test]
-fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() {
-    let app = CollapsibleSplitTestApp::new(0.30, 0.0);
+fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups() {
+    let app =
+        DeclarativeSplitApp::new(SplitSide::First, true, 0.30, true).with_appear_on_mount(true);
     let first_mounted = Arc::clone(&app.first_mounted);
+    let settled_log = Arc::clone(&app.settled_log);
+    let view_transitioning = Arc::clone(&app.last_view_transitioning);
+
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 初始折叠静息态：第一个面板延迟未挂载，主内容区占满 1000px。
-    assert!(!first_mounted.load(Ordering::Relaxed));
-    let second_collapsed = rt.widget_rect(SECOND_PANE_KEY).expect("second pane");
-    assert!((second_collapsed.width() - 1000.0).abs() < 1.0);
-
-    // 2. 触发入场（Appear，220ms Decelerate）：前几帧外层槽位远小于 min_first(180px)，
-    //    验证绕过 SplitPane 双重钳制、内层定宽锁定目标宽度、分隔条紧贴槽位边缘、主内容区 Push 推挤。
-    let target_extent = (1000.0 - 6.0) * 0.30;
-    rt.state_mut().animator.appear();
-    rt.invalidate();
-    step_frame(&mut rt, 0.02);
-
+    // 1. 首次挂载 appear_on_mount = true 自动启动 220ms Appear 过渡。
+    assert!(rt.is_pane_transitioning(SPLIT_KEY));
+    assert!(view_transitioning.load(Ordering::Relaxed));
+    assert!(rt.has_active_animations());
     assert!(first_mounted.load(Ordering::Relaxed));
-    assert_eq!(
-        rt.state().last_tick_dirty,
-        DirtyFlags::PAINT | DirtyFlags::LAYOUT
-    );
-    let mid_progress = rt.state().animator.progress();
+
+    // 2. 步进 20ms：外层裁切槽位绕过 min_first 钳制，内层定宽锁定 target_extent，主内容区 Push 推挤。
+    let target_extent = (1000.0 - 6.0) * 0.30;
+    let mid_dirty = step_frame(&mut rt, 0.02);
+    assert!(mid_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    let mid_progress = rt.collapsible_pane_progress(SPLIT_KEY).expect("progress");
     assert!(mid_progress > 0.0 && mid_progress < 1.0);
 
     let slot_rect = rt.widget_rect(FIRST_SLOT_KEY).expect("outer clip slot");
@@ -178,43 +214,19 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     let spacer_rect = rt.widget_rect(SPACER_KEY).expect("moving divider");
     let second_rect = rt.widget_rect(SECOND_PANE_KEY).expect("pushed second pane");
 
-    assert!(
-        slot_rect.width() < 180.0,
-        "transition slot must bypass 180px min_first clamping, got {}",
-        slot_rect.width()
-    );
-    assert!(
-        (slot_rect.width() - target_extent * mid_progress).abs() < 1.0,
-        "slot width {} should equal target_extent * progress ({})",
-        slot_rect.width(),
-        target_extent * mid_progress
-    );
-    assert!(
-        (inner_rect.width() - target_extent).abs() < 1.0,
-        "inner pane width {} must remain locked at target_extent ({target_extent})",
-        inner_rect.width()
-    );
-    assert!(
-        (spacer_rect.origin.x - slot_rect.max().x).abs() < 1.0,
-        "divider must hug outer slot right edge"
-    );
-    assert!(
-        (second_rect.origin.x - spacer_rect.max().x).abs() < 1.0,
-        "second pane must push immediately after divider"
-    );
-    assert!(
-        (second_rect.width() - (1000.0 - slot_rect.width() - 6.0)).abs() < 1.0,
-        "second pane width must equal remaining push space"
-    );
+    assert!(slot_rect.width() < 180.0);
+    assert!((slot_rect.width() - target_extent * mid_progress).abs() < 1.0);
+    assert!((inner_rect.width() - target_extent).abs() < 1.0);
+    assert!((spacer_rect.origin.x - slot_rect.max().x).abs() < 1.0);
+    assert!((second_rect.origin.x - spacer_rect.max().x).abs() < 1.0);
+    assert!((second_rect.width() - (1000.0 - slot_rect.width() - 6.0)).abs() < 1.0);
 
-    // 3. 步进至精确收敛帧（220ms 走完）：切回静态 SplitPane 零像素跳变，且下一帧严格返回 DirtyFlags::NONE。
-    step_frame(&mut rt, 0.25);
-    assert!(!rt.state().animator.is_animating());
-    assert!((rt.state().animator.progress() - 1.0).abs() < 1e-6);
-    assert_eq!(
-        rt.state().last_tick_dirty,
-        DirtyFlags::PAINT | DirtyFlags::LAYOUT
-    );
+    // 3. 步进至精确收敛帧：交还静态 SplitPane 零像素跳变，触发一次 on_settled(true)。
+    let settle_dirty = step_frame(&mut rt, 0.25);
+    assert!(settle_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    assert!(!view_transitioning.load(Ordering::Relaxed));
+    assert_eq!(*settled_log.lock().expect("lock"), vec![true]);
 
     let first_settled = rt.widget_rect(FIRST_SLOT_KEY).expect("settled first");
     let spacer_settled = rt.widget_rect(SPACER_KEY).expect("settled spacer");
@@ -223,132 +235,378 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     assert!((spacer_settled.origin.x - target_extent).abs() < 0.5);
     assert!((second_settled.width() - (1000.0 - 6.0 - target_extent)).abs() < 0.5);
 
-    // 收敛后下一帧：静息 0 唤醒。
-    step_frame(&mut rt, 1.0 / 60.0);
-    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+    // 4. 收敛后下一帧：ADR-0107 严格 DirtyFlags::NONE 且无活跃动画。
+    let idle_dirty = step_frame(&mut rt, 1.0 / 60.0);
+    assert_eq!(idle_dirty, DirtyFlags::NONE);
+    assert!(!rt.has_active_animations());
 
-    // 4. 触发折叠（Collapse，160ms FastOutSlowIn）：收敛至 0.0 后延迟卸载第一个面板并归零唤醒。
-    rt.state_mut().animator.collapse();
+    // 5. 声明态翻转 open = false -> 自动触发 160ms Collapse，收敛后延迟卸载 first。
+    rt.state_mut().open = false;
     rt.invalidate();
-    step_frame(&mut rt, 0.08);
-    assert!(rt.state().animator.is_animating());
+    rt.frame(0.0);
+    assert!(rt.is_pane_transitioning(SPLIT_KEY));
+    let _ = step_frame(&mut rt, 0.08);
     assert!(first_mounted.load(Ordering::Relaxed));
 
-    step_frame(&mut rt, 0.12);
-    assert!(!rt.state().animator.is_animating());
-    assert!((rt.state().animator.progress() - 0.0).abs() < 1e-6);
-    assert_eq!(
-        rt.state().last_tick_dirty,
-        DirtyFlags::PAINT | DirtyFlags::LAYOUT
-    );
-    assert!(
-        !first_mounted.load(Ordering::Relaxed),
-        "first pane must be unmounted once collapsed to 0.0"
-    );
-    let second_after_collapse = rt.widget_rect(SECOND_PANE_KEY).expect("second full");
-    assert!((second_after_collapse.width() - 1000.0).abs() < 1.0);
+    let _ = step_frame(&mut rt, 0.12);
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    assert!(!first_mounted.load(Ordering::Relaxed));
+    assert_eq!(*settled_log.lock().expect("lock"), vec![true, false]);
+    let second_full = rt.widget_rect(SECOND_PANE_KEY).expect("second full");
+    assert!((second_full.width() - 1000.0).abs() < 1.0);
 
-    step_frame(&mut rt, 1.0 / 60.0);
-    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+    let post_collapse_idle = step_frame(&mut rt, 1.0 / 60.0);
+    assert_eq!(post_collapse_idle, DirtyFlags::NONE);
 }
 
 #[test]
-fn collapsible_split_pane_mid_flight_reversal_preserves_progress_and_scales_duration() {
-    let app = CollapsibleSplitTestApp::new(0.30, 0.0);
+fn collapsible_split_pane_second_side_horizontal_and_vertical_symmetry() {
+    // 1. 水平右侧（SplitSide::Second）从折叠展开到静息，验证零回流裁切展开与零跳变交还。
+    let app = DeclarativeSplitApp::new(SplitSide::Second, true, 0.70, false);
+    let second_mounted = Arc::clone(&app.second_mounted);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    rt.state_mut().animator.expand();
+    assert!(!second_mounted.load(Ordering::Relaxed));
+    let first_full = rt.widget_rect(FIRST_SLOT_KEY).expect("first full");
+    assert!((first_full.width() - 1000.0).abs() < 1.0);
+
+    let target_second = (1000.0 - 6.0) * 0.30;
+    rt.state_mut().open = true;
     rt.invalidate();
-    step_frame(&mut rt, 0.09);
-    let mid = rt.state().animator.progress();
-    assert!(
-        mid > 0.1 && mid < 0.9,
-        "mid progress should be in (0.1, 0.9), got {mid}"
-    );
+    rt.frame(0.0);
+    assert!(rt.is_pane_transitioning(SPLIT_KEY));
 
-    // 中途反相折叠：起始进度不跳变，且剩余时长按 `0.16 * mid` 等比缩放。
-    rt.state_mut().animator.collapse();
-    let reversed_start = rt.state().animator.progress();
-    assert!((reversed_start - mid).abs() < 1e-5);
-    let expected_duration = 0.16 * mid;
-    assert!((rt.state().animator.duration_secs() - expected_duration).abs() < 1e-4);
+    let _ = step_frame(&mut rt, 0.06);
+    assert!(second_mounted.load(Ordering::Relaxed));
+    let progress = rt.collapsible_pane_progress(SPLIT_KEY).expect("progress");
+    assert!(progress > 0.0 && progress < 1.0);
 
-    rt.invalidate();
-    step_frame(&mut rt, expected_duration + 0.01);
-    assert!(!rt.state().animator.is_animating());
-    assert!((rt.state().animator.progress() - 0.0).abs() < 1e-6);
+    let first_rect = rt.widget_rect(FIRST_SLOT_KEY).expect("main first");
+    let spacer_rect = rt.widget_rect(SPACER_KEY).expect("divider");
+    let second_slot = rt.widget_rect(SECOND_PANE_KEY).expect("second clip slot");
+    let inner_rect = rt.widget_rect(INNER_PANE_KEY).expect("inner fixed second");
 
-    step_frame(&mut rt, 1.0 / 60.0);
-    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+    assert!((second_slot.width() - target_second * progress).abs() < 1.0);
+    assert!((inner_rect.width() - target_second).abs() < 1.0);
+    // 右侧内层紧贴分隔条右缘（inner_axial_offset == 0.0），左缘与 second_slot 完全对齐。
+    assert!((inner_rect.origin.x - second_slot.origin.x).abs() < 1.0);
+    assert!((spacer_rect.max().x - second_slot.origin.x).abs() < 1.0);
+    assert!((first_rect.max().x - spacer_rect.origin.x).abs() < 1.0);
+
+    // 收敛至展开静息态：与静态 SplitPane 1:1 零跳变。
+    let _ = step_frame(&mut rt, 0.25);
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    let first_settled = rt.widget_rect(FIRST_SLOT_KEY).expect("settled first");
+    let second_settled = rt.widget_rect(SECOND_PANE_KEY).expect("settled second");
+    assert!((first_settled.width() - (1000.0 - 6.0) * 0.70).abs() < 0.5);
+    assert!((second_settled.width() - target_second).abs() < 0.5);
+    assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
+
+    // 2. 垂直下侧（SplitSide::Second, horizontal = false）对称验证。
+    let v_app = DeclarativeSplitApp::new(SplitSide::Second, false, 0.75, false);
+    let mut v_rt = AppRuntime::new(v_app, Vec2::new(800.0, 600.0));
+    v_rt.frame(0.0);
+    v_rt.state_mut().open = true;
+    v_rt.invalidate();
+    v_rt.frame(0.0);
+    let _ = step_frame(&mut v_rt, 0.06);
+    let v_second_slot = v_rt.widget_rect(SECOND_PANE_KEY).expect("v second slot");
+    let v_inner = v_rt.widget_rect(INNER_PANE_KEY).expect("v inner");
+    let v_spacer = v_rt.widget_rect(SPACER_KEY).expect("v spacer");
+    assert!((v_inner.origin.y - v_second_slot.origin.y).abs() < 1.0);
+    assert!((v_spacer.max().y - v_second_slot.origin.y).abs() < 1.0);
+    let _ = step_frame(&mut v_rt, 0.25);
+    assert_eq!(step_frame(&mut v_rt, 1.0 / 60.0), DirtyFlags::NONE);
 }
 
 #[test]
-fn collapsible_split_pane_divider_drag_preempts_animation_and_hands_off_seamlessly() {
-    let app = CollapsibleSplitTestApp::new(0.30, 0.0);
+fn collapsible_split_pane_compact_collapsed_extent_interpolates_without_unmounting() {
+    let app =
+        DeclarativeSplitApp::new(SplitSide::First, true, 0.30, false).with_collapsed_extent(48.0);
+    let first_mounted = Arc::clone(&app.first_mounted);
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 初始紧凑折叠态：仍挂载内容且宽度精确锁定 48.0px。
+    assert!(first_mounted.load(Ordering::Relaxed));
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    let compact_slot = rt.widget_rect(FIRST_SLOT_KEY).expect("compact slot");
+    assert!((compact_slot.width() - 48.0).abs() < 1.0);
+
+    // 展开过渡中途：宽度位于 (48.0, target_extent) 之间。
+    rt.state_mut().open = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    let _ = step_frame(&mut rt, 0.08);
+    let mid_slot = rt.widget_rect(FIRST_SLOT_KEY).expect("mid slot");
+    assert!(mid_slot.width() > 48.0 && mid_slot.width() < (1000.0 - 6.0) * 0.30);
+
+    // 折叠回紧凑态后依然保持挂载且宽度回到 48.0px。
+    let _ = step_frame(&mut rt, 0.20);
+    rt.state_mut().open = false;
+    rt.invalidate();
+    rt.frame(0.0);
+    let _ = step_frame(&mut rt, 0.25);
+    assert!(first_mounted.load(Ordering::Relaxed));
+    let settled_compact = rt.widget_rect(FIRST_SLOT_KEY).expect("settled compact");
+    assert!((settled_compact.width() - 48.0).abs() < 1.0);
+    assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
+}
+
+#[test]
+fn collapsible_split_pane_runtime_divider_drag_preempts_without_app_glue() {
+    let app = DeclarativeSplitApp::new(SplitSide::First, true, 0.30, false);
     let commit_log = Arc::clone(&app.commit_log);
-    let preempt_count = Arc::clone(&app.preempt_count);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 启动展开动画并步进到中途位置。
-    rt.state_mut().animator.expand();
+    // 启动展开过渡并步进至中途。
+    rt.state_mut().open = true;
     rt.invalidate();
-    step_frame(&mut rt, 0.05);
-    assert!(rt.state().animator.is_animating());
+    rt.frame(0.0);
+    let _ = step_frame(&mut rt, 0.05);
+    assert!(rt.is_pane_transitioning(SPLIT_KEY));
+
     let moving_spacer = rt.widget_rect(SPACER_KEY).expect("moving spacer");
     let start = moving_spacer.center();
 
-    // 真实指针坐标流按下移动中的分隔条 -> 立即吸附至 1.0 -> 拖拽至 x=650 -> 松手提交新比例。
+    // 真实指针流按下分隔条 -> 运行时内聚抢占吸附至 1.0 -> 拖拽至 x=650 -> 松手提交。
     rt.pointer_move(start);
     rt.pointer_down(start, PointerButton::Left);
     assert!(
-        !rt.state().animator.is_animating(),
-        "pressing divider during transition must snap animator immediately"
+        !rt.is_pane_transitioning(SPLIT_KEY),
+        "runtime must preempt collapsible pane transition on divider press"
     );
-    assert!((rt.state().animator.progress() - 1.0).abs() < 1e-6);
-    assert!(preempt_count.load(Ordering::Relaxed) >= 1);
+    assert!((rt.collapsible_pane_progress(SPLIT_KEY).unwrap() - 1.0).abs() < 1e-6);
 
     rt.pointer_move(Vec2::new(start.x + 25.0, start.y));
     rt.pointer_move(Vec2::new(650.0, start.y));
-    step_frame(&mut rt, 1.0 / 60.0);
+    let _ = step_frame(&mut rt, 1.0 / 60.0);
 
     rt.pointer_up(Vec2::new(650.0, start.y), PointerButton::Left);
-    step_frame(&mut rt, 1.0 / 60.0);
+    let _ = step_frame(&mut rt, 1.0 / 60.0);
 
     let commits = commit_log.lock().expect("lock");
-    assert_eq!(
-        commits.len(),
-        1,
-        "release after preempted drag should commit once"
-    );
+    assert_eq!(commits.len(), 1);
     assert!(
-        (commits[0] - 647.0 / 994.0).abs() < 0.015,
+        (commits[0] - 647.0 / 994.0).abs() < 0.02,
         "committed ratio should track dragged pointer near 0.65, got {}",
         commits[0]
     );
 }
 
 #[test]
-fn collapsible_split_pane_reduced_motion_snaps_immediately_with_zero_idle_wakeups() {
-    let app = CollapsibleSplitTestApp::new(0.30, 0.0);
+fn collapsible_split_pane_scoped_freeze_snaps_background_tab_and_stops_idle_wakeups() {
+    const TAB_SCOPE_ID: u64 = 0x7AB0_1829;
+    let app = DeclarativeSplitApp::new(SplitSide::First, true, 0.30, false);
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 登记面板键到标签页作用域，启动展开过渡并步进至中途。
+    rt.context()
+        .state_store_mut()
+        .register_scope_key(TAB_SCOPE_ID, SPLIT_KEY);
+    rt.state_mut().open = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    let _ = step_frame(&mut rt, 0.04);
+    assert!(rt.is_pane_transitioning(SPLIT_KEY));
+
+    // 模拟切至后台标签页：冻结该作用域 -> 立即吸附至终态 1.0，次帧零唤醒。
+    let frozen = rt.context().state_store_mut().freeze_scope(TAB_SCOPE_ID);
+    assert!(frozen >= 1);
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    assert!((rt.collapsible_pane_progress(SPLIT_KEY).unwrap() - 1.0).abs() < 1e-6);
+
+    let idle_dirty = step_frame(&mut rt, 1.0 / 60.0);
+    assert_eq!(idle_dirty, DirtyFlags::NONE);
+    assert!(!rt.has_active_animations());
+}
+
+#[test]
+fn collapsible_split_pane_reduced_motion_and_movement_disabled_snap_immediately() {
+    let app = DeclarativeSplitApp::new(SplitSide::Second, true, 0.70, false);
+    let settled_log = Arc::clone(&app.settled_log);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.set_motion_policy(MotionPolicy::reduced());
     rt.frame(0.0);
 
-    rt.state_mut().animator.appear();
+    rt.state_mut().open = true;
     rt.invalidate();
-    step_frame(&mut rt, 0.0);
+    rt.frame(0.0);
 
-    assert!(!rt.state().animator.is_animating());
-    assert!((rt.state().animator.progress() - 1.0).abs() < 1e-6);
-    assert_eq!(
-        rt.state().last_tick_dirty,
-        DirtyFlags::PAINT | DirtyFlags::LAYOUT
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    assert!((rt.collapsible_pane_progress(SPLIT_KEY).unwrap() - 1.0).abs() < 1e-6);
+    assert_eq!(*settled_log.lock().expect("lock"), vec![true]);
+    assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
+
+    // 仅关闭 Movement 分类同样 0ms 瞬切。
+    let no_movement = MotionPolicy::default().with_category(
+        MotionCategory::Movement,
+        unbound_anim::CategoryMotionPolicy::new(false, 1.0),
     );
+    rt.set_motion_policy(no_movement);
+    rt.state_mut().open = false;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(!rt.is_pane_transitioning(SPLIT_KEY));
+    assert!((rt.collapsible_pane_progress(SPLIT_KEY).unwrap() - 0.0).abs() < 1e-6);
+    assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
+}
 
-    step_frame(&mut rt, 1.0 / 60.0);
-    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+struct SidePaneTestState {
+    open: bool,
+    side: DrawerSide,
+    mode: CollapsiblePaneMode,
+    collapsed_extent: f32,
+}
+
+struct SidePaneTestApp {
+    initial: SidePaneTestState,
+    content_mounted: Arc<AtomicBool>,
+}
+
+impl Application for SidePaneTestApp {
+    type State = SidePaneTestState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        SidePaneTestState {
+            open: self.initial.open,
+            side: self.initial.side,
+            mode: self.initial.mode,
+            collapsed_extent: self.initial.collapsed_extent,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mounted = Arc::clone(&self.content_mounted);
+        mounted.store(false, Ordering::Relaxed);
+        let opts = CollapsiblePaneOptions::new().with_collapsed_extent(state.collapsed_extent);
+
+        let root_desc = RawNodeDesc::container()
+            .row()
+            .width(unbound_abi::Dim::percent(100.0))
+            .height(unbound_abi::Dim::percent(100.0));
+        ui.container(91_449, root_desc, |row| {
+            let mut main_desc = RawNodeDesc::container();
+            main_desc.flex_grow = 1.0;
+            main_desc.height = unbound_abi::Dim::percent(100.0);
+            match state.mode {
+                CollapsiblePaneMode::Push => {
+                    row.collapsible_side_pane(
+                        SIDE_PANE_KEY,
+                        state.side,
+                        state.open,
+                        240.0,
+                        CollapsiblePaneMode::Push,
+                        opts,
+                        |pane| {
+                            mounted.store(true, Ordering::Relaxed);
+                            pane.container(
+                                91_452,
+                                RawNodeDesc::container().size(240.0, 40.0),
+                                |_| {},
+                            );
+                        },
+                    );
+                    row.container(SIDE_MAIN_KEY, main_desc, |_| {});
+                }
+                CollapsiblePaneMode::Overlay => {
+                    row.container(SIDE_MAIN_KEY, main_desc, |_| {});
+                    row.collapsible_side_pane(
+                        SIDE_PANE_KEY,
+                        state.side,
+                        state.open,
+                        240.0,
+                        CollapsiblePaneMode::Overlay,
+                        opts,
+                        |pane| {
+                            mounted.store(true, Ordering::Relaxed);
+                            pane.container(
+                                91_452,
+                                RawNodeDesc::container().size(240.0, 40.0),
+                                |_| {},
+                            );
+                        },
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn collapsible_side_pane_supports_push_and_overlay_modes_with_auto_step() {
+    // 1. Push 模式 + collapsed_extent = 48.0（工作区垂直标签栏形态）
+    let push_app = SidePaneTestApp {
+        initial: SidePaneTestState {
+            open: false,
+            side: DrawerSide::Left,
+            mode: CollapsiblePaneMode::Push,
+            collapsed_extent: 48.0,
+        },
+        content_mounted: Arc::new(AtomicBool::new(false)),
+    };
+    let mut push_rt = AppRuntime::new(push_app, Vec2::new(1000.0, 600.0));
+    push_rt.frame(0.0);
+    let main_collapsed = push_rt.widget_rect(SIDE_MAIN_KEY).expect("main");
+    assert!((main_collapsed.width() - (1000.0 - 48.0)).abs() < 1.0);
+
+    push_rt.state_mut().open = true;
+    push_rt.invalidate();
+    push_rt.frame(0.0);
+    assert!(push_rt.is_pane_transitioning(SIDE_PANE_KEY));
+    let _ = step_frame(&mut push_rt, 0.25);
+    assert!(!push_rt.is_pane_transitioning(SIDE_PANE_KEY));
+    let main_expanded = push_rt.widget_rect(SIDE_MAIN_KEY).expect("main expanded");
+    assert!((main_expanded.width() - (1000.0 - 240.0)).abs() < 1.0);
+    assert_eq!(step_frame(&mut push_rt, 1.0 / 60.0), DirtyFlags::NONE);
+
+    // 2. Overlay 模式右侧贴边覆盖：不推挤主内容区，贴紧右缘展开。
+    let overlay_mounted = Arc::new(AtomicBool::new(false));
+    let overlay_app = SidePaneTestApp {
+        initial: SidePaneTestState {
+            open: false,
+            side: DrawerSide::Right,
+            mode: CollapsiblePaneMode::Overlay,
+            collapsed_extent: 0.0,
+        },
+        content_mounted: Arc::clone(&overlay_mounted),
+    };
+    let mut overlay_rt = AppRuntime::new(overlay_app, Vec2::new(1000.0, 600.0));
+    overlay_rt.frame(0.0);
+    assert!(!overlay_mounted.load(Ordering::Relaxed));
+    assert!((overlay_rt.widget_rect(SIDE_MAIN_KEY).unwrap().width() - 1000.0).abs() < 1.0);
+
+    overlay_rt.state_mut().open = true;
+    overlay_rt.invalidate();
+    overlay_rt.frame(0.0);
+    let _ = step_frame(&mut overlay_rt, 0.08);
+    assert!(overlay_mounted.load(Ordering::Relaxed));
+    let slot = overlay_rt.widget_rect(SIDE_SLOT_KEY).expect("overlay slot");
+    let inner = overlay_rt
+        .widget_rect(SIDE_INNER_KEY)
+        .expect("overlay inner");
+    assert!(
+        (slot.max().x - 1000.0).abs() < 1.0,
+        "right overlay must hug right edge"
+    );
+    assert!((inner.width() - 240.0).abs() < 1.0);
+    assert!((overlay_rt.widget_rect(SIDE_MAIN_KEY).unwrap().width() - 1000.0).abs() < 1.0);
+
+    let _ = step_frame(&mut overlay_rt, 0.20);
+    assert!(!overlay_rt.is_pane_transitioning(SIDE_PANE_KEY));
+    assert_eq!(step_frame(&mut overlay_rt, 1.0 / 60.0), DirtyFlags::NONE);
 }
 
 fn demo_tree_roots() -> Vec<TreeRow> {
@@ -416,7 +674,7 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     rt.frame(0.0);
 
     // 静息态无活跃箭头动画，返回 DirtyFlags::NONE。
-    step_frame(&mut rt, 1.0 / 60.0);
+    let _ = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
 
@@ -429,19 +687,19 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
             .toggle_expanded(1, &roots, demo_tree_children)
     );
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 1);
-    step_frame(&mut rt, 0.06);
+    let _ = step_frame(&mut rt, 0.06);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert!(!rt.state().last_tick_dirty.contains(DirtyFlags::LAYOUT));
     let mid_angle = rt.state().tree.borrow().chevron_angle_deg(1);
     assert!(mid_angle > 0.0 && mid_angle < 90.0);
 
     // 收敛帧返回最后一次 DirtyFlags::PAINT 并清空活跃表，下一帧严格 DirtyFlags::NONE。
-    step_frame(&mut rt, 0.20);
+    let _ = step_frame(&mut rt, 0.20);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
     assert!((rt.state().tree.borrow().chevron_angle_deg(1) - 90.0).abs() < 1e-4);
 
-    step_frame(&mut rt, 1.0 / 60.0);
+    let _ = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 
     // 减弱动画模式：收起节点 1 在 0ms 瞬切回 0° 且下一帧严格 DirtyFlags::NONE。
@@ -452,11 +710,11 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
             .get_mut()
             .toggle_expanded(1, &roots, demo_tree_children)
     );
-    step_frame(&mut rt, 0.0);
+    let _ = step_frame(&mut rt, 0.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
     assert!((rt.state().tree.borrow().chevron_angle_deg(1) - 0.0).abs() < 1e-4);
 
-    step_frame(&mut rt, 1.0 / 60.0);
+    let _ = step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }

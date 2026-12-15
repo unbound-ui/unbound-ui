@@ -6,6 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{HitRegion, PORTAL_LAYER, ScopeId};
 use unbound_math::Rect;
@@ -141,6 +142,18 @@ impl DrawerState {
         self.openness < 0.001
     }
 
+    /// 返回当前目标展开度（`0.0` 或 `1.0`）。
+    #[must_use]
+    pub const fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// 当前是否仍在活跃过渡中（未收敛至目标或仍有残留速度）。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        (self.target - self.openness).abs() > f32::EPSILON || self.velocity.abs() > f32::EPSILON
+    }
+
     /// 请求打开抽屉。
     pub fn open(&mut self) {
         self.target = 1.0;
@@ -151,22 +164,57 @@ impl DrawerState {
         self.target = 0.0;
     }
 
-    /// 步进弹簧；返回展开度是否发生变化。
+    /// 按布尔目标切换打开或关闭抽屉。
+    pub fn set_open(&mut self, open: bool) {
+        self.target = if open { 1.0 } else { 0.0 };
+    }
+
+    /// 立即吸附至目标展开/关闭终态并清零速度。
+    pub fn snap_to(&mut self, open: bool) {
+        let target = if open { 1.0 } else { 0.0 };
+        self.openness = target;
+        self.target = target;
+        self.velocity = 0.0;
+    }
+
+    /// 按默认 [`MotionPolicy`] 步进弹簧；返回展开度是否发生变化。
     pub fn step(&mut self, dt: f32) -> bool {
-        if dt <= 0.0 {
+        self.step_with_policy(dt, MotionPolicy::default())
+    }
+
+    /// 在给定 [`MotionPolicy`]（[`MotionCategory::Movement`]）下步进弹簧。
+    ///
+    /// - `reduced_motion == true`、全局关闭或 `Movement` 分类关闭时 0ms 瞬切至终态，
+    ///   仅在精确收敛帧返回 `true`，后续静息帧严格返回 `false`；
+    /// - 响应 `speed_scale` 倍速缩放并通过最大 `0.05s` 子步长保障数值稳定。
+    pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        if !self.is_animating() {
             return false;
         }
-        let dt = dt.min(0.05);
-        let before = self.openness;
-        let force = (self.target - self.openness) * 170.0;
-        self.velocity = (self.velocity + force * dt) * (-22.0 * dt).exp();
-        self.openness += self.velocity * dt;
-        if (self.target - self.openness).abs() < 0.001 && self.velocity.abs() < 0.01 {
+        if policy.should_snap_for(MotionCategory::Movement, false) {
             self.openness = self.target;
             self.velocity = 0.0;
+            return true;
         }
-        self.openness = self.openness.clamp(0.0, 1.0);
-        (self.openness - before).abs() > f32::EPSILON
+        let scaled_dt = policy.effective_dt_for(MotionCategory::Movement, dt);
+        if scaled_dt <= 0.0 {
+            return false;
+        }
+        let before = self.openness;
+        let mut remaining = scaled_dt.min(0.5);
+        while remaining > 0.0 {
+            let sub_dt = remaining.min(0.05);
+            remaining -= sub_dt;
+            let force = (self.target - self.openness) * 170.0;
+            self.velocity = (self.velocity + force * sub_dt) * (-22.0 * sub_dt).exp();
+            self.openness = (self.openness + self.velocity * sub_dt).clamp(0.0, 1.0);
+            if (self.target - self.openness).abs() < 0.001 && self.velocity.abs() < 0.01 {
+                self.openness = self.target;
+                self.velocity = 0.0;
+                break;
+            }
+        }
+        (self.openness - before).abs() > f32::EPSILON || !self.is_animating()
     }
 }
 
@@ -437,5 +485,46 @@ mod tests {
         locked_col.push(8, locked.output);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn drawer_state_respects_motion_policy_reduced_motion_and_speed_scale() {
+        // 1. reduced_motion 0ms 瞬切且次帧严格零唤醒。
+        let mut reduced = DrawerState::new(false);
+        reduced.open();
+        assert!(reduced.is_animating());
+        assert!(reduced.step_with_policy(0.0, MotionPolicy::reduced()));
+        assert!(reduced.is_open());
+        assert!(!reduced.is_animating());
+        assert!(!reduced.step_with_policy(1.0 / 60.0, MotionPolicy::reduced()));
+
+        // 2. 单独关闭 Movement 分类同样 0ms 瞬切。
+        let no_movement = MotionPolicy::default().with_category(
+            MotionCategory::Movement,
+            unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+        );
+        let mut mov_off = DrawerState::new(true);
+        mov_off.close();
+        assert!(mov_off.step_with_policy(1.0 / 60.0, no_movement));
+        assert!(mov_off.is_closed());
+        assert!(!mov_off.is_animating());
+        assert!(!mov_off.step_with_policy(1.0 / 60.0, no_movement));
+
+        // 3. 2.0x 倍速比 1.0x 推进更快。
+        let mut normal = DrawerState::new(false);
+        let mut fast = DrawerState::new(false);
+        normal.open();
+        fast.open();
+        let fast_policy = MotionPolicy::new(false, 2.0);
+        for _ in 0..4 {
+            normal.step_with_policy(1.0 / 60.0, MotionPolicy::default());
+            fast.step_with_policy(1.0 / 60.0, fast_policy);
+        }
+        assert!(
+            fast.openness() > normal.openness() + 0.05,
+            "2.0x speed_scale should advance drawer openness faster: fast={} vs normal={}",
+            fast.openness(),
+            normal.openness()
+        );
     }
 }

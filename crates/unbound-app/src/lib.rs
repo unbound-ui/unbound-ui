@@ -80,9 +80,12 @@ use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clock;
 pub mod collapsible_split_pane;
 pub use collapsible_split_pane::{
-    CollapsibleSplitGeometry, collapsible_split_first_key, collapsible_split_inner_key,
-    collapsible_split_second_key, collapsible_split_spacer_key, compute_collapsible_split_geometry,
-    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    CollapsiblePaneMode, CollapsiblePaneOptions, CollapsiblePaneRuntimeState,
+    CollapsiblePaneSettledCallback, CollapsiblePaneStepOutcome, CollapsibleSidePaneGeometry,
+    CollapsibleSplitConfig, CollapsibleSplitGeometry, collapsible_side_pane_inner_key,
+    collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key,
+    compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
     step_tree_view_chevron_dirty,
 };
 pub use unbound_anim::{
@@ -6835,6 +6838,8 @@ pub(crate) struct ActiveContentAnimations {
     pub(crate) loading_scopes: Vec<u64>,
     pub(crate) tabs: Vec<u64>,
     pub(crate) nav_views: Vec<(u64, unbound_widgets::NavigationViewDesc)>,
+    pub(crate) collapsible_panes: Vec<u64>,
+    pub(crate) drawers: Vec<u64>,
     /// 本帧或最近一次步进后是否存在真正需要连续帧保活的内容动画（不含 `PendingDelay` 静默等待）。
     pub(crate) has_continuous: bool,
     /// 活跃加载门控中下一次离散阈值唤醒的精确剩余时长（绝不为 `Duration::ZERO`）。
@@ -6848,6 +6853,8 @@ impl ActiveContentAnimations {
         self.loading_scopes.clear();
         self.tabs.clear();
         self.nav_views.clear();
+        self.collapsible_panes.clear();
+        self.drawers.clear();
         self.has_continuous = false;
         self.loading_discrete_wake = None;
         self.ready_scroll_keys.clear();
@@ -14391,87 +14398,134 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 带平滑展开/折叠/入场过渡的受控可折叠分栏容器。
+    /// 查询由运行时自动托管的可折叠分栏或侧栏当前是否处于活跃过渡态。
     ///
-    /// - 收敛至 `0.0`（`!animator.should_mount_content()`）：延迟卸载第一个面板，仅挂载第二个面板占满全区；
-    /// - 收敛至 `1.0`（`!animator.is_animating() && progress >= 1.0 - 1e-5`）：无缝交还常规可拖拽
-    ///   [`Self::split_pane_with`]，几何 1:1 衔接、零像素跳变；
-    /// - 过渡期间（`0.0 < progress < 1.0` 或活跃过渡）：绕过 `SplitPane` 的 `min_first` / `min_ratio`
-    ///   双重钳制，使用外层裁切槽位（`target_extent * progress` + `NodeFlags::CLIP`）+ 内层固定目标尺寸
-    ///   （`Dim::px(target_extent)`）+ GPU 轴向位移 `-target_extent * (1.0 - progress)` + 轻度透明度过渡；
-    ///   主内容区按 Push 推挤，分隔条紧贴外层槽位边缘移动并保留命中热区以支持拖拽抢占。
+    /// 供外层列表/网格视图在侧栏推挤过渡期抑制 FLIP 重排或延迟调度缩略图（ADR-0128）。
+    #[must_use]
+    pub fn is_pane_transitioning(&self, key: u64) -> bool {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let store = self.widget_state.borrow();
+        store
+            .get::<CollapsiblePaneRuntimeState>(effective_key)
+            .is_some_and(CollapsiblePaneRuntimeState::is_transitioning)
+    }
+
+    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0128）。
+    ///
+    /// - 对称支持 [`unbound_widgets::SplitSide::First`]（左/上）与 [`unbound_widgets::SplitSide::Second`]
+    ///   （右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条零回流裁切展开）；
+    /// - 支持 `options.collapsed_extent == 0.0`（全收起延迟卸载）与 `> 0.0`（紧凑图标条平滑插值）；
+    /// - 由 `AppRuntime` 按 `MotionPolicy`（`MotionCategory::Movement`）自动每帧步进、遵循 ADR-0107
+    ///   精确收敛帧停表、配合 `ScopedFreeze` 后台切页自动吸附终态，并在指针拖拽分隔条时即时抢占。
     #[track_caller]
-    pub fn collapsible_split_pane_with(
+    #[expect(clippy::too_many_arguments)]
+    pub fn collapsible_split_pane(
         &mut self,
         key: u64,
         split_pane: unbound_widgets::SplitPane,
-        animator: &unbound_anim::CollapsiblePaneAnimator,
+        side: unbound_widgets::SplitSide,
+        open: bool,
+        options: CollapsiblePaneOptions,
         first: impl FnOnce(&mut Self),
         second: impl FnOnce(&mut Self),
     ) -> NodeId {
+        let (effective_key, clamped_desc, ratio) = self.resolve_split_pane_state(key, &split_pane);
+        let (animator, is_animating, immediate_cb) = {
+            let mut store = self.widget_state.borrow_mut();
+            let st = store.use_state_or_init::<CollapsiblePaneRuntimeState>(
+                effective_key,
+                CollapsiblePaneRuntimeState::default,
+            );
+            let cb = st.sync_declarative(open, &options, self.ctx.motion_policy);
+            (*st.animator(), st.is_transitioning(), cb)
+        };
+        if let Some((settled_open, cb)) = immediate_cb {
+            cb(settled_open);
+        }
+        if is_animating {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.collapsible_panes.contains(&effective_key) {
+                anims.collapsible_panes.push(effective_key);
+            }
+            anims.has_continuous = true;
+        }
+
         let is_horizontal = split_pane.desc.is_horizontal();
         let outer_desc = Self::build_split_pane_outer_desc(&split_pane.desc);
+        let config =
+            CollapsibleSplitConfig::new(side).with_collapsed_extent(options.collapsed_extent);
+        let geom = compute_collapsible_split_geometry(&clamped_desc, ratio, &animator, config);
 
-        if !animator.should_mount_content() {
+        if !geom.mount_collapsible {
             return self.container(key, outer_desc, |ui| {
-                let mut second_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
-                second_desc.min_width = Dim::px(0.0);
-                second_desc.min_height = Dim::px(0.0);
-                second_desc.flex_grow = 1.0;
-                second_desc.flex_shrink = 1.0;
-                second_desc.flex_basis = Dim::px(0.0);
-                ui.container(collapsible_split_second_key(key), second_desc, second);
+                let mut main_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+                main_desc.min_width = Dim::px(0.0);
+                main_desc.min_height = Dim::px(0.0);
+                main_desc.flex_grow = 1.0;
+                main_desc.flex_shrink = 1.0;
+                main_desc.flex_basis = Dim::px(0.0);
+                match side {
+                    unbound_widgets::SplitSide::First => {
+                        ui.container(collapsible_split_second_key(key), main_desc, second);
+                    }
+                    unbound_widgets::SplitSide::Second => {
+                        ui.container(collapsible_split_first_key(key), main_desc, first);
+                    }
+                }
             });
         }
 
-        if !animator.is_animating() && animator.progress() >= 1.0 - 1e-5 {
+        if !geom.transitioning && geom.progress >= 1.0 - 1e-5 {
             return self.split_pane_with(key, split_pane, first, second);
         }
 
-        let (effective_key, clamped_desc, ratio) = self.resolve_split_pane_state(key, &split_pane);
-
-        let geom = compute_collapsible_split_geometry(&clamped_desc, ratio, animator);
         let handle_size = split_pane.desc.handle_size;
+        let build_collapsible_slot =
+            |ui: &mut Self, slot_key: u64, content: Box<dyn FnOnce(&mut Self) + '_>| {
+                let mut slot_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+                slot_desc.min_width = Dim::px(0.0);
+                slot_desc.min_height = Dim::px(0.0);
+                slot_desc.flex_grow = 0.0;
+                slot_desc.flex_shrink = 0.0;
+                if is_horizontal {
+                    slot_desc = slot_desc
+                        .width(Dim::px(geom.slot_extent))
+                        .height(Dim::percent(100.0));
+                } else {
+                    slot_desc = slot_desc
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(geom.slot_extent));
+                }
+                ui.container(slot_key, slot_desc, |slot_ui| {
+                    let mut inner_desc = RawNodeDesc::container();
+                    inner_desc.flex_shrink = 0.0;
+                    if is_horizontal {
+                        inner_desc = inner_desc
+                            .width(Dim::px(geom.target_extent))
+                            .height(Dim::percent(100.0))
+                            .transform([1.0, 0.0, 0.0, 1.0, geom.inner_axial_offset, 0.0]);
+                        inner_desc.min_width = Dim::px(geom.target_extent);
+                    } else {
+                        inner_desc = inner_desc
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(geom.target_extent))
+                            .transform([1.0, 0.0, 0.0, 1.0, 0.0, geom.inner_axial_offset]);
+                        inner_desc.min_height = Dim::px(geom.target_extent);
+                    }
+                    slot_ui.container_with_opacity(
+                        collapsible_split_inner_key(key),
+                        inner_desc,
+                        geom.pane_opacity,
+                        content,
+                    );
+                });
+            };
 
         let node = self.container(key, outer_desc, |ui| {
-            let mut slot_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
-            slot_desc.min_width = Dim::px(0.0);
-            slot_desc.min_height = Dim::px(0.0);
-            slot_desc.flex_grow = 0.0;
-            slot_desc.flex_shrink = 0.0;
-            if is_horizontal {
-                slot_desc = slot_desc
-                    .width(Dim::px(geom.slot_extent))
-                    .height(Dim::percent(100.0));
-            } else {
-                slot_desc = slot_desc
-                    .width(Dim::percent(100.0))
-                    .height(Dim::px(geom.slot_extent));
-            }
-            ui.container(collapsible_split_first_key(key), slot_desc, |slot_ui| {
-                let mut inner_desc = RawNodeDesc::container();
-                inner_desc.flex_shrink = 0.0;
-                if is_horizontal {
-                    inner_desc = inner_desc
-                        .width(Dim::px(geom.target_extent))
-                        .height(Dim::percent(100.0))
-                        .transform([1.0, 0.0, 0.0, 1.0, geom.inner_axial_offset, 0.0]);
-                    inner_desc.min_width = Dim::px(geom.target_extent);
-                } else {
-                    inner_desc = inner_desc
-                        .width(Dim::percent(100.0))
-                        .height(Dim::px(geom.target_extent))
-                        .transform([1.0, 0.0, 0.0, 1.0, 0.0, geom.inner_axial_offset]);
-                    inner_desc.min_height = Dim::px(geom.target_extent);
-                }
-                slot_ui.container_with_opacity(
-                    collapsible_split_inner_key(key),
-                    inner_desc,
-                    geom.pane_opacity,
-                    first,
-                );
-            });
-
             let mut spacer_desc = RawNodeDesc::container();
             spacer_desc.flex_shrink = 0.0;
             if is_horizontal {
@@ -14479,15 +14533,26 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 spacer_desc = spacer_desc.height(Dim::px(handle_size));
             }
-            ui.container(collapsible_split_spacer_key(key), spacer_desc, |_| {});
 
-            let mut second_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
-            second_desc.min_width = Dim::px(0.0);
-            second_desc.min_height = Dim::px(0.0);
-            second_desc.flex_grow = 1.0;
-            second_desc.flex_shrink = 1.0;
-            second_desc.flex_basis = Dim::px(0.0);
-            ui.container(collapsible_split_second_key(key), second_desc, second);
+            let mut main_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            main_desc.min_width = Dim::px(0.0);
+            main_desc.min_height = Dim::px(0.0);
+            main_desc.flex_grow = 1.0;
+            main_desc.flex_shrink = 1.0;
+            main_desc.flex_basis = Dim::px(0.0);
+
+            match side {
+                unbound_widgets::SplitSide::First => {
+                    build_collapsible_slot(ui, collapsible_split_first_key(key), Box::new(first));
+                    ui.container(collapsible_split_spacer_key(key), spacer_desc, |_| {});
+                    ui.container(collapsible_split_second_key(key), main_desc, second);
+                }
+                unbound_widgets::SplitSide::Second => {
+                    ui.container(collapsible_split_first_key(key), main_desc, first);
+                    ui.container(collapsible_split_spacer_key(key), spacer_desc, |_| {});
+                    build_collapsible_slot(ui, collapsible_split_second_key(key), Box::new(second));
+                }
+            }
         });
 
         self.pending.push(PendingWidget {
@@ -14497,6 +14562,268 @@ impl<'a> ViewBuilder<'a> {
             z_base: self.z_base,
         });
         node
+    }
+
+    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0128）。
+    ///
+    /// 复用 [`CollapsiblePaneRuntimeState`] 与 `AppRuntime` 全自动步进、ADR-0107 保活停表及
+    /// `ScopedFreeze` 后台自动吸附终态，支持四边方向（`Left`/`Right`/`Top`/`Bottom`）与
+    /// `collapsed_extent > 0.0` 紧凑图标条平滑展开/折叠。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn collapsible_side_pane(
+        &mut self,
+        key: u64,
+        side: unbound_widgets::DrawerSide,
+        open: bool,
+        target_extent: f32,
+        mode: CollapsiblePaneMode,
+        options: CollapsiblePaneOptions,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let (animator, is_animating, immediate_cb) = {
+            let mut store = self.widget_state.borrow_mut();
+            let st = store.use_state_or_init::<CollapsiblePaneRuntimeState>(
+                effective_key,
+                CollapsiblePaneRuntimeState::default,
+            );
+            let cb = st.sync_declarative(open, &options, self.ctx.motion_policy);
+            (*st.animator(), st.is_transitioning(), cb)
+        };
+        if let Some((settled_open, cb)) = immediate_cb {
+            cb(settled_open);
+        }
+        if is_animating {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.collapsible_panes.contains(&effective_key) {
+                anims.collapsible_panes.push(effective_key);
+            }
+            anims.has_continuous = true;
+        }
+
+        let geom = compute_collapsible_side_pane_geometry(
+            side,
+            target_extent,
+            options.collapsed_extent,
+            &animator,
+        );
+        let is_horizontal = matches!(
+            side,
+            unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Right
+        );
+
+        if !geom.mount_content {
+            let mut empty_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            empty_desc.flex_grow = 0.0;
+            empty_desc.flex_shrink = 0.0;
+            if mode == CollapsiblePaneMode::Overlay {
+                empty_desc = empty_desc.absolute().size(0.0, 0.0);
+            } else if is_horizontal {
+                empty_desc = empty_desc.width(Dim::px(0.0)).height(Dim::percent(100.0));
+            } else {
+                empty_desc = empty_desc.width(Dim::percent(100.0)).height(Dim::px(0.0));
+            }
+            return self.container(key, empty_desc, |_| {});
+        }
+
+        let mut slot_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+        slot_desc.min_width = Dim::px(0.0);
+        slot_desc.min_height = Dim::px(0.0);
+        slot_desc.flex_grow = 0.0;
+        slot_desc.flex_shrink = 0.0;
+        if is_horizontal {
+            slot_desc = slot_desc
+                .width(Dim::px(geom.slot_extent))
+                .height(Dim::percent(100.0));
+        } else {
+            slot_desc = slot_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::px(geom.slot_extent));
+        }
+
+        let mut inner_desc = RawNodeDesc::container();
+        inner_desc.flex_shrink = 0.0;
+        if is_horizontal {
+            inner_desc = inner_desc
+                .width(Dim::px(geom.target_extent))
+                .height(Dim::percent(100.0))
+                .transform([1.0, 0.0, 0.0, 1.0, geom.inner_axial_offset, 0.0]);
+            inner_desc.min_width = Dim::px(geom.target_extent);
+        } else {
+            inner_desc = inner_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::px(geom.target_extent))
+                .transform([1.0, 0.0, 0.0, 1.0, 0.0, geom.inner_axial_offset]);
+            inner_desc.min_height = Dim::px(geom.target_extent);
+        }
+
+        match mode {
+            CollapsiblePaneMode::Push => self.container(key, slot_desc, |slot_ui| {
+                slot_ui.container_with_opacity(
+                    collapsible_side_pane_inner_key(key),
+                    inner_desc,
+                    geom.pane_opacity,
+                    content,
+                );
+            }),
+            CollapsiblePaneMode::Overlay => {
+                let justify = match side {
+                    unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Top => {
+                        unbound_abi::Justify::FlexStart
+                    }
+                    unbound_widgets::DrawerSide::Right | unbound_widgets::DrawerSide::Bottom => {
+                        unbound_abi::Justify::FlexEnd
+                    }
+                };
+                let mut wrapper_desc = RawNodeDesc::container()
+                    .absolute()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0))
+                    .justify(justify);
+                wrapper_desc = if is_horizontal {
+                    wrapper_desc.row()
+                } else {
+                    wrapper_desc.column()
+                };
+                self.container(key, wrapper_desc, |wrap_ui| {
+                    wrap_ui.container(collapsible_side_pane_slot_key(key), slot_desc, |slot_ui| {
+                        slot_ui.container_with_opacity(
+                            collapsible_side_pane_inner_key(key),
+                            inner_desc,
+                            geom.pane_opacity,
+                            content,
+                        );
+                    });
+                })
+            }
+        }
+    }
+
+    /// 声明由运行时自动托管 [`unbound_widgets::DrawerState`] 并消费 [`unbound_anim::MotionPolicy`]
+    /// 的边缘滑出抽屉容器（支持四边方向、`reduced_motion` 0ms 瞬切、倍速响应与 `ScopedFreeze` 自动吸附）。
+    #[track_caller]
+    pub fn drawer(
+        &mut self,
+        key: u64,
+        side: unbound_widgets::DrawerSide,
+        size: f32,
+        open: bool,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let (openness, is_animating) = {
+            let mut store = self.widget_state.borrow_mut();
+            let st = store.use_state_or_init::<unbound_widgets::DrawerState>(effective_key, || {
+                unbound_widgets::DrawerState::new(open)
+            });
+            st.set_open(open);
+            if st.is_animating()
+                && self
+                    .ctx
+                    .motion_policy
+                    .should_snap_for(unbound_anim::MotionCategory::Movement, false)
+            {
+                st.snap_to(open);
+            }
+            (st.openness(), st.is_animating())
+        };
+        if is_animating {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.drawers.contains(&effective_key) {
+                anims.drawers.push(effective_key);
+            }
+            anims.has_continuous = true;
+        }
+
+        let target_extent = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            0.0
+        };
+        let slot_extent = (target_extent * openness).clamp(0.0, target_extent);
+        let is_horizontal = matches!(
+            side,
+            unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Right
+        );
+
+        if openness <= 0.001 && !is_animating {
+            let empty_desc = RawNodeDesc::container()
+                .absolute()
+                .size(0.0, 0.0)
+                .flags(NodeFlags::CLIP);
+            return self.container(key, empty_desc, |_| {});
+        }
+
+        let justify = match side {
+            unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Top => {
+                unbound_abi::Justify::FlexStart
+            }
+            unbound_widgets::DrawerSide::Right | unbound_widgets::DrawerSide::Bottom => {
+                unbound_abi::Justify::FlexEnd
+            }
+        };
+        let mut wrapper_desc = RawNodeDesc::container()
+            .absolute()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .justify(justify);
+        wrapper_desc = if is_horizontal {
+            wrapper_desc.row()
+        } else {
+            wrapper_desc.column()
+        };
+
+        let mut slot_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+        slot_desc.min_width = Dim::px(0.0);
+        slot_desc.min_height = Dim::px(0.0);
+        slot_desc.flex_grow = 0.0;
+        slot_desc.flex_shrink = 0.0;
+        if is_horizontal {
+            slot_desc = slot_desc
+                .width(Dim::px(slot_extent))
+                .height(Dim::percent(100.0));
+        } else {
+            slot_desc = slot_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::px(slot_extent));
+        }
+
+        let inner_offset = match side {
+            unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Top => {
+                -(target_extent - slot_extent)
+            }
+            unbound_widgets::DrawerSide::Right | unbound_widgets::DrawerSide::Bottom => 0.0,
+        };
+        let mut inner_desc = RawNodeDesc::container();
+        inner_desc.flex_shrink = 0.0;
+        if is_horizontal {
+            inner_desc = inner_desc
+                .width(Dim::px(target_extent))
+                .height(Dim::percent(100.0))
+                .transform([1.0, 0.0, 0.0, 1.0, inner_offset, 0.0]);
+            inner_desc.min_width = Dim::px(target_extent);
+        } else {
+            inner_desc = inner_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::px(target_extent))
+                .transform([1.0, 0.0, 0.0, 1.0, 0.0, inner_offset]);
+            inner_desc.min_height = Dim::px(target_extent);
+        }
+
+        self.container(key, wrapper_desc, |wrap_ui| {
+            wrap_ui.container(collapsible_side_pane_slot_key(key), slot_desc, |slot_ui| {
+                slot_ui.container(collapsible_side_pane_inner_key(key), inner_desc, build);
+            });
+        })
     }
 
     /// 放置自动换行段落。其跨越容器宽度，测量高度来自 [`TextEngine::wrap`]。
@@ -19338,6 +19665,33 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn has_active_layout_transitions(&self) -> bool {
         self.layout_transitions.has_active_animations()
+    }
+
+    /// 查询由运行时托管的可折叠分栏或侧栏当前是否处于活跃过渡态。
+    #[must_use]
+    pub fn is_pane_transitioning(&self, key: u64) -> bool {
+        let store = self.widget_state.borrow();
+        store
+            .get::<CollapsiblePaneRuntimeState>(key)
+            .is_some_and(CollapsiblePaneRuntimeState::is_transitioning)
+    }
+
+    /// 查询由运行时托管的可折叠面板当前归一化展开进度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn collapsible_pane_progress(&self, key: u64) -> Option<f32> {
+        let store = self.widget_state.borrow();
+        store
+            .get::<CollapsiblePaneRuntimeState>(key)
+            .map(CollapsiblePaneRuntimeState::progress)
+    }
+
+    /// 查询由运行时托管的 [`unbound_widgets::DrawerState`] 当前展开度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn drawer_openness(&self, key: u64) -> Option<f32> {
+        let store = self.widget_state.borrow();
+        store
+            .get::<unbound_widgets::DrawerState>(key)
+            .map(unbound_widgets::DrawerState::openness)
     }
 
     /// 返回指定 FLIP 作用域当前活跃重排/入场条目数。
@@ -24433,13 +24787,15 @@ impl<A: Application> AppRuntime<A> {
         }
         if step > 0.0 {
             let policy = self.ctx.motion_policy;
-            let (content_hosts, loading_scopes, tabs_keys, nav_views) = {
+            let (content_hosts, loading_scopes, tabs_keys, nav_views, collapsible_panes, drawers) = {
                 let anims = self.active_content_animations.borrow();
                 (
                     anims.content_hosts.clone(),
                     anims.loading_scopes.clone(),
                     anims.tabs.clone(),
                     anims.nav_views.clone(),
+                    anims.collapsible_panes.clone(),
+                    anims.drawers.clone(),
                 )
             };
             let mut paint_changed = false;
@@ -24450,10 +24806,16 @@ impl<A: Application> AppRuntime<A> {
             let mut next_loading_scopes = Vec::with_capacity(loading_scopes.len());
             let mut next_tabs = Vec::with_capacity(tabs_keys.len());
             let mut next_nav_views = Vec::with_capacity(nav_views.len());
+            let mut next_collapsible_panes = Vec::with_capacity(collapsible_panes.len());
+            let mut next_drawers = Vec::with_capacity(drawers.len());
+            let mut pane_settled_callbacks: Vec<(bool, CollapsiblePaneSettledCallback)> =
+                Vec::new();
             if !content_hosts.is_empty()
                 || !loading_scopes.is_empty()
                 || !tabs_keys.is_empty()
                 || !nav_views.is_empty()
+                || !collapsible_panes.is_empty()
+                || !drawers.is_empty()
             {
                 let mut store = self.widget_state.borrow_mut();
                 for key in content_hosts {
@@ -24521,6 +24883,49 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
+                for key in collapsible_panes {
+                    let is_frozen = store.is_key_frozen(key);
+                    if let Some(st) = store.get_mut::<CollapsiblePaneRuntimeState>(key) {
+                        if is_frozen {
+                            let _ = st.snap_to_target();
+                            continue;
+                        }
+                        let outcome = st.step(step, policy);
+                        if outcome.changed {
+                            layout_changed = true;
+                            paint_changed = true;
+                        }
+                        if outcome.still_animating {
+                            still_continuous = true;
+                            next_collapsible_panes.push(key);
+                        }
+                        if let Some((target_open, Some(cb))) = outcome.settled {
+                            pane_settled_callbacks.push((target_open, cb));
+                        }
+                    }
+                }
+                for key in drawers {
+                    let is_frozen = store.is_key_frozen(key);
+                    if let Some(st) = store.get_mut::<unbound_widgets::DrawerState>(key) {
+                        if is_frozen {
+                            st.snap_to(st.target() >= 0.5);
+                            continue;
+                        }
+                        let changed = st.step_with_policy(step, policy);
+                        let still_anim = st.is_animating();
+                        if changed || still_anim {
+                            layout_changed = true;
+                            paint_changed = true;
+                        }
+                        if still_anim {
+                            still_continuous = true;
+                            next_drawers.push(key);
+                        }
+                    }
+                }
+            }
+            for (target_open, cb) in pane_settled_callbacks {
+                cb(target_open);
             }
             {
                 let mut anims = self.active_content_animations.borrow_mut();
@@ -24528,6 +24933,8 @@ impl<A: Application> AppRuntime<A> {
                 anims.loading_scopes = next_loading_scopes;
                 anims.tabs = next_tabs;
                 anims.nav_views = next_nav_views;
+                anims.collapsible_panes = next_collapsible_panes;
+                anims.drawers = next_drawers;
                 anims.has_continuous = still_continuous;
                 anims.loading_discrete_wake =
                     next_discrete_wake_ms.map(|ms| Duration::from_millis(u64::from(ms.max(1))));
@@ -29496,7 +29903,7 @@ impl<A: Application> AppRuntime<A> {
                 };
                 self.last_pointer_down_target = target;
                 self.last_pointer_down_path = down_path;
-                let flags = match target {
+                let mut flags = match target {
                     Some(node) => {
                         let (dirty, stopped_at) =
                             self.dispatch_bubbling_inner("PointerDown", node, |ancestor| {
@@ -29519,9 +29926,22 @@ impl<A: Application> AppRuntime<A> {
                 };
                 if button == PointerButton::Left {
                     // 若按下命中了分隔条热区或子占位节点（如 `spacer_key`），记录挂载的 `SplitPane` 控件键，
-                    // 确保后续不冒泡的 `DragStart` / `Drag` / `Up` 稳定路由到该分栏控件。
+                    // 确保后续不冒泡的 `DragStart` / `Drag` / `Up` 稳定路由到该分栏控件；
+                    // 若该分栏正处于可折叠面板过渡期，由运行时就地抢占并立即吸附至展开终态（ADR-0128）。
                     self.active_split_drag =
                         self.find_dragging_split_pane(&self.last_pointer_down_path);
+                    if let Some(split_key) = self.active_split_drag {
+                        let preempted = {
+                            let mut store = self.widget_state.borrow_mut();
+                            store
+                                .get_mut::<CollapsiblePaneRuntimeState>(split_key)
+                                .is_some_and(CollapsiblePaneRuntimeState::preempt_to_expanded)
+                        };
+                        if preempted {
+                            self.force_rebuild = true;
+                            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                        }
+                    }
                 }
                 flags
             }

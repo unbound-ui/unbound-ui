@@ -284,11 +284,13 @@ pub use unbound_app::{
     clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use unbound_app::{
-    CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
+    CollapsiblePaneAnimator, CollapsiblePaneMode, CollapsiblePaneOptions,
+    CollapsiblePaneRuntimeState, CollapsiblePaneSettledCallback, CollapsiblePaneStepOutcome,
+    CollapsiblePaneTransition, CollapsibleSidePaneGeometry, CollapsibleSplitConfig,
+    CollapsibleSplitGeometry, collapsible_side_pane_inner_key, collapsible_side_pane_slot_key,
     collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
-    collapsible_split_spacer_key, compute_collapsible_split_geometry,
-    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
-    step_tree_view_chevron_dirty,
+    collapsible_split_spacer_key, compute_collapsible_side_pane_geometry,
+    compute_collapsible_split_geometry, step_tree_view_chevron_dirty,
 };
 pub use unbound_app::{
     ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
@@ -470,7 +472,12 @@ mod reexport_tests {
         assert!(animator.should_mount_content());
         let desc =
             unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(0.0, 0.0, 1000.0, 600.0));
-        let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
+        let geom = super::compute_collapsible_split_geometry(
+            &desc,
+            0.3,
+            &animator,
+            super::CollapsibleSplitConfig::default(),
+        );
         assert!(geom.mount_first);
         assert!(geom.transitioning);
     }

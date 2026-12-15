@@ -9,9 +9,12 @@ pub use crate::appearance::{
 };
 pub use crate::backdrop::{MICA_READY_EVENT_ID, MicaBackdrop, is_mica_ready_event};
 pub use crate::collapsible_split_pane::{
-    CollapsibleSplitGeometry, collapsible_split_first_key, collapsible_split_inner_key,
-    collapsible_split_second_key, collapsible_split_spacer_key, compute_collapsible_split_geometry,
-    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    CollapsiblePaneMode, CollapsiblePaneOptions, CollapsiblePaneRuntimeState,
+    CollapsiblePaneSettledCallback, CollapsiblePaneStepOutcome, CollapsibleSidePaneGeometry,
+    CollapsibleSplitConfig, CollapsibleSplitGeometry, collapsible_side_pane_inner_key,
+    collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key,
+    compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
     step_tree_view_chevron_dirty,
 };
 pub use crate::floating_host::{
