@@ -437,6 +437,8 @@ pub struct AcquiredImage {
     pub available: vk::Semaphore,
     /// 该交换链图像是否支持 `TRANSFER_SRC`（如 Wayland / WSLg 不支持时为 `false`，Inspect 走离屏镜像兜底）。
     pub supports_transfer_src: bool,
+    /// 交换链实际协商生效的透明合成模式（用于透明窗口条件化启用 sRGB-Premul Resolve Pass）。
+    pub composite_alpha: CompositeAlphaMode,
     /// 该图像的渲染提交完成后必须触发的信号量。
     ///
     /// 每张交换链图像独占一个“渲染完成”信号量。不能复用单个全局信号量：
@@ -1265,6 +1267,7 @@ impl Swapchain {
                         image: self.images[index as usize],
                         format: self.format,
                         supports_transfer_src: self.supports_transfer_src,
+                        composite_alpha: self.composite_alpha,
                         render_finished: self.render_finished_semaphores[slot],
                     },
                     suboptimal,

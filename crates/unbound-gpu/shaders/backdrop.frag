@@ -176,7 +176,9 @@ void main() {
     // 压在实底内容上（bg_cov == 1）保持 `effective_alpha = 1.0`；压在透明后景穿透区
     // （bg_cov -> 0）输出半透明预乘 `(final_linear * effective_alpha * cov, effective_alpha * cov)`，
     // 既彻底消除未模糊 `SHARP_DST` 透射，又保留 DWM 云母通透感与圆角几何 AA。
-    float translucent_alpha = clamp(tint_op + lum_op * 0.25, 0.58, 0.84);
+    // 按 tint 亮度明暗分流：深色严格锁定 0.58..0.84（ADR-0127 零回归），浅色下限放宽至 0.44 防洗白。
+    float min_translucent_alpha = (luma(tint_srgb) > 0.5) ? 0.44 : 0.58;
+    float translucent_alpha = clamp(tint_op + lum_op * 0.25, min_translucent_alpha, 0.84);
     float effective_alpha = mix(translucent_alpha, 1.0, bg_cov);
     float out_alpha = effective_alpha * eff_cov;
     out_color = vec4(srgb_to_linear(final_srgb) * out_alpha, out_alpha);
