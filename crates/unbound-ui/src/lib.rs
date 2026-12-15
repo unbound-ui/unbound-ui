@@ -240,7 +240,7 @@ pub use unbound_widgets::{
 pub use unbound_world::NodeDebugMeta;
 
 #[cfg(feature = "updater")]
-pub use unbound_updater;
+pub use unbound_updater_ui as unbound_updater;
 
 pub use json_ui_state_store::JsonUiStateStore;
 pub use unbound_app::avoidance_session::{

@@ -50,5 +50,5 @@ commit.max_header = 100
 commit.types = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
 commit.scopes = ["*"]
 prepush.commands = ["just gate-lang", "just check"]
-test_layout.forbid_scattered_dirs = ["crates/unbound-app/tests", "crates/unbound-gpu/tests", "crates/unbound-devtools/tests", "crates/unbound-ui/tests", "crates/unbound-input/tests", "crates/unbound-webview/tests", "crates/unbound-anim/tests", "crates/unbound-updater/tests", "crates/unbound-settings/tests"]
+test_layout.forbid_scattered_dirs = ["crates/unbound-app/tests", "crates/unbound-gpu/tests", "crates/unbound-devtools/tests", "crates/unbound-ui/tests", "crates/unbound-input/tests", "crates/unbound-webview/tests", "crates/unbound-anim/tests", "crates/unbound-updater-ui/tests", "crates/unbound-settings/tests"]
 test_layout.allowed_top_level_files = ["main.rs", "integration.rs", "common.rs", "vulkan_probe.rs"]

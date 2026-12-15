@@ -15,13 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use pengj_updater::{PackManifestOptions, pack_manifest};
 use unbound_settings::{
     MirrorProbeStatus, MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode,
     ProxyMode as SettingsProxyMode, SettingsEvent, SettingsState, UpdateChannel,
     UpdateInstallCapability, UpdatePhaseState,
 };
-use unbound_updater::{
+use unbound_updater_core::{PackManifestOptions, pack_manifest};
+use unbound_updater_core::{PackManifestOptions, pack_manifest};
+use unbound_updater_ui::{
     AppUpdaterConfig, AppUpdaterRuntime, ArtifactFetcher, BridgeEventOutcome, BridgeHostAction,
     DetectedSystemProxy, DownloadChunkCallback, ExternalUpdaterLaunchPlan, HttpDownloadResponse,
     InstallCapability, MirrorLatencyBand, MirrorProbeResult, ProcessLauncher, SharedNetworkProfile,
@@ -274,9 +275,9 @@ fn build_v1_to_v2_fixture(
         compression: String::from("none"),
         out_dir: out_dir.clone(),
         out_manifest: out_dir.join("update-manifest-linux-x64.json"),
-        full_package: Some(pengj_updater::FullPackage {
+        full_package: Some(unbound_updater_core::FullPackage {
             url: format!("{base_url}/demo-linux-x64.tar.gz"),
-            sha256: pengj_updater::sha256_hex(b"full-pkg"),
+            sha256: unbound_updater_core::sha256_hex(b"full-pkg"),
             size: 4096,
             compression: String::from("tar.gz"),
         }),
@@ -1080,12 +1081,12 @@ fn default_updater_backend_forwards_probe_origin_url_to_http_client() {
     });
 
     let mut profile = SharedNetworkProfile::default();
-    profile.proxy.mode = unbound_updater::ProxyMode::Direct;
+    profile.proxy.mode = unbound_updater_ui::ProxyMode::Direct;
     let rule = UrlMirrorRule {
         id: String::from("default-backend-probe"),
         name: String::from("Default Backend Probe"),
         enabled: true,
-        mode: unbound_updater::MirrorRuleMode::HostReplace,
+        mode: unbound_updater_ui::MirrorRuleMode::HostReplace,
         match_patterns: vec![String::from("origin.invalid")],
         target: format!("http://{addr}"),
         priority: 10,
@@ -1095,7 +1096,7 @@ fn default_updater_backend_forwards_probe_origin_url_to_http_client() {
         builtin: false,
     };
 
-    let backend = unbound_updater::DefaultUpdaterBackend;
+    let backend = unbound_updater_ui::DefaultUpdaterBackend;
     let res = backend.probe_mirror_with_origin(
         &profile,
         "unbound-updater-test/0.1",
@@ -1118,8 +1119,8 @@ fn default_updater_backend_forwards_probe_origin_url_to_http_client() {
 
 #[test]
 fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete() {
-    use unbound_updater::network::{MirrorRuleMode, MirrorRuleValidationCode};
-    use unbound_updater::runtime::MirrorRulePatch;
+    use unbound_updater_ui::network::{MirrorRuleMode, MirrorRuleValidationCode};
+    use unbound_updater_ui::runtime::MirrorRulePatch;
 
     let tmp = TempDir::new("mirror-presets-bridge");
     let app_dir = tmp.path().join("app");

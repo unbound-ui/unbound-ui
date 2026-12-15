@@ -16,9 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pengj_updater::ManifestSignatureVerifier;
+use unbound_updater_core::ManifestSignatureVerifier;
 
-use crate::signature::Ed25519ManifestVerifier;
 use unbound_settings::{
     MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode as SettingsMirrorRoutingMode,
     MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
@@ -27,27 +26,31 @@ use unbound_settings::{
     UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
     UpdateSettingsState, UpdateVerificationLevel, apply_event,
 };
+use unbound_updater::signature::Ed25519ManifestVerifier;
+use unbound_updater::signature::Ed25519ManifestVerifier;
 
-use crate::engine::{
+use unbound_updater::engine::{
     ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
     MAX_CONCURRENT_FILES, MirrorArtifactFetcher, UpdateCheckSummary, UpdateCoordinator,
     UpdateDeltaMetrics, UpdateDownloadLinks,
 };
-use crate::error::{UpdaterError, UpdaterResult};
-use crate::handoff::{
+use unbound_updater::error::{UpdaterError, UpdaterResult};
+use unbound_updater::handoff::{
     ExternalUpdaterLaunchPlan, InstallCapability, ProcessLauncher, SystemProcessLauncher,
     cleanup_legacy_updater_artifacts, detect_install_capability,
 };
-use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
-use crate::network::{
+use unbound_updater::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
+use unbound_updater::network::{
     DEFAULT_DOWNLOAD_CONNECTIONS, DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS,
     ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
     MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, MirrorRuleValidationCode,
     MirrorRuleValidationError, MirrorRuleValidationField, MirrorSourcePreset, NetworkProfileMode,
     NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
-    detect_system_proxy, shared_mirror_race_cache,
+    detect_system_proxy, format_detected_system_proxy, shared_mirror_race_cache,
 };
-use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
+use unbound_updater::progress::{
+    ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot,
+};
 
 /// 默认只读受管安装目录的外部更新提示文案。
 pub const DEFAULT_MANAGED_READONLY_HINT: &str =
@@ -958,8 +961,9 @@ impl AppUpdaterRuntime {
             .install_capability_override
             .unwrap_or_else(|| detect_install_capability(&app_dir));
 
-        let shared_profile_path =
-            crate::network::resolve_shared_profile_path(config.network_namespace.as_deref());
+        let shared_profile_path = unbound_updater::network::resolve_shared_profile_path(
+            config.network_namespace.as_deref(),
+        );
         let mut store = NetworkProfileStore::new(
             shared_profile_path,
             config.app_network_profile_path.clone(),
@@ -2678,30 +2682,6 @@ fn apply_probe_overrides(
             rule.probe_status = status.clone();
         }
     }
-}
-
-/// 将探测到的系统代理与 PAC 自动配置脚本格式化为面向用户的英文摘要。
-#[must_use]
-pub fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
-    let mut parts = Vec::new();
-    if let Some(ref p) = detected.https_proxy {
-        parts.push(format!("HTTPS={p}"));
-    }
-    if let Some(ref p) = detected.http_proxy {
-        parts.push(format!("HTTP={p}"));
-    }
-    if let Some(ref p) = detected.all_proxy {
-        parts.push(format!("ALL={p}"));
-    }
-    if let Some(ref pac) = detected.auto_config_url {
-        parts.push(format!(
-            "PAC={pac} (PAC scripts are not evaluated automatically; configure a manual proxy if requests fail)"
-        ));
-    }
-    if parts.is_empty() {
-        return String::from("Direct (no system proxy detected)");
-    }
-    parts.join(", ")
 }
 
 #[cfg(test)]
