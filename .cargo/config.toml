@@ -6,6 +6,14 @@
 # 项目特有的 [alias]、rustflags、target 配置请写在受管区域外部
 # 模板更新时仅替换上方 PENGJ_TEMPLATE 区域，本区域内容 100% 保留
 
+# 跳过在 rlib/rmeta 中重复嵌入完整元数据（nightly 特性，降低磁盘 I/O 与编译产物膨胀）
+[unstable]
+embed-metadata = false
+
+# 启用 rustc 并行前端（4 线程）；使用 cfg(all()) 与平台特定 rustflags 自动拼接，不覆盖 Windows/Linux 链接器参数
+[target.'cfg(all())']
+rustflags = ["-Z", "threads=4"]
+
 # Windows rust-lld 链接大型测试二进制时默认 4KiB PDB 页大小上限为 4GiB，调大至 16KiB 以支持 16GiB PDB
 [target.'cfg(all(target_os = "windows", target_env = "msvc"))']
 rustflags = ["-C", "link-arg=/pdbpagesize:16384"]

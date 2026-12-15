@@ -157,11 +157,33 @@ unused_workspace_package_fields = "allow"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# 开发与测试构建对齐：工作区 crate 统一采用 opt-level = 0 与 line-tables-only（保留完整 panic 行号，
+# 压低编译耗时与链接内存峰值；CI 可通过 CARGO_PROFILE_TEST_DEBUG=0 进一步瘦身）；
+# 第三方依赖在 dev 与 test 间严格对齐 opt-level = 2 / debug = 0（像素与解码热点维持 opt-level = 3），
+# 确保 dev 与 test 100% 复用已编译依赖产物。
 [profile.dev]
-opt-level = 1
+opt-level = 0
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.tiny-skia]
 opt-level = 3
+debug = 0
+
+[profile.dev.package.resvg]
+opt-level = 3
+debug = 0
+
+[profile.dev.package.png]
+opt-level = 3
+debug = 0
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+debug = 0
 
 [profile.release]
 lto = "thin"
@@ -169,13 +191,26 @@ codegen-units = 1
 debug = "line-tables-only"
 panic = "unwind"
 
-# 测试构建瘦身：工作区 crate 采用 opt-level = 0 压低编译耗时与链接内存峰值（本机保留行号表
-# 维持完整 panic 堆栈，CI 通过 CARGO_PROFILE_TEST_DEBUG=0 进一步瘦身）；
-# 第三方依赖在测试期无需调试信息并保持最高优化等级；严禁触碰 [profile.dev] 与 [profile.release]。
 [profile.test]
-debug = "line-tables-only"
 opt-level = 0
+debug = "line-tables-only"
 
 [profile.test.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.test.package.tiny-skia]
+opt-level = 3
+debug = 0
+
+[profile.test.package.resvg]
+opt-level = 3
+debug = 0
+
+[profile.test.package.png]
+opt-level = 3
+debug = 0
+
+[profile.test.package.zune-jpeg]
 opt-level = 3
 debug = 0

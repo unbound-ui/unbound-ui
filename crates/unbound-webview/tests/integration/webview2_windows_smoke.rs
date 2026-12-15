@@ -3,8 +3,6 @@
 //!
 //! 仅在 `windows` 平台且启用 `webview2` feature 时编译执行。
 
-#![cfg(all(target_os = "windows", feature = "webview2"))]
-
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
