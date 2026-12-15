@@ -20,7 +20,7 @@ use super::module::BuiltinSettingsModule;
 pub const MAX_RECENT_ACCENT_COLORS: usize = 6;
 
 /// 默认界面语言 BCP-47 标签。
-pub const DEFAULT_LOCALE_TAG: &str = "en-US";
+pub const DEFAULT_LOCALE_TAG: &str = unbound_app::i18n::AUTO_LOCALE_TAG;
 
 /// 当系统未上报强调色时的默认回退强调色（Windows 11 标准蓝 `#0078D4`）。
 pub const DEFAULT_FALLBACK_ACCENT_RGB: u32 = 0x00_78D4;
@@ -290,7 +290,7 @@ impl DisplaySettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LanguageSettings {
-    /// 当前选中的 BCP-47 语言标签（默认 `"en-US"`）。
+    /// 当前选中的语言标签（默认 `"auto"` 跟随系统，或标准 BCP-47 标签如 `"en-US"`、`"zh-CN"`）。
     pub locale_tag: String,
 }
 

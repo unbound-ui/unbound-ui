@@ -51,9 +51,10 @@ fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     }
 
     let locales = registry.locales();
-    assert_eq!(locales.len(), 2);
-    assert_eq!(locales[0].tag, "en-US");
-    assert_eq!(locales[1].tag, "zh-CN");
+    assert_eq!(locales.len(), 3);
+    assert_eq!(locales[0].tag, unbound_app::i18n::AUTO_LOCALE_TAG);
+    assert_eq!(locales[1].tag, "en-US");
+    assert_eq!(locales[2].tag, "zh-CN");
 }
 
 #[test]
@@ -317,9 +318,43 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     assert_eq!(state.language.locale_tag, "zh-CN");
     assert_eq!(state.motion, MotionSettings::default());
 
-    // 全量重置恢复出厂默认。
+    // 切回跟随系统（"auto"）必须原样透传保存。
+    apply_event(
+        &mut state,
+        &SettingsEvent::LocaleChanged(unbound_app::i18n::AUTO_LOCALE_TAG.to_owned()),
+    );
+    assert_eq!(
+        state.language.locale_tag,
+        unbound_app::i18n::AUTO_LOCALE_TAG
+    );
+
+    // 全量重置恢复出厂默认（语言默认为 "auto"）。
     apply_event(&mut state, &SettingsEvent::ResetRequested(None));
     assert_eq!(state, SettingsState::default());
+    assert_eq!(
+        state.language.locale_tag,
+        unbound_app::i18n::AUTO_LOCALE_TAG
+    );
+}
+
+#[test]
+fn language_settings_defaults_to_auto_with_follow_system_option_and_five_locale_strings() {
+    let default_lang = super::LanguageSettings::default();
+    assert_eq!(default_lang.locale_tag, unbound_app::i18n::AUTO_LOCALE_TAG);
+
+    let locales = LocaleOption::default_locales();
+    assert!(!locales.is_empty());
+    assert_eq!(locales[0].tag, unbound_app::i18n::AUTO_LOCALE_TAG);
+    assert!(!locales[0].native_name.is_empty());
+    assert_eq!(locales[0].english_name, "Follow System");
+
+    for locale in Locale::ALL {
+        let strings = SettingsStrings::for_locale(locale);
+        assert!(
+            !strings.language_follow_system.trim().is_empty(),
+            "language_follow_system must not be empty for {locale:?}"
+        );
+    }
 }
 
 #[test]

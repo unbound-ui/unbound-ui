@@ -406,6 +406,8 @@ pub struct SettingsStrings {
     // ── 语言模块选项标签 ──
     /// 显示语言标题。
     pub display_language_label: &'static str,
+    /// 语言下拉框首选项「跟随系统」本地化文案（对应 `AUTO_LOCALE_TAG`）。
+    pub language_follow_system: &'static str,
 
     // ── 外观动画折叠块选项标签 ──
     /// 动画折叠块标题。
@@ -901,6 +903,7 @@ impl SettingsStrings {
         font_scale_label: "Text scale",
 
         display_language_label: "Display language",
+        language_follow_system: "Follow system",
 
         animations_label: "Animations",
         animations_status_enabled: "Enabled",
@@ -1212,6 +1215,7 @@ impl SettingsStrings {
         font_scale_label: "文字缩放",
 
         display_language_label: "显示语言",
+        language_follow_system: "跟随系统",
 
         animations_label: "动画",
         animations_status_enabled: "已开启",
@@ -1523,6 +1527,7 @@ impl SettingsStrings {
         font_scale_label: "文字縮放",
 
         display_language_label: "顯示語言",
+        language_follow_system: "跟隨系統",
 
         animation_speed_label: "預設動畫速度",
         animations_label: "動畫",
@@ -1834,6 +1839,7 @@ impl SettingsStrings {
         font_scale_label: "文字スケール",
 
         display_language_label: "表示言語",
+        language_follow_system: "システムに従う",
 
         animation_speed_label: "既定のアニメーション速度",
         animations_label: "アニメーション",
@@ -2145,6 +2151,7 @@ impl SettingsStrings {
         font_scale_label: "텍스트 배율",
 
         display_language_label: "표시 언어",
+        language_follow_system: "시스템 설정 따름",
 
         animation_speed_label: "기본 애니메이션 속도",
         animations_label: "애니메이션",
@@ -2453,6 +2460,7 @@ mod tests {
                 s.background_mode_label,
                 s.ui_scale_label,
                 s.display_language_label,
+                s.language_follow_system,
                 s.animation_speed_label,
                 s.network_proxy_section,
                 s.network_mirrors_section,

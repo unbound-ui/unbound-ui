@@ -493,7 +493,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     state.zoom_step = nearest_zoom_step(scale);
     let _ = ctx.set_ui_scale(scale);
 
-    let parsed_locale = Locale::from_tag(&state.settings_state.language.locale_tag);
+    let parsed_locale = Locale::resolve_tag_or_system(&state.settings_state.language.locale_tag);
     state.set_locale(parsed_locale);
     ctx.set_locale_enum(parsed_locale);
 
@@ -562,7 +562,7 @@ pub fn apply_settings_event_to_showcase(
             let _ = ctx.set_ui_scale(scale);
         }
         SettingsEvent::LocaleChanged(tag) => {
-            let parsed = Locale::from_tag(tag);
+            let parsed = Locale::resolve_tag_or_system(tag);
             state.set_locale(parsed);
             ctx.set_locale_enum(parsed);
         }

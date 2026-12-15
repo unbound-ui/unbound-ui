@@ -6194,11 +6194,17 @@ fn render_language_module(
         let locales = registry.locales();
         let options: Vec<String> = locales
             .iter()
-            .map(|opt| format!("{} ({})", opt.native_name, opt.tag))
+            .map(|opt| {
+                if opt.tag.eq_ignore_ascii_case(unbound_app::i18n::AUTO_LOCALE_TAG) {
+                    strings.language_follow_system.to_owned()
+                } else {
+                    format!("{} ({})", opt.native_name, opt.tag)
+                }
+            })
             .collect();
         let selected = locales
             .iter()
-            .position(|opt| opt.tag == state.language.locale_tag)
+            .position(|opt| opt.tag.eq_ignore_ascii_case(&state.language.locale_tag))
             .unwrap_or(0);
         let tags: Vec<String> = locales.iter().map(|opt| opt.tag.clone()).collect();
         group.card_highlighted(
@@ -8829,7 +8835,18 @@ mod tests {
         );
         assert_eq!(
             SettingsActionDecoder::decode(
-                encode_action_key(KIND_LOCALE_SELECT, 1),
+                encode_action_key(KIND_LOCALE_SELECT, 0),
+                &state,
+                &mut view_state,
+                &registry,
+            ),
+            Some(SettingsEvent::LocaleChanged(
+                unbound_app::i18n::AUTO_LOCALE_TAG.to_owned()
+            ))
+        );
+        assert_eq!(
+            SettingsActionDecoder::decode(
+                encode_action_key(KIND_LOCALE_SELECT, 2),
                 &state,
                 &mut view_state,
                 &registry,
