@@ -213,6 +213,32 @@ pub struct DevToolsStrings {
     pub menu_copy_display_name: &'static str,
     /// Elements 右键菜单：定位当前节点到 Frame 面板。
     pub menu_locate_in_frame: &'static str,
+    /// VRAM 右键菜单：复制资源名称。
+    pub menu_vram_copy_name: &'static str,
+    /// VRAM 右键菜单：复制属性摘要。
+    pub menu_vram_copy_props: &'static str,
+    /// VRAM 右键菜单：复制显存摘要 (Markdown)。
+    pub menu_vram_copy_md: &'static str,
+    /// VRAM 右键菜单：复制显存摘要 (JSON)。
+    pub menu_vram_copy_json: &'static str,
+    /// VRAM 右键菜单：展开 / 折叠。
+    pub menu_vram_toggle_expand: &'static str,
+    /// VRAM 右键菜单：按该分类筛选。
+    pub menu_vram_filter_category: &'static str,
+    /// VRAM 右键菜单：导出 PNG。
+    pub menu_vram_export_png: &'static str,
+    /// VRAM 右键菜单：适配画布。
+    pub menu_vram_preview_fit: &'static str,
+    /// VRAM 右键菜单：原始像素 1:1。
+    pub menu_vram_preview_1_1: &'static str,
+    /// VRAM 右键菜单：冻结 / 恢复快照。
+    pub menu_vram_toggle_freeze: &'static str,
+    /// VRAM 右键菜单：切换透明棋盘格。
+    pub menu_vram_toggle_checkerboard: &'static str,
+    /// VRAM 右键菜单：切换子项叠加框。
+    pub menu_vram_toggle_overlay_bounds: &'static str,
+    /// VRAM 右键菜单：刷新显存快照。
+    pub menu_vram_refresh: &'static str,
     /// 右键菜单：选中父节点。
     pub menu_select_parent: &'static str,
     /// 右键菜单：切换盒模型高亮。
@@ -855,6 +881,19 @@ impl DevToolsStrings {
         menu_copy_all_properties: "Copy All Properties",
         menu_copy_display_name: "Copy Display Name",
         menu_locate_in_frame: "Locate in Frame",
+        menu_vram_copy_name: "Copy Resource Name",
+        menu_vram_copy_props: "Copy Properties Summary",
+        menu_vram_copy_md: "Copy Summary (Markdown)",
+        menu_vram_copy_json: "Copy Summary (JSON)",
+        menu_vram_toggle_expand: "Expand / Collapse",
+        menu_vram_filter_category: "Filter by Category",
+        menu_vram_export_png: "Export PNG",
+        menu_vram_preview_fit: "Fit to Canvas (0)",
+        menu_vram_preview_1_1: "Actual Size 1:1 (Alt+1)",
+        menu_vram_toggle_freeze: "Freeze / Resume (Space)",
+        menu_vram_toggle_checkerboard: "Toggle Checkerboard (B)",
+        menu_vram_toggle_overlay_bounds: "Toggle Sub-item Bounds (O)",
+        menu_vram_refresh: "Refresh Snapshot (Ctrl+R)",
         menu_select_parent: "Select Parent",
         menu_toggle_box_model: "Toggle Box Model",
         menu_toggle_exploded_view: "Toggle 3D Exploded View (Ctrl+Shift+E)",
@@ -1223,6 +1262,19 @@ impl DevToolsStrings {
         menu_copy_all_properties: "复制全部属性",
         menu_copy_display_name: "复制显示名称",
         menu_locate_in_frame: "在帧调试中定位",
+        menu_vram_copy_name: "复制资源名称",
+        menu_vram_copy_props: "复制属性摘要",
+        menu_vram_copy_md: "复制显存摘要 (Markdown)",
+        menu_vram_copy_json: "复制显存摘要 (JSON)",
+        menu_vram_toggle_expand: "展开 / 折叠",
+        menu_vram_filter_category: "按该分类筛选",
+        menu_vram_export_png: "导出 PNG",
+        menu_vram_preview_fit: "适配画布 (0)",
+        menu_vram_preview_1_1: "原始像素 1:1 (Alt+1)",
+        menu_vram_toggle_freeze: "冻结 / 恢复 (Space)",
+        menu_vram_toggle_checkerboard: "切换透明棋盘格 (B)",
+        menu_vram_toggle_overlay_bounds: "切换子项叠加框 (O)",
+        menu_vram_refresh: "刷新显存快照 (Ctrl+R)",
         menu_select_parent: "选中父节点",
         menu_toggle_box_model: "切换盒模型高亮",
         menu_toggle_exploded_view: "切换 3D 爆炸视图 (Ctrl+Shift+E)",

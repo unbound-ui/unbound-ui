@@ -15,14 +15,19 @@ use unbound_devtools::{
     DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID, DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
     DEVTOOLS_ELEMENTS_TREE_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
     DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_PERF_LIST_FOCUS_ID,
-    DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
-    DevToolsAction, DevToolsContextTarget, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel,
-    DevToolsPickMode, DevToolsVramCategory, FocusPayload, PerformanceSubView, VramChannelFilter,
-    VramSelection, VramSortBy, decode_devtools_key, devtools_capture_pass_row_key,
+    DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_LIST_FOCUS_ID,
+    DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID, DEVTOOLS_VRAM_PROPS_FOCUS_ID,
+    DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsContextTarget,
+    DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsPickMode, DevToolsStrings,
+    DevToolsVramCategory, FocusPayload, PerformanceSubView, VRAM_ROW_HEIGHT, VramChannelFilter,
+    VramExportFormat, VramSelection, VramSortBy, VramViewMode, VramVisibleRowKind,
+    compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
     devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
-    devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_sort_column_key,
-    is_devtools_focus_id, is_devtools_text_input_focus_id,
+    devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
+    devtools_vram_sort_column_key, format_vram_resource_display_name, is_devtools_focus_id,
+    is_devtools_text_input_focus_id, resolve_vram_visible_rows, vram_category_label,
+    vram_props_area_rect,
 };
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, FocusTree};
@@ -63,6 +68,8 @@ pub enum DevToolsOverlayMenuKind {
     VramSortDropdown,
     /// VRAM 通道选择下拉菜单。
     VramChannelDropdown,
+    /// VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡）。
+    VramContextMenu,
 }
 
 impl DevToolsOverlayMenuKind {
@@ -73,6 +80,7 @@ impl DevToolsOverlayMenuKind {
             Self::ElementsContextMenu
             | Self::PerformanceContextMenu
             | Self::ConsoleContextMenu
+            | Self::VramContextMenu
             | Self::ShortcutsOverlay => OverlayKeyboardSessionKind::Menu,
             Self::DockMenu
             | Self::TargetWindowMenu
@@ -89,9 +97,10 @@ impl DevToolsOverlayMenuKind {
             Self::ElementsContextMenu => Some(DevToolsPanel::Elements),
             Self::PerformanceContextMenu => Some(DevToolsPanel::Performance),
             Self::ConsoleContextMenu => Some(DevToolsPanel::Console),
-            Self::VramCategoryDropdown | Self::VramSortDropdown | Self::VramChannelDropdown => {
-                Some(DevToolsPanel::Vram)
-            }
+            Self::VramCategoryDropdown
+            | Self::VramSortDropdown
+            | Self::VramChannelDropdown
+            | Self::VramContextMenu => Some(DevToolsPanel::Vram),
             Self::DockMenu | Self::TargetWindowMenu | Self::ShortcutsOverlay => None,
         }
     }
@@ -146,6 +155,11 @@ fn detect_open_devtools_menu(
             Some(DevToolsContextTarget::ConsoleLog { .. }) => {
                 Some(DevToolsOverlayMenuKind::ConsoleContextMenu)
             }
+            Some(
+                DevToolsContextTarget::VramRow { .. }
+                | DevToolsContextTarget::VramPreviewCanvas
+                | DevToolsContextTarget::VramPropertiesCard,
+            ) => Some(DevToolsOverlayMenuKind::VramContextMenu),
             _ => Some(DevToolsOverlayMenuKind::ElementsContextMenu),
         }
     } else if dt.dock_menu_open {
@@ -164,6 +178,39 @@ fn detect_open_devtools_menu(
 }
 
 /// 判断给定 `FocusId` 在指定激活面板下是否依然有效（防跨面板悬空焦点）。
+const fn is_vram_hit_target(target: DevToolsHitTarget) -> bool {
+    matches!(
+        target,
+        DevToolsHitTarget::VramStackedBarSegment(_)
+            | DevToolsHitTarget::VramDeltaInfoIcon
+            | DevToolsHitTarget::VramViewModeButton(_)
+            | DevToolsHitTarget::VramSearchBox
+            | DevToolsHitTarget::VramSearchClearButton
+            | DevToolsHitTarget::VramCategoryDropdownButton
+            | DevToolsHitTarget::VramCategoryClearButton
+            | DevToolsHitTarget::VramCategoryOption(_)
+            | DevToolsHitTarget::VramSortDropdownButton
+            | DevToolsHitTarget::VramSortColumnHeader(_)
+            | DevToolsHitTarget::VramRefreshButton
+            | DevToolsHitTarget::VramFreezeButton
+            | DevToolsHitTarget::VramCopySummaryButton(_)
+            | DevToolsHitTarget::VramRow(_)
+            | DevToolsHitTarget::VramRowToggle(_)
+            | DevToolsHitTarget::VramPreviewFitButton
+            | DevToolsHitTarget::VramPreviewOneToOneButton
+            | DevToolsHitTarget::VramChannelButton(_)
+            | DevToolsHitTarget::VramChannelDropdownButton
+            | DevToolsHitTarget::VramCheckerboardToggle
+            | DevToolsHitTarget::VramOverlayBoundsToggle
+            | DevToolsHitTarget::VramExportPngButton
+            | DevToolsHitTarget::VramPreviewCanvas
+            | DevToolsHitTarget::VramSubItemOverlay(_)
+            | DevToolsHitTarget::VramPreviewResolveButton
+            | DevToolsHitTarget::VramPropsCopySummaryButton
+            | DevToolsHitTarget::VramPropertiesArea
+    )
+}
+
 fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) -> bool {
     match focus_id {
         DEVTOOLS_SEARCH_FOCUS_ID
@@ -175,7 +222,10 @@ fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) ->
         DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID | DEVTOOLS_CONSOLE_LIST_FOCUS_ID => {
             matches!(panel, DevToolsPanel::Console)
         }
-        DEVTOOLS_VRAM_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Vram),
+        DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+        | DEVTOOLS_VRAM_LIST_FOCUS_ID
+        | DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID
+        | DEVTOOLS_VRAM_PROPS_FOCUS_ID => matches!(panel, DevToolsPanel::Vram),
         DEVTOOLS_FRAME_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Frame),
         _ => match decode_devtools_key(focus_id.raw()) {
             Some(
@@ -202,6 +252,7 @@ fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) ->
                 | DevToolsHitTarget::ConsoleTimestampsButton
                 | DevToolsHitTarget::ConsoleCopyAllButton,
             ) => matches!(panel, DevToolsPanel::Console),
+            Some(target) if is_vram_hit_target(target) => matches!(panel, DevToolsPanel::Vram),
             _ => is_devtools_focus_id(focus_id),
         },
     }
@@ -376,7 +427,8 @@ impl<A: Application> AppRuntime<A> {
         match menu_kind {
             DevToolsOverlayMenuKind::ElementsContextMenu
             | DevToolsOverlayMenuKind::PerformanceContextMenu
-            | DevToolsOverlayMenuKind::ConsoleContextMenu => {
+            | DevToolsOverlayMenuKind::ConsoleContextMenu
+            | DevToolsOverlayMenuKind::VramContextMenu => {
                 let enabled: Vec<bool> = dt.context_menu.items.iter().map(|i| i.enabled).collect();
                 let init = dt
                     .context_menu
@@ -452,7 +504,8 @@ impl<A: Application> AppRuntime<A> {
         match menu_kind {
             DevToolsOverlayMenuKind::ElementsContextMenu
             | DevToolsOverlayMenuKind::PerformanceContextMenu
-            | DevToolsOverlayMenuKind::ConsoleContextMenu => {
+            | DevToolsOverlayMenuKind::ConsoleContextMenu
+            | DevToolsOverlayMenuKind::VramContextMenu => {
                 dt.context_menu.hovered_index = highlighted;
             }
             DevToolsOverlayMenuKind::ShortcutsOverlay => {}
@@ -741,6 +794,20 @@ impl<A: Application> AppRuntime<A> {
                             self.inspector.devtools_mut().vram.channel_dropdown_open = false;
                         }
                     }
+                    DevToolsOverlayMenuKind::VramContextMenu => {
+                        let action = self
+                            .inspector
+                            .devtools()
+                            .context_menu
+                            .items
+                            .get(idx)
+                            .filter(|item| item.enabled)
+                            .map(|item| item.action);
+                        if let Some(act) = action {
+                            self.execute_devtools_context_action(act);
+                        }
+                        self.inspector.devtools_mut().close_context_menu();
+                    }
                 }
 
                 if should_restore_focus {
@@ -899,6 +966,16 @@ impl<A: Application> AppRuntime<A> {
             self.focus.visual_active()
         } else {
             self.devtools_undocked_focus.visual_active()
+        }
+    }
+
+    /// 返回当前活动 DevTools 焦点树只读引用（供集成门禁断言地标与容器级单 `FocusNode` 契约）。
+    #[must_use]
+    pub fn devtools_focus_tree(&self) -> &FocusTree {
+        if self.inspector.devtools().dock.is_docked() {
+            self.collector.focus_tree()
+        } else {
+            &self.devtools_undocked_focus_tree
         }
     }
 
@@ -1114,6 +1191,8 @@ impl<A: Application> AppRuntime<A> {
         // 关闭全部临时菜单、浮层会话与拖拽态，避免跨窗口残留。
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
+        self.vram_pan_button = None;
+        self.vram_last_row_click = None;
         close_all_devtools_menus(self.inspector.devtools_mut());
         self.devtools_overlay_session = None;
 
@@ -1161,6 +1240,8 @@ impl<A: Application> AppRuntime<A> {
     pub(crate) fn cleanup_devtools_on_close(&mut self) {
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
+        self.vram_pan_button = None;
+        self.vram_last_row_click = None;
         close_all_devtools_menus(self.inspector.devtools_mut());
         self.devtools_overlay_session = None;
 
@@ -1499,6 +1580,15 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // ── Step 4（VRAM 面板专属键位与上下文菜单：需支持 Alt+1 / Shift+F10 / PrimaryMod+Space）──
+        if pressed
+            && panel_focused
+            && active_panel == DevToolsPanel::Vram
+            && let Some(flags) = self.handle_vram_panel_key(key, modifiers, is_primary_mod)
+        {
+            return Some((flags, true));
+        }
+
         // ── Step 5：DevTools 作用域统一命令与 Escape 兜底 ──
         if pressed && panel_focused {
             let matched = self.match_devtools_shortcut_commands(
@@ -1579,6 +1669,12 @@ impl<A: Application> AppRuntime<A> {
                                 self.inspector.devtools_mut().trigger_copy_feedback();
                                 return Some((self.mark_devtools_paint(), true));
                             }
+                        }
+                        if active_panel == DevToolsPanel::Vram
+                            && self.inspector.devtools().vram.selection.is_some()
+                        {
+                            self.copy_vram_selected_props_summary();
+                            return Some((self.mark_devtools_paint(), true));
                         }
                     }
                     _ => {}
@@ -1676,7 +1772,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // Step 5 Escape 兜底：退出 Pick Mode、取消拖拽或清除 Frame 锁定像素（非聚焦停靠态绝不抢吃宿主 Escape）。
+        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素，再兜底退出 3D 爆炸视图 ──
         if pressed && key == AppKey::Escape && devtools_owns_escape {
             if self.inspector.devtools().pick_mode.is_active() {
                 self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
@@ -2493,5 +2589,855 @@ impl<A: Application> AppRuntime<A> {
             FocusId::new(devtools_console_row_key(next_idx)),
         );
         Some(self.mark_devtools_paint())
+    }
+
+    /// 读取当前 DevTools 宿主或独立窗的最新修饰键快照。
+    pub(crate) fn devtools_active_modifiers(&self) -> Modifiers {
+        if self.inspector.devtools().dock.is_docked() {
+            self.ctx.modifiers
+        } else {
+            self.devtools_undocked_modifiers
+        }
+    }
+
+    /// 返回当前 DevTools 承载表面的有效视口尺寸（停靠态为宿主视口，独立窗为最近布局尺寸）。
+    pub(crate) fn devtools_effective_viewport(&self) -> Vec2 {
+        if self.inspector.devtools().dock.is_docked() {
+            self.full_viewport
+        } else {
+            self.devtools_undocked_viewport
+                .filter(|vp| vp.x > 1.0 && vp.y > 1.0)
+                .unwrap_or(self.full_viewport)
+        }
+    }
+
+    /// 解析当前 VRAM 面板的可见行序列（依赖 `inspector.last_snapshot()`）。
+    fn vram_visible_rows_snapshot(&self) -> Vec<VramVisibleRowKind> {
+        self.inspector
+            .last_snapshot()
+            .map(|snap| resolve_vram_visible_rows(snap, self.inspector.devtools()))
+            .unwrap_or_default()
+    }
+
+    /// 将 `VramVisibleRowKind` 转换为可选中/可聚焦项 `VramSelection`。
+    ///
+    /// `EmptyCategory` 为不可选占位提示行返回 `None`；`UncapPage` 可被键盘焦点停靠并由
+    /// `Enter`/`Space` 触发全部子项展开。
+    fn vram_row_kind_to_selection(kind: VramVisibleRowKind) -> Option<VramSelection> {
+        match kind {
+            VramVisibleRowKind::Category(cat) => Some(VramSelection::Category(cat)),
+            VramVisibleRowKind::Resource(id) => Some(VramSelection::Resource(id)),
+            VramVisibleRowKind::SubItem {
+                resource_id,
+                sub_item_index,
+            } => Some(VramSelection::SubItem {
+                resource_id,
+                sub_item_index,
+            }),
+            VramVisibleRowKind::UncapPage(id) => Some(VramSelection::UncapPage(id)),
+            VramVisibleRowKind::EmptyCategory => None,
+        }
+    }
+
+    /// 查找可见行序列中首个可聚焦/可选行的下标（自动跳过 `EmptyCategory` 占位行）。
+    fn first_vram_selectable_row_idx(rows: &[VramVisibleRowKind]) -> Option<usize> {
+        rows.iter()
+            .position(|row| Self::vram_row_kind_to_selection(*row).is_some())
+    }
+
+    /// 按方向键/`Home`/`End`/`PageUp`/`PageDown` 在可见行中步进，自动跳过不可选的 `EmptyCategory` 占位行。
+    fn step_vram_selectable_row(
+        rows: &[VramVisibleRowKind],
+        cur_idx: usize,
+        key: AppKey,
+        page_step: usize,
+    ) -> Option<usize> {
+        let is_selectable = |idx: usize| {
+            rows.get(idx)
+                .copied()
+                .and_then(Self::vram_row_kind_to_selection)
+                .is_some()
+        };
+        let last_idx = rows.len().checked_sub(1)?;
+        let cur = cur_idx.min(last_idx);
+        match key {
+            AppKey::Down => ((cur + 1)..rows.len())
+                .find(|&i| is_selectable(i))
+                .or_else(|| is_selectable(cur).then_some(cur)),
+            AppKey::Up => (0..cur)
+                .rev()
+                .find(|&i| is_selectable(i))
+                .or_else(|| is_selectable(cur).then_some(cur)),
+            AppKey::Home => (0..rows.len()).find(|&i| is_selectable(i)),
+            AppKey::End => (0..rows.len()).rev().find(|&i| is_selectable(i)),
+            AppKey::PageDown => {
+                let raw = (cur + page_step).min(last_idx);
+                if is_selectable(raw) {
+                    Some(raw)
+                } else {
+                    ((raw + 1)..rows.len())
+                        .find(|&i| is_selectable(i))
+                        .or_else(|| ((cur + 1)..raw).rev().find(|&i| is_selectable(i)))
+                        .or_else(|| is_selectable(cur).then_some(cur))
+                }
+            }
+            AppKey::PageUp => {
+                let raw = cur.saturating_sub(page_step);
+                if is_selectable(raw) {
+                    Some(raw)
+                } else {
+                    (0..raw)
+                        .rev()
+                        .find(|&i| is_selectable(i))
+                        .or_else(|| ((raw + 1)..cur).find(|&i| is_selectable(i)))
+                        .or_else(|| is_selectable(cur).then_some(cur))
+                }
+            }
+            _ => is_selectable(cur).then_some(cur),
+        }
+    }
+
+    /// 在可见行序列中查找与当前 `selection` 匹配的下标。
+    fn find_vram_selected_row_idx(
+        rows: &[VramVisibleRowKind],
+        selection: Option<VramSelection>,
+    ) -> Option<usize> {
+        let sel = selection?;
+        rows.iter()
+            .position(|row| Self::vram_row_kind_to_selection(*row) == Some(sel))
+    }
+
+    /// 判断指定资源在当前快照中是否可导出 PNG（具有预览纹理句柄）。
+    fn vram_resource_can_export_png(&self, resource_id: Option<u64>) -> bool {
+        let Some(id) = resource_id else {
+            return false;
+        };
+        self.inspector
+            .last_snapshot()
+            .and_then(|snap| snap.vram_inventory.as_ref())
+            .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
+            .is_some_and(|r| r.previewable)
+    }
+
+    /// 将 VRAM 左侧资源树/列表容器的 `ActiveDescendant` 同步至当前活动焦点管理器。
+    pub(crate) fn sync_vram_active_descendant(&mut self) {
+        let is_docked = self.inspector.devtools().dock.is_docked();
+        let active_is_vram_list = self.inspector.enabled()
+            && self.inspector.devtools().active_panel == DevToolsPanel::Vram
+            && self.devtools_focus_target() == Some(DEVTOOLS_VRAM_LIST_FOCUS_ID);
+
+        let target_descendant = if active_is_vram_list {
+            let rows = self.vram_visible_rows_snapshot();
+            let row_idx =
+                Self::find_vram_selected_row_idx(&rows, self.inspector.devtools().vram.selection)
+                    .or_else(|| Self::first_vram_selectable_row_idx(&rows));
+            row_idx.map(|idx| FocusId::new(devtools_vram_row_key(idx)))
+        } else {
+            None
+        };
+
+        if is_docked {
+            if let Some(desc) = target_descendant {
+                let _ = self
+                    .focus
+                    .set_active_descendant(DEVTOOLS_VRAM_LIST_FOCUS_ID, desc);
+            } else {
+                let _ = self
+                    .focus
+                    .clear_active_descendant_for(DEVTOOLS_VRAM_LIST_FOCUS_ID);
+            }
+        } else if let Some(desc) = target_descendant {
+            let _ = self
+                .devtools_undocked_focus
+                .set_active_descendant(DEVTOOLS_VRAM_LIST_FOCUS_ID, desc);
+        } else {
+            let _ = self
+                .devtools_undocked_focus
+                .clear_active_descendant_for(DEVTOOLS_VRAM_LIST_FOCUS_ID);
+        }
+    }
+
+    /// 布局后 `BringIntoView`：确保 VRAM 资源列表指定可见行完全落入当前滚动视口。
+    pub(crate) fn ensure_vram_row_in_view(&mut self, row_idx: usize, total_rows: usize) {
+        let viewport_h = self
+            .inspector
+            .last_scroll_areas()
+            .iter()
+            .find(|a| a.id == unbound_devtools::devtools_vram_list_scroll_key())
+            .map(|a| a.viewport.size.y)
+            .filter(|h| *h > 1.0)
+            .unwrap_or_else(|| {
+                let layout = compute_panel_layout(
+                    self.inspector.devtools(),
+                    self.devtools_effective_viewport(),
+                );
+                (layout.panel_rect.size.y - 120.0).max(VRAM_ROW_HEIGHT)
+            });
+        let content_h = total_rows as f32 * VRAM_ROW_HEIGHT;
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        let row_top = row_idx as f32 * VRAM_ROW_HEIGHT;
+        let row_bottom = row_top + VRAM_ROW_HEIGHT;
+        let cur_y = self
+            .inspector
+            .devtools()
+            .vram
+            .list_scroll
+            .offset()
+            .y
+            .clamp(0.0, max_scroll);
+        let next_y = if row_top < cur_y {
+            row_top
+        } else if row_bottom > cur_y + viewport_h {
+            (row_bottom - viewport_h).clamp(0.0, max_scroll)
+        } else {
+            cur_y
+        };
+        let dt = self.inspector.devtools_mut();
+        dt.vram.pending_scroll_to_selection = false;
+        dt.vram
+            .list_scroll
+            .set_offset_unclamped(Vec2::new(0.0, next_y.clamp(0.0, max_scroll)));
+    }
+
+    /// 统一构建并打开 VRAM 资源行上下文菜单（供指针右键与键盘 `Shift+F10`/`Menu` 共享）。
+    fn open_vram_row_context_menu_with_anchor(
+        &mut self,
+        row_idx: usize,
+        kind: VramVisibleRowKind,
+        anchor: Vec2,
+        focus_cause: Option<FocusCause>,
+    ) -> DirtyFlags {
+        let is_tree = self.inspector.devtools().vram.view_mode == VramViewMode::Tree;
+        let can_expand = is_tree
+            && match kind {
+                VramVisibleRowKind::Category(_) => true,
+                VramVisibleRowKind::Resource(id) => {
+                    self.inspector.last_snapshot().is_some_and(|snap| {
+                        snap.vram_sub_items.get(&id).is_some_and(|s| !s.is_empty())
+                    })
+                }
+                _ => false,
+            };
+        let target_res_id = match kind {
+            VramVisibleRowKind::Resource(id)
+            | VramVisibleRowKind::SubItem {
+                resource_id: id, ..
+            } => Some(id),
+            _ => None,
+        };
+        let can_export_png = self.vram_resource_can_export_png(target_res_id);
+        let has_category = matches!(
+            kind,
+            VramVisibleRowKind::Category(_)
+                | VramVisibleRowKind::Resource(_)
+                | VramVisibleRowKind::SubItem { .. }
+        );
+        if let Some(cause) = focus_cause {
+            self.set_devtools_focus(Some(DEVTOOLS_VRAM_LIST_FOCUS_ID), cause);
+        }
+        self.inspector.devtools_mut().open_vram_row_context_menu(
+            row_idx,
+            kind,
+            anchor,
+            can_expand,
+            can_export_png,
+            has_category,
+        );
+        self.sync_devtools_overlay_session();
+        self.sync_vram_active_descendant();
+        self.mark_devtools_paint()
+    }
+
+    /// 统一构建并打开 VRAM 纹理预览画布上下文菜单（供指针右键与键盘共享）。
+    fn open_vram_preview_context_menu_with_anchor(
+        &mut self,
+        anchor: Vec2,
+        focus_cause: Option<FocusCause>,
+    ) -> DirtyFlags {
+        let can_export_png = self.vram_resource_can_export_png(self.selected_vram_resource_id());
+        if let Some(cause) = focus_cause {
+            self.set_devtools_focus(Some(DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID), cause);
+        }
+        self.inspector
+            .devtools_mut()
+            .open_vram_preview_context_menu(anchor, can_export_png);
+        self.sync_devtools_overlay_session();
+        self.mark_devtools_paint()
+    }
+
+    /// 统一构建并打开 VRAM 属性卡上下文菜单（供指针右键与键盘共享）。
+    fn open_vram_props_context_menu_with_anchor(
+        &mut self,
+        anchor: Vec2,
+        focus_cause: Option<FocusCause>,
+    ) -> DirtyFlags {
+        let selected_id = self.selected_vram_resource_id();
+        let has_selection = self.inspector.devtools().vram.selection.is_some();
+        let can_export_png = self.vram_resource_can_export_png(selected_id);
+        if let Some(cause) = focus_cause {
+            self.set_devtools_focus(Some(DEVTOOLS_VRAM_PROPS_FOCUS_ID), cause);
+        }
+        self.inspector.devtools_mut().open_vram_props_context_menu(
+            anchor,
+            has_selection,
+            can_export_png,
+        );
+        self.sync_devtools_overlay_session();
+        self.mark_devtools_paint()
+    }
+
+    /// 右键唤起 VRAM 资源行上下文菜单并接入 `DevToolsOverlaySession`。
+    pub(crate) fn open_vram_row_context_menu_at(
+        &mut self,
+        row_idx: usize,
+        pos: Vec2,
+        viewport: Vec2,
+    ) -> DirtyFlags {
+        let rows = self.vram_visible_rows_snapshot();
+        let Some(kind) = rows.get(row_idx).copied() else {
+            return DirtyFlags::NONE;
+        };
+        if let Some(sel) = Self::vram_row_kind_to_selection(kind)
+            && !self.inspector.devtools().vram.is_selected(sel)
+        {
+            self.inspector.devtools_mut().vram.select_single(sel);
+            match kind {
+                VramVisibleRowKind::Resource(id) => self.maybe_auto_switch_r8_channel(id),
+                VramVisibleRowKind::SubItem { resource_id, .. } => {
+                    self.maybe_auto_switch_r8_channel(resource_id);
+                }
+                _ => {}
+            }
+        }
+        let _ = viewport;
+        self.open_vram_row_context_menu_with_anchor(row_idx, kind, pos, Some(FocusCause::Pointer))
+    }
+
+    /// 右键唤起 VRAM 纹理预览画布上下文菜单并接入 `DevToolsOverlaySession`。
+    pub(crate) fn open_vram_preview_context_menu_at(&mut self, pos: Vec2) -> DirtyFlags {
+        self.open_vram_preview_context_menu_with_anchor(pos, Some(FocusCause::Pointer))
+    }
+
+    /// 右键唤起 VRAM 属性卡上下文菜单并接入 `DevToolsOverlaySession`。
+    pub(crate) fn open_vram_props_context_menu_at(&mut self, pos: Vec2) -> DirtyFlags {
+        self.open_vram_props_context_menu_with_anchor(pos, Some(FocusCause::Pointer))
+    }
+
+    /// 键盘 `Shift+F10` / `Menu` 根据当前聚焦 VRAM 地标唤起对应上下文菜单。
+    fn open_vram_context_menu_for_focus(&mut self) -> Option<DirtyFlags> {
+        let focus = self.devtools_focus_target()?;
+        let viewport = self.devtools_effective_viewport();
+        let layout = compute_panel_layout(self.inspector.devtools(), viewport);
+        if focus == DEVTOOLS_VRAM_LIST_FOCUS_ID {
+            let rows = self.vram_visible_rows_snapshot();
+            let row_idx =
+                Self::find_vram_selected_row_idx(&rows, self.inspector.devtools().vram.selection)
+                    .or_else(|| Self::first_vram_selectable_row_idx(&rows))?;
+            let kind = rows[row_idx];
+            let anchor = Vec2::new(
+                layout.tree_rect.origin.x + 24.0,
+                layout.tree_rect.origin.y + 72.0,
+            );
+            return Some(self.open_vram_row_context_menu_with_anchor(row_idx, kind, anchor, None));
+        }
+        if focus == DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID {
+            let anchor = Vec2::new(
+                layout.detail_rect.origin.x + 24.0,
+                layout.detail_rect.origin.y + 48.0,
+            );
+            return Some(self.open_vram_preview_context_menu_with_anchor(anchor, None));
+        }
+        if focus == DEVTOOLS_VRAM_PROPS_FOCUS_ID {
+            let props_rect = vram_props_area_rect(&layout);
+            let anchor = if props_rect.size.x > 1.0 && props_rect.size.y > 1.0 {
+                Vec2::new(props_rect.origin.x + 24.0, props_rect.origin.y + 24.0)
+            } else {
+                Vec2::new(
+                    layout.detail_rect.origin.x + 24.0,
+                    layout.detail_rect.origin.y + layout.detail_rect.size.y * 0.7,
+                )
+            };
+            return Some(self.open_vram_props_context_menu_with_anchor(anchor, None));
+        }
+        None
+    }
+
+    /// 执行 VRAM 上下文菜单条目动作。
+    pub(crate) fn execute_vram_context_action(
+        &mut self,
+        action: DevToolsContextAction,
+        row_kind: Option<VramVisibleRowKind>,
+        viewport: Vec2,
+    ) {
+        match action {
+            DevToolsContextAction::VramToggleExpandRow => {
+                if let Some(kind) = row_kind {
+                    match kind {
+                        VramVisibleRowKind::Category(cat) => {
+                            let _ = self.handle_devtools_action(
+                                DevToolsAction::VramToggleCategoryExpand(cat),
+                                viewport,
+                            );
+                        }
+                        VramVisibleRowKind::Resource(id) => {
+                            let _ = self.handle_devtools_action(
+                                DevToolsAction::VramTogglePageExpand(id),
+                                viewport,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            DevToolsContextAction::VramFilterByCategory => {
+                let target_cat = match row_kind {
+                    Some(VramVisibleRowKind::Category(cat)) => Some(cat),
+                    Some(VramVisibleRowKind::Resource(id))
+                    | Some(VramVisibleRowKind::SubItem {
+                        resource_id: id, ..
+                    }) => self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.vram_inventory.as_ref())
+                        .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
+                        .map(|r| r.category),
+                    _ => None,
+                };
+                if let Some(cat) = target_cat {
+                    let _ = self.handle_devtools_action(
+                        DevToolsAction::VramToggleCategoryFilter(cat),
+                        viewport,
+                    );
+                }
+            }
+            DevToolsContextAction::VramCopyResourceName => {
+                let strings = DevToolsStrings::for_locale(self.inspector.devtools().locale);
+                let text = match row_kind {
+                    Some(VramVisibleRowKind::Category(cat)) => {
+                        Some(vram_category_label(cat, strings).to_string())
+                    }
+                    Some(VramVisibleRowKind::Resource(id)) => self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.vram_inventory.as_ref())
+                        .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
+                        .map(|r| format_vram_resource_display_name(r, strings)),
+                    Some(VramVisibleRowKind::SubItem {
+                        resource_id,
+                        sub_item_index,
+                    }) => self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.vram_sub_items.get(&resource_id))
+                        .and_then(|items| items.get(sub_item_index as usize))
+                        .map(|s| s.label.clone()),
+                    _ => self.selected_vram_resource_id().and_then(|id| {
+                        self.inspector
+                            .last_snapshot()
+                            .and_then(|snap| snap.vram_inventory.as_ref())
+                            .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
+                            .map(|r| format_vram_resource_display_name(r, strings))
+                    }),
+                };
+                if let Some(name) = text {
+                    self.ctx.clipboard_set(&name);
+                    self.inspector.devtools_mut().trigger_copy_feedback();
+                }
+            }
+            DevToolsContextAction::VramCopyPropertiesSummary => {
+                self.copy_vram_selected_props_summary();
+            }
+            DevToolsContextAction::VramCopySummaryMarkdown => {
+                let _ = self.handle_devtools_action(
+                    DevToolsAction::VramCopySummary(VramExportFormat::Markdown),
+                    viewport,
+                );
+            }
+            DevToolsContextAction::VramCopySummaryJson => {
+                let _ = self.handle_devtools_action(
+                    DevToolsAction::VramCopySummary(VramExportFormat::Json),
+                    viewport,
+                );
+            }
+            DevToolsContextAction::VramExportResourcePng => {
+                if let Some(id) = self.selected_vram_resource_id() {
+                    let _ =
+                        self.handle_devtools_action(DevToolsAction::VramExportPng(id), viewport);
+                }
+            }
+            DevToolsContextAction::VramRefreshSnapshot => {
+                let _ = self.handle_devtools_action(DevToolsAction::VramRefreshSnapshot, viewport);
+            }
+            DevToolsContextAction::VramPreviewFit => {
+                let _ = self.handle_devtools_action(DevToolsAction::VramPreviewResetFit, viewport);
+            }
+            DevToolsContextAction::VramPreviewOneToOne => {
+                let _ =
+                    self.handle_devtools_action(DevToolsAction::VramPreviewSetOneToOne, viewport);
+            }
+            DevToolsContextAction::VramToggleFreeze => {
+                let _ = self.handle_devtools_action(DevToolsAction::VramToggleFreeze, viewport);
+            }
+            DevToolsContextAction::VramToggleCheckerboard => {
+                let _ =
+                    self.handle_devtools_action(DevToolsAction::VramToggleCheckerboard, viewport);
+            }
+            DevToolsContextAction::VramToggleOverlayBounds => {
+                let _ =
+                    self.handle_devtools_action(DevToolsAction::VramToggleOverlayBounds, viewport);
+            }
+            _ => {}
+        }
+        self.sync_vram_active_descendant();
+    }
+
+    /// VRAM 面板专属键盘分发（严格按当前聚焦地标路由，零跨面板/零误抢普通按钮 `Space`）。
+    fn handle_vram_panel_key(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+        is_primary_mod: bool,
+    ) -> Option<DirtyFlags> {
+        let focus = self.devtools_focus_target()?;
+
+        // Shift+F10 / ContextMenu 键盘唤起当前聚焦地标的上下文菜单。
+        if InputArbiter::is_context_menu_key(key, modifiers) {
+            return self.open_vram_context_menu_for_focus();
+        }
+
+        if focus == DEVTOOLS_VRAM_LIST_FOCUS_ID {
+            return self.handle_vram_list_key(key, modifiers, is_primary_mod);
+        }
+
+        if focus == DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID {
+            return self.handle_vram_preview_canvas_key(key, modifiers);
+        }
+
+        None
+    }
+
+    /// VRAM 左侧资源树/列表容器键盘导航（单 `FocusNode` + `ActiveDescendant` + `BringIntoView`）。
+    fn handle_vram_list_key(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+        is_primary_mod: bool,
+    ) -> Option<DirtyFlags> {
+        let rows = self.vram_visible_rows_snapshot();
+        if rows.is_empty() {
+            return None;
+        }
+        let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+        let viewport = self.devtools_effective_viewport();
+        let cur_idx =
+            Self::find_vram_selected_row_idx(&rows, self.inspector.devtools().vram.selection)
+                .or_else(|| Self::first_vram_selectable_row_idx(&rows))?;
+
+        // PrimaryMod+Space：离散切换当前行多选（排除 UncapPage 操作行）。
+        if is_primary_mod && !modifiers.shift && key == AppKey::Space {
+            if let Some(sel) = Self::vram_row_kind_to_selection(rows[cur_idx])
+                && !matches!(sel, VramSelection::UncapPage(_))
+            {
+                self.inspector
+                    .devtools_mut()
+                    .vram
+                    .toggle_multi_selection(sel);
+                self.sync_vram_active_descendant();
+                return Some(self.mark_devtools_paint());
+            }
+            return Some(DirtyFlags::NONE);
+        }
+
+        // 方向键 / Home / End / PageUp / PageDown（自动跳过 EmptyCategory，支持停靠 UncapPage 与 Shift 连续多选）。
+        if no_ctrl_alt_meta
+            && matches!(
+                key,
+                AppKey::Up
+                    | AppKey::Down
+                    | AppKey::Home
+                    | AppKey::End
+                    | AppKey::PageUp
+                    | AppKey::PageDown
+            )
+        {
+            let page_step = self
+                .inspector
+                .last_scroll_areas()
+                .iter()
+                .find(|a| a.id == unbound_devtools::devtools_vram_list_scroll_key())
+                .map(|a| ((a.viewport.size.y / VRAM_ROW_HEIGHT).floor() as usize).max(1))
+                .unwrap_or(10);
+            let Some(next_idx) = Self::step_vram_selectable_row(&rows, cur_idx, key, page_step)
+            else {
+                return Some(DirtyFlags::NONE);
+            };
+            let next_kind = rows[next_idx];
+            if modifiers.shift {
+                self.inspector
+                    .devtools_mut()
+                    .vram
+                    .select_range_from_rows(&rows, next_idx);
+            } else if let Some(next_sel) = Self::vram_row_kind_to_selection(next_kind) {
+                self.inspector.devtools_mut().vram.select_single(next_sel);
+            }
+            match next_kind {
+                VramVisibleRowKind::Resource(id) => self.maybe_auto_switch_r8_channel(id),
+                VramVisibleRowKind::SubItem { resource_id, .. } => {
+                    self.maybe_auto_switch_r8_channel(resource_id);
+                }
+                _ => {}
+            }
+            self.ensure_vram_row_in_view(next_idx, rows.len());
+            self.sync_vram_active_descendant();
+            return Some(self.mark_devtools_paint());
+        }
+
+        // Tree 模式 Left / Right 与 Enter / Space 折展。
+        if no_ctrl_alt_meta && !modifiers.shift {
+            let is_tree = self.inspector.devtools().vram.view_mode == VramViewMode::Tree;
+            match key {
+                AppKey::Left if is_tree => {
+                    match rows[cur_idx] {
+                        VramVisibleRowKind::Category(cat) => {
+                            if self.inspector.devtools().vram.expanded_categories.contains(&cat) {
+                                let _ = self.handle_devtools_action(
+                                    DevToolsAction::VramToggleCategoryExpand(cat),
+                                    viewport,
+                                );
+                            }
+                        }
+                        VramVisibleRowKind::Resource(id) => {
+                            if self.inspector.devtools().vram.expanded_pages.contains(&id) {
+                                let _ = self.handle_devtools_action(
+                                    DevToolsAction::VramTogglePageExpand(id),
+                                    viewport,
+                                );
+                            } else if let Some(parent_cat_idx) = rows[..cur_idx]
+                                .iter()
+                                .rposition(|r| matches!(r, VramVisibleRowKind::Category(_)))
+                                && let Some(sel) =
+                                    Self::vram_row_kind_to_selection(rows[parent_cat_idx])
+                            {
+                                self.inspector.devtools_mut().vram.select_single(sel);
+                                self.ensure_vram_row_in_view(parent_cat_idx, rows.len());
+                            }
+                        }
+                        VramVisibleRowKind::SubItem { resource_id, .. }
+                        | VramVisibleRowKind::UncapPage(resource_id) => {
+                            if let Some(parent_idx) = rows.iter().position(|r| {
+                                matches!(r, VramVisibleRowKind::Resource(rid) if *rid == resource_id)
+                            }) && let Some(sel) =
+                                Self::vram_row_kind_to_selection(rows[parent_idx])
+                            {
+                                self.inspector.devtools_mut().vram.select_single(sel);
+                                self.ensure_vram_row_in_view(parent_idx, rows.len());
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.sync_vram_active_descendant();
+                    return Some(self.mark_devtools_paint());
+                }
+                AppKey::Right if is_tree => {
+                    match rows[cur_idx] {
+                        VramVisibleRowKind::Category(cat) => {
+                            if !self
+                                .inspector
+                                .devtools()
+                                .vram
+                                .expanded_categories
+                                .contains(&cat)
+                            {
+                                let _ = self.handle_devtools_action(
+                                    DevToolsAction::VramToggleCategoryExpand(cat),
+                                    viewport,
+                                );
+                            } else if cur_idx + 1 < rows.len()
+                                && matches!(rows[cur_idx + 1], VramVisibleRowKind::Resource(_))
+                                && let Some(sel) =
+                                    Self::vram_row_kind_to_selection(rows[cur_idx + 1])
+                            {
+                                self.inspector.devtools_mut().vram.select_single(sel);
+                                self.ensure_vram_row_in_view(cur_idx + 1, rows.len());
+                            }
+                        }
+                        VramVisibleRowKind::Resource(id) => {
+                            let has_children = self.inspector.last_snapshot().is_some_and(|snap| {
+                                snap.vram_sub_items.get(&id).is_some_and(|s| !s.is_empty())
+                            });
+                            if has_children {
+                                if !self.inspector.devtools().vram.expanded_pages.contains(&id) {
+                                    let _ = self.handle_devtools_action(
+                                        DevToolsAction::VramTogglePageExpand(id),
+                                        viewport,
+                                    );
+                                } else if cur_idx + 1 < rows.len()
+                                    && matches!(
+                                        rows[cur_idx + 1],
+                                        VramVisibleRowKind::SubItem { resource_id, .. } if resource_id == id
+                                    )
+                                    && let Some(sel) =
+                                        Self::vram_row_kind_to_selection(rows[cur_idx + 1])
+                                {
+                                    self.inspector.devtools_mut().vram.select_single(sel);
+                                    self.ensure_vram_row_in_view(cur_idx + 1, rows.len());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.sync_vram_active_descendant();
+                    return Some(self.mark_devtools_paint());
+                }
+                AppKey::Enter | AppKey::Space => {
+                    if is_tree {
+                        match rows[cur_idx] {
+                            VramVisibleRowKind::Category(cat) => {
+                                let flags = self.handle_devtools_action(
+                                    DevToolsAction::VramToggleCategoryExpand(cat),
+                                    viewport,
+                                );
+                                self.sync_vram_active_descendant();
+                                return Some(flags);
+                            }
+                            VramVisibleRowKind::Resource(id) => {
+                                let has_children =
+                                    self.inspector.last_snapshot().is_some_and(|snap| {
+                                        snap.vram_sub_items.get(&id).is_some_and(|s| !s.is_empty())
+                                    });
+                                if has_children {
+                                    let flags = self.handle_devtools_action(
+                                        DevToolsAction::VramTogglePageExpand(id),
+                                        viewport,
+                                    );
+                                    self.sync_vram_active_descendant();
+                                    return Some(flags);
+                                }
+                            }
+                            VramVisibleRowKind::UncapPage(id) => {
+                                let flags = self.handle_devtools_action(
+                                    DevToolsAction::VramUncapPageSubItems(id),
+                                    viewport,
+                                );
+                                let updated_rows = self.vram_visible_rows_snapshot();
+                                if let Some(new_idx) = Self::find_vram_selected_row_idx(
+                                    &updated_rows,
+                                    self.inspector.devtools().vram.selection,
+                                ) {
+                                    self.ensure_vram_row_in_view(new_idx, updated_rows.len());
+                                }
+                                self.sync_vram_active_descendant();
+                                return Some(flags);
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Some(DirtyFlags::NONE);
+                }
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    /// VRAM 纹理预览画布专属键盘交互（`ActivationPolicy::Custom`：仅聚焦画布时生效）。
+    fn handle_vram_preview_canvas_key(
+        &mut self,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        let viewport = self.devtools_effective_viewport();
+        let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+
+        // Alt+1：1:1 原始像素缩放。
+        if modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.meta
+            && !modifiers.shift
+            && key == AppKey::Character('1')
+        {
+            return Some(
+                self.handle_devtools_action(DevToolsAction::VramPreviewSetOneToOne, viewport),
+            );
+        }
+
+        if !no_ctrl_alt_meta {
+            return None;
+        }
+
+        match key {
+            // Space：仅在聚焦画布时切换冻结/解冻。
+            AppKey::Space if !modifiers.shift => {
+                Some(self.handle_devtools_action(DevToolsAction::VramToggleFreeze, viewport))
+            }
+            // + / =：放大。
+            AppKey::Character('+') | AppKey::Character('=') => Some(self.handle_devtools_action(
+                DevToolsAction::VramPreviewZoomAt {
+                    factor: 1.25,
+                    cursor_rel: Vec2::ZERO,
+                },
+                viewport,
+            )),
+            // - / _：缩小。
+            AppKey::Character('-') | AppKey::Character('_') => Some(self.handle_devtools_action(
+                DevToolsAction::VramPreviewZoomAt {
+                    factor: 0.8,
+                    cursor_rel: Vec2::ZERO,
+                },
+                viewport,
+            )),
+            // 0：复位适应视口。
+            AppKey::Character('0') if !modifiers.shift => {
+                Some(self.handle_devtools_action(DevToolsAction::VramPreviewResetFit, viewport))
+            }
+            // 1–5：切换 RGBA / R / G / B / A 通道。
+            AppKey::Character('1') if !modifiers.shift => Some(self.handle_devtools_action(
+                DevToolsAction::VramSetChannelFilter(VramChannelFilter::Rgba),
+                viewport,
+            )),
+            AppKey::Character('2') if !modifiers.shift => Some(self.handle_devtools_action(
+                DevToolsAction::VramSetChannelFilter(VramChannelFilter::Red),
+                viewport,
+            )),
+            AppKey::Character('3') if !modifiers.shift => Some(self.handle_devtools_action(
+                DevToolsAction::VramSetChannelFilter(VramChannelFilter::Green),
+                viewport,
+            )),
+            AppKey::Character('4') if !modifiers.shift => Some(self.handle_devtools_action(
+                DevToolsAction::VramSetChannelFilter(VramChannelFilter::Blue),
+                viewport,
+            )),
+            AppKey::Character('5') if !modifiers.shift => Some(self.handle_devtools_action(
+                DevToolsAction::VramSetChannelFilter(VramChannelFilter::Alpha),
+                viewport,
+            )),
+            // B：切换透明棋盘格底纹。
+            AppKey::Character(c) if !modifiers.shift && c.eq_ignore_ascii_case(&'b') => {
+                Some(self.handle_devtools_action(DevToolsAction::VramToggleCheckerboard, viewport))
+            }
+            // O：切换图集/子项叠加框。
+            AppKey::Character(c) if !modifiers.shift && c.eq_ignore_ascii_case(&'o') => {
+                Some(self.handle_devtools_action(DevToolsAction::VramToggleOverlayBounds, viewport))
+            }
+            // 方向键：平移预览画布（Shift 加速）。
+            AppKey::Left | AppKey::Right | AppKey::Up | AppKey::Down => {
+                let step = if modifiers.shift { 64.0 } else { 24.0 };
+                let delta = match key {
+                    AppKey::Left => Vec2::new(step, 0.0),
+                    AppKey::Right => Vec2::new(-step, 0.0),
+                    AppKey::Up => Vec2::new(0.0, step),
+                    AppKey::Down => Vec2::new(0.0, -step),
+                    _ => Vec2::ZERO,
+                };
+                Some(
+                    self.handle_devtools_action(
+                        DevToolsAction::VramPreviewPanDelta(delta),
+                        viewport,
+                    ),
+                )
+            }
+            _ => None,
+        }
     }
 }

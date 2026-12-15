@@ -13,6 +13,7 @@ mod custom_viewport_primitives;
 mod devtools_focus_a11y_gates;
 #[cfg(feature = "offscreen-test")]
 mod devtools_inspector_l3;
+mod devtools_vram_focus_input;
 mod devtools_vram_suite;
 mod external_texture_tiling_clamp;
 mod floating_surface_contract;

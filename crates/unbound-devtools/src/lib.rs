@@ -149,6 +149,27 @@ pub const DEVTOOLS_CONSOLE_LIST_SCOPE_ID: unbound_input::ScopeId =
 /// Console 虚拟化日志列表容器级单焦点标识（配合 `ActiveDescendant` + `BringIntoView`）。
 pub const DEVTOOLS_CONSOLE_LIST_FOCUS_ID: unbound_input::FocusId =
     unbound_input::FocusId::new(0xDE07_0001_0000_0031);
+/// VRAM 顶部工具栏 `FocusScope.roving` 单停点作用域标识。
+pub const DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0101);
+/// VRAM 左栏资源树表 `F6` 地标作用域标识。
+pub const DEVTOOLS_VRAM_LIST_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0110);
+/// VRAM 左栏资源树表容器级单 `FocusNode` 标识（驱动 `ActiveDescendant` 与 `BringIntoView`）。
+pub const DEVTOOLS_VRAM_LIST_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0111);
+/// VRAM 右上纹理预览画布 `F6` 地标作用域标识。
+pub const DEVTOOLS_VRAM_PREVIEW_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0120);
+/// VRAM 右上纹理预览画布焦点标识（声明 `ActivationPolicy::Custom` 与外扩 `FocusVisualMargin`）。
+pub const DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0121);
+/// VRAM 右下属性卡 `F6` 地标作用域标识。
+pub const DEVTOOLS_VRAM_PROPS_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0130);
+/// VRAM 右下属性卡焦点标识。
+pub const DEVTOOLS_VRAM_PROPS_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0131);
 
 /// 判断指定焦点标识是否归属 DevTools 面板或其任一子控件。
 #[must_use]
@@ -161,6 +182,9 @@ pub const fn is_devtools_focus_id(id: unbound_input::FocusId) -> bool {
             | DEVTOOLS_STYLE_FILTER_FOCUS_ID
             | DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID
             | DEVTOOLS_VRAM_SEARCH_FOCUS_ID
+            | DEVTOOLS_VRAM_LIST_FOCUS_ID
+            | DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID
+            | DEVTOOLS_VRAM_PROPS_FOCUS_ID
             | DEVTOOLS_FRAME_SEARCH_FOCUS_ID
             | DEVTOOLS_ELEMENTS_TREE_FOCUS_ID
             | DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID
@@ -366,6 +390,7 @@ const STATIC_FRAME_DIAG_SURFACE: u64 = 0x00B9;
 const STATIC_FRAME_CROSSHAIR_TOGGLE: u64 = 0x00BA;
 const STATIC_FRAME_TOAST: u64 = 0x00BB;
 const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x00BC;
+const STATIC_VRAM_PROPS_AREA: u64 = 0x00BD;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -1324,6 +1349,8 @@ pub enum VramSelection {
         /// 子项在 `vram_sub_items` 中的下标。
         sub_item_index: u32,
     },
+    /// 选中图集页子项软上限之后的“显示全部”展开行（支持键盘焦点停靠与 `Enter`/`Space` 激活）。
+    UncapPage(u64),
 }
 
 /// 异步 PNG 导出状态。
@@ -1386,8 +1413,12 @@ pub struct VramInspectorState {
     pub expanded_pages: FxHashSet<u64>,
     /// 已放开 `512` 软上限限制的图集页集合。
     pub uncapped_pages: FxHashSet<u64>,
-    /// 当前选中项。
+    /// 当前主选中项（活动光标项）。
     pub selection: Option<VramSelection>,
+    /// 多选集合（支持 `Shift` 连续范围多选与 `PrimaryMod` 离散多选）。
+    pub multi_selection: FxHashSet<VramSelection>,
+    /// `Shift` 范围多选锚点。
+    pub selection_anchor: Option<VramSelection>,
     /// 顶部堆叠条悬停的分类。
     pub hovered_category: Option<VramCategory>,
     /// 预览区悬停的图集子项下标。
@@ -1451,6 +1482,8 @@ impl VramInspectorState {
             expanded_pages: FxHashSet::default(),
             uncapped_pages: FxHashSet::default(),
             selection: None,
+            multi_selection: FxHashSet::default(),
+            selection_anchor: None,
             hovered_category: None,
             hovered_sub_item: None,
             zoom: 1.0,
@@ -1475,6 +1508,85 @@ impl VramInspectorState {
     #[must_use]
     pub fn search_query(&self) -> &str {
         self.search_edit.committed_text()
+    }
+
+    /// 判断目标项是否处于当前选中或多选集合中。
+    #[must_use]
+    pub fn is_selected(&self, target: VramSelection) -> bool {
+        self.selection == Some(target) || self.multi_selection.contains(&target)
+    }
+
+    /// 单选目标项（重置多选集合与 `Shift` 锚点）。
+    pub fn select_single(&mut self, target: VramSelection) {
+        self.selection = Some(target);
+        self.selection_anchor = Some(target);
+        self.multi_selection.clear();
+        self.multi_selection.insert(target);
+    }
+
+    /// `PrimaryMod` 离散多选切换目标项。
+    pub fn toggle_multi_selection(&mut self, target: VramSelection) {
+        if let Some(cur) = self.selection {
+            self.multi_selection.insert(cur);
+        }
+        if self.multi_selection.contains(&target) {
+            self.multi_selection.remove(&target);
+            if self.selection == Some(target) {
+                self.selection = self.multi_selection.iter().next().copied();
+            }
+        } else {
+            self.multi_selection.insert(target);
+            self.selection = Some(target);
+            self.selection_anchor = Some(target);
+        }
+    }
+
+    /// `Shift` 连续范围多选：按当前可见行顺序选中锚点与目标下标闭区间内的所有可选行。
+    pub fn select_range_from_rows(&mut self, rows: &[VramVisibleRowKind], target_idx: usize) {
+        let row_to_sel = |kind: VramVisibleRowKind| -> Option<VramSelection> {
+            match kind {
+                VramVisibleRowKind::Category(cat) => Some(VramSelection::Category(cat)),
+                VramVisibleRowKind::Resource(id) => Some(VramSelection::Resource(id)),
+                VramVisibleRowKind::SubItem {
+                    resource_id,
+                    sub_item_index,
+                } => Some(VramSelection::SubItem {
+                    resource_id,
+                    sub_item_index,
+                }),
+                VramVisibleRowKind::UncapPage(id) => Some(VramSelection::UncapPage(id)),
+                VramVisibleRowKind::EmptyCategory => None,
+            }
+        };
+        let Some(&target_kind) = rows.get(target_idx) else {
+            return;
+        };
+        let Some(target_sel) = row_to_sel(target_kind) else {
+            return;
+        };
+        let anchor_sel = self
+            .selection_anchor
+            .or(self.selection)
+            .unwrap_or(target_sel);
+        let anchor_idx = rows
+            .iter()
+            .position(|&k| row_to_sel(k) == Some(anchor_sel))
+            .unwrap_or(target_idx);
+        let (lo, hi) = if anchor_idx <= target_idx {
+            (anchor_idx, target_idx)
+        } else {
+            (target_idx, anchor_idx)
+        };
+        self.multi_selection.clear();
+        for &kind in &rows[lo..=hi] {
+            if let Some(sel) = row_to_sel(kind)
+                && !matches!(sel, VramSelection::UncapPage(_))
+            {
+                self.multi_selection.insert(sel);
+            }
+        }
+        self.selection = Some(target_sel);
+        self.selection_anchor = Some(anchor_sel);
     }
 
     /// 首次见到非空分类时自动展开其 Level 0 行，同时允许用户后续手动折叠。
@@ -1957,6 +2069,8 @@ pub enum DevToolsHitTarget {
     VramPreviewResolveButton,
     /// VRAM 属性卡：一键复制摘要按钮。
     VramPropsCopySummaryButton,
+    /// VRAM 右下属性卡区域热区（用于点击聚焦与右键上下文菜单）。
+    VramPropertiesArea,
     /// Frame 顶栏：完整抓帧（Inspect）按钮。
     FrameCaptureInspectButton,
     /// Frame 顶栏：仅计时抓帧（Timing Only）按钮。
@@ -2688,6 +2802,12 @@ pub const fn devtools_vram_props_scroll_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PROPS_SCROLL
 }
 
+/// 构造 VRAM 右下属性卡区域热区稳定键。
+#[must_use]
+pub const fn devtools_vram_props_area_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PROPS_AREA
+}
+
 /// 构造 `Frame` 面板完整抓帧（Inspect）按钮热区键。
 #[must_use]
 pub const fn devtools_frame_capture_inspect_key() -> u64 {
@@ -3013,6 +3133,7 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::VramSubItemOverlay(idx) => devtools_vram_subitem_overlay_key(idx),
         DevToolsHitTarget::VramPreviewResolveButton => devtools_vram_preview_resolve_key(),
         DevToolsHitTarget::VramPropsCopySummaryButton => devtools_vram_props_copy_key(),
+        DevToolsHitTarget::VramPropertiesArea => devtools_vram_props_area_key(),
         DevToolsHitTarget::FrameCaptureInspectButton => devtools_frame_capture_inspect_key(),
         DevToolsHitTarget::FrameCaptureTimingButton => devtools_frame_capture_timing_key(),
         DevToolsHitTarget::FrameHistoryDropdownButton => devtools_frame_history_dropdown_key(),
@@ -3213,6 +3334,7 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_VRAM_OVERLAY_BOUNDS => Some(DevToolsHitTarget::VramOverlayBoundsToggle),
             STATIC_VRAM_EXPORT_PNG => Some(DevToolsHitTarget::VramExportPngButton),
             STATIC_VRAM_PROPS_COPY => Some(DevToolsHitTarget::VramPropsCopySummaryButton),
+            STATIC_VRAM_PROPS_AREA => Some(DevToolsHitTarget::VramPropertiesArea),
             STATIC_VRAM_PREVIEW_RESOLVE => Some(DevToolsHitTarget::VramPreviewResolveButton),
             STATIC_VRAM_DELTA_INFO => Some(DevToolsHitTarget::VramDeltaInfoIcon),
             p if p >= STATIC_VRAM_STACKED_SEG_BASE && p < STATIC_VRAM_STACKED_SEG_BASE + 12 => {
@@ -4141,6 +4263,17 @@ pub enum DevToolsContextTarget {
         /// 右键命中的日志行序列号（空视口区域右键时为 `None`）。
         seq: Option<u64>,
     },
+    /// VRAM 左栏资源树表行。
+    VramRow {
+        /// 可见行下标。
+        row_idx: usize,
+        /// 目标可见行类型。
+        kind: VramVisibleRowKind,
+    },
+    /// VRAM 右上纹理预览画布。
+    VramPreviewCanvas,
+    /// VRAM 右下属性卡。
+    VramPropertiesCard,
 }
 
 /// DevTools 右键菜单语义动作枚举。
@@ -4204,6 +4337,32 @@ pub enum DevToolsContextAction {
     ConsoleToggleWrap,
     /// Console 右键菜单：切换时间戳显示。
     ConsoleToggleTimestamps,
+    /// VRAM：复制当前行资源或分类名称。
+    VramCopyResourceName,
+    /// VRAM：复制选中资源属性摘要。
+    VramCopyPropertiesSummary,
+    /// VRAM：复制显存账本 Markdown 摘要。
+    VramCopySummaryMarkdown,
+    /// VRAM：复制显存账本 JSON 摘要。
+    VramCopySummaryJson,
+    /// VRAM：在 Tree 模式下展开或折叠当前分类/图集页。
+    VramToggleExpandRow,
+    /// VRAM：按当前行所属分类筛选列表。
+    VramFilterByCategory,
+    /// VRAM：异步导出当前资源 PNG。
+    VramExportResourcePng,
+    /// VRAM：预览画布重置为 Fit 适配。
+    VramPreviewFit,
+    /// VRAM：预览画布切换至 1:1 原始像素。
+    VramPreviewOneToOne,
+    /// VRAM：切换快照冻结 / 恢复。
+    VramToggleFreeze,
+    /// VRAM：切换预览画布透明棋盘格。
+    VramToggleCheckerboard,
+    /// VRAM：切换预览画布图集子项叠加框。
+    VramToggleOverlayBounds,
+    /// VRAM：立即刷新显存快照。
+    VramRefreshSnapshot,
 }
 
 impl DevToolsContextAction {
@@ -4240,6 +4399,19 @@ impl DevToolsContextAction {
             Self::ConsoleToggleFollowTail => strings.menu_console_toggle_follow,
             Self::ConsoleToggleWrap => strings.menu_console_toggle_wrap,
             Self::ConsoleToggleTimestamps => strings.menu_console_toggle_timestamps,
+            Self::VramCopyResourceName => strings.menu_vram_copy_name,
+            Self::VramCopyPropertiesSummary => strings.menu_vram_copy_props,
+            Self::VramCopySummaryMarkdown => strings.menu_vram_copy_md,
+            Self::VramCopySummaryJson => strings.menu_vram_copy_json,
+            Self::VramToggleExpandRow => strings.menu_vram_toggle_expand,
+            Self::VramFilterByCategory => strings.menu_vram_filter_category,
+            Self::VramExportResourcePng => strings.menu_vram_export_png,
+            Self::VramPreviewFit => strings.menu_vram_preview_fit,
+            Self::VramPreviewOneToOne => strings.menu_vram_preview_1_1,
+            Self::VramToggleFreeze => strings.menu_vram_toggle_freeze,
+            Self::VramToggleCheckerboard => strings.menu_vram_toggle_checkerboard,
+            Self::VramToggleOverlayBounds => strings.menu_vram_toggle_overlay_bounds,
+            Self::VramRefreshSnapshot => strings.menu_vram_refresh,
         }
     }
 }
@@ -6087,14 +6259,21 @@ impl DevToolsState {
             }
             DevToolsAction::VramUncapPageSubItems(resource_id) => {
                 self.vram.uncapped_pages.insert(resource_id);
+                if self.vram.selection == Some(VramSelection::UncapPage(resource_id)) {
+                    self.vram.select_single(VramSelection::SubItem {
+                        resource_id,
+                        sub_item_index: VRAM_PAGE_SOFT_CAP as u32,
+                    });
+                }
             }
             DevToolsAction::VramSelectCategory(cat) => {
-                self.vram.selection = Some(VramSelection::Category(cat));
+                self.vram.select_single(VramSelection::Category(cat));
                 self.vram.hovered_sub_item = None;
                 self.vram.props_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::VramSelectResource(resource_id) => {
-                self.vram.selection = Some(VramSelection::Resource(resource_id));
+                self.vram
+                    .select_single(VramSelection::Resource(resource_id));
                 self.vram.hovered_sub_item = None;
                 self.vram.fit_mode = true;
                 self.vram.pan = Vec2::ZERO;
@@ -6105,7 +6284,7 @@ impl DevToolsState {
                 sub_item_index,
                 scroll_into_view,
             } => {
-                self.vram.selection = Some(VramSelection::SubItem {
+                self.vram.select_single(VramSelection::SubItem {
                     resource_id,
                     sub_item_index,
                 });
@@ -6482,6 +6661,159 @@ impl DevToolsState {
             open: true,
             anchor,
             target: Some(DevToolsContextTarget::ConsoleLog { seq }),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 打开 VRAM 左栏资源树表行上下文菜单。
+    pub fn open_vram_row_context_menu(
+        &mut self,
+        row_idx: usize,
+        kind: VramVisibleRowKind,
+        anchor: Vec2,
+        can_expand: bool,
+        can_export_png: bool,
+        has_category: bool,
+    ) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.shortcuts_overlay_open = false;
+        self.vram.category_dropdown_open = false;
+        self.vram.sort_dropdown_open = false;
+        self.vram.channel_dropdown_open = false;
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+        let has_props = !matches!(
+            kind,
+            VramVisibleRowKind::EmptyCategory | VramVisibleRowKind::UncapPage(_)
+        );
+        let items = vec![
+            make(
+                DevToolsContextAction::VramCopyResourceName,
+                has_props,
+                false,
+            ),
+            make(
+                DevToolsContextAction::VramCopyPropertiesSummary,
+                has_props,
+                false,
+            ),
+            make(DevToolsContextAction::VramToggleExpandRow, can_expand, true),
+            make(
+                DevToolsContextAction::VramFilterByCategory,
+                has_category,
+                false,
+            ),
+            make(
+                DevToolsContextAction::VramExportResourcePng,
+                can_export_png,
+                true,
+            ),
+            make(DevToolsContextAction::VramCopySummaryMarkdown, true, true),
+            make(DevToolsContextAction::VramCopySummaryJson, true, false),
+        ];
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::VramRow { row_idx, kind }),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 打开 VRAM 右上纹理预览画布上下文菜单。
+    pub fn open_vram_preview_context_menu(&mut self, anchor: Vec2, can_export_png: bool) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.shortcuts_overlay_open = false;
+        self.vram.category_dropdown_open = false;
+        self.vram.sort_dropdown_open = false;
+        self.vram.channel_dropdown_open = false;
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+        let items = vec![
+            make(DevToolsContextAction::VramPreviewFit, true, false),
+            make(DevToolsContextAction::VramPreviewOneToOne, true, false),
+            make(DevToolsContextAction::VramToggleFreeze, true, true),
+            make(DevToolsContextAction::VramToggleCheckerboard, true, false),
+            make(DevToolsContextAction::VramToggleOverlayBounds, true, false),
+            make(
+                DevToolsContextAction::VramExportResourcePng,
+                can_export_png,
+                true,
+            ),
+            make(DevToolsContextAction::VramRefreshSnapshot, true, false),
+        ];
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::VramPreviewCanvas),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 打开 VRAM 右下属性卡上下文菜单。
+    pub fn open_vram_props_context_menu(
+        &mut self,
+        anchor: Vec2,
+        has_selection: bool,
+        can_export_png: bool,
+    ) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.shortcuts_overlay_open = false;
+        self.vram.category_dropdown_open = false;
+        self.vram.sort_dropdown_open = false;
+        self.vram.channel_dropdown_open = false;
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+        let items = vec![
+            make(
+                DevToolsContextAction::VramCopyPropertiesSummary,
+                has_selection,
+                false,
+            ),
+            make(DevToolsContextAction::VramCopySummaryMarkdown, true, true),
+            make(DevToolsContextAction::VramCopySummaryJson, true, false),
+            make(
+                DevToolsContextAction::VramExportResourcePng,
+                can_export_png,
+                true,
+            ),
+        ];
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::VramPropertiesCard),
             items,
             hovered_index: None,
             menu_rect: Rect::ZERO,
