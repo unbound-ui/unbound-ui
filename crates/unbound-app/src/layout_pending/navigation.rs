@@ -233,17 +233,22 @@ impl<A: Application> AppRuntime<A> {
                 entry.key,
                 unbound_widgets::ScrollbarAxis::Vertical,
             );
-            let pointer_on_tree_bar = sb_desc
-                .scrollbar_desc(Vec2::ZERO, unbound_widgets::ScrollbarAxis::Vertical)
-                .track_rect()
-                .contains_point(self.ctx.pointer);
+            let bar_desc = sb_desc.scrollbar_desc(
+                Vec2::new(0.0, effective_scroll_y),
+                unbound_widgets::ScrollbarAxis::Vertical,
+            );
+            let pointer_on_tree_bar =
+                bar_desc.is_overflowing() && bar_desc.track_rect().contains_point(self.ctx.pointer);
             let tree_bar_pressed =
                 self.ctx.pressed == Some(v_thumb) || self.ctx.pressed == Some(v_track);
-            let tree_hovered = any_row_hovered
-                || self.ctx.hovered == Some(entry.key)
-                || self.ctx.hovered == Some(v_thumb)
+            // 仅当指针命中溢出垂直滚动条的轨道或滑块时进入滚动条悬停展开态；
+            // 树行与树视口背景悬停仅唤醒 2px 细指示条，不触发轨道胶囊与粗滑块展开。
+            let tree_bar_hovered = self.ctx.hovered == Some(v_thumb)
                 || self.ctx.hovered == Some(v_track)
-                || pointer_on_tree_bar
+                || pointer_on_tree_bar;
+            let tree_area_hovered = any_row_hovered
+                || self.ctx.hovered == Some(entry.key)
+                || tree_bar_hovered
                 || tree_bar_pressed;
             let sb_state = {
                 let mut store = self.widget_state.borrow_mut();
@@ -251,7 +256,7 @@ impl<A: Application> AppRuntime<A> {
                     entry.key,
                     unbound_widgets::ScrollState::new,
                 );
-                if tree_hovered || st.is_animating() || st.dragging().is_some() {
+                if tree_area_hovered || st.is_animating() || st.dragging().is_some() {
                     st.reveal_scrollbar();
                 }
                 st.clone()
@@ -259,7 +264,7 @@ impl<A: Application> AppRuntime<A> {
             let sb_control = ControlState {
                 phase: if tree_bar_pressed || sb_state.dragging().is_some() {
                     unbound_widgets::PointerPhase::Pressed
-                } else if tree_hovered {
+                } else if tree_bar_hovered {
                     unbound_widgets::PointerPhase::Hovered
                 } else {
                     unbound_widgets::PointerPhase::Idle
