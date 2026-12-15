@@ -249,9 +249,6 @@ pub use unbound_app::idle_auto_hide::{
     IdleAutoHideSuppressors,
 };
 pub use unbound_app::{
-    ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
-};
-pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
     DEFAULT_RESIZE_EDGE_THICKNESS_DP, LinearOrderNode, LinearOrderOverlay,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedReorderLayout,
@@ -266,6 +263,9 @@ pub use unbound_app::{
     collapsible_split_spacer_key, compute_collapsible_split_geometry,
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
+};
+pub use unbound_app::{
+    ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
 };
 pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::overlay::{

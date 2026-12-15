@@ -159,7 +159,7 @@ fn win11_fluent_default_shell_uses_card_border_and_asymmetric_padding() {
     assert!(!collector.primitives.is_empty());
     assert_eq!(
         collector.primitives[0].border_token_or_tex,
-        u32::from(Token::CARD_BORDER.raw())
+        u32::from(Token::FLYOUT_STROKE.raw())
     );
     assert_eq!(collector.primitives[0].border_width(), TOOLTIP_BORDER_WIDTH);
 
@@ -199,7 +199,10 @@ fn rich_tooltip_container_composes_kbd_and_enforces_pointer_passthrough() {
 
     assert_eq!(entry.kind, OverlayKind::Tooltip);
     assert_eq!(output.surfaces.len(), 1, "SurfaceChrome::overlay shell");
-    assert!(!output.primitives.is_empty(), "Kbd badge primitives should be emitted");
+    assert!(
+        !output.primitives.is_empty(),
+        "Kbd badge primitives should be emitted"
+    );
     assert!(output.hit.is_none());
     assert!(output.sub_hits.is_empty());
     assert!(!output.focusable);
