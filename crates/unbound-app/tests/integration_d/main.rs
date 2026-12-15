@@ -15,6 +15,7 @@ mod devtools_inspector_l2;
 mod dnd_modifiers_and_proxy_regression;
 mod event_bubbling;
 mod keyboard_a11y_gates;
+mod live_tab_drag_l1_os_sim;
 mod perf_monitor_f9_focus;
 mod reorder_persistence;
 mod reorderable_list;

@@ -857,6 +857,60 @@ impl LiveTabDragSession {
         self.hidden_windows.iter().any(|h| h.window_id == id)
     }
 
+    /// 判断指定窗口是否为本次拖拽会话动态创建的阶段 1 临时活窗。
+    #[must_use]
+    pub fn is_ephemeral_window(&self, id: WindowId) -> bool {
+        self.ephemeral_windows.contains(&id)
+    }
+
+    /// 返回本次拖拽会话创建过的全部阶段 1 临时活窗 ID 列表。
+    #[must_use]
+    pub fn ephemeral_window_ids(&self) -> &[WindowId] {
+        &self.ephemeral_windows
+    }
+
+    /// 查询会话内指定窗口（含可见窗与试停隐藏保护窗）当前绑定的平台原生句柄。
+    #[must_use]
+    pub fn window_native_handle(&self, id: WindowId) -> Option<isize> {
+        self.windows
+            .iter()
+            .chain(self.hidden_windows.iter())
+            .find(|w| w.window_id == id)
+            .and_then(|w| w.native_handle)
+    }
+
+    /// 在活跃拖拽会话期间动态绑定或更新指定窗口（特别是阶段 1 临时活窗）的平台原生句柄。
+    ///
+    /// 同步更新可见窗口、试停隐藏保护窗口与基线快照中的句柄字段，避免实时 OS Z 序探测
+    /// 命中未登记句柄的临时活窗自身而误触发 `OccludedOrExternal`。
+    /// 当目标窗口存在于当前会话中时返回 `true`，否则返回 `false`。
+    pub fn set_window_native_handle(
+        &mut self,
+        window_id: WindowId,
+        native_handle: Option<isize>,
+    ) -> bool {
+        let mut found = false;
+        for entry in &mut self.windows {
+            if entry.window_id == window_id {
+                entry.native_handle = native_handle;
+                found = true;
+            }
+        }
+        for entry in &mut self.hidden_windows {
+            if entry.window_id == window_id {
+                entry.native_handle = native_handle;
+                found = true;
+            }
+        }
+        for baseline in &mut self.baseline_windows {
+            if baseline.entry.window_id == window_id {
+                baseline.entry.native_handle = native_handle;
+                found = true;
+            }
+        }
+        found
+    }
+
     /// 返回当前已实时写入目标窗口的试停落点描述（若存在）。
     #[must_use]
     pub fn active_live_dock_target(&self) -> Option<&LiveDockIndicator> {
@@ -6467,5 +6521,70 @@ mod tests {
                 ..
             } if window_id == WindowId::new(1) && slot_id == top_slot
         ));
+    }
+
+    #[test]
+    fn ephemeral_window_native_handle_binds_updates_and_survives_hide_state() {
+        let (entry, slots) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 900.0, 600.0), &[10, 20]);
+        let entry = entry.with_native_handle(Some(0x1001));
+
+        let mut session = LiveTabDragSession::begin(
+            vec![entry],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: slots[0],
+                press_cursor: Point2D::new(80.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin live tab drag");
+
+        assert_eq!(session.window_native_handle(WindowId::new(1)), Some(0x1001));
+        assert!(!session.is_ephemeral_window(WindowId::new(1)));
+
+        // 拖出阈值拆出阶段 1 临时活窗，初始原生句柄为空。
+        let detach_step = session
+            .update(Point2D::new(80.0, 180.0), false, false)
+            .expect("detach to ephemeral window");
+        let temp_id = match detach_step.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        assert!(session.is_ephemeral_window(temp_id));
+        assert_eq!(session.ephemeral_window_ids(), &[temp_id]);
+        assert_eq!(session.window_native_handle(temp_id), None);
+
+        // 动态绑定临时活窗原生句柄。
+        assert!(session.set_window_native_handle(temp_id, Some(0x9001)));
+        assert_eq!(session.window_native_handle(temp_id), Some(0x9001));
+        assert_eq!(
+            session.window(temp_id).and_then(|w| w.native_handle),
+            Some(0x9001)
+        );
+
+        // 吸回源窗标签栏后临时窗进入隐藏保护区，已绑定句柄仍保持可查询与可更新。
+        let reattach_step = session
+            .update(Point2D::new(120.0, 18.0), false, false)
+            .expect("reattach into source tab strip");
+        assert!(matches!(
+            reattach_step.action,
+            LiveTabDragAction::ReattachedToTabStrip { .. }
+        ));
+        assert!(session.is_window_hidden(temp_id));
+        assert_eq!(session.window_native_handle(temp_id), Some(0x9001));
+        assert_eq!(
+            session.hidden_window(temp_id).and_then(|w| w.native_handle),
+            Some(0x9001)
+        );
+
+        assert!(session.set_window_native_handle(temp_id, Some(0x9002)));
+        assert_eq!(session.window_native_handle(temp_id), Some(0x9002));
+        assert!(session.set_window_native_handle(temp_id, None));
+        assert_eq!(session.window_native_handle(temp_id), None);
+        assert!(!session.set_window_native_handle(WindowId::new(999), Some(0x9999)));
     }
 }

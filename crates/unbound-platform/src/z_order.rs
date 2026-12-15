@@ -1026,6 +1026,32 @@ mod tests {
     }
 
     #[test]
+    fn visual_stealth_source_window_is_naturally_skipped_without_exclusion_list() {
+        let filter = ZOrderProbeFilter {
+            current_process_id: 1000,
+            excluded_hwnds: Vec::new(),
+            app_target_hwnds: vec![102, 200],
+        };
+        // 保捕获视觉隐身源窗保持 visible=true（未调 SW_HIDE），同时带 click_through + zero_alpha_layered，
+        // 即使不在 excluded_hwnds 中也会被 Z 序扫描自然跳过，命中下方的真实目标窗。
+        let stealth_source = make_entry(102, 1000, ScreenRect::new(0, 0, 1000, 1000))
+            .with_visible(true)
+            .with_click_through(true)
+            .with_zero_alpha_layered(true);
+        let target_app = make_entry(200, 1000, ScreenRect::new(50, 50, 800, 600));
+
+        let hit =
+            resolve_topmost_window_at_point((200, 200), &[stealth_source, target_app], &filter);
+        assert_eq!(
+            hit,
+            ZOrderHitTarget::AppWindow {
+                hwnd: 200,
+                rect: ScreenRect::new(50, 50, 800, 600),
+            }
+        );
+    }
+
+    #[test]
     fn negative_monitor_coordinates_and_half_open_bounds_return_desktop_blank() {
         let filter = ZOrderProbeFilter {
             current_process_id: 42,

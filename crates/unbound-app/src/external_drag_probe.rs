@@ -698,6 +698,7 @@ mod tests {
         let tmp = TestTempDir::new("case");
         let dir_path = tmp.path().join("docs");
         let file_path = tmp.path().join("notes.txt");
+        #[cfg(unix)]
         let broken_link = tmp.path().join("broken_link");
         std::fs::create_dir(&dir_path).expect("create dir");
         std::fs::write(&file_path, b"hello").expect("write file");
@@ -706,9 +707,10 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("nonexistent_target"), &broken_link)
             .expect("create broken symlink");
 
-        let mut paths = vec![dir_path.clone(), file_path.clone()];
         #[cfg(unix)]
-        paths.push(broken_link.clone());
+        let paths = vec![dir_path.clone(), file_path.clone(), broken_link.clone()];
+        #[cfg(not(unix))]
+        let paths = vec![dir_path.clone(), file_path.clone()];
 
         let (wake, wake_count) = make_counting_wake();
         let mut coord = ExternalDragProbeCoordinator::new(wake);

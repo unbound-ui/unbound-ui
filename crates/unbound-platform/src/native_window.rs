@@ -374,6 +374,43 @@ impl NativeWindow {
         }
     }
 
+    /// 查询窗口当前是否显式启用了鼠标穿透开关。
+    #[must_use]
+    pub fn is_click_through(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.is_click_through(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.is_click_through(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.is_click_through(),
+        }
+    }
+
+    /// 切换保捕获视觉隐身状态（Win32 下通过零透明分层加穿透实现，绝不调用 `SW_HIDE`，
+    /// 全程保留 `SetCapture`；X11 下通过 `_NET_WM_WINDOW_OPACITY = 0` 加空输入区域实现，
+    /// 不调用 `unmap_window`；Wayland 安全维护状态机并降级）。
+    pub fn set_visual_stealth(&self, stealth: bool) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_visual_stealth(stealth),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_visual_stealth(stealth),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_visual_stealth(stealth),
+        }
+    }
+
+    /// 查询窗口当前是否处于保捕获视觉隐身状态。
+    #[must_use]
+    pub fn is_visual_stealth(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.is_visual_stealth(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.is_visual_stealth(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.is_visual_stealth(),
+        }
+    }
+
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&self, region: Option<&WindowRegion>) {
         match &self.inner {
@@ -647,31 +684,38 @@ impl NativeWindow {
         }
     }
 
-    /// 拖拽期显式启用原生鼠标捕获（Windows 下调用 `SetCapture`）。
+    /// 拖拽期显式启用原生鼠标捕获（Windows 下调用 `SetCapture`，X11 下调用 `grab_pointer`，
+    /// Wayland 因协议限制安全降级为无操作）。
     pub fn set_mouse_capture(&self) {
         match &self.inner {
             NativeWindowInner::Win32(w) => w.set_mouse_capture(),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {}
+            NativeWindowInner::X11(w) => w.set_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) => {}
         }
     }
 
-    /// 释放本窗口持有的原生鼠标捕获（Windows 下调用 `ReleaseCapture`）。
+    /// 释放本窗口持有的原生鼠标捕获（Windows 下调用 `ReleaseCapture`，X11 下调用 `ungrab_pointer`）。
     pub fn release_mouse_capture(&self) {
         match &self.inner {
             NativeWindowInner::Win32(w) => w.release_mouse_capture(),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {}
+            NativeWindowInner::X11(w) => w.release_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) => {}
         }
     }
 
-    /// 查询当前窗口是否正持有原生鼠标捕获。
+    /// 查询当前窗口是否正持有原生鼠标捕获（Wayland 恒返回 `false`）。
     #[must_use]
     pub fn has_mouse_capture(&self) -> bool {
         match &self.inner {
             NativeWindowInner::Win32(w) => w.has_mouse_capture(),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+            NativeWindowInner::X11(w) => w.has_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) => false,
         }
     }
 
@@ -869,5 +913,18 @@ mod tests {
         assert!(!win.set_corner_preference(WindowCornerPreference::RoundSmall));
         assert!(!win.set_corner_preference(WindowCornerPreference::Round));
         assert!(!win.set_corner_preference(WindowCornerPreference::Default));
+
+        // 统一门面的保捕获视觉隐身与鼠标穿透状态机在无头环境下安全可控。
+        assert!(!win.is_visual_stealth());
+        assert!(!win.is_click_through());
+        win.set_visual_stealth(true);
+        assert!(win.is_visual_stealth());
+        assert!(!win.is_click_through());
+        win.set_visual_stealth(false);
+        assert!(!win.is_visual_stealth());
+        win.set_click_through(true);
+        assert!(win.is_click_through());
+        win.set_click_through(false);
+        assert!(!win.is_click_through());
     }
 }

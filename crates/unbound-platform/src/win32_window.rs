@@ -378,6 +378,172 @@ impl Win32WindowGeometryControl {
     }
 }
 
+/// Win32 `SetLayeredWindowAttributes` / `GetLayeredWindowAttributes` 透明度属性标志位（`LWA_ALPHA`）。
+pub const WIN32_LWA_ALPHA: u32 = 0x0000_0002;
+
+/// Win32 分层窗口属性快照（保存进入保捕获视觉隐身前的 `GetLayeredWindowAttributes` 状态）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Win32LayeredAttributesSnapshot {
+    /// 原始颜色键（`COLORREF`）。
+    pub color_key: u32,
+    /// 原始不透明度（`0..=255`）。
+    pub alpha: u8,
+    /// 原始分层属性标志位（`LWA_COLORKEY` / `LWA_ALPHA` 组合）。
+    pub flags: u32,
+}
+
+/// Win32 保捕获视觉隐身前的窗口扩展样式与透明度快照。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Win32VisualStealthSnapshot {
+    /// 进入视觉隐身前的 `GWL_EXSTYLE` 原始值。
+    pub original_ex_style: u32,
+    /// 若进入隐身前窗口已带有 `WS_EX_LAYERED` 且成功读取分层属性，则保留该快照。
+    pub original_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
+    /// 进入视觉隐身前的显式鼠标穿透状态，用于退出时判断隐身期间是否被外部改写。
+    pub initial_explicit_click_through: bool,
+}
+
+/// Win32 保捕获视觉隐身状态迁移指令。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Win32VisualStealthTransition {
+    /// 目标状态与当前状态一致，幂等无操作。
+    Noop,
+    /// 进入保捕获视觉隐身：附加 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 并将透明度置为 `0`，
+    /// 全程严禁调用 `ShowWindow(SW_HIDE)`，确保源窗 `SetCapture` 不断裂。
+    EnterStealth {
+        /// 需写入 `GWL_EXSTYLE` 的扩展样式值。
+        target_ex_style: u32,
+        /// 需写入 `SetLayeredWindowAttributes` 的透明度（固定为 `0`）。
+        stealth_alpha: u8,
+    },
+    /// 退出保捕获视觉隐身并幂等还原扩展样式与透明度。
+    ExitStealth {
+        /// 需写回 `GWL_EXSTYLE` 的扩展样式值（尊重隐身期间的显式鼠标穿透切换）。
+        restore_ex_style: u32,
+        /// 还原后若窗口仍带有 `WS_EX_LAYERED`，需恢复的分层属性。
+        restore_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
+        /// 退出隐身清除了临时附加的 `WS_EX_LAYERED` 时为 `true`，指示重刷无边框 DWM 帧材质。
+        needs_dwm_frame_refresh: bool,
+    },
+}
+
+/// Win32 保捕获视觉隐身与显式鼠标穿透协同状态机（纯逻辑，无 OS 依赖，可跨平台单测）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Win32VisualStealthStateMachine {
+    /// 进入隐身前保存的原始扩展样式与透明度快照；`Some` 表示当前处于隐身态。
+    snapshot: Option<Win32VisualStealthSnapshot>,
+    /// 外部调用方显式请求的鼠标穿透状态（独立于视觉隐身附加的临时穿透）。
+    explicit_click_through: bool,
+}
+
+impl Win32VisualStealthStateMachine {
+    /// 以指定的初始显式鼠标穿透状态构造状态机。
+    #[must_use]
+    pub const fn new(initial_click_through: bool) -> Self {
+        Self {
+            snapshot: None,
+            explicit_click_through: initial_click_through,
+        }
+    }
+
+    /// 当前是否处于保捕获视觉隐身态。
+    #[must_use]
+    pub const fn is_stealth(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
+    /// 外部调用方显式设置的鼠标穿透开关状态。
+    #[must_use]
+    pub const fn is_explicit_click_through(&self) -> bool {
+        self.explicit_click_through
+    }
+
+    /// 窗口当前实际生效的鼠标穿透状态（显式穿透或视觉隐身任一激活即为 `true`）。
+    #[must_use]
+    pub const fn effective_click_through(&self) -> bool {
+        self.explicit_click_through || self.snapshot.is_some()
+    }
+
+    /// 读取当前保存的视觉隐身快照（仅在隐身态为 `Some`）。
+    #[must_use]
+    pub const fn snapshot(&self) -> Option<Win32VisualStealthSnapshot> {
+        self.snapshot
+    }
+
+    /// 更新外部显式鼠标穿透开关；返回是否应立即下发至原生 `GWL_EXSTYLE`。
+    ///
+    /// 若窗口正处于保捕获视觉隐身态，则延迟至退出隐身时统一生效，避免破坏隐身期的零透明穿透态。
+    pub fn set_explicit_click_through(&mut self, click_through: bool) -> bool {
+        self.explicit_click_through = click_through;
+        !self.is_stealth()
+    }
+
+    /// 切换保捕获视觉隐身状态，返回幂等迁移指令。
+    pub fn set_stealth(
+        &mut self,
+        stealth: bool,
+        current_ex_style: u32,
+        current_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
+    ) -> Win32VisualStealthTransition {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT};
+
+        if stealth {
+            if self.snapshot.is_some() {
+                return Win32VisualStealthTransition::Noop;
+            }
+            let had_layered = (current_ex_style & WIN32_WS_EX_LAYERED) != 0;
+            self.snapshot = Some(Win32VisualStealthSnapshot {
+                original_ex_style: current_ex_style,
+                original_layered_attributes: if had_layered {
+                    current_layered_attributes
+                } else {
+                    None
+                },
+                initial_explicit_click_through: self.explicit_click_through,
+            });
+            return Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: current_ex_style | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                stealth_alpha: 0,
+            };
+        }
+
+        let Some(snap) = self.snapshot.take() else {
+            return Win32VisualStealthTransition::Noop;
+        };
+
+        let stealth_mask = WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        let restored_bits = if self.explicit_click_through == snap.initial_explicit_click_through {
+            snap.original_ex_style
+        } else if self.explicit_click_through {
+            snap.original_ex_style | stealth_mask
+        } else {
+            snap.original_ex_style & !stealth_mask
+        };
+        // 仅按位还原 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，保留隐身期间对 `WS_EX_TOPMOST` 等其他扩展样式位的实时修改。
+        let restore_ex_style = (current_ex_style & !stealth_mask) | (restored_bits & stealth_mask);
+
+        let keeps_layered = (restore_ex_style & WIN32_WS_EX_LAYERED) != 0;
+        let restore_layered_attributes = if keeps_layered {
+            Some(
+                snap.original_layered_attributes
+                    .unwrap_or(Win32LayeredAttributesSnapshot {
+                        color_key: 0,
+                        alpha: 255,
+                        flags: WIN32_LWA_ALPHA,
+                    }),
+            )
+        } else {
+            None
+        };
+
+        Win32VisualStealthTransition::ExitStealth {
+            restore_ex_style,
+            restore_layered_attributes,
+            needs_dwm_frame_refresh: !keeps_layered,
+        }
+    }
+}
+
 /// 原生 Win32 窗口句柄包装。
 pub struct Window {
     hwnd: isize,
@@ -393,6 +559,8 @@ pub struct Window {
     geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
     /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
+    /// 保捕获视觉隐身与显式鼠标穿透协同状态机。
+    visual_stealth: Cell<Win32VisualStealthStateMachine>,
     /// 缓存最近一次同步到 Win32 的 IME 允许状态（`None` 表示尚未显式下发）。
     ime_allowed: Cell<Option<bool>>,
     /// 缓存正常（非最大化）窗口几何，用于最大化/还原时写入 `WINDOWPLACEMENT.rcNormalPosition`。
@@ -415,6 +583,7 @@ impl Window {
         redraw_requested: Arc<AtomicBool>,
         destroyed: Arc<AtomicBool>,
     ) -> Self {
+        let initial_click_through = click_through.load(Ordering::Acquire);
         Self {
             hwnd,
             hinstance,
@@ -425,6 +594,7 @@ impl Window {
             fullscreen,
             geometry_control,
             fullscreen_state: Cell::new(FullscreenStateMachine::default()),
+            visual_stealth: Cell::new(Win32VisualStealthStateMachine::new(initial_click_through)),
             ime_allowed: Cell::new(None),
             normal_bounds_cache: Cell::new(None),
             redraw_requested,
@@ -673,9 +843,54 @@ impl Window {
 
     /// 运行时无闪烁切换窗口鼠标穿透状态。
     pub fn set_click_through(&self, click_through: bool) {
-        self.click_through.store(click_through, Ordering::Release);
+        let mut sm = self.visual_stealth.get();
+        let apply_now = sm.set_explicit_click_through(click_through);
+        self.visual_stealth.set(sm);
+        self.click_through
+            .store(sm.effective_click_through(), Ordering::Release);
         #[cfg(windows)]
-        win32::set_click_through(self.hwnd, click_through);
+        if apply_now {
+            win32::set_click_through(self.hwnd, self.decorated, click_through);
+        }
+        #[cfg(not(windows))]
+        let _ = apply_now;
+    }
+
+    /// 查询窗口当前是否显式启用了鼠标穿透开关。
+    #[must_use]
+    pub fn is_click_through(&self) -> bool {
+        self.visual_stealth.get().is_explicit_click_through()
+    }
+
+    /// 切换保捕获视觉隐身状态（Win32 下通过 `WS_EX_LAYERED` + `alpha=0` + `WS_EX_TRANSPARENT`
+    /// 实现零可见与零 Z 序遮挡，全程不调用 `SW_HIDE` 以保留源窗 `SetCapture`）。
+    pub fn set_visual_stealth(&self, stealth: bool) {
+        let mut sm = self.visual_stealth.get();
+        #[cfg(windows)]
+        let (current_ex_style, current_layered_attrs) = if stealth && !sm.is_stealth() {
+            win32::query_visual_stealth_inputs(self.hwnd)
+        } else if !stealth && sm.is_stealth() {
+            (win32::query_ex_style(self.hwnd), None)
+        } else {
+            (0, None)
+        };
+        #[cfg(not(windows))]
+        let (current_ex_style, current_layered_attrs) = (0, None);
+
+        let transition = sm.set_stealth(stealth, current_ex_style, current_layered_attrs);
+        self.visual_stealth.set(sm);
+        self.click_through
+            .store(sm.effective_click_through(), Ordering::Release);
+        #[cfg(windows)]
+        win32::apply_visual_stealth_transition(self.hwnd, self.decorated, transition);
+        #[cfg(not(windows))]
+        let _ = transition;
+    }
+
+    /// 查询窗口当前是否处于保捕获视觉隐身状态。
+    #[must_use]
+    pub fn is_visual_stealth(&self) -> bool {
+        self.visual_stealth.get().is_stealth()
     }
 
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
@@ -982,7 +1197,7 @@ pub(crate) mod win32 {
     use crate::window::WindowRegionShape;
     use core::ffi::c_void;
 
-    use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+    use ::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
         ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject,
         EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN,
@@ -1003,20 +1218,22 @@ pub(crate) mod win32 {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreateCaret,
         CreatePopupMenu, DestroyCaret, DestroyMenu, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
-        GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongPtrW,
-        GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HCURSOR, HTCAPTION,
-        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
-        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible,
-        IsZoomed, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-        MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
-        SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-        SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCaretPos, SetCursor,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW,
-        ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_CLOSE,
-        WM_NCLBUTTONDOWN, WM_NULL, WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
-        WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_TOPMOST,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+        GetClientRect, GetCursorPos, GetForegroundWindow, GetLayeredWindowAttributes,
+        GetSystemMenu, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+        GetWindowThreadProcessId, HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+        IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+        IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
+        LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LoadCursorW, MF_BYCOMMAND, MF_ENABLED,
+        MF_GRAYED, MF_SEPARATOR, MF_STRING, MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE,
+        SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetCaretPos, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_NULL,
+        WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
+        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_THICKFRAME,
     };
     use ::windows::core::{BOOL, PCWSTR, w};
 
@@ -1333,12 +1550,22 @@ pub(crate) mod win32 {
         (ex_style & WS_EX_TOPMOST.0) != 0
     }
 
-    pub(crate) fn set_click_through(hwnd: isize, click_through: bool) {
-        let hwnd = hwnd_from_isize(hwnd);
+    pub(crate) fn set_click_through(raw_hwnd: isize, decorated: bool, click_through: bool) {
+        if raw_hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
         unsafe {
             let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let had_layered = (current & WS_EX_LAYERED.0) != 0;
             let updated = win32_click_through_ex_style(current, click_through);
+            let has_layered = (updated & WS_EX_LAYERED.0) != 0;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
+            if click_through && !had_layered && has_layered {
+                // 动态首次附加 `WS_EX_LAYERED` 后必须显式写入 `alpha = 255`，
+                // 避免阶段 1 临时活窗在开启穿透时因未初始化分层属性而不可见。
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -1348,6 +1575,123 @@ pub(crate) mod win32 {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            if !click_through && had_layered && !has_layered && !decorated {
+                crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
+            }
+        }
+    }
+
+    pub(crate) fn query_ex_style(raw_hwnd: isize) -> u32 {
+        if raw_hwnd == 0 {
+            return 0;
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 指向当前进程持有的原生窗口，
+        // 仅只读查询 `GWL_EXSTYLE` 扩展样式位。
+        unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
+    }
+
+    pub(crate) fn query_visual_stealth_inputs(
+        raw_hwnd: isize,
+    ) -> (u32, Option<Win32LayeredAttributesSnapshot>) {
+        if raw_hwnd == 0 {
+            return (0, None);
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 为有效原生窗口句柄，
+        // `color_key`/`alpha`/`flags` 均为当前栈帧有效可写局部变量。
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let layered_attrs = if (ex_style & WS_EX_LAYERED.0) != 0 {
+                let mut color_key = COLORREF(0);
+                let mut alpha: u8 = 255;
+                let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+                if GetLayeredWindowAttributes(
+                    hwnd,
+                    Some(&mut color_key),
+                    Some(&mut alpha),
+                    Some(&mut flags),
+                )
+                .is_ok()
+                {
+                    Some(Win32LayeredAttributesSnapshot {
+                        color_key: color_key.0,
+                        alpha,
+                        flags: flags.0,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (ex_style, layered_attrs)
+        }
+    }
+
+    pub(crate) fn apply_visual_stealth_transition(
+        raw_hwnd: isize,
+        decorated: bool,
+        transition: Win32VisualStealthTransition,
+    ) {
+        if raw_hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        match transition {
+            Win32VisualStealthTransition::Noop => {}
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style,
+                stealth_alpha,
+            } => {
+                // SAFETY: 已在入口排除了 `raw_hwnd == 0`，在主线程同步更新目标窗口的
+                // `GWL_EXSTYLE`、分层透明属性与 `SWP_FRAMECHANGED` 缓存；绝不调用 `ShowWindow(SW_HIDE)`。
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, target_ex_style as isize);
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), stealth_alpha, LWA_ALPHA);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style,
+                restore_layered_attributes,
+                needs_dwm_frame_refresh,
+            } => {
+                // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 为当前有效原生窗口句柄；
+                // 按序恢复分层属性与 `GWL_EXSTYLE`，先刷 `SWP_FRAMECHANGED` 再按需刷新无边框 DWM 后景并请求重绘。
+                unsafe {
+                    if let Some(attrs) = restore_layered_attributes {
+                        let _ = SetLayeredWindowAttributes(
+                            hwnd,
+                            COLORREF(attrs.color_key),
+                            attrs.alpha,
+                            LAYERED_WINDOW_ATTRIBUTES_FLAGS(attrs.flags),
+                        );
+                    }
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restore_ex_style as isize);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                    if needs_dwm_frame_refresh && !decorated {
+                        crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
         }
     }
 
@@ -2649,5 +2993,211 @@ mod tests {
                 DpiChangeBoundsDecision::PreserveProgrammaticRect(rect_b)
             );
         }
+    }
+
+    #[test]
+    fn win32_visual_stealth_roundtrip_is_idempotent_without_style_leaks() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
+
+        let base_ex = 0x0000_0100 | WIN32_WS_EX_TOPMOST;
+        let mut sm = Win32VisualStealthStateMachine::new(false);
+        assert!(!sm.is_stealth());
+        assert!(!sm.is_explicit_click_through());
+        assert!(!sm.effective_click_through());
+
+        // 退出未激活的隐身态应为幂等 Noop。
+        assert_eq!(
+            sm.set_stealth(false, base_ex, None),
+            Win32VisualStealthTransition::Noop
+        );
+
+        for _ in 0..3 {
+            let enter = sm.set_stealth(true, base_ex, None);
+            assert_eq!(
+                enter,
+                Win32VisualStealthTransition::EnterStealth {
+                    target_ex_style: base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                    stealth_alpha: 0,
+                }
+            );
+            assert!(sm.is_stealth());
+            assert!(sm.effective_click_through());
+            assert!(!sm.is_explicit_click_through());
+
+            // 重复开启隐身态不得覆盖快照，必须返回 Noop。
+            assert_eq!(
+                sm.set_stealth(
+                    true,
+                    base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                    Some(Win32LayeredAttributesSnapshot {
+                        color_key: 0,
+                        alpha: 0,
+                        flags: WIN32_LWA_ALPHA,
+                    }),
+                ),
+                Win32VisualStealthTransition::Noop
+            );
+
+            // 退出隐身态必须 100% 还原原始扩展样式且不残留 LAYERED/TRANSPARENT。
+            let exit = sm.set_stealth(
+                false,
+                base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                None,
+            );
+            assert_eq!(
+                exit,
+                Win32VisualStealthTransition::ExitStealth {
+                    restore_ex_style: base_ex,
+                    restore_layered_attributes: None,
+                    needs_dwm_frame_refresh: true,
+                }
+            );
+            assert!(!sm.is_stealth());
+            assert!(!sm.effective_click_through());
+            assert!(sm.snapshot().is_none());
+            assert_eq!(
+                sm.set_stealth(false, base_ex, None),
+                Win32VisualStealthTransition::Noop
+            );
+        }
+    }
+
+    #[test]
+    fn win32_visual_stealth_preserves_existing_layered_alpha_and_explicit_click_through() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT};
+
+        // 1. 原本已带 WS_EX_LAYERED 与自定义透明度的窗口：退出后应精确还原原 alpha 与 color_key。
+        let layered_ex = 0x0000_0200 | WIN32_WS_EX_LAYERED;
+        let orig_attrs = Win32LayeredAttributesSnapshot {
+            color_key: 0x0011_2233,
+            alpha: 185,
+            flags: WIN32_LWA_ALPHA,
+        };
+        let mut sm = Win32VisualStealthStateMachine::new(false);
+        assert_eq!(
+            sm.set_stealth(true, layered_ex, Some(orig_attrs)),
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: layered_ex | WIN32_WS_EX_TRANSPARENT,
+                stealth_alpha: 0,
+            }
+        );
+        assert_eq!(
+            sm.set_stealth(false, layered_ex | WIN32_WS_EX_TRANSPARENT, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: layered_ex,
+                restore_layered_attributes: Some(orig_attrs),
+                needs_dwm_frame_refresh: false,
+            }
+        );
+
+        // 2. 阶段 1 临时活窗原本开启了显式鼠标穿透，隐身期间落定并关闭穿透：
+        //    关闭穿透在隐身期间延迟应用，退出隐身时一次性清掉 LAYERED/TRANSPARENT。
+        let base_ex = 0x0000_0100;
+        let ct_ex = base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        let mut sm_ct = Win32VisualStealthStateMachine::new(true);
+        assert!(sm_ct.is_explicit_click_through());
+        assert!(sm_ct.effective_click_through());
+        assert_eq!(
+            sm_ct.set_stealth(true, ct_ex, None),
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: ct_ex,
+                stealth_alpha: 0,
+            }
+        );
+        // 隐身期间关闭显式穿透应延迟生效（返回 false），且当前仍保持有效穿透。
+        assert!(!sm_ct.set_explicit_click_through(false));
+        assert!(!sm_ct.is_explicit_click_through());
+        assert!(sm_ct.effective_click_through());
+        // 退出隐身时应同时清掉 LAYERED 与 TRANSPARENT，不残留穿透或 0 透明。
+        assert_eq!(
+            sm_ct.set_stealth(false, ct_ex, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
+        assert!(!sm_ct.effective_click_through());
+    }
+
+    #[test]
+    fn win32_window_headless_visual_stealth_and_click_through_sync_atomic() {
+        let click_through = Arc::new(AtomicBool::new(false));
+        let win = Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::clone(&click_through),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert!(!win.is_click_through());
+        assert!(!win.is_visual_stealth());
+        assert!(!click_through.load(Ordering::Acquire));
+
+        // 开启保捕获视觉隐身：共享 `click_through` 原子位同步置 true（供 WM_NCHITTEST 穿透），
+        // 但显式穿透开关保持 false。
+        win.set_visual_stealth(true);
+        assert!(win.is_visual_stealth());
+        assert!(!win.is_click_through());
+        assert!(click_through.load(Ordering::Acquire));
+
+        // 关闭视觉隐身后原子位立即恢复 false。
+        win.set_visual_stealth(false);
+        assert!(!win.is_visual_stealth());
+        assert!(!click_through.load(Ordering::Acquire));
+
+        // 独立鼠标穿透开关可单独开启与清除。
+        win.set_click_through(true);
+        assert!(win.is_click_through());
+        assert!(click_through.load(Ordering::Acquire));
+        win.set_click_through(false);
+        assert!(!win.is_click_through());
+        assert!(!click_through.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn win32_visual_stealth_exit_preserves_other_ex_style_bits_modified_during_stealth() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
+
+        // 场景 A：隐身期间通过 set_always_on_top 新增 WS_EX_TOPMOST，退出隐身必须保留该位，
+        // 仅按位清理 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
+        let base_ex = 0x0000_0100;
+        let mut sm = Win32VisualStealthStateMachine::new(false);
+        let enter = sm.set_stealth(true, base_ex, None);
+        assert_eq!(
+            enter,
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                stealth_alpha: 0,
+            }
+        );
+        let current_with_topmost =
+            base_ex | WIN32_WS_EX_TOPMOST | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        assert_eq!(
+            sm.set_stealth(false, current_with_topmost, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex | WIN32_WS_EX_TOPMOST,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
+
+        // 场景 B：进入隐身前带有 WS_EX_TOPMOST，隐身期间取消置顶，退出隐身不得回滚恢复置顶位。
+        let topmost_ex = base_ex | WIN32_WS_EX_TOPMOST;
+        let _ = sm.set_stealth(true, topmost_ex, None);
+        let current_without_topmost = base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        assert_eq!(
+            sm.set_stealth(false, current_without_topmost, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
     }
 }

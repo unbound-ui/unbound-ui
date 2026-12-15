@@ -1419,6 +1419,10 @@ pub struct MultiWindowCoordinator<A: Application> {
     cross_drag_wake_count: u64,
     /// 窗口 `WindowDrag` 期间的可选不透明度覆写表（默认保持 `1.0` 不透明）。
     window_opacities: FxHashMap<WindowId, f32>,
+    /// 各窗口当前保捕获视觉隐身状态表（供 L1 离屏仿真测试与几何命中判断查询）。
+    window_visual_stealth: FxHashMap<WindowId, bool>,
+    /// 各窗口（含 `Standard` 阶段 1 临时活窗）当前定向鼠标穿透状态表。
+    window_click_through: FxHashMap<WindowId, bool>,
     /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
     tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
     /// 多窗口共享的控制面网关配置。
@@ -1561,6 +1565,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             active_drag_proxy_source_snapshot: None,
             cross_drag_wake_count: 0,
             window_opacities: FxHashMap::default(),
+            window_visual_stealth: FxHashMap::default(),
+            window_click_through: FxHashMap::default(),
             tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
             #[cfg(feature = "control-plane")]
             control_config: ControlPlaneConfig::default(),
@@ -2372,11 +2378,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     .map(|s| s.outer_rect)
                     .unwrap_or_else(|| slot.context.outer_bounds());
                 let visible = floating.map_or(slot.visible, |s| s.visible);
-                let click_through = floating.map_or(
-                    role != WindowRole::Standard
-                        && slot.context.config.floating_policy.click_through,
-                    |s| s.effective_policy.click_through,
-                );
+                let stealth = self
+                    .window_visual_stealth
+                    .get(&slot.id)
+                    .copied()
+                    .unwrap_or(false);
+                let targeted_click_through = self
+                    .window_click_through
+                    .get(&slot.id)
+                    .copied()
+                    .unwrap_or(false);
+                let click_through = stealth
+                    || targeted_click_through
+                    || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                        s.effective_policy.click_through
+                    });
                 WindowGeometry {
                     id: slot.id,
                     role,
@@ -2663,10 +2679,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let floating = self.floating_host.get(slot.id);
         let visible = floating.map_or(slot.visible, |s| s.visible);
         let role = floating.map_or(slot.context.config.role, |s| s.role);
-        let click_through = floating.map_or(
-            role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
-            |s| s.effective_policy.click_through,
-        );
+        let stealth = self
+            .window_visual_stealth
+            .get(&slot.id)
+            .copied()
+            .unwrap_or(false);
+        let targeted_click_through = self
+            .window_click_through
+            .get(&slot.id)
+            .copied()
+            .unwrap_or(false);
+        let click_through = stealth
+            || targeted_click_through
+            || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                s.effective_policy.click_through
+            });
         visible && !click_through && role != WindowRole::Ghost
     }
 
@@ -2880,11 +2907,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             let floating = self.floating_host.get(slot.id);
             let visible = floating.map_or(slot.visible, |s| s.visible);
-            let role = floating.map_or(slot.context.config.role, |s| s.role);
-            let click_through = floating.map_or(
-                role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
-                |s| s.effective_policy.click_through,
-            );
+            let stealth = self
+                .window_visual_stealth
+                .get(&slot.id)
+                .copied()
+                .unwrap_or(false);
+            let targeted_click_through = self
+                .window_click_through
+                .get(&slot.id)
+                .copied()
+                .unwrap_or(false);
+            let click_through = stealth
+                || targeted_click_through
+                || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                    s.effective_policy.click_through
+                });
             if !visible || click_through {
                 continue;
             }
@@ -3994,6 +4031,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .retain(|&host_id| host_id != id);
         let _ = self.floating_host.unregister(id);
         self.pending_floating_live_syncs.remove(&id);
+        self.window_visual_stealth.remove(&id);
+        self.window_click_through.remove(&id);
         self.pending_window_activations.retain(|&wid| wid != id);
         self.geometries_dirty = true;
         let owner_to_notify = self.floating_window_owners.remove(&id);
@@ -4336,6 +4375,85 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let sync = self.pending_floating_live_syncs.entry(target).or_default();
         sync.visible = Some(visible);
         true
+    }
+
+    /// 定向切换任意目标窗口的保捕获视觉隐身状态（绝不调用 `SW_HIDE` 破坏源窗鼠标捕获）。
+    ///
+    /// 进入隐身时保持窗口在 OS 中 `visible = true` 并排入 `FloatingLiveSync::visual_stealth = Some(true)`，
+    /// 退出隐身时幂等恢复并唤醒立即重绘；同时更新离屏状态表供 L1 仿真测试校验。
+    pub fn set_target_window_visual_stealth(&mut self, target: WindowId, stealth: bool) -> bool {
+        let in_floating = self.floating_host.get(target).is_some();
+        let in_registry = self.registry.get(target).is_some();
+        if !in_floating && !in_registry {
+            return false;
+        }
+        self.window_visual_stealth.insert(target, stealth);
+        if !stealth && let Some(target_ctx) = self.registry.get_mut(target) {
+            target_ctx.pacer.request_immediate(Instant::now());
+            target_ctx.runtime.mark(crate::DirtyFlags::ALL);
+        }
+        self.geometries_dirty = true;
+        let sync = self.pending_floating_live_syncs.entry(target).or_default();
+        sync.visual_stealth = Some(stealth);
+        if !stealth {
+            sync.request_redraw = true;
+        }
+        true
+    }
+
+    /// 定向切换任意目标窗口（含 `Standard` 阶段 1 临时活窗与浮窗）的鼠标穿透状态。
+    ///
+    /// 同步记录到离屏状态表并写入跨窗运行期同步队列，由真实事件循环分派至 `NativeWindow::set_click_through`。
+    pub fn set_target_window_click_through(
+        &mut self,
+        target: WindowId,
+        click_through: bool,
+    ) -> bool {
+        let in_floating = self.floating_host.get(target).is_some();
+        let in_registry = self.registry.get(target).is_some();
+        if !in_floating && !in_registry {
+            return false;
+        }
+        let eff_ct = self
+            .floating_host
+            .set_click_through(target, click_through)
+            .unwrap_or(click_through);
+        self.window_click_through.insert(target, eff_ct);
+        if let Some(target_ctx) = self.registry.get_mut(target) {
+            target_ctx.config.floating_policy.click_through = eff_ct;
+        }
+        self.geometries_dirty = true;
+        let sync = self.pending_floating_live_syncs.entry(target).or_default();
+        sync.click_through = Some(eff_ct);
+        true
+    }
+
+    /// 只读查询指定窗口当前是否处于保捕获视觉隐身状态（供 L1 离屏仿真测试与宿主校验）。
+    #[must_use]
+    pub fn window_visual_stealth(&self, id: WindowId) -> Option<bool> {
+        if self.registry.get(id).is_none() && self.floating_host.get(id).is_none() {
+            return None;
+        }
+        Some(
+            self.window_visual_stealth
+                .get(&id)
+                .copied()
+                .unwrap_or(false),
+        )
+    }
+
+    /// 只读查询指定窗口当前是否开启定向鼠标穿透（供 L1 离屏仿真测试与宿主校验）。
+    #[must_use]
+    pub fn window_click_through(&self, id: WindowId) -> Option<bool> {
+        if let Some(&ct) = self.window_click_through.get(&id) {
+            return Some(ct);
+        }
+        if let Some(state) = self.floating_host.get(id) {
+            return Some(state.effective_policy.click_through);
+        }
+        self.registry
+            .get(id)
+            .map(|ctx| ctx.config.floating_policy.click_through)
     }
 
     /// 定向激活目标窗口并将其置顶到前台（用于无激活拆出真窗在松手落定后正式获焦）。
@@ -4715,6 +4833,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetTargetVisible { target, visible } => {
                     let _ = self.set_target_window_visible(target, visible);
+                }
+                WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                    let _ = self.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetClickThrough {
+                    target,
+                    click_through,
+                } => {
+                    let _ = self.set_target_window_click_through(target, click_through);
                 }
                 WindowCommand::ActivateTargetWindow { target } => {
                     let _ = self.activate_target_window(target);
@@ -5661,6 +5788,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::CloseDragProxyGhost
                     | WindowCommand::SetTargetOuterPosition { .. }
                     | WindowCommand::SetTargetVisible { .. }
+                    | WindowCommand::SetTargetVisualStealth { .. }
+                    | WindowCommand::SetTargetClickThrough { .. }
                     | WindowCommand::ActivateTargetWindow { .. }) => {
                         deferred_cross_drag.push(other);
                     }
@@ -5818,6 +5947,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetTargetVisible { target, visible } => {
                     let _ = self.set_target_window_visible(target, visible);
+                }
+                WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                    let _ = self.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetClickThrough {
+                    target,
+                    click_through,
+                } => {
+                    let _ = self.set_target_window_click_through(target, click_through);
                 }
                 WindowCommand::ActivateTargetWindow { target } => {
                     let _ = self.activate_target_window(target);
@@ -6051,6 +6189,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             visible: None,
                             topmost: Some(true),
                             click_through: Some(false),
+                            visual_stealth: None,
                             outer_rect: Some(popup_rect),
                             fullscreen: None,
                             request_redraw: true,
@@ -11401,6 +11540,35 @@ mod tests {
         assert_eq!(coord.focused_window_id(), Some(win_b));
         assert_eq!(coord.take_pending_window_activations(), vec![win_b]);
         assert!(coord.take_pending_window_activations().is_empty());
+
+        // 校验保捕获视觉隐身与定向鼠标穿透：绝不修改 visible，同步排入 FloatingLiveSync 并记录离屏状态表。
+        assert_eq!(coord.window_visual_stealth(win_a), Some(false));
+        assert_eq!(coord.window_click_through(win_b), Some(false));
+        assert!(coord.set_target_window_visual_stealth(win_a, true));
+        assert!(coord.set_target_window_click_through(win_b, true));
+        assert_eq!(coord.window_visual_stealth(win_a), Some(true));
+        assert_eq!(coord.window_visible(win_a), Some(true));
+        assert_eq!(coord.window_click_through(win_b), Some(true));
+
+        let stealth_syncs = coord.take_pending_floating_syncs();
+        let a_sync = stealth_syncs
+            .iter()
+            .find(|(id, _)| *id == win_a)
+            .map(|(_, s)| *s)
+            .expect("win_a stealth sync queued");
+        assert_eq!(a_sync.visual_stealth, Some(true));
+        assert_eq!(a_sync.visible, None);
+        let b_ct_sync = stealth_syncs
+            .iter()
+            .find(|(id, _)| *id == win_b)
+            .map(|(_, s)| *s)
+            .expect("win_b click_through sync queued");
+        assert_eq!(b_ct_sync.click_through, Some(true));
+
+        assert!(coord.set_target_window_visual_stealth(win_a, false));
+        assert!(coord.set_target_window_click_through(win_b, false));
+        assert_eq!(coord.window_visual_stealth(win_a), Some(false));
+        assert_eq!(coord.window_click_through(win_b), Some(false));
     }
 
     #[test]
@@ -12967,6 +13135,7 @@ mod tests {
                 visible: Some(true),
                 topmost: Some(true),
                 click_through: Some(false),
+                visual_stealth: None,
                 outer_rect: Some(rect),
                 fullscreen: None,
                 request_redraw: false,
