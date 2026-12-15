@@ -1976,7 +1976,9 @@ pub fn reduce_reorderable_list_event(
                 }
             }
         }
-        AppEvent::PointerMove { pos, .. } | AppEvent::Drag { pos, .. } => {
+        AppEvent::PointerMove { pos, .. }
+        | AppEvent::DragStart { pos, .. }
+        | AppEvent::Drag { pos, .. } => {
             if controller.drag.is_some() {
                 let res = controller.update_pointer_move(*pos, &item_rects);
                 if res.consumed || res.begin_drag_item.is_some() {
