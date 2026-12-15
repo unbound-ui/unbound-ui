@@ -30,4 +30,8 @@ jobs:
       submodules: false
       force: ${{ inputs.force || false }}
       partition_timeout_minutes: 60
+      windows_commands: |
+        $env:UNBOUND_REDUCED_MOTION = "0"
+        cargo build -p app-guest
+        cargo nextest run --workspace --exclude gallery --profile ci
     secrets: inherit

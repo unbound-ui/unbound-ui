@@ -1199,6 +1199,47 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
         ..DragPolicy::default()
     };
 
+    struct UnconstrainedProbe;
+    impl unbound_platform::PlatformDragProbe for UnconstrainedProbe {
+        fn current_process_elevation(&self) -> unbound_platform::ProcessElevationLevel {
+            unbound_platform::ProcessElevationLevel::Standard
+        }
+        fn current_process_integrity(&self) -> unbound_platform::ProcessIntegrityLevel {
+            unbound_platform::ProcessIntegrityLevel::Medium
+        }
+        fn probe_topmost_window_at_point(
+            &self,
+            _screen_x: i32,
+            _screen_y: i32,
+            _filter: &unbound_platform::ZOrderProbeFilter,
+        ) -> unbound_platform::ZOrderHitTarget {
+            unbound_platform::ZOrderHitTarget::Unsupported
+        }
+        fn probe_external_drag_feedback(
+            &self,
+            _cursor_screen: (i32, i32),
+            _source_integrity: unbound_platform::ProcessIntegrityLevel,
+            _negotiated_effect: unbound_platform::FileDragEffect,
+            _filter: &unbound_platform::ZOrderProbeFilter,
+        ) -> unbound_platform::ExternalDragFeedback {
+            unbound_platform::ExternalDragFeedback {
+                target_hwnd: None,
+                target_process_id: None,
+                target_process_name: None,
+                target_integrity: unbound_platform::ProcessIntegrityLevel::Unknown,
+                cursor_is_no_drop: false,
+                negotiated_effect: unbound_platform::FileDragEffect::None,
+                reject_reason: None,
+            }
+        }
+        fn sample_elevated_drag_hover(
+            &self,
+            _filter: &unbound_platform::ZOrderProbeFilter,
+        ) -> (bool, Option<isize>, (i32, i32)) {
+            (false, None, (0, 0))
+        }
+    }
+
     let mut host = MultiWindowWorkspaceHost::new(
         win_a,
         ws_a,
@@ -1206,7 +1247,8 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
         unbound_app::WorkspaceShellConfig::default(),
         DummyDelegate,
     )
-    .with_drag_policy(policy);
+    .with_drag_policy(policy)
+    .with_drag_probe(std::sync::Arc::new(UnconstrainedProbe));
     host.bind_platform_window(win_a, plat_a, Some(0xA001));
     host.register_window(
         win_b,

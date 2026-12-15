@@ -2082,6 +2082,7 @@ impl GalleryApp {
             .cache
             .apply_settings(&state.text_render.settings, None);
         state.text_render.report = labels.cache.report();
+        state.text_render.settings.raster_backend = state.text_render.report.backend;
         let high_contrast = state.settings_state.effective_theme_kind(state.system_dark)
             == unbound_theme::ThemeKind::HighContrast;
         let mut canvas = Canvas::new(
@@ -5235,6 +5236,8 @@ impl GalleryApp {
                                 .cache
                                 .apply_settings(&self.state.text_render.settings, None);
                             self.state.text_render.report = self.labels.cache.report();
+                            self.state.text_render.settings.raster_backend =
+                                self.state.text_render.report.backend;
                             self.state.bump();
                         }
                     } else if part == pages::text_render::PART_BACKEND_COSMIC {
