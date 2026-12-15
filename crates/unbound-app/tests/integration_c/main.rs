@@ -10,6 +10,7 @@ mod context_menu_system;
 mod ctl_cli;
 mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
+mod devtools_a11y_full_matrix_1608;
 mod devtools_focus_a11y_gates;
 #[cfg(feature = "offscreen-test")]
 mod devtools_inspector_l3;
