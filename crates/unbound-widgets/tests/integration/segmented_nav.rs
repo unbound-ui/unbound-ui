@@ -84,3 +84,71 @@ fn with_disabled_round_trips_one_bit() {
     let desc = desc.with_disabled(1, false);
     assert!(!desc.is_disabled(1));
 }
+
+#[test]
+fn restrained_selection_across_themes_for_segmented_and_toggle_split_button() {
+    use unbound_theme::{ThemeKind, ThemeSet, Token};
+    use unbound_widgets::segmented::emit_segmented;
+    use unbound_widgets::toggle_split_button::{
+        ToggleSplitButtonDesc, ToggleSplitButtonState, emit_toggle_split_button,
+    };
+
+    let seg = desc().with_selected(1);
+    let seg_out = emit_segmented(
+        10,
+        &seg,
+        ControlState {
+            focused: true,
+            focus_visible: true,
+            ..ControlState::default()
+        },
+    );
+    let seg_disabled = emit_segmented(
+        10,
+        &seg,
+        ControlState {
+            disabled: true,
+            focused: true,
+            focus_visible: true,
+            ..ControlState::default()
+        },
+    );
+
+    let tsb = ToggleSplitButtonDesc::new(Rect::new(0.0, 0.0, 160.0, 32.0), "Snap");
+    let tsb_checked = emit_toggle_split_button(
+        20,
+        &tsb,
+        &ToggleSplitButtonState {
+            checked: true,
+            menu_open: false,
+        },
+        ControlState {
+            focused: true,
+            focus_visible: true,
+            ..ControlState::default()
+        },
+        &mut [],
+    );
+    let tsb_unchecked = emit_toggle_split_button(
+        20,
+        &tsb,
+        &ToggleSplitButtonState::new(),
+        ControlState::default(),
+        &mut [],
+    );
+    assert_eq!(seg_out.primitives.len(), seg_disabled.primitives.len());
+    assert_eq!(tsb_checked.primitives.len(), tsb_unchecked.primitives.len());
+    assert!(seg_out.focus_visual.is_some());
+    assert!(seg_disabled.focus_visual.is_none());
+    assert!(tsb_checked.focus_visual.is_some());
+
+    // 三套主题（Light / Dark / HighContrast）下柔底与指示条颜色必须清晰可辨且不相等。
+    for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
+        let palette = ThemeSet::standard().palette(kind);
+        let soft = palette.color(Token::PRIMARY_SOFT);
+        let accent = palette.color(Token::PRIMARY);
+        let text = palette.color(Token::TEXT_PRIMARY);
+        assert_ne!(soft, accent, "{kind:?} PRIMARY_SOFT must differ from PRIMARY");
+        assert_ne!(soft, text, "{kind:?} TEXT_PRIMARY must differ from PRIMARY_SOFT");
+    }
+}
