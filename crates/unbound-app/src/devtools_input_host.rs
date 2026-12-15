@@ -1956,6 +1956,24 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
 
+            // PrimaryMod+F：跨平台聚焦当前面板搜索框（兜底未通过命令表触发的情形）。
+            if is_primary_mod
+                && !modifiers.shift
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f'))
+            {
+                let viewport = self.full_viewport;
+                let maybe_action = match active_panel {
+                    DevToolsPanel::Elements => Some(DevToolsAction::FocusSearch(true)),
+                    DevToolsPanel::Console => Some(DevToolsAction::FocusConsoleSearch(true)),
+                    DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
+                    DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
+                    DevToolsPanel::Performance => None,
+                };
+                if let Some(action) = maybe_action {
+                    return Some((self.handle_devtools_action(action, viewport), true));
+                }
+            }
+
             // PrimaryMod+L：仅 Console 面板清空日志（兜底未通过命令表触发的情形）。
             if is_primary_mod
                 && !modifiers.shift

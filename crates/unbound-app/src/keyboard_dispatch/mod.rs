@@ -797,7 +797,11 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(flags);
                 return (flags, true);
             }
-            if let Some(focused_key) = self.ctx.focused_raw() {
+            let focused_in_devtools = self
+                .ctx
+                .focused_id()
+                .is_some_and(unbound_devtools::is_devtools_focus_id);
+            if !focused_in_devtools && let Some(focused_key) = self.ctx.focused_raw() {
                 self.ctx.event_target = Some(focused_key);
                 let outcome = self.dispatch_outcome(AppEvent::Key {
                     key,
@@ -967,8 +971,14 @@ impl<A: Application> AppRuntime<A> {
             .ctx
             .focused_id()
             .is_some_and(unbound_devtools::is_exploded_hud_focus_id);
+        let focused_in_devtools = self
+            .ctx
+            .focused_id()
+            .is_some_and(unbound_devtools::is_devtools_focus_id);
         let active_step3_focus = self.ctx.focused_raw().filter(|_| {
-            !focused_in_exploded_hud && (!occludes_workspace || focused_in_active_overlay)
+            !focused_in_exploded_hud
+                && !focused_in_devtools
+                && (!occludes_workspace || focused_in_active_overlay)
         });
 
         let mut step28_shortcut_evaluated = false;
@@ -1144,7 +1154,7 @@ impl<A: Application> AppRuntime<A> {
         // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
         // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
         if pressed && text_edit_protected {
-            if !dispatched_to_app && !occludes_workspace {
+            if !dispatched_to_app && !occludes_workspace && !focused_in_devtools {
                 let outcome = self.dispatch_outcome(AppEvent::Key {
                     key,
                     pressed,
@@ -1637,10 +1647,12 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // ── 第 6 级：无焦点兜底广播（仅在未被模态或窗口覆盖层阻断且前序未消费时执行）──
+        // 当焦点位于停靠态 DevTools 内部时，未消费按键严禁泄漏至宿主应用。
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
         if !dispatched_to_app
             && !blocked_by_modal
+            && !focused_in_devtools
             && (!block_unfocused_key || focused_in_active_overlay)
         {
             let outcome = self.dispatch_outcome(AppEvent::Key {

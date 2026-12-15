@@ -206,6 +206,12 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 * **`focus_visible`（键盘焦点可见态）**：`ControlState` 中与逻辑焦点 `focused` 正交的布尔门控信号，用于判断当前控件是否应向用户显示键盘双层焦点框。通常仅在键盘导航（`Tab` / 方向键漫游 / `F6`）或显式继承恢复时为 `true`，指针点击时复位为 `false`。
 
+* **`FocusPayload`（无头焦点合流载荷）**：检查视图合流适配器与各面板合流入口返回并强制消费的 `#[must_use]` 纯数据结构（`crates/unbound-devtools/src/widget_adapter.rs`），封装当帧声明式焦点发射指令 `focus_emits: Vec<FocusEmit>` 与焦点视觉规格 `focus_visuals: Vec<DevToolsFocusVisualEntry>`。它在 `DEBUG_LAYER`（停靠态）与 `DevToolsUndockedFrame`（独立窗）阶段直接回放至无头 `FocusTree` 并驱动无头 Focus Adorner Pass 发射双层 `SubElement::FocusRing`，全程不写入宿主 `UiWorld`。
+
+* **`DevToolsOverlaySession`（检查视图浮层键盘会话）**：`crates/unbound-app/src/devtools_input_host.rs` 中独立于宿主 `OverlayManager` 与 `UiWorld` 的轻量 Step 2.5 浮层键盘状态机，复用 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与单槽 `Return-Focus` 契约，统一驱动停靠态与独立窗的 12 类 `DevToolsOverlayMenuKind`（4 面板右键菜单、外壳 `?` 速查浮层、停靠/目标窗口下拉、VRAM 分类/排序/通道下拉及 3D HUD 过滤/溢出菜单），并在切面板与热切换时自动剪枝 `Return-Focus Stack`。
+
+* **检查视图 `F6` 地标与快捷键作用域（DevTools Landmarks & Scoped Shortcuts）**：框架级检查视图按大区划分的 `F6` 顶层地标（DevTools 根作用域 `DEVTOOLS_FOCUS_SCOPE_ID`、Elements 树/详情分区、Performance 子视图与列表区、VRAM 树表/预览画布/属性卡三地标 `DEVTOOLS_VRAM_{LIST,PREVIEW,PROPS}_LANDMARK_SCOPE_ID`、Console 列表区、3D 爆炸视图双胶囊 HUD `EXPLODED_HUD_FOCUS_SCOPE_ID` 以及 `!click_through` 下的 `F9` 独立性能监测器 `PERF_MONITOR_FOCUS_SCOPE_ID`）与单键/组合键隔离边界：跨面板组合键统一走跨平台 `PrimaryMod`（`Ctrl`/`Meta`），`Space` 仅在 `VramPreviewCanvas`（`ActivationPolicy::Custom`）触发冻结/解冻，裸 `R`/`[`/`]`/`S` 仅限 3D 爆炸视口/HUD 作用域，`PrimaryMod+R` 仅限聚焦 DevTools 且当前面板支持刷新时触发，严格保证全面板零串扰与宿主零污染。
+
 ## 全局搜索
 
 * **搜索命中（search hit）**：一次查询返回的一条可导航目标，取值为页面或标准组件。它是搜索覆盖层列表的最小单位，也是键盘选中与激活的对象；与页面侧栏的选中项不是一回事。

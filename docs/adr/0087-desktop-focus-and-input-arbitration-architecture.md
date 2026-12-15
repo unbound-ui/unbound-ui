@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内置快捷键管理面板）](0046-unified-shortcut-and-trigger-system.md)、[ADR-0055（浏览器风格鼠标中键自动滚动）](0055-browser-style-middle-mouse-auto-scroll.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)、[#1669](https://github.com/unbound-ui/unbound-ui/issues/1669)、[#1601](https://github.com/unbound-ui/unbound-ui/issues/1601)
+Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内置快捷键管理面板）](0046-unified-shortcut-and-trigger-system.md)、[ADR-0055（浏览器风格鼠标中键自动滚动）](0055-browser-style-middle-mouse-auto-scroll.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)、[#1669](https://github.com/unbound-ui/unbound-ui/issues/1669)、[#1601](https://github.com/unbound-ui/unbound-ui/issues/1601)、[#1608](https://github.com/unbound-ui/unbound-ui/issues/1608)
 
 随着桌面端专业界面逐步引入多层嵌套浮层、分屏工作区、复合编辑控件与多窗口形态，早期以扁平 `Vec<u64>` 焦点表、分散可写状态（`ctx.focused`、DevTools 5 组独立布尔焦点、旁路 `RovingRegistry`）、启发式文本判断（`is_focused_text_editable()`）以及静态 `PORTAL_ROOT` 浮层隔离拼装出的焦点模型，已经出现 Tab 顺序与视觉层次漂移、文本输入快捷键冲突、浮层关闭焦点丢失、失活窗口误清焦点与跨屏/模态串扰等结构性缺陷。
 
@@ -91,3 +91,4 @@ Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内�
 - 常规挂载控件默认仅接收 `PointerButton::Left` 指针输入；任何需要处理中键、右键或侧键的自定义控件必须显式覆写 `UiWidget::accepts_pointer_button`，宿主侧基于指针命中目标触发的快捷键动作通过 `ViewBuilder::register_pointer_target_context` 纳入 `InputArbiter` + `ShortcutEngine` 统一仲裁。
 - `unbound-a11y` 与平台输入层在帧末只需消费 `FocusManager` 与 `FocusTree` 的只读快照即可完成无障碍焦点同步与 IME 候选窗锚定，彻底消除双源不一致。
 - 全仓旧 `primitive::focus_ring` 已彻底移除，`SubElement::FocusRing` 仅由 Focus Adorner Pass 独占发射；新增控件只需按规范返回 `FocusVisualSpec`，即可自动获得双层高对比度外观、布局裁剪逃逸、滚动视口轻推与 `ZBand` 防穿透保障。
+- 框架级检查视图（DevTools 4 面板、3D 爆炸视图 HUD、`F9` 独立性能监测器）统一通过 `#[must_use] FocusPayload`、`DEBUG_LAYER` 无头 Focus Adorner Pass 与 `devtools_input_host.rs` 接入单核 `FocusManager`，停靠与独立窗 100% 同构且宿主 `UiWorld` 变更数严格为 `0`。
