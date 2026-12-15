@@ -134,7 +134,8 @@ impl SurfaceRecipe {
         match (effective_style, role) {
             (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
                 fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                fill_opacity: if is_light { 0.30 } else { 0.28 },
+                // 暗色瞬态浮层底板适度抬高不透明度，配合低饱和亚克力配方消除彩色底图透脏。
+                fill_opacity: if is_light { 0.30 } else { 0.38 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
                 top_highlight_token: Token::NONE,
@@ -416,6 +417,44 @@ mod tests {
                     true
                 )
             );
+        }
+    }
+
+    #[test]
+    fn dark_acrylic_overlay_raises_fill_opacity_while_preserving_light_and_fallbacks() {
+        let dark_overlay = SurfaceRecipe::resolve(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Overlay,
+            true,
+        );
+        assert_eq!(dark_overlay.fill_token, Token::ACRYLIC_TINT_TRANSIENT);
+        assert_eq!(dark_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
+        assert!(
+            dark_overlay.fill_opacity >= 0.34 && dark_overlay.fill_opacity < 0.60,
+            "dark acrylic overlay fill_opacity should mask vivid backdrops without becoming opaque: {}",
+            dark_overlay.fill_opacity
+        );
+
+        let light_overlay = SurfaceRecipe::resolve(
+            ThemeKind::Light,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Overlay,
+            true,
+        );
+        assert_eq!(light_overlay.fill_opacity, 0.30);
+        assert_eq!(light_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
+
+        for style in SurfaceStyle::ALL {
+            let hc =
+                SurfaceRecipe::resolve(ThemeKind::HighContrast, style, SurfaceRole::Overlay, true);
+            assert_eq!(hc.fill_opacity, 1.0);
+            assert_eq!(hc.acrylic_preset, None);
+
+            let no_trans =
+                SurfaceRecipe::resolve(ThemeKind::Dark, style, SurfaceRole::Overlay, false);
+            assert_eq!(no_trans.fill_opacity, 1.0);
+            assert_eq!(no_trans.acrylic_preset, None);
         }
     }
 

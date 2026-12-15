@@ -2122,12 +2122,14 @@ impl AcrylicRecipe {
                         saturation: 1.15,
                     })
                 } else {
+                    // 暗色瞬态浮层禁止对彩色底图增饱和（<= 1.0），并适度抬高灰度遮罩与色调不透明度，
+                    // 避免高饱和媒体底图经压暗后出现暗黄或暗紫红浑浊透底。
                     Some(Self {
                         blur: 20.0,
-                        tint_color: [rgb[0], rgb[1], rgb[2], 0.18],
-                        luminosity_opacity: 0.74,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.28],
+                        luminosity_opacity: 0.78,
                         noise_opacity: 0.016,
-                        saturation: 1.25,
+                        saturation: 0.85,
                     })
                 }
             }
@@ -2399,7 +2401,8 @@ mod tests {
                 .expect("dark transient acrylic must resolve");
         assert_eq!(dark.blur, 20.0);
         assert!(dark.luminosity_opacity >= 0.7 && dark.luminosity_opacity <= 0.85);
-        assert!(dark.tint_color[3] > 0.1 && dark.tint_color[3] < 0.3);
+        assert!(dark.tint_color[3] >= 0.24 && dark.tint_color[3] < 0.35);
+        assert!(dark.saturation > 0.0 && dark.saturation <= 1.0);
         assert!(dark.noise_opacity > 0.0);
 
         let light_tint = win11::light().color(Token::ACRYLIC_TINT_TRANSIENT);
