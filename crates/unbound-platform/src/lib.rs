@@ -73,7 +73,12 @@ pub use a11y_linux::{A11yWindowBounds, LinuxA11y};
 pub use a11y_platform::PlatformA11y;
 pub use a11y_win32::Win32A11y;
 pub use backend::{
-    Flow, PlatformApp, PlatformWindow, apply_floating_live_sync, is_alt_space_sys_command,
+    Flow, PlatformApp, PlatformWindow, WIN32_PBT_APMRESUMEAUTOMATIC, WIN32_PBT_APMRESUMECRITICAL,
+    WIN32_PBT_APMRESUMESUSPEND, WIN32_PBT_APMSUSPEND, WIN32_SIZE_MAXIMIZED, WIN32_SIZE_MINIMIZED,
+    WIN32_SIZE_RESTORED, WIN32_WTS_CONSOLE_DISCONNECT, WIN32_WTS_REMOTE_DISCONNECT,
+    WIN32_WTS_SESSION_LOCK, WIN32_WTS_SESSION_LOGOFF, WIN32_WTS_SESSION_UNLOCK,
+    Win32SizeTransition, apply_floating_live_sync, classify_power_broadcast,
+    classify_wts_session_change, enqueue_win32_size_event, is_alt_space_sys_command,
     should_suppress_mouse_leave, should_swallow_sys_command, should_swallow_sys_key_up,
 };
 pub use child_window_host::{
@@ -262,9 +267,9 @@ pub use win32_window::{
 pub use window::{
     ButtonState, DisplayWorkArea, GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton,
     PlatformError, PlatformEvent, PlatformFileDropEvent, PlatformKey, PlatformState, ScreenRect,
-    SurfaceAlpha, WindowConfig, WindowCornerPreference, WindowIcon, WindowIconFrame,
-    WindowLaunchToken, WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint,
-    WindowRegionRect, WindowRegionShape, apply, enumerate_monitor_work_areas,
+    SurfaceAlpha, SystemSessionEvent, WindowConfig, WindowCornerPreference, WindowIcon,
+    WindowIconFrame, WindowLaunchToken, WindowPlacement, WindowPosition, WindowRegion,
+    WindowRegionPoint, WindowRegionRect, WindowRegionShape, apply, enumerate_monitor_work_areas,
     resolve_window_placement,
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};

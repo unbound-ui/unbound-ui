@@ -26,7 +26,9 @@ use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
 use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
-use unbound_platform::window::{Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha};
+use unbound_platform::window::{
+    Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha, SystemSessionEvent,
+};
 use unbound_platform::{FramePacer, NativeWindow};
 use unbound_widgets::ContextKey;
 
@@ -1800,6 +1802,21 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             return (false, true);
         }
         (false, false)
+    }
+
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回应用层是否请求重绘。
+    pub(crate) fn apply_system_session_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        event: SystemSessionEvent,
+    ) -> bool {
+        let flags = self.runtime.notify_system_session_event(event);
+        if flags != crate::DirtyFlags::NONE {
+            pacer.note_activity(Instant::now());
+            true
+        } else {
+            false
+        }
     }
 
     /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
