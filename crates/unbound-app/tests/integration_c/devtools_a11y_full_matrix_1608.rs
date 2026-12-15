@@ -690,6 +690,8 @@ fn full_matrix_exploded_3d_hud_and_f9_perf_monitor_coexistence() {
     h.settle_frame();
     h.assert_focused(Some(pause_button_key(MANAGED_PERF_MONITOR_KEY)));
     assert!(h.focus_visible(), "F6 into F9 monitor must show FocusRing");
+    let f9_prims = h.runtime().scene().primitives.clone();
+    assert_double_layer_focus_ring(&f9_prims, DEVTOOLS_PANEL_Z_MAX, "F9 monitor");
 
     // Roving 切换暂停状态并右移至 Copy 按钮，随后 Esc 归还宿主焦点且浮层仍保持开启。
     let paused_before = h.runtime().performance().monitor_state.paused;
@@ -753,29 +755,32 @@ fn full_matrix_exploded_3d_hud_and_f9_perf_monitor_coexistence() {
         "bare 'R' in 3D exploded viewport must be consumed without leaking to host"
     );
 
-    // F6 进入 3D HUD 双胶囊并验证双层 FocusRing。
-    let hud_focused = h
-        .focused()
-        .is_some_and(|k| is_exploded_hud_focus_id(FocusId::new(k)));
-    if !hud_focused {
-        let _ = h.key_tap(AppKey::F(6), Modifiers::default());
+    // 复位焦点至宿主按钮，通过 F6 真实切入 3D HUD 双胶囊并无条件校验双层 FocusRing。
+    h.runtime_mut().focus_node(Some(HOST_BTN_A_KEY));
+    h.settle_frame();
+    h.assert_focused(Some(HOST_BTN_A_KEY));
+    let mut entered_hud_via_f6 = false;
+    for _ in 0..8 {
+        let (_, f6_consumed) = h.key_tap(AppKey::F(6), Modifiers::default());
+        assert!(f6_consumed, "F6 must cycle across active landmarks");
         h.settle_frame();
+        if h.focused()
+            .is_some_and(|k| is_exploded_hud_focus_id(FocusId::new(k)))
+        {
+            entered_hud_via_f6 = true;
+            break;
+        }
     }
+    assert!(
+        entered_hud_via_f6,
+        "F6 must enter 3D exploded HUD capsule landmark from host focus"
+    );
+    assert!(
+        h.focus_visible(),
+        "F6 into 3D exploded HUD must activate focus_visible"
+    );
     let frame_prims = h.runtime().scene().primitives.clone();
-    let hud_rings: Vec<_> =
-        KeyboardA11yHarness::<FullMatrixHostApp>::filter_focus_ring_primitives(&frame_prims)
-            .into_iter()
-            .filter(|p| {
-                let z = (p.z_and_opacity >> 16) as u16;
-                z <= EXPLODED_HUD_Z_MAX
-            })
-            .collect();
-    if !hud_rings.is_empty() {
-        assert!(
-            hud_rings.len() >= 2,
-            "3D HUD FocusRing must be double-layer"
-        );
-    }
+    assert_double_layer_focus_ring(&frame_prims, EXPLODED_HUD_Z_MAX, "3D HUD");
 
     // 热切换 DevTools 到 Undocked 并验证 3D HUD 仍可干净退出、无悬空焦点。
     h.switch_devtools_mode(DevToolsHarnessMode::Undocked);
