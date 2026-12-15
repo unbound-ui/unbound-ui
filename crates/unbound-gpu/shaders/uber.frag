@@ -78,12 +78,12 @@ bool glyph_on_dark_surface(vec3 text_rgb, uint flags) {
 
 float glyph_alpha(float a, bool light_text) {
     float c = clamp(a, 0.0, 1.0);
-    // WinUI 3（Direct2D / DirectWrite 灰度抗锯齿）采用伽马校正线性混合，
-    // 实测 TextParity 24 用例中旧系数（浅底 k=0.8、深底 pow 1.15）导致
-    // 浅底墨量偏粗 13%–57%、深底偏细 2%–13%。
-    // 收敛至浅底 k=0.55、深底 pow 1.05，使浅/深双主题墨量比同时贴近 1.00。
+    // WinUI 3（Direct2D / DirectWrite 灰度抗锯齿）采用伽马校正线性混合：
+    // 深色浅字严格冻结 pow(c, 1.05) 以守住深色 TextParity 零回归底线；
+    // 浅底深字在透明预乘 Resolve 统一感知曲线后采用无分支温和补强 k=0.85，
+    // 消除浅色卡片内黑字偏细发虚观感。
     // 曲线只在这一处施加，避免与图集构建叠加放大圆角切点边缘。
-    return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);
+    return light_text ? pow(c, 1.05) : c + 0.85 * c * (1.0 - c);
 }
 
 // ---------------------------------------------------------------------------
