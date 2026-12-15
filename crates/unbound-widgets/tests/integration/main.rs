@@ -54,6 +54,7 @@ mod tooltip_timer;
 mod unified_icon_system_regression;
 mod update_widgets;
 mod uui_1477_indep_audit;
+mod uui_1755_outline_focus_contract;
 mod viewport_2d_contract;
 mod widget_zoom_regression;
 mod win11_controls_and_transitions;
