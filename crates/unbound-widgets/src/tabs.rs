@@ -1514,6 +1514,7 @@ pub fn emit_tab(
         Some(highlight) => (highlight, 1.0),
         None => (Token::NONE, 0.0),
     };
+    let outline_idx = primitives.len();
     primitives.push(outset_outline_radii(
         rect,
         hit_radii,
@@ -1523,6 +1524,12 @@ pub fn emit_tab(
         highlight_opacity,
         desc.z.saturating_add(1),
     ));
+    let outset_outlines = vec![crate::OutsetOutlineSpec::with_radii(
+        outline_idx,
+        rect,
+        hit_radii,
+        crate::OutlineWidthRole::LightFocus,
+    )];
 
     let mut icons = Vec::new();
     let item_opacity = item.opacity.clamp(0.0, 1.0);
@@ -1585,6 +1592,7 @@ pub fn emit_tab(
         a11y: Some(a11y),
         focusable: !disabled,
         focus_visual,
+        outset_outlines,
         ..Default::default()
     }
 }

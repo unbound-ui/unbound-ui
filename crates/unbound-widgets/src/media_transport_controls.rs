@@ -1070,6 +1070,7 @@ pub fn emit_media_progress_bar(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        outset_outlines: Vec::new(),
         focus_visual,
     }
 }
@@ -1926,6 +1927,7 @@ pub fn emit_media_transport_controls(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        outset_outlines: Vec::new(),
         focus_visual: None,
     };
 

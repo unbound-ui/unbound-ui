@@ -2209,6 +2209,7 @@ impl UiWidget for WorkspacePaneFrameWidget {
         }
         out.surfaces.push(chrome);
         // 动态聚焦选框在静态结构边外侧纯外扩绘制（直角 0.0 保持直角），非聚焦态透明以维持图元数恒定。
+        let outline_idx = out.primitives.len();
         out.primitives.push(outset_outline(
             rect,
             0.0,
@@ -2217,6 +2218,12 @@ impl UiWidget for WorkspacePaneFrameWidget {
             0.0,
             if self.focused { 1.0 } else { 0.0 },
             self.z.saturating_add(1),
+        ));
+        out.record_outset_outline(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            rect,
+            0.0,
+            crate::OutlineWidthRole::LightFocus,
         ));
         out
     }

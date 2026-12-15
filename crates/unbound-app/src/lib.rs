@@ -16953,6 +16953,10 @@ impl<A: Application> AppRuntime<A> {
             .pending_backdrop_strength
             .take()
             .unwrap_or(ctx.backdrop_strength);
+        let mut collector = SceneCollector::new(ROOT);
+        collector.set_surface_context(ctx.surface_context());
+        collector.set_outline_metrics(ctx.outline_metrics());
+        collector.set_focus_visual_policy(ctx.focus_visual_policy());
         let mut runtime = Self {
             app,
             state,
@@ -16967,7 +16971,7 @@ impl<A: Application> AppRuntime<A> {
             enter_key_held: false,
             enter_key_suppressed_until_release: false,
             context_menu_runtime_states: FxHashMap::default(),
-            collector: SceneCollector::new(ROOT),
+            collector,
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
             previous_inspector_params: Vec::new(),
@@ -19531,6 +19535,9 @@ impl<A: Application> AppRuntime<A> {
         let sb_root = sb_world.root();
         sb_world.set_desc(sb_root, RawNodeDesc::container().size(safe_vp.x, safe_vp.y));
         let mut sb_collector = SceneCollector::new(ROOT);
+        sb_collector.set_surface_context(self.ctx.surface_context());
+        sb_collector.set_outline_metrics(self.ctx.outline_metrics());
+        sb_collector.set_focus_visual_policy(self.ctx.focus_visual_policy());
         let mut sb_pending = Vec::new();
         let mut sb_layout = LayoutEngine::new();
         let mut sb_layout_initialized = false;
@@ -24112,6 +24119,10 @@ impl<A: Application> AppRuntime<A> {
             self.collector.begin_frame(ROOT);
             self.collector
                 .set_surface_context(self.ctx.surface_context());
+            self.collector
+                .set_outline_metrics(self.ctx.outline_metrics());
+            self.collector
+                .set_focus_visual_policy(self.ctx.focus_visual_policy());
             self.pending.clear();
             self.semantic_intents.clear();
             self.semantic_regions.clear();

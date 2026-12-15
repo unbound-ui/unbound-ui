@@ -6388,3 +6388,253 @@ fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
     assert_eq!(clamped.focus_ring_inner_width, 2.0);
     assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
 }
+
+#[test]
+fn outline_focus_events_reduce_clamp_and_reset_module() {
+    use unbound_input::FocusVisualPolicy;
+
+    let mut state = SettingsState::default();
+
+    // 正常范围内主宽度、外扩贴合间距与焦点策略归约。
+    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(3.25));
+    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(1.5));
+    apply_event(
+        &mut state,
+        &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+    );
+    assert_eq!(state.appearance.outline_focus.primary_width, 3.25);
+    assert_eq!(state.appearance.outline_focus.outset_gap, 1.5);
+    assert_eq!(
+        state.appearance.outline_focus.focus_visual_policy,
+        FocusVisualPolicy::Always
+    );
+
+    // 超界与非有限值必须钳制/回退，Never 规范化为 Auto。
+    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(9.0));
+    assert_eq!(state.appearance.outline_focus.primary_width, 4.0);
+    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(0.25));
+    assert_eq!(state.appearance.outline_focus.primary_width, 1.0);
+    apply_event(
+        &mut state,
+        &SettingsEvent::OutlinePrimaryWidthChanged(f32::NAN),
+    );
+    assert_eq!(state.appearance.outline_focus.primary_width, 2.0);
+
+    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(-2.0));
+    assert_eq!(state.appearance.outline_focus.outset_gap, 0.0);
+    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(8.0));
+    assert_eq!(state.appearance.outline_focus.outset_gap, 4.0);
+    apply_event(
+        &mut state,
+        &SettingsEvent::OutlineOutsetGapChanged(f32::INFINITY),
+    );
+    assert_eq!(state.appearance.outline_focus.outset_gap, 0.0);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Never),
+    );
+    assert_eq!(
+        state.appearance.outline_focus.focus_visual_policy,
+        FocusVisualPolicy::Auto
+    );
+
+    // Appearance 模块重置事件必须恢复外框与焦点默认值。
+    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(3.5));
+    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(2.0));
+    apply_event(
+        &mut state,
+        &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+    );
+    apply_event(
+        &mut state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
+    );
+    assert_eq!(
+        state.appearance.outline_focus,
+        super::OutlineFocusSettings::default()
+    );
+}
+
+#[test]
+fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
+    use super::view::{
+        SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
+        SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsActionDecoder,
+    };
+    use unbound_app::settings::select_option_key;
+    use unbound_input::FocusVisualPolicy;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let queries = [
+        ("外框", Locale::ZhCn, "appearance.outline_focus"),
+        ("选框", Locale::ZhCn, "appearance.outline_focus"),
+        ("焦点环", Locale::ZhCn, "appearance.outline_focus"),
+        (
+            "贴合间距",
+            Locale::ZhCn,
+            "appearance.outline_focus.outset_gap",
+        ),
+        (
+            "焦点显示策略",
+            Locale::ZhCn,
+            "appearance.outline_focus.policy",
+        ),
+        ("outline", Locale::EnUs, "appearance.outline_focus"),
+        ("focus ring", Locale::EnUs, "appearance.outline_focus"),
+        (
+            "outset gap",
+            Locale::EnUs,
+            "appearance.outline_focus.outset_gap",
+        ),
+        (
+            "focus policy",
+            Locale::EnUs,
+            "appearance.outline_focus.policy",
+        ),
+    ];
+    for (query, locale, expected_id) in queries {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| {
+                h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+                    && h.item_id == expected_id
+            }),
+            "query '{query}' ({locale:?}) must hit '{expected_id}' in Appearance, got: {hits:?}"
+        );
+    }
+
+    // 滑块必须注册为可连续拖拽预览控件。
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_OUTLINE_WIDTH_KEY
+    ));
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_OUTLINE_GAP_KEY
+    ));
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+
+    // 折叠卡展开/收起切换。
+    assert!(!view_state.is_section_expanded("appearance.outline_focus"));
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::ZhCn,
+        ),
+        None
+    );
+    assert!(view_state.is_section_expanded("appearance.outline_focus"));
+
+    // 滑块同步与解码。
+    let ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, 3.0);
+    ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY, 2.0);
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::OutlinePrimaryWidthChanged(3.0))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::OutlineOutsetGapChanged(2.0))
+    );
+
+    // 焦点显示策略下拉选项解码。
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_FOCUS_POLICY_KEY, 0),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::FocusVisualPolicyChanged(
+            FocusVisualPolicy::Auto
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_FOCUS_POLICY_KEY, 1),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::FocusVisualPolicyChanged(
+            FocusVisualPolicy::Always
+        ))
+    );
+}
+
+#[test]
+fn outline_focus_card_renders_and_auto_expands_on_search_hit() {
+    use super::view::{
+        SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
+        SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
+    };
+    use unbound_app::AppRuntime;
+    use unbound_math::Vec2;
+    use unbound_theme::MotionSettings;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let hits = SettingsSearchIndex::search(&registry, "贴合间距", Locale::ZhCn, 8);
+    let gap_hit = hits
+        .into_iter()
+        .find(|h| h.item_id == "appearance.outline_focus.outset_gap")
+        .expect("outset_gap search hit must exist");
+
+    let mut view_state = SettingsViewState {
+        active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+        ..Default::default()
+    };
+    view_state.navigate_to_hit(&gap_hit);
+
+    let mut rt = AppRuntime::new(
+        AnimationsTestApp {
+            locale: Locale::ZhCn,
+            motion: MotionSettings::default(),
+            sys_reduced: false,
+            view_state,
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        let _ = rt.tick(0.05);
+        let _ = rt.frame(0.05);
+    }
+
+    assert!(
+        rt.widget_rect(SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY)
+            .is_some(),
+        "outline & focus expander header must mount"
+    );
+    assert!(
+        rt.widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY).is_some(),
+        "primary width slider must mount when outline_focus is auto-expanded"
+    );
+    assert!(
+        rt.widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY).is_some(),
+        "outset gap slider must mount when outline_focus is auto-expanded"
+    );
+    assert!(
+        rt.widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY).is_some(),
+        "focus visual policy selector must mount when outline_focus is auto-expanded"
+    );
+}

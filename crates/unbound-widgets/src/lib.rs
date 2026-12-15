@@ -160,6 +160,11 @@ pub use icon_renderer::{
     IconDrawCommand, IconEmitContext, SymbolShaper, SystemIconExtractor, emit_animated_icon_source,
     emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
 };
+pub use primitive::{
+    OutlineWidthRole, OutsetOutlineSpec, concentric_outset_radii, concentric_outset_radius,
+    outset_outline_from_theme, outset_outline_radii_from_theme, outset_outline_radii_with_metrics,
+    outset_outline_with_metrics, resolve_concentric_outset_radii, resolve_concentric_outset_radius,
+};
 pub use reorder::{
     DEFAULT_GROUP_FALLBACK_TITLE, DragFinish, DragPhase, DragUpdate, DropPlacement,
     ITEM_KEY_PREFIX, LinearDropPosition, LinearOrderNode, LinearOrderOverlay,
@@ -226,7 +231,7 @@ pub use unbound_icons::{
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    ResolvedCorner, WindowCornerTier,
+    OutlineMetrics, OutlineSettings, ResolvedCorner, ThemeState, WindowCornerTier,
 };
 pub use update_banner::{
     UPDATE_BANNER_DEFAULT_HEIGHT, UpdateBannerAction, UpdateBannerDesc, UpdateBannerLabels,
@@ -833,8 +838,8 @@ use unbound_gpu::data::{
 };
 use unbound_headless::driver::{ClickReport, TestApp};
 use unbound_input::{
-    ClipRect, FocusId, FocusNode, FocusScope, FocusTree, HitRegion, PointerEvent, Router, ScopeId,
-    TabNavigationMode, TextInputMode,
+    ClipRect, FocusId, FocusNode, FocusScope, FocusTree, FocusVisualPolicy, HitRegion,
+    PointerEvent, Router, ScopeId, TabNavigationMode, TextInputMode,
 };
 use unbound_math::{Rect, Vec2, f16, f16_to_f32, f32_to_f16, project_rounded_radii};
 use unbound_text::GlyphQuad;
@@ -1937,6 +1942,33 @@ impl ControlState {
             selected,
         }
     }
+
+    /// 依据 [`FocusVisualPolicy`] 解析控件状态：策略仅控制 `focus_visible`（焦点环显现），
+    /// 绝不影响 `selected`（选中外框）语义（ADR-0124）。
+    #[must_use]
+    pub fn resolve_with_focus_policy(
+        node_key: u64,
+        router: &Router,
+        focused_key: Option<u64>,
+        keyboard_focus_visible: bool,
+        policy: FocusVisualPolicy,
+        disabled: bool,
+        selected: bool,
+    ) -> Self {
+        let focus_visual_active = match policy {
+            FocusVisualPolicy::Auto => keyboard_focus_visible,
+            FocusVisualPolicy::Always => true,
+            FocusVisualPolicy::Never => false,
+        };
+        Self::resolve_with_focus_visible(
+            node_key,
+            router,
+            focused_key,
+            focus_visual_active,
+            disabled,
+            selected,
+        )
+    }
 }
 
 /// Win11 双层高对比度焦点框外层主描边宽度（逻辑像素）。
@@ -1957,13 +1989,33 @@ pub enum FocusVisualMargin {
 }
 
 impl FocusVisualMargin {
-    /// 返回当前档位对应的 `(horizontal_outset, vertical_outset)` 逻辑像素外扩量。
+    /// 返回默认外框度量下当前档位对应的 `(horizontal_outset, vertical_outset)` 逻辑像素外扩量。
     #[must_use]
     pub const fn outset(self) -> (f32, f32) {
         match self {
             Self::Standard => (3.0, 3.0),
             Self::Composite => (7.0, 3.0),
             Self::Slider => (7.0, 0.0),
+        }
+    }
+
+    /// 结合全局 [`OutlineMetrics`] 计算双层焦点环的实际 `(horizontal_outset, vertical_outset)` 外扩量（ADR-0124）。
+    ///
+    /// 外扩量随焦点环双层线宽之和（`focus_ring_outer_width + focus_ring_inner_width`）与
+    /// 全局外扩贴合间距（`outset_gap`）同步伸缩，确保焦点环内沿始终位于控件外边界外侧且零布局重排。
+    #[must_use]
+    pub fn outset_with_metrics(self, metrics: OutlineMetrics) -> (f32, f32) {
+        let stroke_total =
+            (metrics.focus_ring_outer_width + metrics.focus_ring_inner_width).max(0.0);
+        let gap = if metrics.outset_gap.is_finite() {
+            metrics.outset_gap.max(0.0)
+        } else {
+            0.0
+        };
+        match self {
+            Self::Standard => (stroke_total + gap, stroke_total + gap),
+            Self::Composite => (4.0 + stroke_total + gap, stroke_total + gap),
+            Self::Slider => (4.0 + stroke_total + gap, gap),
         }
     }
 }
@@ -2040,25 +2092,46 @@ impl FocusVisualSpec {
         self
     }
 
-    /// 按几何真同心圆角推导公式计算 `(r_inner, r_outer)`：
-    /// 当 `r_control > 0.0` 时 `r_outer = r_control + margin_y`（直角 `0.0` 保持 `0.0`），
-    /// `r_inner = (r_outer - FOCUS_ADORNER_OUTER_STROKE_WIDTH).max(0.0)`，
-    /// 确保向内描边的外层 2px 描边内沿与内层 1px 衬边外沿无缝贴合。
+    /// 按默认外框度量与默认圆角上下文推导双层焦点环同心圆角 `(r_inner, r_outer)`。
     #[must_use]
     pub fn concentric_radii(&self) -> (f32, f32) {
-        let (_, margin_y) = self.margin.outset();
-        let r_control = if self.base_radius.is_finite() {
-            self.base_radius.max(0.0)
+        self.concentric_radii_with(OutlineMetrics::default(), CornerContext::default())
+    }
+
+    /// 结合全局 [`OutlineMetrics`] 与 [`CornerContext`] 推导双层焦点环同心圆角 `(r_inner, r_outer)`（ADR-0124）：
+    /// - 当内层圆角为 `0.0` 或处于直角模式（`CornerPreset::Sharp` / `CornerRadiusScale::None`）时强制返回 `(0.0, 0.0)`；
+    /// - 否则先经 `corner` 缩放内层半径，再按 `scaled_inner + outset_y` 推导外层半径，
+    ///   并令 `r_inner = (r_outer - metrics.focus_ring_outer_width).max(0.0)` 确保双层描边无缝贴合。
+    #[must_use]
+    pub fn concentric_radii_with(
+        &self,
+        metrics: OutlineMetrics,
+        corner: CornerContext,
+    ) -> (f32, f32) {
+        let (_, outset_y) = self.margin.outset_with_metrics(metrics);
+        let (r_outer, _) =
+            primitive::resolve_concentric_outset_radius(self.base_radius, outset_y, corner);
+        let outer_stroke = if metrics.focus_ring_outer_width.is_finite() {
+            metrics.focus_ring_outer_width.max(0.0)
+        } else {
+            FOCUS_ADORNER_OUTER_STROKE_WIDTH
+        };
+        let r_inner = if r_outer > 0.0 {
+            (r_outer - outer_stroke).max(0.0)
         } else {
             0.0
         };
-        let r_outer = if r_control > 0.0 {
-            r_control + margin_y
-        } else {
-            0.0
-        };
-        let r_inner = (r_outer - FOCUS_ADORNER_OUTER_STROKE_WIDTH).max(0.0);
         (r_inner, r_outer)
+    }
+
+    /// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 推导双层焦点环同心圆角 `(r_inner, r_outer)`。
+    #[must_use]
+    pub fn concentric_radii_from_theme(
+        &self,
+        theme: &ThemeState,
+        corner: CornerContext,
+    ) -> (f32, f32) {
+        self.concentric_radii_with(theme.outline_metrics(), corner)
     }
 }
 
@@ -2468,6 +2541,8 @@ pub struct WidgetOutput {
     pub surfaces: smallvec::SmallVec<[SurfaceChrome; 1]>,
     /// 控件引用的 64B 扩展 HDR 检视参数表（合入 [`SceneCollector`] 时自动重定位索引）。
     pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
+    /// 控件声明的纯外扩选框规格表（ADR-0124，收集时结合 [`OutlineMetrics`] 与 [`CornerContext`] 统一重写几何与同心圆角）。
+    pub outset_outlines: Vec<OutsetOutlineSpec>,
 }
 
 impl Default for WidgetOutput {
@@ -2491,6 +2566,7 @@ impl Default for WidgetOutput {
             icons: Vec::new(),
             surfaces: smallvec::SmallVec::new(),
             inspector_params: Vec::new(),
+            outset_outlines: Vec::new(),
         }
     }
 }
@@ -2545,6 +2621,12 @@ impl WidgetOutput {
     #[must_use]
     pub const fn with_focus_visual(mut self, spec: FocusVisualSpec) -> Self {
         self.focus_visual = Some(spec);
+        self
+    }
+
+    /// 登记一条绑定到 `primitives[spec.prim_index]` 的外扩选框规格（ADR-0124）。
+    pub fn record_outset_outline(&mut self, spec: OutsetOutlineSpec) -> &mut Self {
+        self.outset_outlines.push(spec);
         self
     }
 
@@ -3008,6 +3090,10 @@ pub struct SceneCollector {
     surface_context: SurfaceContext,
     /// 当前帧全局圆角解析上下文（由宿主每帧同步，收集阶段自动作用于图元、裁剪、背板与命中热区）。
     corner_context: CornerContext,
+    /// 当前帧全局外框与焦点标准化只读度量（ADR-0124，驱动 FocusRing 与内置控件 `outset_outline`）。
+    outline_metrics: OutlineMetrics,
+    /// 当前帧焦点环视觉显示策略（仅控制焦点环显隐，绝不影响选中外框，ADR-0124）。
+    focus_visual_policy: FocusVisualPolicy,
     /// 当前激活的裁剪作用域栈（携带 `ClipKind` 以区分布局裁剪与滚动视口裁剪）。
     clip_stack: Vec<ClipStackEntry>,
     /// 缓存裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`，随 `push_clip`/`pop_clip` 同步维护。
@@ -3067,10 +3153,11 @@ struct FocusAdornerContext {
     opacity: f32,
 }
 
-/// 构造单个控件的 Win11 双层高对比度 Focus Adorner 图元对 `[inner, outer]`。
+/// 构造单个控件的 Win11 双层高对比度 Focus Adorner 图元对 `[inner, outer]`（默认度量与默认圆角）。
 ///
-/// 供未经过 [`SceneCollector::push_widget_output`] 的独立渲染宿主（如 Showcase 离屏预览与画布）
-/// 直接复用与主场景收集器完全一致的外扩几何、向内描边同心圆角与双层 Token 契约。
+/// 供未经过 [`SceneCollector`] 的独立渲染宿主直接复用与主场景收集器一致的外扩几何、
+/// 向内描边同心圆角与双层 Token 契约；如需接入全局 [`OutlineMetrics`] 与 [`CornerContext`]，
+/// 请调用 [`build_focus_adorner_primitives_with_metrics`] 或 [`build_focus_adorner_primitives_from_theme`]。
 #[must_use]
 pub fn build_focus_adorner_primitives(
     spec: FocusVisualSpec,
@@ -3079,7 +3166,29 @@ pub fn build_focus_adorner_primitives(
     clip_idx: u32,
     opacity: f32,
 ) -> [GpuPrimitiveInstance; 2] {
-    let (margin_x, margin_y) = spec.margin.outset();
+    build_focus_adorner_primitives_with_metrics(
+        spec,
+        OutlineMetrics::default(),
+        CornerContext::default(),
+        z_inner,
+        z_outer,
+        clip_idx,
+        opacity,
+    )
+}
+
+/// 结合全局 [`OutlineMetrics`] 与 [`CornerContext`] 构造双层高对比度 Focus Adorner 图元对 `[inner, outer]`（ADR-0124）。
+#[must_use]
+pub fn build_focus_adorner_primitives_with_metrics(
+    spec: FocusVisualSpec,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    z_inner: u16,
+    z_outer: u16,
+    clip_idx: u32,
+    opacity: f32,
+) -> [GpuPrimitiveInstance; 2] {
+    let (margin_x, margin_y) = spec.margin.outset_with_metrics(metrics);
     let outer_rect = Rect::new(
         spec.rect.origin.x - margin_x,
         spec.rect.origin.y - margin_y,
@@ -3087,27 +3196,63 @@ pub fn build_focus_adorner_primitives(
         spec.rect.size.y + margin_y * 2.0,
     );
     build_focus_adorner_primitives_for_outer_rect(
-        spec, outer_rect, z_inner, z_outer, clip_idx, opacity,
+        spec, outer_rect, metrics, corner, z_inner, z_outer, clip_idx, opacity,
     )
 }
 
-/// 基于已结算的外框矩形构造双层 Focus Adorner 图元对 `[inner, outer]`。
-fn build_focus_adorner_primitives_for_outer_rect(
+/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造双层 Focus Adorner 图元对 `[inner, outer]`。
+#[must_use]
+pub fn build_focus_adorner_primitives_from_theme(
     spec: FocusVisualSpec,
-    outer_rect: Rect,
+    theme: &ThemeState,
+    corner: CornerContext,
     z_inner: u16,
     z_outer: u16,
     clip_idx: u32,
     opacity: f32,
 ) -> [GpuPrimitiveInstance; 2] {
-    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层 1px 衬边外沿紧贴外层 2px 描边内沿。
+    build_focus_adorner_primitives_with_metrics(
+        spec,
+        theme.outline_metrics(),
+        corner,
+        z_inner,
+        z_outer,
+        clip_idx,
+        opacity,
+    )
+}
+
+/// 基于已结算的外框矩形、[`OutlineMetrics`] 与 [`CornerContext`] 构造双层 Focus Adorner 图元对 `[inner, outer]`。
+#[expect(clippy::too_many_arguments)]
+fn build_focus_adorner_primitives_for_outer_rect(
+    spec: FocusVisualSpec,
+    outer_rect: Rect,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    z_inner: u16,
+    z_outer: u16,
+    clip_idx: u32,
+    opacity: f32,
+) -> [GpuPrimitiveInstance; 2] {
+    let outer_stroke_width = if metrics.focus_ring_outer_width.is_finite() {
+        metrics.focus_ring_outer_width.max(0.0)
+    } else {
+        FOCUS_ADORNER_OUTER_STROKE_WIDTH
+    };
+    let inner_stroke_width = if metrics.focus_ring_inner_width.is_finite() {
+        metrics.focus_ring_inner_width.max(0.0)
+    } else {
+        FOCUS_ADORNER_INNER_STROKE_WIDTH
+    };
+    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层衬边外沿紧贴外层主描边内沿。
     let inner_rect = Rect::new(
-        outer_rect.origin.x + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
-        outer_rect.origin.y + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
-        (outer_rect.size.x - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
-        (outer_rect.size.y - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
+        outer_rect.origin.x + outer_stroke_width,
+        outer_rect.origin.y + outer_stroke_width,
+        (outer_rect.size.x - outer_stroke_width * 2.0).max(0.0),
+        (outer_rect.size.y - outer_stroke_width * 2.0).max(0.0),
     );
-    let (r_inner, r_outer) = spec.concentric_radii();
+    let (r_inner, r_outer) = spec.concentric_radii_with(metrics, corner);
+    let effective_n = corner.settings.effective_n();
     let base_opacity = opacity.clamp(0.0, 1.0);
 
     let mut inner = primitive::instance(
@@ -3115,12 +3260,13 @@ fn build_focus_adorner_primitives_for_outer_rect(
         [r_inner; 4],
         Token::NONE,
         Token::FOCUS_RING_INNER,
-        FOCUS_ADORNER_INNER_STROKE_WIDTH,
+        inner_stroke_width,
         0.0,
         unbound_gpu::data::PrimType::Stroke,
         unbound_gpu::data::SubElement::FocusRing,
         z_inner,
     );
+    inner.set_corner_n(effective_n);
     inner.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         z_inner,
         if spec.double_layer { base_opacity } else { 0.0 },
@@ -3133,12 +3279,13 @@ fn build_focus_adorner_primitives_for_outer_rect(
         [r_outer; 4],
         Token::NONE,
         Token::FOCUS_RING,
-        FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        outer_stroke_width,
         0.0,
         unbound_gpu::data::PrimType::Stroke,
         unbound_gpu::data::SubElement::FocusRing,
         z_outer,
     );
+    outer.set_corner_n(effective_n);
     outer.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_outer, base_opacity);
     outer.clip_idx = clip_idx;
     outer.transform_idx = 0;
@@ -3150,12 +3297,14 @@ fn build_focus_adorner_primitives_for_outer_rect(
 fn build_focus_adorner_primitives_in_context(
     spec: FocusVisualSpec,
     ctx: FocusAdornerContext,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
 ) -> [GpuPrimitiveInstance; 2] {
     let world_rect = match ctx.active_transform {
         Some(affine) => affine.transform_rect_bounds(&spec.rect),
         None => spec.rect,
     };
-    let (margin_x, margin_y) = spec.margin.outset();
+    let (margin_x, margin_y) = spec.margin.outset_with_metrics(metrics);
     let mut outer_rect = Rect::new(
         world_rect.origin.x - margin_x,
         world_rect.origin.y - margin_y,
@@ -3191,6 +3340,8 @@ fn build_focus_adorner_primitives_in_context(
     build_focus_adorner_primitives_for_outer_rect(
         spec,
         outer_rect,
+        metrics,
+        corner,
         ctx.z_inner,
         ctx.z_outer,
         clip_idx,
@@ -3332,6 +3483,51 @@ impl SceneCollector {
     #[must_use]
     pub const fn corner_context(&self) -> CornerContext {
         self.corner_context
+    }
+
+    /// 设置当前帧全局外框与焦点标准化只读度量（ADR-0124）。
+    pub const fn set_outline_metrics(&mut self, metrics: OutlineMetrics) {
+        self.outline_metrics = metrics;
+    }
+
+    /// 通过 [`OutlineSettings`] 同步当前帧全局外框与焦点度量（自动钳制超界与非有限值）。
+    pub fn set_outline_settings(&mut self, settings: OutlineSettings) {
+        self.outline_metrics = settings.metrics();
+    }
+
+    /// 从 [`ThemeState`] 同步当前帧全局外框与焦点度量（ADR-0124）。
+    pub fn set_outline_from_theme(&mut self, theme: &ThemeState) {
+        self.outline_metrics = theme.outline_metrics();
+    }
+
+    /// 返回当前帧全局外框与焦点标准化只读度量。
+    #[must_use]
+    pub const fn outline_metrics(&self) -> OutlineMetrics {
+        self.outline_metrics
+    }
+
+    /// 设置当前帧焦点环视觉显示策略（仅控制焦点环显隐，绝不影响选中外框，ADR-0124）。
+    pub const fn set_focus_visual_policy(&mut self, policy: FocusVisualPolicy) {
+        self.focus_visual_policy = policy;
+    }
+
+    /// 返回当前帧焦点环视觉显示策略。
+    #[must_use]
+    pub const fn focus_visual_policy(&self) -> FocusVisualPolicy {
+        self.focus_visual_policy
+    }
+
+    /// 按当前帧 [`OutlineMetrics`] 与 [`CornerContext`] 原地结算 `output.outset_outlines` 中的外扩选框图元。
+    fn apply_outset_outlines(&self, output: &mut WidgetOutput, corner_ctx: CornerContext) {
+        if output.outset_outlines.is_empty() {
+            return;
+        }
+        let outline_metrics = self.outline_metrics;
+        for spec in &output.outset_outlines {
+            if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
+                primitive::apply_outset_outline_spec(primitive, *spec, outline_metrics, corner_ctx);
+            }
+        }
     }
 
     /// 设置当前节点子树根 `z_base` 及其上界守卫 `ZBand`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
@@ -4100,6 +4296,7 @@ impl SceneCollector {
         for primitive in &mut output.primitives {
             apply_corner_to_primitive(primitive, self.corner_context);
         }
+        self.apply_outset_outlines(&mut output, self.corner_context);
         if opacity < 0.9999 {
             for primitive in &mut output.primitives {
                 let scaled = (primitive.opacity() * opacity).clamp(0.0, 1.0);
@@ -4387,10 +4584,13 @@ impl SceneCollector {
             }
         }
 
-        for mut primitive in output.primitives {
-            if apply_corner {
-                apply_corner_to_primitive(&mut primitive, corner_ctx);
+        if apply_corner {
+            for primitive in &mut output.primitives {
+                apply_corner_to_primitive(primitive, corner_ctx);
             }
+        }
+        self.apply_outset_outlines(&mut output, corner_ctx);
+        for primitive in output.primitives {
             self.finalize_and_push_primitive(
                 primitive,
                 is_canvas,
@@ -4435,13 +4635,19 @@ impl SceneCollector {
             };
             self.focus_adorner_contexts.insert(span_key, focus_ctx);
 
-            if let Some(focus_spec) = output.focus_visual.filter(|_| !is_canvas) {
-                let adorner_prims =
-                    build_focus_adorner_primitives_in_context(focus_spec, focus_ctx);
-                let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-                self.primitives.extend(adorner_prims);
-                let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-                self.focus_adorner_spans.insert(span_key, (a_start, a_end));
+            if self.focus_visual_policy != FocusVisualPolicy::Never {
+                if let Some(focus_spec) = output.focus_visual.filter(|_| !is_canvas) {
+                    let adorner_prims = build_focus_adorner_primitives_in_context(
+                        focus_spec,
+                        focus_ctx,
+                        self.outline_metrics,
+                        self.corner_context,
+                    );
+                    let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                    self.primitives.extend(adorner_prims);
+                    let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                    self.focus_adorner_spans.insert(span_key, (a_start, a_end));
+                }
             }
         }
         if !output.inspector_params.is_empty() {
@@ -4768,38 +4974,44 @@ impl SceneCollector {
         }
         self.primitives.extend(overlay.primitives);
         self.payloads.extend(overlay.payloads);
-        if let Some(focus_spec) = overlay.focus_visual {
-            let band = unbound_abi::ZBand::classify(overlay_z);
-            let slice_max = overlay_z
-                .saturating_add(band.stride().saturating_sub(1))
-                .min(band.max());
-            let overlay_focus_ctx = FocusAdornerContext {
-                scroll_clip: self_clip_idx.map(|idx| (idx, overlay.bounds)),
-                active_clip_idx: self_clip_idx,
-                active_transform_idx: None,
-                active_transform: if has_delta {
-                    Some(unbound_math::Affine2::translation(delta))
-                } else {
-                    None
-                },
-                z_inner: slice_max.saturating_sub(1),
-                z_outer: slice_max,
-                opacity: active_opacity,
-            };
-            let adorner_prims =
-                build_focus_adorner_primitives_in_context(focus_spec, overlay_focus_ctx);
-            let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            self.primitives.extend(adorner_prims);
-            let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            if overlay.key != 0 {
-                self.focus_adorner_contexts
-                    .insert(overlay.key, overlay_focus_ctx);
-                self.focus_adorner_spans
-                    .insert(overlay.key, (a_start, a_end));
-            } else if !self.focus_adorner_spans.contains_key(&owner_key) {
-                self.focus_adorner_contexts
-                    .insert(owner_key, overlay_focus_ctx);
-                self.focus_adorner_spans.insert(owner_key, (a_start, a_end));
+        if self.focus_visual_policy != FocusVisualPolicy::Never {
+            if let Some(focus_spec) = overlay.focus_visual {
+                let band = unbound_abi::ZBand::classify(overlay_z);
+                let slice_max = overlay_z
+                    .saturating_add(band.stride().saturating_sub(1))
+                    .min(band.max());
+                let overlay_focus_ctx = FocusAdornerContext {
+                    scroll_clip: self_clip_idx.map(|idx| (idx, overlay.bounds)),
+                    active_clip_idx: self_clip_idx,
+                    active_transform_idx: None,
+                    active_transform: if has_delta {
+                        Some(unbound_math::Affine2::translation(delta))
+                    } else {
+                        None
+                    },
+                    z_inner: slice_max.saturating_sub(1),
+                    z_outer: slice_max,
+                    opacity: active_opacity,
+                };
+                let adorner_prims = build_focus_adorner_primitives_in_context(
+                    focus_spec,
+                    overlay_focus_ctx,
+                    self.outline_metrics,
+                    self.corner_context,
+                );
+                let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                self.primitives.extend(adorner_prims);
+                let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                if overlay.key != 0 {
+                    self.focus_adorner_contexts
+                        .insert(overlay.key, overlay_focus_ctx);
+                    self.focus_adorner_spans
+                        .insert(overlay.key, (a_start, a_end));
+                } else if !self.focus_adorner_spans.contains_key(&owner_key) {
+                    self.focus_adorner_contexts
+                        .insert(owner_key, overlay_focus_ctx);
+                    self.focus_adorner_spans.insert(owner_key, (a_start, a_end));
+                }
             }
         }
 
@@ -4970,6 +5182,12 @@ impl SceneCollector {
                 opacity: 1.0,
             });
 
+        if !is_identity_corner_context(self.corner_context) {
+            for primitive in &mut output.primitives {
+                apply_corner_to_primitive(primitive, self.corner_context);
+            }
+        }
+        self.apply_outset_outlines(&mut output, self.corner_context);
         if ctx.opacity < 0.9999 {
             for primitive in &mut output.primitives {
                 let scaled = (primitive.opacity() * ctx.opacity).clamp(0.0, 1.0);
@@ -4994,9 +5212,19 @@ impl SceneCollector {
 
         self.primitives[start_idx..end_idx].copy_from_slice(&output.primitives);
 
-        match output.focus_visual {
+        let effective_focus_visual = if self.focus_visual_policy == FocusVisualPolicy::Never {
+            None
+        } else {
+            output.focus_visual
+        };
+        match effective_focus_visual {
             Some(spec) => {
-                let adorner_prims = build_focus_adorner_primitives_in_context(spec, ctx);
+                let adorner_prims = build_focus_adorner_primitives_in_context(
+                    spec,
+                    ctx,
+                    self.outline_metrics,
+                    self.corner_context,
+                );
                 if let Some(&(a_start, a_end)) = self.focus_adorner_spans.get(&key) {
                     if let (Ok(as_idx), Ok(ae_idx)) =
                         (usize::try_from(a_start), usize::try_from(a_end))
@@ -6228,5 +6456,244 @@ mod tests {
             collector.semantics.children_of(10),
             baseline.semantics.children_of(10)
         );
+    }
+
+    #[test]
+    fn concentric_outset_radius_enforces_sharp_zero_and_scales_superellipse() {
+        let sharp_preset = CornerContext::new(CornerSettings {
+            preset: CornerPreset::Sharp,
+            radius_scale: CornerRadiusScale::Generous,
+            ..CornerSettings::default()
+        });
+        assert_eq!(concentric_outset_radius(8.0, 2.0, sharp_preset), 0.0);
+        assert_eq!(
+            resolve_concentric_outset_radii([8.0; 4], 2.0, sharp_preset).0,
+            [0.0; 4]
+        );
+
+        let none_scale = CornerContext::new(CornerSettings {
+            preset: CornerPreset::XiaomiAlive,
+            radius_scale: CornerRadiusScale::None,
+            ..CornerSettings::default()
+        });
+        assert_eq!(concentric_outset_radius(8.0, 2.0, none_scale), 0.0);
+        assert_eq!(
+            resolve_concentric_outset_radii([8.0, 4.0, 8.0, 4.0], 3.0, none_scale).0,
+            [0.0; 4]
+        );
+
+        let xiaomi_generous = CornerContext::new(CornerSettings {
+            preset: CornerPreset::XiaomiAlive,
+            radius_scale: CornerRadiusScale::Generous,
+            ..CornerSettings::default()
+        });
+        // 内层 0.0 角在宽松超椭圆模式下仍严格保持 0.0，其余角按 base * 1.5 + expand 同心外扩。
+        let (radii, corner_n) =
+            resolve_concentric_outset_radii([8.0, 4.0, 0.0, 0.0], 3.5, xiaomi_generous);
+        assert!((radii[0] - 15.5).abs() < 1e-4);
+        assert!((radii[1] - 9.5).abs() < 1e-4);
+        assert_eq!(radii[2], 0.0);
+        assert_eq!(radii[3], 0.0);
+        assert!((corner_n - xiaomi_generous.settings.effective_n()).abs() < 1e-4);
+        assert!((corner_n - 3.0).abs() < 0.05);
+
+        // 非有限输入安全退回 0.0。
+        assert_eq!(
+            concentric_outset_radius(f32::NAN, 2.0, xiaomi_generous),
+            0.0
+        );
+        assert_eq!(
+            concentric_outset_radius(4.0, f32::INFINITY, xiaomi_generous),
+            4.0
+        );
+    }
+
+    #[test]
+    fn focus_ring_and_outset_outline_read_theme_state_and_keep_dual_track_isolation() {
+        let mut theme = ThemeState::default();
+        assert!(theme.set_outline_settings(OutlineSettings {
+            primary_width: 3.0,
+            outset_gap: 1.5,
+        }));
+        let xiaomi_generous = CornerContext::new(CornerSettings {
+            preset: CornerPreset::XiaomiAlive,
+            radius_scale: CornerRadiusScale::Generous,
+            ..CornerSettings::default()
+        });
+
+        let mut collector = SceneCollector::new(1);
+        collector.set_outline_from_theme(&theme);
+        collector.set_corner_context(xiaomi_generous);
+
+        // 1. ItemsView：选中外框（单层 Token::PRIMARY）与键盘焦点环（双层高对比度）同帧共存。
+        let items_desc = ItemsViewDesc::new(Rect::new(10.0, 20.0, 320.0, 120.0), 6)
+            .grid(3)
+            .selected(2);
+        let item_rect = items_desc.item_rect(2).expect("selected item 2");
+        let focused_ctrl = ControlState {
+            focused: true,
+            focus_visible: true,
+            ..ControlState::default()
+        };
+        let items_out = emit_items_view(101, &items_desc, focused_ctrl, &mut []);
+        collector.push(101, items_out);
+
+        let body = collector.span(101).expect("items view body span");
+        // 卡片本体保持静态 1.0px 结构边（零布局重排不变量）。
+        let selected_card = body[1 + 2 * 2];
+        assert_eq!(selected_card.border_width, f32_to_f16(1.0));
+        // 选中外框读取 ThemeState::outline_metrics()：width=3.0, outset_gap=1.5 => expand=4.5。
+        let outline = body[1 + 2 * 2 + 1];
+        assert_eq!(outline.prim_type(), PrimType::Stroke);
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::PRIMARY.raw()));
+        assert!((f16_to_f32(outline.border_width) - 3.0).abs() < 0.02);
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (item_rect.origin.x - 4.5)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (item_rect.origin.y - 4.5)).abs() < 1e-3);
+        assert!((outline.size[0] - (item_rect.size.x + 9.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (item_rect.size.y + 9.0)).abs() < 1e-3);
+        // 严格同心圆角：内层卡片 ITEMS_VIEW_RADIUS(4.0) * 1.5 = 6.0，外扩 4.5 => 10.5，且继承 XiaomiAlive n=3.0。
+        let expected_item_r = 4.0 * 1.5 + 4.5;
+        assert!((f16_to_f32(outline.corner_radii[0]) - expected_item_r).abs() < 0.08);
+        assert!((outline.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
+
+        // 2. FocusRing 双层线宽按 focus_ring_scale=1.5 同步缩放（外层 3.0px、内层 1.5px，外扩 4.5+1.5=6.0px）。
+        let adorner = collector
+            .focus_adorner_span(101)
+            .expect("items view focus adorner");
+        assert_eq!(adorner.len(), 2);
+        let inner_ring = adorner[0];
+        let outer_ring = adorner[1];
+        assert_eq!(
+            (inner_ring.prim_type_and_flags >> 16)
+                & u32::from(unbound_gpu::data::PrimFlags::SUB_ELEMENT_MASK.0),
+            unbound_gpu::data::SubElement::FocusRing as u32
+        );
+        assert_eq!(
+            (outer_ring.prim_type_and_flags >> 16)
+                & u32::from(unbound_gpu::data::PrimFlags::SUB_ELEMENT_MASK.0),
+            unbound_gpu::data::SubElement::FocusRing as u32
+        );
+        assert_eq!(
+            inner_ring.border_token_or_tex as u16,
+            Token::FOCUS_RING_INNER.raw()
+        );
+        assert_eq!(
+            outer_ring.border_token_or_tex as u16,
+            Token::FOCUS_RING.raw()
+        );
+        assert!((f16_to_f32(inner_ring.border_width) - 1.5).abs() < 0.02);
+        assert!((f16_to_f32(outer_ring.border_width) - 3.0).abs() < 0.02);
+        // 容器圆角 8.0 * 1.5 = 12.0，外扩 6.0 => r_outer=18.0, r_inner=15.0。
+        assert!((f16_to_f32(outer_ring.corner_radii[0]) - 18.0).abs() < 0.1);
+        assert!((f16_to_f32(inner_ring.corner_radii[0]) - 15.0).abs() < 0.1);
+        assert!((outer_ring.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
+        assert!((inner_ring.corner_n() - xiaomi_generous.settings.effective_n()).abs() < 0.05);
+
+        // 3. FocusVisualPolicy::Never 仅抑制焦点环，绝不隐藏选中外框。
+        let mut policy_collector = SceneCollector::new(1);
+        policy_collector.set_outline_from_theme(&theme);
+        policy_collector.set_corner_context(xiaomi_generous);
+        policy_collector.set_focus_visual_policy(FocusVisualPolicy::Never);
+        policy_collector.push(
+            102,
+            emit_items_view(102, &items_desc, focused_ctrl, &mut []),
+        );
+        assert!(policy_collector.focus_adorner_span(102).is_none());
+        let policy_body = policy_collector.span(102).expect("policy body span");
+        let policy_outline = policy_body[1 + 2 * 2 + 1];
+        assert!((policy_outline.opacity() - 1.0).abs() < 0.01);
+        assert_eq!(
+            policy_outline.border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+
+        // ControlState::resolve_with_focus_policy 同样保持 selected 与 focus_visible 正交隔离。
+        let router = Router::default();
+        let auto_hidden = ControlState::resolve_with_focus_policy(
+            9,
+            &router,
+            Some(9),
+            false,
+            FocusVisualPolicy::Auto,
+            false,
+            true,
+        );
+        assert!(auto_hidden.selected);
+        assert!(!auto_hidden.focus_visible);
+        let always_visible = ControlState::resolve_with_focus_policy(
+            9,
+            &router,
+            Some(9),
+            false,
+            FocusVisualPolicy::Always,
+            false,
+            true,
+        );
+        assert!(always_visible.selected);
+        assert!(always_visible.focus_visible);
+    }
+
+    #[test]
+    fn focused_switch_and_sharp_mode_follow_theme_outline_metrics_in_scene() {
+        let mut theme = ThemeState::default();
+        assert!(theme.set_outline_settings(OutlineSettings {
+            primary_width: 4.0,
+            outset_gap: 2.0,
+        }));
+        let sharp_corner = CornerContext::new(CornerSettings {
+            preset: CornerPreset::Sharp,
+            radius_scale: CornerRadiusScale::Generous,
+            ..CornerSettings::default()
+        });
+
+        let mut collector = SceneCollector::new(1);
+        collector.set_outline_from_theme(&theme);
+        collector.set_corner_context(sharp_corner);
+
+        let switch_desc = SwitchDesc::new(Rect::new(20.0, 20.0, 88.0, 28.0), "Toggle");
+        let switch_out = crate::switch::emit_switch(
+            201,
+            &switch_desc,
+            ControlState {
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+            &[],
+            SwitchTokens::standard(),
+        );
+        collector.push(201, switch_out);
+
+        let adorner = collector
+            .focus_adorner_span(201)
+            .expect("switch focus adorner");
+        // primary_width=4.0 => focus_ring_scale=2.0 => outer=4.0, inner=2.0；
+        // Composite 档位：outset_x = 4.0 + 6.0 + 2.0 = 12.0，outset_y = 6.0 + 2.0 = 8.0。
+        assert!((f16_to_f32(adorner[0].border_width) - 2.0).abs() < 0.02);
+        assert!((f16_to_f32(adorner[1].border_width) - 4.0).abs() < 0.02);
+        assert_eq!(adorner[1].local_pos, [8.0, 12.0]);
+        assert_eq!(adorner[1].size, [112.0, 44.0]);
+        // Sharp 直角模式下焦点环圆角严格归 0.0。
+        assert_eq!(adorner[0].corner_radii, [0; 4]);
+        assert_eq!(adorner[1].corner_radii, [0; 4]);
+
+        // 同场景下选中态 FeatureCard（LightFocus 0.75x => 3.0px）在 Sharp 模式下圆角同样严格归 0.0。
+        let card_rect = Rect::new(20.0, 80.0, 240.0, 72.0);
+        let card_desc = FeatureCardDesc::new("Title", "Subtitle", FluentIcon::Sparkles)
+            .with_rect(card_rect)
+            .selected(true);
+        let card_out = emit_feature_card(202, &card_desc, ControlState::default(), &[], &[]);
+        collector.push(202, card_out);
+        let card_span = collector.span(202).expect("feature card span");
+        let card_outline = card_span
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("feature card outset outline");
+        // LightFocus = 4.0 * 0.75 = 3.0，outset_gap = 2.0 => expand = 5.0。
+        assert!((f16_to_f32(card_outline.border_width) - 3.0).abs() < 0.02);
+        assert!((card_outline.local_pos[0] - (card_rect.origin.x - 5.0)).abs() < 1e-3);
+        assert!((card_outline.local_pos[1] - (card_rect.origin.y - 5.0)).abs() < 1e-3);
+        assert_eq!(card_outline.corner_radii, [0; 4]);
     }
 }

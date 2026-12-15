@@ -2012,18 +2012,28 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     };
     // 拖拽投放目标态、高亮态与右键上下文目标态均独立于选中态与普通悬停态，
     // 统一以纯外扩 `PrimType::Stroke` 绘制于行背景胶囊外侧（不向内侵占内容区），图元数保持恒定。
-    let (outline_token, outline_width, outline_opacity) = if drop_target {
-        (tokens.drop_target_border, 2.0, 1.0)
+    let (outline_token, outline_width, outline_role, outline_opacity) = if drop_target {
+        (
+            tokens.drop_target_border,
+            2.0,
+            crate::OutlineWidthRole::Primary,
+            1.0,
+        )
     } else if !disabled {
         if let Some(highlight) = options.border_highlight {
-            (highlight, 1.5, 1.0)
+            (highlight, 1.5, crate::OutlineWidthRole::LightFocus, 1.0)
         } else if context_target {
-            (tokens.focus_ring, 1.5, 1.0)
+            (
+                tokens.focus_ring,
+                1.5,
+                crate::OutlineWidthRole::LightFocus,
+                1.0,
+            )
         } else {
-            (Token::NONE, 1.5, 0.0)
+            (Token::NONE, 1.5, crate::OutlineWidthRole::LightFocus, 0.0)
         }
     } else {
-        (Token::NONE, 1.5, 0.0)
+        (Token::NONE, 1.5, crate::OutlineWidthRole::LightFocus, 0.0)
     };
     // 行内容统一位于 `row_z = desc.z + 1`，与 `emit_tree_background`（`desc.z`）严格分离，
     // 消除文件树底板与行 Hover/选中胶囊同 `(z, SubElement::Background)` 互盖闪烁。
@@ -2081,6 +2091,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     }
 
     // 动态选框恒定槽位：非激活态透明，激活态在行背景胶囊外侧纯外扩绘制。
+    let outline_idx = primitives.len();
     primitives.push(outset_outline(
         background,
         4.0,
@@ -2090,6 +2101,12 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         outline_opacity,
         row_z,
     ));
+    let outset_outlines = vec![crate::OutsetOutlineSpec::uniform(
+        outline_idx,
+        background,
+        4.0,
+        outline_role,
+    )];
 
     // 每个深度层级一条参考线，停在箭头列之前（导航窗格模式下默认关闭）。
     let indent = desc.indent;
@@ -2309,6 +2326,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         a11y: Some(a11y),
         focusable: false,
         focus_visual,
+        outset_outlines,
         ..Default::default()
     };
     if show_chevron && !disabled {

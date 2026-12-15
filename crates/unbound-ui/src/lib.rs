@@ -144,8 +144,8 @@ pub use unbound_text::{
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token,
-    WindowCornerTier,
+    OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet,
+    ThemeState, Token, WindowCornerTier,
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
@@ -175,6 +175,13 @@ pub use unbound_widgets::{
     COPY_BUTTON_TEXT_INSET, COPY_BUTTON_TEXT_INSET_WITH_CLOSE, COPY_BUTTON_VISUAL_SIZE,
     CopyButtonDesc, CopyButtonEmphasis, copy_gutter_rect, copy_hit_rect, copy_text_column_rect,
     copy_visual_rect,
+};
+pub use unbound_widgets::{
+    OutlineWidthRole, OutsetOutlineSpec, build_focus_adorner_primitives,
+    build_focus_adorner_primitives_from_theme, build_focus_adorner_primitives_with_metrics,
+    concentric_outset_radii, concentric_outset_radius, outset_outline_from_theme,
+    outset_outline_radii_from_theme, outset_outline_radii_with_metrics,
+    outset_outline_with_metrics, resolve_concentric_outset_radii, resolve_concentric_outset_radius,
 };
 pub use unbound_widgets::{
     UPDATE_BANNER_DEFAULT_HEIGHT, UPDATE_STATUS_BADGE_DEFAULT_SIZE, UpdateBannerAction,
