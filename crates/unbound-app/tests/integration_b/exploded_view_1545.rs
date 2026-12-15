@@ -273,6 +273,8 @@ fn exploded_lock_free_gestures_undocked_hud_and_non_invasive_keyboard() {
     );
 
     // 4. 非侵入键盘仲裁：宿主聚焦时单键 R 必须透传给宿主而不被爆炸视图劫持；Alt+R 复位相机
+    // 步骤 3 点击了 HUD 胶囊（会按 Pointer 语义聚焦 HUD），此处先失焦回归宿主域再验证宿主态透传。
+    rt.focus_node(None);
     let r_before = rt.state().key_r_count;
     let _ = rt.key(AppKey::Character('r'), true, Modifiers::default());
     assert_eq!(

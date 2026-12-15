@@ -19,15 +19,15 @@ use unbound_devtools::{
     DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID, DEVTOOLS_VRAM_PROPS_FOCUS_ID,
     DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsContextTarget,
     DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsPickMode, DevToolsStrings,
-    DevToolsVramCategory, FocusPayload, PerformanceSubView, VRAM_ROW_HEIGHT, VramChannelFilter,
-    VramExportFormat, VramSelection, VramSortBy, VramViewMode, VramVisibleRowKind,
-    compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
+    DevToolsVramCategory, EXPLODED_HUD_Z_MAX, ExplodedHudControl, FocusPayload, PerformanceSubView,
+    VRAM_ROW_HEIGHT, VramChannelFilter, VramExportFormat, VramSelection, VramSortBy, VramViewMode,
+    VramVisibleRowKind, compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
     devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
     devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
-    devtools_vram_sort_column_key, format_vram_resource_display_name, is_devtools_focus_id,
-    is_devtools_text_input_focus_id, resolve_vram_visible_rows, vram_category_label,
-    vram_props_area_rect,
+    devtools_vram_sort_column_key, exploded_filter_menu_controls, exploded_overflow_menu_controls,
+    format_vram_resource_display_name, is_devtools_focus_id, is_devtools_text_input_focus_id,
+    is_exploded_hud_focus_id, resolve_vram_visible_rows, vram_category_label, vram_props_area_rect,
 };
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, FocusTree};
@@ -70,6 +70,10 @@ pub enum DevToolsOverlayMenuKind {
     VramChannelDropdown,
     /// VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡）。
     VramContextMenu,
+    /// 3D 爆炸视图 HUD 过滤弹出菜单。
+    ExplodedFilterMenu,
+    /// 3D 爆炸视图 HUD 溢出弹出菜单。
+    ExplodedOverflowMenu,
 }
 
 impl DevToolsOverlayMenuKind {
@@ -81,7 +85,9 @@ impl DevToolsOverlayMenuKind {
             | Self::PerformanceContextMenu
             | Self::ConsoleContextMenu
             | Self::VramContextMenu
-            | Self::ShortcutsOverlay => OverlayKeyboardSessionKind::Menu,
+            | Self::ShortcutsOverlay
+            | Self::ExplodedFilterMenu
+            | Self::ExplodedOverflowMenu => OverlayKeyboardSessionKind::Menu,
             Self::DockMenu
             | Self::TargetWindowMenu
             | Self::VramCategoryDropdown
@@ -101,8 +107,18 @@ impl DevToolsOverlayMenuKind {
             | Self::VramSortDropdown
             | Self::VramChannelDropdown
             | Self::VramContextMenu => Some(DevToolsPanel::Vram),
-            Self::DockMenu | Self::TargetWindowMenu | Self::ShortcutsOverlay => None,
+            Self::DockMenu
+            | Self::TargetWindowMenu
+            | Self::ShortcutsOverlay
+            | Self::ExplodedFilterMenu
+            | Self::ExplodedOverflowMenu => None,
         }
+    }
+
+    /// 是否归属 3D 爆炸视图悬浮 HUD 弹出菜单（独立于 DevTools 停靠/独立窗状态，始终挂接主窗口）。
+    #[must_use]
+    pub const fn is_exploded_hud_menu(self) -> bool {
+        matches!(self, Self::ExplodedFilterMenu | Self::ExplodedOverflowMenu)
     }
 }
 
@@ -297,10 +313,23 @@ fn replay_focus_payload_and_emit_adorner(
     focus_manager: &mut FocusManager,
     dst_primitives: &mut Vec<GpuPrimitiveInstance>,
     dst_clips: &mut Vec<GpuClipNode>,
-    owns_focus: impl FnOnce(FocusId) -> bool,
+    z_range: (u16, u16),
+    owns_focus: impl Fn(FocusId) -> bool,
 ) -> Option<Rect> {
+    let (z_inner, z_outer) = z_range;
     focus_payload.replay_into(focus_tree);
-    let _ = focus_manager.reconcile(focus_tree);
+    let defer_for_later_overlay = !focus_manager.focused().is_some_and(&owns_focus)
+        && !focus_manager
+            .pending_focus()
+            .is_some_and(|(id, _)| owns_focus(id))
+        && (focus_manager.focused().is_some_and(|id| {
+            is_exploded_hud_focus_id(id) || crate::performance::is_perf_monitor_focus_id(id)
+        }) || focus_manager.pending_focus().is_some_and(|(id, _)| {
+            is_exploded_hud_focus_id(id) || crate::performance::is_perf_monitor_focus_id(id)
+        }));
+    if !defer_for_later_overlay {
+        let _ = focus_manager.reconcile(focus_tree);
+    }
 
     let focused = focus_manager.focused()?;
     if !owns_focus(focused) {
@@ -325,8 +354,6 @@ fn replay_focus_payload_and_emit_adorner(
         } else {
             CLIP_NONE
         };
-        let z_inner = DEVTOOLS_PANEL_Z_MAX.saturating_sub(1);
-        let z_outer = DEVTOOLS_PANEL_Z_MAX;
         let [inner, outer] = unbound_widgets::build_focus_adorner_primitives(
             visual_entry.spec,
             z_inner,
@@ -354,6 +381,7 @@ pub(crate) fn replay_devtools_focus_and_emit_adorner(
         focus_manager,
         dst_primitives,
         dst_clips,
+        (DEVTOOLS_PANEL_Z_MAX.saturating_sub(1), DEVTOOLS_PANEL_Z_MAX),
         is_devtools_focus_id,
     )
 }
@@ -372,7 +400,27 @@ pub(crate) fn replay_perf_monitor_focus_and_emit_adorner(
         focus_manager,
         dst_primitives,
         dst_clips,
+        (DEVTOOLS_PANEL_Z_MAX.saturating_sub(1), DEVTOOLS_PANEL_Z_MAX),
         crate::performance::is_perf_monitor_focus_id,
+    )
+}
+
+/// 在 `DEBUG_LAYER` 阶段为 3D 爆炸视图双胶囊 HUD 回放 [`FocusPayload`] 并发射双层 `SubElement::FocusRing`。
+pub(crate) fn replay_exploded_hud_focus_and_emit_adorner(
+    focus_payload: FocusPayload,
+    focus_tree: &mut FocusTree,
+    focus_manager: &mut FocusManager,
+    dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+    dst_clips: &mut Vec<GpuClipNode>,
+) -> Option<Rect> {
+    replay_focus_payload_and_emit_adorner(
+        focus_payload,
+        focus_tree,
+        focus_manager,
+        dst_primitives,
+        dst_clips,
+        (EXPLODED_HUD_Z_MAX.saturating_sub(1), EXPLODED_HUD_Z_MAX),
+        is_exploded_hud_focus_id,
     )
 }
 
@@ -490,6 +538,28 @@ impl<A: Application> AppRuntime<A> {
                     .or_else(|| enabled.iter().position(|&ok| ok));
                 (enabled, init)
             }
+            DevToolsOverlayMenuKind::ExplodedFilterMenu => {
+                let controls = exploded_filter_menu_controls(&self.exploded_view.hud);
+                let enabled = vec![true; controls.len()];
+                let init = self
+                    .exploded_view
+                    .hud
+                    .hovered_key
+                    .and_then(|k| controls.iter().position(|c| c.key() == k))
+                    .or_else(|| (!enabled.is_empty()).then_some(0));
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::ExplodedOverflowMenu => {
+                let controls = exploded_overflow_menu_controls();
+                let enabled = vec![true; controls.len()];
+                let init = self
+                    .exploded_view
+                    .hud
+                    .hovered_key
+                    .and_then(|k| controls.iter().position(|c| c.key() == k))
+                    .or_else(|| (!enabled.is_empty()).then_some(0));
+                (enabled, init)
+            }
         }
     }
 
@@ -541,6 +611,16 @@ impl<A: Application> AppRuntime<A> {
                     .and_then(|idx| VramChannelFilter::ALL.get(idx).copied())
                     .map(devtools_vram_channel_key);
             }
+            DevToolsOverlayMenuKind::ExplodedFilterMenu => {
+                let controls = exploded_filter_menu_controls(&self.exploded_view.hud);
+                self.exploded_view.hud.hovered_key =
+                    highlighted.and_then(|idx| controls.get(idx).map(|c| c.key()));
+            }
+            DevToolsOverlayMenuKind::ExplodedOverflowMenu => {
+                let controls = exploded_overflow_menu_controls();
+                self.exploded_view.hud.hovered_key =
+                    highlighted.and_then(|idx| controls.get(idx).map(|c| c.key()));
+            }
         }
     }
 
@@ -548,8 +628,30 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 新菜单首次打开时登记 `opened_frame_id`（首帧惯性抑制）与 `return_focus` 单槽；
     /// 菜单已关闭时清空会话；同菜单持续打开时保留原有 `opened_frame_id`、`return_focus` 与高亮游标。
+    /// 探测当前顶层打开的弹出菜单（包含 3D 爆炸视图 HUD 弹出菜单与 DevTools 面板菜单）。
+    fn detect_open_overlay_menu(&self) -> Option<DevToolsOverlayMenuKind> {
+        if self.exploded_view.is_active() {
+            if self.exploded_view.hud.filter_menu_open {
+                return Some(DevToolsOverlayMenuKind::ExplodedFilterMenu);
+            }
+            if self.exploded_view.hud.overflow_menu_open
+                && self.devtools_content_viewport().size.x
+                    < unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+            {
+                return Some(DevToolsOverlayMenuKind::ExplodedOverflowMenu);
+            }
+        }
+        detect_open_devtools_menu(self.inspector.devtools())
+    }
+
     pub(crate) fn sync_devtools_overlay_session(&mut self) {
-        let Some(menu_kind) = detect_open_devtools_menu(self.inspector.devtools()) else {
+        if self.exploded_view.hud.overflow_menu_open
+            && self.devtools_content_viewport().size.x
+                >= unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+        {
+            self.exploded_view.hud.overflow_menu_open = false;
+        }
+        let Some(menu_kind) = self.detect_open_overlay_menu() else {
             self.devtools_overlay_session = None;
             return;
         };
@@ -570,9 +672,22 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         } else {
-            let return_focus = self
-                .devtools_focus_target()
-                .or(Some(DEVTOOLS_PANEL_FOCUS_ID));
+            let return_focus = if menu_kind.is_exploded_hud_menu() {
+                let fallback_trigger = FocusId::new(
+                    if menu_kind == DevToolsOverlayMenuKind::ExplodedFilterMenu {
+                        ExplodedHudControl::ToggleFilterMenu.key()
+                    } else {
+                        ExplodedHudControl::ToggleOverflowMenu.key()
+                    },
+                );
+                self.focus
+                    .focused()
+                    .filter(|&id| is_exploded_hud_focus_id(id))
+                    .or(Some(fallback_trigger))
+            } else {
+                self.devtools_focus_target()
+                    .or(Some(DEVTOOLS_PANEL_FOCUS_ID))
+            };
             self.devtools_overlay_session = Some(DevToolsOverlaySession {
                 menu_kind,
                 session_kind: menu_kind.session_kind(),
@@ -586,13 +701,72 @@ impl<A: Application> AppRuntime<A> {
         self.sync_devtools_overlay_highlight();
     }
 
-    /// 归还 `DevToolsOverlaySession` 的 `Return-Focus` 单槽（若已失效则安全退回 `DEVTOOLS_PANEL_FOCUS_ID`）。
-    fn restore_devtools_overlay_return_focus(&mut self, return_focus: Option<FocusId>) {
+    /// 归还 `DevToolsOverlaySession` 的 `Return-Focus` 单槽（若已失效则安全退回对应触发按钮或面板容器）。
+    fn restore_devtools_overlay_return_focus(
+        &mut self,
+        menu_kind: DevToolsOverlayMenuKind,
+        return_focus: Option<FocusId>,
+    ) {
+        if menu_kind.is_exploded_hud_menu() {
+            if !self.exploded_view.is_active() {
+                return;
+            }
+            let fallback_trigger = FocusId::new(
+                if menu_kind == DevToolsOverlayMenuKind::ExplodedFilterMenu {
+                    ExplodedHudControl::ToggleFilterMenu.key()
+                } else {
+                    ExplodedHudControl::ToggleOverflowMenu.key()
+                },
+            );
+            let target = return_focus
+                .filter(|&fid| is_exploded_hud_focus_id(fid))
+                .unwrap_or(fallback_trigger);
+            if self
+                .focus
+                .request_focus_in_tree(self.collector.focus_tree(), target, FocusCause::Keyboard)
+                .is_none()
+            {
+                self.focus.request_focus(target, FocusCause::Keyboard);
+            }
+            self.sync_focus_context();
+            self.force_rebuild = true;
+            return;
+        }
         let active_panel = self.inspector.devtools().active_panel;
         let target = return_focus
             .filter(|&fid| is_devtools_focus_valid_for_panel(fid, active_panel))
             .unwrap_or(DEVTOOLS_PANEL_FOCUS_ID);
         self.set_devtools_focus(Some(target), FocusCause::Keyboard);
+    }
+
+    /// 主窗口 Step 2.5：驱动 3D 爆炸视图 HUD 弹出菜单（Filter / Overflow）的 `DevToolsOverlaySession` 键盘导航与 `Esc` 退栈。
+    /// 独立于 `if docked` 门控，停靠态与独立窗模式下均 100% 可用。
+    pub(crate) fn handle_exploded_hud_overlay_key(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<(DirtyFlags, bool)> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        if self.exploded_view.hud.overflow_menu_open
+            && self.devtools_content_viewport().size.x
+                >= unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+        {
+            self.exploded_view.hud.overflow_menu_open = false;
+            self.sync_devtools_overlay_session();
+        }
+        let exploded_menu_open = self.exploded_view.hud.filter_menu_open
+            || self.exploded_view.hud.overflow_menu_open
+            || self
+                .devtools_overlay_session
+                .as_ref()
+                .is_some_and(|s| s.menu_kind.is_exploded_hud_menu());
+        if !exploded_menu_open {
+            return None;
+        }
+        self.handle_devtools_overlay_key(key, pressed, modifiers)
     }
 
     /// Step 2.5：驱动轻量 [`DevToolsOverlaySession`] 键盘会话（方向键 / `Home` / `End` / `Enter` / `Space` / `Esc`）。
@@ -625,13 +799,13 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.inspector.devtools_mut().shortcuts_overlay_open = false;
                 self.devtools_overlay_session = None;
-                self.restore_devtools_overlay_return_focus(session.return_focus);
+                self.restore_devtools_overlay_return_focus(session.menu_kind, session.return_focus);
                 return Some((self.mark_devtools_paint(), true));
             }
             if is_question_key {
                 self.inspector.devtools_mut().shortcuts_overlay_open = false;
                 self.devtools_overlay_session = None;
-                self.restore_devtools_overlay_return_focus(session.return_focus);
+                self.restore_devtools_overlay_return_focus(session.menu_kind, session.return_focus);
                 return Some((self.mark_devtools_paint(), true));
             }
             return Some((DirtyFlags::NONE, true));
@@ -663,9 +837,22 @@ impl<A: Application> AppRuntime<A> {
                     // StrongModal 强模态硬屏障：吞没 Esc，严禁关闭或向下穿透。
                     return Some((DirtyFlags::NONE, true));
                 }
+                if session.menu_kind.is_exploded_hud_menu() {
+                    self.exploded_view.hud.filter_menu_open = false;
+                    self.exploded_view.hud.overflow_menu_open = false;
+                    self.exploded_view.hud.hovered_key = None;
+                    self.devtools_overlay_session = None;
+                    self.restore_devtools_overlay_return_focus(
+                        session.menu_kind,
+                        session.return_focus,
+                    );
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                    return Some((DirtyFlags::PAINT, true));
+                }
                 close_all_devtools_menus(self.inspector.devtools_mut());
                 self.devtools_overlay_session = None;
-                self.restore_devtools_overlay_return_focus(session.return_focus);
+                self.restore_devtools_overlay_return_focus(session.menu_kind, session.return_focus);
                 Some((self.mark_devtools_paint(), true))
             }
             AppKey::Down | AppKey::Up | AppKey::Home | AppKey::End => {
@@ -681,6 +868,11 @@ impl<A: Application> AppRuntime<A> {
                     active.highlighted_index = next_idx;
                 }
                 self.sync_devtools_overlay_highlight();
+                if session.menu_kind.is_exploded_hud_menu() {
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                    return Some((DirtyFlags::PAINT, true));
+                }
                 Some((self.mark_devtools_paint(), true))
             }
             AppKey::Enter | AppKey::Space => {
@@ -808,12 +1000,40 @@ impl<A: Application> AppRuntime<A> {
                         }
                         self.inspector.devtools_mut().close_context_menu();
                     }
+                    DevToolsOverlayMenuKind::ExplodedFilterMenu => {
+                        let controls = exploded_filter_menu_controls(&self.exploded_view.hud);
+                        if let Some(&ctrl) = controls.get(idx) {
+                            flags = flags.merge(self.apply_exploded_hud_control_action(ctrl));
+                        }
+                        if self.exploded_view.is_active() && self.exploded_view.hud.filter_menu_open
+                        {
+                            self.devtools_overlay_session = Some(session.clone());
+                            should_restore_focus = false;
+                        }
+                    }
+                    DevToolsOverlayMenuKind::ExplodedOverflowMenu => {
+                        let controls = exploded_overflow_menu_controls();
+                        if let Some(&ctrl) = controls.get(idx) {
+                            flags = flags.merge(self.apply_exploded_hud_control_action(ctrl));
+                        }
+                        if self.exploded_view.is_active()
+                            && self.exploded_view.hud.overflow_menu_open
+                        {
+                            self.devtools_overlay_session = Some(session.clone());
+                            should_restore_focus = false;
+                        }
+                    }
                 }
 
                 if should_restore_focus {
-                    self.restore_devtools_overlay_return_focus(return_focus);
+                    self.restore_devtools_overlay_return_focus(session.menu_kind, return_focus);
                 }
                 self.sync_devtools_overlay_session();
+                if session.menu_kind.is_exploded_hud_menu() {
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                    return Some((flags.merge(DirtyFlags::PAINT), true));
+                }
                 Some((flags.merge(self.mark_devtools_paint()), true))
             }
             _ => None,
@@ -1359,8 +1579,15 @@ impl<A: Application> AppRuntime<A> {
             return Some((self.mark_devtools_paint(), true));
         }
 
-        // ── 第 3 级（Step 2.5）：轻量 DevToolsOverlaySession（6 类弹出菜单导航、确认与 Esc 退栈）──
+        // ── 第 3 级（Step 2.5）：轻量 DevToolsOverlaySession（弹出菜单导航、确认与 Esc 退栈）──
+        // 3D 爆炸视图 HUD 弹出菜单归属主窗口，独立窗 DevTools 不越权消费。
+        let exploded_menu_active = self.exploded_view.is_active()
+            && (self.exploded_view.hud.filter_menu_open
+                || (self.exploded_view.hud.overflow_menu_open
+                    && self.devtools_content_viewport().size.x
+                        < unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT));
         if devtools_owns_escape
+            && !(mode == DevToolsSurfaceMode::Undocked && exploded_menu_active)
             && let Some(overlay_res) = self.handle_devtools_overlay_key(key, pressed, modifiers)
         {
             return Some(overlay_res);
