@@ -99,8 +99,9 @@ apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 
 [partition.env]
 UNBOUND_L3_REQUIRED = "1"
-# 限制 app 分区并行链接/编译进程数，避免 15 个测试二进制并发编译突破 16 GiB CI Runner 内存上限
-CARGO_BUILD_JOBS = "1"
+# 实测证据（adhoc run 49469482457）：默认 4 路并发编译 unbound-app 测试目标时内存 4 分钟内从 1.7 GiB
+# 冲到 15.4 GiB、swap 耗尽后被 OOM 杀掉（exit 143），因此必须限制并发；2 路在多次 20 分钟运行中未触发 OOM。
+CARGO_BUILD_JOBS = "2"
 
 [[partition]]
 name = "showcase"
