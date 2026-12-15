@@ -27,6 +27,7 @@ unbound-asset.workspace = true
 unbound-platform.workspace = true
 unbound-gpu.workspace = true
 accesskit.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../../crates/unbound-workspace-hack" }
 
 [lints]
 workspace = true

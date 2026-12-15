@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 unbound-abi.workspace = true
 serde.workspace = true
 postcard.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [dev-dependencies]
 unbound-host.workspace = true

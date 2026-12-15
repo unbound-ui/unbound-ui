@@ -17,6 +17,7 @@ serde.workspace = true
 # 单色剪影要绕开 `SwashCache` 的彩色条目，直接按 `Source::Outline` 光栅化
 # 基字形轮廓；版本与特性必须与 `cosmic-text` 内部一致，否则会解析出两份 swash。
 swash = { version = "0.2", default-features = false, features = ["render", "scale"], optional = true }
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [dev-dependencies]
 postcard.workspace = true

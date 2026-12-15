@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 png.workspace = true
 crossbeam-channel.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [lints]
 workspace = true

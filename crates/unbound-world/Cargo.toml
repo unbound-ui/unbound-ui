@@ -13,6 +13,7 @@ unbound-abi.workspace = true
 bytemuck.workspace = true
 slotmap.workspace = true
 rustc-hash.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [lints]
 workspace = true

@@ -18,6 +18,7 @@ raw-window-handle = "0.6"
 log.workspace = true
 tracing.workspace = true
 png.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_System_Com_Marshal", "Win32_System_RemoteDesktop"] }

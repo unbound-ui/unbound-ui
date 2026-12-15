@@ -19,6 +19,7 @@ accesskit.workspace = true
 rustc-hash.workspace = true
 # Agent 请求要穿过 HTTP / 命名管道抵达另一端，必须可序列化。
 serde = { workspace = true }
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [dev-dependencies]
 unbound-gpu.workspace = true

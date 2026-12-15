@@ -30,6 +30,7 @@ unbound-devtools.workspace = true
 unbound-settings.workspace = true
 unbound-welcome.workspace = true
 unbound-world.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [lints]
 workspace = true

@@ -14,6 +14,7 @@ unbound-world.workspace = true
 taffy.workspace = true
 rustc-hash.workspace = true
 rayon.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [lints]
 workspace = true

@@ -1,0 +1,22 @@
+# This file contains settings for `cargo hakari`.
+# See https://docs.rs/cargo-hakari/latest/cargo_hakari/config for a full list of options.
+
+hakari-package = "unbound-workspace-hack"
+
+# Format for the generated section of `unbound-workspace-hack/Cargo.toml`.
+dep-format-version = "4"
+
+# Match the workspace resolver version in root Cargo.toml.
+resolver = "3"
+
+# Unify features across both Windows and Linux targets used in local & CI builds.
+platforms = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+# Unify target and host features only when a dependency is built for both.
+unify-target-host = "unify-if-both"
+
+# Keep output stable across runs.
+output-single-feature = false

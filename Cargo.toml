@@ -36,6 +36,7 @@ members = [
     "apps/gallery",
     "apps/showcase",
     "tools/uipi-probe",
+    "crates/unbound-workspace-hack",
 ]
 
 [workspace.package]

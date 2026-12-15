@@ -47,6 +47,7 @@ getrandom.workspace = true
 png.workspace = true
 log.workspace = true
 tracing.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [target.'cfg(not(windows))'.dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }
