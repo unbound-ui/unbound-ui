@@ -260,11 +260,17 @@ impl LocaleOption {
         self
     }
 
-    /// 返回内置默认语种列表（`en-US` 与 `zh-CN`）；下游可通过
+    /// 返回内置默认语种列表（首位为 `"auto"` 跟随系统，随后为 `en-US` 与 `zh-CN`）；下游可通过
     /// [`SettingsRegistry::set_locales`] 自由替换或扩展至任意语种集合。
     #[must_use]
     pub fn default_locales() -> Vec<Self> {
         vec![
+            Self::new(
+                unbound_app::i18n::AUTO_LOCALE_TAG,
+                "跟随系统 / Follow System",
+                "Follow System",
+            )
+            .with_subtitle("Auto"),
             Self::new("en-US", "English", "English (United States)").with_subtitle("United States"),
             Self::new("zh-CN", "简体中文", "Simplified Chinese")
                 .with_subtitle("Chinese (Simplified)"),

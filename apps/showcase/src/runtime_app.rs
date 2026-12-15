@@ -474,7 +474,7 @@ impl Application for GalleryApp {
                 self.state.bump();
             }
             AppEvent::LocaleChanged { locale } => {
-                let parsed = Locale::from_tag(&locale);
+                let parsed = Locale::resolve_tag_or_system(&locale);
                 self.state.set_locale(parsed);
                 ctx.set_locale_enum(parsed);
             }

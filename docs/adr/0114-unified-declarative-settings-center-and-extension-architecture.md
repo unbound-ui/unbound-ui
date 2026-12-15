@@ -75,6 +75,12 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 - **禁止双层嵌套转场与手工门控**：设置内容区（模块根页与 `subpage_stack` 子页）仅允许由 `content_transition_host` 作为唯一转场驱动源（`subpage_stack` 编码进 `active_page_id` 自动步进），**严禁**在 `content_transition_host` 内部再嵌套依赖宿主手动推进时钟的 `page_transition_container`，亦禁止在全页搜索分支包裹手工 `page_transition_transform()` 门控，防止未调用手动 tick 的宿主遭遇内容区永久锁定 `opacity = 0.0` 的隐身缺陷。
 - **零破坏兼容存根**：`SettingsViewState::tick_page_transition` 与 `tick_page_transition_with_policy` 保留公开签名并收敛为恒返回 `false` 的无害存根，确保既有宿主零编译破坏。
 
+## 补充决策：跨平台系统语言探测与设置模块原生「跟随系统（`auto`）」支持（2026-12-15，关联 #1798 / #1799 / #1800）
+
+- **平台层只读探测（`unbound-platform::system_locale`）**：遵循「纯逻辑层 + 原生平台后端层」范式与零外部第三方 crate、零磁盘 I/O 红线（ADR-0062），提供 `normalize_locale_tag`、`parse_posix_locale_env`、`system_preferred_locales` 与 `system_locale_tag`。支持最高优先级 `UNBOUND_LOCALE` 环境变量覆写；Windows 后端优先调用 `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, ...)` 并在失败或空时回退 `GetUserDefaultLocaleName`（显式声明 `Win32_Globalization` feature）；Unix 后端按 `LC_ALL` > `LC_MESSAGES` > `LANG` 优先级解析并展开冒号分隔的 `LANGUAGE` 偏好列表。
+- **应用层与门面层（`unbound-app::i18n`、`unbound-ui`）**：新增 `AUTO_LOCALE_TAG = "auto"` 与 `Locale::from_system`、`Locale::from_preferred_tags`、`Locale::resolve_tag_or_system`（忽略大小写识别 `"auto"`、`"system"` 与空串走系统探测），并在 `unbound-ui` 门面重导出；`AppContext::new` 维持默认 `Locale::EnUs` 以保护既有无头 UI 与快照测试稳定，由宿主应用入口显式激活系统语言。
+- **设置模块原生 `"auto"` 选项（`unbound-settings`）**：`LanguageSettings::default().locale_tag`（`DEFAULT_LOCALE_TAG`）切换为 `"auto"`；`LocaleOption::default_locales()` 首位增加 `tag = "auto"` 的「跟随系统 / Follow System」选项；五语种 `SettingsStrings` 补齐 `language_follow_system` 文案并由语言模块下拉框直接消费，`SettingsEvent::LocaleChanged("auto")` 原样透传。
+
 ## 影响
 
 - 下游桌面应用统一通过 `render_settings_view` / `ViewBuilder::settings_system` 接入设置中心，消除命令式与声明式双轨维护成本；

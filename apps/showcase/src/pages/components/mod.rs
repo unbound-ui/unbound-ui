@@ -32,7 +32,7 @@ pub mod update_sandbox;
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
-    description: "All 235 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
+    description: "All 236 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
     crates: &["unbound-widgets"],
     keywords: "component gallery catalog emitter coverage widget showcase every control tooltip",
 };
@@ -359,7 +359,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::ShortcutHint
         | WidgetCatalogId::CornerPreview
         | WidgetCatalogId::CopyButton
-        | WidgetCatalogId::WizardSteps => KNOBS_VISUAL,
+        | WidgetCatalogId::WizardSteps
+        | WidgetCatalogId::TransferStage => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -1002,6 +1003,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::WizardSteps => {
             "view.add(ui_key!(\"steps\"), WizardStepsDesc::default_parity(rect));"
         }
+        WidgetCatalogId::TransferStage => {
+            "view.add(ui_key!(\"transfer_stage\"), TransferStageDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -1310,6 +1314,7 @@ define_showcase_components! {
     CornerPreview => "CornerPreview", "Live superellipse corner preview pairing a hero specimen with scaled semantic controls.", 280.0,
     CopyButton => "Copy button", "Always-visible low-contrast copy affordance with a 40px card gutter and success feedback.", 240.0,
     WizardSteps => "Wizard steps", "Connected circular step nodes with completed, current, upcoming and error semantics.", 260.0,
+    TransferStage => "Transfer stage", "Isometric Fluent depth-stack transfer portal for installation, migration and backup flows.", 260.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1558,6 +1563,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::CornerPreview => "圆角实时预览 (CornerPreview)",
         WidgetCatalogId::CopyButton => "复制按钮 (CopyButton)",
         WidgetCatalogId::WizardSteps => "向导进度步进 (WizardSteps)",
+        WidgetCatalogId::TransferStage => "景深迁移舞台 (TransferStage)",
     }
 }
 
@@ -1831,6 +1837,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::WizardSteps => {
             "一条连接线串联带居中标题的圆形节点，区分已完成、当前、未开始与失败，并提供单 Tab 停靠点的方向键导航。"
         }
+        WidgetCatalogId::TransferStage => {
+            "Fluent 景深叠层迁移流转舞台，呈现双端三层玻璃文件夹、扫描光桥、弧线文件流与速率通道状态。"
+        }
     }
 }
 
@@ -2096,6 +2105,9 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::CopyButton => "复制 复制按钮 剪贴板 copy clipboard copybutton gutter",
         WidgetCatalogId::WizardSteps => "向导 步骤 进度 步进 流程 wizard steps stepper progress",
+        WidgetCatalogId::TransferStage => {
+            "迁移 流转 舞台 景深 传输 同步 安装 备份 transfer stage migration portal"
+        }
     }
 }
 
