@@ -24,9 +24,9 @@ description: >-
 
 | 你正在做什么 | 必读目标（仅读对应条目） | 说明 |
 | :--- | :--- | :--- |
-| 规划页面骨架、间距、圆角、材质层级或验证三档密度 | [density-and-layout.md](references/density-and-layout.md) | 共享基因 + 三档像素步距与页面骨架 |
+| 规划页面骨架、间距、圆角、材质层级或验证三档密度 | [density-and-layout.md](references/density-and-layout.md) | 共享基因 + 三档像素步距、页面骨架与零布局扰动 |
 | 按交互意图挑选控件，或纠结近似控件选哪一个 | [control-selection.md](references/control-selection.md) | 交互意图决策树、分类索引与近似控件对比 |
-| 设计弹层、菜单、模态、停靠抽屉、悬浮工具条/HUD、Toast 或 Tooltip | [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) | 五类官方浮层决策树、材质/内边距/动效与交互硬契约 |
+| 设计弹层、菜单、模态、停靠抽屉、悬浮工具条/HUD、Toast 或 Tooltip | [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) | 五类官方浮层、材质/内边距、Accent 预算与交互硬契约 |
 | 设计/改造设置页、设置卡片、应用/扩展列表或更新页 | 技能 **`win11-settings-design`** | 设置页唯一像素级真源（直接转交，不重复复写） |
 | 决定图标是否上色、选单色/双色/多色或 `unbound-icons` API | `<unbound-ui-root>/docs/icon-style-guide.md` | T0–T4 五层图标色彩决策矩阵真源 |
 | 为滚动区或视图接入跨重启状态持久化与延迟水合 | `<unbound-ui-root>/docs/persistence-guide.md` | `ScrollPersistence` 与水合票据真源 |
@@ -41,3 +41,5 @@ description: >-
 4. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
 5. **溢出与持久化显式声明**：可滚动区域与可调尺寸浮层显式声明 `ScrollPersistence` / `UiStateScope`，避免无意图落盘或丢失用户状态。
 6. **不打断连续工作流**：非破坏性状态提示用 `InfoBar` / `Toast` / `TaskHud` / `TeachingTip`，仅在需要阻断确认时使用 `ContentDialog` / `StandardModal`。
+7. **禁止中途插入与布局扰动（Zero Layout Shift）**：工具栏固定前缀顺序与宽度永久锁定，上下文动态项一律尾部追加并优先溢出折叠；严禁在工作区内容上方流内插入条件横幅或筛选芯片条下推视口，详见 [density-and-layout.md](references/density-and-layout.md)。
+8. **浮层视觉克制与 Accent 实心预算**：每张浮层/每区块最多 1 个 `Token::PRIMARY` 主 CTA；多选/分段、工具栏开关与单选列表走柔底 + 指示条，禁用 `pill_filter` 大药丸进入桌面浮层，暗色浮层统一走低饱和防透脏亚克力，详见 [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) 与 `<unbound-ui-root>/docs/adr/0127-dark-transient-acrylic-restrained-selection-and-layout-stability.md`。

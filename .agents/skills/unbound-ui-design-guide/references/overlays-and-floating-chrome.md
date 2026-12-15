@@ -1,6 +1,6 @@
 # 浮层与悬浮 Chrome 设计规范（Overlays & Floating Chrome）
 
-> 本分片是 `unbound-ui-design-guide` 的浮层专项权威参考（承接 ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0112 / 0113 / 0118 / 0126）。面向下游桌面应用开发者提供五类官方浮层选型、材质与几何契约、交互矩阵、反模式拦截与合前验收清单；框架内部造浮层控件的编译期与测试门禁见 `fluent-control-design`。
+> 本分片是 `unbound-ui-design-guide` 的浮层专项权威参考（承接 ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0112 / 0113 / 0118 / 0126 / 0127）。面向下游桌面应用开发者提供五类官方浮层选型、材质与几何契约、交互矩阵、反模式拦截与合前验收清单；框架内部造浮层控件的编译期与测试门禁见 `fluent-control-design`。
 
 ---
 
@@ -88,6 +88,17 @@
   - `Session(String)`：仅进程生命周期内有效；
   - `Persistent(PersistKey)`：纳入 `PersistedUiStateSnapshot` 导出/水合（框架层严守零磁盘 I/O，ADR-0062）。
 
+### 2.5 浮层视觉克制、Accent 实心预算与暗色亚克力不透脏（ADR-0127）
+
+- **Accent 实心色块预算（整张浮层 / 每独立区块最多 1 个 `Token::PRIMARY` 主 CTA）**：
+  - **唯一主 CTA**：仅主要提交、应用或确认按钮允许使用实心 `Token::PRIMARY` 底色 + `Token::ON_PRIMARY` 前景，确保视觉焦点唯一。
+  - **多选/分段与工具栏开关**：`Segmented`、`ToggleSplitButton`、`AppBarToggleButton` 及工具栏/浮层内的激活态开关，统一采用 **`4.0 dp` 圆角柔底**（`Token::PRIMARY_SOFT` / `Token::NAV_SELECTED`）+ **`2px` `Token::PRIMARY` 底部指示条** + 正文/强调色前景，严禁整块满铺高饱和 `Token::PRIMARY` 实心色块。
+  - **单选选项列表**：浮层内的单选档位、预设与历史记录列表统一走 **`ButtonDesc::list_item`**（`Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY`），严禁将多个单选行写成 `ButtonVariant::Primary` 实心蓝框。
+  - **禁止 `pill_filter` 大药丸进入桌面浮层**：禁止在桌面端工具栏、设置浮层与面板中使用大圆角 `ButtonDesc::pill_filter` 药丸组；桌面浮层内选项组一律收敛为 `4.0 dp` 圆角分段控件、标准勾选框（行高 `>= 32 dp`）或 `list_item` 列表行。
+- **暗色 `AcrylicPreset::Transient` 防透脏配方与舒适内边距**：
+  - 暗色主题（`ThemeKind::Dark`）下瞬态浮层叠加于高饱和彩色媒体或画布底图时，框架默认 `AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient)` 锁定 **`saturation = 0.85`**（严格 `<= 1.0`，禁止对彩色底图增饱和）、`tint_color` alpha = `0.28`、`luminosity_opacity = 0.78`，并联动 `SurfaceChrome::overlay` 将暗色 `fill_opacity` 抬升至 `0.38`（浅色维持 `0.30`），彻底消除暗黄或暗紫红浑浊透底，同时保持高对比度与关闭透明效果时回退 `SurfaceStyle::Solid` 的不变量。
+  - 桌面设置浮层与信息弹层必须选用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧内边距、分节间距 `12 dp`），不得为压缩空间而误用 `Compact` 导致内容贴边。
+
 ---
 
 ## 3. 定位、避让、共存、键盘会话与动效交互矩阵
@@ -143,6 +154,7 @@
 | **用非 Portal 容器或阻断弹层做常驻工具条/HUD** | 抑制全窗托管 Tooltip、劫持兄弟滚动区滚轮、点空白处误关常驻工具条 | 改用 `ViewBuilder::floating_surface()`（`OverlayKind::FloatingChrome`） |
 | **把 `Callout` 当浮层弹窗，或继续新写 `Popup` / `Growl`** | 语义错位且脱离现代材质与托管宿主治理 | 页内横幅用 `Callout` / `InfoBar`；弹层用 `Flyout`；吐司用 `Toast` / `ToastHost` |
 | **高危确认框无条件 `Enter` 确认或布尔 `Esc` 穿透** | 焦点在取消按钮或连发按键时误删数据；强模态按 `Esc` 穿透关掉底层弹层 | 显式声明 `DefaultActionPolicy::CancelSafe` 与 `EscapePolicy::StrongModal` |
+| **浮层内滥用实心 `Token::PRIMARY` 或 `pill_filter` 大药丸** | 多组开关/单选列表满铺刺眼亮色块，淹没主 CTA 层级并撕裂桌面几何一致性 | 每浮层/区块最多 1 个主 CTA；开关/分段走柔底 + 2px 指示条；单选走 `ButtonDesc::list_item` |
 
 ---
 
@@ -152,8 +164,8 @@
 
 - [ ] **五类归位清晰**：已对照第 1 节决策树落入五类官方浮层之一，未误用 `Callout`（页内横幅）或已弃用的 `Popup` / `Growl`。
 - [ ] **通道与 Z 域合规**：未出现裸 `.portal_root()`、魔法整数 `.z_index()` 或 `FLOATING_ACRYLIC_Z_BASE`；所有浮层均走标准声明式入口并落入正确 `ZBand`。
-- [ ] **统一材质渲染**：底板统一走 `SurfaceChrome::overlay`，零手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest` / 裸固定透明度；在 `Acrylic`、`Translucent`、`Solid`、`Flat` 与高对比度下均清晰可读。
-- [ ] **几何与三档内边距**：外框圆角 `8.0 dp`、`1px CARD_BORDER` 与标准解析阴影阶梯；已显式选用 `OverlayPaddingPreset::{None, Compact, Comfortable}`，无滥用 `Custom(0.0)` 后手写内边距。
+- [ ] **统一材质渲染**：底板统一走 `SurfaceChrome::overlay`，零手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest` / 裸固定透明度；暗色瞬态亚克力保持防透脏低饱和配方（`saturation <= 1.0`），在各 `SurfaceStyle` 与高对比度下均清晰可读。
+- [ ] **Accent 预算与几何内边距**：单浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA，禁用 `pill_filter` 大药丸进入桌面浮层；外框圆角 `8.0 dp`、`1px CARD_BORDER` 与标准解析阴影阶梯；设置/信息弹层使用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧留白）。
 - [ ] **自适应高度与有效锚点**：无硬编码经验高度上限（`320/340/360/520 dp`）；锚点键指向当帧真实挂载节点，贴近视口边缘可自动翻转并钳制在 `safe_margin` 内。
 - [ ] **非阻断共存不变量**：常驻/半常驻 `FloatingSurface` / `WindowContentOverlay` / `Toast` 不抑制宿主与自身内部托管 Tooltip、不抢占焦点、不拦截兄弟滚动区滚轮；接入 `IdleAutoHideController` 时完全隐藏态零命中穿透。
 - [ ] **键盘、焦点与无障碍**：模态与停靠抽屉具备 `FocusTrapLevel::Modal`、焦点归还、显式 `EscapePolicy`、安全 `DefaultActionPolicy` 及背景无障碍裁剪；`CommandPalette` / `Tour` 接入 `OverlayManager` 退栈闭环。
