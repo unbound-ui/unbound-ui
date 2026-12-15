@@ -28,5 +28,7 @@ linker = "cc"
 rustflags = [
     "-C",
     "link-arg=-fuse-ld=lld",
+    "-Z",
+    "threads=4",
 ]
 # PENGJ_TEMPLATE_END
