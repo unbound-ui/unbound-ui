@@ -2,11 +2,11 @@
 
 Status: accepted
 
-Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内置快捷键管理面板）](0046-unified-shortcut-and-trigger-system.md)、[ADR-0055（浏览器风格鼠标中键自动滚动）](0055-browser-style-middle-mouse-auto-scroll.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)、[#1669](https://github.com/unbound-ui/unbound-ui/issues/1669)
+Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内置快捷键管理面板）](0046-unified-shortcut-and-trigger-system.md)、[ADR-0055（浏览器风格鼠标中键自动滚动）](0055-browser-style-middle-mouse-auto-scroll.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)、[#1669](https://github.com/unbound-ui/unbound-ui/issues/1669)、[#1601](https://github.com/unbound-ui/unbound-ui/issues/1601)
 
 随着桌面端专业界面逐步引入多层嵌套浮层、分屏工作区、复合编辑控件与多窗口形态，早期以扁平 `Vec<u64>` 焦点表、分散可写状态（`ctx.focused`、DevTools 5 组独立布尔焦点、旁路 `RovingRegistry`）、启发式文本判断（`is_focused_text_editable()`）以及静态 `PORTAL_ROOT` 浮层隔离拼装出的焦点模型，已经出现 Tab 顺序与视觉层次漂移、文本输入快捷键冲突、浮层关闭焦点丢失、失活窗口误清焦点与跨屏/模态串扰等结构性缺陷。
 
-我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含十三项核心不可逆设计（其中第 7–11 项为 Win11 焦点视觉与声明式装饰层演进修订，第 12–13 项为键鼠/滚轮统一仲裁与非左键默认隔离修订）：
+我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含十四项核心不可逆设计（其中第 7–11 项为 Win11 焦点视觉与声明式装饰层演进修订，第 12–13 项为键鼠/滚轮统一仲裁与非左键默认隔离修订，第 14 项为框架级检查视图停靠/独立窗单核无头焦点真源与 `DEBUG_LAYER` 无头 Focus Adorner Pass 落地修订）：
 
 1. **帧态扁平 Arena `FocusTree` + 每窗口持久 `FocusManager` 单一真相源**：
    - 控件与 `SceneCollector` 在每帧声明式发射 `FocusScope` 与 `FocusNode`（通过 `FocusEmit` 回放写入），构建无堆指针、跨帧 `clear()` 复用容量的扁平 Arena `FocusTree`，并计算结构指纹支持未变化帧 $O(1)$ 跳过对账。
@@ -68,6 +68,13 @@ Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内�
     - `WidgetInputEvent::PointerDown` 与 `WidgetInputEvent::PointerUp` 统一携带 `button: PointerButton` 字段，并在 `UiWidget`（及类型擦除层 `ErasedUiWidget`）引入 `accepts_pointer_button(&self, button: PointerButton) -> bool`，默认仅返回 `button == PointerButton::Left`，彻底废除运行时硬编码控件黑名单。
     - 运行时在 `PointerDown`、`PointerUp` 及 `Drag`（依据 `active_pointer_down_button`）阶段执行对称的按键过滤，确保按钮、开关、滑块、下拉菜单、标签页等常规挂载控件在非左键输入下默认零触发，且非左键按下或释放绝不破坏进行中的左键拖拽或选区；需要显式响应中键、右键或侧键的控件必须通过覆写 `accepts_pointer_button` 显式声明接管。
     - 工作区右键上下文菜单统一收口至 `AppEvent::ContextMenu` 阶段单次触发，移除右键按下时的重复入口。
+
+14. **框架级检查视图单核无头 `FocusManager` 真源、`#[must_use]` `FocusPayload` 合流与 `DEBUG_LAYER` 无头 Focus Adorner Pass（Spec `#1601`）**：
+    - **编译期防静默丢弃**：DevTools 渲染适配层与各面板发射入口（`Elements`/`Performance`/`VRAM`/`Console`、3D 爆炸视图双胶囊 HUD 与 `F9` 独立性能监测器）强制返回并消费 `#[must_use]` `FocusPayload`（封装 `focus_emits: Vec<FocusEmit>` 与 `focus_visuals: Vec<DevToolsFocusVisualEntry>`），彻底杜绝合流边界静默丢弃焦点元数据或焦点环声明。
+    - **`DEBUG_LAYER` 无头 Focus Adorner Pass 与零宿主 `UiWorld` 污染**：合流入口（`merge_devtools_panel_output` / `merge_perf_monitor_focus_payload`）在 `DEBUG_LAYER` 与独立窗 `DevToolsUndockedFrame` 阶段直接按声明顺序回放 `FocusEmit`、执行 `FocusManager::reconcile`，并仅在聚焦节点归属检查视图且 `show_focus_ring == true` 时调用无头 `unbound_widgets::build_focus_adorner_primitives` 在 `DEVTOOLS_PANEL_Z_MAX - 1..=DEVTOOLS_PANEL_Z_MAX` 槽位发射双层 `SubElement::FocusRing`（纹理预览画布采用外扩 `FocusVisualMargin::Standard` 防遮挡像素，高密度工具栏采用内缩焦点环）；全程严禁向宿主 `UiWorld` 写入任何节点（CI 断言 `UiWorld` 节点变更数为 `0`）。
+    - **独立窗单核无头真源与零兼容层**：彻底删除 `DevToolsWindowSurface` 上未参与调和且强耦合 Vulkan 窗口的僵尸焦点字段、`populate_devtools_focus_tree` 伪焦点注册表以及 Step 1 `handle_devtools_key` 键盘抢跑旁路；保留 `AppRuntime.devtools_undocked_focus` / `devtools_undocked_focus_tree` 为独立窗唯一无头焦点真源，为 `DevToolsWindowSurface` 补齐 `sync_ime` 与 `set_ime_cursor_area` 并消费独立窗 `ImeEvent::{Preedit, Commit, Enabled, Disabled}`，确保停靠态与独立窗共用无头 `KeyboardA11yHarness` 双态可测。
+    - **窗口无关 `InputArbiter` 与热切换原子事务**：停靠态（`Docked`）与独立原生窗（`Undocked`）共用 `crates/unbound-app/src/devtools_input_host.rs` 中的窗口无关 Step 2–5 仲裁驱动器；停靠↔独立窗热切换、面板切换与关闭检查器时执行原子清理事务，同步清空过期浮层会话、`Return-Focus Stack` 残留、独立窗 IME 预编辑与悬空焦点，并将焦点确定性移交至目标窗口面板根（`DEVTOOLS_PANEL_FOCUS_ID`）。
+    - **`F9` 独立性能监测器与 3D 爆炸视图 HUD 动态接入**：`F9` 浮层仅在 `!click_through` 时向宿主 `FocusTree` 注册 `is_landmark = true`、`TabNavigationMode::Once` + `Roving` 的独立 `FocusScope`（`PERF_MONITOR_FOCUS_SCOPE_ID`，`Esc` 归还宿主先前焦点而不关闭浮层），`click_through == true` 时发射零焦点节点实现键鼠全穿透；3D 爆炸视图顶/底双胶囊 HUD 复用 `FocusPayload`、`FocusScope.roving` 单停点与 `F6` 地标环。
 
 ## Considered Options
 

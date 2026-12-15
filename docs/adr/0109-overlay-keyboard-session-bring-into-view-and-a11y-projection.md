@@ -1,7 +1,7 @@
 # ADR-0109：浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影
 
 - **状态**：已采纳（2026-12-13）
-- **关联议题**：`unbound-ui/unbound-ui#1401`、`#1471`、`#1475`、`#1476`
+- **关联议题**：`unbound-ui/unbound-ui#1401`、`#1471`、`#1475`、`#1476`、`#1601`
 - **关联 ADR**：[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0106（统一 Flyout 控件、单帧自适应测量管线、三层正交边界与多浮层亚克力合批）](0106-unified-flyout-adaptive-layout-avoidance-and-backdrop-batching.md)、[ADR-0108（统一键盘语义层核心架构与单向受控意图流）](0108-unified-keyboard-semantics-and-intent-flow.md)（并承接下游 `dunting` ADR-0073 永删确认安全红线）
 
 ## 背景
@@ -68,6 +68,20 @@
 4. **嵌套自动滚入视口门禁**：键盘/`ActiveDescendant`/`ScrollIntoView` 触发 `BringIntoView` 后，目标矩形外扩 `FocusVisualMargin` 完全落入全部祖先 `ScrollableArea`（扣减 `sticky_insets`）可见区，且指针点击不突跳。
 5. **AccessKit 同源与模态隔离门禁**：`TreeUpdate.focus` / `active_descendant` 与 `FocusManager` 同帧严格一致；活动模态期间背景节点在 `TreeUpdate` 不可达，外部 `A11yAction::Click` 无法击穿模态。
 6. **IME 与文本输入保护门禁**：IME 组合态与 `TextInputMode::Active` 下单键热键与 `TypeToFilter` 零劫持，且 `AddressBar` 非编辑态不误报文本输入态。
+
+### 6. 检查视图轻量 `DevToolsOverlaySession`、6 级 `Esc` 退栈阶梯与双态 `KeyboardA11yHarness` 6 条扩展门禁（Spec `#1601` 修订）
+
+为在不耦合宿主 `OverlayManager`/`UiWorld` 的前提下使框架级检查视图获得与主应用同构的浮层键盘会话与无障碍门禁，对本 ADR 补充三项检查视图契约：
+
+- **Step 2.5 轻量 `DevToolsOverlaySession`**：在 `crates/unbound-app/src/devtools_input_host.rs` 中建立独立于宿主 `self.overlays`/`UiWorld` 的轻量浮层会话状态机 `DevToolsOverlaySession`，直接复用 `unbound-input` 纯值契约（`OverlayKeyboardSessionKind::{Menu, Select}`、`EscapePolicy::{Dismiss, StrongModal}`、`opened_frame_id` 首帧惯性抑制与 `Return-Focus` 单槽），统一纳管 4 面板右键上下文菜单、外壳 `?` 快捷键速查浮层、工具栏停靠/目标窗口下拉、VRAM 分类/排序/通道下拉及 3D 爆炸视图 HUD Filter/Overflow 弹出菜单，支持方向键/`Home`/`End`/`Enter`/`Esc` 键盘导航，并在切换顶层面板或停靠↔独立窗热切换时自动剪枝失效会话与 `Return-Focus Stack`。
+- **确定性 6 级 `Esc` 退栈阶梯与虚拟列表契约**：彻底撤除 Step 1 键盘抢跑后，检查视图按确定性全序执行 6 级 `Esc` 退栈：① Step 2 取消活跃 IME `Preedit`（不失焦搜索框）→ ② Step 2 尾取消活跃 `PressedKeySession` → ③ Step 2.5 关闭顶层 `DevToolsOverlaySession` 并按 `Return-Focus` 恢复先前焦点（`StrongModal` 时吞没防穿透）→ ④ Step 3/4 DevTools 搜索框有文本先清空文本、空文本失焦退回当前面板主容器 → ⑤ Step 5 退出活跃 `Pick Mode`（`Element` / `Pixel`）→ ⑥ Step 5 兜底退出 3D 爆炸视图。同时，Elements/VRAM/Performance/Console 虚拟列表严守容器级单 `FocusNode` + `ActiveDescendant` 单源投影 + 布局后 `BringIntoView`，`VramPreviewCanvas` 声明 `ActivationPolicy::Custom` 以隔离 `Space` 冻结/解冻。
+- **双态 `KeyboardA11yHarness` 6 条扩展 CI 硬门禁**：在 `KeyboardA11yHarness` 上扩展 `DevToolsHarnessMode::{Docked, Undocked}` 参数化无头驱动，除上述主应用 6 条硬门禁外，对检查视图全矩阵（4 面板 × 双态 + 3D 爆炸视图 HUD + `F9` 独立性能监测器）强制锁死 6 条扩展硬门禁：
+  1. **双态焦点环与几何门禁**：`DEBUG_LAYER` 与 `DevToolsUndockedFrame` 中双层 `SubElement::FocusRing` 存在且 Z 序落入 `DEVTOOLS_PANEL_Z_MAX - 1..=DEVTOOLS_PANEL_Z_MAX`，外扩/内缩几何正确；
+  2. **指针零闪环门禁**：`FocusCause::Pointer` 鼠标点击检查视图控件绝不闪出焦点环（`focus_visible == false`），且立即熄灭既有键盘焦点环；
+  3. **零宿主 `UiWorld` 污染门禁**：开启、切面板、聚焦、热切换与渲染全检查视图全程宿主 `UiWorld` 节点变更数严格等于 `0`；
+  4. **双态 IME 预编辑零抢键门禁**：`Docked` 与 `Undocked` 态下 IME `Preedit` 激活期零单键/快捷键抢吃，`Escape` 仅取消组合、`Commit` 正常写入，独立窗输出非零物理光标区；
+  5. **热切换与切面板零残留门禁**：停靠↔独立窗热切换、面板切换与关闭检查器后零悬空焦点、零 `Return-Focus Stack` 与过期浮层残留；
+  6. **跨面板快捷键零串扰门禁**：跨面板按下 `Arrow`/`H`/`Ctrl+F`/`R`/`PrimaryMod+R` 严格隔离于当前活跃面板与聚焦作用域，宿主聚焦时停靠态 DevTools 零抢吃。
 
 ## 硬约束与不变量
 
