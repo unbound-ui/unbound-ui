@@ -8105,10 +8105,10 @@ impl<'a> ViewBuilder<'a> {
         let depth_z = base_depth_z
             .saturating_add(sub_portal_z)
             .min(ZBand::FLOW_MAX);
-        // 非交互容器的命中阻断屏障与 `BoxSurface` 背景表面必须封顶于 `480`
-        // （与 `base_depth_z` 上界对齐，严格低于 `>= 500` 的子交互控件与 `705` 文本层），
-        // 避免显式 sub-portal `z_index` 容器反向压过其内部子交互控件与子文本。
-        let surface_depth_z = depth_z.min(480);
+        // 非交互容器的命中阻断屏障与 `BoxSurface` 背景表面必须封顶于 `680`
+        // （严格高于基础媒体/内容层 `500`，同时严格低于 `700..=720` 前景交互控件带、`705` 文本层与 `1000` 门户层），
+        // 避免显式 sub-portal `z_index` 容器被压低到基础媒体层之下或反向压过其内部子交互控件与子文本。
+        let surface_depth_z = depth_z.min(680);
         let has_clip = desc.has(NodeFlags::CLIP);
         let clip_kind = if desc.has(NodeFlags::SCROLL_X) || desc.has(NodeFlags::SCROLL_Y) {
             unbound_widgets::ClipKind::ScrollViewport
@@ -41476,7 +41476,8 @@ mod tests {
                             RawNodeDesc::container().size(400.0, 300.0),
                             |wrap| {
                                 // 非交互容器设置高 sub-portal z_index(600)（未封顶时会达到 80+12+600=692，
-                                // 深层嵌套甚至会达到 716 > 703），其 BoxSurface 与阻断屏障均应封顶于 480。
+                                // 深层嵌套甚至会达到 716 > 703），其 BoxSurface 与阻断屏障均应封顶于 680，
+                                // 严格高于基础媒体/内容层 500 且严格低于前景交互控件带 700..=720。
                                 wrap.container(
                                     PANEL_KEY,
                                     RawNodeDesc::container()
@@ -41514,11 +41515,6 @@ mod tests {
             .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
             .map(|p| p.depth_u16())
             .expect("panel BoxSurface primitive");
-        assert!(
-            panel_surface_z <= 480,
-            "non-interactive container BoxSurface depth must be capped at 480, got {panel_surface_z}"
-        );
-
         let panel_barrier_z = rt
             .router()
             .regions()
@@ -41535,12 +41531,14 @@ mod tests {
             .expect("child button HitRegion");
 
         assert!(
-            panel_barrier_z <= 480,
-            "non-interactive container barrier hit z must be capped at 480, got {panel_barrier_z}"
+            panel_surface_z > 500
+                && panel_surface_z <= 680
+                && u32::from(panel_surface_z) < button_z,
+            "non-interactive container BoxSurface depth must satisfy 500 < surface_z <= 680 < child_z ({button_z}), got {panel_surface_z}"
         );
         assert!(
-            panel_barrier_z < button_z,
-            "panel barrier z ({panel_barrier_z}) must stay strictly below child button z ({button_z})"
+            panel_barrier_z > 500 && panel_barrier_z <= 680 && panel_barrier_z < button_z,
+            "non-interactive container barrier hit z must satisfy 500 < barrier_z <= 680 < child_z ({button_z}), got {panel_barrier_z}"
         );
 
         let center = button_bounds.center();
