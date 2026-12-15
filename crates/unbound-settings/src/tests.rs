@@ -6067,6 +6067,7 @@ fn appearance_animations_expander_renders_six_rows_and_deprecates_zero_speed() {
         rt.widget_rect(super::SETTINGS_SELECT_ANIM_SPEED_KEY)
             .is_some()
     );
+    assert_eq!(MotionCategory::ALL.len(), 5);
     for cat in MotionCategory::ALL {
         assert!(
             rt.widget_rect(super::settings_motion_category_speed_key(cat))
@@ -6197,6 +6198,39 @@ fn appearance_animations_anti_lockout_disabled_matrix() {
         ),
         Some(false)
     );
+    assert_eq!(
+        find_disabled(
+            &rt_partial,
+            super::settings_motion_category_speed_key(MotionCategory::LayoutTransition)
+        ),
+        Some(false)
+    );
+
+    // 4. 总开关开启 + 仅关闭 LayoutTransition 分类：仅禁用 LayoutTransition 的速度 Select，开关与其他分类仍可用。
+    let mut partial_lt = MotionSettings::default();
+    partial_lt.categories.layout_transition.enabled = false;
+    let rt_partial_lt = render_case(partial_lt, false);
+    assert_eq!(
+        find_disabled(
+            &rt_partial_lt,
+            super::settings_motion_category_speed_key(MotionCategory::LayoutTransition)
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        find_disabled(
+            &rt_partial_lt,
+            super::settings_motion_category_toggle_key(MotionCategory::LayoutTransition)
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        find_disabled(
+            &rt_partial_lt,
+            super::settings_motion_category_speed_key(MotionCategory::Scrolling)
+        ),
+        Some(false)
+    );
 }
 
 #[test]
@@ -6253,6 +6287,21 @@ fn appearance_animations_search_routes_expands_and_highlights() {
             Locale::ZhCn,
             "appearance.animations.decorative",
         ),
+        (
+            "layout transition",
+            Locale::EnUs,
+            "appearance.animations.layout_transition",
+        ),
+        (
+            "布局与列表过渡",
+            Locale::ZhCn,
+            "appearance.animations.layout_transition",
+        ),
+        (
+            "排序动画",
+            Locale::ZhCn,
+            "appearance.animations.layout_transition",
+        ),
     ];
 
     for (query, locale, expected_id) in cases {
@@ -6307,6 +6356,13 @@ fn appearance_animations_search_routes_expands_and_highlights() {
         ))
         .is_some(),
         "navigating to hit inside appearance.animations must auto-expand the expander"
+    );
+    assert!(
+        rt.widget_rect(super::settings_motion_category_speed_key(
+            MotionCategory::LayoutTransition
+        ))
+        .is_some(),
+        "expanded appearance.animations must also expose LayoutTransition speed select"
     );
 }
 

@@ -334,7 +334,7 @@ pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = encode_action_key(KIND_EXPA
 /// 外观「动画」折叠卡头总开关确定性键。
 pub const SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY: u64 = encode_action_key(KIND_ANIMATIONS_MASTER, 0);
 
-/// 派生四分类动效独立速度 `Select` 下拉选择框的确定性键。
+/// 派生五分类动效独立速度 `Select` 下拉选择框的确定性键。
 #[must_use]
 pub const fn settings_motion_category_speed_key(category: unbound_anim::MotionCategory) -> u64 {
     encode_action_key(
@@ -343,7 +343,7 @@ pub const fn settings_motion_category_speed_key(category: unbound_anim::MotionCa
     )
 }
 
-/// 派生四分类动效独立开关 `ToggleSwitch` 的确定性键。
+/// 派生五分类动效独立开关 `ToggleSwitch` 的确定性键。
 #[must_use]
 pub const fn settings_motion_category_toggle_key(category: unbound_anim::MotionCategory) -> u64 {
     encode_action_key(KIND_MOTION_CATEGORY_TOGGLE, category.index() as u32)
@@ -5465,7 +5465,7 @@ fn render_appearance_module(
                         },
                     );
 
-                    // 第 3–6 行：四分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
+                    // 第 3–7 行：五分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
                     let categories = [
                         (
                             unbound_anim::MotionCategory::Movement,
@@ -5490,6 +5490,12 @@ fn render_appearance_module(
                             0x46_u64,
                             "appearance.animations.decorative",
                             strings.motion_cat_decorative_label,
+                        ),
+                        (
+                            unbound_anim::MotionCategory::LayoutTransition,
+                            0x47_u64,
+                            "appearance.animations.layout_transition",
+                            strings.motion_cat_layout_transition_label,
                         ),
                     ];
 
