@@ -513,10 +513,11 @@ mod tests {
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _guard = EnvGuard::set("fr-FR:zh_CN.UTF-8");
+        let _guard = EnvGuard::set("sv-SE:zh_CN.UTF-8");
 
         assert_eq!(AUTO_LOCALE_TAG, "auto");
         assert_eq!(Locale::from_system(), Locale::ZhCn);
+        assert_eq!(Locale::resolve_tag_or_system("fr-FR"), Locale::FrFr);
         assert_eq!(Locale::resolve_tag_or_system(AUTO_LOCALE_TAG), Locale::ZhCn);
         assert_eq!(Locale::resolve_tag_or_system("AUTO"), Locale::ZhCn);
         assert_eq!(Locale::resolve_tag_or_system("system"), Locale::ZhCn);

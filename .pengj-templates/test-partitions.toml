@@ -105,6 +105,8 @@ UNBOUND_L3_REQUIRED = "1"
 # 4 分钟内仍会耗尽内存与 swap 触发 OOM 强杀（exit 143 / runner shutdown signal），故收紧为单路串行编译；
 # 对应超时由 ci.yml（partition_timeouts: app=50）与 scheduled-full-sweep.yml（partition_timeout_minutes: 60）兜底。
 CARGO_BUILD_JOBS = "1"
+CARGO_PROFILE_TEST_DEBUG = "0"
+NEXTEST_TEST_THREADS = "2"
 
 [[partition]]
 name = "showcase"
