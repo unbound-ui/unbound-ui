@@ -13805,6 +13805,10 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用完整布局描述符、滚动条样式与持久化策略声明滚动视图容器。
+    ///
+    /// 与 [`Self::adaptive_scroll_view_with_visibility`] 保持一致契约：外层描述符上的
+    /// `padding` 会自动下沉至内层 `content_node`（外层归零以维持贴边裁切与贴边滚动条，
+    /// 内层保留既有 `gap(12.0)`），确保 `content_size` 与 `max_offset` 真实包含四周留白。
     #[allow(clippy::too_many_arguments)]
     #[track_caller]
     pub fn scroll_view_with_visibility_and_persistence(
@@ -13817,6 +13821,7 @@ impl<'a> ViewBuilder<'a> {
         persistence: unbound_widgets::ScrollPersistence,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
+        let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
         if vertical {
             desc = desc.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
         } else {
@@ -13834,11 +13839,13 @@ impl<'a> ViewBuilder<'a> {
                 .column()
                 .width(Dim::percent(100.0))
                 .gap(12.0)
+                .padding(content_padding)
         } else {
             RawNodeDesc::container()
                 .row()
                 .height(Dim::percent(100.0))
                 .gap(12.0)
+                .padding(content_padding)
         };
         inner_desc.flex_shrink = 0.0;
         let content_key = effective_key
@@ -43562,6 +43569,150 @@ mod tests {
         )
         .expect("R8_UNORM readback request");
         assert!(r8_req.linear_source);
+    }
+
+    #[test]
+    fn scroll_view_sinks_outer_padding_to_content_node_and_preserves_bottom_inset() {
+        const SCROLL_KEY: u64 = 0x1833_5c01;
+        const ITEM_KEY: u64 = 0x1833_5c02;
+        const H_SCROLL_KEY: u64 = 0x1833_5c03;
+        const H_ITEM_KEY: u64 = 0x1833_5c04;
+
+        struct PaddedScrollApp {
+            vertical: bool,
+        }
+
+        impl Application for PaddedScrollApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if self.vertical {
+                    let desc = RawNodeDesc::container()
+                        .width(Dim::px(400.0))
+                        .height(Dim::px(200.0))
+                        .padding(unbound_abi::Edges::ltrb(24.0, 12.0, 24.0, 32.0));
+                    ui.scroll_view_with_persistence(
+                        SCROLL_KEY,
+                        desc,
+                        true,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        |scroll| {
+                            let mut item = RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(300.0));
+                            item.flex_shrink = 0.0;
+                            scroll.container(ITEM_KEY, item, |_| {});
+                        },
+                    );
+                } else {
+                    let desc = RawNodeDesc::container()
+                        .width(Dim::px(200.0))
+                        .height(Dim::px(120.0))
+                        .padding(unbound_abi::Edges::ltrb(16.0, 8.0, 28.0, 8.0));
+                    ui.scroll_view_with_persistence(
+                        H_SCROLL_KEY,
+                        desc,
+                        false,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        |scroll| {
+                            let mut item = RawNodeDesc::container()
+                                .width(Dim::px(300.0))
+                                .height(Dim::percent(100.0));
+                            item.flex_shrink = 0.0;
+                            scroll.container(H_ITEM_KEY, item, |_| {});
+                        },
+                    );
+                }
+            }
+        }
+
+        // 1. 纵向滚动：外层 padding 归零，内层 content_node 承接完整四周留白与 12px 间距。
+        let mut rt = AppRuntime::new(PaddedScrollApp { vertical: true }, Vec2::new(400.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let scroll_id = rt
+            .world()
+            .find_key(SCROLL_KEY)
+            .expect("scroll_node must exist");
+        let scroll_node = rt.world().get(scroll_id).expect("scroll_node data");
+        assert_eq!(scroll_node.desc.padding, unbound_abi::Edges::ZERO);
+
+        let content_key = SCROLL_KEY
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(17);
+        let content_id = rt
+            .world()
+            .find_key(content_key)
+            .expect("content_node must exist");
+        let content_node = rt.world().get(content_id).expect("content_node data");
+        assert_eq!(
+            content_node.desc.padding,
+            unbound_abi::Edges::ltrb(24.0, 12.0, 24.0, 32.0)
+        );
+        assert!((content_node.desc.gap_row - 12.0).abs() < 1e-4);
+        assert!((content_node.desc.gap_column - 12.0).abs() < 1e-4);
+
+        let scroll_rect = scroll_node.world_rect;
+        let content_rect = content_node.world_rect;
+        let item_rect = rt.widget_rect(ITEM_KEY).expect("item rect must exist");
+        // content_size.y 必须包含 top(12) + item(300) + bottom(32) = 344。
+        assert!(
+            (content_rect.size.y - 344.0).abs() < 0.5,
+            "content_node height must include sunk top/bottom padding, got {}",
+            content_rect.size.y
+        );
+        // 滚至最大偏移 max_offset = 344 - 200 = 144 时，末项底边距视口底边必须保留 32px 留白。
+        let max_offset_y = (content_rect.size.y - scroll_rect.size.y).max(0.0);
+        assert!((max_offset_y - 144.0).abs() < 0.5);
+        let visual_item_bottom = item_rect.origin.y + item_rect.size.y - max_offset_y;
+        let viewport_bottom = scroll_rect.origin.y + scroll_rect.size.y;
+        let bottom_inset = viewport_bottom - visual_item_bottom;
+        assert!(
+            (bottom_inset - 32.0).abs() < 0.5,
+            "scrolling to max_offset must preserve 32px bottom inset, got {bottom_inset}"
+        );
+
+        // 2. 横向滚动：同样将左右留白下沉至 content_node 并保留 gap(12.0)。
+        let mut h_rt =
+            AppRuntime::new(PaddedScrollApp { vertical: false }, Vec2::new(200.0, 120.0));
+        let _ = h_rt.frame(0.0);
+
+        let h_scroll_id = h_rt
+            .world()
+            .find_key(H_SCROLL_KEY)
+            .expect("h_scroll_node must exist");
+        assert_eq!(
+            h_rt.world().get(h_scroll_id).unwrap().desc.padding,
+            unbound_abi::Edges::ZERO
+        );
+        let h_content_key = H_SCROLL_KEY
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(17);
+        let h_content_node = h_rt
+            .world()
+            .get(h_rt.world().find_key(h_content_key).unwrap())
+            .unwrap();
+        assert_eq!(
+            h_content_node.desc.padding,
+            unbound_abi::Edges::ltrb(16.0, 8.0, 28.0, 8.0)
+        );
+        assert!((h_content_node.desc.gap_column - 12.0).abs() < 1e-4);
+        assert!(
+            (h_content_node.world_rect.size.x - 344.0).abs() < 0.5,
+            "horizontal content_node width must include left/right padding, got {}",
+            h_content_node.world_rect.size.x
+        );
     }
 }
 
