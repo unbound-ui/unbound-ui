@@ -1076,8 +1076,18 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
                 .into_iter()
                 .enumerate()
             {
+                let bar = pane.tab_bar();
                 let labels: Vec<&str> = pane.tabs.iter().map(|t| t.title.as_str()).collect();
-                ui.tabs(100 + idx as u64, TabsDesc::new(pane.tab_bar(), &labels));
+                ui.add_with_layout(
+                    100 + idx as u64,
+                    unbound_abi::RawNodeDesc::container().absolute().bounds(
+                        bar.origin.x,
+                        bar.origin.y,
+                        bar.size.x,
+                        bar.size.y,
+                    ),
+                    TabsDesc::new(bar, &labels),
+                );
             }
             ui.text(
                 40,
