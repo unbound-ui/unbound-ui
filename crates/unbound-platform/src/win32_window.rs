@@ -989,6 +989,7 @@ pub(crate) mod win32 {
         InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
         ReleaseDC, SetWindowRgn, VREFRESH,
     };
+    use ::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
         CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_CHILDREN, IACE_DEFAULT,
@@ -996,15 +997,17 @@ pub(crate) mod win32 {
         ImmSetCompositionWindow,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetCapture, GetFocus, ReleaseCapture, SetCapture,
+        GetCapture, GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        ReleaseCapture, SendInput, SetActiveWindow, SetCapture, VIRTUAL_KEY, VK_MENU,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, BringWindowToTop, CreateCaret, CreatePopupMenu, DestroyCaret, DestroyMenu,
-        EnableMenuItem, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMenu,
-        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HCURSOR, HTCAPTION, HWND_NOTOPMOST,
-        HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
-        IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
-        LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreateCaret,
+        CreatePopupMenu, DestroyCaret, DestroyMenu, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
+        GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongPtrW,
+        GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HCURSOR, HTCAPTION,
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible,
+        IsZoomed, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
         MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
         SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
         SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -1165,7 +1168,73 @@ pub(crate) mod win32 {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
             let _ = BringWindowToTop(hwnd);
+            if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+                return;
+            }
+
+            // 后台进程/托盘/全局钩子唤醒时可能受 Windows 前台锁拦截：
+            // 先尝试临时附着当前前台窗口线程输入队列以完成前台交接。
+            let fg_hwnd = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg_hwnd.0.is_null() {
+                GetWindowThreadProcessId(fg_hwnd, None)
+            } else {
+                0
+            };
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetActiveWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+                if GetForegroundWindow() == hwnd {
+                    return;
+                }
+            }
+
+            // 若当前前台窗口处于更高完整性级别（UIPI 阻止 AttachThreadInput）或仍受前台锁限制，
+            // 通过注入无副作用的 Alt 抬起事件 + 短暂 Z 序置顶抬升解锁前台切换权限。
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let alt_up = [INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(VK_MENU.0),
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            let _ = SendInput(&alt_up, core::mem::size_of::<INPUT>() as i32);
+
+            let was_topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+            if !was_topmost {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+            }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
         }
     }
 
