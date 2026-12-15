@@ -1,7 +1,7 @@
 # ADR-0108：统一键盘语义层核心架构与单向受控意图流
 
 - **状态**：已采纳（2026-12-13）
-- **关联议题**：`unbound-ui/unbound-ui#1401`、`#1472`、`#1473`、`#1475`
+- **关联议题**：`unbound-ui/unbound-ui#1401`、`#1472`、`#1473`、`#1475`、`#1601`
 - **关联 ADR**：[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0109（浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影）](0109-overlay-keyboard-session-bring-into-view-and-a11y-projection.md)
 
 ## 背景
@@ -33,7 +33,7 @@
 | `Button` | 非重复 `KeyDown` 立即合成单次激活 | 非重复 `KeyDown` 进入 `PressedKeySession`（驱动 `ControlPhase::Pressed`），同节点 `KeyUp` 合成唯一 `AppEvent::Click` | `Button`、`ToggleButton`、`CopyButton` |
 | `Toggle` | 不触发切换，放行给表单/弹窗 `DefaultActionPolicy` | 非重复 `KeyDown` 进入 `PressedKeySession`，同节点 `KeyUp` 合成单次切换激活 | `Checkbox`、`Switch` |
 | `Link` | 非重复 `KeyDown` 立即合成单次激活 | 不触发激活，放行页面滚动或覆盖层 | `HyperlinkButton` / `Link` |
-| `Custom` | 框架永不合成 `Click`，完全交由控件自定义 `reduce` | 框架永不合成 `Click`，完全交由控件自定义 `reduce` | `Slider`、`TreeView` 等自定义交互控件 |
+| `Custom` | 框架永不合成 `Click`，完全交由控件自定义 `reduce` | 框架永不合成 `Click`，完全交由控件自定义 `reduce` | `Slider`、`TreeView`、`VramPreviewCanvas` 等自定义交互控件 |
 
 - **修饰键与连发过滤**：标准激活路径统一过滤 `Ctrl`/`Alt`/`Meta`/`Shift` 修饰键与 `repeat == true`，杜绝按住不放时的连发轰炸。
 - **幽灵空格抑制**：当 `PressedKeySession` 处于 `Space` 按压期间，键盘入口必须返回 `consumed = true`，且运行时抑制紧随到达的 `AppEvent::Text(" ")`，防止向过滤或文本逻辑泄漏幽灵空格。
@@ -59,6 +59,12 @@
 - **同源单向语义意图流**：`UiWidget::reduce` 返回 `WidgetReduceOutcome { consumed: bool, intent: Option<WidgetIntent> }`（涵盖 `Activate { sub_key }`、`SelectIndex(usize)`、`Toggle(bool)`、`ValueChanged(f32)`、`Expanded(bool)` 等语义意图）。
 - **无痛桥接现有业务绑定**：键盘与指针交互产出完全同源的 `WidgetIntent`，由 `AppRuntime` 统一优先桥接现有 `bind_action` / `select_action` / `segmented_action` / `bind_*` 绑定，无绑定时回退派发标准 `AppEvent::Click`（或对应语义事件）；业务层在同帧更新权威模型后，下一帧 `sync_state` 自然回流同步，彻底消除受控控件键盘改态回弹。
 - **遗留扁平旁路彻底清零**：删除 `WidgetSpec::{Button, Checkbox, Switch, Slider, Alert}` 5 个遗留扁平旁路变体，将全仓生产与测试调用迁移至 `UiWidget`，并将 `WidgetSpec::AddressBar` 双轨收口至 `UiWidget(AddressBarDesc)`。
+
+### 6. 检查视图作用域快捷键、`VramPreviewCanvas` `ActivationPolicy::Custom` 与无头搜索框单源化（Spec `#1601` 修订）
+
+- **`VramPreviewCanvas` `ActivationPolicy::Custom` 边界**：VRAM 纹理预览画布焦点节点（`DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID`）显式声明 `ActivationPolicy::Custom`，使 `Space` 仅在画布聚焦时触发预览冻结/解冻；检查视图其余按钮、切换项与列表项严守标准 `ActivationPolicy::{Button, Toggle}`，不引入特例旁路。
+- **跨平台 `PrimaryMod` 与严格面板/作用域隔离**：跨面板与外壳级快捷键统一采用跨平台 `PrimaryMod`（`Ctrl`/`Cmd`，且不含 `Alt`），如 `PrimaryMod+[`/`]` 切换顶层面板、`PrimaryMod+F` 聚焦当前活跃面板搜索框、`PrimaryMod+R` 刷新（严格限定焦点位于 DevTools `FocusScope` 且当前面板支持刷新，绝不抢占宿主窗快捷键）、`PrimaryMod+E`/`PrimaryMod+Shift+F` 控制 Performance 录制与抓帧；单键（如 `1–5` 切 VRAM 通道、`B`/`O` 切换棋盘格与叠加框、`[`/`]`/`S`/裸 `R` 操控 3D 爆炸视图）严格绑定当前激活面板与非文本 `FocusScope`，全面板零串扰。
+- **搜索框直切无头 `TextEditState`**：DevTools 4 个搜索/过滤框（Elements 节点搜索、Styles 属性过滤、Console 日志搜索、VRAM 资源搜索）直接替换为标准无头 `TextEditState`（仅保留只读字符串访问器，零双写镜像），统一享有光标移动、选区、`PrimaryMod+A/C/Z/Shift+Z` 撤销重做与双态 IME `Preedit` 保护。
 
 ## 硬约束与不变量
 

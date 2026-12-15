@@ -1737,3 +1737,20 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **浮层卫生静态防回退门禁（Overlay Hygiene Static Gate）**：
 由 `scripts/check_overlay_hygiene.py`（配合 `scripts/check_popup_adaptive_height.py` 与 `scripts/check_design_guide_sync.py` 接入 `justfile`）提供的零编译静态防回退检查，拦截全仓 `FLOATING_ACRYLIC_Z_BASE` 回流以及核心已收口运行态浮层模块手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest` 调用，并自带 `--self-test` 正反例自检。
 *避免使用*：仅靠人工评审守卫浮层材质与 Z 序规范
+## 检查视图统一焦点与成体系键鼠交互（ADR-0087 / ADR-0108 / ADR-0109 / Spec #1601）
+
+**无头焦点合流载荷（`FocusPayload`）**：
+由 `unbound-devtools` 渲染适配层与各检查视图面板（`Elements`/`Performance`/`VRAM`/`Console`、3D 爆炸视图双胶囊 HUD 与 `F9` 独立性能监测器）返回并标有 `#[must_use]` 的无头焦点合流结构，集中承载声明式 `focus_emits: Vec<FocusEmit>` 与控件双层焦点环规格 `focus_visuals: Vec<DevToolsFocusVisualEntry>`；在 `DEBUG_LAYER` 与独立窗 `DevToolsUndockedFrame` 合流边界被统一回放至 `FocusTree`/`FocusManager` 并经无头 Focus Adorner Pass 发射 `SubElement::FocusRing`，全程零写入宿主 `UiWorld`。
+*避免使用*：在渲染合流边界静默丢弃子控件焦点元数据、为 DevTools 另建静态伪焦点注册表或向宿主 `UiWorld` 注入调试节点
+
+**检查视图轻量浮层键盘会话（`DevToolsOverlaySession`）**：
+位于 `crates/unbound-app/src/devtools_input_host.rs`、独立于宿主 `OverlayManager` 与 `UiWorld` 的 Step 2.5 轻量浮层键盘状态机；直接复用 `unbound-input` 的 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与 `Return-Focus` 单槽契约，供停靠态与独立原生窗共享驱动 4 面板右键菜单、外壳 `?` 快捷键速查浮层、工具栏/VRAM 下拉菜单及 3D 爆炸视图 HUD 弹出菜单，并在切换面板或热切换窗口形态时自动剪枝失效会话与返回焦点残留。
+*避免使用*：将 DevTools 弹出菜单硬塞入宿主 `OverlayManager`/`UiWorld`、在键盘主循环对每个下拉菜单写散落特判
+
+**检查视图 `F6` 地标与快捷键作用域（DevTools Landmarks & Scoped Shortcuts）**：
+覆盖框架级全检查视图的四层焦点拓扑与作用域键位隔离宪法：以 `F6`/`Shift+F6` 在宿主应用、DevTools 主分区（如 VRAM 的树表、纹理预览画布与属性卡 3 地标）、3D 爆炸视图双胶囊 HUD 与 `!click_through` 态 `F9` 独立性能监测器之间循环大区地标；工具栏、筛选芯片、3D HUD 与 `F9` 浮层采用 `FocusScope.roving` 单停点；虚拟列表严守容器级单 `FocusNode` + `ActiveDescendant` + 布局后 `BringIntoView`；跨面板操作统一采用跨平台 `PrimaryMod`（`Ctrl`/`Cmd`），单键（如画布 `ActivationPolicy::Custom` 的 `Space` 冻结、`1–5` 通道切换、3D 视口 `[`/`]`/`S`/裸 `R`）严格限定于当前激活面板与非文本 `FocusScope`，严禁跨面板串扰或抢占宿主快捷键。
+*避免使用*：将方向键/`H`/`Ctrl+F`/`R` 写成无面板隔离的全局旁路、在非画布控件上劫持 `Space`、或在 `click_through == true` 时仍让 `F9` 浮层截获 `F6`/`Tab`
+
+**确定性 6 级 `Esc` 退栈阶梯（Six-Level Deterministic `Esc` Ladder）**：
+检查视图在窗口无关 `InputArbiter` 中遵循的严格全序 `Esc` 降级链路：① 取消活跃 IME `Preedit` 而不失焦搜索框 → ② 取消活跃 `PressedKeySession` → ③ 关闭顶层 `DevToolsOverlaySession` 并恢复 `Return-Focus`（`StrongModal` 时吞没防穿透）→ ④ 聚焦 DevTools 搜索框时有文本先清空、空文本失焦退回当前面板主容器 → ⑤ 退出 `Pick Mode` → ⑥ 兜底退出 3D 爆炸视图。
+*避免使用*：在 Step 1 提前抢跑吞掉 `Esc`、或单次 `Esc` 越级同时关菜单并失焦甚至直接退出爆炸视图

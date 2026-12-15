@@ -9,6 +9,7 @@ mod browser_live_tab_drag;
 mod canvas_primitives_offscreen;
 #[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 mod control_plane_l3;
+mod devtools_a11y_full_matrix;
 mod devtools_frame_host_1501;
 mod devtools_inspector_l2;
 mod dnd_modifiers_and_proxy_regression;
