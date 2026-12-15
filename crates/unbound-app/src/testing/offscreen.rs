@@ -846,10 +846,9 @@ impl<A: Application> OffscreenTestHarness<A> {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
             appearance.set_backdrop_strength(self.runtime.backdrop_strength());
-            #[cfg(target_os = "windows")]
+            // 离屏测试宿主统一模拟支持预乘 Alpha 与原生后景能力的合成器（Win11 24H2 基线），
+            // 避免 Linux CI 因 `windows_build = None` 将 Mica/Tabbed 回落为不透明清屏。
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
-            #[cfg(not(target_os = "windows"))]
-            let caps = crate::appearance::AppearanceCaps::detect(false);
             let _ = appearance.set_intent(
                 self.runtime.backdrop_intent(),
                 caps,
@@ -2087,10 +2086,8 @@ impl OffscreenSurface {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(runtime.clear_alpha());
             appearance.set_backdrop_strength(runtime.backdrop_strength());
-            #[cfg(target_os = "windows")]
+            // 同 `OffscreenTestHarness::render_frame`：统一按预乘 Alpha 合成器基线建模。
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
-            #[cfg(not(target_os = "windows"))]
-            let caps = crate::appearance::AppearanceCaps::detect(false);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
             runtime.sync_renderer_exploded_view(&mut renderer);
