@@ -1,20 +1,20 @@
 # 组件与浮层
 
 ## 1. 核心问题与定位
-随着业务增长，团队很容易在各个页面私自拼装散落的“野生控件”或裸浮层容器，导致样式与材质割裂、状态生命周期失控、弹窗被外层滚动容器裁剪、常驻悬浮工具条抑制 Tooltip 或截断兄弟滚动区交互。本模块确立标准组件目录规范、局部状态生命周期以及覆盖五类官方浮层的统一架构体系（串联 ADR-0060、ADR-0069、ADR-0085、ADR-0087、ADR-0100、ADR-0106、ADR-0109、ADR-0112、ADR-0113、ADR-0118 与 ADR-0125）。
+随着业务增长，团队很容易在各个页面私自拼装散落的“野生控件”或裸浮层容器，导致样式与材质割裂、状态生命周期失控、弹窗被外层滚动容器裁剪、常驻悬浮工具条抑制 Tooltip 或截断兄弟滚动区交互。本模块确立标准组件目录规范、局部状态生命周期以及覆盖五类官方浮层的统一架构体系（串联 ADR-0060、ADR-0069、ADR-0085、ADR-0087、ADR-0100、ADR-0106、ADR-0109、ADR-0112、ADR-0113、ADR-0118 与 ADR-0126）。
 
 ## 2. 核心概念模型
 - **单一标准组件目录**：所有通用交互组件必须注册在统一的组件目录中；重叠能力（如普通滑块与区间滑块、普通输入框与只读复制框）通过描述符配置合并，禁止另起炉灶维护旁路组件库。
 - **形态恒定原则**：同一组件在空闲、悬停、按下、聚焦、禁用等不同交互状态之间切换时，输出的图元拓扑结构保持恒定（只变属性不增减图元），使场景差分只需做轻量局部更新。
 - **逻辑归属与渲染逃逸（ADR-0060）**：下拉菜单、Tooltip、模态框与常驻悬浮面在**逻辑树中依然挂在触发或声明它的父节点下**（继承主题与焦点组），但在**渲染层级与拾取排序上逃逸到统一浮层通道**，并按五段式 `ZBand` 硬分区（`Flow` / `WindowOverlay` / `Popup` / `Modal` / `TopMost`）严格隔离，摆脱父容器裁剪并杜绝魔法整数 Z 序覆盖。
-- **五类官方浮层分类学（ADR-0125）**：所有脱离常规文档流的顶层界面统一归入五类官方浮层，禁止裸 `.portal_root()` 手拼或遗留 `FLOATING_ACRYLIC_Z_BASE`：
+- **五类官方浮层分类学（ADR-0126）**：所有脱离常规文档流的顶层界面统一归入五类官方浮层，禁止裸 `.portal_root()` 手拼或遗留 `FLOATING_ACRYLIC_Z_BASE`：
   1. **瞬态轻关闭弹层**：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Select`、`Popover`、`Popconfirm`（`OverlayKind::Popover / Menu`，`ZBand::Popup`，外部点击与 `Esc` 轻关闭，默认 `OverlayMotionKind::PopupSlide`）。
   2. **模态与停靠抽屉**：`StandardModal`、`StandardAlertDialog` / `ContentDialog` 及收敛为 `StandardModal` 停靠变体的 `drawer_left` / `drawer_right`（`OverlayKind::Modal`，`ZBand::Modal`，强制 `FocusTrapLevel::Modal`、显式 `EscapePolicy` + `DefaultActionPolicy` 与背景无障碍裁剪，支持 `ResizableSpec`，默认 `OverlayMotionKind::ModalScale / DrawerSlide`）。
   3. **常驻与半常驻悬浮面**：`ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()` 与 `CanvasToolbar`（`OverlayKind::FloatingChrome / WindowOverlay`，`ZBand::WindowOverlay`，非阻断、不抢焦点、不触发轻关闭，按需组合 `AvoidanceSession` 分层避让与 `IdleAutoHideController` 空闲自动隐藏，默认 `OverlayMotionKind::Fade`）。
   4. **顶层状态与反馈**：`Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`（`OverlayKind::Toast / FloatingChrome`，`ZBand::TopMost` 或 `WindowOverlay`，非阻断且自动向 `AvoidanceSession` 注册排除区）。
   5. **提示与引导**：`ToolTip`（`ZBand::TopMost`，非阻断鼠标穿透）、`CommandPalette`（声明式托管宿主，`ZBand::Modal`，自动入焦与焦点归还）、`TeachingTip` 与 `Tour`（接入 `OverlayManager` 焦点与 `Esc` 退栈闭环）。
   > 边界澄清：`Callout` 为常规文档流中的**页内通知横幅（非浮层）**；`Popup` 与 `Growl` 已标注弃用（分别由 `Flyout`/`FloatingSurface` 与 `Toast`/`ToastHost` 取代）；`NotificationCenter` 定位为持久化消息收件箱。
-- **统一表面材质、三档语义内边距与动效契约（ADR-0069 / ADR-0085 / ADR-0112 / ADR-0125）**：
+- **统一表面材质、三档语义内边距与动效契约（ADR-0069 / ADR-0085 / ADR-0112 / ADR-0126）**：
   - 所有浮层底板统一经 `SurfaceChrome::overlay` 渲染，自动响应全局四档 `SurfaceStyle`（`Acrylic` 两 Pass 精确预乘合成、`Translucent`、`Solid`、`Flat`）与高对比度/无透明降级，严禁手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或独立 `BackdropRequest`；
   - 统一通过 `OverlayPaddingPreset::{None, Compact, Comfortable}`（`0dp` / `4dp` / `16·12·14·12dp`）声明内容密度；
   - 通过 `OverlayMotionKind` 声明入退场动效语义并在 `reduced_motion = true` 下由 `ResolvedOverlayMotion` 强制退化为 `0ms` 瞬切。
@@ -46,8 +46,8 @@ flowchart LR
 - **形态恒定只管交互态**：悬停、按下、聚焦、禁用之间只变属性不增减图元；而语义状态切换（如最大化 ↔ 还原）允许更换图元拓扑，因为它不属于同一段交互序列，强行复用反而会让还原图标出现遮挡色块。
 
 ## 5. 边界、不变量与静态门禁
-- **非阻断 Tooltip 与滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0125）**：所有 `OverlayKind::is_non_blocking()` 浮层（`FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast`）强制满足 `blocks_tooltips() == false` 与 `blocks_sibling_wheel() == false`，绝不抑制宿主窗口或悬浮面内部控件的托管 Tooltip，也不截断底层画布或兄弟滚动区的滚轮事件；`IdleAutoHideController` 进入完全隐藏态时必须零命中穿透。
-- **零编译静态防回退门禁（ADR-0106 / ADR-0125）**：
+- **非阻断 Tooltip 与滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0126）**：所有 `OverlayKind::is_non_blocking()` 浮层（`FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast`）强制满足 `blocks_tooltips() == false` 与 `blocks_sibling_wheel() == false`，绝不抑制宿主窗口或悬浮面内部控件的托管 Tooltip，也不截断底层画布或兄弟滚动区的滚轮事件；`IdleAutoHideController` 进入完全隐藏态时必须零命中穿透。
+- **零编译静态防回退门禁（ADR-0106 / ADR-0126）**：
   - `scripts/check_overlay_hygiene.py` 拦截全仓 `FLOATING_ACRYLIC_Z_BASE` 回流，以及核心已收口运行态浮层模块手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest`；
   - `scripts/check_popup_adaptive_height.py` 拦截未注册经验高度上限常量与旧非自适应定位原语回流；
   - `scripts/check_design_guide_sync.py` 守卫 `unbound-ui-design-guide` 路由预算、链接与 `canonical.rs` 控件名同步。

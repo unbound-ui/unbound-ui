@@ -1163,7 +1163,7 @@ impl OverlayKind {
     }
 }
 
-/// 浮层三档语义内边距预设（ADR-0125）。
+/// 浮层三档语义内边距预设（ADR-0126）。
 ///
 /// 收敛各类弹层、模态与悬浮面的内容密度，避免业务侧绕过预设手写魔数内边距：
 /// - `None`：零内边距（`0dp`），仅限纯列表、菜单或无边框媒体容器；
@@ -1192,7 +1192,7 @@ impl OverlayPaddingPreset {
     }
 }
 
-/// 浮层入退场语义动效类型（ADR-0125 契约挂点，与四分类动效策略解耦对齐）。
+/// 浮层入退场语义动效类型（ADR-0126 契约挂点，与四分类动效策略解耦对齐）。
 ///
 /// 本枚举仅声明语义类别与减弱动效（`reduced_motion`）退化契约，不承载完整物理弹簧状态机。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

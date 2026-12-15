@@ -1,6 +1,6 @@
 //! 声明式常驻/半常驻非阻断悬浮面原语（[`FloatingSurfaceDesc`] 与 [`ViewBuilder::floating_surface`]）。
 //!
-//! 面向画布浮岛、悬浮工具条、媒体播控条与常驻状态 HUD，统一收敛以下能力（ADR-0125）：
+//! 面向画布浮岛、悬浮工具条、媒体播控条与常驻状态 HUD，统一收敛以下能力（ADR-0126）：
 //! 1. **非阻断浮层通道（[`OverlayKind::FloatingChrome`]）**：显式注册至 [`crate::OverlayManager`]，
 //!    保证不抑制宿主窗口及浮岛内部控件的托管 Tooltip、不抢占焦点、不触发外部点击轻关闭、
 //!    不消费默认 `Escape`，亦不拦截兄弟或底层常规滚动区滚轮；

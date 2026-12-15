@@ -1382,7 +1382,7 @@ impl StandardModal {
         self
     }
 
-    /// 设置三档语义内容区内边距预设（ADR-0125）。
+    /// 设置三档语义内容区内边距预设（ADR-0126）。
     #[must_use]
     pub const fn content_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
         self.content_padding_preset = Some(preset);
@@ -2479,7 +2479,7 @@ impl<'a> ViewBuilder<'a> {
 }
 
 // ============================================================================
-// 托管浮层宿主入口：ToastHost / CommandPalette / Tour（ADR-0125）
+// 托管浮层宿主入口：ToastHost / CommandPalette / Tour（ADR-0126）
 // ============================================================================
 
 /// 返回 [`ViewBuilder::toast_host`] 中单条通知的确定性节点键。

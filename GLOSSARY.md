@@ -1716,7 +1716,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 由 `unbound-widgets::reorder` 提供的纯函数投影与清洗引擎（`reconcile_hierarchical` / `reconcile_linear`），在开发者当前声明的业务项与用户旧覆盖层之间严格守卫四条不变量：新增业务项自动追加不丢失、已卸载业务项在渲染投影静默跳过但导出快照原样保留孤立引用、重复业务 ID 仅保留首次出现、渲染投影自动折叠首尾及连续孤儿分隔线；同时在水合期静默清洗超限分组深度、环形引用、超额用户节点与非法控制字符且不置脏标。
 *避免使用*：遇到快照与当前代码不一致时直接丢弃整份用户布局、在渲染阶段直接删掉已卸载插件的持久化键
 
-## 统一浮层架构与常驻悬浮面（ADR-0125 / Spec #1732）
+## 统一浮层架构与常驻悬浮面（ADR-0126 / Spec #1732）
 
 **五类官方浮层（Five-Category Official Overlays）**：
 框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`Toast`/`ToastHost`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；常规流页内横幅 `Callout` 不属于浮层，`Popup` 与 `Growl` 为已弃用历史组件。

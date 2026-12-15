@@ -1,5 +1,5 @@
 //! 常驻/半常驻非阻断悬浮面（[`FloatingSurfaceDesc`] / [`ViewBuilder::floating_surface`]）、
-//! 三档语义内边距（[`OverlayPaddingPreset`]）与动效契约挂点（[`OverlayMotionKind`]）集成契约测试（ADR-0125）。
+//! 三档语义内边距（[`OverlayPaddingPreset`]）与动效契约挂点（[`OverlayMotionKind`]）集成契约测试（ADR-0126）。
 
 use unbound_app::flyout::{FlyoutAvoidanceConfig, FlyoutDesc, FlyoutExtent, FlyoutPadding};
 use unbound_app::idle_auto_hide::{IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase};

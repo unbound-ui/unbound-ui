@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static anti-regression gate for unified overlay architecture hygiene (ADR-0125).
+"""Static anti-regression gate for unified overlay architecture hygiene (ADR-0126).
 
 Guards `crates/` against regressions in converged runtime overlay widgets and
 primitives:
@@ -38,7 +38,7 @@ GLOBAL_SCAN_DIRS = [
 ]
 
 # Core runtime overlay widget & primitive modules converged to `SurfaceChrome::overlay`
-# under ADR-0125 (#1733 / #1734 / #1735).
+# under ADR-0126 (#1733 / #1734 / #1735).
 CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/tooltip.rs",
     "crates/unbound-widgets/src/task_hud.rs",
@@ -338,7 +338,7 @@ def main() -> int:
                 print(
                     f"ERROR: overlay hygiene gate violation at {rel}:{line_no}: {reason}\n"
                     f"       {snippet}\n"
-                    f"       Use `SurfaceChrome::overlay` / `FloatingSurface` / `ZBand` (ADR-0125),\n"
+                    f"       Use `SurfaceChrome::overlay` / `FloatingSurface` / `ZBand` (ADR-0126),\n"
                     f"       or annotate an audited exception with `// overlay-hygiene-ok`."
                 )
                 total += 1

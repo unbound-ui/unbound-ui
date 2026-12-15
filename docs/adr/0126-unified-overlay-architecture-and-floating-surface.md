@@ -1,4 +1,4 @@
-# ADR 0125：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
+# ADR 0126：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
 
 - **Status**: accepted
 - **关联议题**：#1732（主 Spec）、#1733、#1734、#1735、#1736、#1737
@@ -65,7 +65,7 @@
 
 ### 6. 双设计技能治理与静态防回退门禁闭环
 
-- **双技能单一真源升级**：在 `unbound-ui-design-guide` 下新增浮层专项参考分片 `references/overlays-and-floating-chrome.md` 并刷新总路由 `SKILL.md` 与 `references/control-selection.md`；在 `fluent-control-design` 阶段 B/C 写入覆盖 ADR-0060/0069/0085/0100/0106/0109/0118/0125 的浮层制造硬门禁，彻底清除过时的静态 `Token::OVERLAY_BG` 浮层写法。
+- **双技能单一真源升级**：在 `unbound-ui-design-guide` 下新增浮层专项参考分片 `references/overlays-and-floating-chrome.md` 并刷新总路由 `SKILL.md` 与 `references/control-selection.md`；在 `fluent-control-design` 阶段 B/C 写入覆盖 ADR-0060/0069/0085/0100/0106/0109/0118/0126 的浮层制造硬门禁，彻底清除过时的静态 `Token::OVERLAY_BG` 浮层写法。
 - **零编译静态防回退门禁**：新增 `scripts/check_overlay_hygiene.py`（支持 `--self-test` 正反例自检），与 `scripts/check_popup_adaptive_height.py` 及 `scripts/check_design_guide_sync.py` 协同接入 `justfile`（`check-overlay-hygiene` 与 `gate-check`），静态拦截：
   1. 全仓范围内任何遗留非 Portal Z 序常量 `FLOATING_ACRYLIC_Z_BASE` 回流；
   2. 核心已收口运行态浮层模块中手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest::new` / `BackdropRequest::acrylic` 调用。

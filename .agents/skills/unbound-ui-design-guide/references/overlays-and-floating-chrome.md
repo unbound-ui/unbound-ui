@@ -1,6 +1,6 @@
 # 浮层与悬浮 Chrome 设计规范（Overlays & Floating Chrome）
 
-> 本分片是 `unbound-ui-design-guide` 的浮层专项权威参考（承接 ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0112 / 0113 / 0118 / 0125）。面向下游桌面应用开发者提供五类官方浮层选型、材质与几何契约、交互矩阵、反模式拦截与合前验收清单；框架内部造浮层控件的编译期与测试门禁见 `fluent-control-design`。
+> 本分片是 `unbound-ui-design-guide` 的浮层专项权威参考（承接 ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0112 / 0113 / 0118 / 0126）。面向下游桌面应用开发者提供五类官方浮层选型、材质与几何契约、交互矩阵、反模式拦截与合前验收清单；框架内部造浮层控件的编译期与测试门禁见 `fluent-control-design`。
 
 ---
 
@@ -68,7 +68,7 @@
 | **锚定弹层/引导阴影** | **`24.0 dp`** | `Flyout`、`Popover`、`TeachingTip`（含指示尖角） |
 | **模态对话框阴影** | **`40.0 dp`** + `Token::SCRIM` | `StandardModal`、`ContentDialog`、`StandardAlertDialog` |
 
-### 2.3 三档语义内边距 `OverlayPaddingPreset`（ADR-0125）
+### 2.3 三档语义内边距 `OverlayPaddingPreset`（ADR-0126）
 
 所有浮层必须通过 `OverlayPaddingPreset`（或 `FlyoutPadding::from_preset(...)`）声明内容密度：
 
@@ -102,7 +102,7 @@
    - 通过 `FloatingSurfaceDesc::with_idle_auto_hide(...)` 同步 `idle_opacity` 与 `idle_hidden`；
    - 淡出期间不突然释放避让占位（避免兄弟悬浮面跳动）；进入完全隐藏态（`idle_hidden = true`）时不挂载视觉与命中区，实现完全指针穿透；悬停、弹窗激活时自动抑制隐藏，并通过 `next_wake_in` 定时唤醒避免空转高刷。
 
-### 3.2 Tooltip 与兄弟滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0125）
+### 3.2 Tooltip 与兄弟滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0126）
 
 - **非阻断通道铁律**：凡 `OverlayKind::is_non_blocking() == true`（`FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast`），`OverlayManager` 必须保证：
   - `blocks_tooltips() == false`：既不抑制宿主窗口控件的托管 Tooltip，也不抑制悬浮面自身内部图标按钮的托管 Tooltip；
@@ -119,7 +119,7 @@
 | **自动 `BringIntoView`** | 浮层内键盘移焦或列表高亮移动时自动滚入可见安全区，杜绝视口外幽灵焦点 | `MenuFlyout`、`ComboBox`、`CommandPalette` |
 | **无障碍同源投影** | 活动模态必须自动裁剪背景无障碍子树（`modal` 隔离），菜单/下拉列表投影 `ActiveDescendant` 与 `pos_in_set/size_of_set` | 屏幕阅读器与键盘全闭环 |
 
-### 3.4 `OverlayMotionKind` 语义动效与减弱动效退化矩阵（ADR-0125）
+### 3.4 `OverlayMotionKind` 语义动效与减弱动效退化矩阵（ADR-0126）
 
 | `OverlayMotionKind` | 默认适用 `OverlayKind` | 含空间位移/缩放（`is_spatial()`） | `reduced_motion = true` 退化行为 |
 | :--- | :--- | :--- | :--- |
