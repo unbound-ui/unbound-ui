@@ -1647,12 +1647,12 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 模块化设置侧栏分区与投影（ADR-0079）
 
 **三段式设置侧栏分区（`SettingsSidebarZone`）**：
-设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`）。
-*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、在界面文案中暴露“UI 框架自带”等工程术语
+设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsState`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
+*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsState` 或破坏注册表默认基线
 
 **单源侧栏投影（`SidebarProjection` / `SidebarEntry`）**：
-由 `SettingsRegistry::project_sidebar` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, Item}` 与固定 `footer_items`；它统一承担空区折叠、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
-*避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线或焦点跳过逻辑
+由 `SettingsRegistry::project_sidebar` / `project_sidebar_with_overlay` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, UserSeparator, CollapsibleGroup, Item}` 与固定 `footer_items`；无用户覆盖层时严格保持 ADR-0079 默认基线零视觉侵入，存在覆盖层时自动执行 1 层分组深度上限与无损调和、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
+*避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线、分组裁剪或焦点跳过逻辑
 
 ## 可缩放弹窗与四级 UI 状态作用域（ADR-0118 / Spec #1586）
 
@@ -1701,3 +1701,17 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **同心圆角推导（Concentric Radius）**：
 外扩选中框或焦点环根据内层元素圆角半径与外扩间距自动计算外框圆角（`内层圆角 + 外扩间距`，且内层为 `0.0` 或直角模式时强制归 `0.0`）并继承 `CornerContext` 超椭圆曲率 `n` 的几何规则。
 *避免使用*：为外扩选框手写固定圆角常量，导致大圆角或直角模式下内外曲率/圆角错位
+
+## 通用排序覆盖层与无损调和（ADR-0125 / Spec #1697）
+
+**布局覆盖层（`ReorderLayoutOverlay`）**：
+面向 `NavigationView`、`unbound-settings` 侧边栏等层级/分组控件的纯数据用户布局模型，由有序的 `ReorderNode::{ItemRef, UserSeparator, UserGroup}` 构成，叠加于开发者声明的默认业务项之上；用户自定义节点隔离在 `user_sep:{n}` 与 `user_grp:{n}` 单调命名空间中，随 `PersistedUiStateSnapshot::reorder_layouts` 跨重启持久化。
+*避免使用*：按数组下标持久化菜单顺序、将用户自定义分组直接回写污染开发者默认注册表
+
+**一维排序覆盖层（`LinearOrderOverlay`）**：
+面向 `ColumnHeaderBar`、`ListBox`、`Toolbar` 等一维线性控件的轻量纯数据排序覆盖层，承载稳定键 `LinearOrderNode::ItemRef` 与可选 `LinearOrderNode::UserSeparator`，与层级覆盖层统一通过 `PersistedReorderLayout` 联合体落入 `PersistedUiStateSnapshot::reorder_layouts`。
+*避免使用*：为每个一维控件分别发明私有持久化顺序格式
+
+**无损调和（Layout Reconcile）**：
+由 `unbound-widgets::reorder` 提供的纯函数投影与清洗引擎（`reconcile_hierarchical` / `reconcile_linear`），在开发者当前声明的业务项与用户旧覆盖层之间严格守卫四条不变量：新增业务项自动追加不丢失、已卸载业务项在渲染投影静默跳过但导出快照原样保留孤立引用、重复业务 ID 仅保留首次出现、渲染投影自动折叠首尾及连续孤儿分隔线；同时在水合期静默清洗超限分组深度、环形引用、超额用户节点与非法控制字符且不置脏标。
+*避免使用*：遇到快照与当前代码不一致时直接丢弃整份用户布局、在渲染阶段直接删掉已卸载插件的持久化键

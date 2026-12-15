@@ -33,6 +33,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "inventory",
         "overlay",
         "primitive",
+        "reorder",
         "snapshot",
         "soft_wrap",
         "surface_chrome",

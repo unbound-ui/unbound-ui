@@ -6739,18 +6739,13 @@ mod tests {
                 .is_empty()
         );
 
-        // 3. Toggle vertical tabs via Ctrl+Shift+,
+        // 3. Toggle vertical tabs via unified command (`TAB_TOGGLE_VERTICAL`, default Ctrl+Shift+,)
         assert!(!shell.is_vertical_tabs());
         let _ = shell.handle_event(
-            &AppEvent::Key {
-                key: AppKey::Character(','),
-                pressed: true,
-                modifiers: Modifiers {
-                    ctrl: true,
-                    shift: true,
-                    alt: false,
-                    meta: false,
-                },
+            &AppEvent::Command {
+                id: CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL),
+                target: None,
+                phase: unbound_input::TriggerPhase::Press,
             },
             &mut ctx,
             &mut delegate,
@@ -6927,16 +6922,11 @@ mod tests {
         assert!(out.handled);
         assert!(shell.is_tab_actions_flyout_open());
 
-        // 2. Ctrl+Shift+A 关闭，再按一次重新打开。
-        let shortcut = AppEvent::Key {
-            key: AppKey::Character('a'),
-            pressed: true,
-            modifiers: Modifiers {
-                ctrl: true,
-                shift: true,
-                alt: false,
-                meta: false,
-            },
+        // 2. 统一命令 `TAB_SEARCH`（默认 Ctrl+Shift+A）关闭，再触发一次重新打开。
+        let shortcut = AppEvent::Command {
+            id: CommandId::new(builtin_commands::TAB_SEARCH),
+            target: None,
+            phase: unbound_input::TriggerPhase::Press,
         };
         let out = shell.handle_event(&shortcut, &mut ctx, &mut delegate);
         assert!(out.handled);

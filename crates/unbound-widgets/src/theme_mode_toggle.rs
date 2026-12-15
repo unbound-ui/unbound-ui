@@ -505,7 +505,8 @@ mod tests {
     #[test]
     fn cycles_four_state_when_include_high_contrast_enabled() {
         use crate::ergonomics::{UiWidget, WidgetInputEvent, WidgetReduceCtx};
-        use unbound_input::{KeyChord, KeyName, PointerButton};
+        use unbound_input::commands::{CommandId, builtin_commands};
+        use unbound_input::{KeyChord, KeyName, PointerButton, TriggerPhase};
         use unbound_math::Vec2;
 
         let light = ThemeModeToggleDesc::new(ThemePreference::Light, ThemeKind::Light)
@@ -527,7 +528,7 @@ mod tests {
         assert_eq!(hc.short_label(), "Contrast");
         assert_eq!(hc.tooltip_text(), "Theme: High contrast");
 
-        // 通过 UiWidget::reduce 验证鼠标点击与键盘激活均走四态循环。
+        // 通过 UiWidget::reduce 验证鼠标点击、NAV_CONFIRM 命令与 Space 键激活均走四态循环。
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
         let ctx = WidgetReduceCtx::default();
         let mut state = ThemePreference::Light;
@@ -537,15 +538,19 @@ mod tests {
             click_count: 1,
             shift: false,
         };
-        let enter = WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("Enter")));
+        let confirm = WidgetInputEvent::Command {
+            id: CommandId::new(builtin_commands::NAV_CONFIRM),
+            phase: TriggerPhase::Press,
+        };
+        let space = WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("Space")));
 
         let _ = light.reduce(&mut state, rect, &click, &ctx);
         assert_eq!(state, ThemePreference::Dark);
-        let _ = light.reduce(&mut state, rect, &enter, &ctx);
+        let _ = light.reduce(&mut state, rect, &confirm, &ctx);
         assert_eq!(state, ThemePreference::System);
         let _ = light.reduce(&mut state, rect, &click, &ctx);
         assert_eq!(state, ThemePreference::HighContrast);
-        let _ = light.reduce(&mut state, rect, &enter, &ctx);
+        let _ = light.reduce(&mut state, rect, &space, &ctx);
         assert_eq!(state, ThemePreference::Light);
     }
 

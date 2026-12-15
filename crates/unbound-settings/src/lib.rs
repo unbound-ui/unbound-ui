@@ -9,12 +9,15 @@ pub mod event;
 pub mod i18n;
 pub mod module;
 pub mod release_notes;
+pub mod reorder;
 pub mod search;
 pub mod state;
 pub mod view;
 
 #[cfg(test)]
 mod keyboard_rebound_tests;
+#[cfg(test)]
+mod reorder_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +34,17 @@ pub use module::{
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
+};
+pub use reorder::{
+    SETTINGS_SIDEBAR_CONTEXT_MENU_KEY, SETTINGS_SIDEBAR_FOOTER_LAYOUT_PERSIST_KEY,
+    SETTINGS_SIDEBAR_FOOTER_REORDER_WIDGET_KEY, SETTINGS_SIDEBAR_LAYOUT_PERSIST_KEY,
+    SETTINGS_SIDEBAR_MAIN_LIST_KEY, SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
+    SETTINGS_SIDEBAR_REORDER_WIDGET_KEY, SettingsSidebarReorderOps, SettingsSidebarReorderState,
+    SidebarContextTarget, SidebarGroupRenameState, SidebarReorderOutcome,
+    compute_mirror_drop_index, default_sidebar_persist_scope, derive_footer_scope,
+    parse_reorder_command, project_settings_sidebar_for_store, resolve_sidebar_context_target,
+    resolve_sidebar_overlays, settings_sidebar_group_key, settings_sidebar_sanitize_config,
+    settings_sidebar_user_sep_key,
 };
 pub use search::{SettingsSearchHit, SettingsSearchIndex};
 pub use state::{

@@ -2512,7 +2512,7 @@ mod tests {
             Some("aA!@#_ ")
         );
 
-        // Ctrl+Z 撤销整组连续插入后，Ctrl+Shift+Z（大写 Z）应触发重做。
+        // Ctrl+Z 撤销整组连续插入后，Ctrl+Y（统一命令系统 `TEXT_REDO` 默认绑定）应触发重做。
         let _ = dispatch_platform_key_input(
             &mut rt,
             &PlatformKey::Character("z".into()),
@@ -2526,16 +2526,11 @@ mod tests {
                 .map(TextEditState::text),
             Some("")
         );
-        let ctrl_shift = AppModifiers {
-            ctrl: true,
-            shift: true,
-            ..AppModifiers::default()
-        };
         let _ = dispatch_platform_key_input(
             &mut rt,
-            &PlatformKey::Character("Z".into()),
+            &PlatformKey::Character("y".into()),
             true,
-            ctrl_shift,
+            ctrl,
             false,
         );
         assert_eq!(

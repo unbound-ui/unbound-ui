@@ -1041,3 +1041,685 @@ fn navigation_view_emits_landmark_roving_focus_tree_and_coexists_with_selected_a
         "pointer-only focus on NavigationView must not emit keyboard focus visual"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1713 [3/5]: NavigationView 拖拽排序、分组/分隔线、右键菜单与键盘重排契约
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reorder_defaults_persist_key_escape_hatches_and_zero_static_intrusion() {
+    use unbound_widgets::navigation_view::{
+        DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, NavigationViewReorderPersistence,
+    };
+
+    let rect = Rect::new(0.0, 0.0, 1200.0, 720.0);
+    let desc_default = sample_desc(rect, NavigationViewPaneDisplayMode::Left);
+
+    // 默认开启排序并内置确定性持久化键。
+    assert!(desc_default.allow_reorder);
+    assert_eq!(
+        desc_default.reorder_persist_key().map(|k| k.as_str()),
+        Some(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY)
+    );
+    assert_eq!(
+        desc_default
+            .footer_reorder_persist_key()
+            .map(|k| k.as_str().to_owned()),
+        Some(format!(
+            "{DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY}/footer"
+        ))
+    );
+
+    // 前缀、显式覆写、Session/Ephemeral 逃生舱与显式关闭。
+    let prefixed = desc_default.clone().with_reorder_persist_prefix("settings");
+    assert_eq!(
+        prefixed.reorder_persist_key().map(|k| k.as_str()),
+        Some("settings/nav/main/layout")
+    );
+    let custom = desc_default.clone().with_reorder_persist_key("app/nav");
+    assert_eq!(
+        custom.reorder_persist_key().map(|k| k.as_str()),
+        Some("app/nav")
+    );
+    let session_only = desc_default
+        .clone()
+        .with_reorder_persistence(NavigationViewReorderPersistence::Session);
+    assert_eq!(session_only.reorder_persist_key(), None);
+    let ephemeral = desc_default
+        .clone()
+        .with_reorder_persistence(NavigationViewReorderPersistence::Ephemeral);
+    assert_eq!(ephemeral.reorder_persist_key(), None);
+
+    // 静态默认态零视觉侵入：allow_reorder = true 与 false 的静止图元计数必须完全一致。
+    let desc_disabled = desc_default.clone().with_allow_reorder(false);
+    let mut state_on = NavigationViewState::from_desc(&desc_default);
+    state_on.set_animations_enabled(false, &desc_default);
+    let mut state_off = NavigationViewState::from_desc(&desc_disabled);
+    state_off.set_animations_enabled(false, &desc_disabled);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+    let out_on = emit_navigation_view(
+        10,
+        &desc_default,
+        ControlState::default(),
+        &state_on,
+        &mut ctx,
+    );
+    let out_off = emit_navigation_view(
+        10,
+        &desc_disabled,
+        ControlState::default(),
+        &state_off,
+        &mut ctx,
+    );
+    assert_eq!(
+        out_on.output.primitives.len(),
+        out_off.output.primitives.len(),
+        "default allow_reorder=true must add zero extra static primitives"
+    );
+}
+
+#[test]
+fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
+    use unbound_widgets::reorder::DragPhase;
+
+    let menu = vec![
+        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_id("home")),
+        NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files").with_id("files")),
+        NavigationViewMenuItem::item(NavigationViewItem::new(3, "Logs").with_id("logs")),
+    ];
+    let desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), menu)
+        .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+        .selected_item(Some(1));
+    let mut state = NavigationViewState::from_desc(&desc);
+    state.set_animations_enabled(false, &desc);
+    let _ = state.drain_events();
+    let layout = desc.compute_layout(&state);
+
+    let row1 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("row1")
+        .rect;
+    let row2 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(2))
+        .expect("row2")
+        .rect;
+    let row3 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(3))
+        .expect("row3")
+        .rect;
+
+    // 1. 按下进入 Pending，位移 < 4dp 松手应正常触发 ItemInvoked / SelectionChanged。
+    assert!(state.handle_pointer_down(&desc, &layout, row2.center()));
+    assert_eq!(state.drag_session.phase(), DragPhase::Pending);
+    assert!(
+        state.drain_events().is_empty(),
+        "pointer_down with allow_reorder=true must defer activation"
+    );
+    let tiny_move = Vec2::new(row2.center().x + 2.0, row2.center().y + 1.5);
+    assert!(!state.handle_pointer_drag(&desc, &layout, tiny_move));
+    assert_eq!(state.drag_session.phase(), DragPhase::Pending);
+    assert!(state.handle_pointer_up_with_desc(&desc, &layout, tiny_move));
+    assert_eq!(state.selected_item_id, Some(2));
+    let click_events = state.drain_events();
+    assert!(
+        click_events
+            .iter()
+            .any(|ev| matches!(ev, NavigationViewEvent::ItemInvoked { item_id: 2, .. }))
+    );
+    assert!(!state.is_reorder_dirty());
+    assert_eq!(state.reorder_revision(), 0);
+
+    // 2. 位移 >= 4dp 进入 Preview，绘制插入线与 Ghost 预览，且按 Esc 完整回滚零脏标。
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+    let idle_prims = emit_navigation_view(20, &desc, ControlState::default(), &state, &mut ctx)
+        .output
+        .primitives
+        .len();
+
+    assert!(state.handle_pointer_down(&desc, &layout, row1.center()));
+    let drop_after_row3 = Vec2::new(row3.center().x, row3.max().y - 2.0);
+    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3));
+    assert_eq!(state.drag_session.phase(), DragPhase::Dragging);
+    assert_eq!(
+        state.selected_item_id,
+        Some(2),
+        "entering drag Preview must not trigger premature page switch"
+    );
+    let preview_prims = emit_navigation_view(20, &desc, ControlState::default(), &state, &mut ctx)
+        .output
+        .primitives
+        .len();
+    assert!(
+        preview_prims > idle_prims,
+        "drag Preview must emit insertion line and ghost preview primitives"
+    );
+
+    // Esc 中止拖拽：零脏标、版本号不变、顺序不变。
+    assert!(state.handle_key_down(&desc, &layout, KeyChord::named("Escape")));
+    assert_eq!(state.drag_session.phase(), DragPhase::Idle);
+    assert!(!state.is_reorder_dirty());
+    assert_eq!(state.reorder_revision(), 0);
+
+    // 3. 完整拖拽释放提交排序：顺序变为 [2, 3, 1]，置脏并递增版本号。
+    assert!(state.handle_pointer_down(&desc, &layout, row1.center()));
+    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3));
+    assert!(state.handle_pointer_up_with_desc(&desc, &layout, drop_after_row3));
+    assert!(state.is_reorder_dirty());
+    assert_eq!(state.reorder_revision(), 1);
+    let next_layout = desc.compute_layout(&state);
+    let order: Vec<u64> = next_layout
+        .rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            )
+        })
+        .filter_map(|r| r.item_id())
+        .collect();
+    assert_eq!(order, vec![2, 3, 1]);
+}
+
+#[test]
+fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
+    use unbound_widgets::reorder::DragPhase;
+
+    let make_desc = |mode: NavigationViewPaneDisplayMode| {
+        NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 1200.0, 720.0),
+            vec![
+                NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_id("home")),
+                NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files").with_id("files")),
+                NavigationViewMenuItem::item(NavigationViewItem::new(3, "Logs").with_id("logs")),
+            ],
+        )
+        .pane_display_mode(mode)
+        .footer_menu_items(vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(90, "Account").with_id("acct")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(91, "Help").with_id("help")),
+        ])
+        .is_settings_visible(true)
+        .selected_item(Some(1))
+    };
+
+    // 1. Left 展开态：内置 Settings 不可拖；底栏仅底栏内部互换；主区与底栏严格隔离。
+    let desc_left = make_desc(NavigationViewPaneDisplayMode::Left);
+    let mut state = NavigationViewState::from_desc(&desc_left);
+    state.set_animations_enabled(false, &desc_left);
+    let layout = desc_left.compute_layout(&state);
+
+    let settings_rect = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(NAVIGATION_VIEW_SETTINGS_ID))
+        .expect("settings row")
+        .rect;
+    assert!(state.handle_pointer_down(&desc_left, &layout, settings_rect.center()));
+    assert_eq!(
+        state.drag_session.phase(),
+        DragPhase::Idle,
+        "built-in Settings item must be locked and never enter drag"
+    );
+    assert_eq!(state.selected_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
+
+    // 底栏两项内部互换（90 拖到 91 下方）。
+    let f90 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(90))
+        .expect("f90")
+        .rect;
+    let f91 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(91))
+        .expect("f91")
+        .rect;
+    assert!(state.handle_pointer_down(&desc_left, &layout, f90.center()));
+    let f91_bottom = Vec2::new(f91.center().x, f91.max().y - 2.0);
+    assert!(state.handle_pointer_drag(&desc_left, &layout, f91_bottom));
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout, f91_bottom));
+    let after_footer = desc_left.compute_layout(&state);
+    let footer_ids: Vec<u64> = after_footer
+        .rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::FooterItem { .. }
+            )
+        })
+        .filter_map(|r| r.item_id())
+        .collect();
+    assert_eq!(footer_ids, vec![91, 90]);
+
+    // 跨区隔离：将主区第 1 项拖到底栏位置松手，绝不混入底栏且不产生脏提交。
+    let _ = state.take_reorder_dirty();
+    let rev_before = state.reorder_revision();
+    let r1 = after_footer
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("r1")
+        .rect;
+    assert!(state.handle_pointer_down(&desc_left, &after_footer, r1.center()));
+    let _ = state.handle_pointer_drag(&desc_left, &after_footer, f91.center());
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &after_footer, f91.center()));
+    assert!(!state.is_reorder_dirty());
+    assert_eq!(state.reorder_revision(), rev_before);
+
+    // Left 展开态支持 25%-50%-25% 落点：将第 2 项拖入用户分组中央 50% 区域。
+    let group_id = state
+        .create_user_group(&desc_left, Some("Favorites"), None)
+        .expect("group id");
+    let _ = state.commit_inline_rename(&desc_left);
+    let layout_grp = desc_left.compute_layout(&state);
+    let grp_rect = layout_grp
+        .rows
+        .iter()
+        .find(|r| r.reorder_key.as_deref() == Some(group_id.as_str()))
+        .expect("user group row")
+        .rect;
+    let r2 = layout_grp
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(2))
+        .expect("r2")
+        .rect;
+    assert!(state.handle_pointer_down(&desc_left, &layout_grp, r2.center()));
+    assert!(state.handle_pointer_drag(&desc_left, &layout_grp, grp_rect.center()));
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout_grp, grp_rect.center()));
+    let overlay = state.export_reorder_overlay(&desc_left).expect("overlay");
+    let has_child = overlay.nodes.iter().any(|n| {
+        matches!(
+            n,
+            unbound_widgets::reorder::ReorderNode::UserGroup { id, children, .. }
+            if id == &group_id && children.iter().any(|c| matches!(c, unbound_widgets::reorder::ReorderNode::ItemRef(cid) if cid == "files"))
+        )
+    });
+    assert!(
+        has_child,
+        "dropping onto middle 50% of user group must place item inside group"
+    );
+
+    // 2. Top 模式：水平主区排序（第 1 项拖到第 3 项右边缘）。
+    let desc_top = make_desc(NavigationViewPaneDisplayMode::Top);
+    let mut state_top = NavigationViewState::from_desc(&desc_top);
+    state_top.set_animations_enabled(false, &desc_top);
+    let layout_top = desc_top.compute_layout(&state_top);
+    let t1 = layout_top
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("t1")
+        .rect;
+    let t3 = layout_top
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(3))
+        .expect("t3")
+        .rect;
+    assert!(state_top.handle_pointer_down(&desc_top, &layout_top, t1.center()));
+    let t3_right = Vec2::new(t3.max().x - 2.0, t3.center().y);
+    assert!(state_top.handle_pointer_drag(&desc_top, &layout_top, t3_right));
+    assert!(state_top.handle_pointer_up_with_desc(&desc_top, &layout_top, t3_right));
+    let top_after = desc_top.compute_layout(&state_top);
+    let top_order: Vec<u64> = top_after
+        .rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            )
+        })
+        .filter_map(|r| r.item_id())
+        .collect();
+    assert_eq!(top_order, vec![2, 3, 1]);
+
+    // 3. LeftCompact 模式：仅同级排序（不渲染分组头，可交换主项顺序）。
+    let desc_compact = make_desc(NavigationViewPaneDisplayMode::LeftCompact);
+    let mut state_compact = NavigationViewState::from_desc(&desc_compact);
+    state_compact.set_animations_enabled(false, &desc_compact);
+    let layout_compact = desc_compact.compute_layout(&state_compact);
+    let c1 = layout_compact
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("c1")
+        .rect;
+    let c3 = layout_compact
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(3))
+        .expect("c3")
+        .rect;
+    assert!(state_compact.handle_pointer_down(&desc_compact, &layout_compact, c1.center()));
+    let c3_bottom = Vec2::new(c3.center().x, c3.max().y - 2.0);
+    assert!(state_compact.handle_pointer_drag(&desc_compact, &layout_compact, c3_bottom));
+    assert!(state_compact.handle_pointer_up_with_desc(&desc_compact, &layout_compact, c3_bottom));
+    let compact_after = desc_compact.compute_layout(&state_compact);
+    let compact_order: Vec<u64> = compact_after
+        .rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            )
+        })
+        .filter_map(|r| r.item_id())
+        .collect();
+    assert_eq!(compact_order, vec![2, 3, 1]);
+}
+
+#[test]
+fn reorder_context_menu_inline_rename_ungroup_separator_and_reset() {
+    use unbound_widgets::reorder::{ReorderMenuAction, ReorderMenuLabels};
+    use unbound_widgets::text_input::TextInputEvent;
+
+    let custom_labels = ReorderMenuLabels {
+        move_into_new_group: "Move into Custom Group".to_owned(),
+        ..ReorderMenuLabels::default()
+    };
+    let desc = NavigationViewDesc::new(
+        Rect::new(0.0, 0.0, 1200.0, 720.0),
+        vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_id("home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files").with_id("files")),
+        ],
+    )
+    .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+    .with_reorder_menu_labels(custom_labels);
+    let mut state = NavigationViewState::from_desc(&desc);
+    state.set_animations_enabled(false, &desc);
+    let layout = desc.compute_layout(&state);
+
+    // 1. 右键打开上下文菜单并验证 i18n 文案注入。
+    let r1 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("r1")
+        .rect;
+    assert!(state.handle_context_menu(&desc, &layout, r1.center()));
+    let menu = state.context_menu.as_ref().expect("context menu open");
+    assert!(
+        menu.entries
+            .iter()
+            .any(|e| e.action == ReorderMenuAction::MoveIntoNewGroup
+                && e.label == "Move into Custom Group")
+    );
+
+    // 2. 执行创建折叠分组 -> 自动进入零模态内联重命名，输入新名称按 Enter 提交。
+    assert!(state.execute_reorder_menu_action(
+        &desc,
+        ReorderMenuAction::MoveIntoNewGroup,
+        Some("home")
+    ));
+    assert!(state.context_menu.is_none());
+    let rename_group_id = state
+        .inline_rename
+        .as_ref()
+        .expect("inline rename must start after creating group")
+        .group_id
+        .clone();
+    let _ = state.reduce_inline_rename_text(TextInputEvent::Insert("Pinned".to_owned()));
+    assert!(state.handle_key_down(&desc, &layout, KeyChord::named("Enter")));
+    assert!(state.inline_rename.is_none());
+    assert!(state.is_reorder_dirty());
+
+    // 3. 插入与删除用户分隔线。
+    let sep_id = state
+        .insert_user_separator_adjacent(&desc, "files", false)
+        .expect("adjacent separator id");
+    let layout_with_sep = desc.compute_layout(&state);
+    assert!(
+        layout_with_sep
+            .rows
+            .iter()
+            .any(|r| r.is_user_separator && r.reorder_key.as_deref() == Some(sep_id.as_str()))
+    );
+    assert!(state.delete_user_separator(&desc, &sep_id));
+
+    // 4. 解散分组：子项安全退回父级零丢失。
+    let group2 = state
+        .create_user_group(&desc, Some("Temp"), None)
+        .expect("group2");
+    let _ = state.commit_inline_rename(&desc);
+    assert!(state.ungroup_user_group(&desc, &group2));
+    assert!(state.ungroup_user_group(&desc, &rename_group_id));
+    let layout_after_ungroup = desc.compute_layout(&state);
+    let ids: Vec<u64> = layout_after_ungroup
+        .rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            )
+        })
+        .filter_map(|r| r.item_id())
+        .collect();
+    assert_eq!(ids, vec![1, 2]);
+
+    // 5. 重置为默认顺序：清空覆盖层并置脏。
+    let _ = state.take_reorder_dirty();
+    assert!(state.reset_reorder_to_default(&desc));
+    assert!(state.is_reorder_dirty());
+    assert!(state.export_reorder_overlay(&desc).is_none());
+}
+
+#[test]
+fn reorder_keyboard_commands_focus_context_and_reconciliation() {
+    use unbound_input::commands::builtin_contexts;
+    use unbound_input::{CommandId, FocusId, builtin_commands};
+    use unbound_widgets::navigation_view::navigation_view_row_node;
+
+    let owner = 500;
+    let desc = NavigationViewDesc::new(
+        Rect::new(0.0, 0.0, 1200.0, 720.0),
+        vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_id("home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Files").with_id("files")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(3, "Logs").with_id("logs")),
+        ],
+    )
+    .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+    .is_settings_visible(true)
+    .selected_item(Some(1));
+    let mut state = NavigationViewState::from_desc(&desc);
+    state.set_animations_enabled(false, &desc);
+
+    // 1. FocusNode 上下文校验：可排序条目挂 REORDERABLE_ITEM，内置 Settings 不挂。
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+    let out = emit_navigation_view(owner, &desc, ControlState::default(), &state, &mut ctx);
+    let mut collector = unbound_widgets::SceneCollector::new(1);
+    collector.push(owner, out.output);
+    let tree = collector.focus_tree();
+    let node1 = tree
+        .node(FocusId::new(navigation_view_row_node(owner, 1)))
+        .expect("node 1");
+    assert_eq!(
+        node1.shortcut_context,
+        Some(builtin_contexts::REORDERABLE_ITEM)
+    );
+    let settings_node = tree
+        .node(FocusId::new(navigation_view_row_node(
+            owner,
+            NAVIGATION_VIEW_SETTINGS_ID,
+        )))
+        .expect("settings node");
+    assert_eq!(settings_node.shortcut_context, Some(builtin_contexts::LIST));
+
+    // 2. 键盘命令重排：聚焦 item 1，下移 -> 置底 -> 上移 -> 置顶，焦点始终跟随 item 1。
+    state.focused_item_id = Some(1);
+    let layout = desc.compute_layout(&state);
+    assert!(state.handle_reorder_command(
+        &desc,
+        &layout,
+        &CommandId::new(builtin_commands::REORDER_MOVE_DOWN)
+    ));
+    assert_eq!(state.focused_item_id, Some(1));
+    assert!(state.is_reorder_dirty());
+    let l1 = desc.compute_layout(&state);
+    assert_eq!(
+        l1.rows
+            .iter()
+            .filter(|r| matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            ))
+            .filter_map(|r| r.item_id())
+            .collect::<Vec<_>>(),
+        vec![2, 1, 3]
+    );
+
+    assert!(state.handle_reorder_command(
+        &desc,
+        &l1,
+        &CommandId::new(builtin_commands::REORDER_MOVE_BOTTOM)
+    ));
+    assert_eq!(state.focused_item_id, Some(1));
+    let l2 = desc.compute_layout(&state);
+    assert_eq!(
+        l2.rows
+            .iter()
+            .filter(|r| matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            ))
+            .filter_map(|r| r.item_id())
+            .collect::<Vec<_>>(),
+        vec![2, 3, 1]
+    );
+
+    assert!(state.handle_reorder_command(
+        &desc,
+        &l2,
+        &CommandId::new(builtin_commands::REORDER_MOVE_TOP)
+    ));
+    assert_eq!(state.focused_item_id, Some(1));
+    let l3 = desc.compute_layout(&state);
+    assert_eq!(
+        l3.rows
+            .iter()
+            .filter(|r| matches!(
+                r.kind,
+                unbound_widgets::navigation_view::NavigationViewRowKind::Item { .. }
+            ))
+            .filter_map(|r| r.item_id())
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[test]
+fn reorder_edge_auto_scroll_and_lossless_hydrate_export() {
+    use unbound_widgets::reorder::{ReorderLayoutOverlay, ReorderNode, UserGroupKind};
+
+    let items: Vec<_> = (1..=30)
+        .map(|i| {
+            NavigationViewMenuItem::item(
+                NavigationViewItem::new(i, format!("Item {i}")).with_id(format!("item-{i}")),
+            )
+        })
+        .collect();
+    let desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1000.0, 360.0), items)
+        .pane_display_mode(NavigationViewPaneDisplayMode::Left);
+    let mut state = NavigationViewState::from_desc(&desc);
+    state.set_animations_enabled(false, &desc);
+    let layout = desc.compute_layout(&state);
+    assert!(layout.menu_content_height > layout.menu_viewport_rect.size.y + 100.0);
+
+    // 1. 拖拽至底边缘 24dp 热点区并 tick，scroll_offset 必须增长。
+    let r1 = layout
+        .rows
+        .iter()
+        .find(|r| r.item_id() == Some(1))
+        .expect("r1")
+        .rect;
+    assert!(state.handle_pointer_down(&desc, &layout, r1.center()));
+    let bottom_hotspot = Vec2::new(
+        layout.menu_viewport_rect.center().x,
+        layout.menu_viewport_rect.max().y - 6.0,
+    );
+    assert!(state.handle_pointer_drag(&desc, &layout, bottom_hotspot));
+    assert!(state.tick(0.2, &desc));
+    assert!(
+        state.scroll_offset > 0.0,
+        "dragging in bottom 24dp edge hotspot must advance scroll_offset"
+    );
+    let _ = state.handle_key_down(&desc, &layout, KeyChord::named("Escape"));
+
+    // 2. 无损水合与导出：含未知插件孤立项 + 超深嵌套（> 2 层）的覆盖层水合时自动拍平且绝不置脏。
+    let mut raw = ReorderLayoutOverlay::new();
+    raw.nodes
+        .push(ReorderNode::ItemRef("uninstalled-plugin".to_owned()));
+    raw.nodes.push(ReorderNode::UserGroup {
+        id: "g1".to_owned(),
+        title: "Level 1".to_owned(),
+        kind: UserGroupKind::Collapsible,
+        collapsed: false,
+        children: vec![ReorderNode::UserGroup {
+            id: "g2".to_owned(),
+            title: "Level 2".to_owned(),
+            kind: UserGroupKind::Collapsible,
+            collapsed: false,
+            children: vec![ReorderNode::UserGroup {
+                id: "g3".to_owned(),
+                title: "Illegal Level 3".to_owned(),
+                kind: UserGroupKind::Collapsible,
+                collapsed: false,
+                children: vec![ReorderNode::ItemRef("item-5".to_owned())],
+            }],
+        }],
+    });
+
+    state.hydrate_reorder_overlay(&desc, &raw);
+    assert!(!state.is_reorder_dirty());
+    assert_eq!(state.reorder_revision(), 0);
+    let exported = state
+        .export_reorder_overlay(&desc)
+        .expect("exported overlay");
+    // 孤立引用必须原样保留。
+    assert!(
+        exported
+            .nodes
+            .iter()
+            .any(|n| matches!(n, ReorderNode::ItemRef(id) if id == "uninstalled-plugin")),
+        "orphan item ref from uninstalled plugin must be preserved losslessly"
+    );
+}

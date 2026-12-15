@@ -47,6 +47,7 @@ fn main() {
         "path_picker",
         "primitive",
         "procedural_grid",
+        "reorder",
         "search_box",
         "shell",
         "slot_fixture",

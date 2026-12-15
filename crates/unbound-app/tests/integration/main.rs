@@ -76,6 +76,7 @@ mod pointer_shortcut_and_tab_middle_close;
 mod post_layout_and_bc7_readiness;
 mod read_only_input;
 mod render_debugger_e2e_1496;
+mod reorder_persistence;
 mod reorderable_list;
 mod router_navigation;
 mod runtime_headless;

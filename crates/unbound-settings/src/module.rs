@@ -9,6 +9,10 @@
 use serde::{Deserialize, Serialize};
 use unbound_icons::{FluentColorIcon, FluentIcon};
 use unbound_widgets::WidgetIcon;
+use unbound_widgets::reorder::{
+    LinearOrderOverlay, LinearReconciledNode, ReconciledNode, ReorderLayoutOverlay, SanitizeConfig,
+    SourceItem, UserGroupKind, reconcile_hierarchical, reconcile_linear,
+};
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
@@ -479,6 +483,22 @@ pub enum SidebarEntry {
     },
     /// 分区 1px 分隔线（纯视觉非交互节点，自动折叠空区并剔除首尾及连续孤儿线）。
     Separator,
+    /// 用户自定义 1px 分隔线（键位于 `user_sep:{n}` 命名空间，支持右键删除与重排）。
+    UserSeparator {
+        /// 单调递增的用户分隔线稳定键。
+        id: String,
+    },
+    /// 单层用户可折叠分组（硬限 1 层，禁止组内再建组；支持折叠展开、内联重命名与无损解散）。
+    CollapsibleGroup {
+        /// 单调递增的用户分组稳定键（`user_grp:{n}`）。
+        id: String,
+        /// 已清洗的分组标题。
+        title: String,
+        /// 当前是否处于折叠态。
+        collapsed: bool,
+        /// 组内有序投影子条目（仅包含模块项或用户分隔线）。
+        children: Vec<SidebarEntry>,
+    },
     /// 可交互的设置模块导航项。
     Item {
         /// 指向 [`SettingsRegistry::modules`] 的真实下标（用于动作编解码）。
@@ -504,6 +524,30 @@ pub struct SidebarProjection {
     pub entries: Vec<SidebarEntry>,
     /// 固定底栏投影项（硬限 ≤ 2 项；空时不占高度也不绘制顶部分隔线）。
     pub footer_items: Vec<SidebarFooterItem>,
+}
+
+impl SidebarProjection {
+    /// 按展示顺序扁平收集主滚动区内全部设置模块项（含单层可折叠分组内的模块项）。
+    #[must_use]
+    pub fn flatten_main_items(&self) -> Vec<(usize, SettingsModuleId)> {
+        fn collect(entries: &[SidebarEntry], out: &mut Vec<(usize, SettingsModuleId)>) {
+            for entry in entries {
+                match entry {
+                    SidebarEntry::Item {
+                        module_index,
+                        module_id,
+                    } => out.push((*module_index, module_id.clone())),
+                    SidebarEntry::CollapsibleGroup { children, .. } => collect(children, out),
+                    SidebarEntry::Header { .. }
+                    | SidebarEntry::Separator
+                    | SidebarEntry::UserSeparator { .. } => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(&self.entries, &mut out);
+        out
+    }
 }
 
 /// 模块化设置系统核心注册表与统筹管理器。
@@ -874,6 +918,183 @@ impl SettingsRegistry {
             }
             has_prev_zone = true;
         }
+
+        SidebarProjection {
+            entries,
+            footer_items,
+        }
+    }
+
+    /// 按 ADR-0079 三段式默认顺序生成主滚动区的初始 [`ReorderLayoutOverlay`]（不含固定底栏项）。
+    #[must_use]
+    pub fn default_sidebar_overlay(&self) -> ReorderLayoutOverlay {
+        let mut exp = Vec::new();
+        let mut app = Vec::new();
+        let mut sys = Vec::new();
+        let mut footer_count = 0usize;
+
+        for module in &self.modules {
+            if self.footer_order.contains(&module.id)
+                && footer_count < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
+            {
+                footer_count = footer_count.saturating_add(1);
+                continue;
+            }
+            let key = module.id.id_str().to_owned();
+            match self.effective_zone_for(&module.id) {
+                SettingsSidebarZone::Experience => exp.push(key),
+                SettingsSidebarZone::App => app.push(key),
+                SettingsSidebarZone::System => sys.push(key),
+            }
+        }
+
+        exp.extend(app);
+        exp.extend(sys);
+        ReorderLayoutOverlay::from_item_ids(exp)
+    }
+
+    /// 按默认顺序生成固定底栏（硬限 `<= 2` 项）的初始 [`LinearOrderOverlay`]。
+    #[must_use]
+    pub fn default_footer_overlay(&self) -> LinearOrderOverlay {
+        let mut ids = Vec::new();
+        for module in &self.modules {
+            if self.footer_order.contains(&module.id)
+                && ids.len() < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
+            {
+                ids.push(module.id.id_str().to_owned());
+            }
+        }
+        LinearOrderOverlay::from_item_ids(ids)
+    }
+
+    /// 叠加用户布局覆盖层的单源侧栏投影器（ADR-0079 + ADR-0125 双层契约）。
+    ///
+    /// - 当 `main_overlay` 为 `None` 时，完全沿用 [`Self::project_sidebar`] 的 ADR-0079 三段式默认投影；
+    /// - 当 `main_overlay` 为 `Some` 时，通过 [`reconcile_hierarchical`] 以
+    ///   [`SanitizeConfig::settings_sidebar`]（硬限 1 层可折叠分组）对主滚动区全部模块执行跨区无损调和；
+    /// - 固定底栏 `footer_items` 独立于主滚动区，仅在 `footer_overlay` 存在时按 [`reconcile_linear`]
+    ///   执行底栏内部互换，严禁与主滚动区混排。
+    #[must_use]
+    pub fn project_sidebar_with_overlay(
+        &self,
+        locale: Locale,
+        main_overlay: Option<&ReorderLayoutOverlay>,
+        footer_overlay: Option<&LinearOrderOverlay>,
+        fallback_group_title: &str,
+    ) -> SidebarProjection {
+        let baseline = self.project_sidebar(locale);
+
+        let entries = if let Some(overlay) = main_overlay {
+            let mut module_lookup: std::collections::HashMap<
+                &str,
+                (usize, &SettingsModuleDescriptor),
+            > = std::collections::HashMap::new();
+            let mut source_items = Vec::new();
+            let mut exp = Vec::new();
+            let mut app = Vec::new();
+            let mut sys = Vec::new();
+            let mut footer_count = 0usize;
+
+            for (idx, module) in self.modules.iter().enumerate() {
+                if self.footer_order.contains(&module.id)
+                    && footer_count < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
+                {
+                    footer_count = footer_count.saturating_add(1);
+                    continue;
+                }
+                module_lookup.insert(module.id.id_str(), (idx, module));
+                match self.effective_zone_for(&module.id) {
+                    SettingsSidebarZone::Experience => exp.push(module.id.id_str()),
+                    SettingsSidebarZone::App => app.push(module.id.id_str()),
+                    SettingsSidebarZone::System => sys.push(module.id.id_str()),
+                }
+            }
+            for id in exp.into_iter().chain(app).chain(sys) {
+                source_items.push(SourceItem::new(id));
+            }
+
+            let config =
+                SanitizeConfig::settings_sidebar().with_fallback_group_title(fallback_group_title);
+            let reconciled = reconcile_hierarchical(&source_items, overlay, &config);
+
+            fn map_reconciled_nodes(
+                nodes: Vec<ReconciledNode>,
+                lookup: &std::collections::HashMap<&str, (usize, &SettingsModuleDescriptor)>,
+                out: &mut Vec<SidebarEntry>,
+            ) {
+                for node in nodes {
+                    match node {
+                        ReconciledNode::Item(id) => {
+                            if let Some(&(module_index, desc)) = lookup.get(id.as_str()) {
+                                out.push(SidebarEntry::Item {
+                                    module_index,
+                                    module_id: desc.id.clone(),
+                                });
+                            }
+                        }
+                        ReconciledNode::UserSeparator { id } => {
+                            out.push(SidebarEntry::UserSeparator { id });
+                        }
+                        ReconciledNode::UserGroup {
+                            id,
+                            title,
+                            kind,
+                            collapsed,
+                            children,
+                        } => match kind {
+                            UserGroupKind::SectionHeader => {
+                                out.push(SidebarEntry::Header { title });
+                                map_reconciled_nodes(children, lookup, out);
+                            }
+                            UserGroupKind::Collapsible => {
+                                let mut mapped_children = Vec::with_capacity(children.len());
+                                map_reconciled_nodes(children, lookup, &mut mapped_children);
+                                out.push(SidebarEntry::CollapsibleGroup {
+                                    id,
+                                    title,
+                                    collapsed,
+                                    children: mapped_children,
+                                });
+                            }
+                        },
+                    }
+                }
+            }
+
+            let mut projected_entries = Vec::with_capacity(reconciled.projected.len());
+            map_reconciled_nodes(reconciled.projected, &module_lookup, &mut projected_entries);
+            projected_entries
+        } else {
+            baseline.entries
+        };
+
+        let footer_items = if let Some(f_overlay) = footer_overlay {
+            if baseline.footer_items.is_empty() {
+                Vec::new()
+            } else {
+                let mut footer_lookup: std::collections::HashMap<&str, &SidebarFooterItem> =
+                    std::collections::HashMap::with_capacity(baseline.footer_items.len());
+                let mut source_ids = Vec::with_capacity(baseline.footer_items.len());
+                for item in &baseline.footer_items {
+                    footer_lookup.insert(item.module_id.id_str(), item);
+                    source_ids.push(item.module_id.id_str().to_owned());
+                }
+                let reconciled = reconcile_linear(&source_ids, f_overlay, 0);
+                reconciled
+                    .projected
+                    .into_iter()
+                    .filter_map(|node| match node {
+                        LinearReconciledNode::Item(id) => {
+                            footer_lookup.get(id.as_str()).cloned().cloned()
+                        }
+                        LinearReconciledNode::UserSeparator { .. } => None,
+                    })
+                    .take(SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS)
+                    .collect()
+            }
+        } else {
+            baseline.footer_items
+        };
 
         SidebarProjection {
             entries,

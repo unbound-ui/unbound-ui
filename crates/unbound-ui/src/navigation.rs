@@ -3,13 +3,15 @@
 //! 面向外部桌面应用提供开箱即用的 Win11 Fluent 左侧透明云母导航轨 + 右侧圆角内容卡片壳层：
 //! - 自动托管 `NavigationViewDesc` 与 `NavigationViewState`；
 //! - 自动随视口尺寸同步布局，输出右侧内容区矩形（`content_rect` / `content_inner_rect`）；
-//! - 一键路由指针悬停、点击命中与 [`UiCanvas`] 绘制。
+//! - 一键路由指针悬停、点击/拖拽排序、右键上下文菜单、键盘重排与 [`UiCanvas`] 绘制；
+//! - 内置 [`PersistedUiStateSnapshot`] 布局快照导入/导出桥接。
 
 use std::time::Instant;
 
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
+pub use unbound_app::prelude::{CommandId, KeyChord};
 pub use unbound_app::{
     CategoryMotionPolicy, ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
@@ -18,17 +20,24 @@ pub use unbound_app::{
     LoadingScopeState, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, MotionCategory,
     MotionPolicy, MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, NavigationAxis,
     NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
-    SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, ScopedFreeze, SkeletonBlockSpec,
-    SkeletonBoxWidget, SkeletonDesc, SkeletonPreset, SkeletonPresetWidget, SkeletonState,
-    SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode, infer_horizontal_transition,
-    infer_navigation_transition, infer_vertical_transition,
+    PersistedUiStateSnapshot, SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, ScopedFreeze,
+    SkeletonBlockSpec, SkeletonBoxWidget, SkeletonDesc, SkeletonPreset, SkeletonPresetWidget,
+    SkeletonState, SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode,
+    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
+pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::navigation_view::{
-    NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
-    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
-    NavigationViewItemHeader, NavigationViewItemSeparator, NavigationViewLayout,
-    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState,
-    emit_navigation_view,
+    DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, NAVIGATION_VIEW_SETTINGS_ID,
+    NavigationViewBackButtonVisible, NavigationViewContextMenuState, NavigationViewDesc,
+    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon,
+    NavigationViewInlineRenameState, NavigationViewItem, NavigationViewItemHeader,
+    NavigationViewItemSeparator, NavigationViewLayout, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewReorderPersistence, NavigationViewReorderZone,
+    NavigationViewState, emit_navigation_view,
+};
+pub use unbound_widgets::reorder::{
+    LinearOrderOverlay, PersistedReorderLayout, ReorderLayoutOverlay, ReorderMenuAction,
+    ReorderMenuLabels, ReorderMoveDirection,
 };
 
 use crate::canvas::UiCanvas;
@@ -36,7 +45,7 @@ use crate::canvas::UiCanvas;
 /// 默认导航壳层保留节点 ID。
 const DEFAULT_NAV_SHELL_NODE_ID: u64 = 0x4E41_5653_0001;
 
-/// 开箱即用的高层导航壳层封装，托管布局、云母透明导航轨与点击/悬停路由。
+/// 开箱即用的高层导航壳层封装，托管布局、云母透明导航轨与点击/拖拽/悬停路由。
 #[derive(Clone, Debug)]
 pub struct NavigationShell {
     desc: NavigationViewDesc,
@@ -112,9 +121,48 @@ impl NavigationShell {
         self.desc.selected_item_id = Some(item_id);
         self.state
             .select_item(Some(item_id), item_id == NAVIGATION_VIEW_SETTINGS_ID);
+        let _ = self.state.drain_events();
         self.page_transition = PageTransitionState::new(item_id)
             .with_mode(self.page_transition.mode())
             .with_policy(self.motion_policy);
+        self
+    }
+
+    /// 显式开关导航项拖拽与键盘重排能力（默认 `true`）。
+    #[must_use]
+    pub fn with_allow_reorder(mut self, allow: bool) -> Self {
+        self.desc = self.desc.with_allow_reorder(allow);
+        self
+    }
+
+    /// 覆写排序持久化键（默认 `"nav/main/layout"`）。
+    #[must_use]
+    pub fn with_reorder_persist_key(mut self, key: impl Into<PersistKey>) -> Self {
+        self.desc = self.desc.with_reorder_persist_key(key);
+        self
+    }
+
+    /// 为多导航实例追加排序持久化键前缀（例如 `"settings"` 生成 `"settings/nav/main/layout"`）。
+    #[must_use]
+    pub fn with_reorder_persist_prefix(mut self, prefix: &str) -> Self {
+        self.desc = self.desc.with_reorder_persist_prefix(prefix);
+        self
+    }
+
+    /// 设置排序持久化策略（`Persistent` / `Session` / `Ephemeral`）。
+    #[must_use]
+    pub fn with_reorder_persistence(
+        mut self,
+        persistence: NavigationViewReorderPersistence,
+    ) -> Self {
+        self.desc = self.desc.with_reorder_persistence(persistence);
+        self
+    }
+
+    /// 注入右键重排菜单的本地化文案表。
+    #[must_use]
+    pub fn with_reorder_menu_labels(mut self, labels: ReorderMenuLabels) -> Self {
+        self.desc = self.desc.with_reorder_menu_labels(labels);
         self
     }
 
@@ -203,6 +251,80 @@ impl NavigationShell {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.state.is_animating() || self.page_transition.is_animating()
+    }
+
+    /// 当前是否存在尚未落盘的排序布局修改。
+    #[must_use]
+    pub const fn is_reorder_dirty(&self) -> bool {
+        self.state.is_reorder_dirty()
+    }
+
+    /// 读取并清除排序布局脏标。
+    pub fn take_reorder_dirty(&mut self) -> bool {
+        self.state.take_reorder_dirty()
+    }
+
+    /// 返回排序布局的单调递增版本号（仅由用户提交的排序变更递增）。
+    #[must_use]
+    pub const fn reorder_revision(&self) -> u64 {
+        self.state.reorder_revision()
+    }
+
+    /// 返回主菜单排序持久化键（`Session` / `Ephemeral` 逃生舱返回 `None`）。
+    #[must_use]
+    pub fn reorder_persist_key(&self) -> Option<&PersistKey> {
+        self.desc.reorder_persist_key()
+    }
+
+    /// 返回底栏排序持久化键（`Session` / `Ephemeral` 逃生舱返回 `None`）。
+    #[must_use]
+    pub fn footer_reorder_persist_key(&self) -> Option<PersistKey> {
+        self.desc.footer_reorder_persist_key()
+    }
+
+    /// 将当前导航排序覆盖层导出到 [`PersistedUiStateSnapshot`]（仅 `Persistent` 策略写入）。
+    pub fn export_to_snapshot(&self, snapshot: &mut PersistedUiStateSnapshot) {
+        if !self.desc.allow_reorder || !self.desc.reorder_persistence.is_persistent() {
+            return;
+        }
+        if let Some(key) = self.desc.reorder_persist_key() {
+            if let Some(overlay) = self.state.export_reorder_overlay(&self.desc) {
+                snapshot
+                    .reorder_layouts
+                    .insert(key.clone(), PersistedReorderLayout::Hierarchical(overlay));
+            } else {
+                snapshot.reorder_layouts.remove(key);
+            }
+        }
+        if let Some(footer_key) = self.desc.footer_reorder_persist_key() {
+            if let Some(overlay) = self.state.export_footer_reorder_overlay(&self.desc) {
+                snapshot
+                    .reorder_layouts
+                    .insert(footer_key, PersistedReorderLayout::Linear(overlay));
+            } else {
+                snapshot.reorder_layouts.remove(&footer_key);
+            }
+        }
+    }
+
+    /// 从 [`PersistedUiStateSnapshot`] 水合导航排序覆盖层（不置脏标、不递增版本号）。
+    pub fn hydrate_from_snapshot(&mut self, snapshot: &PersistedUiStateSnapshot) {
+        if !self.desc.reorder_persistence.is_persistent() {
+            return;
+        }
+        if let Some(key) = self.desc.reorder_persist_key()
+            && let Some(PersistedReorderLayout::Hierarchical(overlay)) =
+                snapshot.reorder_layouts.get(key)
+        {
+            self.state.hydrate_reorder_overlay(&self.desc, overlay);
+        }
+        if let Some(footer_key) = self.desc.footer_reorder_persist_key()
+            && let Some(PersistedReorderLayout::Linear(overlay)) =
+                snapshot.reorder_layouts.get(&footer_key)
+        {
+            self.state.hydrate_footer_reorder_overlay(overlay);
+        }
+        self.last_layout = self.desc.compute_layout(&self.state);
     }
 
     /// 最近一次布局求解得到的右侧/下方主内容区外壳矩形。
@@ -322,6 +444,70 @@ impl NavigationShell {
         changed
     }
 
+    /// 路由鼠标左键按下事件（开启排序时进入 `4dp` 拖拽待决态）。
+    pub fn on_pointer_down(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
+        let prev_selected = self.selected_id();
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
+        self.finish_navigation_events(prev_selected)
+    }
+
+    /// 路由鼠标左键按住移动事件，驱动 `4dp` 拖拽阈值与排序落点预览。
+    pub fn on_pointer_drag(&mut self, bounds: Rect, pos: Vec2) -> bool {
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let changed = self.state.handle_pointer_drag(&self.desc, &layout, pos);
+        self.last_layout = self.desc.compute_layout(&self.state);
+        changed
+    }
+
+    /// 路由鼠标左键抬起事件（短按 `< 4dp` 触发点击激活，拖拽 `>= 4dp` 提交排序）。
+    pub fn on_pointer_up(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
+        let prev_selected = self.selected_id();
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let _ = self
+            .state
+            .handle_pointer_up_with_desc(&self.desc, &layout, pos);
+        self.finish_navigation_events(prev_selected)
+    }
+
+    /// 路由鼠标右键上下文菜单事件（打开排序/分组/分隔线上下文菜单）。
+    pub fn on_context_menu(&mut self, bounds: Rect, pos: Vec2) -> bool {
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let changed = self.state.handle_context_menu(&self.desc, &layout, pos);
+        self.last_layout = self.desc.compute_layout(&self.state);
+        changed
+    }
+
+    /// 路由键盘按下事件（含 `Esc` 取消拖拽、内联重命名确认/取消与 `Ctrl+Shift+方向键` 重排）。
+    pub fn on_key_down(&mut self, bounds: Rect, chord: KeyChord) -> Vec<NavigationViewEvent> {
+        let prev_selected = self.selected_id();
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let _ = self.state.handle_key_down(&self.desc, &layout, chord);
+        self.finish_navigation_events(prev_selected)
+    }
+
+    /// 路由统一快捷键命令管线的键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`）。
+    pub fn on_reorder_command(&mut self, bounds: Rect, command_id: &CommandId) -> bool {
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let changed = self
+            .state
+            .handle_reorder_command(&self.desc, &layout, command_id);
+        self.last_layout = self.desc.compute_layout(&self.state);
+        changed
+    }
+
     /// 路由鼠标左键点击事件并返回本轮产生的 [`NavigationViewEvent`] 列表。
     pub fn on_click(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
         let prev_selected = self.selected_id();
@@ -329,7 +515,14 @@ impl NavigationShell {
         self.state.sync_viewport(&self.desc, bounds.size.x);
         let layout = self.desc.compute_layout(&self.state);
         let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
-        let _ = self.state.handle_pointer_up(pos);
+        let _ = self
+            .state
+            .handle_pointer_up_with_desc(&self.desc, &layout, pos);
+        self.finish_navigation_events(prev_selected)
+    }
+
+    /// 统一收敛导航事件：推导页面转场、启动弹簧动画首步并刷新最新布局。
+    fn finish_navigation_events(&mut self, prev_selected: Option<u64>) -> Vec<NavigationViewEvent> {
         let events = self.state.drain_events();
         let next_selected = self.selected_id();
         if let Some(next_id) = next_selected
@@ -523,5 +716,97 @@ mod tests {
         assert!(!shell.is_animating());
         assert!(!shell.tick(0.016));
         assert_eq!(shell.current_transition_frame().outgoing_route_id, None);
+    }
+
+    #[test]
+    fn navigation_shell_reorder_defaults_and_snapshot_round_trip() {
+        let make_items = || {
+            vec![
+                NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home").with_id("home")),
+                NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Files").with_id("files")),
+                NavigationViewMenuItem::Item(NavigationViewItem::new(3, "Logs").with_id("logs")),
+            ]
+        };
+        let bounds = Rect::new(0.0, 32.0, 1080.0, 688.0);
+        let mut shell = NavigationShell::new(make_items()).with_selected(1);
+
+        // 默认开启排序并内置确定性持久化键 "nav/main/layout"。
+        assert!(shell.desc().allow_reorder);
+        assert_eq!(
+            shell.reorder_persist_key().map(PersistKey::as_str),
+            Some(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY)
+        );
+        assert!(!shell.is_reorder_dirty());
+        assert_eq!(shell.reorder_revision(), 0);
+
+        let layout = shell.sync_bounds(bounds).clone();
+        let row1 = layout
+            .rows
+            .iter()
+            .find(|r| r.item_id() == Some(1))
+            .expect("row 1")
+            .rect;
+        let row3 = layout
+            .rows
+            .iter()
+            .find(|r| r.item_id() == Some(3))
+            .expect("row 3")
+            .rect;
+
+        // 拖拽第 1 项到第 3 项底部（超过 4dp 阈值），提交重排并置脏。
+        let down_events = shell.on_pointer_down(bounds, row1.center());
+        assert!(down_events.is_empty());
+        assert!(shell.on_pointer_drag(bounds, Vec2::new(row3.center().x, row3.max().y - 2.0)));
+        let up_events = shell.on_pointer_up(bounds, Vec2::new(row3.center().x, row3.max().y - 2.0));
+        assert!(up_events.is_empty());
+        assert!(shell.is_reorder_dirty());
+        assert_eq!(shell.reorder_revision(), 1);
+        assert!(shell.take_reorder_dirty());
+        assert!(!shell.is_reorder_dirty());
+
+        let order_after: Vec<u64> = shell
+            .layout()
+            .rows
+            .iter()
+            .filter_map(|r| r.item_id())
+            .collect();
+        assert_eq!(order_after, vec![2, 3, 1]);
+
+        // 导出到 PersistedUiStateSnapshot 并水合到新实例（水合绝不置脏、不递增版本）。
+        let mut snapshot = PersistedUiStateSnapshot::default();
+        shell.export_to_snapshot(&mut snapshot);
+        assert!(snapshot.reorder_layouts.contains_key(&PersistKey::new(
+            DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY
+        )));
+
+        let mut restored = NavigationShell::new(make_items()).with_selected(1);
+        restored.sync_bounds(bounds);
+        restored.hydrate_from_snapshot(&snapshot);
+        assert!(!restored.is_reorder_dirty());
+        assert_eq!(restored.reorder_revision(), 0);
+        let restored_order: Vec<u64> = restored
+            .layout()
+            .rows
+            .iter()
+            .filter_map(|r| r.item_id())
+            .collect();
+        assert_eq!(restored_order, vec![2, 3, 1]);
+
+        // Session / Ephemeral 逃生舱绝不泄漏到持久化快照。
+        let mut ephemeral = NavigationShell::new(make_items())
+            .with_reorder_persistence(NavigationViewReorderPersistence::Ephemeral);
+        assert_eq!(ephemeral.reorder_persist_key(), None);
+        let mut ephemeral_snapshot = PersistedUiStateSnapshot::default();
+        ephemeral.export_to_snapshot(&mut ephemeral_snapshot);
+        assert!(ephemeral_snapshot.reorder_layouts.is_empty());
+        ephemeral.hydrate_from_snapshot(&snapshot);
+        ephemeral.sync_bounds(bounds);
+        let ephemeral_order: Vec<u64> = ephemeral
+            .layout()
+            .rows
+            .iter()
+            .filter_map(|r| r.item_id())
+            .collect();
+        assert_eq!(ephemeral_order, vec![1, 2, 3]);
     }
 }
