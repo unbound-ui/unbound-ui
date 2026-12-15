@@ -47,3 +47,9 @@
 - `TextInput` 通用剪贴板分发、`Enter` / `Blur` 派发与 `FormBindingStore::on_commit` 作为运行时基础设施沉淀，可被其余表单控件直接复用。
 - 托管异步对话框与 `unbound-platform` 无头模拟桩共享同一回填链路，使集成测试与端到端测试无需弹出系统模态窗口即可覆盖防重入、取消、子目录补全与回调触发全路径。
 - 关联架构基线：承接 ADR-0062（状态持久化与零磁盘 I/O 红线）、ADR-0071（同帧有界二趟收敛）、ADR-0079（模块化 Win11 设置系统与零 I/O 边界）与 ADR-0086（零布局偏移不变量），不改写任何既有 ADR 正文。
+
+### 外部拖入双阶段 Fluent 变形与框架级自动命中回填（补充）
+
+- **双阶段变形与零高度跳动**：窗口级外部拖拽（`DragEnter`/`Hover`）期间，可见、非禁用、非只读且启用拖放的 `PathPicker` 自动隐藏内部输入框与浏览按钮，变形为 Fluent 2 风格虚线待命接收区（`PathPickerDropZoneDesc`，`4px` 圆角、解析虚线描边 `dashed_line_stroke`、语义图标 + 可选 `description` 摘要 + 5 语言引导文案）；光标悬停命中时切换 Accent 激活态或 Error 红色拒绝态；`DragLeave` / `Drop` 立即恢复标准形态。全程严格保持 `0×0px` 零高度跳动（单行 `32px`，含辅助文本槽 `52px`），且常规与变形态 24-state 图元数恒定。
+- **框架级自动命中收集与严格边缘语义**：`AppRuntime` 每帧布局求解后自动收集可见可编辑 `PathPicker` 的矩形、绘制深度 `z`、模式、扩展名白名单与所属浮层/模态层级，并通过 `PathPickerDropTargetsHandle`（`try_lock` 零阻塞）暴露给宿主同步协商与模态隔离。仅接受单条本地 `CF_HDROP` 路径，严格拒绝多选、类型不匹配、扩展名不命中及虚拟文件/文本/URL/图片，`SaveFile` 与 `File` 规则一致。
+- **异步探测与极速 Drop**：消费后台限时异步 `symlink_metadata` 探测内存快照，探测未完成前乐观返回接受态，极速 Drop 时挂起等待该世代异步探测完成后在主循环校验并复用既有 `form_binding` / `commit` 管道回填，主线程严禁同步读盘。

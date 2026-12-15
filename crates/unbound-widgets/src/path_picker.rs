@@ -7,15 +7,28 @@
 //!   [`resolve_path_picker_compact`]（带滞回区间的宽窄态判定）与
 //!   [`append_subdir_if_missing`]（选中目录末尾缺省子目录名时自动补全）。
 
+use std::path::Path;
+
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
+use unbound_gpu::{CLIP_NONE, GpuClipNode};
 use unbound_icons::FluentIcon;
-use unbound_math::Rect;
-use unbound_theme::CornerRole;
+use unbound_input::{CursorKind, HitRegion};
+use unbound_math::{Rect, Vec2};
+use unbound_text::GlyphQuad;
 use unbound_theme::typography::geometry::INPUT_HEIGHT;
+use unbound_theme::{CornerRole, Token};
 
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant};
+use crate::icon_renderer::IconDrawCommand;
+use crate::primitive::{dashed_line_stroke, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TextInputDesc, ValidationState};
+use crate::{
+    AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
+};
 
 /// 紧凑浏览按钮（`...`）的默认宽度（逻辑像素）。
 pub const PATH_PICKER_BROWSE_BUTTON_WIDTH: f32 = 32.0;
@@ -66,6 +79,35 @@ impl PathValidationError {
     }
 }
 
+/// `PathPicker` 外部拖入拒绝原因分类（零磁盘 I/O，用于错误态视觉与多语言文案格式化）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathPickerDropRejection {
+    /// 拖入了多个本地条目（严禁静默截断，明确拒绝多选）。
+    MultipleItems,
+    /// 目标为目录模式但拖入了非目录项（绝不隐式取父目录）。
+    RequiresDirectory,
+    /// 目标为文件/保存文件模式但拖入了目录或非常规文件。
+    RequiresFile,
+    /// 拖入文件的扩展名不在 `accept_extensions` 白名单内。
+    UnsupportedExtension(Vec<String>),
+    /// 拖入载荷非本地 `CF_HDROP` 路径（如虚拟文件、文本、URL、图片或提权通用导入）。
+    NonLocalPayload,
+}
+
+/// `PathPicker` 双阶段 Fluent 拖放区视觉态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PathPickerDropVisualState {
+    /// 常规形态（输入框 + 浏览按钮）。
+    #[default]
+    Normal,
+    /// 阶段 1：窗口级 `DragEnter` 待命接收区（虚线轮廓 + 语义图标 + 摘要与引导文案）。
+    Standby,
+    /// 阶段 2a：光标悬停命中当前矩形且载荷合法（Accent 高亮激活态）。
+    HoverAccept,
+    /// 阶段 2b：光标悬停命中当前矩形但载荷不合法（Error 红色拒绝态 + 本地化原因）。
+    HoverReject(PathPickerDropRejection),
+}
+
 /// 路径选择器的可本地化文案集合（零 I/O，默认英文）。
 ///
 /// 上层应用（如 `unbound-app`）可依据当前区域设置注入对应语言的文案，
@@ -92,6 +134,30 @@ pub struct PathPickerLabels {
     pub error_trailing_dot_or_space: String,
     /// 校验错误：命中保留设备名，支持 `{name}` 占位符（默认 `"Path contains reserved device name '{name}'"`）。
     pub error_reserved_device_name: String,
+    /// 拖放待命引导：目录模式（默认 `"Drop a folder here"`）。
+    pub drop_standby_directory: String,
+    /// 拖放待命引导：文件模式（默认 `"Drop a file here"`）。
+    pub drop_standby_file: String,
+    /// 拖放待命引导：保存文件模式（默认 `"Drop a file here"`）。
+    pub drop_standby_save_file: String,
+    /// 拖放悬停激活提示：目录模式（默认 `"Release to fill folder path"`）。
+    pub drop_release_directory: String,
+    /// 拖放悬停激活提示：文件模式（默认 `"Release to fill file path"`）。
+    pub drop_release_file: String,
+    /// 拖放悬停激活提示：保存文件模式（默认 `"Release to fill target path"`）。
+    pub drop_release_save_file: String,
+    /// 拖放拒绝原因：目录模式多选（默认 `"Only a single folder is supported"`）。
+    pub drop_reject_multiple_directory: String,
+    /// 拖放拒绝原因：文件模式多选（默认 `"Only a single file is supported"`）。
+    pub drop_reject_multiple_file: String,
+    /// 拖放拒绝原因：需要文件夹（默认 `"Please drop a folder"`）。
+    pub drop_reject_requires_directory: String,
+    /// 拖放拒绝原因：需要文件（默认 `"Please drop a file"`）。
+    pub drop_reject_requires_file: String,
+    /// 拖放拒绝原因：不支持的扩展名，支持 `{extensions}` 占位符（默认 `"Unsupported file type ({extensions})"`）。
+    pub drop_reject_unsupported_extension: String,
+    /// 拖放拒绝原因：不支持虚拟文件或非本地路径（默认 `"Only local files or folders are supported"`）。
+    pub drop_reject_non_local: String,
 }
 
 impl Default for PathPickerLabels {
@@ -108,6 +174,18 @@ impl Default for PathPickerLabels {
             error_trailing_dot_or_space: "Path segment cannot end with a space or period"
                 .to_owned(),
             error_reserved_device_name: "Path contains reserved device name '{name}'".to_owned(),
+            drop_standby_directory: "Drop a folder here".to_owned(),
+            drop_standby_file: "Drop a file here".to_owned(),
+            drop_standby_save_file: "Drop a file here".to_owned(),
+            drop_release_directory: "Release to fill folder path".to_owned(),
+            drop_release_file: "Release to fill file path".to_owned(),
+            drop_release_save_file: "Release to fill target path".to_owned(),
+            drop_reject_multiple_directory: "Only a single folder is supported".to_owned(),
+            drop_reject_multiple_file: "Only a single file is supported".to_owned(),
+            drop_reject_requires_directory: "Please drop a folder".to_owned(),
+            drop_reject_requires_file: "Please drop a file".to_owned(),
+            drop_reject_unsupported_extension: "Unsupported file type ({extensions})".to_owned(),
+            drop_reject_non_local: "Only local files or folders are supported".to_owned(),
         }
     }
 }
@@ -136,6 +214,53 @@ impl PathPickerLabels {
             PathValidationError::ReservedDeviceName(name) => {
                 self.error_reserved_device_name.replace("{name}", name)
             }
+        }
+    }
+
+    /// 返回指定 [`PathPickerMode`] 在窗口级 `DragEnter` 待命态下的本地化引导文案。
+    #[must_use]
+    pub fn drop_standby_hint(&self, mode: PathPickerMode) -> &str {
+        match mode {
+            PathPickerMode::Directory => &self.drop_standby_directory,
+            PathPickerMode::File => &self.drop_standby_file,
+            PathPickerMode::SaveFile => &self.drop_standby_save_file,
+        }
+    }
+
+    /// 返回指定 [`PathPickerMode`] 在悬停激活态下的本地化松开填入文案。
+    #[must_use]
+    pub fn drop_release_hint(&self, mode: PathPickerMode) -> &str {
+        match mode {
+            PathPickerMode::Directory => &self.drop_release_directory,
+            PathPickerMode::File => &self.drop_release_file,
+            PathPickerMode::SaveFile => &self.drop_release_save_file,
+        }
+    }
+
+    /// 将外部拖入拒绝原因格式化为本地化提示文案。
+    #[must_use]
+    pub fn format_drop_rejection(
+        &self,
+        mode: PathPickerMode,
+        rejection: &PathPickerDropRejection,
+    ) -> String {
+        match rejection {
+            PathPickerDropRejection::MultipleItems => match mode {
+                PathPickerMode::Directory => self.drop_reject_multiple_directory.clone(),
+                PathPickerMode::File | PathPickerMode::SaveFile => {
+                    self.drop_reject_multiple_file.clone()
+                }
+            },
+            PathPickerDropRejection::RequiresDirectory => {
+                self.drop_reject_requires_directory.clone()
+            }
+            PathPickerDropRejection::RequiresFile => self.drop_reject_requires_file.clone(),
+            PathPickerDropRejection::UnsupportedExtension(exts) => {
+                let formatted = format_extension_list(exts);
+                self.drop_reject_unsupported_extension
+                    .replace("{extensions}", &formatted)
+            }
+            PathPickerDropRejection::NonLocalPayload => self.drop_reject_non_local.clone(),
         }
     }
 
@@ -414,6 +539,12 @@ pub struct PathPickerDesc {
     pub z: u16,
     /// 本地化文案集合（默认英文）。
     pub labels: PathPickerLabels,
+    /// 可选简介摘要文案（在拖放待命态宽宽度下与框架引导文案拼接展示）。
+    pub description: Option<String>,
+    /// 允许拖入的文件扩展名白名单（归一化小写无前导点；为空表示不限扩展名，仅对文件模式生效）。
+    pub accept_extensions: Vec<String>,
+    /// 是否启用外部拖放接收与双阶段变形（默认 `true`；禁用或只读态下始终不生效）。
+    pub drop_enabled: bool,
 }
 
 impl Default for PathPickerDesc {
@@ -446,6 +577,9 @@ impl PathPickerDesc {
             radius: CornerRole::Control.base_radius(),
             z: 700,
             labels,
+            description: None,
+            accept_extensions: Vec::new(),
+            drop_enabled: true,
         }
     }
 
@@ -623,6 +757,118 @@ impl PathPickerDesc {
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
+    }
+
+    /// 设置可选简介摘要文案（空串视为清除）。
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        let text = description.into();
+        let trimmed = text.trim();
+        self.description = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
+    }
+
+    /// 设置允许拖入的文件扩展名白名单（自动去除前导 `.`、空白并转小写，空列表表示不限）。
+    #[must_use]
+    pub fn with_accept_extensions<I, S>(mut self, extensions: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.accept_extensions = normalize_accept_extensions(extensions);
+        self
+    }
+
+    /// 控制是否启用外部拖放接收与双阶段 Fluent 变形（默认 `true`）。
+    #[must_use]
+    pub const fn with_drop_enabled(mut self, enabled: bool) -> Self {
+        self.drop_enabled = enabled;
+        self
+    }
+
+    /// 当前控件是否允许参与外部拖放变形与投放接收（必须启用拖放、非禁用且非只读）。
+    #[must_use]
+    pub const fn accepts_external_drop(&self) -> bool {
+        self.drop_enabled && !self.disabled && !self.read_only
+    }
+
+    /// 判断本地路径的文件扩展名是否命中当前白名单（白名单为空时始终返回 `true`）。
+    #[must_use]
+    pub fn matches_extension(&self, path: &Path) -> bool {
+        path_matches_accept_extensions(path, &self.accept_extensions)
+    }
+
+    /// 派生拖放区变形分支的确定性子节点键。
+    #[must_use]
+    pub const fn drop_zone_key(root_key: u64) -> u64 {
+        root_key ^ 0x5041_5448_445A
+    }
+
+    /// 按当前拖放视觉态与可用内容宽度组合待命/激活/拒绝文案（窄宽度优先保引导文案）。
+    #[must_use]
+    pub fn format_drop_zone_label(
+        &self,
+        state: &PathPickerDropVisualState,
+        available_width: f32,
+    ) -> String {
+        match state {
+            PathPickerDropVisualState::Normal => String::new(),
+            PathPickerDropVisualState::Standby => {
+                let guidance = self.labels.drop_standby_hint(self.mode);
+                self.compose_summary_with_guidance(guidance, available_width)
+            }
+            PathPickerDropVisualState::HoverAccept => {
+                let guidance = self.labels.drop_release_hint(self.mode);
+                if available_width >= PATH_PICKER_DROP_SUMMARY_MIN_WIDTH
+                    && let Some(desc) = self.description.as_deref()
+                    && !desc.is_empty()
+                    && desc != guidance
+                {
+                    format!("{desc} · {guidance}")
+                } else {
+                    guidance.to_owned()
+                }
+            }
+            PathPickerDropVisualState::HoverReject(reason) => {
+                self.labels.format_drop_rejection(self.mode, reason)
+            }
+        }
+    }
+
+    fn compose_summary_with_guidance(&self, guidance: &str, available_width: f32) -> String {
+        if available_width < PATH_PICKER_DROP_SUMMARY_MIN_WIDTH {
+            return guidance.to_owned();
+        }
+        let summary = self
+            .description
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let ph = self.placeholder.trim();
+                (!ph.is_empty() && !self.labels.matches_any_default_placeholder(ph)).then_some(ph)
+            });
+        match summary {
+            Some(text) if text != guidance => format!("{text} · {guidance}"),
+            _ => guidance.to_owned(),
+        }
+    }
+
+    /// 构造与当前 `PathPickerDesc` 严格等高（`INPUT_HEIGHT = 32px`）的 Fluent 虚线拖放区描述符。
+    #[must_use]
+    pub fn drop_zone_desc(
+        &self,
+        visual_state: PathPickerDropVisualState,
+    ) -> PathPickerDropZoneDesc {
+        PathPickerDropZoneDesc {
+            rect: Rect::new(0.0, 0.0, self.rect.width().max(240.0), INPUT_HEIGHT),
+            mode: self.mode,
+            visual_state,
+            description: self.description.clone(),
+            placeholder: self.placeholder.clone(),
+            labels: self.labels.clone(),
+            radius: self.radius,
+            z: self.z,
+        }
     }
 
     /// 派生内部路径输入框的确定性子节点键。
@@ -829,6 +1075,392 @@ impl PathPickerDesc {
     }
 }
 
+/// 拖放区展示「摘要 · 引导文案」拼接格式所需的最小可用宽度（逻辑像素）；窄于该值仅保引导文案。
+pub const PATH_PICKER_DROP_SUMMARY_MIN_WIDTH: f32 = 240.0;
+
+/// 拖放区虚线单段长度（逻辑像素）。
+const PATH_PICKER_DROP_DASH_LEN: f32 = 6.0;
+
+/// 拖放区虚线间隔长度（逻辑像素）。
+const PATH_PICKER_DROP_GAP_LEN: f32 = 4.0;
+
+/// 归一化允许的扩展名白名单：去空白、去前导 `.`、转 ASCII 小写并去重。
+#[must_use]
+pub fn normalize_accept_extensions<I, S>(extensions: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut out = Vec::new();
+    for raw in extensions {
+        let owned = raw.into();
+        let trimmed = owned.trim().trim_start_matches('.').to_ascii_lowercase();
+        if !trimmed.is_empty() && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+/// 格式化扩展名白名单列表用于拒绝提示（例如 `".png, .jpg"`）。
+#[must_use]
+pub fn format_extension_list(extensions: &[String]) -> String {
+    let mut parts = Vec::with_capacity(extensions.len());
+    for ext in extensions {
+        let clean = ext.trim().trim_start_matches('.');
+        if !clean.is_empty() {
+            parts.push(format!(".{clean}"));
+        }
+    }
+    if parts.is_empty() {
+        "*".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// 判断本地路径是否满足扩展名白名单（零磁盘 I/O，不区分大小写，支持 `.tar.gz` 等复合后缀）。
+#[must_use]
+pub fn path_matches_accept_extensions(path: &Path, accept_extensions: &[String]) -> bool {
+    if accept_extensions.is_empty() {
+        return true;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let single_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+
+    for raw in accept_extensions {
+        let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+        if ext.is_empty() {
+            continue;
+        }
+        if ext.contains('.') {
+            let suffix = format!(".{ext}");
+            if file_name.ends_with(&suffix) && file_name.len() > suffix.len() {
+                return true;
+            }
+        } else if single_ext.as_deref() == Some(ext.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `PathPicker` 外部拖入双阶段变形后的 Fluent 2 风格虚线接收区描述符。
+///
+/// 严格锁定单行高度 `INPUT_HEIGHT`（`32px`），与常规「输入框 + 浏览按钮」行实现 `0×0px` 零高度跳动；
+/// 仅使用主题令牌与 `0/4/8` 圆角阶梯，且 24 种 `ControlState` 组合下图元数严格恒定。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPickerDropZoneDesc {
+    /// 组件布局矩形。
+    pub rect: Rect,
+    /// 目标路径选择模式（用于决定语义图标与引导文案）。
+    pub mode: PathPickerMode,
+    /// 当前双阶段拖放视觉态（待命 / 悬停接受 / 悬停拒绝）。
+    pub visual_state: PathPickerDropVisualState,
+    /// 可选简介摘要文案。
+    pub description: Option<String>,
+    /// 原始占位文本（宽宽度待命态下作为无 `description` 时的回退摘要）。
+    pub placeholder: String,
+    /// 本地化文案集合。
+    pub labels: PathPickerLabels,
+    /// 圆角半径（默认 `4.0`，与标准输入框对齐）。
+    pub radius: f32,
+    /// 绘制深度键。
+    pub z: u16,
+}
+
+impl PathPickerDropZoneDesc {
+    /// 返回当前视觉态对应的语义单色图标。
+    #[must_use]
+    pub const fn semantic_icon(&self) -> FluentIcon {
+        match self.visual_state {
+            PathPickerDropVisualState::HoverReject(_) => FluentIcon::Error,
+            PathPickerDropVisualState::Normal
+            | PathPickerDropVisualState::Standby
+            | PathPickerDropVisualState::HoverAccept => match self.mode {
+                PathPickerMode::Directory => FluentIcon::FolderOpen,
+                PathPickerMode::File | PathPickerMode::SaveFile => FluentIcon::FileText,
+            },
+        }
+    }
+
+    /// 解析当前视觉态的主题色彩令牌 `(背景填充, 虚线描边, 图标色, 文本色, 虚线线宽)`。
+    #[must_use]
+    pub const fn visual_tokens(&self) -> (Token, Token, Token, Token, f32) {
+        match self.visual_state {
+            PathPickerDropVisualState::Normal | PathPickerDropVisualState::Standby => (
+                Token::SURFACE_SUNKEN,
+                Token::OUTLINE_STRONG,
+                Token::TEXT_SECONDARY,
+                Token::TEXT_SECONDARY,
+                1.0,
+            ),
+            PathPickerDropVisualState::HoverAccept => (
+                Token::PRIMARY_SOFT,
+                Token::PRIMARY,
+                Token::PRIMARY,
+                Token::TEXT_PRIMARY,
+                1.5,
+            ),
+            PathPickerDropVisualState::HoverReject(_) => (
+                Token::ERROR_SOFT,
+                Token::ERROR,
+                Token::ERROR,
+                Token::ERROR,
+                1.5,
+            ),
+        }
+    }
+
+    /// 按可用宽度组合拖放区展示文案。
+    #[must_use]
+    pub fn resolved_label(&self, available_width: f32) -> String {
+        let helper = PathPickerDesc {
+            rect: self.rect,
+            value: String::new(),
+            placeholder: self.placeholder.clone(),
+            mode: self.mode,
+            disabled: false,
+            read_only: false,
+            auto_validate: false,
+            allow_empty: true,
+            reserve_helper_height: false,
+            validation: ValidationState::None,
+            error_text: None,
+            helper_text: None,
+            browse_tooltip: self.labels.browse_tooltip.clone(),
+            browse_button_width: PATH_PICKER_BROWSE_BUTTON_WIDTH,
+            gap: PATH_PICKER_GAP,
+            radius: self.radius,
+            z: self.z,
+            labels: self.labels.clone(),
+            description: self.description.clone(),
+            accept_extensions: Vec::new(),
+            drop_enabled: true,
+        };
+        helper.format_drop_zone_label(&self.visual_state, available_width)
+    }
+}
+
+/// 发射 `PathPicker` 变形态 Fluent 虚线拖放区图元（零硬编码色、解析虚线描边、24-state 图元数恒定）。
+#[must_use]
+pub fn emit_path_picker_drop_zone(
+    node: u64,
+    desc: &PathPickerDropZoneDesc,
+    control: ControlState,
+    glyphs: &mut [GlyphQuad],
+) -> WidgetOutput {
+    let rect = desc.rect;
+    let mut primitives = Vec::new();
+    let mut payloads = Vec::with_capacity(glyphs.len() + 16);
+    let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(1);
+
+    let (fill_tok, border_tok, icon_tok, text_tok, stroke_w) = desc.visual_tokens();
+    let fill = if control.disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        fill_tok
+    };
+    let border = if control.disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else {
+        border_tok
+    };
+    let icon_color = if control.disabled {
+        Token::TEXT_DISABLED
+    } else {
+        icon_tok
+    };
+    let text_color = if control.disabled {
+        Token::TEXT_DISABLED
+    } else {
+        text_tok
+    };
+
+    // 1. 圆角底板（仅允许 0/4/8 圆角阶梯，默认 4px 与输入框完全一致）。
+    let radius = desc.radius.clamp(0.0, CornerRole::Overlay.base_radius());
+    primitives.push(surface(rect, radius, fill, desc.z));
+
+    // 2. 四边解析虚线描边（基于 `dashed_line_stroke` 解析原语，绝不使用点阵贴点）。
+    let inset = (stroke_w * 0.5).max(0.5);
+    let corner_inset = radius.max(2.0);
+    let left = rect.origin.x + inset;
+    let right = (rect.max().x - inset).max(left);
+    let top = rect.origin.y + inset;
+    let bottom = (rect.max().y - inset).max(top);
+
+    let h_start = (left + corner_inset).min(right);
+    let h_end = (right - corner_inset).max(h_start);
+    let v_start = (top + corner_inset).min(bottom);
+    let v_end = (bottom - corner_inset).max(v_start);
+
+    if h_end > h_start {
+        dashed_line_stroke(
+            [h_start, top],
+            [h_end, top],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            1.0,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+        dashed_line_stroke(
+            [h_start, bottom],
+            [h_end, bottom],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            1.0,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+    if v_end > v_start {
+        dashed_line_stroke(
+            [left, v_start],
+            [left, v_end],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            1.0,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+        dashed_line_stroke(
+            [right, v_start],
+            [right, v_end],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            1.0,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    // 3. 左侧语义单色图标（14×14px，垂直居中）。
+    let pad_x = 10.0;
+    let icon_side = 14.0;
+    let icon_gap = 8.0;
+    let icon_x = rect.origin.x + pad_x;
+    let icon_rect = Rect::new(
+        icon_x,
+        rect.center().y - icon_side * 0.5,
+        icon_side,
+        icon_side,
+    );
+    push_widget_icon_command(
+        &WidgetIcon::fluent(desc.semantic_icon()),
+        icon_rect,
+        icon_side,
+        icon_color,
+        control.disabled,
+        desc.z,
+        &mut icons,
+    );
+
+    // 4. 文本字形裁剪区，确保窄宽度下绝不溢出右缘。
+    let text_left = icon_x + icon_side + icon_gap;
+    let text_right = (rect.max().x - pad_x).max(text_left);
+    let clips = vec![GpuClipNode::from_aabb([
+        text_left,
+        rect.origin.y,
+        text_right,
+        rect.max().y,
+    ])];
+
+    let glyph_start = primitives.len();
+    crate::primitive::glyphs(glyphs, text_color, desc.z, &mut primitives, &mut payloads);
+    for prim in &mut primitives[glyph_start..] {
+        prim.clip_idx = 0;
+    }
+
+    let label = desc.resolved_label(rect.width());
+    let mut out = WidgetOutput {
+        primitives,
+        payloads,
+        clips,
+        icons,
+        hit: Some(
+            HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
+                .with_cursor(CursorKind::Default),
+        ),
+        a11y: Some(
+            A11yNode::new(Role::Group, label, rect)
+                .disabled(control.disabled)
+                .with_focusable(false),
+        ),
+        focusable: false,
+        ..Default::default()
+    };
+    if let Some(bg) = out.primitives.first_mut() {
+        bg.clip_idx = CLIP_NONE;
+    }
+    out
+}
+
+impl UiWidget for PathPickerDropZoneDesc {
+    type State = ();
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::default()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(120.0), INPUT_HEIGHT)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let pad_x = 10.0;
+        let icon_side = 14.0;
+        let icon_gap = 8.0;
+        let text_left = rect.origin.x + pad_x + icon_side + icon_gap;
+        let text_w = (rect.max().x - pad_x - text_left).max(0.0);
+        let text_rect = Rect::new(text_left, rect.origin.y, text_w, rect.height());
+        let label = desc.resolved_label(rect.width());
+        let mut glyphs = text_ctx.shape_line_ellipsized(
+            &label,
+            text_rect,
+            12.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_path_picker_drop_zone(node, &desc, control, &mut glyphs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1001,6 +1633,7 @@ mod tests {
             error_invalid_character: "Bad char [{ch}]".to_owned(),
             error_trailing_dot_or_space: "Trailing dot/space".to_owned(),
             error_reserved_device_name: "Reserved [{name}]".to_owned(),
+            ..PathPickerLabels::default()
         };
 
         assert_eq!(
@@ -1142,5 +1775,95 @@ mod tests {
         assert_eq!(children[1].1.role, Role::Button);
         assert_eq!(children[1].1.label, "Choose folder");
         assert!(children[1].1.actions.contains(A11yAction::Click));
+    }
+
+    #[test]
+    fn drop_zone_builders_extension_matching_and_narrow_label_priority() {
+        let picker = PathPickerDesc::file("")
+            .with_description("Custom tool")
+            .with_accept_extensions([".EXE", "  bat ", "tar.gz", "exe"]);
+        assert_eq!(picker.description.as_deref(), Some("Custom tool"));
+        assert_eq!(picker.accept_extensions, vec!["exe", "bat", "tar.gz"]);
+        assert!(picker.drop_enabled);
+        assert!(picker.accepts_external_drop());
+
+        assert!(picker.matches_extension(Path::new(r"C:\Tools\app.exe")));
+        assert!(picker.matches_extension(Path::new("/usr/bin/run.BAT")));
+        assert!(picker.matches_extension(Path::new("/tmp/archive.tar.gz")));
+        assert!(!picker.matches_extension(Path::new("/tmp/archive.zip")));
+        assert!(!picker.matches_extension(Path::new("/tmp/no_ext")));
+
+        // 禁用、只读或显式关闭拖放均不得接收外部拖入。
+        assert!(!picker.clone().with_disabled(true).accepts_external_drop());
+        assert!(!picker.clone().with_read_only(true).accepts_external_drop());
+        assert!(
+            !picker
+                .clone()
+                .with_drop_enabled(false)
+                .accepts_external_drop()
+        );
+
+        // 宽宽度待命态展示「摘要 · 引导文案」，窄宽度优先保引导文案。
+        let wide = picker.format_drop_zone_label(&PathPickerDropVisualState::Standby, 320.0);
+        assert_eq!(wide, "Custom tool · Drop a file here");
+        let narrow = picker.format_drop_zone_label(&PathPickerDropVisualState::Standby, 180.0);
+        assert_eq!(narrow, "Drop a file here");
+
+        // 拒绝态展示本地化原因。
+        let reject_ext = picker.format_drop_zone_label(
+            &PathPickerDropVisualState::HoverReject(PathPickerDropRejection::UnsupportedExtension(
+                vec!["exe".to_owned(), "bat".to_owned()],
+            )),
+            320.0,
+        );
+        assert_eq!(reject_ext, "Unsupported file type (.exe, .bat)");
+    }
+
+    #[test]
+    fn drop_zone_keeps_24_state_primitive_count_constant_and_exact_input_height() {
+        use crate::PointerPhase;
+
+        let picker = PathPickerDesc::directory("").with_description("Workspace");
+        for state in [
+            PathPickerDropVisualState::Standby,
+            PathPickerDropVisualState::HoverAccept,
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::RequiresDirectory),
+        ] {
+            let mut dz = picker.drop_zone_desc(state);
+            dz.rect = Rect::new(0.0, 0.0, 320.0, INPUT_HEIGHT);
+            assert_eq!(dz.rect.height(), 32.0);
+            let mut counts = Vec::new();
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let control = ControlState {
+                                phase,
+                                focused,
+                                focus_visible: focused,
+                                disabled,
+                                selected,
+                            };
+                            let out = emit_path_picker_drop_zone(1, &dz, control, &mut []);
+                            counts.push(out.primitives.len());
+                        }
+                    }
+                }
+            }
+            assert_eq!(counts.len(), 24);
+            let first = counts[0];
+            assert!(
+                first > 1,
+                "drop zone should emit background + dashed border"
+            );
+            assert!(
+                counts.iter().all(|&c| c == first),
+                "drop zone 24-state primitive count must stay constant: {counts:?}"
+            );
+        }
     }
 }

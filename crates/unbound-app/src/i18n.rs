@@ -843,4 +843,52 @@ mod tests {
             assert!(l.import_unknown_items.contains("{count}"));
         }
     }
+
+    #[test]
+    fn path_picker_labels_cover_all_locales_drop_guidance_and_rejections() {
+        for locale in Locale::ALL {
+            let l = path_picker_labels(locale);
+            for field in [
+                &l.placeholder_directory,
+                &l.placeholder_file,
+                &l.placeholder_save_file,
+                &l.browse_label,
+                &l.browse_tooltip,
+                &l.error_empty,
+                &l.error_control_character,
+                &l.error_invalid_character,
+                &l.error_trailing_dot_or_space,
+                &l.error_reserved_device_name,
+                &l.drop_standby_directory,
+                &l.drop_standby_file,
+                &l.drop_standby_save_file,
+                &l.drop_release_directory,
+                &l.drop_release_file,
+                &l.drop_release_save_file,
+                &l.drop_reject_multiple_directory,
+                &l.drop_reject_multiple_file,
+                &l.drop_reject_requires_directory,
+                &l.drop_reject_requires_file,
+                &l.drop_reject_unsupported_extension,
+                &l.drop_reject_non_local,
+            ] {
+                assert!(
+                    !field.trim().is_empty(),
+                    "path_picker_labels({locale:?}) must not contain empty fields"
+                );
+            }
+            assert!(
+                l.drop_reject_unsupported_extension.contains("{extensions}"),
+                "path_picker_labels({locale:?}) must keep {{extensions}} placeholder"
+            );
+            let formatted = l.format_drop_rejection(
+                unbound_widgets::PathPickerMode::File,
+                &unbound_widgets::PathPickerDropRejection::UnsupportedExtension(vec![
+                    "png".to_owned(),
+                    "jpg".to_owned(),
+                ]),
+            );
+            assert!(formatted.contains(".png, .jpg"));
+        }
+    }
 }

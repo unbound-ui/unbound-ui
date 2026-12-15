@@ -140,6 +140,7 @@ pub mod multi_window;
 pub mod multi_window_workspace_host;
 pub mod overlay_manager;
 pub mod path_picker_dialog;
+pub mod path_picker_drop;
 pub mod render_capture_store;
 pub use external_drag_probe::{
     DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
@@ -150,6 +151,11 @@ pub use external_drag_probe::{
 };
 pub use i18n::{drag_hud_labels, path_picker_labels};
 pub use path_picker_dialog::PathPickerDialogOptions;
+pub use path_picker_drop::{
+    PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
+    PathPickerDropTargetsHandle, PathPickerOverlayLayer, evaluate_path_picker_drop,
+    hit_test_path_picker_targets,
+};
 
 pub use avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
@@ -6850,9 +6856,11 @@ pub struct ViewBuilder<'a> {
     registered_selects: &'a mut Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: &'a mut Vec<ActiveSelectPopup>,
     registered_path_pickers: &'a mut Vec<u64>,
+    registered_path_pickers_meta: &'a mut Vec<crate::path_picker_drop::RegisteredPathPickerMeta>,
     path_picker_inputs: &'a mut FxHashMap<u64, u64>,
     managed_path_pickers:
         &'a mut FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
+    external_drag_context: Option<&'a crate::path_picker_drop::PathPickerExternalDragContext>,
     overlays: &'a mut OverlayManager,
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
@@ -9053,6 +9061,16 @@ impl<'a> ViewBuilder<'a> {
         }
 
         self.registered_path_pickers.push(effective_root);
+        self.registered_path_pickers_meta
+            .push(crate::path_picker_drop::RegisteredPathPickerMeta {
+                root_key: effective_root,
+                input_key,
+                mode: desc.mode,
+                accept_extensions: desc.accept_extensions.clone(),
+                accepts_external_drop: desc.accepts_external_drop(),
+                z: desc.z.max(self.z_base),
+                labels: desc.labels.clone(),
+            });
         self.path_picker_inputs.insert(input_key, effective_root);
 
         let stored_text = self
@@ -9089,9 +9107,41 @@ impl<'a> ViewBuilder<'a> {
             }
         };
 
+        let drop_visual_state = if !desc.accepts_external_drop() {
+            unbound_widgets::PathPickerDropVisualState::Normal
+        } else if let Some(drag) = self.external_drag_context {
+            if drag.blocked_roots.contains(&effective_root) {
+                unbound_widgets::PathPickerDropVisualState::Normal
+            } else if drag.hovered_target_root == Some(effective_root) {
+                match crate::path_picker_drop::evaluate_path_picker_drop(
+                    desc.mode,
+                    &desc.accept_extensions,
+                    &drag.payload,
+                    drag.probe_snapshot.as_ref(),
+                    drag.elevated_mode,
+                ) {
+                    crate::path_picker_drop::PathPickerDropEvaluation::Accept(_)
+                    | crate::path_picker_drop::PathPickerDropEvaluation::OptimisticAccept(_) => {
+                        unbound_widgets::PathPickerDropVisualState::HoverAccept
+                    }
+                    crate::path_picker_drop::PathPickerDropEvaluation::Reject(reason) => {
+                        unbound_widgets::PathPickerDropVisualState::HoverReject(reason)
+                    }
+                }
+            } else {
+                unbound_widgets::PathPickerDropVisualState::Standby
+            }
+        } else {
+            unbound_widgets::PathPickerDropVisualState::Normal
+        };
+        let is_drop_morphed =
+            drop_visual_state != unbound_widgets::PathPickerDropVisualState::Normal;
+        let drop_zone_key = unbound_widgets::PathPickerDesc::drop_zone_key(effective_root);
+
         let (validation, message) = desc.effective_validation(&effective_text);
         let input_desc = desc.text_input_desc(&effective_text);
         let browse_desc = desc.browse_button_desc_for_compact(compact);
+        let drop_zone_desc = is_drop_morphed.then(|| desc.drop_zone_desc(drop_visual_state));
         let row_gap = desc.gap;
         let browse_width = desc.browse_button_width;
         let browse_tooltip = desc.effective_browse_tooltip().to_owned();
@@ -9108,24 +9158,33 @@ impl<'a> ViewBuilder<'a> {
                     .row()
                     .width(Dim::percent(100.0))
                     .align(unbound_abi::Align::Center)
-                    .gap(row_gap);
+                    .gap(if is_drop_morphed { 0.0 } else { row_gap });
                 col.container(row_key, row_desc, |row| {
-                    // Tab 顺序固定为「路径输入框 -> 浏览按钮」。
-                    let mut input_layout = RawNodeDesc::container()
-                        .height(Dim::px(input_height))
-                        .flex_grow(1.0);
-                    input_layout.min_width = Dim::px(0.0);
-                    row.add_with_layout(input_key, input_layout, input_desc);
-
-                    let mut btn_layout = if compact {
-                        RawNodeDesc::container()
-                            .width(Dim::px(browse_width))
+                    if let Some(dz_desc) = drop_zone_desc {
+                        // 双阶段拖放变形：隐藏输入框与浏览按钮，严格保持单行 32px 零高度跳动。
+                        let mut dz_layout = RawNodeDesc::container()
                             .height(Dim::px(input_height))
+                            .flex_grow(1.0);
+                        dz_layout.min_width = Dim::px(0.0);
+                        row.add_with_layout(drop_zone_key, dz_layout, dz_desc);
                     } else {
-                        RawNodeDesc::container().height(Dim::px(input_height))
-                    };
-                    btn_layout.flex_shrink = 0.0;
-                    row.add_with_layout(browse_key, btn_layout, browse_desc);
+                        // Tab 顺序固定为「路径输入框 -> 浏览按钮」。
+                        let mut input_layout = RawNodeDesc::container()
+                            .height(Dim::px(input_height))
+                            .flex_grow(1.0);
+                        input_layout.min_width = Dim::px(0.0);
+                        row.add_with_layout(input_key, input_layout, input_desc);
+
+                        let mut btn_layout = if compact {
+                            RawNodeDesc::container()
+                                .width(Dim::px(browse_width))
+                                .height(Dim::px(input_height))
+                        } else {
+                            RawNodeDesc::container().height(Dim::px(input_height))
+                        };
+                        btn_layout.flex_shrink = 0.0;
+                        row.add_with_layout(browse_key, btn_layout, browse_desc);
+                    }
                 });
 
                 if show_helper_slot {
@@ -9153,24 +9212,30 @@ impl<'a> ViewBuilder<'a> {
                 }
             });
 
-            // 窄形态浏览图标按钮绑定托管 Tooltip（同时已透传 accessible_name）。
-            if compact && !browse_tooltip.is_empty() {
-                let _ = ui.tooltip_for(
-                    browse_key,
-                    unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, browse_tooltip),
-                );
-            }
+            if !is_drop_morphed {
+                // 窄形态浏览图标按钮绑定托管 Tooltip（同时已透传 accessible_name）。
+                if compact && !browse_tooltip.is_empty() {
+                    let _ = ui.tooltip_for(
+                        browse_key,
+                        unbound_widgets::TooltipDesc::labeled(
+                            Rect::ZERO,
+                            Rect::ZERO,
+                            browse_tooltip,
+                        ),
+                    );
+                }
 
-            // 无常驻 helper_text 且未开启 reserve_helper_height 时，校验错误仅通过边框色与托管 Tooltip 呈报，
-            // 保证合法态 <-> 校验错误态切换严格 `0×0px` 零布局偏移。
-            if !show_helper_slot
-                && validation != unbound_widgets::text_input::ValidationState::None
-                && let Some(err_msg) = message
-            {
-                let _ = ui.tooltip_for(
-                    input_key,
-                    unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, err_msg),
-                );
+                // 无常驻 helper_text 且未开启 reserve_helper_height 时，校验错误仅通过边框色与托管 Tooltip 呈报，
+                // 保证合法态 <-> 校验错误态切换严格 `0×0px` 零布局偏移。
+                if !show_helper_slot
+                    && validation != unbound_widgets::text_input::ValidationState::None
+                    && let Some(err_msg) = message
+                {
+                    let _ = ui.tooltip_for(
+                        input_key,
+                        unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, err_msg),
+                    );
+                }
             }
 
             root_node
@@ -16982,6 +17047,16 @@ pub struct AppRuntime<A: Application> {
     scale_osd_captured_left: bool,
     /// 本帧声明的响应式 `PathPicker` 生效根键列表（供 `convergence_pass == 0` 同帧收敛）。
     registered_path_pickers: Vec<u64>,
+    /// 本帧声明的 `PathPicker` 完整元数据表（供布局后收集外部拖放命中矩形与层级）。
+    registered_path_pickers_meta: Vec<crate::path_picker_drop::RegisteredPathPickerMeta>,
+    /// 最新一帧布局求解后收集到的可见、可编辑 `PathPicker` 外部拖放命中表。
+    path_picker_drop_targets: Vec<crate::path_picker_drop::PathPickerDropTargetInfo>,
+    /// 供宿主同步协议协商与模态隔离零阻塞查询的只读命中表句柄。
+    path_picker_drop_targets_handle: crate::path_picker_drop::PathPickerDropTargetsHandle,
+    /// 极速 Drop 竞态下挂起等待后台异步探测完成的 `PathPicker` 延迟回填请求。
+    pending_path_picker_drop: Option<crate::path_picker_drop::PendingPathPickerDrop>,
+    /// 最近一次 `PathPicker` 外部 Drop 路由执行的接受/拒绝回执。
+    last_path_picker_drop_outcome: Option<crate::path_picker_drop::PathPickerDropOutcome>,
     /// 本帧声明的 `PathPicker` 输入框键到生效根键映射（用于粘贴去引号与 Enter/Blur 规范化提交）。
     path_picker_inputs: FxHashMap<u64, u64>,
     /// 本帧声明的托管异步对话框 `PathPicker` 浏览按钮键到编排绑定映射。
@@ -17270,6 +17345,12 @@ impl<A: Application> AppRuntime<A> {
             caret_blink: CaretBlinkController::new(),
             scale_osd_captured_left: false,
             registered_path_pickers: Vec::new(),
+            registered_path_pickers_meta: Vec::new(),
+            path_picker_drop_targets: Vec::new(),
+            path_picker_drop_targets_handle:
+                crate::path_picker_drop::PathPickerDropTargetsHandle::new(),
+            pending_path_picker_drop: None,
+            last_path_picker_drop_outcome: None,
             path_picker_inputs: FxHashMap::default(),
             managed_path_pickers: FxHashMap::default(),
             in_flight_path_pickers: FxHashMap::default(),
@@ -19099,9 +19180,9 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 归约后台任务投递的所有结果。
+    /// 归约后台任务投递的所有结果（含极速外部 Drop 异步探测完成后的 `PathPicker` 延迟回填）。
     pub fn poll_async(&mut self) -> DirtyFlags {
-        let mut flags = DirtyFlags::NONE;
+        let mut flags = self.poll_pending_path_picker_drop();
         while let Ok(event) = self.async_rx.try_recv() {
             flags = flags.merge(self.dispatch(event));
         }
@@ -19637,6 +19718,7 @@ impl<A: Application> AppRuntime<A> {
         let mut sb_registered_selects = Vec::new();
         let mut sb_active_select_popups = Vec::new();
         let mut sb_registered_path_pickers = Vec::new();
+        let mut sb_registered_path_pickers_meta = Vec::new();
         let mut sb_path_picker_inputs = FxHashMap::default();
         let mut sb_managed_path_pickers = FxHashMap::default();
         let mut sb_semantic_intents = FxHashMap::default();
@@ -19697,6 +19779,10 @@ impl<A: Application> AppRuntime<A> {
         core::mem::swap(
             &mut self.registered_path_pickers,
             &mut sb_registered_path_pickers,
+        );
+        core::mem::swap(
+            &mut self.registered_path_pickers_meta,
+            &mut sb_registered_path_pickers_meta,
         );
         core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
         core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
@@ -19792,8 +19878,10 @@ impl<A: Application> AppRuntime<A> {
             registered_selects: &mut self.registered_selects,
             active_select_popups: &mut self.active_select_popups,
             registered_path_pickers: &mut self.registered_path_pickers,
+            registered_path_pickers_meta: &mut self.registered_path_pickers_meta,
             path_picker_inputs: &mut self.path_picker_inputs,
             managed_path_pickers: &mut self.managed_path_pickers,
+            external_drag_context: None,
             overlays: &mut self.overlays,
             focus: &mut self.focus,
             declared_overlays: &mut sb_declared_overlays,
@@ -19862,6 +19950,10 @@ impl<A: Application> AppRuntime<A> {
         core::mem::swap(&mut self.semantic_intents, &mut sb_semantic_intents);
         core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
         core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
+        core::mem::swap(
+            &mut self.registered_path_pickers_meta,
+            &mut sb_registered_path_pickers_meta,
+        );
         core::mem::swap(
             &mut self.registered_path_pickers,
             &mut sb_registered_path_pickers,
@@ -22823,6 +22915,112 @@ impl<A: Application> AppRuntime<A> {
         self.external_drag_probe.handle().try_take_completed_drop()
     }
 
+    /// 返回最新一帧收集到的所有可见、可编辑 `PathPicker` 外部拖放目标只读切片。
+    #[must_use]
+    pub fn path_picker_drop_targets(&self) -> &[PathPickerDropTargetInfo] {
+        &self.path_picker_drop_targets
+    }
+
+    /// 在最新一帧 `PathPicker` 命中表中查找覆盖 `pos` 且未被顶层模态阻断的最顶层目标。
+    #[must_use]
+    pub fn hit_test_path_picker_drop_target(&self, pos: Vec2) -> Option<&PathPickerDropTargetInfo> {
+        crate::path_picker_drop::hit_test_path_picker_targets(&self.path_picker_drop_targets, pos)
+    }
+
+    /// 返回可克隆的跨线程非阻塞 `PathPicker` 命中表只读句柄（供宿主同步协商与模态隔离消费）。
+    #[must_use]
+    pub fn path_picker_drop_targets_handle(&self) -> PathPickerDropTargetsHandle {
+        self.path_picker_drop_targets_handle.clone()
+    }
+
+    /// 查看最近一次 `PathPicker` 外部 Drop 路由执行的接受/拒绝回执。
+    #[must_use]
+    pub fn last_path_picker_drop_outcome(&self) -> Option<&PathPickerDropOutcome> {
+        self.last_path_picker_drop_outcome.as_ref()
+    }
+
+    /// 取出并清空最近一次 `PathPicker` 外部 Drop 路由执行的接受/拒绝回执。
+    #[must_use]
+    pub fn take_last_path_picker_drop_outcome(&mut self) -> Option<PathPickerDropOutcome> {
+        self.last_path_picker_drop_outcome.take()
+    }
+
+    /// 将校验通过的外部 Drop 本地路径规范化并回填至 `PathPicker`，复用既有 `form_binding` 与 `commit` 管道。
+    fn apply_path_picker_external_drop(
+        &mut self,
+        root_key: u64,
+        input_key: u64,
+        path: &std::path::Path,
+    ) {
+        let raw = path.to_string_lossy();
+        let final_path = unbound_widgets::normalize_path_input(&raw);
+        self.ctx.set_text_input_value(input_key, final_path.clone());
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let runtime_state =
+                store.entry::<crate::path_picker_dialog::PathPickerRuntimeState>(root_key);
+            runtime_state.last_committed = Some(final_path.clone());
+        }
+        let _ = self.sync_form_binding(input_key);
+        let _ = self.form_bindings.apply_commit(
+            input_key,
+            &mut *self.state as &mut dyn Any,
+            &WidgetValue::Text(final_path.clone()),
+        );
+        self.last_path_picker_drop_outcome = Some(PathPickerDropOutcome::Accepted {
+            root_key,
+            path: final_path,
+        });
+    }
+
+    /// 非阻塞轮询极速 Drop 挂起项：待该世代后台异步探测完成后在主循环校验回填或记录拒绝。
+    fn poll_pending_path_picker_drop(&mut self) -> DirtyFlags {
+        if self.pending_path_picker_drop.is_none() {
+            return DirtyFlags::NONE;
+        }
+        let Some(completed) = self.external_drag_probe.handle().try_take_completed_drop() else {
+            return DirtyFlags::NONE;
+        };
+        let pending = match self.pending_path_picker_drop.take() {
+            Some(p) => p,
+            None => return DirtyFlags::NONE,
+        };
+        if completed.generation_id != pending.generation_id {
+            return DirtyFlags::NONE;
+        }
+        match crate::path_picker_drop::evaluate_path_picker_drop(
+            pending.target.mode,
+            &pending.target.accept_extensions,
+            &pending.payload,
+            Some(&completed.snapshot),
+            false,
+        ) {
+            PathPickerDropEvaluation::Accept(path)
+            | PathPickerDropEvaluation::OptimisticAccept(path) => {
+                self.apply_path_picker_external_drop(
+                    pending.target.root_key,
+                    pending.target.input_key,
+                    &path,
+                );
+                self.mark(DirtyFlags::ALL);
+                DirtyFlags::ALL
+            }
+            PathPickerDropEvaluation::Reject(reason) => {
+                let message = pending
+                    .target
+                    .labels
+                    .format_drop_rejection(pending.target.mode, &reason);
+                self.last_path_picker_drop_outcome = Some(PathPickerDropOutcome::Rejected {
+                    root_key: pending.target.root_key,
+                    reason,
+                    message,
+                });
+                self.mark(DirtyFlags::PAINT);
+                DirtyFlags::PAINT
+            }
+        }
+    }
+
     /// 计算当前活跃的托管外部拖入 HUD 完整规格（合并 0-ms/异步快照、5 语言文案与宿主覆写钩子）。
     pub fn active_managed_external_drag_hud_spec(
         &mut self,
@@ -22853,9 +23051,34 @@ impl<A: Application> AppRuntime<A> {
         if host_override.suppress_default_hud {
             return None;
         }
-        let effect = host_override.effect.unwrap_or(managed.effect);
+        let picker_reject = if host_override.reject_reason.is_none() {
+            managed
+                .cursor
+                .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
+                .and_then(|target| {
+                    let eval = crate::path_picker_drop::evaluate_path_picker_drop(
+                        target.mode,
+                        &target.accept_extensions,
+                        &managed.payload,
+                        probe_snapshot.as_ref(),
+                        managed.elevated_mode,
+                    );
+                    eval.rejection()
+                        .map(|reason| target.labels.format_drop_rejection(target.mode, reason))
+                })
+        } else {
+            None
+        };
+        let effect = host_override.effect.unwrap_or_else(|| {
+            if picker_reject.is_some() {
+                unbound_workspace::DropEffect::None
+            } else {
+                managed.effect
+            }
+        });
         let reject_reason = host_override
             .reject_reason
+            .or(picker_reject)
             .or(managed.virtual_files_rejected_reason);
         let spec = unbound_widgets::DragFeedbackHudSpec::InboundExternalDrag {
             hint,
@@ -22890,8 +23113,11 @@ impl<A: Application> AppRuntime<A> {
         };
         let cursor_pos = event.pos.map(|(x, y)| Vec2::new(x, y));
         let mut hud_dirty = DirtyFlags::NONE;
+        let has_path_pickers =
+            !self.registered_path_pickers.is_empty() || !self.path_picker_drop_targets.is_empty();
         match event.phase {
             unbound_platform::InboundDragPhase::Hover => {
+                self.pending_path_picker_drop = None;
                 if !event.payload.files.is_empty() {
                     let _ = self.external_drag_probe.begin_hover(&event.payload.files);
                 }
@@ -22916,21 +23142,92 @@ impl<A: Application> AppRuntime<A> {
                         elevated_mode: false,
                         virtual_files_rejected_reason: event.virtual_files_rejected_reason.clone(),
                     });
-                if self.managed_external_drag_hud_enabled {
+                if self.managed_external_drag_hud_enabled || has_path_pickers {
                     hud_dirty = DirtyFlags::LAYOUT;
                 }
             }
             unbound_platform::InboundDragPhase::Drop => {
+                let hit_picker =
+                    cursor_pos.and_then(|pos| self.hit_test_path_picker_drop_target(pos).cloned());
+                if self.managed_external_drag_hud.take().is_some() || has_path_pickers {
+                    hud_dirty = DirtyFlags::LAYOUT;
+                }
+                if let Some(target) = hit_picker {
+                    self.external_drag_hover_active = false;
+                    self.current_modifiers = mods;
+                    self.ctx.modifiers = mods;
+                    if event.payload.files.len() == 1 {
+                        if let Some(done_snap) =
+                            self.external_drag_probe.on_drop(&event.payload.files)
+                        {
+                            match crate::path_picker_drop::evaluate_path_picker_drop(
+                                target.mode,
+                                &target.accept_extensions,
+                                &event.payload,
+                                Some(&done_snap),
+                                false,
+                            ) {
+                                PathPickerDropEvaluation::Accept(path)
+                                | PathPickerDropEvaluation::OptimisticAccept(path) => {
+                                    self.apply_path_picker_external_drop(
+                                        target.root_key,
+                                        target.input_key,
+                                        &path,
+                                    );
+                                }
+                                PathPickerDropEvaluation::Reject(reason) => {
+                                    let message =
+                                        target.labels.format_drop_rejection(target.mode, &reason);
+                                    self.last_path_picker_drop_outcome =
+                                        Some(PathPickerDropOutcome::Rejected {
+                                            root_key: target.root_key,
+                                            reason,
+                                            message,
+                                        });
+                                }
+                            }
+                        } else {
+                            // 极速 Drop：主线程严禁同步读盘，挂起待后台异步探测完成后在主循环校验回填。
+                            let generation_id =
+                                self.external_drag_probe.handle().active_generation();
+                            self.pending_path_picker_drop =
+                                Some(crate::path_picker_drop::PendingPathPickerDrop {
+                                    target,
+                                    generation_id,
+                                    payload: event.payload.clone(),
+                                });
+                        }
+                    } else {
+                        self.external_drag_probe.cancel();
+                        let eval = crate::path_picker_drop::evaluate_path_picker_drop(
+                            target.mode,
+                            &target.accept_extensions,
+                            &event.payload,
+                            None,
+                            false,
+                        );
+                        if let Some(reason) = eval.rejection().cloned() {
+                            let message = target.labels.format_drop_rejection(target.mode, &reason);
+                            self.last_path_picker_drop_outcome =
+                                Some(PathPickerDropOutcome::Rejected {
+                                    root_key: target.root_key,
+                                    reason,
+                                    message,
+                                });
+                        }
+                    }
+                    let flags = DirtyFlags::ALL | hud_dirty;
+                    self.mark(flags);
+                    return flags;
+                }
                 if !event.payload.files.is_empty() {
                     let _ = self.external_drag_probe.on_drop(&event.payload.files);
                 }
-                if self.managed_external_drag_hud.take().is_some() {
-                    hud_dirty = DirtyFlags::LAYOUT;
-                }
             }
             unbound_platform::InboundDragPhase::Leave => {
+                self.pending_path_picker_drop = None;
                 self.external_drag_probe.cancel();
-                if self.managed_external_drag_hud.take().is_some() {
+                if self.managed_external_drag_hud.take().is_some() || has_path_pickers {
                     hud_dirty = DirtyFlags::LAYOUT;
                 }
             }
@@ -22996,10 +23293,16 @@ impl<A: Application> AppRuntime<A> {
                     elevated_mode: true,
                     virtual_files_rejected_reason: None,
                 });
-            if self.managed_external_drag_hud_enabled {
+            if self.managed_external_drag_hud_enabled
+                || !self.registered_path_pickers.is_empty()
+                || !self.path_picker_drop_targets.is_empty()
+            {
                 hud_dirty = DirtyFlags::LAYOUT;
             }
-        } else if self.managed_external_drag_hud.take().is_some() {
+        } else if self.managed_external_drag_hud.take().is_some()
+            || !self.registered_path_pickers.is_empty()
+            || !self.path_picker_drop_targets.is_empty()
+        {
             hud_dirty = DirtyFlags::LAYOUT;
         }
         self.external_drag_hover_active = hovering;
@@ -24372,9 +24675,37 @@ impl<A: Application> AppRuntime<A> {
             self.bound_action_keys.clear();
             self.registered_selects.clear();
             self.registered_resizable_modals.clear();
+            let _ = self.poll_pending_path_picker_drop();
             self.registered_path_pickers.clear();
+            self.registered_path_pickers_meta.clear();
             self.path_picker_inputs.clear();
             self.managed_path_pickers.clear();
+            let external_drag_ctx_for_view =
+                self.managed_external_drag_hud.as_ref().map(|managed| {
+                    let probe_snapshot =
+                        if !managed.elevated_mode && !managed.payload.files.is_empty() {
+                            self.external_drag_probe.handle().try_snapshot()
+                        } else {
+                            None
+                        };
+                    let hovered_target_root = managed
+                        .cursor
+                        .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
+                        .map(|target| target.root_key);
+                    let blocked_roots = self
+                        .path_picker_drop_targets
+                        .iter()
+                        .filter(|t| t.blocked_by_modal)
+                        .map(|t| t.root_key)
+                        .collect();
+                    crate::path_picker_drop::PathPickerExternalDragContext {
+                        payload: managed.payload.clone(),
+                        elevated_mode: managed.elevated_mode,
+                        probe_snapshot,
+                        hovered_target_root,
+                        blocked_roots,
+                    }
+                });
             let prev_select_popup_keys: Vec<u64> = self
                 .active_select_popups
                 .iter()
@@ -24471,8 +24802,10 @@ impl<A: Application> AppRuntime<A> {
                 registered_selects: &mut self.registered_selects,
                 active_select_popups: &mut self.active_select_popups,
                 registered_path_pickers: &mut self.registered_path_pickers,
+                registered_path_pickers_meta: &mut self.registered_path_pickers_meta,
                 path_picker_inputs: &mut self.path_picker_inputs,
                 managed_path_pickers: &mut self.managed_path_pickers,
+                external_drag_context: external_drag_ctx_for_view.as_ref(),
                 overlays: &mut self.overlays,
                 focus: &mut self.focus,
                 declared_overlays: &mut declared_overlays,
@@ -24746,6 +25079,7 @@ impl<A: Application> AppRuntime<A> {
         for (hit_key, overlay_key) in core::mem::take(&mut self.collector.overlay_hit_owners) {
             self.overlay_hit_owners.insert(hit_key, overlay_key);
         }
+        self.collect_path_picker_drop_targets();
         self.sync_performance_commands_from_ctx();
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
@@ -29949,6 +30283,81 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         needs_repass
+    }
+
+    /// 每帧布局求解完成后收集所有可见、非禁用、非只读且启用拖放的 `PathPicker` 命中表，
+    /// 并同步刷新非阻塞只读句柄供宿主同步协商与模态隔离零阻塞消费。
+    fn collect_path_picker_drop_targets(&mut self) {
+        let top_modal = self.overlays.top_modal_node();
+        let vp_w = self.ctx.viewport.x;
+        let vp_h = self.ctx.viewport.y;
+        let check_viewport = vp_w.is_finite() && vp_h.is_finite() && vp_w > 0.0 && vp_h > 0.0;
+        let mut collected = Vec::with_capacity(self.registered_path_pickers_meta.len());
+
+        for meta in &self.registered_path_pickers_meta {
+            if !meta.accepts_external_drop {
+                continue;
+            }
+            let Some(&node_id) = self.node_keys.get(&meta.root_key) else {
+                continue;
+            };
+            let Some(data) = self.world.get(node_id) else {
+                continue;
+            };
+            let rect = data.world_rect;
+            if !rect.width().is_finite()
+                || !rect.height().is_finite()
+                || rect.width() <= 0.0
+                || rect.height() <= 0.0
+            {
+                continue;
+            }
+            if check_viewport {
+                let intersects = rect.max().x > 0.0
+                    && rect.origin.x < vp_w
+                    && rect.max().y > 0.0
+                    && rect.origin.y < vp_h;
+                if !intersects {
+                    continue;
+                }
+            }
+            let overlay_layer = self
+                .overlays
+                .stack()
+                .entries()
+                .iter()
+                .rev()
+                .find(|entry| self.is_node_descendant_of_overlay(meta.root_key, entry.node))
+                .map_or(PathPickerOverlayLayer::Flow, |entry| {
+                    if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
+                        PathPickerOverlayLayer::Modal {
+                            overlay_key: entry.node,
+                        }
+                    } else {
+                        PathPickerOverlayLayer::Overlay {
+                            overlay_key: entry.node,
+                            kind: entry.kind,
+                        }
+                    }
+                });
+            let blocked_by_modal = top_modal.is_some_and(|modal_key| {
+                !self.is_node_descendant_of_overlay(meta.root_key, modal_key)
+            });
+            collected.push(PathPickerDropTargetInfo {
+                root_key: meta.root_key,
+                input_key: meta.input_key,
+                rect,
+                z: meta.z,
+                mode: meta.mode,
+                accept_extensions: meta.accept_extensions.clone(),
+                overlay_layer,
+                blocked_by_modal,
+                labels: meta.labels.clone(),
+            });
+        }
+
+        self.path_picker_drop_targets = collected.clone();
+        self.path_picker_drop_targets_handle.update(collected);
     }
 
     /// 执行单行输入框或 `PathPicker` 的提交规范化与 `on_commit` 回调派发。

@@ -36,7 +36,7 @@
 | **① 瞬态轻关闭弹层** | `Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Popconfirm` | `Popover` / `Menu` | `Popup`（`10_000..=49_999`） | `LightDismiss` / `EscapePolicy::Dismiss` | 是 | 是 | `PopupSlide` |
 | **② 模态与停靠抽屉** | `StandardModal`、`StandardAlertDialog` / `ContentDialog`、`drawer_left` / `drawer_right` | `Modal` | `Modal`（`50_000..=59_999`） | `FocusTrapLevel::Modal` / 显式 `EscapePolicy` + `DefaultActionPolicy` | 仅可配置背景点击 | 是（裁剪背景 A11y） | `ModalScale` / `DrawerSlide` |
 | **③ 常驻与半常驻悬浮面** | `ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()`、`CanvasToolbar` | `FloatingChrome` / `WindowOverlay` | `WindowOverlay`（`1_000..=9_999`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` |
-| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` / `None` |
+| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`、`DragFeedbackHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` / `None` |
 | **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost`（`ToolTip`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
 
 > **历史组件边界纠偏**：
