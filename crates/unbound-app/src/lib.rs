@@ -130,6 +130,7 @@ pub mod keyboard_dispatch;
 pub mod launch;
 pub mod layer_transition;
 mod layout_pending;
+pub mod layout_transition;
 pub mod local_hover;
 #[cfg(feature = "control-plane")]
 pub mod mcp_settings;
@@ -320,6 +321,7 @@ pub use layer_transition::{
     CrossFadeLayer, DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY, LayerCrossFadeState,
     OpacityEasing, OpacityTransitionConfig,
 };
+pub use layout_transition::LayoutTransitionConfig;
 pub use local_hover::LocalHoverState;
 #[cfg(feature = "control-plane")]
 pub use mcp_settings::{
@@ -421,6 +423,12 @@ pub use tray::{
 };
 pub use ui_state_scope::{PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
+pub use unbound_anim::{
+    ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE, ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot,
+    LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions,
+    LayoutTransitionState, LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS,
+    OFFSCREEN_SLIDE_DISTANCE_DP,
+};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
@@ -6562,6 +6570,24 @@ pub enum WidgetSpec {
     },
     /// 结束最内层不透明度作用域。
     OpacityScopeEnd,
+    /// 开启声明式 FLIP 布局过渡作用域。
+    LayoutTransitionScopeBegin {
+        scope_key: u64,
+        config: LayoutTransitionConfig,
+    },
+    /// 关闭声明式 FLIP 布局过渡作用域（并在作用域尾发射退场只读 Ghost 图元快照）。
+    LayoutTransitionScopeEnd {
+        scope_key: u64,
+    },
+    /// 开启声明式 FLIP 布局过渡条目作用域（以稳定业务键追踪位置/尺寸逆变换与进退场）。
+    LayoutTransitionItemBegin {
+        item_key: u64,
+        enter_hint: unbound_anim::LayoutEnterHint,
+    },
+    /// 关闭声明式 FLIP 布局过渡条目作用域（捕获只读 Ghost 图元快照）。
+    LayoutTransitionItemEnd {
+        item_key: u64,
+    },
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
@@ -8639,6 +8665,109 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式 FLIP 集合布局过渡作用域：对内部经 [`Self::layout_transition_item`] 标记的稳定业务键条目
+    /// 自动执行容器局部坐标 `First / Last / Invert` 采样、纯视觉 `GpuTransform` + `Opacity` 注入与
+    /// 只读 Ghost 退场动画；后续过渡帧严格走 Tier 1 `DirtyFlags::PAINT`（ZeroLayout），100% 兼容 [`Self::memo`]。
+    #[track_caller]
+    pub fn layout_transition_scope(
+        &mut self,
+        scope_key: u64,
+        config: LayoutTransitionConfig,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.layout_transition_scope_with_desc(scope_key, RawNodeDesc::container(), config, build)
+    }
+
+    /// 带自定义容器布局描述符的声明式 FLIP 集合布局过渡作用域。
+    #[track_caller]
+    pub fn layout_transition_scope_with_desc(
+        &mut self,
+        scope_key: u64,
+        desc: RawNodeDesc,
+        config: LayoutTransitionConfig,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let z_base = self.z_base;
+        let begin_idx = self.pending.len();
+        self.pending.push(PendingWidget {
+            key: scope_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::LayoutTransitionScopeBegin { scope_key, config },
+            z_base,
+        });
+        let node = self.container(scope_key, desc, build);
+        self.pending[begin_idx].node = node;
+        self.pending.push(PendingWidget {
+            key: scope_key,
+            node,
+            spec: WidgetSpec::LayoutTransitionScopeEnd { scope_key },
+            z_base,
+        });
+        node
+    }
+
+    /// 声明式 FLIP 集合布局过渡条目：必须传入跨帧稳定的业务键 `item_key`（严禁使用裸 `NodeId` 或虚拟化槽位下标）。
+    #[track_caller]
+    pub fn layout_transition_item(
+        &mut self,
+        item_key: u64,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.layout_transition_item_with_hint(
+            item_key,
+            RawNodeDesc::container(),
+            unbound_anim::LayoutEnterHint::Auto,
+            build,
+        )
+    }
+
+    /// 带自定义容器描述符的声明式 FLIP 集合布局过渡条目。
+    #[track_caller]
+    pub fn layout_transition_item_with_desc(
+        &mut self,
+        item_key: u64,
+        desc: RawNodeDesc,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.layout_transition_item_with_hint(
+            item_key,
+            desc,
+            unbound_anim::LayoutEnterHint::Auto,
+            build,
+        )
+    }
+
+    /// 带自定义容器描述符与显式入场来源提示（真实新增 / 视口外滑入）的声明式 FLIP 布局过渡条目。
+    #[track_caller]
+    pub fn layout_transition_item_with_hint(
+        &mut self,
+        item_key: u64,
+        desc: RawNodeDesc,
+        enter_hint: unbound_anim::LayoutEnterHint,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let z_base = self.z_base;
+        let begin_idx = self.pending.len();
+        self.pending.push(PendingWidget {
+            key: item_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::LayoutTransitionItemBegin {
+                item_key,
+                enter_hint,
+            },
+            z_base,
+        });
+        let node = self.container(item_key, desc, build);
+        self.pending[begin_idx].node = node;
+        self.pending.push(PendingWidget {
+            key: item_key,
+            node,
+            spec: WidgetSpec::LayoutTransitionItemEnd { item_key },
+            z_base,
+        });
+        node
+    }
+
     /// 声明式多图层交叉淡入淡出宿主：按 [`LayerCrossFadeState`] 的渲染顺序逐层建立独立 `opacity` 作用域。
     pub fn cross_fade_layers<K: Clone + PartialEq>(
         &mut self,
@@ -8759,6 +8888,10 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
             | WidgetSpec::OpacityScopeEnd
+            | WidgetSpec::LayoutTransitionScopeBegin { .. }
+            | WidgetSpec::LayoutTransitionScopeEnd { .. }
+            | WidgetSpec::LayoutTransitionItemBegin { .. }
+            | WidgetSpec::LayoutTransitionItemEnd { .. }
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
@@ -16905,6 +17038,8 @@ pub struct AppRuntime<A: Application> {
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
+    /// 运行时 FLIP 集合布局过渡与只读 Ghost 退场管理器。
+    layout_transitions: crate::layout_transition::LayoutTransitionRuntime,
     /// 窗口级统一骨架扫光相位 `[0.0, 1.0)`。
     shimmer_phase: f32,
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
@@ -17288,6 +17423,7 @@ impl<A: Application> AppRuntime<A> {
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
             animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
             active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
+            layout_transitions: crate::layout_transition::LayoutTransitionRuntime::new(),
             shimmer_phase: 0.0,
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
@@ -19189,6 +19325,52 @@ impl<A: Application> AppRuntime<A> {
             || self.is_auto_scrolling_moving()
             || self.is_edge_autoscroll_moving()
             || self.exploded_view.is_animating()
+            || self.layout_transitions.has_active_animations()
+    }
+
+    /// 返回上一帧是否实际执行了 Taffy 布局求解（用于 Tier 1 ZeroLayout 契约验证与性能观测）。
+    #[must_use]
+    pub fn last_frame_ran_layout(&self) -> bool {
+        self.last_frame_ran_layout
+    }
+
+    /// 返回当前是否存在活跃的 FLIP 布局过渡或退场 Ghost。
+    #[must_use]
+    pub fn has_active_layout_transitions(&self) -> bool {
+        self.layout_transitions.has_active_animations()
+    }
+
+    /// 返回指定 FLIP 作用域当前活跃重排/入场条目数。
+    #[must_use]
+    pub fn active_layout_transition_item_count(&self, scope_key: u64) -> usize {
+        self.layout_transitions.active_item_count(scope_key)
+    }
+
+    /// 返回指定 FLIP 作用域当前活跃退场 Ghost 条目数。
+    #[must_use]
+    pub fn active_layout_transition_ghost_count(&self, scope_key: u64) -> usize {
+        self.layout_transitions.active_ghost_count(scope_key)
+    }
+
+    /// 查询指定 `(scope_key, item_key)` 当前帧的 FLIP 变换与不透明度。
+    #[must_use]
+    pub fn layout_transition_item_transform(
+        &self,
+        scope_key: u64,
+        item_key: u64,
+    ) -> Option<unbound_anim::LayoutItemTransform> {
+        self.layout_transitions.item_transform(scope_key, item_key)
+    }
+
+    /// 查询指定 `(scope_key, item_key)` 当前帧的 FLIP 过渡类型。
+    #[must_use]
+    pub fn layout_transition_item_kind(
+        &self,
+        scope_key: u64,
+        item_key: u64,
+    ) -> Option<unbound_anim::LayoutTransitionKind> {
+        self.layout_transitions
+            .item_transition_kind(scope_key, item_key)
     }
 
     /// 若当前连续动画仅请求了有限目标帧率（`AnimationDemand::AtFps`），返回该目标 FPS。
@@ -24364,6 +24546,15 @@ impl<A: Application> AppRuntime<A> {
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
         }
+        if step > 0.0 {
+            let lt_step = self.layout_transitions.step(step, self.ctx.motion_policy);
+            if lt_step.any_changed || lt_step.active || lt_step.converged_this_frame {
+                // FLIP 过渡帧严格走 CPU Tier 1 ZeroLayout：仅标记 `DirtyFlags::PAINT`，
+                // 绝不置位 `force_rebuild` 或 `DirtyFlags::LAYOUT`，100% 兼容 `ViewBuilder::memo`。
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
+        }
         content_anim_dirty
     }
 
@@ -28862,6 +29053,10 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::LayoutTransitionScopeBegin { .. }
+                    | WidgetSpec::LayoutTransitionScopeEnd { .. }
+                    | WidgetSpec::LayoutTransitionItemBegin { .. }
+                    | WidgetSpec::LayoutTransitionItemEnd { .. }
                     | WidgetSpec::CanvasTileLayer { .. } => None,
                 };
                 if let Some(size) = intrinsic {

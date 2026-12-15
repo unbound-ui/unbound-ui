@@ -263,6 +263,12 @@ pub enum MotionToken {
     PageEntrance,
     /// Win11 展开器（Expander）内容区展开/收起（180 ms / FastOutSlowIn / Movement）。
     ExpanderExpand,
+    /// 集合布局重排 FLIP 位移/尺寸插值（180 ms / FastOutSlowIn / LayoutTransition）。
+    LayoutReorder,
+    /// 集合布局新增/视口外滑入入场过渡（180 ms / Decelerate / LayoutTransition）。
+    LayoutEnter,
+    /// 集合布局只读 Ghost 退场淡出缩放过渡（120 ms / Accelerate / LayoutTransition）。
+    LayoutExit,
 }
 
 impl MotionToken {
@@ -271,9 +277,11 @@ impl MotionToken {
     pub const fn duration(self) -> DurationToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
-            Self::OverlayPreview | Self::OverlayEnter => DurationToken::Short,
+            Self::OverlayPreview | Self::OverlayEnter | Self::LayoutExit => DurationToken::Short,
             Self::PanelCollapse => DurationToken::PanelCollapse,
-            Self::PanelResize | Self::ExpanderExpand => DurationToken::Medium,
+            Self::PanelResize | Self::ExpanderExpand | Self::LayoutReorder | Self::LayoutEnter => {
+                DurationToken::Medium
+            }
             Self::PageSlide => DurationToken::PageSlide,
             Self::PageEntrance => DurationToken::PageEntrance,
             Self::PageDrillIn => DurationToken::PageDrillIn,
@@ -294,14 +302,16 @@ impl MotionToken {
             Self::MicroInteraction
             | Self::PanelResize
             | Self::PanelCollapse
-            | Self::ExpanderExpand => EasingToken::FastOutSlowIn,
+            | Self::ExpanderExpand
+            | Self::LayoutReorder => EasingToken::FastOutSlowIn,
             Self::OverlayPreview
             | Self::OverlayEnter
             | Self::ThemeTransition
             | Self::PageSlide
             | Self::PageDrillIn
-            | Self::PageEntrance => EasingToken::Decelerate,
-            Self::OverlayExit => EasingToken::Accelerate,
+            | Self::PageEntrance
+            | Self::LayoutEnter => EasingToken::Decelerate,
+            Self::OverlayExit | Self::LayoutExit => EasingToken::Accelerate,
         }
     }
 
@@ -320,6 +330,9 @@ impl MotionToken {
             | Self::OverlayEnter
             | Self::OverlayExit
             | Self::ThemeTransition => MotionCategory::SurfaceFade,
+            Self::LayoutReorder | Self::LayoutEnter | Self::LayoutExit => {
+                MotionCategory::LayoutTransition
+            }
         }
     }
 
@@ -878,6 +891,28 @@ mod tests {
         for token in fade_tokens {
             assert_eq!(token.category(), MotionCategory::SurfaceFade, "{token:?}");
         }
+
+        let layout_tokens = [
+            MotionToken::LayoutReorder,
+            MotionToken::LayoutEnter,
+            MotionToken::LayoutExit,
+        ];
+        for token in layout_tokens {
+            assert_eq!(
+                token.category(),
+                MotionCategory::LayoutTransition,
+                "{token:?}"
+            );
+        }
+        assert_eq!(MotionToken::LayoutReorder.duration_ms(), 180);
+        assert_eq!(
+            MotionToken::LayoutReorder.easing(),
+            EasingToken::FastOutSlowIn
+        );
+        assert_eq!(MotionToken::LayoutEnter.duration_ms(), 180);
+        assert_eq!(MotionToken::LayoutEnter.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::LayoutExit.duration_ms(), 120);
+        assert_eq!(MotionToken::LayoutExit.easing(), EasingToken::Accelerate);
     }
 
     #[test]

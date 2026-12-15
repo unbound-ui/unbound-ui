@@ -32,6 +32,7 @@ pub use crate::launch::{
     LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
     strip_framework_args,
 };
+pub use crate::layout_transition::LayoutTransitionConfig;
 pub use crate::multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
@@ -122,7 +123,12 @@ pub use crate::{
     tour_widget_key, ui_key,
 };
 pub use crate::{BeforeRenderContext, OffscreenSnapshotHost};
-pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
+pub use unbound_anim::{
+    CollapsiblePaneAnimator, CollapsiblePaneTransition, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
+    ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform,
+    LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
+    LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, OFFSCREEN_SLIDE_DISTANCE_DP,
+};
 
 pub use accesskit::{Live, Role, Toggled};
 pub use unbound_a11y::{
