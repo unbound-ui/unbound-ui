@@ -672,6 +672,13 @@ pub fn apply_settings_to_context(
     let target_backdrop = state.effective_window_backdrop(ctx.theme, ctx.transparency_enabled());
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_corner_settings(state.appearance.corner);
+    ctx.set_outline_settings(state.appearance.outline_focus.to_theme_outline());
+    ctx.set_focus_visual_policy(
+        state
+            .appearance
+            .outline_focus
+            .effective_focus_visual_policy(),
+    );
     ctx.set_backdrop(Some(target_backdrop));
     ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());

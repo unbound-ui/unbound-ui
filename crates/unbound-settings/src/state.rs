@@ -6,10 +6,12 @@
 use serde::{Deserialize, Serialize};
 use unbound_app::DevToolsPolicy;
 use unbound_app::prompt_decisions::PromptDecisionStore;
+use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_theme::{
-    AccentBrand, BackgroundSettings, CornerSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, SurfaceStyle, ThemeKind, ThemePreference,
+    AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
+    OutlineMetrics, OutlineSettings, SurfaceStyle, ThemeKind, ThemePreference,
 };
 
 use super::module::BuiltinSettingsModule;
@@ -123,6 +125,74 @@ pub const fn backdrop_preference_to_window_backdrop(
     }
 }
 
+/// 外框与焦点外观配置（选中外框主宽度、外扩贴合间距与焦点环显示策略，ADR-0124）。
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutlineFocusSettings {
+    /// 选中外框与焦点外框主宽度（逻辑像素，钳制至 `1.0..=4.0`，默认 `2.0`）。
+    pub primary_width: f32,
+    /// 外框相对内层控件边界的外扩贴合间距（逻辑像素，钳制至 `0.0..=4.0`，默认 `0.0`）。
+    pub outset_gap: f32,
+    /// 焦点环视觉显示策略（`Auto` 仅键盘触发 / `Always` 始终显示，默认 `Auto`）。
+    pub focus_visual_policy: FocusVisualPolicy,
+}
+
+impl Default for OutlineFocusSettings {
+    fn default() -> Self {
+        Self {
+            primary_width: DEFAULT_OUTLINE_PRIMARY_WIDTH,
+            outset_gap: DEFAULT_OUTLINE_OUTSET_GAP,
+            focus_visual_policy: FocusVisualPolicy::Auto,
+        }
+    }
+}
+
+impl OutlineFocusSettings {
+    /// 返回钳制到 `1.0..=4.0px` 的主外框宽度（非有限值回退默认 `2.0px`）。
+    #[must_use]
+    pub fn clamped_primary_width(self) -> f32 {
+        OutlineSettings {
+            primary_width: self.primary_width,
+            outset_gap: self.outset_gap,
+        }
+        .clamped_primary_width()
+    }
+
+    /// 返回钳制到 `0.0..=4.0px` 的外扩贴合间距（非有限值回退默认 `0.0px`）。
+    #[must_use]
+    pub fn clamped_outset_gap(self) -> f32 {
+        OutlineSettings {
+            primary_width: self.primary_width,
+            outset_gap: self.outset_gap,
+        }
+        .clamped_outset_gap()
+    }
+
+    /// 返回规范化后的焦点环视觉显示策略（仅保留 `Auto` / `Always`）。
+    #[must_use]
+    pub const fn effective_focus_visual_policy(self) -> FocusVisualPolicy {
+        match self.focus_visual_policy {
+            FocusVisualPolicy::Auto | FocusVisualPolicy::Never => FocusVisualPolicy::Auto,
+            FocusVisualPolicy::Always => FocusVisualPolicy::Always,
+        }
+    }
+
+    /// 转换为经过钳制的主题外框几何配置。
+    #[must_use]
+    pub fn to_theme_outline(self) -> OutlineSettings {
+        OutlineSettings {
+            primary_width: self.clamped_primary_width(),
+            outset_gap: self.clamped_outset_gap(),
+        }
+    }
+
+    /// 推导当前配置对应的标准化只读外框与焦点度量。
+    #[must_use]
+    pub fn metrics(self) -> OutlineMetrics {
+        self.to_theme_outline().metrics()
+    }
+}
+
 /// 外观与主题设置（兼容旧版 JSON 中已移除的 `transparency_enabled` 字段，反序列化时自动忽略）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +205,9 @@ pub struct AppearanceSettings {
     /// 全局圆角系统偏好（曲率预设、圆角尺度与自定义超椭圆指数）。
     #[serde(default)]
     pub corner: CornerSettings,
+    /// 全局外框与焦点外观配置（主宽度、外扩贴合间距与焦点环显示策略，ADR-0124）。
+    #[serde(default)]
+    pub outline_focus: OutlineFocusSettings,
     /// 强调色来源模式（默认跟随系统）。
     pub accent_mode: AccentMode,
     /// 最近使用的自定义强调色列表（最新在前，最多保留 6 个 `0xRRGGBB` 色值）。
@@ -154,6 +227,7 @@ impl Default for AppearanceSettings {
             theme: ThemePreference::System,
             surface_style: SurfaceStyle::Acrylic,
             corner: CornerSettings::default(),
+            outline_focus: OutlineFocusSettings::default(),
             accent_mode: AccentMode::System,
             recent_accent_colors: Vec::new(),
             backdrop: BackdropPreferenceKind::Mica,

@@ -334,6 +334,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             backdrop_strength: 0.65,
             show_accent_on_title_bar: true,
             corner: unbound_theme::CornerSettings::default(),
+            outline_focus: super::OutlineFocusSettings::default(),
         },
         background: BackgroundSettings {
             mode: BackgroundMode::Picture,
@@ -6259,4 +6260,131 @@ fn appearance_animations_search_routes_expands_and_highlights() {
         .is_some(),
         "navigating to hit inside appearance.animations must auto-expand the expander"
     );
+}
+
+#[test]
+fn outline_focus_legacy_json_deserializes_to_defaults_and_round_trips() {
+    use unbound_input::FocusVisualPolicy;
+
+    // 旧版无 `outline_focus` 字段的 JSON 必须无损反序列化为默认值（2.0px / 0.0px / Auto）。
+    let legacy_json = r#"{
+        "appearance": {
+            "theme": "Dark",
+            "surface_style": "Acrylic"
+        }
+    }"#;
+    let legacy: SettingsState =
+        serde_json::from_str(legacy_json).expect("legacy JSON without outline_focus");
+    assert_eq!(
+        legacy.appearance.outline_focus,
+        super::OutlineFocusSettings::default()
+    );
+    assert_eq!(legacy.appearance.outline_focus.primary_width, 2.0);
+    assert_eq!(legacy.appearance.outline_focus.outset_gap, 0.0);
+    assert_eq!(
+        legacy.appearance.outline_focus.focus_visual_policy,
+        FocusVisualPolicy::Auto
+    );
+
+    // 仅包含部分 `outline_focus` 子字段时，缺失字段应回退为默认值。
+    let partial_json = r#"{
+        "appearance": {
+            "outline_focus": {
+                "primary_width": 3.0
+            }
+        }
+    }"#;
+    let partial: SettingsState =
+        serde_json::from_str(partial_json).expect("partial outline_focus JSON");
+    assert_eq!(partial.appearance.outline_focus.primary_width, 3.0);
+    assert_eq!(partial.appearance.outline_focus.outset_gap, 0.0);
+    assert_eq!(
+        partial.appearance.outline_focus.focus_visual_policy,
+        FocusVisualPolicy::Auto
+    );
+
+    // 往返序列化必须完整保留自定义外框宽度、外扩间距与焦点显示策略。
+    let mut custom = SettingsState::default();
+    custom.appearance.outline_focus = super::OutlineFocusSettings {
+        primary_width: 3.0,
+        outset_gap: 1.5,
+        focus_visual_policy: FocusVisualPolicy::Always,
+    };
+    let encoded = serde_json::to_string(&custom).expect("serialize custom outline_focus");
+    let decoded: SettingsState = serde_json::from_str(&encoded).expect("deserialize round-trip");
+    assert_eq!(
+        decoded.appearance.outline_focus,
+        custom.appearance.outline_focus
+    );
+}
+
+#[test]
+fn outline_focus_appearance_reset_restores_defaults() {
+    use unbound_input::FocusVisualPolicy;
+
+    let mut state = SettingsState::default();
+    state.appearance.outline_focus = super::OutlineFocusSettings {
+        primary_width: 3.5,
+        outset_gap: 2.0,
+        focus_visual_policy: FocusVisualPolicy::Always,
+    };
+    state.display.ui_scale = 1.5;
+
+    state.reset_module(BuiltinSettingsModule::Appearance);
+    assert_eq!(
+        state.appearance.outline_focus,
+        super::OutlineFocusSettings::default()
+    );
+    assert_eq!(state.display.ui_scale, 1.5);
+}
+
+#[test]
+fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
+    use unbound_input::FocusVisualPolicy;
+
+    let mut state = SettingsState::default();
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+
+    // 默认值同步：2.0px 主框、1.5px 轻焦点、0.0px 间距、1.0x 焦点环缩放、Auto 策略。
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    let metrics = ctx.outline_metrics();
+    assert_eq!(metrics.selection_outline_width, 2.0);
+    assert_eq!(metrics.light_focus_outline_width, 1.5);
+    assert_eq!(metrics.outset_gap, 0.0);
+    assert_eq!(metrics.focus_ring_scale, 1.0);
+    assert_eq!(metrics.focus_ring_outer_width, 2.0);
+    assert_eq!(metrics.focus_ring_inner_width, 1.0);
+    assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
+
+    // 正常范围自定义值 + Always 策略。
+    state.appearance.outline_focus = super::OutlineFocusSettings {
+        primary_width: 3.0,
+        outset_gap: 2.0,
+        focus_visual_policy: FocusVisualPolicy::Always,
+    };
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    let metrics = ctx.outline_metrics();
+    assert_eq!(metrics.selection_outline_width, 3.0);
+    assert_eq!(metrics.light_focus_outline_width, 2.25);
+    assert_eq!(metrics.outset_gap, 2.0);
+    assert_eq!(metrics.focus_ring_scale, 1.5);
+    assert_eq!(metrics.focus_ring_outer_width, 3.0);
+    assert_eq!(metrics.focus_ring_inner_width, 1.5);
+    assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
+
+    // 超界负值/过大值同步时必须被钳制至 1.0..=4.0px 与 0.0..=4.0px。
+    state.appearance.outline_focus = super::OutlineFocusSettings {
+        primary_width: 10.0,
+        outset_gap: -3.0,
+        focus_visual_policy: FocusVisualPolicy::Never,
+    };
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    let clamped = ctx.outline_metrics();
+    assert_eq!(clamped.selection_outline_width, 4.0);
+    assert_eq!(clamped.light_focus_outline_width, 3.0);
+    assert_eq!(clamped.outset_gap, 0.0);
+    assert_eq!(clamped.focus_ring_scale, 2.0);
+    assert_eq!(clamped.focus_ring_outer_width, 4.0);
+    assert_eq!(clamped.focus_ring_inner_width, 2.0);
+    assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
 }
