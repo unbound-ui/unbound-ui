@@ -7,11 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_anim::MotionPolicy;
+use unbound_input::FocusVisualPolicy;
 use unbound_math::Rect;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
-    BackgroundSettings, CornerPreset, CornerRadiusScale, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, SurfaceStyle, ThemePreference,
+    BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_OUTLINE_OUTSET_GAP,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
+    SurfaceStyle, ThemePreference,
 };
 use unbound_widgets::{
     PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
@@ -66,6 +68,12 @@ pub enum SettingsEvent {
     CornerRadiusScaleChanged(CornerRadiusScale),
     /// 拖动连续曲率滑块调整自定义超椭圆指数（自动切换至 `CornerPreset::Custom` 并钳制到 `[1.0, 10.0]`）。
     CornerCustomNChanged(f32),
+    /// 调节选中外框与焦点外框主宽度（逻辑像素，自动钳制到 `1.0..=4.0`，非有限值回退默认 `2.0`）。
+    OutlinePrimaryWidthChanged(f32),
+    /// 调节外框相对内层控件边界的外扩贴合间距（逻辑像素，自动钳制到 `0.0..=4.0`，非有限值回退默认 `0.0`）。
+    OutlineOutsetGapChanged(f32),
+    /// 切换焦点环视觉显示策略（`Auto` 仅键盘触发 / `Always` 始终显示，不隐藏选中外框）。
+    FocusVisualPolicyChanged(FocusVisualPolicy),
     /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
     AccentModeChanged(AccentMode),
     /// 切换窗口后景材质偏好（Mica / Tabbed / Acrylic / None）。
@@ -282,6 +290,10 @@ pub struct SettingsViewState {
     pub nav_drawer_open: bool,
     /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
     pub corner_custom_n_input: f32,
+    /// 外框与焦点主宽度滑块的最新瞬态值缓冲。
+    pub outline_primary_width_input: f32,
+    /// 外框与焦点外扩贴合间距滑块的最新瞬态值缓冲。
+    pub outline_outset_gap_input: f32,
     /// 窗口后景效果强度滑块的最新瞬态值缓冲。
     pub backdrop_strength_input: f32,
     /// URL 镜像重写规则列表的正交可重排控制器（ADR-0122）。
@@ -351,6 +363,8 @@ impl Default for SettingsViewState {
             search_clear_pending: false,
             nav_drawer_open: false,
             corner_custom_n_input: CORNER_N_ROUND,
+            outline_primary_width_input: DEFAULT_OUTLINE_PRIMARY_WIDTH,
+            outline_outset_gap_input: DEFAULT_OUTLINE_OUTSET_GAP,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
             mirror_reorder: ReorderableListController::new(),
             mirror_hosts_inputs: BTreeMap::new(),
@@ -503,6 +517,22 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
             };
             state.appearance.corner.preset = CornerPreset::Custom;
             state.appearance.corner.custom_n = clamped;
+        }
+        SettingsEvent::OutlinePrimaryWidthChanged(width) => {
+            let mut next = state.appearance.outline_focus;
+            next.primary_width = *width;
+            state.appearance.outline_focus.primary_width = next.clamped_primary_width();
+        }
+        SettingsEvent::OutlineOutsetGapChanged(gap) => {
+            let mut next = state.appearance.outline_focus;
+            next.outset_gap = *gap;
+            state.appearance.outline_focus.outset_gap = next.clamped_outset_gap();
+        }
+        SettingsEvent::FocusVisualPolicyChanged(policy) => {
+            let mut next = state.appearance.outline_focus;
+            next.focus_visual_policy = *policy;
+            state.appearance.outline_focus.focus_visual_policy =
+                next.effective_focus_visual_policy();
         }
         SettingsEvent::AccentModeChanged(mode) => {
             state.appearance.accent_mode = *mode;

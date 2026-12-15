@@ -8807,6 +8807,7 @@ fn emit_showcase_search_overlay(
         icons: overlay.icons,
         surfaces: overlay.surface_chrome.into_iter().collect(),
         inspector_params: Vec::new(),
+        outset_outlines: Vec::new(),
         focus_visual: None,
     };
     if overlay.clip_to_bounds {

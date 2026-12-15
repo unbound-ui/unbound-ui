@@ -139,6 +139,7 @@ pub fn emit_items_view(
 
     let mut primitives = Vec::with_capacity(3 + desc.items * 2 + item_glyphs.len());
     let mut payloads = Vec::with_capacity(item_glyphs.len());
+    let mut outset_outlines = Vec::with_capacity(desc.items);
 
     primitives.push(outlined(
         rect,
@@ -188,6 +189,7 @@ pub fn emit_items_view(
             z + 1,
         ));
         // 动态选中选框在静态结构边外侧纯外扩绘制，未选中时透明度为 0 保持图元数恒定。
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             item,
             ITEMS_VIEW_RADIUS,
@@ -196,6 +198,12 @@ pub fn emit_items_view(
             0.0,
             if !disabled && selected { 1.0 } else { 0.0 },
             z + 2,
+        ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            item,
+            ITEMS_VIEW_RADIUS,
+            crate::OutlineWidthRole::Primary,
         ));
     }
 
@@ -216,6 +224,7 @@ pub fn emit_items_view(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })

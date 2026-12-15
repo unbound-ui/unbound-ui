@@ -1,0 +1,9 @@
+//! Consolidated integration test entry point for `unbound-settings`.
+//!
+//! Aggregates integration test modules into a single test binary to reduce
+//! repeated link overhead. Filter by module with
+//! `cargo nextest run -p unbound-settings --test integration <module>`.
+
+mod uui_1477_indep_audit;
+mod uui_1665_mirror_settings;
+mod uui_1755_outline_focus_settings;

@@ -749,6 +749,7 @@ pub fn emit_feature_card(
         chrome = chrome.with_fill_token(fill);
     }
     // 动态选中选框在卡片结构边外侧纯外扩绘制，未选中时保持透明槽位。
+    let outline_idx = primitives.len();
     primitives.push(outset_outline(
         desc.rect,
         desc.radius,
@@ -758,6 +759,12 @@ pub fn emit_feature_card(
         if selected { 1.0 } else { 0.0 },
         desc.z.saturating_add(3),
     ));
+    let outset_outlines = vec![crate::OutsetOutlineSpec::uniform(
+        outline_idx,
+        desc.rect,
+        desc.radius,
+        crate::OutlineWidthRole::LightFocus,
+    )];
 
     // 左上角 36x36 圆角语义色图标底座 + 居中统一图标指令
     let icon_box = desc.icon_box_rect();
@@ -817,6 +824,7 @@ pub fn emit_feature_card(
         a11y: Some(a11y),
         focusable: !control.disabled,
         focus_visual,
+        outset_outlines,
         ..Default::default()
     }
     .with_surface(chrome)

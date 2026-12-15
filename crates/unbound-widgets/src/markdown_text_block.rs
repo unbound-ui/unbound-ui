@@ -1625,6 +1625,7 @@ pub fn emit_markdown_text_block_colored(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        outset_outlines: Vec::new(),
         focus_visual,
     };
 

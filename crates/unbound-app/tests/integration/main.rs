@@ -107,6 +107,7 @@ mod tooltip_rich;
 mod transform_obb_rdrag;
 mod tray;
 mod ui_state_scope;
+mod uui_1755_outline_focus_runtime;
 mod video_surface;
 mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;

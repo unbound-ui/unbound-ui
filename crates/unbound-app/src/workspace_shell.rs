@@ -560,8 +560,6 @@ pub struct WorkspaceWindowShell {
     drag_coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
     /// 内置关闭标签与嵌套工作台历史栈（支持 `Ctrl+Shift+T` 还原）。
     closed_history: ClosedTabHistory,
-    /// 当前活跃拖拽反馈胶囊规格（在顶层叠加层渲染）。
-    active_hud_spec: Option<DragFeedbackHudSpec>,
     /// 实时拖拽期间的嵌套层级步进索引（`0` 为最深活跃层，滚轮上/↑ 递增，>72dp 位移自动复位）。
     live_drag_nest_level_step: usize,
     /// 实时拖拽嵌套层级步进的光标锚点（用于 `72dp` 复位判定）。
@@ -572,8 +570,6 @@ pub struct WorkspaceWindowShell {
     live_drag_slot_singleton: bool,
     /// 当前被拖槽位起拖时的叶子内容 ID 列表（供 `Ctrl+Drop` 委托克隆与解固事件补发）。
     live_drag_source_contents: Vec<ContentId>,
-    /// 当前活跃拖拽反馈胶囊逻辑矩形。
-    active_hud_rect: Option<Rect>,
     /// 最近一次实时停靠状态机产出的单步结果（供宿主与测试观测）。
     last_live_drag_step: Option<LiveTabDragStep>,
     /// 右键菜单「移至新窗口」产生的待宿主建窗请求队列。
@@ -675,8 +671,6 @@ impl WorkspaceWindowShell {
             tab_drag: None,
             drag_coordinator: Arc::new(Mutex::new(WorkspaceDragCoordinator::new())),
             closed_history: ClosedTabHistory::default(),
-            active_hud_spec: None,
-            active_hud_rect: None,
             live_drag_nest_level_step: 0,
             live_drag_nest_anchor: None,
             live_drag_slot_pinned: false,
@@ -856,13 +850,12 @@ impl WorkspaceWindowShell {
 
     /// 查询当前顶层渲染中的拖拽反馈胶囊规格（工作区实时拖拽已按 ADR-0067 废除 HUD，恒为 `None`）。
     #[must_use]
-    pub fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
-        self.active_hud_spec.as_ref()
+    pub const fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
+        None
     }
 
     /// 兼容保留的外部拖拽反馈胶囊同步接口（工作区壳层不再渲染 `DragFeedbackHud`）。
     pub fn set_active_drag_hud(&mut self, _spec: Option<DragFeedbackHudSpec>, _rect: Option<Rect>) {
-        self.active_hud_spec = None;
     }
 
     /// 设置壳层实时标签拖拽模式（单窗直通或上抛至多窗宿主事件桥）。
@@ -947,7 +940,6 @@ impl WorkspaceWindowShell {
             None
         };
         self.dock_forbid_cursor_active = forbid_cursor;
-        self.active_hud_spec = None;
     }
 
     /// 只读查询最近一次实时停靠状态机产出的单步结果。
@@ -2687,11 +2679,6 @@ impl WorkspaceWindowShell {
                             self.live_drag_nest_level_step.saturating_sub(1);
                     }
                     self.live_drag_nest_anchor = Some(session.current_pos);
-                    let cursor = Point2D::new(
-                        f64::from(session.current_pos.x),
-                        f64::from(session.current_pos.y),
-                    );
-                    self.update_live_drag_hud(cursor, delegate);
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::PAINT;
                     return outcome;
@@ -5147,12 +5134,6 @@ impl WorkspaceWindowShell {
         false
     }
 
-    fn update_live_drag_hud<D: WorkspaceDelegate>(&mut self, _cursor: Point2D, _delegate: &D) {
-        // 工作区实时标签/分屏拖拽已按 ADR-0067 全面废除 DragFeedbackHud，恒清零残留规格。
-        self.active_hud_spec = None;
-        self.active_hud_rect = None;
-    }
-
     fn advance_live_drag_step<D: WorkspaceDelegate>(
         &mut self,
         cursor: Point2D,
@@ -5193,7 +5174,6 @@ impl WorkspaceWindowShell {
             }
             self.last_live_drag_step = Some(st);
         }
-        self.update_live_drag_hud(cursor, delegate);
         changed
     }
 
@@ -5384,8 +5364,6 @@ impl WorkspaceWindowShell {
         let was_pinned = self.live_drag_slot_pinned;
         let was_singleton = self.live_drag_slot_singleton;
         let source_contents = core::mem::take(&mut self.live_drag_source_contents);
-        self.active_hud_spec = None;
-        self.active_hud_rect = None;
         self.live_drag_nest_level_step = 0;
         self.live_drag_nest_anchor = None;
         self.live_drag_slot_pinned = false;
@@ -5529,8 +5507,6 @@ impl WorkspaceWindowShell {
         self.vertical_insert_indicator_y = None;
         self.docking_overlay_active = false;
         self.dock_forbid_cursor_active = false;
-        self.active_hud_spec = None;
-        self.active_hud_rect = None;
         self.live_drag_nest_level_step = 0;
         self.live_drag_nest_anchor = None;
         self.live_drag_slot_pinned = false;
