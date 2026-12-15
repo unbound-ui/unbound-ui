@@ -27,7 +27,6 @@ use unbound_settings::{
     UpdateSettingsState, UpdateVerificationLevel, apply_event,
 };
 use unbound_updater::signature::Ed25519ManifestVerifier;
-use unbound_updater::signature::Ed25519ManifestVerifier;
 
 use unbound_updater::engine::{
     ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
