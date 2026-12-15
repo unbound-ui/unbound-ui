@@ -1,8 +1,8 @@
 # ADR 0127：暗色瞬态亚克力防透脏配方、克制选中态与零布局扰动设计规范
 
 - **Status**: accepted
-- **关联议题**：#1807（主 Spec）、#1808、#1809、#1810
-- **演进关系**：承接 `ADR-0034`（焦点环与选中外框正交契约）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0112`（后景强度与高对比度/关透明降级）、`ADR-0124`（全局选中框与圆角统一）及 `ADR-0126`（五类官方浮层与 `OverlayPaddingPreset`）。
+- **关联议题**：#1807（主 Spec）、#1808、#1809、#1810；#1830（浅色瞬态亚克力与着色器亮度分流修订）、#1831、#1834
+- **演进关系**：承接 `ADR-0034`（焦点环与选中外框正交契约）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0112`（后景强度与高对比度/关透明降级）、`ADR-0124`（全局选中框与圆角统一）及 `ADR-0126`（五类官方浮层与 `OverlayPaddingPreset`）；透明窗口 sRGB-Premul Resolve 与透明云母令牌归一见 `ADR-0128`。
 
 ## Context
 
@@ -14,12 +14,16 @@
 
 ## Decision
 
-### 1. 暗色 `AcrylicPreset::Transient` 防透脏配方（#1808）
+### 1. 暗色防透脏与浅色防洗白 `AcrylicPreset::Transient` 双主题配方（#1808 / #1831 / #1834）
 
-- 收敛 `crates/unbound-theme/src/lib.rs` 中 `AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient)` 参数：
-  - 将 `saturation` 从 `1.25` 降至 **`0.85`**（严格满足 `<= 1.0`，禁止对彩色底图增饱和）；
-  - 将 `tint_color` alpha 从 `0.18` 抬高至 **`0.28`**，`luminosity_opacity` 从 `0.74` 抬高至 **`0.78`**。
-- 联动校准 `crates/unbound-theme/src/surface.rs` 中 `SurfaceRecipe::resolve` 在 `(SurfaceStyle::Acrylic, SurfaceRole::Overlay)` 下的暗色 `fill_opacity`：由 `0.28` 抬高至 **`0.38`**（浅色模式维持 `0.30`）。
+- **暗色防透脏配方（#1808，严格锁定零回归）**：
+  - `crates/unbound-theme/src/lib.rs` 中 `AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient)`：`saturation = 0.85`（`<= 1.0`，禁止对彩色底图增饱和）、`tint_color.alpha = 0.28`、`luminosity_opacity = 0.78`；
+  - `crates/unbound-theme/src/surface.rs` 中 `SurfaceRecipe::resolve(Dark, Acrylic, Overlay)`：`fill_opacity = 0.38`。
+- **浅色防洗白配方与着色器亮度分流（#1831 / #1834）**：
+  - 此前浅色瞬态浮层叠加高 `luminosity_opacity = 0.78`、`saturation = 1.15` 与 `SurfaceRecipe` 二次白纱 `fill_opacity = 0.30`，导致浅色下拉菜单与弹窗在浅色云母/卡片上被洗成纯白不透明块；
+  - 收敛 `AcrylicRecipe::resolve(ThemeKind::Light, AcrylicPreset::Transient)`：`luminosity_opacity` 由 `0.78` 降至 **`0.52`**，`saturation` 由 `1.15` 降至 **`1.05`**（保持 `blur = 20.0`、`tint_color.alpha = 0.16`）；
+  - 联动收敛 `SurfaceRecipe::resolve(ThemeKind::Light, SurfaceStyle::Acrylic, SurfaceRole::Overlay)` 的二次白纱 `fill_opacity`：由 `0.30` 降至 **`0.08`**；
+  - 在 `crates/unbound-gpu/shaders/backdrop.frag` 中按 `luma(tint_srgb) > 0.5` 执行明暗分流：暗色分支严格锁定 `translucent_alpha` 区间 **`0.58..0.84`** 零回归，浅色分支下限放宽至 **`0.44`**（爆炸视图代理透明度同步镜像），配合 `ADR-0128` 透明窗口 sRGB-Premul Resolve Pass 保留浅色毛玻璃层次。
 - **不变量保留**：`ThemeKind::HighContrast` 与关闭系统透明效果（`transparency_enabled == false`）时仍强制回退至 `SurfaceStyle::Solid`（`fill_opacity = 1.0`、`acrylic_preset = None`）。
 
 ### 2. `Segmented` 与 `ToggleSplitButton` 克制选中态收敛（#1809）

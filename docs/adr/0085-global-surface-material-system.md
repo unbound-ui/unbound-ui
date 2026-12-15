@@ -26,3 +26,4 @@
 
 - **统一底层架构与零视觉死角**：全部 `Overlay`、`Panel`、`Card` 核心原语一次性迁移至 `SurfaceChrome`，并消除此前关闭透明时浮层前景釉面与后端模糊不同步的隐患。
 - **与 ADR-0079 的演进关系**：本 ADR 更新了 ADR-0079 中外观设置页的控件布局，移除前端手动透明开关与顶层风格预设，仅保留正交的 `surface_style: SurfaceStyle` 与 `backdrop`；`unbound-platform::system_prefers_transparency()` 与 `PlatformEvent::TransparencyChanged` 继续作为只读系统策略信号保留。
+- **与 ADR-0128 的演进关系**：透明云母窗口下的 sRGB-Premul Resolve 管线契约、深浅透明云母真实 sRGB alpha 归一及 `Token::CARD_BG_HOVER` / `Token::CARD_BG_PRESSED` 卡片悬停解耦规范由 `ADR-0128` 补充定义。

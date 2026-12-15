@@ -41,16 +41,19 @@ pub(crate) fn veil(alpha: u8) -> u8 {
     (linear * 255.0).round() as u8
 }
 
-/// 透明 Mica/Tabbed 暗色交换链（`B8G8R8A8_SRGB` + `clear_alpha = 0` + DWM 预乘合成）的薄纱校准表。
+/// 透明 Mica/Tabbed 暗色窗口的 WinUI 3 真实 sRGB alpha 语义映射（ADR-0128）。
 ///
-/// 在透明清屏的 sRGB 交换链上，低 alpha 白薄纱会因硬件 `lin_to_srgb(a)` 编码产生二次提亮
-/// （例如 `a = 3/255` 在 Mica 画布上实测抬升 `+28` 而非 `+12`）。本校准将深色透明后景下的
-/// `CARD_BG` / `EXPANDER_CONTENT_BG` / `NAV_SELECTED` 映射至 `a = 1` 档位，使实测 Mica 抬升
-/// 稳定落在 `+10.1..+12.6`（与真实 Win11 误差 ≤ ±1.6）。
-pub(crate) fn apply_transparent_mica_dark_calibration(entries: &mut [Color]) {
-    entries[Token::CARD_BG.index()] = c(255, 255, 255, 1);
-    entries[Token::EXPANDER_CONTENT_BG.index()] = c(230, 230, 230, 1);
-    entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 1);
+/// 透明预乘合成窗口已由 GPU 条件化 sRGB-Premul Resolve Pass 将离屏结果精确转换为 DWM 所需的
+/// sRGB 空间预乘字节（`Out_sRGB = C_sRGB * a + (1 - a) * Mica_sRGB`），因此彻底移除旧管线下的
+/// `a = 1/255` 临时 hack，将深色透明云母的卡片、展开体与导航选中态统一回归 WinUI 3 官方
+/// sRGB alpha（`CARD_BG = #0DFFFFFF` 在 `#202020` 云母上实测抬升 `+11.4`，与既有 `+10..+13`
+/// 基线等价）。
+pub(crate) fn apply_transparent_mica_srgb_calibration(entries: &mut [Color]) {
+    entries[Token::CARD_BG.index()] = c(255, 255, 255, 13);
+    entries[Token::CARD_BG_HOVER.index()] = c(255, 255, 255, 20);
+    entries[Token::CARD_BG_PRESSED.index()] = c(255, 255, 255, 8);
+    entries[Token::EXPANDER_CONTENT_BG.index()] = c(255, 255, 255, 8);
+    entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 14);
 }
 
 /// 浅色基准面上的黑色薄纱换算（原理见 [`veil`]）。
@@ -199,8 +202,11 @@ pub fn dark() -> Palette {
         (Token::NAV_TEXT, c(255, 255, 255, 255)),
         (Token::NAV_TEXT_MUTED, c(197, 197, 197, 255)),
         // 深色 `CardBackgroundFillColorDefault` 为 5.12% 白薄纱，叠在 `#202020` 上实测为 (43,43,43)。
-        // 不透明 #202020 暗色画布下线性混合精准命中 Win11 #2B2B2B（42.9，误差 -0.1）；透明 Mica 下另由 mica_veil 校准。
+        // 不透明 #202020 暗色画布下线性混合精准命中 Win11 #2B2B2B（42.9，误差 -0.1）；透明 Mica 下由 sRGB 映射回归 `#0DFFFFFF`。
         (Token::CARD_BG, c(235, 235, 235, 3)),
+        // 深色卡片悬停提亮、按下压暗（与现行中性表面提亮/压暗薄纱保持一致）。
+        (Token::CARD_BG_HOVER, c(255, 255, 255, veil(20))),
+        (Token::CARD_BG_PRESSED, c(255, 255, 255, veil(8))),
         // 对齐 WinUI 3 `ExpanderContentBackground`，比卡片背景略深一档的白薄纱。
         // 去双层叠加后在 #202020 上单层线性混合至 #262626（38.3，对照 Win11 #272727 误差 -0.7）；透明 Mica 下另由 mica_veil 校准。
         (Token::EXPANDER_CONTENT_BG, c(215, 215, 215, 2)),
@@ -375,8 +381,8 @@ pub fn light() -> Palette {
         // 若沿用深色的白色旋钮，浅色下旋钮会与白色轨道糊成一片，开关直接消失。
         (Token::SWITCH_THUMB_OFF, c(0, 0, 0, light_base_veil(158))),
         (Token::CONTROL_THUMB, c(255, 255, 255, 255)),
-        // 实测浅色控件悬停（#FBFBFB -> #F6F6F6 变暗）。
-        (Token::CONTROL_HOVER, c(246, 246, 246, 255)),
+        // 对齐 WinUI 3 `ControlFillColorSecondary`（`#80F9F9F9` 半透明白纱），避免控件悬停突变为不透明死灰块。
+        (Token::CONTROL_HOVER, c(249, 249, 249, 128)),
         // `ControlFillColorDisabled` 浅色值等价于 #F5F5F5（实测禁用按钮填充 245）。
         (Token::CONTROL_DISABLED_BG, c(245, 245, 245, 255)),
         (
@@ -400,6 +406,10 @@ pub fn light() -> Palette {
         (Token::NAV_TEXT, c(26, 26, 26, 255)),
         (Token::NAV_TEXT_MUTED, c(92, 92, 92, 255)),
         (Token::CARD_BG, c(255, 255, 255, 178)),
+        // 浅色卡片悬停/按下对齐 WinUI 3 `CardBackgroundFillColorSecondary/Tertiary` 半透明柔白纱，
+        // 彻底避免悬停时改绘纯黑 `Token::HOVER` 导致卡片发灰发绿。
+        (Token::CARD_BG_HOVER, c(246, 246, 246, 128)),
+        (Token::CARD_BG_PRESSED, c(240, 240, 240, 96)),
         // 浅色 `ExpanderContentBackground`：50% 白薄纱。
         (Token::EXPANDER_CONTENT_BG, c(255, 255, 255, 128)),
         // 浅色 `LayerFillColorDefault` 为 50% 白薄纱，叠在 `#F3F3F3` 上实测 (249,249,249)。
@@ -424,8 +434,8 @@ pub fn light() -> Palette {
         (Token::CONTROL_STROKE, c(0, 0, 0, light_base_veil(15))),
         // 控件描边下半段（`ControlStrokeColorSecondary`）：叠在顶边描边之上加深到 204。
         (Token::CONTROL_STROKE_SECONDARY, c(0, 0, 0, 58)),
-        // 输入框底边的强描边：叠在默认描边上把 229 压到实测的 134。
-        (Token::CONTROL_STROKE_STRONG, c(0, 0, 0, 178)),
+        // 对齐 WinUI 3 `ControlStrongStrokeColorDefault` 浅色 `#72000000`（约 0.447 灰），在透明云母上避免近纯黑。
+        (Token::CONTROL_STROKE_STRONG, c(0, 0, 0, 114)),
         (
             Token::INPUT_BORDER_HOVER,
             c(26, 26, 26, light_base_veil(90)),
@@ -772,8 +782,31 @@ mod tests {
         // 浅色画布（#F3F3F3）与卡片（#FBFBFB）
         let l_canvas = light.color(Token::SURFACE);
         let l_card_rest = composite_over(light.color(Token::CARD_BG), l_canvas);
-        let l_card_hover = composite_over(light.color(Token::HOVER), l_canvas);
-        let l_card_pressed = composite_over(light.color(Token::PRESSED), l_canvas);
+        let l_card_hover = composite_over(light.color(Token::CARD_BG_HOVER), l_canvas);
+        let l_card_pressed = composite_over(light.color(Token::CARD_BG_PRESSED), l_canvas);
+        assert!(
+            light.color(Token::CARD_BG_HOVER).r > 0.85
+                && light.color(Token::CARD_BG_HOVER).a > 0.0
+                && light.color(Token::CARD_BG_HOVER).a < 1.0,
+            "light CARD_BG_HOVER must be a translucent soft white veil"
+        );
+        assert!(
+            light.color(Token::CARD_BG_PRESSED).r > 0.80
+                && light.color(Token::CARD_BG_PRESSED).a > 0.0
+                && light.color(Token::CARD_BG_PRESSED).a < 1.0,
+            "light CARD_BG_PRESSED must be a translucent soft white veil"
+        );
+        assert!(
+            light.color(Token::CONTROL_HOVER).r > 0.90
+                && light.color(Token::CONTROL_HOVER).a > 0.0
+                && light.color(Token::CONTROL_HOVER).a < 1.0,
+            "light CONTROL_HOVER must be a translucent white veil"
+        );
+        let stroke_strong_a = light.color(Token::CONTROL_STROKE_STRONG).a;
+        assert!(
+            (stroke_strong_a - 0.447).abs() < 0.02,
+            "light CONTROL_STROKE_STRONG alpha should align with WinUI 3 ~0.445 gray, got {stroke_strong_a}"
+        );
         assert!(
             l_card_rest.luminance() > l_card_hover.luminance()
                 && l_card_hover.luminance() > l_card_pressed.luminance(),
@@ -812,8 +845,8 @@ mod tests {
         // 深色画布（#202020）与卡片（#2B2B2B）：中性控件 Hover 变亮、Pressed 比 Rest 更暗
         let d_canvas = dark.color(Token::SURFACE);
         let d_card_rest = composite_over(dark.color(Token::CARD_BG), d_canvas);
-        let d_card_hover = composite_over(dark.color(Token::HOVER), d_canvas);
-        let d_card_pressed = composite_over(dark.color(Token::PRESSED), d_canvas);
+        let d_card_hover = composite_over(dark.color(Token::CARD_BG_HOVER), d_canvas);
+        let d_card_pressed = composite_over(dark.color(Token::CARD_BG_PRESSED), d_canvas);
         assert!(
             d_card_hover.luminance() > d_card_rest.luminance()
                 && d_card_pressed.luminance() < d_card_rest.luminance(),
@@ -893,14 +926,24 @@ mod tests {
             c(255, 255, 255, veil(18))
         );
 
-        // 透明 Mica 暗色校准：CARD_BG / EXPANDER_CONTENT_BG / NAV_SELECTED 映射至 a=1 档位
+        // 透明 Mica 暗色校准（ADR-0128）：移除 a=1 hack，回归真实 WinUI 3 sRGB alpha，
+        // 并在 DWM sRGB 预乘合成模型下核验深色卡片相对 #202020 (32) 抬升落在 +10..+13 基线。
         let mica_pal = dark_pal.with_transparent_mica_calibration(true);
-        assert_eq!(mica_pal.color(Token::CARD_BG), c(255, 255, 255, 1));
+        assert_eq!(mica_pal.color(Token::CARD_BG), c(255, 255, 255, 13));
+        assert_eq!(mica_pal.color(Token::CARD_BG_HOVER), c(255, 255, 255, 20));
+        assert_eq!(mica_pal.color(Token::CARD_BG_PRESSED), c(255, 255, 255, 8));
         assert_eq!(
             mica_pal.color(Token::EXPANDER_CONTENT_BG),
-            c(230, 230, 230, 1)
+            c(255, 255, 255, 8)
         );
-        assert_eq!(mica_pal.color(Token::NAV_SELECTED), c(255, 255, 255, 1));
+        assert_eq!(mica_pal.color(Token::NAV_SELECTED), c(255, 255, 255, 14));
+        let mica_card_a = mica_pal.color(Token::CARD_BG).a;
+        let dwm_card_srgb = 255.0 * mica_card_a + 32.0 * (1.0 - mica_card_a);
+        let dwm_lift = dwm_card_srgb - 32.0;
+        assert!(
+            (10.0..=13.0).contains(&dwm_lift),
+            "dark transparent mica CARD_BG lift over #202020 must match +10..+13 baseline, got +{dwm_lift:.2}"
+        );
 
         // 设置卡片分隔线在暗色不透明（卡片/展开体底板）与透明 Mica 档位下均合成命中 `#1D1D1D` (29)
         let dark_card = composite_over(dark_pal.color(Token::CARD_BG), canvas);
