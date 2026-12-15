@@ -1042,7 +1042,7 @@ impl BackdropBlurPipeline {
     /// 当描述符集分配失败时返回 [`GpuError`]。
     #[expect(
         clippy::too_many_arguments,
-        reason = "Resolve Pass 录制需透传设备、命令缓冲、管线、帧槽位与外部附件呈现状态"
+        reason = "Recording the sRGB premul resolve pass requires device, command buffer, pipelines, frame slot, and external attachment presentation state"
     )]
     pub(crate) fn finish_frame_srgb_premul_resolve(
         &mut self,

@@ -370,7 +370,6 @@ impl DepthAttachment {
     }
 }
 
-/// 渲染器执行单个图层 Pass 所需的全部输入数据。
 /// 判定透明预乘合成窗口是否需要启用条件化 sRGB-Premul Resolve Pass。
 ///
 /// 仅当 `clear_alpha < 1.0` 且 `composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`；
@@ -383,6 +382,7 @@ pub fn should_enable_srgb_premul_resolve(
     clear_alpha < 1.0 && composite_alpha == crate::swapchain::CompositeAlphaMode::PreMultiplied
 }
 
+/// 渲染器执行单个图层 Pass 所需的全部输入数据。
 #[derive(Debug)]
 pub struct SceneUpload<'a> {
     pub primitives: &'a [GpuPrimitiveInstance],
@@ -7095,7 +7095,7 @@ impl Renderer {
     /// 透传 Vulkan 调用错误。
     #[expect(
         clippy::too_many_arguments,
-        reason = "外部颜色附件测试与呈现入口需透传图像句柄、格式、合成模式与同步信号量"
+        reason = "External color attachment entry requires image handles, format, composite alpha mode, and sync semaphore"
     )]
     pub fn render_to_view_with_format_and_composite_alpha(
         &mut self,
