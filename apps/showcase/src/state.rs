@@ -3320,6 +3320,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::CornerPreview
         | WidgetCatalogId::CopyButton
         | WidgetCatalogId::WizardSteps
+        | WidgetCatalogId::TransferStage
         | WidgetCatalogId::ColorSwatch
         | WidgetCatalogId::Skeleton
         | WidgetCatalogId::CodeBlock => false,
