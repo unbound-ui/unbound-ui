@@ -144,7 +144,8 @@ fn restrained_selection_across_themes_for_segmented_and_toggle_split_button() {
 
     // 三套主题（Light / Dark / HighContrast）下柔底与指示条颜色必须清晰可辨且不相等。
     for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
-        let palette = ThemeSet::standard().palette(kind);
+        let themes = ThemeSet::standard();
+        let palette = themes.palette(kind);
         let soft = palette.color(Token::PRIMARY_SOFT);
         let accent = palette.color(Token::PRIMARY);
         let text = palette.color(Token::TEXT_PRIMARY);
