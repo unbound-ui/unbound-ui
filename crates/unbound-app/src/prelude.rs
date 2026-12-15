@@ -37,7 +37,6 @@ pub use crate::multi_window::{
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
     run_multi_window, run_multi_window_with_config,
 };
-pub use crate::{BeforeRenderContext, OffscreenSnapshotHost};
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -122,6 +121,7 @@ pub use crate::{
     global_locale, mix_key, set_global_locale, should_exit_windowless, toast_host_item_key,
     tour_widget_key, ui_key,
 };
+pub use crate::{BeforeRenderContext, OffscreenSnapshotHost};
 pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 
 pub use accesskit::{Live, Role, Toggled};

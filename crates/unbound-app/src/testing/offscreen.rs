@@ -404,9 +404,7 @@ impl<A: Application> OffscreenTestHarness<A> {
     #[must_use]
     pub fn with_on_before_render_context(
         mut self,
-        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-            + Send
-            + 'static,
+        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static,
     ) -> Self {
         self.on_before_render_context = Some(Box::new(hook));
         self
@@ -415,9 +413,7 @@ impl<A: Application> OffscreenTestHarness<A> {
     /// 设置或替换 `on_before_render_context` 钩子（ADR-0117）。
     pub fn set_on_before_render_context(
         &mut self,
-        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-            + Send
-            + 'static,
+        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static,
     ) {
         self.on_before_render_context = Some(Box::new(hook));
         self.runtime.invalidate();
@@ -726,7 +722,10 @@ impl<A: Application> OffscreenTestHarness<A> {
         }
         if let Some(hook) = self.on_before_render_context.as_mut() {
             let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-            let snapshot_host = self.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let snapshot_host = self
+                .renderer
+                .as_mut()
+                .map(crate::OffscreenSnapshotHost::new);
             let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
             let dirty = hook(&mut render_ctx);
             if dirty != crate::DirtyFlags::NONE {

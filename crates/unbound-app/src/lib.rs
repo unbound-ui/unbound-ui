@@ -314,10 +314,9 @@ pub use mcp_settings::{
 };
 pub use multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
-    GhostPurpose,
-    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
-    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
-    run_multi_window_with_config,
+    GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
+    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
+    run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -16501,8 +16500,14 @@ impl<'a, A: Application> BeforeRenderContext<'a, A> {
         let Some(host) = self.snapshot_host.as_mut() else {
             return Ok(None);
         };
-        host.capture_sandbox_offscreen(self.runtime, viewport, supersample_scale, feather, build_view)
-            .map(Some)
+        host.capture_sandbox_offscreen(
+            self.runtime,
+            viewport,
+            supersample_scale,
+            feather,
+            build_view,
+        )
+        .map(Some)
     }
 }
 
@@ -20496,9 +20501,7 @@ impl<A: Application> AppRuntime<A> {
     /// 仍然挂起、需要继续唤醒下一帧的真实待处理工作。
     #[must_use]
     pub fn has_pending_dirty(&self) -> bool {
-        self.dirty.bits() != 0
-            || self.force_rebuild
-            || self.asset_hub.has_pending_external_redraw()
+        self.dirty.bits() != 0 || self.force_rebuild || self.asset_hub.has_pending_external_redraw()
     }
 
     /// 获取焦点管理器，供外壳接入平台焦点事件。
