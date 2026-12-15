@@ -3201,6 +3201,10 @@ impl WorkspaceWindowShell {
         let v_pinned = self.workspace.policy().vertical_strip_pinned;
         let v_focused_group_id = self.workspace.focused_group_id();
 
+        ui.bind_scope_shortcut_context(
+            unbound_input::ScopeId::from_raw(shell_root_key),
+            unbound_input::commands::builtin_contexts::TAB_VIEW,
+        );
         ui.container(shell_root_key, shell_desc, |root_ui| {
             if vertical_tabs {
                 if fused {
@@ -5234,8 +5238,26 @@ impl WorkspaceWindowShell {
                 f64::from(session.press_pos.y),
             );
             let current_cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+            if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                self.pending_drag_commands
+                    .push(WorkspaceShellDragCommand::Begin {
+                        source_window: self.workspace.window_id(),
+                        source_group: session.group_id,
+                        slot_id: session.slot_id,
+                        color_group_id: session.color_group_id,
+                        is_singleton: all_singletons,
+                        press_cursor_local: press_cursor,
+                        current_cursor_local: current_cursor,
+                        modifiers: self.current_modifiers,
+                        now_ms: self.clock_ms,
+                        scale_factor: self.window_scale_factor,
+                    });
+                return true;
+            }
+
             let next_window_id = self.workspace.window_id().raw().saturating_add(1);
             let drag_policy = self.workspace.policy().drag.clone();
+            let scale_factor = self.window_scale_factor;
 
             {
                 let mut coord = self
@@ -5251,7 +5273,7 @@ impl WorkspaceWindowShell {
                         next_window_id,
                         drag_policy,
                         self.clock_ms,
-                        1.0,
+                        scale_factor,
                     );
                 } else {
                     let params = LiveTabDragStartParams {
@@ -5267,7 +5289,7 @@ impl WorkspaceWindowShell {
                         params,
                         drag_policy,
                         self.clock_ms,
-                        1.0,
+                        scale_factor,
                     );
                 }
             }
@@ -5302,8 +5324,19 @@ impl WorkspaceWindowShell {
         }
 
         if session.dragging {
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+            if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                self.pending_drag_commands
+                    .push(WorkspaceShellDragCommand::Update {
+                        source_window: self.workspace.window_id(),
+                        cursor_local: cursor,
+                        modifiers: self.current_modifiers,
+                        now_ms: self.clock_ms,
+                        scale_factor: self.window_scale_factor,
+                    });
+                return true;
+            }
+            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let _ = self.advance_live_drag_step(cursor, delegate);
             return true;
         }
@@ -5342,16 +5375,30 @@ impl WorkspaceWindowShell {
             return true;
         }
 
+        if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+            self.pending_drag_commands
+                .push(WorkspaceShellDragCommand::Commit {
+                    source_window: self.workspace.window_id(),
+                });
+            return true;
+        }
+
         let (step, final_windows) = {
             let mut coord = self
                 .drag_coordinator
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let step = coord.commit_live_tab_drag();
-            let final_windows = Some(coord.take_last_live_windows());
+            let final_windows = coord.last_live_windows().map(<[LiveWindowEntry]>::to_vec);
             (step, final_windows)
         };
         if let Some(windows) = final_windows {
+            let self_wid = self.workspace.window_id();
+            for win in &windows {
+                if win.window_id != self_wid {
+                    self.detached_live_windows.push(win.clone());
+                }
+            }
             let _ = self.sync_workspace_from_live_windows(&windows);
         }
         let mut emitted_unpinned = false;
@@ -5440,7 +5487,16 @@ impl WorkspaceWindowShell {
     }
 
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
-        let _had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
+        let had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
+        if had_tab_drag
+            && self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge
+        {
+            self.pending_drag_commands
+                .push(WorkspaceShellDragCommand::Cancel {
+                    source_window: self.workspace.window_id(),
+                    reason,
+                });
+        }
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
@@ -5475,7 +5531,7 @@ impl WorkspaceWindowShell {
                     let _ = coord.cancel_active_drag(reason);
                     (
                         coord.take_last_live_rollback(),
-                        Some(coord.take_last_live_windows()),
+                        coord.last_live_windows().map(<[LiveWindowEntry]>::to_vec),
                     )
                 } else {
                     (None, None)

@@ -226,6 +226,7 @@ impl WindowLayout {
         FocusScope::new(scope_id)
             .with_landmark(true)
             .with_self_focusable(true)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::TAB_VIEW)
     }
 
     /// 从 [`FocusTree`] 单一真相源解析当前逻辑焦点所属的分屏组。

@@ -274,6 +274,22 @@ check-no-hardcoded-shortcuts:
     @python3 scripts/check_no_hardcoded_shortcuts.py --self-test
     @python3 scripts/check_no_hardcoded_shortcuts.py
 
+# ---------------------------------------------------------------------------
+# Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
+# ---------------------------------------------------------------------------
+
+# 仅对相对 origin/main 变动的 .rs 文件执行 `rustfmt --skip-children --check`（支持 `--base <ref>` / `--fix` / `--dry-run`）
+fmt-diff *ARGS:
+    @python3 scripts/diff_scoped_check.py fmt-diff {{ARGS}}
+
+# 仅对相对 origin/main 发生 Rust 源码或清单变动的 crate 执行 `cargo clippy --all-targets --all-features -- -D warnings`
+[windows]
+clippy-changed *ARGS:
+    @python3 scripts/diff_scoped_check.py clippy-changed --bque {{ARGS}}
+[unix]
+clippy-changed *ARGS:
+    @python3 scripts/diff_scoped_check.py clippy-changed {{ARGS}}
+
 # 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边、集成测试单二进制布局、弹窗自适应高度与快捷键静态防回潮门禁
 gate-check:
     @pengj-templates-cli gate check
