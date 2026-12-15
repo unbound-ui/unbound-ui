@@ -294,6 +294,54 @@ impl ListBoxDesc {
         self
     }
 
+    /// 生成声明式 FLIP 布局过渡快照（基于稳定业务键，自动绑定 ADR-0125 拖拽抑制与滚动偏移）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: Option<&ListBoxState>,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let keys = self.resolved_item_keys();
+        let scroll_y = state.map_or(self.scroll_y, |s| s.scroll_y);
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let order: Vec<usize> = match state {
+            Some(s) => s.projected_item_indices(self),
+            None => (0..self.items.len()).collect(),
+        };
+        let row_h = if self.row_height > 0.0 {
+            self.row_height
+        } else {
+            LIST_BOX_ROW_HEIGHT
+        };
+        let mut items = Vec::with_capacity(order.len());
+        for (visual_idx, &src_idx) in order.iter().enumerate() {
+            let screen_rect = Rect::new(
+                self.rect.origin.x,
+                self.rect.origin.y + visual_idx as f32 * row_h - scroll_y,
+                self.rect.width(),
+                row_h,
+            );
+            let visible = screen_rect.max().y > self.rect.origin.y
+                && screen_rect.origin.y < self.rect.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                self.rect.origin,
+                scroll_offset,
+            );
+            let key = crate::layout_transition::stable_layout_item_key("list_box", &keys[src_idx]);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: state.map_or(
+                crate::layout_transition::ReorderSuppressionSignal::none(),
+                ListBoxState::layout_transition_suppression,
+            ),
+        }
+    }
+
     /// 第 `index` 行的矩形；行高会自动收缩以适配控件高度。
     #[must_use]
     pub fn row_rect(&self, index: usize) -> Option<Rect> {
@@ -763,6 +811,8 @@ pub struct ListBoxState {
     persisted_reorder_dirty: bool,
     /// 持久化排序提交修订号（水合与 `Esc` 取消不递增）。
     persisted_reorder_revision: u64,
+    /// 手动拖拽或键盘重排提交修订号（无论是否绑定 `PersistKey` 均递增，供 FLIP 同帧 0ms 瞬切）。
+    reorder_commit_revision: u64,
     /// 待业务层消费的离散事件队列。
     events: Vec<ListBoxEvent>,
 }
@@ -778,6 +828,7 @@ impl Default for ListBoxState {
             reorder_drag: ReorderDragSession::new(ReorderAxis::Vertical),
             persisted_reorder_dirty: false,
             persisted_reorder_revision: 0,
+            reorder_commit_revision: 0,
             events: Vec::new(),
         }
     }
@@ -860,8 +911,11 @@ impl ListBoxState {
     pub fn reset_reorder_layout(&mut self, desc: &ListBoxDesc) -> bool {
         self.reorder_drag.cancel();
         let changed = self.reorder_overlay.take().is_some();
-        if changed && desc.persist_key.is_some() {
-            self.mark_persisted_reorder_dirty();
+        if changed {
+            self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
+            if desc.persist_key.is_some() {
+                self.mark_persisted_reorder_dirty();
+            }
         }
         changed
     }
@@ -881,6 +935,28 @@ impl ListBoxState {
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.persisted_reorder_revision
+    }
+
+    /// 返回手动拖拽或键盘重排提交的单调递增修订号（无视是否绑定 `PersistKey`，供 FLIP 抑制使用）。
+    #[must_use]
+    pub const fn reorder_commit_revision(&self) -> u64 {
+        self.reorder_commit_revision
+    }
+
+    /// 导出供声明式 FLIP 布局过渡消费的 ADR-0125 手动拖拽抑制信号。
+    #[must_use]
+    pub const fn layout_transition_suppression(
+        &self,
+    ) -> crate::layout_transition::ReorderSuppressionSignal {
+        let rev = if self.reorder_commit_revision > self.persisted_reorder_revision {
+            self.reorder_commit_revision
+        } else {
+            self.persisted_reorder_revision
+        };
+        crate::layout_transition::ReorderSuppressionSignal::from_drag_session(
+            &self.reorder_drag,
+            rev,
+        )
     }
 
     /// 中止并回滚当前拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
@@ -1204,6 +1280,7 @@ impl ListBoxState {
         self.reorder_overlay = Some(after_reconciled.export_overlay);
         self.focused_item = Some(item_index);
         self.selected = Some(item_index);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
         if desc.persist_key.is_some() {
             self.mark_persisted_reorder_dirty();
         }
@@ -1263,6 +1340,7 @@ impl ListBoxState {
         self.reorder_overlay = Some(after_reconciled.export_overlay);
         self.focused_item = Some(item_index);
         self.selected = Some(item_index);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
         if desc.persist_key.is_some() {
             self.mark_persisted_reorder_dirty();
         }

@@ -45,6 +45,39 @@ pub struct RichSuggestBoxDesc {
 }
 
 impl RichSuggestBoxDesc {
+    /// 生成富文本自动建议框下拉候选列表的声明式 FLIP 布局过渡快照（基于 [`SearchItem::id`] 稳定业务键）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        filtered_items: &[SearchItem],
+        dropdown_rect: Rect,
+        row_height: f32,
+        scroll_y: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let row_h = row_height.max(1.0);
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let mut items = Vec::with_capacity(filtered_items.len());
+        for (idx, item) in filtered_items.iter().enumerate() {
+            let y = idx as f32 * row_h;
+            let screen_y = dropdown_rect.origin.y + y - scroll_y;
+            let visible = screen_y + row_h > dropdown_rect.origin.y
+                && screen_y < dropdown_rect.max().y;
+            let local_rect = Rect::new(0.0, y, dropdown_rect.width(), row_h);
+            let key = crate::layout_transition::stable_layout_item_key(
+                "rich_suggest_box",
+                &item.id,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: dropdown_rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 创建指定外框与占位文本的富文本自动建议框描述符。
     #[must_use]
     pub fn new(rect: Rect, placeholder: impl Into<String>) -> Self {

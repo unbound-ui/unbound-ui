@@ -386,6 +386,39 @@ pub struct SearchBoxDesc {
 }
 
 impl SearchBoxDesc {
+    /// 生成统一搜索框下拉建议结果的声明式 FLIP 布局过渡快照（基于 [`SearchItem::id`] 稳定业务键）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        resolved_items: &[ResolvedSearchItem],
+        dropdown_rect: Rect,
+        row_height: f32,
+        scroll_y: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let row_h = row_height.max(1.0);
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let mut items = Vec::with_capacity(resolved_items.len());
+        for (idx, resolved) in resolved_items.iter().enumerate() {
+            let y = idx as f32 * row_h;
+            let screen_y = dropdown_rect.origin.y + y - scroll_y;
+            let visible =
+                screen_y + row_h > dropdown_rect.origin.y && screen_y < dropdown_rect.max().y;
+            let local_rect = Rect::new(0.0, y, dropdown_rect.width(), row_h);
+            let key =
+                crate::layout_transition::stable_layout_item_key("search_box", &resolved.item.id);
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: dropdown_rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 使用默认配置创建搜索框描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {

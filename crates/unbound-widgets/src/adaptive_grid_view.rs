@@ -53,6 +53,48 @@ impl AdaptiveGridViewDesc {
         }
     }
 
+    /// 使用显式稳定业务键生成自适应网格视图的声明式 FLIP 布局过渡快照（列数变化自动平滑重排）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let cells = solve_adaptive_grid_cells(self);
+        let fallback_keys = if item_keys.len() < cells.len() {
+            crate::layout_transition::stable_layout_item_keys_from_labels(
+                "adaptive_grid_view",
+                &self.items,
+            )
+        } else {
+            Vec::new()
+        };
+        let mut items = Vec::with_capacity(cells.len());
+        for (i, cell) in cells.into_iter().enumerate() {
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                cell,
+                self.rect.origin,
+                Vec2::ZERO,
+            );
+            let key = item_keys.get(i).copied().unwrap_or(fallback_keys[i]);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset: Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 基于稳定标签生成自适应网格视图的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&[])
+    }
+
     /// 设置期望单列宽度。
     #[must_use]
     pub const fn with_desired_width(mut self, desired_width: f32) -> Self {

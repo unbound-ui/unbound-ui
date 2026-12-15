@@ -86,6 +86,45 @@ impl GridViewDesc {
         self.columns * self.rows
     }
 
+    /// 使用显式稳定业务键生成网格视图的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let count = self.cell_count();
+        let mut items = Vec::with_capacity(count);
+        for i in 0..count {
+            let Some(rect) = self.cell_rect(i) else {
+                continue;
+            };
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                rect,
+                self.rect.origin,
+                unbound_math::Vec2::ZERO,
+            );
+            let key = item_keys.get(i).copied().unwrap_or_else(|| {
+                crate::layout_transition::stable_layout_item_key_u64("grid_view", i as u64)
+            });
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset: unbound_math::Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 生成网格视图的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&[])
+    }
+
     /// 第 `index` 个单元的矩形。
     #[must_use]
     pub fn cell_rect(&self, index: usize) -> Option<Rect> {

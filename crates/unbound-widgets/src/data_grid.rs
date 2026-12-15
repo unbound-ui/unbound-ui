@@ -215,6 +215,63 @@ pub struct DataGridDesc {
 }
 
 impl DataGridDesc {
+    /// 使用显式稳定行业务键生成数据网格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        scroll_y: f32,
+        row_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let row_count = self.visible_rows();
+        let fallback_keys = if row_keys.len() < row_count {
+            crate::layout_transition::stable_layout_row_keys_from_cells("data_grid", &self.cells)
+        } else {
+            Vec::new()
+        };
+        let scroll_offset = unbound_math::Vec2::new(0.0, scroll_y);
+        let mut items = Vec::with_capacity(row_count);
+        for row in 0..row_count {
+            let first_cell = self.cell_rect(row, 0);
+            let row_rect = Rect::new(
+                self.rect.origin.x,
+                first_cell.origin.y,
+                self.rect.width(),
+                first_cell.height(),
+            );
+            let visible = row_rect.max().y > self.rect.origin.y && row_rect.origin.y < self.rect.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                row_rect,
+                self.rect.origin,
+                scroll_offset,
+            );
+            let key = row_keys.get(row).copied().unwrap_or_else(|| {
+                fallback_keys.get(row).copied().unwrap_or_else(|| {
+                    crate::layout_transition::stable_layout_item_key_u64(
+                        "data_grid",
+                        (self.row_offset + row) as u64,
+                    )
+                })
+            });
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 基于稳定单元格内容键生成数据网格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        scroll_y: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(scroll_y, &[])
+    }
+
     /// 创建数据表格描述符。
     #[must_use]
     pub fn new(rect: Rect, active_cell: (usize, usize), editing: bool) -> Self {

@@ -786,6 +786,60 @@ pub struct GenericDataTableDesc {
 }
 
 impl GenericDataTableDesc {
+    /// 使用显式稳定行业务键生成泛型数据表的声明式 FLIP 布局过渡快照
+    /// （支持列排序、内嵌搜索过滤平滑过渡，并在滚动/列宽拖拽/框选期间自动抑制）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        state: &GenericDataTableState,
+        row_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let body = self.body_rect();
+        let scroll_y = state.scroll_offset_y;
+        let scroll_offset = unbound_math::Vec2::new(0.0, scroll_y);
+        let fallback_keys = if row_keys.len() < self.rows.len() {
+            crate::layout_transition::stable_layout_row_keys_from_cells(
+                "generic_data_table",
+                &self.rows,
+            )
+        } else {
+            Vec::new()
+        };
+        let row_h = self.row_height.max(1.0);
+        let mut items = Vec::with_capacity(self.rows.len());
+        for (i, _) in self.rows.iter().enumerate() {
+            let logical_row = self.row_window_start + i;
+            let content_y = logical_row as f32 * row_h;
+            let screen_y = body.origin.y + content_y - scroll_y;
+            let visible = screen_y + row_h > body.origin.y && screen_y < body.max().y;
+            let local_rect = Rect::new(0.0, content_y, body.width(), row_h);
+            let key = row_keys
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| fallback_keys[i]);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        let suppressed = state.column_drag.is_some()
+            || state.scrollbar_drag.is_some()
+            || state.marquee_session.is_active();
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: body,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::new(suppressed, 0),
+        }
+    }
+
+    /// 基于稳定行内容键生成泛型数据表的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &GenericDataTableState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(state, &[])
+    }
+
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<DataColumnSpec>, visible_row_slots: usize) -> Self {
         Self {

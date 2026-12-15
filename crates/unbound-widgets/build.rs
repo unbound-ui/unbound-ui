@@ -44,6 +44,7 @@ fn main() {
         "icon_renderer",
         "input_dropdown",
         "inventory",
+        "layout_transition",
         "marquee",
         "path_picker",
         "primitive",

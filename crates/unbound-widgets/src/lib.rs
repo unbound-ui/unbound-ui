@@ -29,6 +29,7 @@ pub mod i18n;
 pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
+pub mod layout_transition;
 pub mod marquee;
 pub mod path_picker;
 pub mod primitive;
@@ -51,6 +52,13 @@ pub mod update_status_badge;
 pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
+
+pub use layout_transition::{
+    ReorderSuppressionSignal, ReorderSuppressionTracker, WidgetLayoutTransition,
+    WidgetLayoutTransitionSnapshot, stable_layout_item_key, stable_layout_item_key_u64,
+    stable_layout_item_keys_from_labels, stable_layout_row_keys_from_cells,
+    to_container_local_rect,
+};
 
 pub use snapshot::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,

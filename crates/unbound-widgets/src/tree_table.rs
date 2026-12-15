@@ -48,6 +48,46 @@ pub struct TreeTableDesc {
 }
 
 impl TreeTableDesc {
+    /// 生成树形表格的声明式 FLIP 布局过渡快照（直接使用 [`TreeTableRow::id`] 稳定业务键，
+    /// 支持展开/折叠、列排序与树搜索过滤平滑过渡，列宽拖拽期间自动抑制）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &TreeTableState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let header_h = TREE_TABLE_HEADER_HEIGHT.min(self.rect.height());
+        let body = Rect::new(
+            self.rect.origin.x,
+            self.rect.origin.y + header_h,
+            self.rect.width(),
+            (self.rect.height() - header_h).max(0.0),
+        );
+        let row_h = 32.0_f32;
+        let mut items = Vec::with_capacity(self.rows.len());
+        let mut visible_idx = 0usize;
+        for row in &self.rows {
+            if state.search_filter.is_active() && !state.search_filter.is_visible(row.id) {
+                continue;
+            }
+            let y = visible_idx as f32 * row_h;
+            visible_idx += 1;
+            let local_rect = Rect::new(0.0, y, body.width(), row_h);
+            let visible = y < body.height();
+            let key = crate::layout_transition::stable_layout_item_key_u64("tree_table", row.id);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: body,
+            scroll_offset: unbound_math::Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::new(
+                state.active_resize.is_some(),
+                0,
+            ),
+        }
+    }
+
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<ColumnSpec>) -> Self {
         Self {

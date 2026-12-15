@@ -79,6 +79,50 @@ pub struct ExcelColumnFilterTableDesc {
 }
 
 impl ExcelColumnFilterTableDesc {
+    /// 使用显式稳定行业务键生成多列筛选表格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        row_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let fallback_keys = if row_keys.len() < self.rows.len() {
+            crate::layout_transition::stable_layout_row_keys_from_cells(
+                "excel_column_filter_table",
+                &self.rows,
+            )
+        } else {
+            Vec::new()
+        };
+        let inner_w = (self.rect.width() - 4.0).max(0.0);
+        let row_h = 26.0_f32;
+        let header_h = 28.0_f32;
+        let mut items = Vec::with_capacity(self.rows.len());
+        for (i, _) in self.rows.iter().enumerate() {
+            let local_rect = Rect::new(2.0, header_h + i as f32 * row_h, inner_w, row_h);
+            let visible = local_rect.origin.y < self.rect.height();
+            let key = row_keys
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| fallback_keys[i]);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset: Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 基于稳定单元格内容键生成多列筛选表格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&[])
+    }
+
     /// 创建空数据表格描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {

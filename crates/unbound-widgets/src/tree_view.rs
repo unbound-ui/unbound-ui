@@ -310,6 +310,39 @@ pub struct TreeViewDesc {
 }
 
 impl TreeViewDesc {
+    /// 生成树形视图的声明式 FLIP 布局过渡快照（使用稳定 `row.row.id` 出现键，
+    /// 绝不使用环形槽位下标，展开/折叠/过滤/排序平滑过渡且滚动自动抑制）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &TreeViewState,
+        rows: &[TreeViewRow],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let scroll_y = state.scroll.offset().y;
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let visible = row.rect.max().y > self.rect.origin.y && row.rect.origin.y < self.rect.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                row.rect,
+                self.rect.origin,
+                scroll_offset,
+            );
+            let key = crate::layout_transition::stable_layout_item_key_u64(
+                "tree_view",
+                row.row.id,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 使用默认尺寸创建的树形视口。
     #[must_use]
     pub fn new(rect: Rect) -> Self {

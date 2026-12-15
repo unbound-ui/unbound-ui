@@ -145,6 +145,7 @@ pub struct ReorderDragSession {
     axis: ReorderAxis,
     drop_target: Option<ReorderDropTarget>,
     threshold_dp: f32,
+    drop_commit_revision: u64,
 }
 
 impl Default for ReorderDragSession {
@@ -165,6 +166,7 @@ impl ReorderDragSession {
             axis,
             drop_target: None,
             threshold_dp: REORDER_DRAG_THRESHOLD_DP,
+            drop_commit_revision: 0,
         }
     }
 
@@ -296,12 +298,37 @@ impl ReorderDragSession {
 
         match (phase, source_id) {
             (DragPhase::Pending, Some(item_id)) => DragFinish::Click { item_id },
-            (DragPhase::Dragging, Some(source_id)) => DragFinish::Drop {
-                source_id,
-                target: drop_target,
-            },
+            (DragPhase::Dragging, Some(source_id)) => {
+                if drop_target.is_some() {
+                    self.drop_commit_revision = self.drop_commit_revision.saturating_add(1);
+                }
+                DragFinish::Drop {
+                    source_id,
+                    target: drop_target,
+                }
+            }
             _ => DragFinish::None,
         }
+    }
+
+    /// 返回由有效 `DragFinish::Drop { target: Some(_) }` 触发的单调递增提交修订号。
+    ///
+    /// 用于与 FLIP 布局过渡自动绑定：落位提交同帧执行 `snap_baseline()` 0ms 瞬切。
+    #[must_use]
+    pub const fn drop_commit_revision(&self) -> u64 {
+        self.drop_commit_revision
+    }
+
+    /// 导出供声明式 FLIP 布局过渡消费的手动拖拽抑制信号。
+    #[must_use]
+    pub const fn layout_transition_suppression(
+        &self,
+        persisted_revision: u64,
+    ) -> crate::layout_transition::ReorderSuppressionSignal {
+        crate::layout_transition::ReorderSuppressionSignal::from_drag_session(
+            self,
+            persisted_revision,
+        )
     }
 }
 

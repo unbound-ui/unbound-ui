@@ -263,6 +263,8 @@ pub struct ReorderableListController {
     pub last_announcement: Option<String>,
     /// 单调递增播报序号，便于无障碍与测试区分连续同文案播报。
     pub announcement_seq: u64,
+    /// 手动拖拽或键盘重排提交的单调递增修订号（用于 FLIP 同帧 `snap_baseline()` 0ms 瞬切）。
+    pub reorder_commit_revision: u64,
 }
 
 impl ReorderableListController {
@@ -295,6 +297,20 @@ impl ReorderableListController {
     pub fn is_item_grabbed(&self, item_id: u64) -> bool {
         self.active_drag_item_id() == Some(item_id)
             || self.keyboard_grabbed_item_id() == Some(item_id)
+    }
+
+    /// 返回手动指针拖拽或键盘重排提交的单调递增修订号（取消/回滚不递增）。
+    #[must_use]
+    pub const fn reorder_commit_revision(&self) -> u64 {
+        self.reorder_commit_revision
+    }
+
+    /// 导出供声明式 FLIP 布局过渡消费的 ADR-0122 手动重排抑制信号。
+    #[must_use]
+    pub fn layout_transition_suppression(
+        &self,
+    ) -> crate::layout_transition::ReorderSuppressionSignal {
+        crate::layout_transition::ReorderSuppressionSignal::from_reorderable_list(self)
     }
 
     /// 记录最近一条无障碍播报文案并递增序号。
@@ -394,6 +410,7 @@ impl ReorderableListController {
             .unwrap_or(session.origin_index);
         let to_index = session.target_index.min(total.saturating_sub(1));
         if total > 1 && current_index != to_index {
+            self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
             outcome.moved = Some(ReorderMove {
                 item_id: session.item_id,
                 from_index: current_index,
@@ -480,6 +497,7 @@ impl ReorderableListController {
                 ..Default::default()
             };
         }
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
         let msg = format!("Moved {item_label} to position {} of {total}", to_index + 1);
         let announcement = self.record_announcement(msg);
         ReorderOutcome {
