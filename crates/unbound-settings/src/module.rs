@@ -967,7 +967,7 @@ impl SettingsRegistry {
         LinearOrderOverlay::from_item_ids(ids)
     }
 
-    /// 叠加用户布局覆盖层的单源侧栏投影器（ADR-0079 + ADR-0124 双层契约）。
+    /// 叠加用户布局覆盖层的单源侧栏投影器（ADR-0079 + ADR-0125 双层契约）。
     ///
     /// - 当 `main_overlay` 为 `None` 时，完全沿用 [`Self::project_sidebar`] 的 ADR-0079 三段式默认投影；
     /// - 当 `main_overlay` 为 `Some` 时，通过 [`reconcile_hierarchical`] 以

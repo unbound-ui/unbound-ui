@@ -1,4 +1,4 @@
-//! 通用排序布局持久化快照、四级 `UiStateScope` 托管、Preview/Commit 隔离与水合清洗集成测试（ADR-0124 / #1712）。
+//! 通用排序布局持久化快照、四级 `UiStateScope` 托管、Preview/Commit 隔离与水合清洗集成测试（ADR-0125 / #1712）。
 
 use std::collections::BTreeMap;
 

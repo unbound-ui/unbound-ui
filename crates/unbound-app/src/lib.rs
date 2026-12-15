@@ -1152,7 +1152,7 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
     }
 }
 
-/// 将 `NavigationViewState` 已提交的排序布局自动回写至 `WidgetStateStore::reorder_layouts`（ADR-0124）。
+/// 将 `NavigationViewState` 已提交的排序布局自动回写至 `WidgetStateStore::reorder_layouts`（ADR-0125）。
 pub(crate) fn sync_navigation_view_reorder_to_store(
     widget_key: u64,
     nav_desc: &unbound_widgets::NavigationViewDesc,
@@ -1203,7 +1203,7 @@ pub(crate) fn sync_navigation_view_reorder_to_store(
     }
 }
 
-/// 在 `AppRuntime` 挂载/布局 `NavigationViewDesc` 时，自动完成与 `WidgetStateStore::reorder_layouts` 的双向零配置同步（ADR-0124）。
+/// 在 `AppRuntime` 挂载/布局 `NavigationViewDesc` 时，自动完成与 `WidgetStateStore::reorder_layouts` 的双向零配置同步（ADR-0125）。
 pub(crate) fn sync_navigation_view_reorder_on_mount(
     widget_key: u64,
     nav_desc: &unbound_widgets::NavigationViewDesc,
@@ -2293,7 +2293,7 @@ pub struct AppContext {
     pub surface_style: unbound_theme::SurfaceStyle,
     /// 全局圆角系统偏好设置（曲率预设、全局半径尺度与自定义超椭圆指数）。
     pub corner_settings: unbound_theme::CornerSettings,
-    /// 全局外框与焦点几何度量配置（主宽度、外扩贴合间距，ADR-0124）。
+    /// 全局外框与焦点几何度量配置（主宽度、外扩贴合间距，ADR-0125）。
     outline_settings: unbound_theme::OutlineSettings,
     /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
@@ -25830,13 +25830,13 @@ impl<A: Application> AppRuntime<A> {
         removed
     }
 
-    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0124）。
+    /// 查询持久化排序布局是否存在尚未消费的变更脏标（ADR-0125）。
     #[must_use]
     pub fn is_persisted_reorder_dirty(&self) -> bool {
         self.widget_state.borrow().is_persisted_reorder_dirty()
     }
 
-    /// 消费并返回持久化排序布局脏标（供宿主触发防抖落盘与跨窗同步，ADR-0124）。
+    /// 消费并返回持久化排序布局脏标（供宿主触发防抖落盘与跨窗同步，ADR-0125）。
     #[must_use]
     pub fn take_persisted_reorder_dirty(&mut self) -> bool {
         self.widget_state
@@ -25844,7 +25844,7 @@ impl<A: Application> AppRuntime<A> {
             .take_persisted_reorder_dirty()
     }
 
-    /// 返回持久化排序布局单调递增版本号（ADR-0124）。
+    /// 返回持久化排序布局单调递增版本号（ADR-0125）。
     #[must_use]
     pub fn persisted_reorder_revision(&self) -> u64 {
         self.widget_state.borrow().persisted_reorder_revision()

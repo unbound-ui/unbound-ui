@@ -185,7 +185,7 @@ pub const NAVIGATION_VIEW_SEARCH_BUTTON_ID: u64 = u64::MAX - 4;
 /// 顶部模式溢出 `...` 按钮的保留标识。
 pub const NAVIGATION_VIEW_OVERFLOW_BUTTON_ID: u64 = u64::MAX - 5;
 
-/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0124）。
+/// `NavigationView` 主导航栏排序布局的确定性默认持久化键（ADR-0125）。
 pub const DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY: &str = "nav/main/layout";
 
 /// 用户自定义分组的合成行 ID 起始基址（避开内置保留 ID 与业务项常规 ID）。
@@ -209,7 +209,7 @@ fn user_group_synthetic_id(group_id: &str) -> u64 {
     USER_GROUP_SYNTHETIC_ID_BASE.wrapping_add(hash & 0x000F_FFFF)
 }
 
-/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0124）。
+/// `NavigationView` 排序布局的持久化作用域配置（ADR-0118 / ADR-0125）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NavigationViewReorderPersistence {
     /// 跨重启持久化（默认 `"nav/main/layout"`，支持前缀与显式覆写）。
@@ -3068,7 +3068,7 @@ pub struct NavigationViewDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085；作用于 Overlay 浮层，亦可用于常驻侧栏显式覆写）。
     pub surface_override: Option<SurfaceOverride>,
-    /// 是否默认开启拖拽与键盘排序能力（ADR-0124 默认 `true`）。
+    /// 是否默认开启拖拽与键盘排序能力（ADR-0125 默认 `true`）。
     pub allow_reorder: bool,
     /// 排序布局的持久化作用域配置（默认 `Persistent("nav/main/layout")`）。
     pub reorder_persistence: NavigationViewReorderPersistence,

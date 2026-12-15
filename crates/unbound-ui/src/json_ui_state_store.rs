@@ -1,4 +1,4 @@
-//! 门面层可选 UI 状态快照 JSON 原子持久化适配器（ADR-0062 / ADR-0124）。
+//! 门面层可选 UI 状态快照 JSON 原子持久化适配器（ADR-0062 / ADR-0125）。
 //!
 //! 严格遵循 ADR-0062 核心层零磁盘 I/O 红线：
 //! - `unbound-widgets`、`unbound-app` 与 `unbound-settings` 核心层绝不直接读写文件系统；

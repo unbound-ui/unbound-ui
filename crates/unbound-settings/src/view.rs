@@ -602,7 +602,7 @@ pub struct SettingsViewConfig<'a> {
     pub strings_override: Option<&'a SettingsStrings>,
     /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
     pub system_reduced_motion: Option<bool>,
-    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0124）。
+    /// 是否允许设置侧边栏用户跨区拖拽排序、自定义分隔线与单层可折叠分组（默认 `true`，ADR-0125）。
     pub allow_sidebar_reorder: bool,
     /// 设置侧边栏排序布局的持久化作用域与确定性 `PersistKey`（`None` 时默认 `Persistent("settings/sidebar/layout")`）。
     pub sidebar_reorder_scope: Option<UiStateScope>,
