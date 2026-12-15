@@ -117,6 +117,10 @@ pub struct FramePanelLayout {
     pub left_splitter_rect: Rect,
     /// 右栏分隔拖拽条（`Wide` / `Medium` 非零）。
     pub right_splitter_rect: Rect,
+    /// 双槽卷帘对比异分辨率角标矩形（同分辨率或未启用对比时为 `None`）。
+    pub compare_res_mismatch_badge_rect: Option<Rect>,
+    /// 双槽卷帘对比异分辨率角标文案（同分辨率或未启用对比时为 `None`）。
+    pub compare_res_mismatch_badge_text: Option<String>,
 }
 
 /// 判断给定抓帧是否存在任一非阻断状态告警（视口缩放、资源过期、时间戳截断或 RT 预算截断）。
@@ -407,7 +411,7 @@ pub(super) fn emit_frame_panel(
     let shell = compute_frame_shell_layout(snapshot.viewport, state);
     let capture = snapshot.active_frame_capture.as_ref();
     let has_warnings = capture_has_warnings(capture);
-    let frame_layout = compute_frame_panel_layout(&shell, state, has_warnings);
+    let mut frame_layout = compute_frame_panel_layout(&shell, state, has_warnings);
 
     let mut out = WidgetOutput::default();
     let mut tooltips: Vec<(u64, Rect, &'static str)> = Vec::new();
@@ -567,6 +571,8 @@ pub(super) fn emit_frame_panel(
         &mut emitter,
         &mut tooltips,
     );
+    frame_layout.compare_res_mismatch_badge_rect = tex_res.compare_res_mismatch_badge_rect;
+    frame_layout.compare_res_mismatch_badge_text = tex_res.compare_res_mismatch_badge_text;
 
     // 7. 事件树（Wide 左栏 / Medium 右上 / Narrow Events 抽屉）。
     let events_content_h =

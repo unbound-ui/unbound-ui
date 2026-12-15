@@ -20,14 +20,17 @@ use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
+use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{instance, outlined};
-use unbound_widgets::{ButtonDesc, ControlState, PointerPhase, ToggleButtonDesc, WidgetOutput};
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ControlState, PointerPhase, ToggleButtonDesc, WidgetOutput,
+};
 
 use super::emit::{
-    SpanTextEmitter, emit_native_button, emit_native_button_with_tokens, emit_native_toggle_button,
-    push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
+    SpanTextEmitter, emit_native_badge, emit_native_button, emit_native_button_with_tokens,
+    emit_native_toggle_button, push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::{VramChannelFilter, VramExportState};
@@ -542,8 +545,60 @@ pub struct TextureInspectorEmitResult {
     pub channel_dropdown_btn_rect: Rect,
     /// 卷帘对比分割线拖拽手柄矩形（未启用对比时为 `None`）。
     pub wipe_handle_rect: Option<Rect>,
+    /// 双槽卷帘对比异分辨率角标矩形（同分辨率或未启用对比时为 `None`）。
+    pub compare_res_mismatch_badge_rect: Option<Rect>,
+    /// 双槽卷帘对比异分辨率角标文案（同分辨率或未启用对比时为 `None`）。
+    pub compare_res_mismatch_badge_text: Option<String>,
     /// 本帧打包出的 64 字节 GPU 检视器参数。
     pub gpu_params: GpuInspectorParams,
+}
+
+/// 构造双槽卷帘对比异分辨率紧凑角标文案（例如 `A: 1440×900 · B: 720×450`）。
+///
+/// 任一槽位尺寸为零或双槽物理尺寸一致时返回 `None`。
+#[must_use]
+pub fn format_compare_resolution_mismatch_compact(
+    strings: &DevToolsStrings,
+    extent_a: (u32, u32),
+    extent_b: (u32, u32),
+) -> Option<String> {
+    if extent_a.0 == 0
+        || extent_a.1 == 0
+        || extent_b.0 == 0
+        || extent_b.1 == 0
+        || extent_a == extent_b
+    {
+        return None;
+    }
+    Some(format!(
+        "{}: {}×{} · {}: {}×{}",
+        strings.tex_compare_slot_a,
+        extent_a.0,
+        extent_a.1,
+        strings.tex_compare_slot_b,
+        extent_b.0,
+        extent_b.1
+    ))
+}
+
+/// 构造双槽卷帘对比异分辨率完整角标文案（附带本地化前缀，例如 `Res diff · A: 1440×900 · B: 720×450`）。
+///
+/// 任一槽位尺寸为零或双槽物理尺寸一致时返回 `None`。
+#[must_use]
+pub fn format_compare_resolution_mismatch_badge(
+    strings: &DevToolsStrings,
+    extent_a: (u32, u32),
+    extent_b: (u32, u32),
+) -> Option<String> {
+    let compact = format_compare_resolution_mismatch_compact(strings, extent_a, extent_b)?;
+    if strings.tex_compare_res_mismatch_prefix.is_empty() {
+        Some(compact)
+    } else {
+        Some(format!(
+            "{} · {}",
+            strings.tex_compare_res_mismatch_prefix, compact
+        ))
+    }
 }
 
 /// 返回诊断视图模式的本地化短标签。
@@ -1121,6 +1176,53 @@ pub(crate) fn emit_texture_inspector(
                 .with_cursor(CursorKind::ResizeEastWest),
             );
         }
+
+        // 双槽物理分辨率不一致时，在预览画布右上顶角绘制轻量非遮挡告警角标（无热区拦截）。
+        let extent_b = src_b.extent();
+        if let Some(full_label) =
+            format_compare_resolution_mismatch_badge(strings, tex_extent, extent_b)
+        {
+            const BADGE_H: f32 = 18.0;
+            const BADGE_PAD: f32 = 6.0;
+            let max_badge_w = (canvas_rect.size.x - BADGE_PAD * 2.0).max(0.0);
+            if max_badge_w >= 40.0 && canvas_rect.size.y >= BADGE_H + BADGE_PAD * 2.0 {
+                let full_w = (emitter.measure_width(&full_label, 9.5, 600) + 14.0).ceil();
+                let (badge_text, badge_w) = if full_w <= max_badge_w {
+                    (full_label, full_w)
+                } else {
+                    let compact =
+                        format_compare_resolution_mismatch_compact(strings, tex_extent, extent_b)
+                            .unwrap_or(full_label);
+                    let compact_w = (emitter.measure_width(&compact, 9.5, 600) + 14.0)
+                        .ceil()
+                        .min(max_badge_w);
+                    (compact, compact_w)
+                };
+                let badge_rect = Rect::new(
+                    canvas_rect.max().x - badge_w - BADGE_PAD,
+                    canvas_rect.origin.y + BADGE_PAD,
+                    badge_w,
+                    BADGE_H,
+                );
+                let prim_start = out.primitives.len();
+                let badge_desc =
+                    BadgeDesc::new(badge_rect, &badge_text).variant(BadgeVariant::Warning);
+                emit_native_badge(
+                    out,
+                    emitter,
+                    &badge_desc,
+                    &badge_text,
+                    9.5,
+                    600,
+                    z_content + 6,
+                );
+                for prim in &mut out.primitives[prim_start..] {
+                    prim.clip_idx = canvas_clip_idx;
+                }
+                res.compare_res_mismatch_badge_rect = Some(badge_rect);
+                res.compare_res_mismatch_badge_text = Some(badge_text);
+            }
+        }
     }
 
     // 5. 像素十字准星叠加层（仅 `caps.pixel_crosshair` 开启时绘制）。
@@ -1367,4 +1469,208 @@ fn emit_icon_toggle(
         HitRegion::new(key, DEBUG_LAYER, u32::from(z_base + 1), rect)
             .with_cursor(CursorKind::Pointer),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::DevToolsLocale;
+
+    fn test_keys() -> TextureInspectorKeys {
+        TextureInspectorKeys {
+            zoom_fit: 1001,
+            zoom_one_to_one: 1002,
+            channel_dropdown: 1003,
+            channel_key: |ch| 1010 + ch.index() as u64,
+            checkerboard: 1020,
+            overlay_bounds: None,
+            export_png: 1021,
+            canvas: 1022,
+            depth_remap: Some(1023),
+            hdr_tonemap: Some(1024),
+            compare_toggle: Some(1025),
+            compare_handle: Some(1026),
+            diagnostic_mode: Some(1027),
+            diagnostic_surface: Some(1028),
+            crosshair_toggle: Some(1029),
+        }
+    }
+
+    fn captured_rt(snapshot_index: usize, extent: (u32, u32)) -> TextureInspectorSource {
+        TextureInspectorSource::CapturedRt {
+            capture_id: 1,
+            snapshot_index,
+            bindless_slot: Some(snapshot_index as u32 + 1),
+            extent,
+            is_depth: false,
+            is_hdr: false,
+        }
+    }
+
+    #[test]
+    fn compare_resolution_mismatch_badge_hidden_when_same_resolution_or_disabled() {
+        let bounds = Rect::new(0.0, 0.0, 640.0, 420.0);
+        let keys = test_keys();
+        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let src_a = captured_rt(0, (1440, 900));
+        let src_b_same = captured_rt(1, (1440, 900));
+        let src_b_diff = captured_rt(1, (720, 450));
+
+        // 1. compare_enabled == true 且同分辨率：不显示分辨率差异角标。
+        let mut state_same = TextureInspectorState::new();
+        state_same.compare_enabled = true;
+        let mut out_same = WidgetOutput::default();
+        let mut emitter_same = SpanTextEmitter::headless(None);
+        let mut tooltips_same = Vec::new();
+        let res_same = emit_texture_inspector(
+            bounds,
+            TextureInspectorCaps::FRAME,
+            &state_same,
+            Some(&src_a),
+            Some(&src_b_same),
+            &keys,
+            None,
+            strings,
+            10,
+            12,
+            14,
+            &mut out_same,
+            &mut emitter_same,
+            &mut tooltips_same,
+        );
+        assert!(res_same.compare_res_mismatch_badge_rect.is_none());
+        assert!(res_same.compare_res_mismatch_badge_text.is_none());
+
+        // 2. compare_enabled == false 且异分辨率：不显示分辨率差异角标。
+        let state_off = TextureInspectorState::new();
+        let mut out_off = WidgetOutput::default();
+        let mut emitter_off = SpanTextEmitter::headless(None);
+        let mut tooltips_off = Vec::new();
+        let res_off = emit_texture_inspector(
+            bounds,
+            TextureInspectorCaps::FRAME,
+            &state_off,
+            Some(&src_a),
+            Some(&src_b_diff),
+            &keys,
+            None,
+            strings,
+            10,
+            12,
+            14,
+            &mut out_off,
+            &mut emitter_off,
+            &mut tooltips_off,
+        );
+        assert!(res_off.compare_res_mismatch_badge_rect.is_none());
+        assert!(res_off.compare_res_mismatch_badge_text.is_none());
+    }
+
+    #[test]
+    fn compare_resolution_mismatch_badge_shown_when_resolutions_differ_bilingual() {
+        let bounds = Rect::new(0.0, 0.0, 640.0, 420.0);
+        let keys = test_keys();
+        let src_a = captured_rt(0, (1440, 900));
+        let src_b = captured_rt(1, (720, 450));
+
+        let mut state = TextureInspectorState::new();
+        state.compare_enabled = true;
+        state.compare_wipe = 0.5;
+
+        for (locale, expected_prefix) in [
+            (
+                DevToolsLocale::EnUs,
+                DevToolsStrings::EN_US.tex_compare_res_mismatch_prefix,
+            ),
+            (
+                DevToolsLocale::ZhCn,
+                DevToolsStrings::ZH_CN.tex_compare_res_mismatch_prefix,
+            ),
+        ] {
+            let strings = DevToolsStrings::for_locale(locale);
+            let mut out = WidgetOutput::default();
+            let mut emitter = SpanTextEmitter::headless(None);
+            let mut tooltips = Vec::new();
+            let res = emit_texture_inspector(
+                bounds,
+                TextureInspectorCaps::FRAME,
+                &state,
+                Some(&src_a),
+                Some(&src_b),
+                &keys,
+                None,
+                strings,
+                10,
+                12,
+                14,
+                &mut out,
+                &mut emitter,
+                &mut tooltips,
+            );
+
+            let badge_rect = res
+                .compare_res_mismatch_badge_rect
+                .expect("mismatched resolutions must emit corner badge rect");
+            let badge_text = res
+                .compare_res_mismatch_badge_text
+                .as_deref()
+                .expect("mismatched resolutions must emit corner badge text");
+
+            assert!(badge_text.contains(expected_prefix));
+            assert!(badge_text.contains("A: 1440×900"));
+            assert!(badge_text.contains("B: 720×450"));
+
+            // 角标位于画布右上顶角且完全落在 canvas_rect 内部。
+            assert!(badge_rect.origin.x >= res.canvas_rect.origin.x);
+            assert!(badge_rect.origin.y >= res.canvas_rect.origin.y);
+            assert!(badge_rect.max().x <= res.canvas_rect.max().x);
+            assert!(badge_rect.max().y <= res.canvas_rect.max().y);
+
+            // 角标为非遮挡纯提示层：不注册任何覆盖角标区域的拦截热区。
+            assert!(!out.sub_hits.iter().any(|h| h.bounds == badge_rect));
+        }
+    }
+
+    #[test]
+    fn compare_resolution_mismatch_badge_falls_back_to_compact_on_narrow_canvas() {
+        let bounds = Rect::new(0.0, 0.0, 175.0, 220.0);
+        let keys = test_keys();
+        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let src_a = captured_rt(0, (1440, 900));
+        let src_b = captured_rt(1, (720, 450));
+
+        let mut state = TextureInspectorState::new();
+        state.compare_enabled = true;
+
+        let mut out = WidgetOutput::default();
+        let mut emitter = SpanTextEmitter::headless(None);
+        let mut tooltips = Vec::new();
+        let res = emit_texture_inspector(
+            bounds,
+            TextureInspectorCaps::FRAME,
+            &state,
+            Some(&src_a),
+            Some(&src_b),
+            &keys,
+            None,
+            strings,
+            10,
+            12,
+            14,
+            &mut out,
+            &mut emitter,
+            &mut tooltips,
+        );
+
+        let badge_rect = res
+            .compare_res_mismatch_badge_rect
+            .expect("narrow canvas should still emit compact badge");
+        let badge_text = res
+            .compare_res_mismatch_badge_text
+            .as_deref()
+            .expect("narrow canvas should still emit compact badge text");
+        assert_eq!(badge_text, "A: 1440×900 · B: 720×450");
+        assert!(badge_rect.origin.x >= res.canvas_rect.origin.x);
+        assert!(badge_rect.max().x <= res.canvas_rect.max().x);
+    }
 }
