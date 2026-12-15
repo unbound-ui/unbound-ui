@@ -148,7 +148,13 @@ fn restrained_selection_across_themes_for_segmented_and_toggle_split_button() {
         let soft = palette.color(Token::PRIMARY_SOFT);
         let accent = palette.color(Token::PRIMARY);
         let text = palette.color(Token::TEXT_PRIMARY);
-        assert_ne!(soft, accent, "{kind:?} PRIMARY_SOFT must differ from PRIMARY");
-        assert_ne!(soft, text, "{kind:?} TEXT_PRIMARY must differ from PRIMARY_SOFT");
+        assert_ne!(
+            soft, accent,
+            "{kind:?} PRIMARY_SOFT must differ from PRIMARY"
+        );
+        assert_ne!(
+            soft, text,
+            "{kind:?} TEXT_PRIMARY must differ from PRIMARY_SOFT"
+        );
     }
 }
