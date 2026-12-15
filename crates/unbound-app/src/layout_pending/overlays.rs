@@ -45,7 +45,8 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        desc.z = entry.z_base.saturating_add(desc.z.min(100));
+        // 浮层外壳固定落在所属 `OverlayKind::Tooltip` 的基准层级，避免遮挡低 `z` 自定义子内容。
+        desc.z = entry.z_base;
         let (mut out, _) = if *render_content {
             desc.render_with_text_ctx(entry.key, *anchor_key, state, &mut text_ctx)
         } else {
