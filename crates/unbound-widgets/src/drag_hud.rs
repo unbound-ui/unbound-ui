@@ -651,6 +651,9 @@ fn truncate_first_line_utf8(raw: &str, max_bytes: usize) -> Option<String> {
 }
 
 /// 将已分类的文件/目录条目统计编译为精确语义主文案。
+///
+/// 当存在未探测条目（`unknown_count > 0`，通常由 64 项上限或 150ms 预算触发）时，
+/// 严禁把未探测条目乐观计入已知文件夹或文件，统一退回首项+余项计数或未知项目总数文案。
 fn format_classified_entries(
     item_count: usize,
     primary_name: Option<&str>,
@@ -660,47 +663,41 @@ fn format_classified_entries(
     labels: &DragHudLabels,
 ) -> String {
     let clean_name = clean_optional_text(primary_name);
-    if directory_count > 0 && file_count > 0 {
-        return labels
-            .import_mixed_entries
-            .replace("{folders}", &directory_count.to_string())
-            .replace("{files}", &file_count.to_string());
+    if unknown_count == 0 {
+        if directory_count > 0 && file_count > 0 {
+            return labels
+                .import_mixed_entries
+                .replace("{folders}", &directory_count.to_string())
+                .replace("{files}", &file_count.to_string());
+        }
+        if directory_count > 0 {
+            return if directory_count == 1 {
+                match clean_name {
+                    Some(name) => labels.import_folder_named.replace("{name}", &name),
+                    None => labels.import_single_folder.clone(),
+                }
+            } else {
+                labels
+                    .import_multiple_folders
+                    .replace("{count}", &directory_count.to_string())
+            };
+        }
+        if file_count > 0 {
+            return if file_count == 1 {
+                match clean_name {
+                    Some(name) => labels.import_file_named.replace("{name}", &name),
+                    None => labels.import_single_file.clone(),
+                }
+            } else {
+                labels
+                    .import_multiple_files
+                    .replace("{count}", &file_count.to_string())
+            };
+        }
     }
-    if directory_count > 0 && file_count == 0 && unknown_count == 0 {
-        return if directory_count == 1 {
-            match clean_name {
-                Some(name) => labels.import_folder_named.replace("{name}", &name),
-                None => labels.import_single_folder.clone(),
-            }
-        } else {
-            labels
-                .import_multiple_folders
-                .replace("{count}", &directory_count.to_string())
-        };
-    }
-    if file_count > 0 && directory_count == 0 && unknown_count == 0 {
-        return if file_count == 1 {
-            match clean_name {
-                Some(name) => labels.import_file_named.replace("{name}", &name),
-                None => labels.import_single_file.clone(),
-            }
-        } else {
-            labels
-                .import_multiple_files
-                .replace("{count}", &file_count.to_string())
-        };
-    }
-    if directory_count > 0 && unknown_count > 0 {
-        return labels
-            .import_multiple_folders
-            .replace("{count}", &item_count.max(directory_count).to_string());
-    }
-    if file_count > 0 && unknown_count > 0 {
-        return labels
-            .import_multiple_files
-            .replace("{count}", &item_count.max(file_count).to_string());
-    }
-    let total = item_count.max(unknown_count).max(1);
+    let total = item_count
+        .max(directory_count + file_count + unknown_count)
+        .max(1);
     match clean_name {
         Some(name) if total > 1 => labels
             .import_named_more
@@ -3450,5 +3447,25 @@ mod tests {
         );
         let glyphs_28 = check_no_clip(&out_28, rect_28, "28dp compact");
         assert!(glyphs_28 > 0);
+    }
+
+    #[test]
+    fn classified_entries_with_unknown_items_never_optimistically_label_folders_or_files() {
+        let labels = DragHudLabels::default();
+
+        // 80 项中前 64 项为文件夹、后 16 项因上限未探测：不得误报为 "80 folders"。
+        let partial_dirs =
+            format_classified_entries(80, Some("Docs"), 64, 0, 16, &labels);
+        assert_eq!(partial_dirs, "Docs (+79 more)");
+
+        // 部分文件 + 部分未知：不得误报为 "10 files"。
+        let partial_files =
+            format_classified_entries(10, Some("note.txt"), 0, 4, 6, &labels);
+        assert_eq!(partial_files, "note.txt (+9 more)");
+
+        // 文件夹 + 文件 + 未知：不得丢失未知条目数。
+        let mixed_unknown =
+            format_classified_entries(80, None, 30, 34, 16, &labels);
+        assert_eq!(mixed_unknown, "80 unknown items");
     }
 }

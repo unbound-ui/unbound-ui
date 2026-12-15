@@ -16887,6 +16887,8 @@ pub struct AppRuntime<A: Application> {
     external_drag_hover_active: bool,
     /// 外部拖拽后台限时异步 `symlink_metadata` 探测调度器（按单调 `generation_id` 限流）。
     external_drag_probe: external_drag_probe::ExternalDragProbeCoordinator,
+    /// 最近一次已在 `poll_async` 中标记刷新的外部拖拽探测完成世代号（避免重复置脏）。
+    last_seen_external_drag_probe_gen: u64,
     /// 是否默认启用框架自动托管的外部拖入毛玻璃 HUD（默认 `true`）。
     managed_external_drag_hud_enabled: bool,
     /// 当前活跃的外部拖入托管 HUD 会话状态（悬停时生效，离开或投放后清空）。
@@ -17260,6 +17262,7 @@ impl<A: Application> AppRuntime<A> {
             external_drag_probe: external_drag_probe::ExternalDragProbeCoordinator::new(
                 crate::splash::WakeHandle::new(),
             ),
+            last_seen_external_drag_probe_gen: 0,
             managed_external_drag_hud_enabled: true,
             managed_external_drag_hud: None,
             drag_proxy_content: None,
@@ -17371,6 +17374,12 @@ impl<A: Application> AppRuntime<A> {
             .set_waker(Some(Arc::new(move || {
                 tray_waker_target.wake();
             })));
+        let drag_wake_target = Arc::clone(&waker);
+        let drag_wake = crate::splash::WakeHandle::new();
+        drag_wake.set(Arc::new(move || {
+            drag_wake_target.wake();
+        }));
+        self.external_drag_probe.set_wake_handle(drag_wake);
         self.waker.set(waker);
     }
 
@@ -19180,9 +19189,18 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 归约后台任务投递的所有结果（含极速外部 Drop 异步探测完成后的 `PathPicker` 延迟回填）。
+    /// 归约后台任务投递的所有结果（含极速外部 Drop 异步探测完成后的 `PathPicker` 延迟回填与悬停 HUD 刷新）。
     pub fn poll_async(&mut self) -> DirtyFlags {
         let mut flags = self.poll_pending_path_picker_drop();
+        if self.managed_external_drag_hud.is_some()
+            && let Some(snapshot) = self.external_drag_probe.handle().try_snapshot()
+            && snapshot.completed
+            && snapshot.generation_id != self.last_seen_external_drag_probe_gen
+        {
+            self.last_seen_external_drag_probe_gen = snapshot.generation_id;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
         while let Ok(event) = self.async_rx.try_recv() {
             flags = flags.merge(self.dispatch(event));
         }

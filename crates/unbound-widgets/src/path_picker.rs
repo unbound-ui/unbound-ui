@@ -811,46 +811,14 @@ impl PathPickerDesc {
         state: &PathPickerDropVisualState,
         available_width: f32,
     ) -> String {
-        match state {
-            PathPickerDropVisualState::Normal => String::new(),
-            PathPickerDropVisualState::Standby => {
-                let guidance = self.labels.drop_standby_hint(self.mode);
-                self.compose_summary_with_guidance(guidance, available_width)
-            }
-            PathPickerDropVisualState::HoverAccept => {
-                let guidance = self.labels.drop_release_hint(self.mode);
-                if available_width >= PATH_PICKER_DROP_SUMMARY_MIN_WIDTH
-                    && let Some(desc) = self.description.as_deref()
-                    && !desc.is_empty()
-                    && desc != guidance
-                {
-                    format!("{desc} · {guidance}")
-                } else {
-                    guidance.to_owned()
-                }
-            }
-            PathPickerDropVisualState::HoverReject(reason) => {
-                self.labels.format_drop_rejection(self.mode, reason)
-            }
-        }
-    }
-
-    fn compose_summary_with_guidance(&self, guidance: &str, available_width: f32) -> String {
-        if available_width < PATH_PICKER_DROP_SUMMARY_MIN_WIDTH {
-            return guidance.to_owned();
-        }
-        let summary = self
-            .description
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                let ph = self.placeholder.trim();
-                (!ph.is_empty() && !self.labels.matches_any_default_placeholder(ph)).then_some(ph)
-            });
-        match summary {
-            Some(text) if text != guidance => format!("{text} · {guidance}"),
-            _ => guidance.to_owned(),
-        }
+        format_drop_zone_label_parts(
+            self.mode,
+            &self.labels,
+            self.description.as_deref(),
+            &self.placeholder,
+            state,
+            available_width,
+        )
     }
 
     /// 构造与当前 `PathPickerDesc` 严格等高（`INPUT_HEIGHT = 32px`）的 Fluent 虚线拖放区描述符。
@@ -1219,33 +1187,76 @@ impl PathPickerDropZoneDesc {
         }
     }
 
-    /// 按可用宽度组合拖放区展示文案。
+    /// 按可用宽度零分配组合拖放区展示文案。
     #[must_use]
     pub fn resolved_label(&self, available_width: f32) -> String {
-        let helper = PathPickerDesc {
-            rect: self.rect,
-            value: String::new(),
-            placeholder: self.placeholder.clone(),
-            mode: self.mode,
-            disabled: false,
-            read_only: false,
-            auto_validate: false,
-            allow_empty: true,
-            reserve_helper_height: false,
-            validation: ValidationState::None,
-            error_text: None,
-            helper_text: None,
-            browse_tooltip: self.labels.browse_tooltip.clone(),
-            browse_button_width: PATH_PICKER_BROWSE_BUTTON_WIDTH,
-            gap: PATH_PICKER_GAP,
-            radius: self.radius,
-            z: self.z,
-            labels: self.labels.clone(),
-            description: self.description.clone(),
-            accept_extensions: Vec::new(),
-            drop_enabled: true,
-        };
-        helper.format_drop_zone_label(&self.visual_state, available_width)
+        format_drop_zone_label_parts(
+            self.mode,
+            &self.labels,
+            self.description.as_deref(),
+            &self.placeholder,
+            &self.visual_state,
+            available_width,
+        )
+    }
+}
+
+/// 零分配组合 `PathPicker` 拖放区展示文案，供 [`PathPickerDesc`] 与 [`PathPickerDropZoneDesc`] 共享。
+fn format_drop_zone_label_parts(
+    mode: PathPickerMode,
+    labels: &PathPickerLabels,
+    description: Option<&str>,
+    placeholder: &str,
+    state: &PathPickerDropVisualState,
+    available_width: f32,
+) -> String {
+    match state {
+        PathPickerDropVisualState::Normal => String::new(),
+        PathPickerDropVisualState::Standby => {
+            let guidance = labels.drop_standby_hint(mode);
+            compose_drop_zone_summary_with_guidance(
+                labels,
+                description,
+                placeholder,
+                guidance,
+                available_width,
+            )
+        }
+        PathPickerDropVisualState::HoverAccept => {
+            let guidance = labels.drop_release_hint(mode);
+            if available_width >= PATH_PICKER_DROP_SUMMARY_MIN_WIDTH
+                && let Some(desc) = description
+                && !desc.is_empty()
+                && desc != guidance
+            {
+                format!("{desc} · {guidance}")
+            } else {
+                guidance.to_owned()
+            }
+        }
+        PathPickerDropVisualState::HoverReject(reason) => labels.format_drop_rejection(mode, reason),
+    }
+}
+
+fn compose_drop_zone_summary_with_guidance(
+    labels: &PathPickerLabels,
+    description: Option<&str>,
+    placeholder: &str,
+    guidance: &str,
+    available_width: f32,
+) -> String {
+    if available_width < PATH_PICKER_DROP_SUMMARY_MIN_WIDTH {
+        return guidance.to_owned();
+    }
+    let summary = description
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let ph = placeholder.trim();
+            (!ph.is_empty() && !labels.matches_any_default_placeholder(ph)).then_some(ph)
+        });
+    match summary {
+        Some(text) if text != guidance => format!("{text} · {guidance}"),
+        _ => guidance.to_owned(),
     }
 }
 
@@ -1257,7 +1268,18 @@ pub fn emit_path_picker_drop_zone(
     control: ControlState,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    let rect = desc.rect;
+    let label = desc.resolved_label(desc.rect.width());
+    emit_path_picker_drop_zone_with_label(node, desc, desc.rect, control, glyphs, label)
+}
+
+fn emit_path_picker_drop_zone_with_label(
+    node: u64,
+    desc: &PathPickerDropZoneDesc,
+    rect: Rect,
+    control: ControlState,
+    glyphs: &mut [GlyphQuad],
+    label: String,
+) -> WidgetOutput {
     let mut primitives = Vec::new();
     let mut payloads = Vec::with_capacity(glyphs.len() + 16);
     let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(1);
@@ -1391,7 +1413,6 @@ pub fn emit_path_picker_drop_zone(
         prim.clip_idx = 0;
     }
 
-    let label = desc.resolved_label(rect.width());
     let mut out = WidgetOutput {
         primitives,
         payloads,
@@ -1440,15 +1461,13 @@ impl UiWidget for PathPickerDropZoneDesc {
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
-        let mut desc = self.clone();
-        desc.rect = rect;
         let pad_x = 10.0;
         let icon_side = 14.0;
         let icon_gap = 8.0;
         let text_left = rect.origin.x + pad_x + icon_side + icon_gap;
         let text_w = (rect.max().x - pad_x - text_left).max(0.0);
         let text_rect = Rect::new(text_left, rect.origin.y, text_w, rect.height());
-        let label = desc.resolved_label(rect.width());
+        let label = self.resolved_label(rect.width());
         let mut glyphs = text_ctx.shape_line_ellipsized(
             &label,
             text_rect,
@@ -1457,7 +1476,7 @@ impl UiWidget for PathPickerDropZoneDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        emit_path_picker_drop_zone(node, &desc, control, &mut glyphs)
+        emit_path_picker_drop_zone_with_label(node, self, rect, control, &mut glyphs, label)
     }
 }
 

@@ -207,3 +207,58 @@ fn host_override_hook_customizes_target_reject_reason_and_suppression() {
         }
     ));
 }
+
+#[test]
+fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover() {
+    struct CountingWaker(Arc<AtomicUsize>);
+    impl unbound_app::AppWaker for CountingWaker {
+        fn wake(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let tmp = TestTempDir::new("set_waker_wiring");
+    let folder = tmp.path().join("WiredFolder");
+    std::fs::create_dir(&folder).expect("create folder");
+
+    let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
+    let wake_hits = Arc::new(AtomicUsize::new(0));
+    // 仅调用生产入口 `set_waker`，绝不手动调用 `set_external_drag_wake_handle`。
+    rt.set_waker(Arc::new(CountingWaker(Arc::clone(&wake_hits))));
+    let _ = rt.step_logic_frame(0.016);
+
+    // 静止悬停：不再发送后续鼠标移动事件。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((160.0, 120.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder]),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+
+    let probe = rt.external_drag_probe_handle();
+    let start = Instant::now();
+    loop {
+        if probe.try_snapshot().is_some_and(|s| s.completed) && wake_hits.load(Ordering::Acquire) >= 1
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "AppRuntime::set_waker must wake event loop when background probe finishes"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let dirty = rt.poll_async();
+    assert!(
+        dirty.contains(DirtyFlags::LAYOUT) && dirty.contains(DirtyFlags::PAINT),
+        "poll_async must mark LAYOUT|PAINT dirty when stationary hover probe completes, got {dirty:?}"
+    );
+    let (spec, _) = rt
+        .active_managed_external_drag_hud_spec()
+        .expect("managed HUD spec must be active");
+    let layout = build_drag_hud_layout(&spec);
+    assert_eq!(layout.primary_label, "Folder: WiredFolder");
+}

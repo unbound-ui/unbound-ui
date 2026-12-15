@@ -226,9 +226,9 @@ impl PathPickerDropTargetsHandle {
         hit_test_path_picker_targets(&guard, pos).cloned()
     }
 
-    /// 由 `AppRuntime` 在每帧布局求解完成后刷新快照。
+    /// 由 `AppRuntime` 在每帧布局求解完成后刷新快照（主线程统一使用非阻塞 `try_lock`）。
     pub(crate) fn update(&self, targets: Vec<PathPickerDropTargetInfo>) {
-        if let Ok(mut guard) = self.inner.lock() {
+        if let Ok(mut guard) = self.inner.try_lock() {
             *guard = targets;
         }
     }

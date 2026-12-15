@@ -295,7 +295,7 @@ impl ExternalDragProbeCoordinator {
             .saturating_add(1);
         let initial = ExternalDragProbeSnapshot::pending(gen_id, paths);
 
-        if let Ok(mut guard) = self.handle.inner.lock() {
+        if let Ok(mut guard) = self.handle.inner.try_lock() {
             guard.active_paths = paths.to_vec();
             guard.snapshot = Some(initial.clone());
             guard.pending_drop_generation = pending_drop.then_some(gen_id);
@@ -349,7 +349,7 @@ impl ExternalDragProbeCoordinator {
             let mut fallback = initial.clone();
             fallback.completed = true;
             fallback.timed_out = true;
-            if let Ok(mut guard) = self.handle.inner.lock() {
+            if let Ok(mut guard) = self.handle.inner.try_lock() {
                 if self.handle.active_generation.load(Ordering::Acquire) == gen_id {
                     guard.snapshot = Some(fallback.clone());
                 }
