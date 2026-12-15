@@ -43,23 +43,21 @@ pub struct SegmentedTokens {
 }
 
 impl SegmentedTokens {
-    /// 标准配色集。
+    /// 标准配色集（对齐 `AppBarToggleButton` 的克制 Fluent 2 选中态）。
     ///
-    /// WinUI 没有原生分段控件，这里以 ToggleButton 组为基准：
-    /// 选中槽位取 `ToggleButtonBackgroundChecked`（AccentFillColorDefault），
-    /// 文字取 `ToggleButtonForegroundChecked`（TextOnAccentFillColorPrimary）。
+    /// 选中槽位采用低饱和柔底（[`Token::PRIMARY_SOFT`]）搭配 2px [`Token::PRIMARY`]
+    /// 底部指示条与高可读正文前景（[`Token::TEXT_PRIMARY`]），避免整块满铺亮青实心色块。
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // 外框即未选中槽位的 ToggleButtonBackground = ControlFillColorDefault。
+            // 外框即未选中槽位的 ControlFillColorDefault。
             frame: Token::CONTROL_FILL,
-            selected: Token::PRIMARY,
-            // ToggleButtonBorderBrushChecked 在强调色填充上不可见，取同色描边。
-            selected_border: Token::PRIMARY,
+            selected: Token::PRIMARY_SOFT,
+            // 柔底外侧使用中性控件描边，避免高亮色边框叠加刺眼。
+            selected_border: Token::CONTROL_STROKE,
             // 悬停薄纱：次级半透明填充（SubtleFillColorSecondary）。
             hover: Token::HOVER,
-            label_selected: Token::ON_PRIMARY,
-            // ToggleButtonForeground = TextFillColorPrimary。
+            label_selected: Token::TEXT_PRIMARY,
             label: Token::TEXT_PRIMARY,
             focus_ring: Token::FOCUS_RING,
         }
@@ -286,17 +284,27 @@ pub fn reduce_segmented_key(desc: &SegmentedDesc, current: usize, key: Segmented
     current
 }
 
+/// 计算分段槽位底部的克制强调指示条矩形（2px 高，左右内缩 6px）。
+fn segmented_indicator_rect(rect: Rect) -> Rect {
+    let inset = 6.0_f32.min(rect.width() * 0.25);
+    Rect::new(
+        rect.origin.x + inset,
+        rect.max().y - 2.0,
+        (rect.width() - inset * 2.0).max(0.0),
+        2.0,
+    )
+}
+
 /// 输出承载槽位的外框。
 ///
 /// 外框不携带命中区域：仅槽位本身可拾取。
 #[must_use]
 pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(2);
+    let mut primitives = Vec::with_capacity(4);
     // WinUI ControlCornerRadius = 4。
     primitives.push(surface(desc.rect, 4.0, tokens.frame, desc.z));
     // 动画胶囊驻留在外框中而非槽位中：它必须是单个可移动的图元，
     // 否则填充色会在槽位间瞬移，“动画”就会变成闪烁。
-    //
     let mut outset_outlines = Vec::new();
     if desc.thumb.is_some() {
         let thumb_rect = desc.thumb_rect();
@@ -316,6 +324,12 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             thumb_rect,
             4.0,
             crate::OutlineWidthRole::Scaled(0.5),
+        ));
+        primitives.push(surface(
+            segmented_indicator_rect(thumb_rect),
+            1.0,
+            Token::PRIMARY,
+            desc.z,
         ));
     }
     WidgetOutput {
@@ -348,8 +362,8 @@ pub fn emit_segmented_segment(
     let active = index == desc.selected;
     let disabled = state.disabled || desc.is_disabled(index);
 
-    // 始终保留恒定槽位底板 + 纯外扩动态选框图元对：
-    // 激活槽位在外侧绘制纯外扩描边（不向内侵占内容区），非激活态透明度为 0 以保持图元数恒定。
+    // 始终保留恒定槽位底板 + 纯外扩动态选框 + 底部指示条图元组：
+    // 激活槽位采用柔底 + 2px 强调指示条 + 外侧纯外扩描边，非激活态保持透明占位。
     let (fill, outline_token, outline_opacity) = if desc.thumb.is_some() {
         // 外框持有主胶囊；槽位仅绘制自身的悬停填充。
         if state.phase == PointerPhase::Hovered && !active && !disabled {
@@ -358,8 +372,22 @@ pub fn emit_segmented_segment(
             (Token::NONE, Token::NONE, 0.0)
         }
     } else if active {
-        (tokens.selected, tokens.selected_border, 1.0)
-    } else if state.phase == PointerPhase::Hovered && !disabled {
+        if disabled {
+            (
+                Token::CONTROL_DISABLED_BG,
+                Token::CONTROL_DISABLED_BORDER,
+                1.0,
+            )
+        } else if state.phase == PointerPhase::Pressed {
+            (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
+        } else if state.phase == PointerPhase::Hovered {
+            (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
+        } else {
+            (tokens.selected, tokens.selected_border, 1.0)
+        }
+    } else if disabled {
+        (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
+    } else if state.phase == PointerPhase::Hovered {
         (tokens.hover, Token::NONE, 0.0)
     } else {
         (Token::NONE, Token::NONE, 0.0)
@@ -381,6 +409,17 @@ pub fn emit_segmented_segment(
         4.0,
         crate::OutlineWidthRole::Scaled(0.5),
     )];
+    let indicator_fill = if active && !disabled && desc.thumb.is_none() {
+        Token::PRIMARY
+    } else {
+        Token::NONE
+    };
+    primitives.push(surface(
+        segmented_indicator_rect(segment),
+        1.0,
+        indicator_fill,
+        z,
+    ));
 
     let label_color = if disabled {
         Token::TEXT_DISABLED
@@ -391,9 +430,8 @@ pub fn emit_segmented_segment(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
-    //
-    let focus_visual = (state.focus_visible)
+    // 声明式双层焦点环：禁用槽位不发射焦点环。
+    let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(segment, 2.0));
 
     let hit = (!disabled).then(|| {
@@ -491,9 +529,9 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                     1.0,
                 )
             } else if pressed {
-                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
             } else if hovered {
-                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
             } else {
                 (tokens.selected, tokens.selected_border, 1.0)
             }
@@ -522,6 +560,17 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             seg_rect,
             4.0,
             crate::OutlineWidthRole::Scaled(0.5),
+        ));
+        let indicator_fill = if is_active && !slot_disabled {
+            Token::PRIMARY
+        } else {
+            Token::NONE
+        };
+        primitives.push(surface(
+            segmented_indicator_rect(seg_rect),
+            1.0,
+            indicator_fill,
+            slot_z,
         ));
 
         let label_color = if slot_disabled {
@@ -701,9 +750,9 @@ pub fn shape_and_emit_segmented(
                     1.0,
                 )
             } else if pressed {
-                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
             } else if hovered {
-                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
             } else {
                 (tokens.selected, tokens.selected_border, 1.0)
             }
@@ -732,6 +781,17 @@ pub fn shape_and_emit_segmented(
             seg_rect,
             4.0,
             crate::OutlineWidthRole::Scaled(0.5),
+        ));
+        let indicator_fill = if is_active && !slot_disabled {
+            Token::PRIMARY
+        } else {
+            Token::NONE
+        };
+        primitives.push(surface(
+            segmented_indicator_rect(seg_rect),
+            1.0,
+            indicator_fill,
+            slot_z,
         ));
 
         let label_color = if slot_disabled {
@@ -883,9 +943,9 @@ pub fn shape_and_emit_segmented_with_state(
             }
         } else if is_active {
             if slot_pressed {
-                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
             } else if slot_hovered {
-                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
             } else {
                 (tokens.selected, tokens.selected_border, 1.0)
             }
@@ -914,6 +974,17 @@ pub fn shape_and_emit_segmented_with_state(
             seg_rect,
             4.0,
             crate::OutlineWidthRole::Scaled(0.5),
+        ));
+        let indicator_fill = if is_active && !slot_disabled {
+            Token::PRIMARY
+        } else {
+            Token::NONE
+        };
+        primitives.push(surface(
+            segmented_indicator_rect(seg_rect),
+            1.0,
+            indicator_fill,
+            slot_z,
         ));
 
         let label_color = if slot_disabled {
@@ -1028,13 +1099,16 @@ mod tests {
     #[test]
     fn the_selected_slot_is_filled_and_bordered() {
         let tokens = SegmentedTokens::standard();
+        assert_eq!(tokens.selected, Token::PRIMARY_SOFT);
+        assert_eq!(tokens.selected_border, Token::CONTROL_STROKE);
+        assert_eq!(tokens.label_selected, Token::TEXT_PRIMARY);
         let d = desc().with_selected(1);
         let seg_rect = d.segment_rect(1);
         let output = emit_segmented_segment(1, &d, 1, ControlState::default(), &[], tokens);
-        // 激活槽位底板不向内描边，选框为外侧 1.0px 纯外扩 Stroke。
+        // 激活槽位采用柔底 + 外侧 1.0px 纯外扩 Stroke + 底部 2px 强调指示条。
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
-            tokens.selected.raw() as u32
+            Token::PRIMARY_SOFT.raw() as u32
         );
         assert_eq!(output.primitives[0].border_width, 0);
         let outline = output.primitives[1];
@@ -1053,6 +1127,9 @@ mod tests {
             outline.corner_radii,
             unbound_math::f16::pack_radii([5.0; 4])
         );
+        let indicator = output.primitives[2];
+        assert_eq!(indicator.fill_token_or_uv, Token::PRIMARY.raw() as u32);
+        assert!((indicator.size[1] - 2.0).abs() < 1e-3);
     }
 
     #[test]
@@ -1066,8 +1143,8 @@ mod tests {
             &[],
             tokens,
         );
-        // 空闲槽位保留不可见底板与透明外扩选框槽位，焦点框交由声明式 FocusVisualSpec。
-        assert_eq!(output.primitives.len(), 2);
+        // 空闲槽位保留不可见底板、透明外扩选框槽位与透明指示条占位，焦点框交由声明式 FocusVisualSpec。
+        assert_eq!(output.primitives.len(), 3);
         assert!(
             output
                 .primitives
@@ -1135,7 +1212,12 @@ mod tests {
         assert!((desc.thumb_rect().origin.x - 152.0).abs() < 0.01);
         let thumb_rect = desc.thumb_rect();
         let output = emit_segmented_frame(&desc, tokens);
-        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.primitives.len(), 4);
+        assert_eq!(
+            output.primitives[3].fill_token_or_uv,
+            Token::PRIMARY.raw() as u32
+        );
+        assert!((output.primitives[3].size[1] - 2.0).abs() < 1e-3);
         assert_eq!(
             output.primitives[1].fill_token_or_uv,
             tokens.selected.raw() as u32
@@ -1269,5 +1351,58 @@ mod tests {
             hovered_slot_prim.fill_token_or_uv,
             u32::from(tokens.hover.raw())
         );
+    }
+
+    #[test]
+    fn selected_slot_hover_press_disabled_and_focus_avoid_solid_accent_fill() {
+        let d = desc().with_selected(1);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            let out = emit_segmented(
+                1,
+                &d,
+                ControlState {
+                    phase,
+                    focused: true,
+                    focus_visible: true,
+                    disabled: false,
+                    selected: false,
+                },
+            );
+            // 任何交互阶段下均不得出现满铺 Token::PRIMARY / PRIMARY_HOVER / PRIMARY_PRESSED 的槽位底板。
+            for prim in &out.primitives {
+                let is_large_fill = prim.size[1] > 4.0;
+                if is_large_fill {
+                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY_HOVER.raw()));
+                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY_PRESSED.raw()));
+                }
+            }
+            // 底部 2px 指示条保持 Token::PRIMARY。
+            assert!(out.primitives.iter().any(|p| {
+                (p.size[1] - 2.0).abs() < 1e-3
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            }));
+            assert!(out.focus_visual.is_some());
+        }
+
+        // 禁用态不显示强调指示条且不发射焦点环。
+        let disabled_out = emit_segmented(
+            1,
+            &d,
+            ControlState {
+                disabled: true,
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+        );
+        assert!(!disabled_out.primitives.iter().any(|p| {
+            (p.size[1] - 2.0).abs() < 1e-3 && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+        }));
+        assert!(disabled_out.focus_visual.is_none());
     }
 }

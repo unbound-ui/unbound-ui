@@ -466,8 +466,8 @@ pub fn render_toggle_split_button_with_part_states(
         || dropdown_control.phase != PointerPhase::Idle
         || state.menu_open;
 
-    // 左侧主区填充：`checked` 统一采用强调色阶梯；未选中时 `Subtle` 静息透明、
-    // 悬停/按下呈现精简命令栏薄纱，`Secondary` 沿用中性控件表面。
+    // 左侧主区填充：`checked` 收敛为克制 Fluent 2 柔底（`PRIMARY_SOFT`）+ 2px 指示条；
+    // 未选中时 `Subtle` 静息透明、`Secondary` 沿用中性控件表面。
     let main_fill = if disabled {
         if subtle && !checked {
             Token::NONE
@@ -476,9 +476,9 @@ pub fn render_toggle_split_button_with_part_states(
         }
     } else if checked {
         match main_control.phase {
-            PointerPhase::Pressed => Token::PRIMARY_PRESSED,
-            PointerPhase::Hovered => Token::PRIMARY_HOVER,
-            PointerPhase::Idle => Token::PRIMARY,
+            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Idle => Token::PRIMARY_SOFT,
         }
     } else if subtle {
         match main_control.phase {
@@ -502,16 +502,12 @@ pub fn render_toggle_split_button_with_part_states(
             Token::CONTROL_DISABLED_BG
         }
     } else if state.menu_open {
-        if checked {
-            Token::PRIMARY_PRESSED
-        } else {
-            Token::SURFACE_SUNKEN
-        }
+        Token::SURFACE_SUNKEN
     } else if checked {
         match dropdown_control.phase {
-            PointerPhase::Pressed => Token::PRIMARY_PRESSED,
-            PointerPhase::Hovered => Token::PRIMARY_HOVER,
-            PointerPhase::Idle => Token::PRIMARY,
+            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Idle => Token::PRIMARY_SOFT,
         }
     } else if subtle {
         match dropdown_control.phase {
@@ -534,7 +530,7 @@ pub fn render_toggle_split_button_with_part_states(
             Token::CONTROL_DISABLED_BORDER
         }
     } else if checked {
-        Token::new(342)
+        Token::CONTROL_STROKE
     } else if subtle {
         if any_active {
             Token::CONTROL_STROKE_SUBTLE
@@ -549,28 +545,22 @@ pub fn render_toggle_split_button_with_part_states(
         Token::NONE
     } else if disabled {
         Token::CONTROL_DISABLED_BORDER
-    } else if checked {
-        Token::new(310)
     } else {
         Token::CONTROL_STROKE
     };
 
     let main_ink = if disabled {
         Token::TEXT_DISABLED
-    } else if checked {
-        Token::ON_PRIMARY
     } else {
         Token::TEXT_PRIMARY
     };
     let arrow_ink = if disabled {
         Token::TEXT_DISABLED
-    } else if checked {
-        Token::ON_PRIMARY
     } else {
         Token::TEXT_SECONDARY
     };
 
-    let mut primitives = Vec::with_capacity(8 + glyphs.len());
+    let mut primitives = Vec::with_capacity(9 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len() + 2);
     let mut icons = Vec::with_capacity(usize::from(desc.effective_widget_icon().is_some()));
 
@@ -593,21 +583,35 @@ pub fn render_toggle_split_button_with_part_states(
 
     // 5. 底边浮起高光线（Subtle 或禁用态以透明占位图元保持 Stable Shape）。
     if !disabled && !subtle {
-        let bottom_token = if checked {
-            Token::new(311)
-        } else {
-            Token::CONTROL_STROKE_SECONDARY
-        };
         let bottom_line = Rect::new(
             rect.origin.x + radius,
             rect.max().y - 1.0,
             (rect.width() - radius * 2.0).max(0.0),
             1.0,
         );
-        primitives.push(surface(bottom_line, 0.0, bottom_token, z + 3));
+        primitives.push(surface(
+            bottom_line,
+            0.0,
+            Token::CONTROL_STROKE_SECONDARY,
+            z + 3,
+        ));
     } else {
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 3));
     }
+    // 6. 主区底部 2px 克制强调指示条（未选中或禁用态以透明占位保持 Stable Shape）。
+    let indicator_inset = 6.0_f32.min(main_rect.width() * 0.25);
+    let indicator_rect = Rect::new(
+        main_rect.origin.x + indicator_inset,
+        main_rect.max().y - 2.0,
+        (main_rect.width() - indicator_inset * 2.0).max(0.0),
+        2.0,
+    );
+    let indicator_fill = if checked && !disabled {
+        Token::PRIMARY
+    } else {
+        Token::NONE
+    };
+    primitives.push(surface(indicator_rect, 1.0, indicator_fill, z + 3));
 
     // 主区可选前置图标（延迟图标通道渲染，不改变图元池数量）。
     if let Some(icon) = desc.effective_widget_icon() {
@@ -940,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn checking_the_main_half_fills_it_with_the_accent_slot() {
+    fn checking_the_main_half_uses_restrained_soft_fill_and_indicator() {
         let out = emit_toggle_split_button(
             1,
             &desc(),
@@ -953,8 +957,17 @@ mod tests {
         );
         assert_eq!(
             out.primitives[0].fill_token_or_uv as u16,
+            Token::PRIMARY_SOFT.raw()
+        );
+        assert_eq!(
+            out.primitives[1].fill_token_or_uv as u16,
+            Token::PRIMARY_SOFT.raw()
+        );
+        assert_eq!(
+            out.primitives[5].fill_token_or_uv as u16,
             Token::PRIMARY.raw()
         );
+        assert!((out.primitives[5].size[1] - 2.0).abs() < 1e-3);
         let node = out.sub_a11y[0].1.clone();
         assert_eq!(node.toggled, Some(Toggled::True));
         assert!(!node.selected);
@@ -1034,7 +1047,7 @@ mod tests {
             Token::SURFACE_SUNKEN.raw()
         );
 
-        // 选中态：主区高亮强调色。
+        // 选中态：主区与下拉区采用克制柔底，主区底部带 2px 强调指示条。
         let checked = emit_toggle_split_button(
             1,
             &subtle_desc,
@@ -1047,6 +1060,14 @@ mod tests {
         );
         assert_eq!(
             checked.primitives[0].fill_token_or_uv as u16,
+            Token::PRIMARY_SOFT.raw()
+        );
+        assert_eq!(
+            checked.primitives[1].fill_token_or_uv as u16,
+            Token::PRIMARY_SOFT.raw()
+        );
+        assert_eq!(
+            checked.primitives[5].fill_token_or_uv as u16,
             Token::PRIMARY.raw()
         );
     }
@@ -1220,6 +1241,92 @@ mod tests {
                 "variant={:?} counts={counts:?}",
                 candidate.variant
             );
+        }
+    }
+
+    #[test]
+    fn checked_hover_press_menu_open_and_disabled_preserve_restrained_tokens() {
+        for variant in [ButtonVariant::Secondary, ButtonVariant::Subtle] {
+            let d = desc().with_variant(variant);
+            // 悬停主区：主区呈 CONTROL_HOVER，下拉区保持 PRIMARY_SOFT，指示条保持 PRIMARY。
+            let hovered_main = render_toggle_split_button_with_part_states(
+                1,
+                &d,
+                &ToggleSplitButtonState {
+                    checked: true,
+                    menu_open: false,
+                },
+                ControlState {
+                    phase: PointerPhase::Hovered,
+                    ..ControlState::default()
+                },
+                ControlState::default(),
+                &mut [],
+            );
+            assert_eq!(
+                hovered_main.primitives[0].fill_token_or_uv as u16,
+                Token::CONTROL_HOVER.raw()
+            );
+            assert_eq!(
+                hovered_main.primitives[1].fill_token_or_uv as u16,
+                Token::PRIMARY_SOFT.raw()
+            );
+            assert_eq!(
+                hovered_main.primitives[5].fill_token_or_uv as u16,
+                Token::PRIMARY.raw()
+            );
+
+            // 菜单展开态：下拉区呈 SURFACE_SUNKEN，主区保持 PRIMARY_SOFT，焦点环按契约发射。
+            let menu_open = render_toggle_split_button_with_part_states(
+                1,
+                &d,
+                &ToggleSplitButtonState {
+                    checked: true,
+                    menu_open: true,
+                },
+                ControlState {
+                    focused: true,
+                    focus_visible: true,
+                    ..ControlState::default()
+                },
+                ControlState::default(),
+                &mut [],
+            );
+            assert_eq!(
+                menu_open.primitives[0].fill_token_or_uv as u16,
+                Token::PRIMARY_SOFT.raw()
+            );
+            assert_eq!(
+                menu_open.primitives[1].fill_token_or_uv as u16,
+                Token::SURFACE_SUNKEN.raw()
+            );
+            assert!(menu_open.focus_visual.is_some());
+
+            // 禁用态：主区与下拉区为 CONTROL_DISABLED_BG，指示条透明，无焦点环。
+            let disabled = emit_toggle_split_button(
+                1,
+                &d.clone().disabled(true),
+                &ToggleSplitButtonState {
+                    checked: true,
+                    menu_open: false,
+                },
+                ControlState {
+                    focused: true,
+                    focus_visible: true,
+                    disabled: true,
+                    ..ControlState::default()
+                },
+                &mut [],
+            );
+            assert_eq!(
+                disabled.primitives[0].fill_token_or_uv as u16,
+                Token::CONTROL_DISABLED_BG.raw()
+            );
+            assert_eq!(
+                disabled.primitives[5].fill_token_or_uv as u16,
+                Token::NONE.raw()
+            );
+            assert!(disabled.focus_visual.is_none());
         }
     }
 }
