@@ -9,6 +9,7 @@ mod avoidance_runtime;
 mod collapsible_split_pane;
 mod content_transition_host;
 mod exploded_view_1545;
+mod external_drag_hud_managed;
 mod flyout_runtime;
 mod gpu_primitives;
 mod key_scope_action;

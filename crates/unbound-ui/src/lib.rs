@@ -109,14 +109,18 @@ pub use welcome::{
 
 pub use unbound_app::{
     A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy,
-    Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
+    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
+    Edges, ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
+    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
+    F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
     FocusVisualPolicy, FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode,
-    LaunchOptions, LayoutDirection, Live, MotionCategory, MotionPolicy, OperationSilenceGuard,
-    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
-    ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent,
-    SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode,
-    TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested,
-    launch_options, path_picker_labels, strip_framework_args,
+    LaunchOptions, LayoutDirection, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MotionCategory,
+    MotionPolicy, OperationSilenceGuard, PathPickerDialogOptions, ResourceKey, ResourceLease,
+    ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
+    RovingPolicy, ScopeId, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+    StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode, TextOverflow, Toggled,
+    WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
+    is_headless_requested, launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

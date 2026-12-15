@@ -316,6 +316,186 @@ pub fn path_picker_labels(locale: Locale) -> unbound_widgets::PathPickerLabels {
     unbound_widgets::PathPickerLabels::for_locale(locale)
 }
 
+/// 返回指定语言区域的 [`unbound_widgets::DragHudLabels`] 本地化文案集合（覆盖 5 语言）。
+#[must_use]
+pub fn drag_hud_labels(locale: Locale) -> unbound_widgets::DragHudLabels {
+    match locale {
+        Locale::EnUs => unbound_widgets::DragHudLabels::default(),
+        Locale::ZhCn => unbound_widgets::DragHudLabels {
+            drop_blocked: "无法投放".to_owned(),
+            external_drop_blocked: "无法拖放到外部应用".to_owned(),
+            blocked_by_process: "已被 {process} 拒绝".to_owned(),
+            import_blocked: "无法导入".to_owned(),
+            effect_drag: "拖拽".to_owned(),
+            effect_copy: "复制".to_owned(),
+            effect_move: "移动".to_owned(),
+            effect_link: "链接".to_owned(),
+            single_item: "1 项".to_owned(),
+            multiple_items: "{count} 项".to_owned(),
+            to_target: "到 {target}".to_owned(),
+            to_process: "至 {process}".to_owned(),
+            hold_to_confirm: "长按以确认".to_owned(),
+            ready_to_drop: "松手立即投放".to_owned(),
+            import_named: "导入 {name}".to_owned(),
+            import_single_file: "导入 1 个文件".to_owned(),
+            import_multiple_files: "导入 {count} 个文件".to_owned(),
+            elevated_generic_primary: "松手导入外部文件".to_owned(),
+            elevated_generic_secondary: "管理员兼容模式 (WM_DROPFILES)".to_owned(),
+            default_tab_intent: "移动标签页".to_owned(),
+            blocked_tab_intent: "已阻止：{intent}".to_owned(),
+            copy_badge: "+ 复制".to_owned(),
+            hint_unpinned: "已取消固定".to_owned(),
+            hint_singleton_copy_blocked: "单例页不可复制，已切换为移动".to_owned(),
+            hint_alt_nest: "Alt 嵌套".to_owned(),
+            hint_ctrl_copy: "Ctrl 复制".to_owned(),
+            hint_level_step: "滚轮/方向键切层".to_owned(),
+            hint_esc_cancel: "Esc 取消".to_owned(),
+            import_folder_named: "文件夹：{name}".to_owned(),
+            import_single_folder: "导入 1 个文件夹".to_owned(),
+            import_multiple_folders: "{count} 个文件夹".to_owned(),
+            import_file_named: "文件：{name}".to_owned(),
+            import_mixed_entries: "{folders} 个文件夹、{files} 个文件".to_owned(),
+            import_named_more: "{name}（+ 其余 {rest} 项）".to_owned(),
+            import_text_preview: "文本：{preview}".to_owned(),
+            import_text_generic: "松手导入文本".to_owned(),
+            import_url_preview: "链接：{url}".to_owned(),
+            import_url_generic: "松手导入链接".to_owned(),
+            import_image_sized: "图片 ({width}x{height})".to_owned(),
+            import_image_generic: "松手导入图片".to_owned(),
+            import_unknown_items: "{count} 个未知项目".to_owned(),
+        },
+        Locale::ZhTw => unbound_widgets::DragHudLabels {
+            drop_blocked: "無法投放".to_owned(),
+            external_drop_blocked: "無法拖放到外部應用程式".to_owned(),
+            blocked_by_process: "已被 {process} 拒絕".to_owned(),
+            import_blocked: "無法匯入".to_owned(),
+            effect_drag: "拖曳".to_owned(),
+            effect_copy: "複製".to_owned(),
+            effect_move: "移動".to_owned(),
+            effect_link: "連結".to_owned(),
+            single_item: "1 項".to_owned(),
+            multiple_items: "{count} 項".to_owned(),
+            to_target: "至 {target}".to_owned(),
+            to_process: "至 {process}".to_owned(),
+            hold_to_confirm: "長按以確認".to_owned(),
+            ready_to_drop: "放開即可投放".to_owned(),
+            import_named: "匯入 {name}".to_owned(),
+            import_single_file: "匯入 1 個檔案".to_owned(),
+            import_multiple_files: "匯入 {count} 個檔案".to_owned(),
+            elevated_generic_primary: "放開以匯入外部檔案".to_owned(),
+            elevated_generic_secondary: "系統管理員相容模式 (WM_DROPFILES)".to_owned(),
+            default_tab_intent: "移動分頁".to_owned(),
+            blocked_tab_intent: "已阻擋：{intent}".to_owned(),
+            copy_badge: "+ 複製".to_owned(),
+            hint_unpinned: "已取消釘選".to_owned(),
+            hint_singleton_copy_blocked: "單例分頁無法複製，已改為移動".to_owned(),
+            hint_alt_nest: "Alt 巢狀".to_owned(),
+            hint_ctrl_copy: "Ctrl 複製".to_owned(),
+            hint_level_step: "滾輪/方向鍵切換層級".to_owned(),
+            hint_esc_cancel: "Esc 取消".to_owned(),
+            import_folder_named: "資料夾：{name}".to_owned(),
+            import_single_folder: "匯入 1 個資料夾".to_owned(),
+            import_multiple_folders: "{count} 個資料夾".to_owned(),
+            import_file_named: "檔案：{name}".to_owned(),
+            import_mixed_entries: "{folders} 個資料夾、{files} 個檔案".to_owned(),
+            import_named_more: "{name}（+ 其餘 {rest} 項）".to_owned(),
+            import_text_preview: "文字：{preview}".to_owned(),
+            import_text_generic: "放開以匯入文字".to_owned(),
+            import_url_preview: "連結：{url}".to_owned(),
+            import_url_generic: "放開以匯入連結".to_owned(),
+            import_image_sized: "圖片 ({width}x{height})".to_owned(),
+            import_image_generic: "放開以匯入圖片".to_owned(),
+            import_unknown_items: "{count} 個未知項目".to_owned(),
+        },
+        Locale::JaJp => unbound_widgets::DragHudLabels {
+            drop_blocked: "ドロップできません".to_owned(),
+            external_drop_blocked: "外部アプリへのドロップは拒否されました".to_owned(),
+            blocked_by_process: "{process} によりブロックされました".to_owned(),
+            import_blocked: "インポートできません".to_owned(),
+            effect_drag: "ドラッグ".to_owned(),
+            effect_copy: "コピー".to_owned(),
+            effect_move: "移動".to_owned(),
+            effect_link: "リンク".to_owned(),
+            single_item: "1 件".to_owned(),
+            multiple_items: "{count} 件".to_owned(),
+            to_target: "{target} へ".to_owned(),
+            to_process: "-> {process}".to_owned(),
+            hold_to_confirm: "長押しして確定".to_owned(),
+            ready_to_drop: "離してドロップ".to_owned(),
+            import_named: "{name} をインポート".to_owned(),
+            import_single_file: "1 個のファイルをインポート".to_owned(),
+            import_multiple_files: "{count} 個のファイルをインポート".to_owned(),
+            elevated_generic_primary: "ドロップしてファイルをインポート".to_owned(),
+            elevated_generic_secondary: "管理者互換モード (WM_DROPFILES)".to_owned(),
+            default_tab_intent: "タブを移動".to_owned(),
+            blocked_tab_intent: "ブロック済み: {intent}".to_owned(),
+            copy_badge: "+ コピー".to_owned(),
+            hint_unpinned: "ピン留め解除済み".to_owned(),
+            hint_singleton_copy_blocked: "単一タブは複製できないため移動します".to_owned(),
+            hint_alt_nest: "Alt ネスト".to_owned(),
+            hint_ctrl_copy: "Ctrl コピー".to_owned(),
+            hint_level_step: "ホイール/矢印で階層切替".to_owned(),
+            hint_esc_cancel: "Esc キャンセル".to_owned(),
+            import_folder_named: "フォルダー: {name}".to_owned(),
+            import_single_folder: "1 個のフォルダーをインポート".to_owned(),
+            import_multiple_folders: "{count} 個のフォルダー".to_owned(),
+            import_file_named: "ファイル: {name}".to_owned(),
+            import_mixed_entries: "{folders} 個のフォルダー、{files} 個のファイル".to_owned(),
+            import_named_more: "{name}（ほか {rest} 件）".to_owned(),
+            import_text_preview: "テキスト: {preview}".to_owned(),
+            import_text_generic: "テキストをドロップ".to_owned(),
+            import_url_preview: "リンク: {url}".to_owned(),
+            import_url_generic: "リンクをドロップ".to_owned(),
+            import_image_sized: "画像 ({width}x{height})".to_owned(),
+            import_image_generic: "画像をドロップ".to_owned(),
+            import_unknown_items: "{count} 件の不明な項目".to_owned(),
+        },
+        Locale::KoKr => unbound_widgets::DragHudLabels {
+            drop_blocked: "놓을 수 없음".to_owned(),
+            external_drop_blocked: "외부 앱으로 드롭이 차단됨".to_owned(),
+            blocked_by_process: "{process}에서 차단됨".to_owned(),
+            import_blocked: "가져올 수 없음".to_owned(),
+            effect_drag: "드래그".to_owned(),
+            effect_copy: "복사".to_owned(),
+            effect_move: "이동".to_owned(),
+            effect_link: "링크".to_owned(),
+            single_item: "1개 항목".to_owned(),
+            multiple_items: "{count}개 항목".to_owned(),
+            to_target: "{target}(으)로".to_owned(),
+            to_process: "-> {process}".to_owned(),
+            hold_to_confirm: "길게 눌러 확인".to_owned(),
+            ready_to_drop: "놓아서 드롭".to_owned(),
+            import_named: "{name} 가져오기".to_owned(),
+            import_single_file: "파일 1개 가져오기".to_owned(),
+            import_multiple_files: "파일 {count}개 가져오기".to_owned(),
+            elevated_generic_primary: "파일을 놓아 가져오기".to_owned(),
+            elevated_generic_secondary: "관리자 호환 모드 (WM_DROPFILES)".to_owned(),
+            default_tab_intent: "탭 이동".to_owned(),
+            blocked_tab_intent: "차단됨: {intent}".to_owned(),
+            copy_badge: "+ 복사".to_owned(),
+            hint_unpinned: "고정 해제됨".to_owned(),
+            hint_singleton_copy_blocked: "단일 탭은 복사할 수 없어 이동합니다".to_owned(),
+            hint_alt_nest: "Alt 중첩".to_owned(),
+            hint_ctrl_copy: "Ctrl 복사".to_owned(),
+            hint_level_step: "휠/방향키 계층 전환".to_owned(),
+            hint_esc_cancel: "Esc 취소".to_owned(),
+            import_folder_named: "폴더: {name}".to_owned(),
+            import_single_folder: "폴더 1개 가져오기".to_owned(),
+            import_multiple_folders: "폴더 {count}개".to_owned(),
+            import_file_named: "파일: {name}".to_owned(),
+            import_mixed_entries: "폴더 {folders}개, 파일 {files}개".to_owned(),
+            import_named_more: "{name} 외 {rest}개".to_owned(),
+            import_text_preview: "텍스트: {preview}".to_owned(),
+            import_text_generic: "텍스트 놓기".to_owned(),
+            import_url_preview: "링크: {url}".to_owned(),
+            import_url_generic: "링크 놓기".to_owned(),
+            import_image_sized: "이미지 ({width}x{height})".to_owned(),
+            import_image_generic: "이미지 놓기".to_owned(),
+            import_unknown_items: "알 수 없는 항목 {count}개".to_owned(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +768,79 @@ mod tests {
         let pc_loc = pc.with_locale(Locale::KoKr);
         assert!(pc_loc.has_custom_actions());
         assert_eq!(pc_loc.cancel_label, "취소");
+    }
+
+    #[test]
+    fn drag_hud_labels_cover_all_locales_non_empty_and_preserve_placeholders() {
+        for locale in Locale::ALL {
+            let l = drag_hud_labels(locale);
+            for field in [
+                &l.drop_blocked,
+                &l.external_drop_blocked,
+                &l.blocked_by_process,
+                &l.import_blocked,
+                &l.effect_drag,
+                &l.effect_copy,
+                &l.effect_move,
+                &l.effect_link,
+                &l.single_item,
+                &l.multiple_items,
+                &l.to_target,
+                &l.to_process,
+                &l.hold_to_confirm,
+                &l.ready_to_drop,
+                &l.import_named,
+                &l.import_single_file,
+                &l.import_multiple_files,
+                &l.elevated_generic_primary,
+                &l.elevated_generic_secondary,
+                &l.default_tab_intent,
+                &l.blocked_tab_intent,
+                &l.copy_badge,
+                &l.hint_unpinned,
+                &l.hint_singleton_copy_blocked,
+                &l.hint_alt_nest,
+                &l.hint_ctrl_copy,
+                &l.hint_level_step,
+                &l.hint_esc_cancel,
+                &l.import_folder_named,
+                &l.import_single_folder,
+                &l.import_multiple_folders,
+                &l.import_file_named,
+                &l.import_mixed_entries,
+                &l.import_named_more,
+                &l.import_text_preview,
+                &l.import_text_generic,
+                &l.import_url_preview,
+                &l.import_url_generic,
+                &l.import_image_sized,
+                &l.import_image_generic,
+                &l.import_unknown_items,
+            ] {
+                assert!(
+                    !field.trim().is_empty(),
+                    "drag_hud_labels({locale:?}) must not contain empty fields"
+                );
+            }
+            assert!(l.blocked_by_process.contains("{process}"));
+            assert!(l.multiple_items.contains("{count}"));
+            assert!(l.to_target.contains("{target}"));
+            assert!(l.to_process.contains("{process}"));
+            assert!(l.import_named.contains("{name}"));
+            assert!(l.import_multiple_files.contains("{count}"));
+            assert!(l.blocked_tab_intent.contains("{intent}"));
+            assert!(l.import_folder_named.contains("{name}"));
+            assert!(l.import_multiple_folders.contains("{count}"));
+            assert!(l.import_file_named.contains("{name}"));
+            assert!(l.import_mixed_entries.contains("{folders}"));
+            assert!(l.import_mixed_entries.contains("{files}"));
+            assert!(l.import_named_more.contains("{name}"));
+            assert!(l.import_named_more.contains("{rest}"));
+            assert!(l.import_text_preview.contains("{preview}"));
+            assert!(l.import_url_preview.contains("{url}"));
+            assert!(l.import_image_sized.contains("{width}"));
+            assert!(l.import_image_sized.contains("{height}"));
+            assert!(l.import_unknown_items.contains("{count}"));
+        }
     }
 }

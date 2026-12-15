@@ -15,11 +15,14 @@ use unbound_gpu::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
+use unbound_text::utf8::truncate_utf8_bytes;
 use unbound_theme::Token;
 use unbound_workspace::DropEffect;
 
+use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::snapshot::DragSnapshotComposite;
+use crate::surface_chrome::SurfaceChrome;
 use std::sync::Arc;
 
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetOutput};
@@ -70,7 +73,7 @@ const DRAG_HUD_CJK_LINE_RATIO: f32 = 1.5;
 const DRAG_HUD_CJK_LINE_EXTRA: f32 = 2.0;
 
 /// 反馈胶囊圆角半径。
-pub const DRAG_HUD_CORNER_RADIUS: f32 = 8.0;
+pub const DRAG_HUD_CORNER_RADIUS: f32 = ACRYLIC_OVERLAY_RADIUS;
 
 /// 反馈胶囊边框宽度。
 pub const DRAG_HUD_BORDER_WIDTH: f32 = 1.0;
@@ -84,15 +87,61 @@ const DRAG_HUD_ACCENT_BAR_WIDTH: f32 = 3.0;
 /// 底部 `HoldGate` 进度条高度。
 const DRAG_HUD_PROGRESS_HEIGHT: f32 = 3.0;
 
-/// 外部拖入提示模式：区分非管理员精确计数与管理员提权 `WM_DROPFILES` 通用导入提示。
+/// 外部拖入提示模式：覆盖本地文件（0-ms 首帧与异步探测态）、虚拟文件、文本、URL、图片与提权降级提示。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalDropHint {
-    /// 非管理员 OLE 拖拽：可精确获知拖入文件数量与可选主文件名。
+    /// 非管理员 OLE 拖拽：兼容精确计数与可选主文件名。
     ExactCount {
         /// 拖入条目总数。
         item_count: usize,
         /// 可选首个文件名（单文件时用于直观提示）。
         primary_name: Option<String>,
+    },
+    /// 本地文件列表（`CF_HDROP`）：0-ms 首帧零磁盘 I/O 展示首项文件名 + 余项计数，
+    /// 后台限时异步 `symlink_metadata` 探测完成后无缝升级为文件夹/文件/混合列表语义。
+    LocalFiles {
+        /// 拖入路径总数。
+        item_count: usize,
+        /// 首项文件名（仅基于路径字符串提取，零磁盘 I/O）。
+        primary_name: Option<String>,
+        /// 已探测为目录的条目数。
+        directory_count: usize,
+        /// 已探测为普通文件的条目数。
+        file_count: usize,
+        /// 超时、超上限或无法判定的未知条目数。
+        unknown_count: usize,
+        /// 是否仍在后台异步探测中（为 `true` 时不猜测文件/文件夹类型）。
+        probing: bool,
+    },
+    /// 虚拟文件流列表（`CFSTR_FILEDESCRIPTORW`）：直接消费零 I/O `is_directory` 位展示精确语义。
+    VirtualFiles {
+        /// 虚拟文件条目总数。
+        item_count: usize,
+        /// 可选首个虚拟条目名称。
+        primary_name: Option<String>,
+        /// 目录条目数。
+        directory_count: usize,
+        /// 文件条目数。
+        file_count: usize,
+    },
+    /// 外部纯文本拖拽（首行经 `truncate_utf8_bytes` 安全截断预览）。
+    Text {
+        /// 原始或预截断文本内容。
+        preview: String,
+    },
+    /// 外部 URL / 链接拖拽（域名或链接摘要）。
+    Url {
+        /// URL 摘要或域名文本。
+        summary: String,
+    },
+    /// 外部图像拖拽（像素尺寸或格式标签）。
+    Image {
+        /// 可选图像像素宽度。
+        width: Option<u32>,
+        /// 可选图像像素高度。
+        height: Option<u32>,
+        /// 可选格式或自定义标签（如 `"image/png"`）。
+        label: Option<String>,
     },
     /// 管理员提权窗口下的 `WM_DROPFILES` 降级通道：仅展示通用导入提示。
     ElevatedGenericImport,
@@ -161,6 +210,32 @@ pub struct DragHudLabels {
     pub hint_level_step: String,
     /// 标签页拖拽按键提示：`Esc` 取消（默认 `"Esc Cancel"`）。
     pub hint_esc_cancel: String,
+    /// 外部拖入单个具名文件夹模板，支持 `{name}` 占位符（默认 `"Folder: {name}"`）。
+    pub import_folder_named: String,
+    /// 外部拖入单个匿名文件夹标题（默认 `"Import 1 folder"`）。
+    pub import_single_folder: String,
+    /// 外部拖入多个文件夹模板，支持 `{count}` 占位符（默认 `"{count} folders"`）。
+    pub import_multiple_folders: String,
+    /// 外部拖入单个具名文件模板，支持 `{name}` 占位符（默认 `"File: {name}"`）。
+    pub import_file_named: String,
+    /// 外部拖入混合列表模板，支持 `{folders}` 与 `{files}` 占位符（默认 `"{folders} folders, {files} files"`）。
+    pub import_mixed_entries: String,
+    /// 外部拖入 0-ms 首帧首项与余项计数模板，支持 `{name}` 与 `{rest}` 占位符（默认 `"{name} (+{rest} more)"`）。
+    pub import_named_more: String,
+    /// 外部拖入纯文本预览模板，支持 `{preview}` 占位符（默认 `"Text: {preview}"`）。
+    pub import_text_preview: String,
+    /// 外部拖入空文本兜底标题（默认 `"Drop text"`）。
+    pub import_text_generic: String,
+    /// 外部拖入 URL 摘要模板，支持 `{url}` 占位符（默认 `"Link: {url}"`）。
+    pub import_url_preview: String,
+    /// 外部拖入空 URL 兜底标题（默认 `"Drop link"`）。
+    pub import_url_generic: String,
+    /// 外部拖入带尺寸图像模板，支持 `{width}` 与 `{height}` 占位符（默认 `"Image ({width}x{height})"`）。
+    pub import_image_sized: String,
+    /// 外部拖入通用图像标题（默认 `"Drop image"`）。
+    pub import_image_generic: String,
+    /// 外部拖入超时未知项目模板，支持 `{count}` 占位符（默认 `"{count} unknown items"`）。
+    pub import_unknown_items: String,
 }
 
 impl Default for DragHudLabels {
@@ -194,6 +269,19 @@ impl Default for DragHudLabels {
             hint_ctrl_copy: "Ctrl Copy".to_owned(),
             hint_level_step: "Wheel/Arrows Level".to_owned(),
             hint_esc_cancel: "Esc Cancel".to_owned(),
+            import_folder_named: "Folder: {name}".to_owned(),
+            import_single_folder: "Import 1 folder".to_owned(),
+            import_multiple_folders: "{count} folders".to_owned(),
+            import_file_named: "File: {name}".to_owned(),
+            import_mixed_entries: "{folders} folders, {files} files".to_owned(),
+            import_named_more: "{name} (+{rest} more)".to_owned(),
+            import_text_preview: "Text: {preview}".to_owned(),
+            import_text_generic: "Drop text".to_owned(),
+            import_url_preview: "Link: {url}".to_owned(),
+            import_url_generic: "Drop link".to_owned(),
+            import_image_sized: "Image ({width}x{height})".to_owned(),
+            import_image_generic: "Drop image".to_owned(),
+            import_unknown_items: "{count} unknown items".to_owned(),
         }
     }
 }
@@ -495,8 +583,8 @@ impl DragHudTokens {
     #[must_use]
     pub const fn standard() -> Self {
         Self {
-            bg: Token::SURFACE_RAISED,
-            border: Token::OUTLINE_STRONG,
+            bg: Token::CARD_BG,
+            border: Token::CARD_BORDER,
             primary_text: Token::TEXT_PRIMARY,
             secondary_text: Token::TEXT_SECONDARY,
             accent: Token::PRIMARY,
@@ -546,6 +634,83 @@ fn clean_optional_text(text: Option<&str>) -> Option<String> {
     text.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// 外部拖入文本/URL 预览默认最大 UTF-8 字节预算。
+const EXTERNAL_PREVIEW_MAX_BYTES: usize = 48;
+
+/// 提取首条非空行并按 UTF-8 字节上限安全截断（超长时追加 `"..."`，零裸切片永不 panic）。
+fn truncate_first_line_utf8(raw: &str, max_bytes: usize) -> Option<String> {
+    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let head = truncate_utf8_bytes(first_line, max_bytes);
+    if head.len() < first_line.len() {
+        Some(format!("{head}..."))
+    } else {
+        Some(head.to_owned())
+    }
+}
+
+/// 将已分类的文件/目录条目统计编译为精确语义主文案。
+fn format_classified_entries(
+    item_count: usize,
+    primary_name: Option<&str>,
+    directory_count: usize,
+    file_count: usize,
+    unknown_count: usize,
+    labels: &DragHudLabels,
+) -> String {
+    let clean_name = clean_optional_text(primary_name);
+    if directory_count > 0 && file_count > 0 {
+        return labels
+            .import_mixed_entries
+            .replace("{folders}", &directory_count.to_string())
+            .replace("{files}", &file_count.to_string());
+    }
+    if directory_count > 0 && file_count == 0 && unknown_count == 0 {
+        return if directory_count == 1 {
+            match clean_name {
+                Some(name) => labels.import_folder_named.replace("{name}", &name),
+                None => labels.import_single_folder.clone(),
+            }
+        } else {
+            labels
+                .import_multiple_folders
+                .replace("{count}", &directory_count.to_string())
+        };
+    }
+    if file_count > 0 && directory_count == 0 && unknown_count == 0 {
+        return if file_count == 1 {
+            match clean_name {
+                Some(name) => labels.import_file_named.replace("{name}", &name),
+                None => labels.import_single_file.clone(),
+            }
+        } else {
+            labels
+                .import_multiple_files
+                .replace("{count}", &file_count.to_string())
+        };
+    }
+    if directory_count > 0 && unknown_count > 0 {
+        return labels
+            .import_multiple_folders
+            .replace("{count}", &item_count.max(directory_count).to_string());
+    }
+    if file_count > 0 && unknown_count > 0 {
+        return labels
+            .import_multiple_files
+            .replace("{count}", &item_count.max(file_count).to_string());
+    }
+    let total = item_count.max(unknown_count).max(1);
+    match clean_name {
+        Some(name) if total > 1 => labels
+            .import_named_more
+            .replace("{name}", &name)
+            .replace("{rest}", &(total - 1).to_string()),
+        Some(name) => labels.import_named.replace("{name}", &name),
+        None => labels
+            .import_unknown_items
+            .replace("{count}", &total.to_string()),
+    }
 }
 
 /// 估算单行文本的逻辑像素宽度（区分 ASCII 与 CJK 宽字符，避免中文按键提示被裁剪）。
@@ -704,6 +869,115 @@ pub fn build_drag_hud_layout_with_labels(
                                 DragHudTone::Accent
                             };
                             (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::LocalFiles {
+                            item_count,
+                            primary_name,
+                            directory_count,
+                            file_count,
+                            unknown_count,
+                            probing,
+                        } => {
+                            let primary = if *probing {
+                                let total = (*item_count).max(1);
+                                match clean_optional_text(primary_name.as_deref()) {
+                                    Some(name) if total > 1 => labels
+                                        .import_named_more
+                                        .replace("{name}", &name)
+                                        .replace("{rest}", &(total - 1).to_string()),
+                                    Some(name) => labels.import_named.replace("{name}", &name),
+                                    None => labels.format_item_count(total),
+                                }
+                            } else {
+                                format_classified_entries(
+                                    *item_count,
+                                    primary_name.as_deref(),
+                                    *directory_count,
+                                    *file_count,
+                                    *unknown_count,
+                                    labels,
+                                )
+                            };
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::VirtualFiles {
+                            item_count,
+                            primary_name,
+                            directory_count,
+                            file_count,
+                        } => {
+                            let primary = format_classified_entries(
+                                *item_count,
+                                primary_name.as_deref(),
+                                *directory_count,
+                                *file_count,
+                                0,
+                                labels,
+                            );
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::Text { preview } => {
+                            let primary =
+                                match truncate_first_line_utf8(preview, EXTERNAL_PREVIEW_MAX_BYTES)
+                                {
+                                    Some(snippet) => {
+                                        labels.import_text_preview.replace("{preview}", &snippet)
+                                    }
+                                    None => labels.import_text_generic.clone(),
+                                };
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::Url { summary } => {
+                            let primary =
+                                match truncate_first_line_utf8(summary, EXTERNAL_PREVIEW_MAX_BYTES)
+                                {
+                                    Some(url_part) => {
+                                        labels.import_url_preview.replace("{url}", &url_part)
+                                    }
+                                    None => labels.import_url_generic.clone(),
+                                };
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::Image {
+                            width,
+                            height,
+                            label,
+                        } => {
+                            let primary = match (width, height) {
+                                (Some(w), Some(h)) if *w > 0 && *h > 0 => labels
+                                    .import_image_sized
+                                    .replace("{width}", &w.to_string())
+                                    .replace("{height}", &h.to_string()),
+                                _ => labels.import_image_generic.clone(),
+                            };
+                            let secondary =
+                                target.or_else(|| clean_optional_text(label.as_deref()));
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, secondary, None, None, None, tone)
                         }
                         ExternalDropHint::ElevatedGenericImport => {
                             let secondary =
@@ -973,16 +1247,29 @@ pub fn emit_drag_feedback_hud_with_text(
     let mut primitives = Vec::with_capacity(8 + primary_glyphs.len() + secondary_glyphs.len());
     let mut payloads = Vec::with_capacity(primary_glyphs.len() + secondary_glyphs.len());
 
-    // 1. 胶囊底板与边框。
-    primitives.push(outlined(
-        rect,
-        DRAG_HUD_CORNER_RADIUS,
-        tokens.bg,
-        accent,
-        DRAG_HUD_BORDER_WIDTH,
-        10.0,
-        z,
-    ));
+    // 1. 胶囊底板统一经 `SurfaceChrome::overlay` 解析（8px 圆角、1px 描边与 20px 解析阴影）。
+    let border_token = if layout.tone == DragHudTone::Neutral {
+        Token::CARD_BORDER
+    } else {
+        accent
+    };
+    let chrome = SurfaceChrome::overlay(rect, z)
+        .with_radius(ACRYLIC_OVERLAY_RADIUS)
+        .with_border_token(border_token)
+        .with_border_width(DRAG_HUD_BORDER_WIDTH)
+        .with_shadow(ACRYLIC_OVERLAY_SHADOW);
+
+    // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃胶囊顶边层次感。
+    let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
+    let edge_w = (rect.size.x - edge_inset * 2.0).max(0.0);
+    if edge_w > 0.0 {
+        primitives.push(surface(
+            Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
+            0.0,
+            Token::CARD_BORDER_HOVER_TOP,
+            z,
+        ));
+    }
 
     // 2. 左侧 3px 语义色条。
     let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
@@ -1249,6 +1536,7 @@ pub fn emit_drag_feedback_hud_with_text(
         focusable: false,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 /// Default cursor avoidance offset for [`DragCompositeLayout`] in logical dp.
@@ -1892,6 +2180,7 @@ pub fn emit_drag_composite(
         payloads,
         clips,
         transforms,
+        surfaces: hud_out.surfaces,
         hit: None,
         a11y: None,
         focusable: false,
@@ -2146,6 +2435,7 @@ impl UiWidget for DragCompositeWidget {
                 WidgetOutput {
                     primitives,
                     payloads,
+                    surfaces: hud_out.surfaces,
                     hit: None,
                     a11y: None,
                     focusable: false,
@@ -2858,6 +3148,7 @@ mod tests {
             hint_ctrl_copy: "Ctrl Copier".to_owned(),
             hint_level_step: "Molette Niveau".to_owned(),
             hint_esc_cancel: "Echap Annuler".to_owned(),
+            ..DragHudLabels::default()
         };
 
         // 1. 进程内拖拽（单条 / 多条 / 确认中 / 就绪 / 阻断）

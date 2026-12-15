@@ -135,12 +135,20 @@ pub mod local_hover;
 pub mod mcp_settings;
 pub mod memo;
 pub use memo::{MemoContextStamp, MemoEntry, MemoInteractionStamp, MemoStats, ViewMemoCache};
+pub mod external_drag_probe;
 pub mod multi_window;
 pub mod multi_window_workspace_host;
 pub mod overlay_manager;
 pub mod path_picker_dialog;
 pub mod render_capture_store;
-pub use i18n::path_picker_labels;
+pub use external_drag_probe::{
+    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
+    ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
+    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
+    MANAGED_EXTERNAL_DRAG_HUD_KEY, build_external_drop_hint_from_payload,
+    extract_path_display_name, extract_url_summary,
+};
+pub use i18n::{drag_hud_labels, path_picker_labels};
 pub use path_picker_dialog::PathPickerDialogOptions;
 
 pub use avoidance_session::{
@@ -15164,6 +15172,18 @@ pub trait Application {
         false
     }
 
+    /// 外部拖入托管 HUD 的宿主覆写钩子。
+    ///
+    /// 当运行时收到外部拖入事件并自动托管渲染 Fluent 毛玻璃拖拽 HUD 时调用；
+    /// 宿主可按当前业务落点覆写目标区域文案、拒绝原因、操作效果，或抑制框架默认 HUD。
+    fn override_external_drag_hud(
+        &mut self,
+        _state: &Self::State,
+        _hud_ctx: &ExternalDragHudContext<'_>,
+    ) -> ExternalDragHudOverride {
+        ExternalDragHudOverride::default()
+    }
+
     /// 在本帧首次布局求解完成后触发的只读几何观察与有界收敛钩子。
     ///
     /// 当应用依赖弹性容器的实际布局矩形（如虚拟列表、自适应网格或视口舞台）时，
@@ -16800,6 +16820,12 @@ pub struct AppRuntime<A: Application> {
     outbound_drag_active: bool,
     /// 当前窗口是否正处于外部系统文件/载荷拖拽悬停态（用于修饰键变更时实时重算拖放协商与 HUD）。
     external_drag_hover_active: bool,
+    /// 外部拖拽后台限时异步 `symlink_metadata` 探测调度器（按单调 `generation_id` 限流）。
+    external_drag_probe: external_drag_probe::ExternalDragProbeCoordinator,
+    /// 是否默认启用框架自动托管的外部拖入毛玻璃 HUD（默认 `true`）。
+    managed_external_drag_hud_enabled: bool,
+    /// 当前活跃的外部拖入托管 HUD 会话状态（悬停时生效，离开或投放后清空）。
+    managed_external_drag_hud: Option<external_drag_probe::ManagedExternalDragHudState>,
     /// 当前窗口作为 `GhostPurpose::DragProxy` 透明代理窗时的内置复合渲染载荷。
     drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
@@ -17156,6 +17182,11 @@ impl<A: Application> AppRuntime<A> {
             suppress_pointer_up_button: None,
             outbound_drag_active: false,
             external_drag_hover_active: false,
+            external_drag_probe: external_drag_probe::ExternalDragProbeCoordinator::new(
+                crate::splash::WakeHandle::new(),
+            ),
+            managed_external_drag_hud_enabled: true,
+            managed_external_drag_hud: None,
             drag_proxy_content: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
@@ -22767,6 +22798,75 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::FileHoverCancelled)
     }
 
+    /// 返回外部拖拽异步类型探测的非阻塞只读句柄（供宿主或同步协商层经 `try_lock` 消费）。
+    #[must_use]
+    pub fn external_drag_probe_handle(&self) -> ExternalDragProbeHandle {
+        self.external_drag_probe.handle()
+    }
+
+    /// 绑定外部拖拽后台异步探测完成后的事件循环唤醒句柄。
+    pub fn set_external_drag_wake_handle(&mut self, wake: crate::splash::WakeHandle) {
+        self.external_drag_probe.set_wake_handle(wake);
+    }
+
+    /// 控制是否启用框架默认自动托管的外部拖入毛玻璃 HUD（默认开启）。
+    pub fn set_managed_external_drag_hud_enabled(&mut self, enabled: bool) {
+        if self.managed_external_drag_hud_enabled != enabled {
+            self.managed_external_drag_hud_enabled = enabled;
+            self.mark(DirtyFlags::LAYOUT);
+        }
+    }
+
+    /// 非阻塞轮询极速 Drop 延迟异步探测校验的完成结果。
+    #[must_use]
+    pub fn poll_deferred_external_drop_validation(&self) -> Option<DeferredExternalDropValidation> {
+        self.external_drag_probe.handle().try_take_completed_drop()
+    }
+
+    /// 计算当前活跃的托管外部拖入 HUD 完整规格（合并 0-ms/异步快照、5 语言文案与宿主覆写钩子）。
+    pub fn active_managed_external_drag_hud_spec(
+        &mut self,
+    ) -> Option<(unbound_widgets::DragFeedbackHudSpec, Option<Vec2>)> {
+        if !self.managed_external_drag_hud_enabled {
+            return None;
+        }
+        let managed = self.managed_external_drag_hud.as_ref()?.clone();
+        let probe_snapshot = if !managed.elevated_mode && !managed.payload.files.is_empty() {
+            self.external_drag_probe.handle().try_snapshot()
+        } else {
+            None
+        };
+        let hint = if managed.elevated_mode {
+            unbound_widgets::ExternalDropHint::ElevatedGenericImport
+        } else {
+            build_external_drop_hint_from_payload(&managed.payload, probe_snapshot.as_ref())
+        };
+        let hud_ctx = ExternalDragHudContext {
+            cursor: managed.cursor,
+            payload: &managed.payload,
+            hint: &hint,
+            effect: managed.effect,
+            elevated_mode: managed.elevated_mode,
+            probe_snapshot: probe_snapshot.as_ref(),
+        };
+        let host_override = self.app.override_external_drag_hud(&self.state, &hud_ctx);
+        if host_override.suppress_default_hud {
+            return None;
+        }
+        let effect = host_override.effect.unwrap_or(managed.effect);
+        let reject_reason = host_override
+            .reject_reason
+            .or(managed.virtual_files_rejected_reason);
+        let spec = unbound_widgets::DragFeedbackHudSpec::InboundExternalDrag {
+            hint,
+            effect,
+            target_label: host_override.target_label,
+            reject_reason,
+        }
+        .with_labels(crate::i18n::drag_hud_labels(self.ctx.locale()));
+        Some((spec, managed.cursor))
+    }
+
     /// 将跨程序拖入的单一权威事件（含完整 OS 协议上下文）回灌给应用运行时。
     pub fn notify_inbound_drag_event(
         &mut self,
@@ -22777,6 +22877,8 @@ impl<A: Application> AppRuntime<A> {
         if self.window_content_overlay.blocks_workspace_file_drop() {
             if !hovering {
                 self.external_drag_hover_active = false;
+                self.managed_external_drag_hud = None;
+                self.external_drag_probe.cancel();
             }
             return DirtyFlags::NONE;
         }
@@ -22786,6 +22888,53 @@ impl<A: Application> AppRuntime<A> {
             alt: event.modifiers.alt,
             meta: event.modifiers.meta,
         };
+        let cursor_pos = event.pos.map(|(x, y)| Vec2::new(x, y));
+        let mut hud_dirty = DirtyFlags::NONE;
+        match event.phase {
+            unbound_platform::InboundDragPhase::Hover => {
+                if !event.payload.files.is_empty() {
+                    let _ = self.external_drag_probe.begin_hover(&event.payload.files);
+                }
+                self.managed_external_drag_hud =
+                    Some(external_drag_probe::ManagedExternalDragHudState {
+                        payload: event.payload.clone(),
+                        cursor: cursor_pos,
+                        effect: match event.negotiated_effect {
+                            unbound_platform::DropEffect::None => {
+                                unbound_workspace::DropEffect::None
+                            }
+                            unbound_platform::DropEffect::Copy => {
+                                unbound_workspace::DropEffect::Copy
+                            }
+                            unbound_platform::DropEffect::Move => {
+                                unbound_workspace::DropEffect::Move
+                            }
+                            unbound_platform::DropEffect::Link => {
+                                unbound_workspace::DropEffect::Link
+                            }
+                        },
+                        elevated_mode: false,
+                        virtual_files_rejected_reason: event.virtual_files_rejected_reason.clone(),
+                    });
+                if self.managed_external_drag_hud_enabled {
+                    hud_dirty = DirtyFlags::LAYOUT;
+                }
+            }
+            unbound_platform::InboundDragPhase::Drop => {
+                if !event.payload.files.is_empty() {
+                    let _ = self.external_drag_probe.on_drop(&event.payload.files);
+                }
+                if self.managed_external_drag_hud.take().is_some() {
+                    hud_dirty = DirtyFlags::LAYOUT;
+                }
+            }
+            unbound_platform::InboundDragPhase::Leave => {
+                self.external_drag_probe.cancel();
+                if self.managed_external_drag_hud.take().is_some() {
+                    hud_dirty = DirtyFlags::LAYOUT;
+                }
+            }
+        }
         self.external_drag_hover_active = hovering;
         self.current_modifiers = mods;
         self.ctx.modifiers = mods;
@@ -22793,7 +22942,7 @@ impl<A: Application> AppRuntime<A> {
             payload: event.payload,
             dropped,
             phase: event.phase,
-            pos: event.pos.map(|(x, y)| Vec2::new(x, y)),
+            pos: cursor_pos,
             modifiers: mods,
             allowed_effects: event.allowed_effects,
             preferred_effect: event.preferred_effect,
@@ -22801,7 +22950,7 @@ impl<A: Application> AppRuntime<A> {
             negotiated_effect: event.negotiated_effect,
             virtual_file_drop: event.virtual_file_drop,
             virtual_files_rejected_reason: event.virtual_files_rejected_reason,
-        });
+        }) | hud_dirty;
         self.mark(flags);
         flags
     }
@@ -22833,15 +22982,32 @@ impl<A: Application> AppRuntime<A> {
         if self.window_content_overlay.blocks_workspace_file_drop() {
             if !hovering {
                 self.external_drag_hover_active = false;
+                self.managed_external_drag_hud = None;
             }
             return DirtyFlags::NONE;
+        }
+        let mut hud_dirty = DirtyFlags::NONE;
+        if hovering {
+            self.managed_external_drag_hud =
+                Some(external_drag_probe::ManagedExternalDragHudState {
+                    payload: unbound_platform::PlatformDragPayload::default(),
+                    cursor: pos,
+                    effect: unbound_workspace::DropEffect::Copy,
+                    elevated_mode: true,
+                    virtual_files_rejected_reason: None,
+                });
+            if self.managed_external_drag_hud_enabled {
+                hud_dirty = DirtyFlags::LAYOUT;
+            }
+        } else if self.managed_external_drag_hud.take().is_some() {
+            hud_dirty = DirtyFlags::LAYOUT;
         }
         self.external_drag_hover_active = hovering;
         let flags = self.dispatch(AppEvent::ElevatedDragHover {
             hovering,
             pos,
             cursor_screen,
-        });
+        }) | hud_dirty;
         self.mark(flags);
         flags
     }
@@ -24514,6 +24680,52 @@ impl<A: Application> AppRuntime<A> {
                 scale,
                 self.ctx.theme == ThemeKind::HighContrast,
             );
+        }
+        if self.drag_proxy_content.is_none() {
+            if let Some((hud_spec, cursor_opt)) = self.active_managed_external_drag_hud_spec() {
+                let scale = self.ctx.effective_scale();
+                let layout = unbound_widgets::build_drag_hud_layout(&hud_spec);
+                let viewport_rect = Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x.max(1.0),
+                    self.ctx.viewport.y.max(1.0),
+                );
+                let cursor = cursor_opt.unwrap_or_else(|| {
+                    Vec2::new(self.ctx.viewport.x * 0.5, self.ctx.viewport.y * 0.5)
+                });
+                let hud_rect = unbound_widgets::position_drag_hud_rect(
+                    cursor,
+                    layout.preferred_size,
+                    &[viewport_rect],
+                    unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
+                );
+                let mut text_ctx = unbound_widgets::TextCtx {
+                    engine: &mut self.text_engine,
+                    cache: &mut self.glyph_cache,
+                    atlas_clock: self.frame_count,
+                    raster_scale: scale,
+                    caret_blink_visible: true,
+                };
+                let out = unbound_widgets::emit_drag_feedback_hud_with_text(
+                    &hud_spec,
+                    hud_rect,
+                    unbound_widgets::DragHudTokens::standard(),
+                    &[],
+                    &[],
+                    Some(&mut text_ctx),
+                    unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(100),
+                );
+                push_resolved_widget_output(
+                    &mut self.collector,
+                    MANAGED_EXTERNAL_DRAG_HUD_KEY,
+                    out,
+                    &mut self.icon_atlas,
+                    &mut text_ctx,
+                    scale,
+                    self.ctx.theme == ThemeKind::HighContrast,
+                );
+            }
         }
         self.apply_semantic_regions();
         self.sync_a11y_projection();

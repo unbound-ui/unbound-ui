@@ -601,6 +601,7 @@ impl FloatingWindowSpec {
             y: screen_pos.1,
         };
         spec.config.visible = true;
+        spec.config.backdrop = Some(WindowBackdropMaterial::Acrylic);
         spec.config.ghost_purpose = Some(GhostPurpose::DragProxy);
         spec
     }
@@ -792,6 +793,7 @@ mod tests {
         assert!(!spec.config.resizable);
         assert_eq!(spec.config.surface_alpha, SurfaceAlpha::PreMultiplied);
         assert_eq!(spec.config.role, WindowRole::Ghost);
+        assert_eq!(spec.config.backdrop, Some(WindowBackdropMaterial::Acrylic));
         assert!(spec.config.visible);
         assert!(spec.config.floating_policy.no_activate);
         assert!(spec.config.floating_policy.always_on_top);

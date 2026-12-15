@@ -421,7 +421,13 @@ pub use unbound_widgets::{
     ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite, format_drag_count_badge,
 };
 
-pub use crate::i18n::path_picker_labels;
+pub use crate::external_drag_probe::{
+    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
+    ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
+    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
+    MANAGED_EXTERNAL_DRAG_HUD_KEY, build_external_drop_hint_from_payload,
+};
+pub use crate::i18n::{drag_hud_labels, path_picker_labels};
 pub use crate::path_picker_dialog::PathPickerDialogOptions;
 pub use unbound_widgets::tour::{tour_next_node, tour_prev_node, tour_skip_node};
 pub use unbound_widgets::{normalize_path_input, resolve_path_picker_compact};
