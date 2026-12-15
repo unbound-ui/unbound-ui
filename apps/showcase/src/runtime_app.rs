@@ -517,6 +517,7 @@ impl Application for GalleryApp {
             | AppEvent::DisplayTopologyChanged
             | AppEvent::MonitorChanged { .. }
             | AppEvent::VirtualDesktopChanged
+            | AppEvent::SystemSession(_)
             | AppEvent::ModifiersChanged { .. }
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }

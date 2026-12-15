@@ -332,6 +332,53 @@ pub fn resolve_concentric_outset_radius(
     (r, n)
 }
 
+/// 将可能为 `NaN`、`Inf` 或负数的浮点几何参数清洗为非负有限值。
+#[inline]
+fn sanitize_non_negative(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// 经 [`OutlineMetrics`] 与 [`CornerContext`] 结算后的纯外扩选框几何结果。
+struct ResolvedOutsetOutlineGeometry {
+    expanded: Rect,
+    outer_radii: [f32; 4],
+    eff_width: f32,
+    effective_n: f32,
+}
+
+/// 统一计算外扩选框的线宽、外扩矩形、同心圆角与超椭圆曲率，供发射与收集期复用。
+#[inline]
+fn resolve_outset_outline_geometry(
+    inner_rect: Rect,
+    inner_radii: [f32; 4],
+    role: OutlineWidthRole,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    extra_offset: f32,
+) -> ResolvedOutsetOutlineGeometry {
+    let eff_width = role.resolve_width(metrics);
+    let eff_offset =
+        sanitize_non_negative(metrics.outset_gap) + sanitize_non_negative(extra_offset);
+    let expand = eff_offset + eff_width;
+    let expanded = Rect::new(
+        inner_rect.origin.x - expand,
+        inner_rect.origin.y - expand,
+        (inner_rect.size.x + expand * 2.0).max(0.0),
+        (inner_rect.size.y + expand * 2.0).max(0.0),
+    );
+    let (outer_radii, effective_n) = resolve_concentric_outset_radii(inner_radii, expand, corner);
+    ResolvedOutsetOutlineGeometry {
+        expanded,
+        outer_radii,
+        eff_width,
+        effective_n,
+    }
+}
+
 /// 结合 [`OutlineMetrics`] 与 [`CornerContext`] 原地重写已发射的 `outset_outline` 图元几何与圆角。
 pub fn apply_outset_outline_spec(
     prim: &mut GpuPrimitiveInstance,
@@ -339,33 +386,21 @@ pub fn apply_outset_outline_spec(
     metrics: OutlineMetrics,
     corner: CornerContext,
 ) {
-    let eff_width = spec.role.resolve_width(metrics);
-    let extra = if spec.extra_offset.is_finite() {
-        spec.extra_offset.max(0.0)
-    } else {
-        0.0
-    };
-    let eff_offset = (if metrics.outset_gap.is_finite() {
-        metrics.outset_gap.max(0.0)
-    } else {
-        0.0
-    }) + extra;
-    let expand = eff_offset + eff_width;
-    let expanded = Rect::new(
-        spec.inner_rect.origin.x - expand,
-        spec.inner_rect.origin.y - expand,
-        (spec.inner_rect.size.x + expand * 2.0).max(0.0),
-        (spec.inner_rect.size.y + expand * 2.0).max(0.0),
+    let geom = resolve_outset_outline_geometry(
+        spec.inner_rect,
+        spec.inner_radii,
+        spec.role,
+        metrics,
+        corner,
+        spec.extra_offset,
     );
-    let (outer_radii, effective_n) =
-        resolve_concentric_outset_radii(spec.inner_radii, expand, corner);
 
-    prim.local_pos = [expanded.origin.x, expanded.origin.y];
-    prim.size = [expanded.size.x, expanded.size.y];
-    prim.corner_radii = f16::pack_radii(outer_radii);
-    prim.border_width = f16::f32_to_f16(eff_width);
-    prim.set_corner_n(effective_n);
-    if eff_width <= 0.0 || prim.border_token_or_tex == u32::from(Token::NONE.raw()) {
+    prim.local_pos = [geom.expanded.origin.x, geom.expanded.origin.y];
+    prim.size = [geom.expanded.size.x, geom.expanded.size.y];
+    prim.corner_radii = f16::pack_radii(geom.outer_radii);
+    prim.border_width = f16::f32_to_f16(geom.eff_width);
+    prim.set_corner_n(geom.effective_n);
+    if geom.eff_width <= 0.0 || prim.border_token_or_tex == u32::from(Token::NONE.raw()) {
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), 0.0);
     }
 }
@@ -389,16 +424,8 @@ pub fn outset_outline_radii(
     opacity: f32,
     z: u16,
 ) -> GpuPrimitiveInstance {
-    let eff_width = if width.is_finite() {
-        width.max(0.0)
-    } else {
-        0.0
-    };
-    let eff_offset = if offset.is_finite() {
-        offset.max(0.0)
-    } else {
-        0.0
-    };
+    let eff_width = sanitize_non_negative(width);
+    let eff_offset = sanitize_non_negative(offset);
     let expand = eff_offset + eff_width;
     let expanded = Rect::new(
         rect.origin.x - expand,
@@ -455,38 +482,21 @@ pub fn outset_outline_radii_with_metrics(
     opacity: f32,
     z: u16,
 ) -> GpuPrimitiveInstance {
-    let eff_width = role.resolve_width(metrics);
-    let extra = if extra_offset.is_finite() {
-        extra_offset.max(0.0)
-    } else {
-        0.0
-    };
-    let eff_offset = (if metrics.outset_gap.is_finite() {
-        metrics.outset_gap.max(0.0)
-    } else {
-        0.0
-    }) + extra;
-    let expand = eff_offset + eff_width;
-    let expanded = Rect::new(
-        rect.origin.x - expand,
-        rect.origin.y - expand,
-        (rect.size.x + expand * 2.0).max(0.0),
-        (rect.size.y + expand * 2.0).max(0.0),
-    );
-    let (outer_radii, effective_n) = resolve_concentric_outset_radii(base_radii, expand, corner);
+    let geom =
+        resolve_outset_outline_geometry(rect, base_radii, role, metrics, corner, extra_offset);
     let mut prim = instance(
-        expanded,
-        outer_radii,
+        geom.expanded,
+        geom.outer_radii,
         Token::NONE,
         border,
-        eff_width,
+        geom.eff_width,
         0.0,
         PrimType::Stroke,
         SubElement::Border,
         z,
     );
-    prim.set_corner_n(effective_n);
-    let effective_opacity = if border == Token::NONE || eff_width <= 0.0 {
+    prim.set_corner_n(geom.effective_n);
+    let effective_opacity = if border == Token::NONE || geom.eff_width <= 0.0 {
         0.0
     } else {
         opacity.clamp(0.0, 1.0)

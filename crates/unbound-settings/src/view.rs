@@ -4995,118 +4995,132 @@ fn render_appearance_module(
             outline_expanded,
             |card| {
                 // 第 1 行：外框主宽度调节（1.0..=4.0px 连续步进滑块 + 预设档位 + 实时像素与 0.75x 轻焦点/焦点环读数）。
-                card.custom_row(mix_key(mod_key, 0x51), |row| {
-                    row.col_stretch(mix_key(mod_key, 0x510), 8.0, |inner| {
-                        inner.text_primary(
-                            mix_key(mod_key, 0x511),
-                            strings.outline_primary_width_label,
-                            typography::font_size::BODY,
-                            typography::weight::REGULAR,
-                        );
-                        inner.text_muted_wrap(
-                            mix_key(mod_key, 0x512),
-                            strings.outline_primary_width_description,
-                            TextStyle::sized(typography::font_size::CAPTION),
-                        );
-                        let width_readout = format!(
-                            "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
-                            outline_metrics.selection_outline_width,
-                            strings.outline_light_focus_hint,
-                            outline_metrics.light_focus_outline_width,
-                            strings.outline_focus_ring_hint,
-                            outline_metrics.focus_ring_outer_width,
-                            outline_metrics.focus_ring_inner_width,
-                        );
-                        inner.text_muted_wrap(
-                            mix_key(mod_key, 0x513),
-                            width_readout,
-                            TextStyle::sized(typography::font_size::CAPTION),
-                        );
-                        inner.unscoped(|u| {
-                            let slider = SliderDesc::new(
-                                Rect::ZERO,
+                card.custom_row_highlighted(
+                    mix_key(mod_key, 0x51),
+                    hl("appearance.outline_focus.primary_width"),
+                    |row| {
+                        row.col_stretch(mix_key(mod_key, 0x510), 8.0, |inner| {
+                            inner.text_primary(
+                                mix_key(mod_key, 0x511),
                                 strings.outline_primary_width_label,
+                                typography::font_size::BODY,
+                                typography::weight::REGULAR,
+                            );
+                            inner.text_muted_wrap(
+                                mix_key(mod_key, 0x512),
+                                strings.outline_primary_width_description,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                            let width_readout = format!(
+                                "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
                                 outline_metrics.selection_outline_width,
-                                MIN_OUTLINE_PRIMARY_WIDTH,
-                                MAX_OUTLINE_PRIMARY_WIDTH,
-                            )
-                            .with_step(0.25);
-                            u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                                strings.outline_light_focus_hint,
+                                outline_metrics.light_focus_outline_width,
+                                strings.outline_focus_ring_hint,
+                                outline_metrics.focus_ring_outer_width,
+                                outline_metrics.focus_ring_inner_width,
+                            );
+                            inner.text_muted_wrap(
+                                mix_key(mod_key, 0x513),
+                                width_readout,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                            inner.unscoped(|u| {
+                                let slider = SliderDesc::new(
+                                    Rect::ZERO,
+                                    strings.outline_primary_width_label,
+                                    outline_metrics.selection_outline_width,
+                                    MIN_OUTLINE_PRIMARY_WIDTH,
+                                    MAX_OUTLINE_PRIMARY_WIDTH,
+                                )
+                                .with_step(0.25);
+                                u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                            });
+                            inner.row_wrap(mix_key(mod_key, 0x514), 6.0, |wrap| {
+                                for (idx, &preset_w) in
+                                    OUTLINE_PRIMARY_WIDTH_PRESETS.iter().enumerate()
+                                {
+                                    let active =
+                                        (outline_metrics.selection_outline_width - preset_w).abs()
+                                            < 0.01;
+                                    let label = format!("{preset_w:.1}px");
+                                    let key =
+                                        encode_action_key(KIND_OUTLINE_WIDTH_PRESET, idx as u32);
+                                    wrap.unscoped(|u| {
+                                        u.button_action(
+                                            key,
+                                            segment_button(label, active),
+                                            SettingsEvent::OutlinePrimaryWidthChanged(preset_w),
+                                        );
+                                    });
+                                }
+                            });
                         });
-                        inner.row_wrap(mix_key(mod_key, 0x514), 6.0, |wrap| {
-                            for (idx, &preset_w) in OUTLINE_PRIMARY_WIDTH_PRESETS.iter().enumerate()
-                            {
-                                let active = (outline_metrics.selection_outline_width - preset_w)
-                                    .abs()
-                                    < 0.01;
-                                let label = format!("{preset_w:.1}px");
-                                let key = encode_action_key(KIND_OUTLINE_WIDTH_PRESET, idx as u32);
-                                wrap.unscoped(|u| {
-                                    u.button_action(
-                                        key,
-                                        segment_button(label, active),
-                                        SettingsEvent::OutlinePrimaryWidthChanged(preset_w),
-                                    );
-                                });
-                            }
-                        });
-                    });
-                });
+                    },
+                );
 
                 // 第 2 行：外扩贴合间距调节（0.0..=4.0px 连续步进滑块 + 预设档位 + 实时像素读数）。
-                card.custom_row(mix_key(mod_key, 0x52), |row| {
-                    row.col_stretch(mix_key(mod_key, 0x520), 8.0, |inner| {
-                        inner.text_primary(
-                            mix_key(mod_key, 0x521),
-                            strings.outline_outset_gap_label,
-                            typography::font_size::BODY,
-                            typography::weight::REGULAR,
-                        );
-                        inner.text_muted_wrap(
-                            mix_key(mod_key, 0x522),
-                            strings.outline_outset_gap_description,
-                            TextStyle::sized(typography::font_size::CAPTION),
-                        );
-                        let gap_readout = if outline_metrics.outset_gap <= 0.01 {
-                            format!(
-                                "{:.1}px ({})",
-                                outline_metrics.outset_gap, strings.outline_gap_flush_hint
-                            )
-                        } else {
-                            format!("{:.1}px", outline_metrics.outset_gap)
-                        };
-                        inner.text_muted_wrap(
-                            mix_key(mod_key, 0x523),
-                            gap_readout,
-                            TextStyle::sized(typography::font_size::CAPTION),
-                        );
-                        inner.unscoped(|u| {
-                            let slider = SliderDesc::new(
-                                Rect::ZERO,
+                card.custom_row_highlighted(
+                    mix_key(mod_key, 0x52),
+                    hl("appearance.outline_focus.outset_gap"),
+                    |row| {
+                        row.col_stretch(mix_key(mod_key, 0x520), 8.0, |inner| {
+                            inner.text_primary(
+                                mix_key(mod_key, 0x521),
                                 strings.outline_outset_gap_label,
-                                outline_metrics.outset_gap,
-                                MIN_OUTLINE_OUTSET_GAP,
-                                MAX_OUTLINE_OUTSET_GAP,
-                            )
-                            .with_step(0.5);
-                            u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                                typography::font_size::BODY,
+                                typography::weight::REGULAR,
+                            );
+                            inner.text_muted_wrap(
+                                mix_key(mod_key, 0x522),
+                                strings.outline_outset_gap_description,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                            let gap_readout = if outline_metrics.outset_gap <= 0.01 {
+                                format!(
+                                    "{:.1}px ({})",
+                                    outline_metrics.outset_gap, strings.outline_gap_flush_hint
+                                )
+                            } else {
+                                format!("{:.1}px", outline_metrics.outset_gap)
+                            };
+                            inner.text_muted_wrap(
+                                mix_key(mod_key, 0x523),
+                                gap_readout,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                            inner.unscoped(|u| {
+                                let slider = SliderDesc::new(
+                                    Rect::ZERO,
+                                    strings.outline_outset_gap_label,
+                                    outline_metrics.outset_gap,
+                                    MIN_OUTLINE_OUTSET_GAP,
+                                    MAX_OUTLINE_OUTSET_GAP,
+                                )
+                                .with_step(0.5);
+                                u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                            });
+                            inner.row_wrap(mix_key(mod_key, 0x524), 6.0, |wrap| {
+                                for (idx, &preset_g) in
+                                    OUTLINE_OUTSET_GAP_PRESETS.iter().enumerate()
+                                {
+                                    let active =
+                                        (outline_metrics.outset_gap - preset_g).abs() < 0.01;
+                                    let label = format!("{preset_g:.1}px");
+                                    let key =
+                                        encode_action_key(KIND_OUTLINE_GAP_PRESET, idx as u32);
+                                    wrap.unscoped(|u| {
+                                        u.button_action(
+                                            key,
+                                            segment_button(label, active),
+                                            SettingsEvent::OutlineOutsetGapChanged(preset_g),
+                                        );
+                                    });
+                                }
+                            });
                         });
-                        inner.row_wrap(mix_key(mod_key, 0x524), 6.0, |wrap| {
-                            for (idx, &preset_g) in OUTLINE_OUTSET_GAP_PRESETS.iter().enumerate() {
-                                let active = (outline_metrics.outset_gap - preset_g).abs() < 0.01;
-                                let label = format!("{preset_g:.1}px");
-                                let key = encode_action_key(KIND_OUTLINE_GAP_PRESET, idx as u32);
-                                wrap.unscoped(|u| {
-                                    u.button_action(
-                                        key,
-                                        segment_button(label, active),
-                                        SettingsEvent::OutlineOutsetGapChanged(preset_g),
-                                    );
-                                });
-                            }
-                        });
-                    });
-                });
+                    },
+                );
 
                 // 第 3 行：焦点显示策略（仅键盘触发 Auto / 始终显示 Always）。
                 card.row_highlighted(

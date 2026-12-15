@@ -3517,6 +3517,19 @@ impl SceneCollector {
         self.focus_visual_policy
     }
 
+    /// 按当前帧 [`OutlineMetrics`] 与 [`CornerContext`] 原地结算 `output.outset_outlines` 中的外扩选框图元。
+    fn apply_outset_outlines(&self, output: &mut WidgetOutput, corner_ctx: CornerContext) {
+        if output.outset_outlines.is_empty() {
+            return;
+        }
+        let outline_metrics = self.outline_metrics;
+        for spec in &output.outset_outlines {
+            if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
+                primitive::apply_outset_outline_spec(primitive, *spec, outline_metrics, corner_ctx);
+            }
+        }
+    }
+
     /// 设置当前节点子树根 `z_base` 及其上界守卫 `ZBand`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
     pub const fn set_active_z_guard(&mut self, guard: Option<(u16, unbound_abi::ZBand)>) {
         self.active_z_guard = guard;
@@ -4283,16 +4296,7 @@ impl SceneCollector {
         for primitive in &mut output.primitives {
             apply_corner_to_primitive(primitive, self.corner_context);
         }
-        for spec in &output.outset_outlines {
-            if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
-                primitive::apply_outset_outline_spec(
-                    primitive,
-                    *spec,
-                    self.outline_metrics,
-                    self.corner_context,
-                );
-            }
-        }
+        self.apply_outset_outlines(&mut output, self.corner_context);
         if opacity < 0.9999 {
             for primitive in &mut output.primitives {
                 let scaled = (primitive.opacity() * opacity).clamp(0.0, 1.0);
@@ -4585,19 +4589,7 @@ impl SceneCollector {
                 apply_corner_to_primitive(primitive, corner_ctx);
             }
         }
-        if !output.outset_outlines.is_empty() {
-            let outline_metrics = self.outline_metrics;
-            for spec in &output.outset_outlines {
-                if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
-                    primitive::apply_outset_outline_spec(
-                        primitive,
-                        *spec,
-                        outline_metrics,
-                        corner_ctx,
-                    );
-                }
-            }
-        }
+        self.apply_outset_outlines(&mut output, corner_ctx);
         for primitive in output.primitives {
             self.finalize_and_push_primitive(
                 primitive,
@@ -5195,20 +5187,7 @@ impl SceneCollector {
                 apply_corner_to_primitive(primitive, self.corner_context);
             }
         }
-        if !output.outset_outlines.is_empty() {
-            let outline_metrics = self.outline_metrics;
-            let corner_ctx = self.corner_context;
-            for spec in &output.outset_outlines {
-                if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
-                    primitive::apply_outset_outline_spec(
-                        primitive,
-                        *spec,
-                        outline_metrics,
-                        corner_ctx,
-                    );
-                }
-            }
-        }
+        self.apply_outset_outlines(&mut output, self.corner_context);
         if ctx.opacity < 0.9999 {
             for primitive in &mut output.primitives {
                 let scaled = (primitive.opacity() * ctx.opacity).clamp(0.0, 1.0);

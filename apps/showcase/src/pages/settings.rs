@@ -472,6 +472,20 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
 
     ctx.set_surface_style(state.settings_state.appearance.surface_style);
     ctx.set_corner_settings(state.settings_state.appearance.corner);
+    ctx.set_outline_settings(
+        state
+            .settings_state
+            .appearance
+            .outline_focus
+            .to_theme_outline(),
+    );
+    ctx.set_focus_visual_policy(
+        state
+            .settings_state
+            .appearance
+            .outline_focus
+            .effective_focus_visual_policy(),
+    );
     sync_effective_backdrop_to_showcase(state, ctx);
 
     let scale = state.settings_state.display.clamped_ui_scale();
@@ -1002,5 +1016,53 @@ mod tests {
             SettingsClickOutcome::Handled
         );
         assert_eq!(state.custom_compact_cards, !prev_compact);
+    }
+
+    #[test]
+    fn reset_appearance_and_global_syncs_outline_and_focus_policy_to_app_context() {
+        use unbound_app::FocusVisualPolicy;
+        use unbound_theme::OutlineMetrics;
+
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+
+        // 1. 修改外框宽度、外扩贴合间距与焦点显示策略并同步至 AppContext。
+        for ev in [
+            SettingsEvent::OutlinePrimaryWidthChanged(3.5),
+            SettingsEvent::OutlineOutsetGapChanged(2.5),
+            SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+        ] {
+            apply_event(&mut state.settings_state, &ev);
+            apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+        }
+        assert!((ctx.outline_metrics().selection_outline_width - 3.5).abs() < 1e-4);
+        assert!((ctx.outline_metrics().outset_gap - 2.5).abs() < 1e-4);
+        assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
+
+        // 2. 重置 Appearance 模块后，AppContext 内的外框度量与焦点策略必须同步清零回默认值。
+        let reset_appearance =
+            SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance));
+        apply_event(&mut state.settings_state, &reset_appearance);
+        apply_settings_event_to_showcase(&mut state, &reset_appearance, &mut ctx);
+        assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
+        assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
+
+        // 3. 再次修改后执行全局重置，同样必须同步回默认值。
+        for ev in [
+            SettingsEvent::OutlinePrimaryWidthChanged(1.25),
+            SettingsEvent::OutlineOutsetGapChanged(1.5),
+            SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+        ] {
+            apply_event(&mut state.settings_state, &ev);
+            apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+        }
+        assert!((ctx.outline_metrics().selection_outline_width - 1.25).abs() < 1e-4);
+        assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
+
+        let reset_all = SettingsEvent::ResetRequested(None);
+        apply_event(&mut state.settings_state, &reset_all);
+        apply_settings_event_to_showcase(&mut state, &reset_all, &mut ctx);
+        assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
+        assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
     }
 }
