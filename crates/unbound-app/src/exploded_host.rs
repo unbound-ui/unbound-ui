@@ -6,7 +6,7 @@
 //! - 集中式 `captured_exploded_layer` 跨帧锁面（覆盖 `Router` 捕获、`reduce_pointer` 托管拖拽与
 //!   `DragSessionArbitrator`）与掠射角奇异防护；
 //! - 检查器逐层双通道拾取（含可见图元与 `clip` 校验）与 Elements 树双向联动；
-//! - 非侵入键盘仲裁（全局 `Ctrl/Cmd+Shift+E` / `Alt+R`、DevTools 非文本焦点单键 `R`、`Esc` 礼让宿主浮层）。
+//! - 非侵入键盘仲裁（全局 `Ctrl/Cmd+Shift+E` / `Alt+R`、3D 视口/HUD 作用域单键 `R`、`Esc` 礼让宿主浮层）。
 
 use unbound_devtools::{
     EXPLODED_VIEWPORT_FOCUS_ID, ExplodedHudControl, ExplodedZBand, decode_exploded_hud_key,
@@ -471,7 +471,7 @@ impl<A: Application> AppRuntime<A> {
                 .request_focus_in_tree(self.collector.focus_tree(), fid, FocusCause::Pointer)
                 .is_none()
             {
-                let _ = self.focus.request_focus(fid, FocusCause::Pointer);
+                self.focus.request_focus(fid, FocusCause::Pointer);
             }
             self.sync_focus_context();
         }
@@ -667,7 +667,7 @@ impl<A: Application> AppRuntime<A> {
                 if self.current_modifiers.alt
                     && !self.inspector.devtools().pick_mode.is_active() =>
             {
-                // Alt+左键：> 3px 轨道旋转，<= 3px 快捷拾取并展开 Elements 树而不点击宿主。
+                // Alt+左键：>= 4px 轨道旋转，< 4px 快捷拾取并展开 Elements 树而不点击宿主。
                 self.exploded_view.gesture = ExplodedCameraGesture::PendingAltLeft { start: pos };
                 self.exploded_view.transition = None;
                 Some(DirtyFlags::PAINT)
@@ -676,7 +676,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理爆炸视图相机手势拖拽移动（Orbit / Pan）与 `> 3px` slop 阈值升级。
+    /// 处理爆炸视图相机手势拖拽移动（Orbit / Pan）与 `>= 4px` slop 阈值升级。
     pub(crate) fn handle_exploded_camera_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
         if !self.exploded_view.is_active() {
             return None;
@@ -768,8 +768,8 @@ impl<A: Application> AppRuntime<A> {
 
     /// 处理爆炸视图相机手势抬起：
     /// - 已触发 Orbit/Pan 时严格吞噬配对 `pointer_up`（杜绝宿主弹出上下文菜单）；
-    /// - 右键位移 `<= 3px` 时：含 Shift 执行 3D `inspect_at`，不含 Shift 按常规右键点击放行宿主；
-    /// - `Alt + 左键` 位移 `<= 3px` 时：直接选中并展开 Elements 树而不触发宿主点击。
+    /// - 右键位移 `< 4px` 时：含 Shift 执行 3D `inspect_at`，不含 Shift 按常规右键点击放行宿主；
+    /// - `Alt + 左键` 位移 `< 4px` 时：直接选中并展开 Elements 树而不触发宿主点击。
     pub(crate) fn handle_exploded_camera_pointer_up(
         &mut self,
         pos: Vec2,
@@ -798,7 +798,7 @@ impl<A: Application> AppRuntime<A> {
                 {
                     return Some(DirtyFlags::PAINT);
                 }
-                // 位移 <= 3px 的常规右键点击：以 3D 射线重放给宿主。
+                // 位移 < 4px 的常规右键点击：以 3D 射线重放给宿主。
                 let mut flags = self.dispatch_host_right_click_through_exploded(pos);
                 flags = flags.merge(DirtyFlags::PAINT);
                 Some(flags)
@@ -1069,8 +1069,15 @@ impl<A: Application> AppRuntime<A> {
         let devtools_owns_escape = self.inspector.enabled()
             && self.inspector.devtools().dock.is_docked()
             && self.devtools_panel_has_focus();
+        let overflow_visible = self.exploded_view.hud.overflow_menu_open
+            && self.devtools_content_viewport().size.x
+                < unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT;
+        if self.exploded_view.hud.overflow_menu_open && !overflow_visible {
+            self.exploded_view.hud.overflow_menu_open = false;
+            self.sync_devtools_overlay_session();
+        }
         let hud_menu_open = self.exploded_view.hud.filter_menu_open
-            || self.exploded_view.hud.overflow_menu_open
+            || overflow_visible
             || self
                 .devtools_overlay_session
                 .as_ref()
@@ -1114,7 +1121,7 @@ impl<A: Application> AppRuntime<A> {
             )
             .is_none()
         {
-            let _ = self.focus.request_focus(EXPLODED_VIEWPORT_FOCUS_ID, cause);
+            self.focus.request_focus(EXPLODED_VIEWPORT_FOCUS_ID, cause);
         }
         self.sync_focus_context();
         self.force_rebuild = true;
@@ -1162,12 +1169,20 @@ impl<A: Application> AppRuntime<A> {
         };
 
         match key {
-            AppKey::Character('[') => {
-                let step = if modifiers.shift { -1.0 } else { -4.0 };
+            AppKey::Character('[') | AppKey::Character('{') => {
+                let step = if modifiers.shift || key == AppKey::Character('{') {
+                    -1.0
+                } else {
+                    -4.0
+                };
                 return Some(adjust_z_spacing(step));
             }
-            AppKey::Character(']') => {
-                let step = if modifiers.shift { 1.0 } else { 4.0 };
+            AppKey::Character(']') | AppKey::Character('}') => {
+                let step = if modifiers.shift || key == AppKey::Character('}') {
+                    1.0
+                } else {
+                    4.0
+                };
                 return Some(adjust_z_spacing(step));
             }
             AppKey::Character(c) if !modifiers.shift && c.eq_ignore_ascii_case(&'s') => {
@@ -1284,6 +1299,12 @@ impl<A: Application> AppRuntime<A> {
     ) {
         if !self.exploded_view.is_active() {
             return;
+        }
+        if host_content_vp.size.x >= unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+            && self.exploded_view.hud.overflow_menu_open
+        {
+            self.exploded_view.hud.overflow_menu_open = false;
+            self.sync_devtools_overlay_session();
         }
         let pick_mode = self.inspector.devtools().pick_mode.is_element();
         self.exploded_view.sync_hud_state(pick_mode);

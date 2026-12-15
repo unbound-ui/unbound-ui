@@ -313,10 +313,10 @@ fn replay_focus_payload_and_emit_adorner(
     focus_manager: &mut FocusManager,
     dst_primitives: &mut Vec<GpuPrimitiveInstance>,
     dst_clips: &mut Vec<GpuClipNode>,
-    z_inner: u16,
-    z_outer: u16,
+    z_range: (u16, u16),
     owns_focus: impl Fn(FocusId) -> bool,
 ) -> Option<Rect> {
+    let (z_inner, z_outer) = z_range;
     focus_payload.replay_into(focus_tree);
     let defer_for_later_overlay = !focus_manager.focused().is_some_and(&owns_focus)
         && !focus_manager
@@ -381,8 +381,7 @@ pub(crate) fn replay_devtools_focus_and_emit_adorner(
         focus_manager,
         dst_primitives,
         dst_clips,
-        DEVTOOLS_PANEL_Z_MAX.saturating_sub(1),
-        DEVTOOLS_PANEL_Z_MAX,
+        (DEVTOOLS_PANEL_Z_MAX.saturating_sub(1), DEVTOOLS_PANEL_Z_MAX),
         is_devtools_focus_id,
     )
 }
@@ -401,8 +400,7 @@ pub(crate) fn replay_perf_monitor_focus_and_emit_adorner(
         focus_manager,
         dst_primitives,
         dst_clips,
-        DEVTOOLS_PANEL_Z_MAX.saturating_sub(1),
-        DEVTOOLS_PANEL_Z_MAX,
+        (DEVTOOLS_PANEL_Z_MAX.saturating_sub(1), DEVTOOLS_PANEL_Z_MAX),
         crate::performance::is_perf_monitor_focus_id,
     )
 }
@@ -421,8 +419,7 @@ pub(crate) fn replay_exploded_hud_focus_and_emit_adorner(
         focus_manager,
         dst_primitives,
         dst_clips,
-        EXPLODED_HUD_Z_MAX.saturating_sub(1),
-        EXPLODED_HUD_Z_MAX,
+        (EXPLODED_HUD_Z_MAX.saturating_sub(1), EXPLODED_HUD_Z_MAX),
         is_exploded_hud_focus_id,
     )
 }
@@ -637,7 +634,10 @@ impl<A: Application> AppRuntime<A> {
             if self.exploded_view.hud.filter_menu_open {
                 return Some(DevToolsOverlayMenuKind::ExplodedFilterMenu);
             }
-            if self.exploded_view.hud.overflow_menu_open {
+            if self.exploded_view.hud.overflow_menu_open
+                && self.devtools_content_viewport().size.x
+                    < unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+            {
                 return Some(DevToolsOverlayMenuKind::ExplodedOverflowMenu);
             }
         }
@@ -645,6 +645,12 @@ impl<A: Application> AppRuntime<A> {
     }
 
     pub(crate) fn sync_devtools_overlay_session(&mut self) {
+        if self.exploded_view.hud.overflow_menu_open
+            && self.devtools_content_viewport().size.x
+                >= unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+        {
+            self.exploded_view.hud.overflow_menu_open = false;
+        }
         let Some(menu_kind) = self.detect_open_overlay_menu() else {
             self.devtools_overlay_session = None;
             return;
@@ -720,7 +726,7 @@ impl<A: Application> AppRuntime<A> {
                 .request_focus_in_tree(self.collector.focus_tree(), target, FocusCause::Keyboard)
                 .is_none()
             {
-                let _ = self.focus.request_focus(target, FocusCause::Keyboard);
+                self.focus.request_focus(target, FocusCause::Keyboard);
             }
             self.sync_focus_context();
             self.force_rebuild = true;
@@ -743,6 +749,13 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<(DirtyFlags, bool)> {
         if !self.exploded_view.is_active() {
             return None;
+        }
+        if self.exploded_view.hud.overflow_menu_open
+            && self.devtools_content_viewport().size.x
+                >= unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT
+        {
+            self.exploded_view.hud.overflow_menu_open = false;
+            self.sync_devtools_overlay_session();
         }
         let exploded_menu_open = self.exploded_view.hud.filter_menu_open
             || self.exploded_view.hud.overflow_menu_open
@@ -1570,7 +1583,9 @@ impl<A: Application> AppRuntime<A> {
         // 3D 爆炸视图 HUD 弹出菜单归属主窗口，独立窗 DevTools 不越权消费。
         let exploded_menu_active = self.exploded_view.is_active()
             && (self.exploded_view.hud.filter_menu_open
-                || self.exploded_view.hud.overflow_menu_open);
+                || (self.exploded_view.hud.overflow_menu_open
+                    && self.devtools_content_viewport().size.x
+                        < unbound_devtools::EXPLODED_HUD_NARROW_BREAKPOINT));
         if devtools_owns_escape
             && !(mode == DevToolsSurfaceMode::Undocked && exploded_menu_active)
             && let Some(overlay_res) = self.handle_devtools_overlay_key(key, pressed, modifiers)

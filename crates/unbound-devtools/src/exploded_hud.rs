@@ -14,7 +14,7 @@ use unbound_gpu::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
 use unbound_input::{
     ActivationPolicy, DEBUG_LAYER, FocusId, FocusNode, FocusScope, HitRegion, RovingActivation,
-    RovingOrientation, RovingPolicy, ScopeId,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode,
 };
 use unbound_math::Rect;
 use unbound_text::SpanColor;
@@ -983,13 +983,15 @@ fn emit_exploded_hud_inner(
     cx += 1.0 + HUD_SECTION_GAP;
 
     // 顶栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
-    focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_TOP_SCOPE_ID).with_roving(
-        RovingPolicy::Linear {
-            orientation: RovingOrientation::Horizontal,
-            wrap: true,
-            activation: RovingActivation::ManualActivate,
-        },
-    ));
+    focus_payload.begin_scope(
+        FocusScope::new(EXPLODED_HUD_TOP_SCOPE_ID)
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::Linear {
+                orientation: RovingOrientation::Horizontal,
+                wrap: true,
+                activation: RovingActivation::ManualActivate,
+            }),
+    );
 
     // 1.3 Z 轴层间距滑块（[0.0, 96.0] px）与实时数值读数
     let slider_rect = Rect::new(cx, ctrl_y, slider_w, HUD_TOP_CTRL_H);
@@ -1237,13 +1239,15 @@ fn emit_exploded_hud_inner(
     let mut bx = bottom_rect.origin.x + HUD_SECTION_GAP;
 
     // 底栏胶囊水平 Roving 作用域（Tab 单停点，Left/Right/Home/End 组内漫游）。
-    focus_payload.begin_scope(FocusScope::new(EXPLODED_HUD_BOTTOM_SCOPE_ID).with_roving(
-        RovingPolicy::Linear {
-            orientation: RovingOrientation::Horizontal,
-            wrap: true,
-            activation: RovingActivation::ManualActivate,
-        },
-    ));
+    focus_payload.begin_scope(
+        FocusScope::new(EXPLODED_HUD_BOTTOM_SCOPE_ID)
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::Linear {
+                orientation: RovingOrientation::Horizontal,
+                wrap: true,
+                activation: RovingActivation::ManualActivate,
+            }),
+    );
 
     emit_hud_pill_button(
         &mut out,
@@ -1376,12 +1380,20 @@ fn emit_exploded_hud_inner(
     focus_payload.end_scope();
 
     // 3D 爆炸视口自身焦点节点（支持键盘 Tab 落焦至 3D 视口直接操控相机，零宿主 UiWorld 污染）。
+    // 视口矩形按标准焦点环外扩量（3px）内缩，确保贴合窗口边缘时双层 FocusRing 不被外扩裁切。
     focus_payload.push_node(
         FocusNode::new(EXPLODED_VIEWPORT_FOCUS_ID).with_activation(ActivationPolicy::Custom),
     );
+    let vp_inset = 3.0_f32;
+    let viewport_focus_rect = Rect::new(
+        host_content_vp.origin.x + vp_inset,
+        host_content_vp.origin.y + vp_inset,
+        (host_content_vp.size.x - vp_inset * 2.0).max(0.0),
+        (host_content_vp.size.y - vp_inset * 2.0).max(0.0),
+    );
     focus_payload.push_visual(
         EXPLODED_VIEWPORT_FOCUS_ID,
-        FocusVisualSpec::new(host_content_vp, 0.0),
+        FocusVisualSpec::new(viewport_focus_rect, 0.0),
         None,
     );
 
@@ -1912,8 +1924,12 @@ fn emit_overflow_popup_menu(
 
 #[cfg(test)]
 mod focus_payload_tests {
-    use super::*;
-    use unbound_input::FocusTree;
+    use super::{
+        EXPLODED_VIEWPORT_FOCUS_ID, ExplodedHudControl, ExplodedHudLayerRow, ExplodedHudState,
+        ExplodedZBand, emit_exploded_hud,
+    };
+    use unbound_input::{FocusId, FocusTree};
+    use unbound_math::Rect;
 
     #[test]
     fn exploded_hud_emits_focus_payload_with_roving_and_menus() {

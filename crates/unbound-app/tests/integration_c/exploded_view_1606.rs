@@ -15,19 +15,21 @@ use unbound_abi::{Edges, NodeFlags, RawNodeDesc};
 use unbound_app::DevToolsOverlayMenuKind;
 use unbound_app::testing::KeyboardA11yHarness;
 use unbound_app::{
-    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Modifiers, ViewBuilder,
+    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, MANAGED_PERF_MONITOR_KEY,
+    Modifiers, ViewBuilder, is_perf_monitor_focus_id,
 };
 use unbound_devtools::{
     DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_SEARCH_FOCUS_ID, DevToolsAction, DevToolsDockSide,
-    EXPLODED_HUD_Z_MAX, EXPLODED_VIEWPORT_FOCUS_ID, ExplodedHudControl, is_exploded_hud_focus_id,
+    EXPLODED_HUD_Z_MAX, ExplodedHudControl, is_exploded_hud_focus_id,
 };
 use unbound_input::{ExplodedCameraPreset, FocusCause, FocusId, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::TextInputDesc;
+use unbound_widgets::performance_monitor::pause_button_key;
 
-const ROOT_KEY: u64 = 1606_01;
-const HOST_BTN_KEY: u64 = 1606_02;
-const HOST_INPUT_KEY: u64 = 1606_03;
+const ROOT_KEY: u64 = 160_601;
+const HOST_BTN_KEY: u64 = 160_602;
+const HOST_INPUT_KEY: u64 = 160_603;
 
 #[derive(Default)]
 struct Exploded1606State {
@@ -174,16 +176,15 @@ fn hud_dual_capsule_focus_roving_f6_adorner_and_zero_world_mutation() {
     );
     assert!(is_exploded_hud_focus_id(second_top_focus));
 
-    // 按一次 Tab：顶栏胶囊为 Roving 单停点，必须直接跳出顶栏（到达底栏胶囊或视口），而非逐个遍历顶栏剩余按钮。
+    // 按一次 Tab：顶栏胶囊为 Roving 单停点，必须直接跳出顶栏并落入底栏胶囊首个控件（TogglePick），而非逐个遍历顶栏剩余按钮。
     let _ = h.runtime_mut().key(AppKey::Tab, true, Modifiers::default());
     h.settle_frame();
     let after_first_tab = h.runtime().focus().focused().unwrap();
     assert_ne!(after_first_tab, second_top_focus);
-    assert!(
-        after_first_tab == FocusId::new(ExplodedHudControl::ZSpacingSlider.key())
-            || after_first_tab == EXPLODED_VIEWPORT_FOCUS_ID
-            || is_exploded_hud_focus_id(after_first_tab),
-        "Tab from top roving capsule must jump to next stop, got {after_first_tab:?}"
+    assert_eq!(
+        after_first_tab,
+        FocusId::new(ExplodedHudControl::TogglePick.key()),
+        "Tab from top roving capsule must jump directly to bottom capsule first control (TogglePick)"
     );
 
     // 3. Space 键盘激活聚焦的 HUD 开关按钮（ToggleProjection，遵循 ADR-0109 ActivationPolicy::Toggle）。
@@ -363,6 +364,41 @@ fn hud_filter_and_overflow_menus_overlay_session_keyboard_and_esc() {
     assert!(!h.runtime().exploded_view().hud.overflow_menu_open);
     assert!(h.runtime().is_exploded_view_active());
     assert_eq!(h.runtime().focus().focused(), Some(overflow_btn_fid));
+
+    // 3. 窄屏打开 Overflow 菜单后视口放大至 >= 720px：自动清零 overflow_menu_open 与 DevToolsOverlaySession，不吞没全窗键盘。
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Enter, true, Modifiers::default());
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Enter, false, Modifiers::default());
+    h.settle_frame();
+    assert!(h.runtime().exploded_view().hud.overflow_menu_open);
+    assert_eq!(
+        h.runtime().devtools_overlay_session().map(|s| s.menu_kind),
+        Some(DevToolsOverlayMenuKind::ExplodedOverflowMenu)
+    );
+
+    let _ = h.runtime_mut().resize(Vec2::new(1280.0, 800.0));
+    h.settle_frame();
+    assert!(
+        !h.runtime().exploded_view().hud.overflow_menu_open,
+        "resizing viewport >= 720px must automatically clear overflow_menu_open"
+    );
+    assert!(
+        h.runtime().devtools_overlay_session().is_none(),
+        "resizing viewport >= 720px must clear ExplodedOverflowMenu DevToolsOverlaySession"
+    );
+    h.runtime_mut().focus_node(Some(HOST_BTN_KEY));
+    h.settle_frame();
+    let r_before_wide = h.runtime().state().key_r_count;
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Character('r'), true, Modifiers::default());
+    assert!(
+        h.runtime().state().key_r_count > r_before_wide,
+        "host keyboard must remain responsive after overflow menu auto-closes on wide viewport"
+    );
 }
 
 /// 验收 3：3D 视口/HUD 聚焦作用域键位（`[`/`]`/`S`/裸 `R`/`1`/`2`/`3`/旋转/平移/缩放）
@@ -393,6 +429,34 @@ fn scoped_3d_viewport_and_hud_keys_and_bare_r_isolation() {
         .key(AppKey::Character('['), true, Modifiers::default());
     let z2 = h.runtime().exploded_view().camera.z_spacing;
     assert!((z2 - z0).abs() < 1e-3, "`[` must decrease z_spacing back");
+
+    // 1b. `Shift + ]` / `Shift + [`（含真实键盘字符 `}` / `{`）精细步进 1px。
+    let _ = h.runtime_mut().key(
+        AppKey::Character('}'),
+        true,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    let z_fine_up = h.runtime().exploded_view().camera.z_spacing;
+    assert!(
+        (z_fine_up - (z2 + 1.0)).abs() < 1e-3,
+        "Shift+`}}` must fine-increase z_spacing by 1px ({z2} -> {z_fine_up})"
+    );
+    let _ = h.runtime_mut().key(
+        AppKey::Character('{'),
+        true,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    let z_fine_down = h.runtime().exploded_view().camera.z_spacing;
+    assert!(
+        (z_fine_down - z2).abs() < 1e-3,
+        "Shift+`{{` must fine-decrease z_spacing back by 1px ({z_fine_up} -> {z_fine_down})"
+    );
 
     // 2. `S` 切换 Solo。
     assert!(h.runtime().exploded_view().solo_layer.is_none());
@@ -517,6 +581,48 @@ fn scoped_3d_viewport_and_hud_keys_and_bare_r_isolation() {
         "bare R in DevTools search box must not reset 3D camera"
     );
 
+    // 7b. 严格隔离：F9 性能监测器浮层聚焦时，裸 `R` / `]` / `S` 绝不触发 3D 操作。
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::F(9), true, Modifiers::default());
+    h.settle_frame();
+    let perf_pause_key = pause_button_key(MANAGED_PERF_MONITOR_KEY);
+    h.runtime_mut().focus_node(Some(perf_pause_key));
+    h.settle_frame();
+    assert!(
+        h.runtime()
+            .focus()
+            .focused()
+            .is_some_and(is_perf_monitor_focus_id),
+        "F9 performance monitor control must hold focus for isolation check"
+    );
+    let z_before_perf = h.runtime().exploded_view().camera.z_spacing;
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Character('r'), true, Modifiers::default());
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Character(']'), true, Modifiers::default());
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::Character('s'), true, Modifiers::default());
+    assert!(
+        (h.runtime().exploded_view().camera.yaw_deg - drifted_yaw).abs() < 1e-3,
+        "bare R in F9 performance monitor must not reset 3D camera"
+    );
+    assert!(
+        (h.runtime().exploded_view().camera.z_spacing - z_before_perf).abs() < 1e-3,
+        "bare `]` in F9 performance monitor must not alter 3D z_spacing"
+    );
+    assert!(
+        h.runtime().exploded_view().solo_layer.is_none(),
+        "bare S in F9 performance monitor must not toggle 3D Solo"
+    );
+    let _ = h
+        .runtime_mut()
+        .key(AppKey::F(9), true, Modifiers::default());
+    h.settle_frame();
+
     // 8. 全局 `Alt+R` 在宿主按钮聚焦时仍可正常复位相机。
     h.runtime_mut().focus_node(Some(HOST_BTN_KEY));
     h.settle_frame();
@@ -623,5 +729,44 @@ fn right_click_4px_drag_threshold_and_middle_shift_wheel_no_regression() {
     assert!(
         h.runtime().exploded_view().camera.zoom > zoom_before_wheel,
         "Ctrl+Wheel must keep zooming 3D camera"
+    );
+
+    // 6. PendingRight 期间触发 cancel_pointer()：手势状态清零，后续配对 pointer_up 不误触右键菜单或旋转。
+    let yaw_before_cancel = h.runtime().exploded_view().camera.yaw_deg;
+    let right_clicks_before_cancel = h.runtime().state().right_clicks;
+    let _ = h.runtime_mut().pointer_down(start, PointerButton::Right);
+    let _ = h.runtime_mut().pointer_move(start + Vec2::new(2.0, 0.0));
+    let _ = h.runtime_mut().cancel_pointer();
+    let _ = h
+        .runtime_mut()
+        .pointer_up(start + Vec2::new(2.0, 0.0), PointerButton::Right);
+    assert!(
+        (h.runtime().exploded_view().camera.yaw_deg - yaw_before_cancel).abs() < 1e-4,
+        "cancel_pointer during PendingRight must not orbit camera"
+    );
+    assert_eq!(
+        h.runtime().state().right_clicks,
+        right_clicks_before_cancel,
+        "cancel_pointer during PendingRight must clear gesture so paired pointer_up does not trigger context menu"
+    );
+
+    // 7. PendingRight 期间触发窗口失焦 set_window_focused(false)：手势状态清零，后续配对 pointer_up 不误触右键菜单或旋转。
+    let yaw_before_blur = h.runtime().exploded_view().camera.yaw_deg;
+    let right_clicks_before_blur = h.runtime().state().right_clicks;
+    let _ = h.runtime_mut().pointer_down(start, PointerButton::Right);
+    let _ = h.runtime_mut().pointer_move(start + Vec2::new(2.0, 0.0));
+    let _ = h.runtime_mut().set_window_focused(false);
+    let _ = h.runtime_mut().set_window_focused(true);
+    let _ = h
+        .runtime_mut()
+        .pointer_up(start + Vec2::new(2.0, 0.0), PointerButton::Right);
+    assert!(
+        (h.runtime().exploded_view().camera.yaw_deg - yaw_before_blur).abs() < 1e-4,
+        "window blur during PendingRight must not orbit camera"
+    );
+    assert_eq!(
+        h.runtime().state().right_clicks,
+        right_clicks_before_blur,
+        "window blur during PendingRight must clear gesture so paired pointer_up does not trigger context menu"
     );
 }
