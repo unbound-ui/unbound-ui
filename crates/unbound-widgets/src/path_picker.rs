@@ -585,6 +585,12 @@ impl PathPickerDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置本地化文案集合。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_labels(PathPickerLabels::for_locale(locale))
+    }
+
     /// 判断当前描述符是否已注入非默认的自定义 [`PathPickerLabels`]。
     #[must_use]
     pub fn has_custom_labels(&self) -> bool {

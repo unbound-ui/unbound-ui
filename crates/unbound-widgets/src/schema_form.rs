@@ -548,6 +548,18 @@ impl SchemaFormDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置继承状态后缀文案。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_inheritance_labels(SchemaInheritanceLabels::for_locale(locale))
+    }
+
+    /// 判断当前表单描述符是否已显式覆盖默认继承状态文案。
+    #[must_use]
+    pub fn has_custom_inheritance_labels(&self) -> bool {
+        self.inheritance_labels != SchemaInheritanceLabels::default()
+    }
+
     /// 按当前表单的本地化配置格式化指定字段的完整标签文本。
     #[must_use]
     pub fn format_field_label(&self, field: &SchemaFieldSpec) -> String {

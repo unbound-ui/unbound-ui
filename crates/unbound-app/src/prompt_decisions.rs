@@ -785,6 +785,22 @@ pub(crate) const fn window_close_dialog_copy(locale: Locale) -> WindowCloseDialo
             exit: "종료",
             remember_choice: "내 선택 기억",
         },
+        Locale::DeDe => WindowCloseDialogCopy {
+            title: "Hauptfenster schließen?",
+            message: "Wählen Sie, ob die Anwendung in den Infobereich minimiert oder beendet werden soll.",
+            cancel: "Abbrechen",
+            minimize_to_tray: "In den Infobereich minimieren",
+            exit: "Beenden",
+            remember_choice: "Meine Auswahl merken",
+        },
+        Locale::FrFr => WindowCloseDialogCopy {
+            title: "Fermer la fenêtre principale ?",
+            message: "Choisissez de réduire dans la zone de notification ou de quitter l'application.",
+            cancel: "Annuler",
+            minimize_to_tray: "Réduire dans la zone de notification",
+            exit: "Quitter",
+            remember_choice: "Mémoriser mon choix",
+        },
     }
 }
 

@@ -519,7 +519,12 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     if !disabled {
         if let Some(copy_r) = copy_rect {
             let copy_id = growl_copy_node(node);
-            let btn_label = if desc.copied { "Copied" } else { "Copy" };
+            let builtin = crate::BuiltinWidgetLabels::current();
+            let btn_label = if desc.copied {
+                builtin.copied
+            } else {
+                builtin.copy
+            };
             out.with_sub_control(
                 copy_id,
                 HitRegion::new(copy_id, CONTROL_LAYER, u32::from(glyph_z), copy_r)
@@ -533,7 +538,12 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             close_id,
             HitRegion::new(close_id, CONTROL_LAYER, u32::from(glyph_z), close_rect)
                 .with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::Button, "Dismiss", close_rect).clickable(),
+            A11yNode::new(
+                Role::Button,
+                crate::BuiltinWidgetLabels::current().dismiss,
+                close_rect,
+            )
+            .clickable(),
             true,
         );
     }

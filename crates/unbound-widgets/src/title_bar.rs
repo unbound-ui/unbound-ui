@@ -1215,6 +1215,18 @@ impl TitleBarDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入窗口控制按钮无障碍文案集合。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.caption_labels(WindowCaptionLabels::for_locale(locale))
+    }
+
+    /// 判断当前标题栏描述符是否已显式覆盖默认窗口控制按钮文案。
+    #[must_use]
+    pub fn has_custom_caption_labels(&self) -> bool {
+        self.caption_labels != WindowCaptionLabels::new()
+    }
+
     /// 设置是否显示底部 1px 分隔线。
     #[must_use]
     pub fn show_bottom_divider(mut self, show: bool) -> Self {

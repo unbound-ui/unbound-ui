@@ -167,6 +167,19 @@ impl AlertDialogDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入默认取消/确认按钮文案。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        let labels = crate::BuiltinWidgetLabels::for_locale(locale);
+        self.with_actions(labels.cancel, labels.confirm)
+    }
+
+    /// 判断当前确认对话框是否已显式覆盖默认按钮文案。
+    #[must_use]
+    pub fn has_custom_actions(&self) -> bool {
+        self.cancel_label != "Cancel" || self.confirm_label != "Confirm"
+    }
+
     /// 设为危险确认操作。
     #[must_use]
     pub fn destructive(mut self) -> Self {

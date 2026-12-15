@@ -1101,8 +1101,10 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
             left_desc.min_width = Dim::px(0.0);
             hdr.container(left_key, left_desc, build_left);
 
+            let close_label =
+                unbound_widgets::BuiltinWidgetLabels::for_locale(hdr.ctx.locale).close;
             let mut close_btn =
-                unbound_widgets::IconButtonDesc::new(unbound_icons::FluentIcon::Close, "Close")
+                unbound_widgets::IconButtonDesc::new(unbound_icons::FluentIcon::Close, close_label)
                     .size(28.0)
                     .radius(4.0);
             close_btn.background = Token::OVERLAY_BG;

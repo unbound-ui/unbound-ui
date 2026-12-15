@@ -40,6 +40,7 @@ fn main() {
         "drag_hud",
         "draw_list",
         "ergonomics",
+        "i18n",
         "icon_renderer",
         "input_dropdown",
         "inventory",

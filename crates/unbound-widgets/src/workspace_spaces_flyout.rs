@@ -842,7 +842,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 4,
             ));
             let shaped_cancel = text_ctx.shape_line_ellipsized(
-                "Cancel",
+                crate::BuiltinWidgetLabels::current().cancel,
                 cancel_r,
                 11.5,
                 400,
@@ -863,7 +863,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 cancel_node,
-                A11yNode::new(Role::Button, "Cancel".to_owned(), cancel_r).clickable(),
+                A11yNode::new(
+                    Role::Button,
+                    crate::BuiltinWidgetLabels::current().cancel.to_owned(),
+                    cancel_r,
+                )
+                .clickable(),
             ));
         }
 

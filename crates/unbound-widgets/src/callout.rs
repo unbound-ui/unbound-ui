@@ -470,10 +470,11 @@ pub fn emit_callout_with_glyphs(
         && interactive
     {
         let copy_id = callout_copy_node(node);
+        let builtin = crate::BuiltinWidgetLabels::current();
         let btn_label = if desc.copied || state.is_copied() {
-            "Copied"
+            builtin.copied
         } else {
-            "Copy"
+            builtin.copy
         };
         out.with_sub_control(
             copy_id,
@@ -495,7 +496,8 @@ pub fn emit_callout_with_glyphs(
         );
         out.sub_a11y.push((
             close_node,
-            A11yNode::new(Role::Button, "Dismiss", close_r).clickable(),
+            A11yNode::new(Role::Button, crate::BuiltinWidgetLabels::current().dismiss, close_r)
+                .clickable(),
         ));
     }
 

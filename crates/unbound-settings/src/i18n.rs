@@ -76,6 +76,12 @@ impl LocalizedText {
             "ko-kr" => {
                 self.translations.insert(Locale::KoKr, value);
             }
+            "de-de" => {
+                self.translations.insert(Locale::DeDe, value);
+            }
+            "fr-fr" => {
+                self.translations.insert(Locale::FrFr, value);
+            }
             _ => {
                 if !normalized.is_empty() {
                     self.extra_tags.insert(normalized, value);
@@ -2339,7 +2345,7 @@ impl SettingsStrings {
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
         match locale {
-            Locale::EnUs => Self::EN,
+            Locale::EnUs | Locale::DeDe | Locale::FrFr => Self::EN,
             Locale::ZhCn => Self::ZH,
             Locale::ZhTw => Self::ZH_TW,
             Locale::JaJp => Self::JA,

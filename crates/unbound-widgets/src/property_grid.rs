@@ -700,7 +700,12 @@ pub fn emit_property_grid(
                         row.reset_rect.inflate(3.0),
                     )
                     .with_cursor(CursorKind::Pointer),
-                    A11yNode::new(Role::Button, "Reset", row.reset_rect.inflate(3.0)).clickable(),
+                    A11yNode::new(
+                        Role::Button,
+                        crate::BuiltinWidgetLabels::current().reset,
+                        row.reset_rect.inflate(3.0),
+                    )
+                    .clickable(),
                     false,
                 );
             }

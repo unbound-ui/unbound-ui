@@ -1603,7 +1603,12 @@ pub fn emit_text_input(
             clear_key,
             HitRegion::new(clear_key, TEXT_INPUT_LAYER, u32::from(z) + 1, clear_rect)
                 .with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::Button, "Clear", clear_rect).clickable(),
+            A11yNode::new(
+                Role::Button,
+                crate::BuiltinWidgetLabels::current().clear,
+                clear_rect,
+            )
+            .clickable(),
             true,
         );
     }

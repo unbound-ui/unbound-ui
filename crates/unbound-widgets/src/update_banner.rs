@@ -213,6 +213,18 @@ impl UpdateBannerDesc {
         self
     }
 
+    /// 按指定 [`crate::Locale`] 注入内置本地化文案表。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        self.with_labels(UpdateBannerLabels::for_locale(locale))
+    }
+
+    /// 判断当前更新横幅是否已显式覆盖默认文案表。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        self.labels != UpdateBannerLabels::default()
+    }
+
     /// 设置是否显示关闭按钮。
     #[must_use]
     pub fn with_dismissible(mut self, dismissible: bool) -> Self {
@@ -405,6 +417,13 @@ pub fn emit_update_banner(
     primary_glyphs: &[GlyphQuad],
     secondary_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    let localized;
+    let desc = if !desc.has_custom_labels() && crate::global_locale() != crate::Locale::EnUs {
+        localized = desc.clone().with_locale(crate::global_locale());
+        &localized
+    } else {
+        desc
+    };
     let layout = desc.layout();
     let mut primitives =
         Vec::with_capacity(16 + text_glyphs.len() + primary_glyphs.len() + secondary_glyphs.len());

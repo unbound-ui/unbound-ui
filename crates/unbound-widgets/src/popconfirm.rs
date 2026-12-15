@@ -51,6 +51,27 @@ impl PopconfirmDesc {
             z: 800,
         }
     }
+
+    /// 设置取消与确认按钮文案。
+    #[must_use]
+    pub fn with_actions(mut self, cancel: impl Into<String>, confirm: impl Into<String>) -> Self {
+        self.cancel_label = cancel.into();
+        self.confirm_label = confirm.into();
+        self
+    }
+
+    /// 按指定 [`crate::Locale`] 注入默认取消/确认按钮文案。
+    #[must_use]
+    pub fn with_locale(self, locale: crate::Locale) -> Self {
+        let labels = crate::BuiltinWidgetLabels::for_locale(locale);
+        self.with_actions(labels.cancel, labels.confirm)
+    }
+
+    /// 判断当前确认气泡是否已显式覆盖默认按钮文案。
+    #[must_use]
+    pub fn has_custom_actions(&self) -> bool {
+        self.cancel_label != "Cancel" || self.confirm_label != "Confirm"
+    }
 }
 
 /// 确认气泡取消按钮的确定性子节点 ID。

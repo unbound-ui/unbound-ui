@@ -2009,7 +2009,14 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明标准确认弹窗（全屏遮罩、严重级别图标、可滚动折行正文、2~3 操作按钮、可选勾选槽位、
     /// `Esc` 控制与高危安全默认焦点）。
-    pub fn alert_dialog(&mut self, dialog: StandardAlertDialog) -> NodeId {
+    pub fn alert_dialog(&mut self, mut dialog: StandardAlertDialog) -> NodeId {
+        let builtin = unbound_widgets::BuiltinWidgetLabels::for_locale(self.ctx.locale);
+        if dialog.cancel.label == "Cancel" {
+            dialog.cancel.label = builtin.cancel.to_owned();
+        }
+        if dialog.confirm.label == "Confirm" {
+            dialog.confirm.label = builtin.confirm.to_owned();
+        }
         let card_bounds = dialog.resolve_card_rect(self.ctx.viewport);
         let raw_scope = dialog.focus_scope();
         let scoped_focus: Vec<u64> = raw_scope.iter().map(|&k| self.scoped_key(k)).collect();
@@ -2352,7 +2359,10 @@ impl<'a> ViewBuilder<'a> {
                             hdr.spacer(mix_key(modal.key, 4));
                         }
                         if modal.show_close_button {
-                            let mut close_btn = IconButtonDesc::new(FluentIcon::Close, "Close")
+                            let close_label =
+                                unbound_widgets::BuiltinWidgetLabels::for_locale(hdr.ctx.locale)
+                                    .close;
+                            let mut close_btn = IconButtonDesc::new(FluentIcon::Close, close_label)
                                 .size(28.0)
                                 .radius(4.0);
                             close_btn.background = Token::OVERLAY_BG;
