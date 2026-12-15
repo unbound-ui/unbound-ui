@@ -485,3 +485,52 @@ fn frame_hit_key_encode_decode_roundtrip_and_i18n_locales() {
         assert!(out.frame_layout.is_some());
     }
 }
+
+#[test]
+fn wipe_compare_resolution_mismatch_badge_same_vs_different_rt() {
+    let viewport = Vec2::new(1280.0, 720.0);
+
+    // 1. 同分辨率（1920×1080 vs 1920×1080）：开启卷帘对比后不显示角标。
+    let same_snap = make_frame_snapshot(viewport);
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+    state.frame.selected_event_id = Some(2);
+    state.frame.selected_rt_snapshot = Some(0);
+    state.frame.texture.compare_enabled = true;
+    state.frame.texture.compare_wipe = 0.5;
+
+    let same_out = emit_devtools_panel(&same_snap, &state);
+    let same_layout = same_out.frame_layout.expect("frame_layout expected");
+    assert!(same_layout.compare_res_mismatch_badge_rect.is_none());
+    assert!(same_layout.compare_res_mismatch_badge_text.is_none());
+
+    // 2. 异分辨率（1440×900 vs 720×450）：在 en-US 与 zh-CN 下均显示对应分辨率差异角标。
+    let mut diff_snap = make_frame_snapshot(viewport);
+    if let Some(cap) = diff_snap.active_frame_capture.as_mut() {
+        cap.rt_snapshots[0].width = 1440;
+        cap.rt_snapshots[0].height = 900;
+        cap.rt_snapshots[1].width = 720;
+        cap.rt_snapshots[1].height = 450;
+    }
+
+    for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+        state.locale = locale;
+        let diff_out = emit_devtools_panel(&diff_snap, &state);
+        let diff_layout = diff_out.frame_layout.expect("frame_layout expected");
+        let badge_rect = diff_layout
+            .compare_res_mismatch_badge_rect
+            .expect("mismatched RT resolutions must display corner badge");
+        let badge_text = diff_layout
+            .compare_res_mismatch_badge_text
+            .as_deref()
+            .expect("mismatched RT resolutions must populate badge text");
+        assert!(badge_text.contains("1440×900"));
+        assert!(badge_text.contains("720×450"));
+        assert!(badge_rect.origin.x >= diff_layout.canvas_pane_rect.origin.x);
+        assert!(badge_rect.max().x <= diff_layout.canvas_pane_rect.max().x);
+        assert!(badge_rect.origin.y >= diff_layout.canvas_pane_rect.origin.y);
+        assert!(badge_rect.max().y <= diff_layout.canvas_pane_rect.max().y);
+    }
+}

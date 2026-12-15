@@ -488,6 +488,12 @@ pub struct DevToolsStrings {
     pub tex_hdr_tonemap: &'static str,
     /// 共享纹理检视器：卷帘对比开关。
     pub tex_compare_wipe: &'static str,
+    /// 共享纹理检视器：双槽卷帘对比异分辨率角标前缀。
+    pub tex_compare_res_mismatch_prefix: &'static str,
+    /// 共享纹理检视器：双槽卷帘对比 A 槽短标签。
+    pub tex_compare_slot_a: &'static str,
+    /// 共享纹理检视器：双槽卷帘对比 B 槽短标签。
+    pub tex_compare_slot_b: &'static str,
     /// 共享纹理检视器：诊断视图标签。
     pub tex_diag_normal: &'static str,
     pub tex_diag_overdraw: &'static str,
@@ -1018,6 +1024,9 @@ impl DevToolsStrings {
         tex_depth_remap: "Depth",
         tex_hdr_tonemap: "HDR",
         tex_compare_wipe: "Compare",
+        tex_compare_res_mismatch_prefix: "Res diff",
+        tex_compare_slot_a: "A",
+        tex_compare_slot_b: "B",
         tex_diag_normal: "Normal",
         tex_diag_overdraw: "Overdraw",
         tex_diag_wireframe: "Wireframe",
@@ -1399,6 +1408,9 @@ impl DevToolsStrings {
         tex_depth_remap: "深度重映射",
         tex_hdr_tonemap: "HDR 色调",
         tex_compare_wipe: "卷帘对比",
+        tex_compare_res_mismatch_prefix: "分辨率差异",
+        tex_compare_slot_a: "A",
+        tex_compare_slot_b: "B",
         tex_diag_normal: "正常",
         tex_diag_overdraw: "重绘热力",
         tex_diag_wireframe: "线框",

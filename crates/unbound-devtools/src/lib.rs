@@ -53,7 +53,8 @@ pub use texture_inspector::{
     TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH, TEXTURE_INSPECTOR_CTRL_HEIGHT,
     TEXTURE_INSPECTOR_MAX_ZOOM, TEXTURE_INSPECTOR_MIN_ZOOM, TextureInspectorCaps,
     TextureInspectorEmitResult, TextureInspectorKeys, TextureInspectorSource,
-    TextureInspectorState, diagnostic_mode_label,
+    TextureInspectorState, diagnostic_mode_label, format_compare_resolution_mismatch_badge,
+    format_compare_resolution_mismatch_compact,
 };
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
 pub use vram_emit::{
