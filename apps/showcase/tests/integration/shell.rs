@@ -3435,15 +3435,16 @@ fn tooltip_demo_page_uses_win11_shell_and_renders_plain_and_rich_content_bilingu
         plain_a11y.label
     );
 
-    // 校验无亮蓝 Token::PRIMARY 边框，且存在 Token::CARD_BORDER + 4.0px 圆角外壳。
-    let has_card_border_4px = app.scene.primitives.iter().any(|p| {
-        p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw())
+    // ADR-0126：气泡外壳统一经 `SurfaceChrome::overlay` 解析，默认 Acrylic 下为
+    // `ACRYLIC_TINT_TRANSIENT` 底板 + 1px `FLYOUT_STROKE` 描边 + 4.0px 圆角，且绝无亮蓝 `Token::PRIMARY` 边框。
+    let has_overlay_shell = app.scene.primitives.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            && p.border_token_or_tex == u32::from(Token::FLYOUT_STROKE.raw())
             && (unbound_math::f16::unpack_radii(p.corner_radii)[0] - 4.0).abs() < 0.05
-            && p.fill_token_or_uv == u32::from(Token::NONE.raw())
     });
     assert!(
-        has_card_border_4px,
-        "demo tooltip shell must emit 4px CARD_BORDER outline"
+        has_overlay_shell,
+        "demo tooltip shell must resolve through unified overlay chrome (FLYOUT_STROKE + 4px radius)"
     );
 
     // 2. 悬停富内容 Tooltip 触发器（图标 + 标题 + 正文 + Kbd 徽章）。
@@ -3482,10 +3483,10 @@ fn tooltip_demo_page_uses_win11_shell_and_renders_plain_and_rich_content_bilingu
     );
     assert!(
         tip_prims.iter().any(|p| {
-            p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw())
+            p.border_token_or_tex == u32::from(Token::FLYOUT_STROKE.raw())
                 && (unbound_math::f16::unpack_radii(p.corner_radii)[0] - 4.0).abs() < 0.05
         }),
-        "rich demo tooltip shell must use CARD_BORDER and 4.0px radius"
+        "rich demo tooltip shell must resolve through unified overlay chrome (FLYOUT_STROKE + 4.0px radius)"
     );
     let (kbd_fill, kbd_border, _, _) =
         unbound_widgets::kbd::KbdVariant::Outline.resolve_tokens(false);
