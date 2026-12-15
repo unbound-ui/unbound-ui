@@ -168,16 +168,13 @@ pub trait PlatformApp {
         let _ = (window, hovering, cursor_screen);
     }
 
-    /// 收到跨程序拖入的多形态标准载荷（含 `Files` / `Text` / `Url`）时的结构化回调。
-    ///
-    /// `dropped == false` 表示悬停进入/更新，`dropped == true` 表示已释放投递。
+    /// 收到跨程序拖入的单一权威事件（携带完整 OS 协议上下文与多形态载荷）时的结构化回调。
     fn on_inbound_drag_payload(
         &mut self,
         window: &NativeWindow,
-        payload: &crate::drag_bridge::PlatformDragPayload,
-        dropped: bool,
+        event: &crate::drag_bridge::InboundDragEvent,
     ) {
-        let _ = (window, payload, dropped);
+        let _ = (window, event);
     }
 }
 
@@ -901,6 +898,9 @@ mod win32 {
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
         MonitorFromWindow, ScreenToClient, ValidateRect,
     };
+    use ::windows::Win32::System::DataExchange::{
+        AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
+    };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
     use ::windows::Win32::System::Registry::{
@@ -936,18 +936,18 @@ mod win32 {
         SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
         TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE,
-        WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-        WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
-        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
-        WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE,
-        WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP,
-        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+        WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT,
+        WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN,
+        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1551,37 +1551,45 @@ mod win32 {
         releasing_capture: std::cell::Cell<bool>,
         /// 嵌入式子窗口（`ChildWindowHost` / WebView2 子树）当前是否持焦并要求主窗让渡键盘与 `WM_IME_*`。
         child_focus_yielded: std::cell::Cell<bool>,
+        /// 是否已通过 `AddClipboardFormatListener` 注册系统剪贴板变更监听。
+        clipboard_listener_registered: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
-        inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
+        inbound_drag_events: RefCell<Vec<crate::drag_bridge::InboundDragEvent>>,
         events: RefCell<Vec<PlatformEvent>>,
         redraw_requested: Arc<AtomicBool>,
         destroyed: Arc<AtomicBool>,
     }
 
     struct WindowDropSink {
+        hwnd: isize,
         user_data: std::rc::Weak<WindowUserData>,
     }
 
     impl crate::drag_bridge::InboundDropSink for WindowDropSink {
-        fn on_hover(
+        fn negotiate(
             &self,
-            payload: crate::drag_bridge::PlatformDragPayload,
             pos: Option<(f32, f32)>,
-            modifiers: Modifiers,
-        ) {
+            ctx: &crate::drag_bridge::ExternalDragContext,
+            payload: &crate::drag_bridge::PlatformDragPayload,
+        ) -> crate::drag_bridge::DropEffect {
+            if let Some(negotiator) = crate::drag_bridge::lookup_inbound_drop_negotiator(self.hwnd)
+            {
+                negotiator(pos, ctx, payload)
+            } else {
+                crate::drag_bridge::negotiate_drop_effect(
+                    ctx,
+                    crate::drag_bridge::TargetDropCapabilities::default(),
+                    crate::drag_bridge::ExternalDropPolicy::default(),
+                )
+            }
+        }
+
+        fn on_hover(&self, event: crate::drag_bridge::InboundDragEvent) {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            if !payload.files.is_empty() {
-                data.events.borrow_mut().push(PlatformEvent::FileHover(
-                    crate::window::PlatformFileDropEvent::new(
-                        payload.files.clone(),
-                        pos,
-                        modifiers,
-                    ),
-                ));
-            }
-            data.inbound_payloads.borrow_mut().push((payload, false));
+            // 单轨入站拖放：仅推送唯一权威 InboundDragEvent，严禁重复派发 PlatformEvent::FileHover。
+            data.inbound_drag_events.borrow_mut().push(event);
             data.redraw_requested.store(true, Ordering::Release);
         }
 
@@ -1589,34 +1597,19 @@ mod win32 {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            data.events
+            // 单轨入站拖放：离开取消统一经 InboundDragPhase::Leave 派发。
+            data.inbound_drag_events
                 .borrow_mut()
-                .push(PlatformEvent::FileHoverCancelled);
-            data.inbound_payloads
-                .borrow_mut()
-                .push((crate::drag_bridge::PlatformDragPayload::default(), false));
+                .push(crate::drag_bridge::InboundDragEvent::leave());
             data.redraw_requested.store(true, Ordering::Release);
         }
 
-        fn on_drop(
-            &self,
-            payload: crate::drag_bridge::PlatformDragPayload,
-            pos: Option<(f32, f32)>,
-            modifiers: Modifiers,
-        ) {
+        fn on_drop(&self, event: crate::drag_bridge::InboundDragEvent) {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            if !payload.files.is_empty() {
-                data.events.borrow_mut().push(PlatformEvent::FileDrop(
-                    crate::window::PlatformFileDropEvent::new(
-                        payload.files.clone(),
-                        pos,
-                        modifiers,
-                    ),
-                ));
-            }
-            data.inbound_payloads.borrow_mut().push((payload, true));
+            // 单轨入站拖放：仅推送唯一权威 InboundDragEvent，严禁重复派发 PlatformEvent::FileDrop。
+            data.inbound_drag_events.borrow_mut().push(event);
             data.redraw_requested.store(true, Ordering::Release);
         }
     }
@@ -1879,6 +1872,9 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
+                if data.clipboard_listener_registered.replace(false) {
+                    let _ = unsafe { RemoveClipboardFormatListener(hwnd) };
+                }
                 crate::win32_frame::unregister_borderless_dwm_config(hwnd.0 as isize);
                 if let Some(reg) = data.inbound_drop_reg.take() {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
@@ -2001,6 +1997,13 @@ mod win32 {
                 check_and_emit_monitor_change(hwnd, data);
                 // 必须继续交由 `DefWindowProcW` 派生 `WM_SIZE` 与 `WM_MOVE`。
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_CLIPBOARDUPDATE => {
+                let sequence_number = u64::from(unsafe { GetClipboardSequenceNumber() });
+                data.events
+                    .borrow_mut()
+                    .push(PlatformEvent::ClipboardChanged { sequence_number });
+                LRESULT(0)
             }
             WM_DISPLAYCHANGE => {
                 data.events
@@ -2761,17 +2764,45 @@ mod win32 {
                 }
                 unsafe { DragFinish(hdrop) };
                 if !dropped_paths.is_empty() {
-                    data.events.borrow_mut().push(PlatformEvent::FileDrop(
-                        crate::window::PlatformFileDropEvent::new(
-                            dropped_paths.clone(),
+                    // 单轨入站拖放（UIPI 管理员降级路径）：仅推送唯一权威 InboundDragEvent，零双派发。
+                    let is_from_temp_dir =
+                        crate::drag_bridge::is_any_path_in_temp_dir(&dropped_paths);
+                    let payload =
+                        crate::drag_bridge::PlatformDragPayload::from_files(dropped_paths);
+                    let ctx = crate::drag_bridge::ExternalDragContext {
+                        allowed_effects: crate::drag_bridge::DropEffectMask::ALL,
+                        preferred_effect: None,
+                        modifiers,
+                        is_right_drag: false,
+                        is_virtual_files: false,
+                        is_from_temp_dir,
+                    };
+                    let negotiated_effect = if let Some(negotiator) =
+                        crate::drag_bridge::lookup_inbound_drop_negotiator(hwnd.0 as isize)
+                    {
+                        negotiator(pos, &ctx, &payload)
+                    } else {
+                        crate::drag_bridge::negotiate_drop_effect(
+                            &ctx,
+                            crate::drag_bridge::TargetDropCapabilities::default(),
+                            crate::drag_bridge::ExternalDropPolicy::default(),
+                        )
+                    };
+                    data.inbound_drag_events.borrow_mut().push(
+                        crate::drag_bridge::InboundDragEvent {
+                            phase: crate::drag_bridge::InboundDragPhase::Drop,
                             pos,
                             modifiers,
-                        ),
-                    ));
-                    data.inbound_payloads.borrow_mut().push((
-                        crate::drag_bridge::PlatformDragPayload::from_files(dropped_paths),
-                        true,
-                    ));
+                            allowed_effects: ctx.allowed_effects,
+                            preferred_effect: None,
+                            is_right_drag: false,
+                            negotiated_effect,
+                            payload,
+                            virtual_file_drop: None,
+                            virtual_files_rejected_reason: None,
+                        },
+                    );
+                    data.redraw_requested.store(true, Ordering::Release);
                 }
                 LRESULT(0)
             }
@@ -2897,8 +2928,9 @@ mod win32 {
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
+            clipboard_listener_registered: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
-            inbound_payloads: RefCell::new(Vec::new()),
+            inbound_drag_events: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             redraw_requested: Arc::clone(&redraw_requested),
             destroyed: Arc::clone(&destroyed),
@@ -2932,6 +2964,10 @@ mod win32 {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&user_data) as isize);
         }
+        // 非幽灵顶层窗口注册系统剪贴板格式监听器，在外部修改剪贴板时即时派发 ClipboardChanged。
+        if !user_data.is_ghost && unsafe { AddClipboardFormatListener(hwnd) }.is_ok() {
+            user_data.clipboard_listener_registered.set(true);
+        }
         let accept_file_drops = should_accept_file_drops(config.role);
         let defer_integrations = super::should_defer_post_present_integrations(config);
         // 幽灵覆盖窗不作为跨程序拖放目标；隐藏态延迟显窗则将 OLE Drop 推迟至首帧呈现后挂载。
@@ -2941,6 +2977,7 @@ mod win32 {
                 hwnd.0 as isize,
                 elevation,
                 WindowDropSink {
+                    hwnd: hwnd.0 as isize,
                     user_data: Rc::downgrade(&user_data),
                 },
             );
@@ -3272,8 +3309,9 @@ mod win32 {
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
+            clipboard_listener_registered: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
-            inbound_payloads: RefCell::new(Vec::new()),
+            inbound_drag_events: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             redraw_requested: Arc::clone(&redraw_requested),
             destroyed: Arc::clone(&destroyed),
@@ -3423,6 +3461,8 @@ mod win32 {
 
     impl Drop for OleScope {
         fn drop(&mut self) {
+            // 优雅退出时刷新 OLE 剪贴板，使进程退出后外部仍可粘贴已复制的静态格式。
+            let _ = crate::clipboard::SystemClipboard::flush_clipboard();
             if self.initialized {
                 unsafe { OleUninitialize() };
             }
@@ -3605,14 +3645,17 @@ mod win32 {
                     }
                 }
 
-                let inbound_payloads: Vec<(crate::drag_bridge::PlatformDragPayload, bool)> = entry
+                let inbound_events: Vec<crate::drag_bridge::InboundDragEvent> = entry
                     .user_data
-                    .inbound_payloads
+                    .inbound_drag_events
                     .borrow_mut()
                     .drain(..)
                     .collect();
-                for (payload, dropped) in inbound_payloads {
-                    app.on_inbound_drag_payload(&entry.window, &payload, dropped);
+                for event in inbound_events {
+                    if event.is_drop() {
+                        elevated_hover_poller.clear_on_drop();
+                    }
+                    app.on_inbound_drag_payload(&entry.window, &event);
                 }
             }
 
@@ -3786,6 +3829,7 @@ mod win32 {
                                 entry.hwnd.0 as isize,
                                 elevation,
                                 WindowDropSink {
+                                    hwnd: entry.hwnd.0 as isize,
                                     user_data: Rc::downgrade(&entry.user_data),
                                 },
                             );

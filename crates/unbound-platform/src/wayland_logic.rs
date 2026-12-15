@@ -73,7 +73,22 @@ pub trait WaylandClipboardBackend: Send + Sync {
     fn read_file_drop_effect(&self) -> Option<crate::clipboard::ClipboardFileDropEffect> {
         None
     }
-    /// Publish file paths to the Linux clipboard as `text/uri-list` and `x-special/gnome-copied-files`.
+    /// 原子读取当前 Linux 剪贴板中的文件路径列表与剪切/复制效果。
+    fn read_files_with_effect(
+        &self,
+    ) -> Option<(
+        Vec<std::path::PathBuf>,
+        Option<crate::clipboard::ClipboardFileDropEffect>,
+    )> {
+        let paths = self.read_file_paths()?;
+        let effect = if paths.is_empty() {
+            None
+        } else {
+            self.read_file_drop_effect()
+        };
+        Some((paths, effect))
+    }
+    /// 发布文件路径列表至 Linux 剪贴板（`text/uri-list`、`x-special/gnome-copied-files` 与 `application/x-kde-cutselection`）。
     fn write_file_paths(
         &self,
         _paths: &[std::path::PathBuf],
@@ -81,6 +96,14 @@ pub trait WaylandClipboardBackend: Send + Sync {
         _uri_list: &str,
         _gnome_copied_files: &str,
     ) -> bool {
+        false
+    }
+    /// 从当前 Linux 剪贴板读取 PNG 图像字节流（`image/png`）。
+    fn read_image_png(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// 向当前 Linux 剪贴板发布 PNG 图像字节流（`image/png`）。
+    fn write_image_png(&self, _png_bytes: &[u8]) -> bool {
         false
     }
 }
@@ -144,6 +167,35 @@ pub fn write_wayland_clipboard_file_paths(
         return false;
     };
     backend.write_file_paths(paths, effect, uri_list, gnome_copied_files)
+}
+
+/// 从已注册的 Linux 剪贴板后端原子读取文件路径列表与效果。
+#[must_use]
+pub fn read_wayland_clipboard_files_with_effect() -> Option<(
+    Vec<std::path::PathBuf>,
+    Option<crate::clipboard::ClipboardFileDropEffect>,
+)> {
+    let lock = WAYLAND_CLIPBOARD.get_or_init(|| Mutex::new(None));
+    let backend = lock.lock().ok()?.clone()?;
+    backend.read_files_with_effect()
+}
+
+/// 从已注册的 Linux 剪贴板后端读取 PNG 图像字节流。
+#[must_use]
+pub fn read_wayland_clipboard_image_png() -> Option<Vec<u8>> {
+    let lock = WAYLAND_CLIPBOARD.get_or_init(|| Mutex::new(None));
+    let backend = lock.lock().ok()?.clone()?;
+    backend.read_image_png()
+}
+
+/// 向已注册的 Linux 剪贴板后端写入 PNG 图像字节流。
+#[must_use]
+pub fn write_wayland_clipboard_image_png(png_bytes: &[u8]) -> bool {
+    let lock = WAYLAND_CLIPBOARD.get_or_init(|| Mutex::new(None));
+    let Some(backend) = lock.lock().ok().and_then(|g| g.clone()) else {
+        return false;
+    };
+    backend.write_image_png(png_bytes)
 }
 
 /// Wayland 可见性驱动节流状态机（ADR-0030 / ADR-0032）。

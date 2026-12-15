@@ -139,6 +139,10 @@ enum WaylandCommand {
     ClipboardWriteFiles {
         uri_list: String,
         gnome_copied_files: String,
+        kde_cut_selection: String,
+    },
+    ClipboardWriteImage {
+        png_bytes: Vec<u8>,
     },
     SetImeAllowed {
         id: isize,
@@ -612,8 +616,13 @@ impl HasDisplayHandle for WaylandWindowHandle {
 struct WaylandClipboardBridge {
     /// 最近一次读取或写入的缓存文本，供同步读路径无阻塞返回。
     cached_text: Arc<Mutex<Option<String>>>,
-    cached_files: Arc<Mutex<Vec<std::path::PathBuf>>>,
-    cached_file_effect: Arc<Mutex<Option<crate::clipboard::ClipboardFileDropEffect>>>,
+    cached_files: Arc<
+        Mutex<(
+            Vec<std::path::PathBuf>,
+            Option<crate::clipboard::ClipboardFileDropEffect>,
+        )>,
+    >,
+    cached_image_png: Arc<Mutex<Option<Vec<u8>>>>,
     cmd_tx: Mutex<mpsc::Sender<WaylandCommand>>,
     wake_signal: WakeSignal,
 }
@@ -643,11 +652,20 @@ impl WaylandClipboardBackend for WaylandClipboardBridge {
     }
 
     fn read_file_paths(&self) -> Option<Vec<std::path::PathBuf>> {
-        self.cached_files.lock().ok().map(|g| g.clone())
+        self.cached_files.lock().ok().map(|g| g.0.clone())
     }
 
     fn read_file_drop_effect(&self) -> Option<crate::clipboard::ClipboardFileDropEffect> {
-        self.cached_file_effect.lock().ok().and_then(|g| *g)
+        self.cached_files.lock().ok().and_then(|g| g.1)
+    }
+
+    fn read_files_with_effect(
+        &self,
+    ) -> Option<(
+        Vec<std::path::PathBuf>,
+        Option<crate::clipboard::ClipboardFileDropEffect>,
+    )> {
+        self.cached_files.lock().ok().map(|g| g.clone())
     }
 
     fn write_file_paths(
@@ -658,16 +676,38 @@ impl WaylandClipboardBackend for WaylandClipboardBridge {
         gnome_copied_files: &str,
     ) -> bool {
         if let Ok(mut guard) = self.cached_files.lock() {
-            *guard = paths.to_vec();
-        }
-        if let Ok(mut guard) = self.cached_file_effect.lock() {
-            *guard = Some(effect);
+            *guard = (paths.to_vec(), Some(effect));
         }
         if let Ok(tx) = self.cmd_tx.lock() {
             let ok = tx
                 .send(WaylandCommand::ClipboardWriteFiles {
                     uri_list: uri_list.to_owned(),
                     gnome_copied_files: gnome_copied_files.to_owned(),
+                    kde_cut_selection: crate::clipboard::encode_kde_cut_selection(effect)
+                        .to_owned(),
+                })
+                .is_ok();
+            if ok {
+                self.wake_signal.signal();
+            }
+            ok
+        } else {
+            false
+        }
+    }
+
+    fn read_image_png(&self) -> Option<Vec<u8>> {
+        self.cached_image_png.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn write_image_png(&self, png_bytes: &[u8]) -> bool {
+        if let Ok(mut guard) = self.cached_image_png.lock() {
+            *guard = Some(png_bytes.to_vec());
+        }
+        if let Ok(tx) = self.cmd_tx.lock() {
+            let ok = tx
+                .send(WaylandCommand::ClipboardWriteImage {
+                    png_bytes: png_bytes.to_vec(),
                 })
                 .is_ok();
             if ok {
@@ -788,7 +828,16 @@ struct WaylandState {
     clipboard_owned_text: String,
     clipboard_owned_uri_list: String,
     clipboard_owned_gnome_files: String,
+    clipboard_owned_kde_cut: String,
+    clipboard_owned_image_png: Vec<u8>,
     clipboard_cache: Arc<Mutex<Option<String>>>,
+    clipboard_files_cache: Arc<
+        Mutex<(
+            Vec<std::path::PathBuf>,
+            Option<crate::clipboard::ClipboardFileDropEffect>,
+        )>,
+    >,
+    clipboard_image_cache: Arc<Mutex<Option<Vec<u8>>>>,
     dnd_source: Option<DragSource>,
     dnd_outbound_uri_list: String,
     dnd_outbound_reply: Option<mpsc::Sender<crate::ole_drag::OutboundFileDragOutcome>>,
@@ -1322,17 +1371,30 @@ impl WaylandState {
             WaylandCommand::ClipboardWriteFiles {
                 uri_list,
                 gnome_copied_files,
+                kde_cut_selection,
             } => {
                 self.clipboard_owned_uri_list = uri_list;
                 self.clipboard_owned_gnome_files = gnome_copied_files;
+                self.clipboard_owned_kde_cut = kde_cut_selection;
                 if let (Some(ddm), Some(dd)) = (&self.data_device_manager, &self.data_device) {
                     let source = ddm.create_copy_paste_source(
                         qh,
                         [
                             crate::linux_dnd::URI_LIST_MIME,
                             crate::clipboard::GNOME_COPIED_FILES_MIME,
+                            crate::clipboard::KDE_CUT_SELECTION_MIME,
                         ],
                     );
+                    let serial = self.last_key_serial.max(self.last_pointer_serial);
+                    source.set_selection(dd, serial);
+                    self.clipboard_source = Some(source);
+                }
+            }
+            WaylandCommand::ClipboardWriteImage { png_bytes } => {
+                self.clipboard_owned_image_png = png_bytes;
+                if let (Some(ddm), Some(dd)) = (&self.data_device_manager, &self.data_device) {
+                    let source =
+                        ddm.create_copy_paste_source(qh, [crate::clipboard::IMAGE_PNG_MIME]);
                     let serial = self.last_key_serial.max(self.last_pointer_serial);
                     source.set_selection(dd, serial);
                     self.clipboard_source = Some(source);
@@ -2323,37 +2385,146 @@ impl DataDeviceHandler for WaylandState {
         let Some(dd) = &self.data_device else {
             return;
         };
+        let seq = crate::clipboard::bump_clipboard_sequence_external();
+        for entry in &mut self.windows {
+            entry.pending_events.push(PlatformEvent::ClipboardChanged {
+                sequence_number: seq,
+            });
+        }
         let Some(offer) = dd.data().selection_offer() else {
             if let Ok(mut guard) = self.clipboard_cache.lock() {
                 *guard = None;
             }
-            return;
-        };
-        let mime = offer.with_mime_types(|mimes| {
-            if mimes.iter().any(|m| m == WAYLAND_CLIPBOARD_MIME) {
-                Some(WAYLAND_CLIPBOARD_MIME.to_owned())
-            } else if mimes.iter().any(|m| m == "text/plain") {
-                Some("text/plain".to_owned())
-            } else {
-                None
+            if let Ok(mut guard) = self.clipboard_files_cache.lock() {
+                *guard = (Vec::new(), None);
             }
-        });
-        let Some(mime) = mime else {
+            if let Ok(mut guard) = self.clipboard_image_cache.lock() {
+                *guard = None;
+            }
             return;
         };
-        if let Ok(mut pipe) = offer.receive(mime) {
-            let _ = conn.flush();
-            let cache = Arc::clone(&self.clipboard_cache);
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                if pipe.read_to_end(&mut bytes).is_ok() {
-                    if let Ok(text) = String::from_utf8(bytes) {
-                        if let Ok(mut guard) = cache.lock() {
-                            *guard = Some(text);
+        let (has_gnome, has_uri, has_kde_cut, has_png, text_mime) =
+            offer.with_mime_types(|mimes| {
+                let has_gnome = mimes
+                    .iter()
+                    .any(|m| m == crate::clipboard::GNOME_COPIED_FILES_MIME);
+                let has_uri = mimes.iter().any(|m| m == crate::linux_dnd::URI_LIST_MIME);
+                let has_kde_cut = mimes
+                    .iter()
+                    .any(|m| m == crate::clipboard::KDE_CUT_SELECTION_MIME);
+                let has_png = mimes.iter().any(|m| m == crate::clipboard::IMAGE_PNG_MIME);
+                let text_mime = if mimes.iter().any(|m| m == WAYLAND_CLIPBOARD_MIME) {
+                    Some(WAYLAND_CLIPBOARD_MIME.to_owned())
+                } else if mimes.iter().any(|m| m == "text/plain") {
+                    Some("text/plain".to_owned())
+                } else {
+                    None
+                };
+                (has_gnome, has_uri, has_kde_cut, has_png, text_mime)
+            });
+        if !has_gnome
+            && !has_uri
+            && let Ok(mut guard) = self.clipboard_files_cache.lock()
+        {
+            *guard = (Vec::new(), None);
+        }
+        if !has_png && let Ok(mut guard) = self.clipboard_image_cache.lock() {
+            *guard = None;
+        }
+        if text_mime.is_none()
+            && let Ok(mut guard) = self.clipboard_cache.lock()
+        {
+            *guard = None;
+        }
+        if has_gnome {
+            if let Ok(mut pipe) =
+                offer.receive(crate::clipboard::GNOME_COPIED_FILES_MIME.to_owned())
+            {
+                let _ = conn.flush();
+                let files_cache = Arc::clone(&self.clipboard_files_cache);
+                std::thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    if pipe.read_to_end(&mut bytes).is_ok() {
+                        if let Ok(raw) = String::from_utf8(bytes) {
+                            let parsed = crate::clipboard::decode_linux_clipboard_files(
+                                Some(&raw),
+                                None,
+                                None,
+                            );
+                            if let Ok(mut guard) = files_cache.lock() {
+                                *guard = parsed;
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
+        } else if has_uri {
+            let uri_pipe = offer
+                .receive(crate::linux_dnd::URI_LIST_MIME.to_owned())
+                .ok();
+            let kde_pipe = if has_kde_cut {
+                offer
+                    .receive(crate::clipboard::KDE_CUT_SELECTION_MIME.to_owned())
+                    .ok()
+            } else {
+                None
+            };
+            if let Some(mut uri_pipe) = uri_pipe {
+                let _ = conn.flush();
+                let files_cache = Arc::clone(&self.clipboard_files_cache);
+                std::thread::spawn(move || {
+                    let mut uri_bytes = Vec::new();
+                    if uri_pipe.read_to_end(&mut uri_bytes).is_ok() {
+                        let kde_bytes = kde_pipe.and_then(|mut p| {
+                            let mut buf = Vec::new();
+                            p.read_to_end(&mut buf).ok().map(|_| buf)
+                        });
+                        if let Ok(uri_raw) = String::from_utf8(uri_bytes) {
+                            let parsed = crate::clipboard::decode_linux_clipboard_files(
+                                None,
+                                Some(&uri_raw),
+                                kde_bytes.as_deref(),
+                            );
+                            if let Ok(mut guard) = files_cache.lock() {
+                                *guard = parsed;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        if has_png {
+            if let Ok(mut pipe) = offer.receive(crate::clipboard::IMAGE_PNG_MIME.to_owned()) {
+                let _ = conn.flush();
+                let img_cache = Arc::clone(&self.clipboard_image_cache);
+                std::thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    if pipe.read_to_end(&mut bytes).is_ok()
+                        && !bytes.is_empty()
+                        && bytes.len() <= crate::clipboard::MAX_CLIPBOARD_BYTES
+                    {
+                        if let Ok(mut guard) = img_cache.lock() {
+                            *guard = Some(bytes);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(mime) = text_mime {
+            if let Ok(mut pipe) = offer.receive(mime) {
+                let _ = conn.flush();
+                let cache = Arc::clone(&self.clipboard_cache);
+                std::thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    if pipe.read_to_end(&mut bytes).is_ok() {
+                        if let Ok(text) = String::from_utf8(bytes) {
+                            if let Ok(mut guard) = cache.lock() {
+                                *guard = Some(text);
+                            }
+                        }
+                    }
+                });
+            }
         }
     }
     fn drop_performed(
@@ -2449,6 +2620,10 @@ impl DataSourceHandler for WaylandState {
             .is_some_and(|s| s.inner() == source);
         let payload = if mime == crate::clipboard::GNOME_COPIED_FILES_MIME {
             self.clipboard_owned_gnome_files.as_bytes().to_vec()
+        } else if mime == crate::clipboard::KDE_CUT_SELECTION_MIME {
+            self.clipboard_owned_kde_cut.as_bytes().to_vec()
+        } else if mime == crate::clipboard::IMAGE_PNG_MIME {
+            self.clipboard_owned_image_png.clone()
         } else if mime == crate::linux_dnd::URI_LIST_MIME {
             if is_dnd {
                 self.dnd_outbound_uri_list.as_bytes().to_vec()
@@ -2476,6 +2651,12 @@ impl DataSourceHandler for WaylandState {
             }
         } else {
             self.clipboard_source = None;
+            let seq = crate::clipboard::bump_clipboard_sequence_external();
+            for entry in &mut self.windows {
+                entry.pending_events.push(PlatformEvent::ClipboardChanged {
+                    sequence_number: seq,
+                });
+            }
         }
     }
 
@@ -2603,8 +2784,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let wake_signal = wake_pipe.signal_handle();
     let (cmd_tx, cmd_rx) = mpsc::channel::<WaylandCommand>();
     let clipboard_cache = Arc::new(Mutex::new(None));
-    let clipboard_files_cache = Arc::new(Mutex::new(Vec::new()));
-    let clipboard_file_effect_cache = Arc::new(Mutex::new(None));
+    let clipboard_files_cache = Arc::new(Mutex::new((Vec::new(), None)));
+    let clipboard_image_cache = Arc::new(Mutex::new(None));
 
     // 注册全局 Wayland 剪贴板后端，使 `SystemClipboard` 在 Linux/WSLg 下透明读写。
     let _clipboard_guard = ClipboardRegistrationGuard;
@@ -2613,8 +2794,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     ));
     register_wayland_clipboard(Some(Arc::new(WaylandClipboardBridge {
         cached_text: Arc::clone(&clipboard_cache),
-        cached_files: clipboard_files_cache,
-        cached_file_effect: clipboard_file_effect_cache,
+        cached_files: Arc::clone(&clipboard_files_cache),
+        cached_image_png: Arc::clone(&clipboard_image_cache),
         cmd_tx: Mutex::new(cmd_tx.clone()),
         wake_signal: wake_signal.clone(),
     })));
@@ -2637,7 +2818,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         clipboard_owned_text: String::new(),
         clipboard_owned_uri_list: String::new(),
         clipboard_owned_gnome_files: String::new(),
+        clipboard_owned_kde_cut: String::new(),
+        clipboard_owned_image_png: Vec::new(),
         clipboard_cache,
+        clipboard_files_cache,
+        clipboard_image_cache,
         dnd_source: None,
         dnd_outbound_uri_list: String::new(),
         dnd_outbound_reply: None,

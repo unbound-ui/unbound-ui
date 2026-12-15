@@ -303,7 +303,26 @@ impl<A: Application> AppRuntime<A> {
         let select_key = popup.select_key;
         let (rect, widget) = self.mounted_widgets.get(&select_key).cloned()?;
         let chord = key.chord(modifiers);
-        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+        let input_chord = InputChord::from(chord);
+        let shortcut_event = if self.ctx.is_key_repeat() {
+            ShortcutInputEvent::Repeat {
+                chord: input_chord,
+                position: self.ctx.pointer,
+                now: self.time,
+            }
+        } else {
+            ShortcutInputEvent::Press {
+                chord: input_chord,
+                position: self.ctx.pointer,
+                now: self.time,
+            }
+        };
+        let ctx_refs = [
+            unbound_input::commands::builtin_contexts::MODAL,
+            unbound_input::commands::builtin_contexts::DROPDOWN,
+            unbound_input::commands::builtin_contexts::LIST,
+        ];
+        let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
         let reduce_ctx = unbound_widgets::WidgetReduceCtx {
             host_key: select_key,
             is_key_repeat: self.ctx.is_key_repeat(),
@@ -311,7 +330,23 @@ impl<A: Application> AppRuntime<A> {
         };
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();
-            let outcome = widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
+            let mut outcome = unbound_widgets::WidgetReduceOutcome::ignored();
+            for m in matches {
+                let w_evt = unbound_widgets::WidgetInputEvent::Command {
+                    id: m.action,
+                    phase: m.phase,
+                };
+                let candidate =
+                    widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
+                if candidate.consumed {
+                    outcome = candidate;
+                    break;
+                }
+            }
+            if !outcome.consumed {
+                let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                outcome = widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
+            }
             let st = store.get::<unbound_widgets::SelectState>(select_key);
             (
                 outcome,
@@ -376,12 +411,47 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
         let chord = key.chord(modifiers);
-        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+        let input_chord = InputChord::from(chord);
+        let shortcut_event = if self.ctx.is_key_repeat() {
+            ShortcutInputEvent::Repeat {
+                chord: input_chord,
+                position: self.ctx.pointer,
+                now: self.time,
+            }
+        } else {
+            ShortcutInputEvent::Press {
+                chord: input_chord,
+                position: self.ctx.pointer,
+                now: self.time,
+            }
+        };
+        let ctx_refs = [
+            unbound_input::commands::builtin_contexts::MODAL,
+            unbound_input::commands::builtin_contexts::DROPDOWN,
+            unbound_input::commands::builtin_contexts::LIST,
+        ];
+        let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
         let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();
-            let outcome =
-                widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+            let mut outcome = unbound_widgets::WidgetReduceOutcome::ignored();
+            for m in matches {
+                let w_evt = unbound_widgets::WidgetInputEvent::Command {
+                    id: m.action,
+                    phase: m.phase,
+                };
+                let candidate =
+                    widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+                if candidate.consumed {
+                    outcome = candidate;
+                    break;
+                }
+            }
+            if !outcome.consumed {
+                let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                outcome =
+                    widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+            }
             let st = store.get::<unbound_widgets::ComboboxState>(route.host_key);
             (
                 outcome,
@@ -1418,14 +1488,15 @@ impl<A: Application> AppRuntime<A> {
                 if !step28_unconsumed_matches.is_empty() {
                     let active_stack = step28_active_stack
                         .unwrap_or_else(|| self.collect_active_shortcut_context_stack());
-                    let flags = self
-                        .dispatch_shortcut_matches_with_stack(
-                            step28_unconsumed_matches,
-                            &active_stack,
-                        )
-                        .merge(flags);
-                    self.mark(flags);
-                    return (flags, true);
+                    let (cmd_dirty, cmd_handled) = self.dispatch_shortcut_matches_with_stack(
+                        step28_unconsumed_matches,
+                        &active_stack,
+                    );
+                    flags = cmd_dirty.merge(flags);
+                    if cmd_handled {
+                        self.mark(flags);
+                        return (flags, true);
+                    }
                 }
             } else {
                 let legacy_chord = key.chord(modifiers);
@@ -1456,11 +1527,13 @@ impl<A: Application> AppRuntime<A> {
                     };
                     let matches = self.shortcut_engine.process(shortcut_evt, &ctx_refs);
                     if !matches.is_empty() {
-                        let flags = self
-                            .dispatch_shortcut_matches_with_stack(matches, &active_stack)
-                            .merge(flags);
-                        self.mark(flags);
-                        return (flags, true);
+                        let (cmd_dirty, cmd_handled) =
+                            self.dispatch_shortcut_matches_with_stack(matches, &active_stack);
+                        flags = cmd_dirty.merge(flags);
+                        if cmd_handled {
+                            self.mark(flags);
+                            return (flags, true);
+                        }
                     }
                 }
             }
@@ -1468,9 +1541,9 @@ impl<A: Application> AppRuntime<A> {
             if !step28_unconsumed_matches.is_empty() {
                 let active_stack = step28_active_stack
                     .unwrap_or_else(|| self.collect_active_shortcut_context_stack());
-                flags = self
-                    .dispatch_shortcut_matches_with_stack(step28_unconsumed_matches, &active_stack)
-                    .merge(flags);
+                let (cmd_dirty, _) = self
+                    .dispatch_shortcut_matches_with_stack(step28_unconsumed_matches, &active_stack);
+                flags = cmd_dirty.merge(flags);
             }
         } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let input_chord = InputChord::from(key.chord(modifiers));
@@ -1485,9 +1558,9 @@ impl<A: Application> AppRuntime<A> {
                 &ctx_refs,
             );
             if !matches.is_empty() {
-                flags = self
-                    .dispatch_shortcut_matches_with_stack(matches, &active_stack)
-                    .merge(flags);
+                let (cmd_dirty, _) =
+                    self.dispatch_shortcut_matches_with_stack(matches, &active_stack);
+                flags = cmd_dirty.merge(flags);
             }
         }
 

@@ -20,7 +20,7 @@ use unbound_platform::window::{
     ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    ExternalDragFeedback, FloatingLiveSync, NativeWindow, OutboundDragRequest,
+    ExternalDragFeedback, FloatingLiveSync, InboundDragEvent, NativeWindow, OutboundDragRequest,
     OutboundFileDragOutcome, PlatformDragPayload, PopupHostRegistry, PopupWindowConfig, WindowId,
     WindowLaunchToken, begin_outbound_drag, screen_physical_to_client_logical,
 };
@@ -2601,15 +2601,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         window.request_redraw();
     }
 
-    fn on_inbound_drag_payload(
-        &mut self,
-        window: &NativeWindow,
-        payload: &PlatformDragPayload,
-        dropped: bool,
-    ) {
-        let _ = self
-            .runtime
-            .notify_inbound_drag_payload(payload.clone(), dropped);
+    fn on_inbound_drag_payload(&mut self, window: &NativeWindow, event: &InboundDragEvent) {
+        let _ = self.runtime.notify_inbound_drag_event(event.clone());
         window.request_redraw();
     }
 

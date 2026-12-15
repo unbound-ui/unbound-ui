@@ -956,6 +956,8 @@ pub enum PlatformEvent {
     VirtualDesktopChanged,
     /// 操作系统高对比度模式开关发生变化（如 Windows `WM_THEMECHANGED` / `SPI_GETHIGHCONTRAST`）。
     HighContrastChanged { enabled: bool },
+    /// 操作系统剪贴板内容发生变化（如 Windows `WM_CLIPBOARDUPDATE` 附带 `GetClipboardSequenceNumber()`）。
+    ClipboardChanged { sequence_number: u64 },
     /// 有文件正在窗口上方拖拽悬停或移动（携带原子批量路径、逻辑坐标与修饰键）。
     FileHover(PlatformFileDropEvent),
     /// 有文件被拖放到窗口中（携带原子批量路径、逻辑坐标与修饰键）。
@@ -1314,6 +1316,11 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::HighContrastChanged { enabled } => {
             out.push(PlatformEvent::HighContrastChanged { enabled: *enabled });
+        }
+        PlatformEvent::ClipboardChanged { sequence_number } => {
+            out.push(PlatformEvent::ClipboardChanged {
+                sequence_number: *sequence_number,
+            });
         }
         PlatformEvent::FileHover(ev) => out.push(PlatformEvent::FileHover(ev.clone())),
         PlatformEvent::FileDrop(ev) => out.push(PlatformEvent::FileDrop(ev.clone())),
