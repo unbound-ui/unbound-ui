@@ -238,7 +238,7 @@ impl ConsoleBuffer {
             }
 
             if seg_end > pos {
-                let segment = &chunk[pos..seg_end];
+                let segment = chunk.get(pos..seg_end).unwrap_or("");
                 self.write_segment_to_stream(stream, level, None, segment);
             }
 
@@ -521,16 +521,16 @@ fn overwrite_ansi_line_in_place(
     }
 
     let incoming_chars = incoming.plain.chars().count();
-    let tail_slice = &line.plain[start..];
+    let tail_slice = line.plain.get(start..).unwrap_or("");
     let end = match tail_slice.char_indices().nth(incoming_chars) {
         Some((rel_byte, _)) => start + rel_byte,
         None => line.plain.len(),
     };
 
     let mut new_plain = String::with_capacity(start + incoming.plain.len() + (line.plain.len() - end));
-    new_plain.push_str(&line.plain[..start]);
+    new_plain.push_str(line.plain.get(..start).unwrap_or(""));
     new_plain.push_str(&incoming.plain);
-    new_plain.push_str(&line.plain[end..]);
+    new_plain.push_str(line.plain.get(end..).unwrap_or(""));
 
     let new_mid_end = start + incoming.plain.len();
     let mut new_spans: Vec<AnsiSpan> = Vec::with_capacity(line.spans.len() + incoming.spans.len());

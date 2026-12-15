@@ -87,7 +87,7 @@ impl ReadOnlyTextSelection {
         let range = self.selection_range()?;
         let start = clamp_char_boundary(text, range.start);
         let end = clamp_char_boundary(text, range.end);
-        (start < end).then(|| &text[start..end])
+        (start < end).then(|| text.get(start..end)).flatten()
     }
 
     /// 清空选区并结束拖拽；状态变化时返回 `true`。
@@ -305,7 +305,7 @@ pub fn hit_test_selectable_lines(text: &str, lines: &[SelectableTextLine], pos: 
         return start;
     }
 
-    let slice = &text[start..end];
+    let slice = text.get(start..end).unwrap_or("");
     let mut acc = 0.0_f32;
     for (local_idx, ch) in slice.char_indices() {
         let adv = approx_char_advance(ch, line.font_size);
@@ -402,8 +402,8 @@ pub fn selection_line_rects(
         if overlap_start >= overlap_end {
             continue;
         }
-        let prefix = &text[line_start..overlap_start];
-        let selected = &text[overlap_start..overlap_end];
+        let prefix = text.get(line_start..overlap_start).unwrap_or("");
+        let selected = text.get(overlap_start..overlap_end).unwrap_or("");
         let start_dx = if prefix.is_empty() {
             0.0
         } else {
@@ -883,7 +883,7 @@ pub fn render_selectable_text(
     };
     let glyph_z = desc.z.saturating_add(1);
     for line in &lines {
-        let slice = &desc.text[line.text_range.clone()];
+        let slice = desc.text.get(line.text_range.clone()).unwrap_or("");
         if slice.is_empty() {
             continue;
         }

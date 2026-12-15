@@ -244,7 +244,7 @@ pub fn validate_path(path: &str) -> Result<(), PathValidationError> {
     }
 
     let rest = if has_windows_drive_prefix(trimmed) {
-        &trimmed[2..]
+        trimmed.get(2..).unwrap_or(trimmed)
     } else {
         trimmed
     };
@@ -303,7 +303,7 @@ pub fn normalize_path_input(raw: &str) -> String {
         && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
             || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
     {
-        &trimmed[1..trimmed.len() - 1]
+        trimmed.get(1..trimmed.len() - 1).unwrap_or(trimmed)
     } else {
         trimmed
     };

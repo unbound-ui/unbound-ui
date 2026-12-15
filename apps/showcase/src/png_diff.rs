@@ -1064,7 +1064,7 @@ fn json_string(text: &str, key: &str) -> Option<String> {
     let rest = find_value(text, key)?;
     let rest = rest.strip_prefix('"')?;
     let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    rest.get(..end).map(str::to_string)
 }
 
 fn json_number(text: &str, key: &str) -> Option<f64> {
@@ -1079,7 +1079,7 @@ fn json_number(text: &str, key: &str) -> Option<f64> {
                 || character == 'E')
         })
         .unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    rest.get(..end)?.parse().ok()
 }
 
 fn json_bool(text: &str, key: &str) -> Option<bool> {
@@ -1106,7 +1106,7 @@ fn json_bounds(text: &str) -> Option<[f32; 4]> {
 fn find_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\":");
     let start = text.find(&needle)? + needle.len();
-    Some(text[start..].trim_start())
+    text.get(start..).map(str::trim_start)
 }
 
 // ============================================================================

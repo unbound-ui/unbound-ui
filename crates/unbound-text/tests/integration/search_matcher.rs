@@ -469,7 +469,7 @@ fn utf8_and_emoji_highlight_spans_are_char_boundary_safe() {
         assert!(text.is_char_boundary(span.range.end));
         assert_eq!(span.range.start, cursor, "spans must be contiguous");
         cursor = span.range.end;
-        reconstructed.push_str(&text[span.range.clone()]);
+        reconstructed.push_str(text.get(span.range.clone()).expect("valid span range"));
 
         if span.color == SpanColor::Token(Token::ACCENT) {
             saw_highlight = true;

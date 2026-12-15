@@ -85,7 +85,9 @@ fn main() {
     let catalog_macro_start = lib_rs
         .find("define_widget_catalog!")
         .expect("define_widget_catalog! not found");
-    let catalog_macro_body = &lib_rs[catalog_macro_start..];
+    let catalog_macro_body = lib_rs
+        .get(catalog_macro_start..)
+        .expect("define_widget_catalog! boundary");
 
     // 扫描 `src/*.rs` 下的所有文件并排序，保证 rerun-if-changed 输出顺序确定。
     let entries = fs::read_dir(&src_dir).expect("failed to read src dir");

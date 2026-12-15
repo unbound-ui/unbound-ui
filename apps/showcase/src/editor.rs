@@ -11,8 +11,9 @@ use crate::gallery::Labels;
 /// 光标在文本自身坐标空间中的水平位置。
 #[must_use]
 pub fn caret_x(labels: &mut Labels, text: &str, cursor: usize, font_size: f32) -> f32 {
-    let cursor = cursor.min(text.len());
-    labels.measure(&text[..cursor], font_size).x
+    labels
+        .measure(unbound_text::truncate_utf8_bytes(text, cursor), font_size)
+        .x
 }
 
 /// 将局部横坐标换算为最近的字符边界字节偏移。
@@ -29,7 +30,7 @@ pub fn byte_at_x(
     let mut previous_width = 0.0f32;
     for (index, character) in text.char_indices() {
         let next = index + character.len_utf8();
-        let width = labels.measure(&text[..next], font_size).x;
+        let width = labels.measure(text.get(..next).unwrap_or(""), font_size).x;
         if width > target {
             return if (target - previous_width) <= (width - target) {
                 previous_offset

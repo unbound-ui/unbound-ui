@@ -2092,13 +2092,13 @@ fn draw_empty_card(
 fn find_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\":");
     let start = line.find(&needle)? + needle.len();
-    Some(line[start..].trim_start())
+    line.get(start..).map(str::trim_start)
 }
 
 fn string_value(line: &str, key: &str) -> Option<String> {
     let rest = find_value(line, key)?.strip_prefix('"')?;
     let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    rest.get(..end).map(str::to_string)
 }
 
 fn number_value(line: &str, key: &str) -> Option<f64> {
@@ -2113,7 +2113,7 @@ fn number_value(line: &str, key: &str) -> Option<f64> {
                 || character == 'E')
         })
         .unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    rest.get(..end)?.parse().ok()
 }
 
 fn bool_value(line: &str, key: &str) -> Option<bool> {
@@ -2134,7 +2134,9 @@ fn bbox_value(line: &str, key: &str) -> [i64; 4] {
     let Some(end) = rest.find(']') else {
         return [0; 4];
     };
-    let mut values = rest[..end]
+    let mut values = rest
+        .get(..end)
+        .unwrap_or("")
         .split(',')
         .filter_map(|value| value.trim().parse::<i64>().ok());
     std::array::from_fn(|_| values.next().unwrap_or(0))

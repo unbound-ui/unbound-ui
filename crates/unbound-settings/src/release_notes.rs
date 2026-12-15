@@ -164,6 +164,10 @@ fn find_matching_close_paren(input: &str) -> Option<usize> {
 }
 
 /// 剥离 Markdown 图片语法 `![alt](url)`。
+#[expect(
+    clippy::string_slice,
+    reason = "markdown image scanner slices only at ASCII '![', '](', and ')' find offsets"
+)]
 fn strip_markdown_images(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -232,6 +236,10 @@ fn is_url_allowed(url: &str, allowed_release_repo: Option<&str>) -> bool {
 }
 
 /// 处理 Markdown 链接 `[label](url)`：放行合规链接保留纯文本，其余降级剥离 URL。
+#[expect(
+    clippy::string_slice,
+    reason = "markdown link sanitizer slices only at ASCII '[', '](', ')', and '#' offsets"
+)]
 fn sanitize_markdown_links(input: &str, allowed_release_repo: Option<&str>) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -335,6 +343,10 @@ fn is_at_handle_token(token: &str) -> bool {
 }
 
 /// 剥离形如 `(#123)` 的括号内内部单号。
+#[expect(
+    clippy::string_slice,
+    reason = "issue number stripper slices only at ASCII '(#' and ')' find offsets"
+)]
 fn strip_parenthesized_issue_numbers(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;

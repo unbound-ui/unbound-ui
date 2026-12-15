@@ -1102,7 +1102,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
         let init_char = scheme
             .initial_key(full_py)
             .unwrap_or_else(|| full_py.chars().next().unwrap_or('z'));
-        let hit = matcher.match_text(term, &sp_code[..sp_code.len().min(6)]);
+        let hit = matcher.match_text(term, unbound_text::truncate_utf8_bytes(&sp_code, 6));
         let score = hit.as_ref().map_or(0, |m| m.score);
 
         ctx.canvas.text(

@@ -450,7 +450,7 @@ pub fn is_host_allowed(
 fn split_host_and_port(raw: &str) -> (&str, Option<&str>) {
     if let Some(after_bracket) = raw.strip_prefix('[') {
         if let Some((v6_inner, rest)) = after_bracket.split_once(']') {
-            let host = &raw[..v6_inner.len() + 2];
+            let host = raw.get(..v6_inner.len() + 2).unwrap_or(raw);
             if rest.is_empty() {
                 return (host, None);
             }

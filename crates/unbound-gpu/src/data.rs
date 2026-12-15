@@ -1888,10 +1888,13 @@ mod tests {
         let start = glsl
             .find("struct ClipNode {")
             .expect("common.glsl must declare `struct ClipNode`");
-        let body = &glsl[start..];
-        let body = &body[body.find('{').expect("`struct ClipNode` must open") + 1..];
-        let end = body.find('}').expect("`struct ClipNode` must be closed");
-        let body = &body[..end];
+        let body = glsl
+            .get(start..)
+            .expect("`struct ClipNode` offset must be a UTF-8 boundary");
+        let (_, body) = body.split_once('{').expect("`struct ClipNode` must open");
+        let (body, _) = body
+            .split_once('}')
+            .expect("`struct ClipNode` must be closed");
 
         // 按声明顺序收集成员类型。
         let members: Vec<&str> = body

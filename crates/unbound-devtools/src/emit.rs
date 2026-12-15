@@ -7032,7 +7032,7 @@ fn elide_source_loc_front(
         let mid = lo + (hi - lo) / 2;
         candidate.clear();
         candidate.push_str(ELLIPSIS);
-        candidate.push_str(&text[char_starts[mid]..]);
+        candidate.push_str(text.get(char_starts[mid]..).unwrap_or(""));
         if emitter.measure_width(&candidate, size, weight) <= max_width {
             best_start = Some(char_starts[mid]);
             hi = mid;
@@ -7044,10 +7044,12 @@ fn elide_source_loc_front(
     let Some(start) = best_start else {
         return ELLIPSIS.to_owned();
     };
-    let suffix = &text[start..];
+    let suffix = text.get(start..).unwrap_or("");
     // 若截断点落在目录名中间且后续仍有路径分隔符，则对齐至分隔符起点（如 `…\unbound-app\src\lib.rs:7233:17`）。
     let aligned_suffix = match suffix.find(['/', '\\']) {
-        Some(sep_pos) if sep_pos > 0 && sep_pos + 1 < suffix.len() => &suffix[sep_pos..],
+        Some(sep_pos) if sep_pos > 0 && sep_pos + 1 < suffix.len() => {
+            suffix.get(sep_pos..).unwrap_or(suffix)
+        }
         _ => suffix,
     };
     format!("{ELLIPSIS}{aligned_suffix}")

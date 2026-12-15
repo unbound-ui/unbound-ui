@@ -242,7 +242,7 @@ fn hard_break_segment_with_engine(
             let mid = low + (high - low) / 2;
             let count = mid + 1;
             let end_byte = boundaries[mid];
-            let candidate = &rest[..end_byte];
+            let candidate = rest.get(..end_byte).unwrap_or(rest);
             if measure_engine_line_width(text_engine, candidate, style) <= max_width {
                 best = count;
                 low = mid + 1;
@@ -251,8 +251,8 @@ fn hard_break_segment_with_engine(
             }
         }
         let cut_byte = boundaries[best - 1];
-        out.push(rest[..cut_byte].to_owned());
-        rest = &rest[cut_byte..];
+        out.push(rest.get(..cut_byte).unwrap_or(rest).to_owned());
+        rest = rest.get(cut_byte..).unwrap_or("");
     }
 }
 

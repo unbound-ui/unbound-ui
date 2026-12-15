@@ -43,7 +43,7 @@ fn prelude_reexports_search_engine_and_highlight_spans() {
 
     let byte_ranges = char_ranges_to_byte_ranges("微软雅黑", &field_match.char_ranges);
     assert_eq!(byte_ranges.len(), 1);
-    assert_eq!(&"微软雅黑"[byte_ranges[0].clone()], "微软");
+    assert_eq!("微软雅黑".get(byte_ranges[0].clone()), Some("微软"));
 
     let spans: Vec<TextSpan> = build_highlight_spans(
         "微软雅黑",
@@ -59,9 +59,9 @@ fn prelude_reexports_search_engine_and_highlight_spans() {
         spans[0].background,
         Some(SpanColor::Token(Token::PRIMARY_SOFT))
     );
-    assert_eq!(&"微软雅黑"[spans[0].range.clone()], "微软");
+    assert_eq!("微软雅黑".get(spans[0].range.clone()), Some("微软"));
     assert_eq!(spans[1].color, SpanColor::Token(Token::ON_SURFACE));
-    assert_eq!(&"微软雅黑"[spans[1].range.clone()], "雅黑");
+    assert_eq!("微软雅黑".get(spans[1].range.clone()), Some("雅黑"));
 
     // 同步核验底层 PinyinMatcher / PinyinMatch 与 QueryCache 别名。
     let py_matcher = PinyinMatcher::with_config(PinyinConfig::new());

@@ -280,7 +280,12 @@ impl I18nBundle {
             grouped.push(ch);
         }
         let rev_start = usize::from(neg);
-        let digits_rev: String = grouped[rev_start..].chars().rev().collect();
+        let digits_rev: String = grouped
+            .get(rev_start..)
+            .unwrap_or("")
+            .chars()
+            .rev()
+            .collect();
         grouped.replace_range(rev_start.., &digits_rev);
         if let Some(frac) = frac_part {
             if !frac.is_empty() {

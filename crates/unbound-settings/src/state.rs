@@ -547,7 +547,7 @@ fn split_http_url(raw: &str) -> Option<(&str, &str, &str, &str)> {
         return None;
     }
     let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
+        Some(idx) => (rest.get(..idx).unwrap_or(""), rest.get(idx..).unwrap_or("")),
         None => (rest, ""),
     };
     if authority.is_empty() || authority.starts_with(':') || authority.contains('@') {
@@ -605,14 +605,14 @@ pub fn expand_path_template(
     while i < bytes.len() {
         match bytes[i] {
             b'{' => {
-                let Some(rel_end) = tpl[i + 1..].find('}') else {
+                let Some(rel_end) = tpl.get(i + 1..).and_then(|s| s.find('}')) else {
                     return Err(MirrorRuleValidationError::new(
                         MirrorRuleValidationField::Target,
                         MirrorRuleValidationCode::UnbalancedTemplateBraces,
                         "Unclosed `{` in path template.",
                     ));
                 };
-                let name = &tpl[i + 1..i + 1 + rel_end];
+                let name = tpl.get(i + 1..i + 1 + rel_end).unwrap_or("");
                 if name.is_empty() {
                     return Err(MirrorRuleValidationError::new(
                         MirrorRuleValidationField::Target,
@@ -657,7 +657,7 @@ pub fn expand_path_template(
                 ));
             }
             _ => {
-                let Some(ch) = tpl[i..].chars().next() else {
+                let Some(ch) = tpl.get(i..).and_then(|s| s.chars().next()) else {
                     break;
                 };
                 out.push(ch);
@@ -965,7 +965,7 @@ impl MirrorRuleView {
                     )
                 })?;
                 let (host_port, tail) = match rest.find('/') {
-                    Some(idx) => (&rest[..idx], &rest[idx..]),
+                    Some(idx) => (rest.get(..idx).unwrap_or(""), rest.get(idx..).unwrap_or("")),
                     None => (rest, ""),
                 };
                 let host = host_port.split(':').next().unwrap_or(host_port);

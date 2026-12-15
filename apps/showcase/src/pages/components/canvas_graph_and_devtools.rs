@@ -193,10 +193,10 @@ fn cursor_line_and_prefix(text: &str, byte_offset: usize) -> (usize, &str) {
     while clamped > 0 && !text.is_char_boundary(clamped) {
         clamped -= 1;
     }
-    let before = &text[..clamped];
+    let before = text.get(..clamped).unwrap_or("");
     let line_idx = before.bytes().filter(|&b| b == b'\n').count();
     let line_start = before.rfind('\n').map_or(0, |pos| pos + 1);
-    (line_idx, &before[line_start..])
+    (line_idx, before.get(line_start..).unwrap_or(""))
 }
 
 /// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。

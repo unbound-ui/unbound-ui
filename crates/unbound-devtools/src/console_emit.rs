@@ -768,7 +768,7 @@ fn emit_console_row_wrapped(
 
     let mut chunk_spans: Vec<AnsiSpan> = Vec::new();
     for (line_idx, (byte_start, byte_end)) in line_ranges.into_iter().enumerate() {
-        let sub_text = &entry.plain_text[byte_start..byte_end];
+        let sub_text = entry.plain_text.get(byte_start..byte_end).unwrap_or("");
         chunk_spans.clear();
         for span in &entry.spans {
             let s = span.range.start.max(byte_start);
@@ -1042,7 +1042,7 @@ fn emit_ansi_spans_single_line(
         }
         if start > byte_cursor && plain.is_char_boundary(byte_cursor) {
             emit_segment(
-                &plain[byte_cursor..start],
+                plain.get(byte_cursor..start).unwrap_or(""),
                 default_fg,
                 None,
                 400,
@@ -1062,7 +1062,7 @@ fn emit_ansi_spans_single_line(
             (st.fg.unwrap_or(default_fg), st.bg)
         };
         emit_segment(
-            &plain[start..end],
+            plain.get(start..end).unwrap_or(""),
             fg,
             bg,
             weight,
@@ -1075,7 +1075,7 @@ fn emit_ansi_spans_single_line(
 
     if byte_cursor < plain_len && plain.is_char_boundary(byte_cursor) {
         emit_segment(
-            &plain[byte_cursor..],
+            plain.get(byte_cursor..).unwrap_or(""),
             default_fg,
             None,
             400,

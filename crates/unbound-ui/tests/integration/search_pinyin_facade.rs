@@ -44,7 +44,7 @@ fn facade_reexports_search_engine_and_highlight_spans() {
 
     let byte_ranges = char_ranges_to_byte_ranges("材质球渲染", &field_match.char_ranges);
     assert_eq!(byte_ranges.len(), 1);
-    assert_eq!(&"材质球渲染"[byte_ranges[0].clone()], "材质");
+    assert_eq!("材质球渲染".get(byte_ranges[0].clone()), Some("材质"));
 
     let spans: Vec<TextSpan> = build_highlight_spans(
         "材质球渲染",
@@ -60,9 +60,9 @@ fn facade_reexports_search_engine_and_highlight_spans() {
         spans[0].background,
         Some(SpanColor::Token(Token::PRIMARY_SOFT))
     );
-    assert_eq!(&"材质球渲染"[spans[0].range.clone()], "材质");
+    assert_eq!("材质球渲染".get(spans[0].range.clone()), Some("材质"));
     assert_eq!(spans[1].color, SpanColor::Token(Token::ON_SURFACE));
-    assert_eq!(&"材质球渲染"[spans[1].range.clone()], "球渲染");
+    assert_eq!("材质球渲染".get(spans[1].range.clone()), Some("球渲染"));
 
     // 同步核验配套底层拼音匹配类型与 QueryCache 别名可见性。
     let py_matcher = PinyinMatcher::with_config(PinyinConfig::new());

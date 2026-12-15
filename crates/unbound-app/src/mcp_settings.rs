@@ -445,11 +445,12 @@ pub fn mask_token_preview(token: Option<&str>) -> String {
     let Some(raw) = token.map(str::trim).filter(|t| !t.is_empty()) else {
         return "None".to_owned();
     };
-    if raw.len() <= 10 {
+    let char_count = raw.chars().count();
+    if char_count <= 10 {
         return "********".to_owned();
     }
-    let prefix = &raw[..4];
-    let suffix = &raw[raw.len() - 4..];
+    let prefix: String = raw.chars().take(4).collect();
+    let suffix: String = raw.chars().skip(char_count - 4).collect();
     format!("{prefix}...{suffix}")
 }
 
@@ -1334,5 +1335,31 @@ mod tests {
         assert!(r2.starts_with("HTTP/1.1 200 OK"), "got: {r2}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mask_token_preview_handles_multibyte_cjk_and_emoji_without_panic() {
+        assert_eq!(mask_token_preview(None), "None");
+        assert_eq!(mask_token_preview(Some("   ")), "None");
+        assert_eq!(mask_token_preview(Some("short12345")), "********");
+        assert_eq!(mask_token_preview(Some("abcdefghijk")), "abcd...hijk");
+
+        // 多字节中文字符数 <= 10 但字节数 > 10，不得按字节切片崩溃。
+        assert_eq!(
+            mask_token_preview(Some("中文令牌测试")), // lang-ok: UTF-8 CJK regression fixture
+            "********"
+        );
+        // 多字节中文字符数 > 10，按字符边界取前 4 与后 4 字符。
+        assert_eq!(
+            mask_token_preview(Some("密钥前缀中间内容后缀令牌")), // lang-ok: UTF-8 CJK regression fixture
+            "密钥前缀...后缀令牌" // lang-ok: UTF-8 CJK regression fixture
+        );
+
+        // Emoji 4 字节字符：短串脱敏与长串首尾预览均不得 panic。
+        assert_eq!(mask_token_preview(Some("🔑🔒🔐🧪📦🚀")), "********");
+        assert_eq!(
+            mask_token_preview(Some("🔑🔒🔐🧪📦🚀✨🎉💡🔥🌟")),
+            "🔑🔒🔐🧪...🎉💡🔥🌟"
+        );
     }
 }

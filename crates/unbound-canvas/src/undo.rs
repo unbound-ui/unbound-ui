@@ -322,9 +322,9 @@ impl UndoStack {
         }) = active.edits.last_mut()
         {
             let extends = after.starts_with(previous.as_str()) && after.len() > previous.len();
-            let appended_is_word = after[previous.len()..]
-                .chars()
-                .next()
+            let appended_is_word = after
+                .strip_prefix(previous.as_str())
+                .and_then(|rest| rest.chars().next())
                 .is_some_and(|c| !is_word_boundary(c));
             if extends && appended_is_word {
                 *previous = after.to_owned();

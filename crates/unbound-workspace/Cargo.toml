@@ -22,3 +22,6 @@ unused_dependencies = "allow"
 # 禁止任何 unsafe 代码，保证工作区纯逻辑内核的内存安全。
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+string_slice = "deny"

@@ -196,7 +196,7 @@ impl ShuangpinScheme {
             if !first.is_ascii_lowercase() {
                 return None;
             }
-            (first, &syllable[1..])
+            (first, syllable.get(1..)?)
         };
 
         // 归一化 `ue` -> `ve`（`jue`/`que`/`xue`/`yue`/`lue`/`nue` 的韵母均为 `üe`）

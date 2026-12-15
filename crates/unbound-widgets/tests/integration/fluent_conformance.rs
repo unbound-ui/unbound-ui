@@ -29,12 +29,12 @@ fn radius_literals(source: &str) -> Vec<&str> {
             let Some(start) = line.find(needle) else {
                 continue;
             };
-            let rest = &line[start + needle.len()..];
+            let rest = line.get(start + needle.len()..).unwrap_or("");
             let rest = rest.trim_start();
             let end = rest
                 .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
                 .unwrap_or(rest.len());
-            let literal = &rest[..end];
+            let literal = rest.get(..end).unwrap_or("");
             if !literal.is_empty() {
                 literals.push(literal);
             }

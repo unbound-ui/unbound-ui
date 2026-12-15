@@ -362,6 +362,10 @@ fn is_passthrough_defs_tag(tag: &str) -> bool {
 }
 
 /// 解析单个 XML 开始/自闭合标签中的属性列表，返回 `(name, quote, raw_value)`。
+#[expect(
+    clippy::string_slice,
+    reason = "XML attribute parser only slices at verified ASCII whitespace, '=', '/', and quote byte offsets"
+)]
 fn parse_xml_attributes(attr_str: &str) -> Vec<(&str, char, &str)> {
     let mut attrs = Vec::new();
     let bytes = attr_str.as_bytes();
@@ -459,6 +463,10 @@ fn paint_matches_slot(paint: PaintKind, target: SemanticSlot) -> bool {
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "SVG semantic layer splitter only slices at verified ASCII tag/comment delimiters ('<', '>', '/')"
+)]
 fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
     let mut out = String::with_capacity(svg.len() + 64);
     let mut stack: Vec<InheritedPaint> = Vec::new();

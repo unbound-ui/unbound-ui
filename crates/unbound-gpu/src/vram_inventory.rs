@@ -437,7 +437,7 @@ fn normalize_vram_format_token(fmt: &str) -> &str {
     let token = fmt.split_whitespace().next().unwrap_or("");
     let bytes = token.as_bytes();
     if bytes.len() >= 10 && bytes[..10].eq_ignore_ascii_case(b"VK_FORMAT_") {
-        &token[10..]
+        token.get(10..).unwrap_or(token)
     } else {
         token
     }

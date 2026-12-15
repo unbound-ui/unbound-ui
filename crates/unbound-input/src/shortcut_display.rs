@@ -733,13 +733,13 @@ fn split_sequence_steps(branch: &str) -> Result<Vec<&str>, ShortcutParseError> {
             // 若逗号紧跟在 `+` 之后（如 `Ctrl+,`），且后面没有更多非空白字符或后续紧接结束，
             // 则视为逗号主键而非连击分隔符。
             let preceded_by_plus = i > 0 && bytes[..i].ends_with(b"+");
-            let rest_empty = branch[i + 1..].trim().is_empty();
+            let rest_empty = branch.get(i + 1..).unwrap_or("").trim().is_empty();
             if preceded_by_plus && rest_empty {
                 i += 1;
                 continue;
             }
             if !preceded_by_plus {
-                let piece = branch[start..i].trim();
+                let piece = branch.get(start..i).unwrap_or("").trim();
                 if piece.is_empty() {
                     return Err(ShortcutParseError::EmptyStep);
                 }
@@ -749,7 +749,7 @@ fn split_sequence_steps(branch: &str) -> Result<Vec<&str>, ShortcutParseError> {
         }
         i += 1;
     }
-    let tail = branch[start..].trim();
+    let tail = branch.get(start..).unwrap_or("").trim();
     if tail.is_empty() {
         return Err(ShortcutParseError::EmptyStep);
     }
@@ -775,13 +775,13 @@ fn parse_step_tokens(step: &str) -> Result<Vec<KeyCapTokenIr>, ShortcutParseErro
             raw_tokens.push("+");
             break;
         }
-        if let Some(pos) = rest.find('+') {
-            let head = rest[..pos].trim();
+        if let Some((raw_head, raw_tail)) = rest.split_once('+') {
+            let head = raw_head.trim();
             if head.is_empty() {
                 return Err(ShortcutParseError::EmptyToken);
             }
             raw_tokens.push(head);
-            rest = rest[pos + 1..].trim_start();
+            rest = raw_tail.trim_start();
             if rest.is_empty() {
                 return Err(ShortcutParseError::EmptyToken);
             }
