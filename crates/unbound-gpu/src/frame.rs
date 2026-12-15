@@ -370,6 +370,18 @@ impl DepthAttachment {
     }
 }
 
+/// 判定透明预乘合成窗口是否需要启用条件化 sRGB-Premul Resolve Pass。
+///
+/// 仅当 `clear_alpha < 1.0` 且 `composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`；
+/// 不透明窗口与不支持 `PRE_MULTIPLIED` 的平台自动绕过，保持零额外开销。
+#[must_use]
+pub fn should_enable_srgb_premul_resolve(
+    clear_alpha: f32,
+    composite_alpha: crate::swapchain::CompositeAlphaMode,
+) -> bool {
+    clear_alpha < 1.0 && composite_alpha == crate::swapchain::CompositeAlphaMode::PreMultiplied
+}
+
 /// 渲染器执行单个图层 Pass 所需的全部输入数据。
 #[derive(Debug)]
 pub struct SceneUpload<'a> {
@@ -846,6 +858,8 @@ pub struct Renderer {
     external_blit_target: Option<(vk::Image, u32, u32)>,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
+    /// 借用颜色附件的透明合成模式（仅 `PreMultiplied` 且 `clear_alpha < 1.0` 时启用 Resolve Pass）。
+    external_composite_alpha: crate::swapchain::CompositeAlphaMode,
     /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
     ///
     /// 直接以 `COLOR_ATTACHMENT_OPTIMAL` 呈现会触发 `VUID-VkPresentInfoKHR-pImageIndices-01430`；
@@ -1391,6 +1405,7 @@ impl Renderer {
             external_alpha_erase: false,
             external_blit_target: None,
             external_color_format: COLOR_FORMAT,
+            external_composite_alpha: crate::swapchain::CompositeAlphaMode::Opaque,
             external_present: false,
             external_ready: vk::Semaphore::null(),
             external_signal: vk::Semaphore::null(),
@@ -1927,6 +1942,16 @@ impl Renderer {
     #[must_use]
     pub const fn clear_alpha(&self) -> f32 {
         self.clear_alpha
+    }
+
+    /// 判定当前外接渲染目标是否启用条件化透明预乘 sRGB Resolve Pass。
+    ///
+    /// 仅当 `clear_alpha < 1.0` 且 `external_composite_alpha == CompositeAlphaMode::PreMultiplied`
+    /// 时返回 `true`，不透明窗口与不支持 `PRE_MULTIPLIED` 的平台自动零开销绕过。
+    #[must_use]
+    pub(crate) fn needs_srgb_premul_resolve(&self) -> bool {
+        self.external_color.is_some()
+            && should_enable_srgb_premul_resolve(self.clear_alpha, self.external_composite_alpha)
     }
 
     /// 按当前 alpha 从主题表面原色重算预乘清屏色。
@@ -2690,7 +2715,7 @@ impl Renderer {
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
-            backdrop_active: !scene.backdrops.is_empty(),
+            backdrop_active: !scene.backdrops.is_empty() || self.needs_srgb_premul_resolve(),
             custom_viewport_active: self.custom_viewport.has_active_passes(),
             canvas_layer_active: scene.canvas_primitive_count > 0,
             alpha_erase_active: self.external_alpha_erase,
@@ -3368,11 +3393,14 @@ impl Renderer {
         let inspect_needs_mirror = self.active_frame_capture_mode.captures_rt()
             && self.external_color.is_some()
             && !self.external_supports_transfer_src;
+        let needs_resolve = self.needs_srgb_premul_resolve();
+        let has_backdrops = !scene.backdrops.is_empty();
         self.backdrop_blur.begin_frame(
             &self.gpu,
             self.external_color,
             self.external_color_format,
-            !scene.backdrops.is_empty() || inspect_needs_mirror,
+            has_backdrops,
+            has_backdrops || inspect_needs_mirror || needs_resolve,
             self.frame_index,
             frames_in_flight,
         )?;
@@ -3617,44 +3645,73 @@ impl Renderer {
             self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
 
             if self.backdrop_blur.is_using_scratch() {
-                let blit_scope = self.begin_capture_scope(
-                    cmd,
-                    frame_slot,
-                    root_event_id,
-                    "PresentBlit".to_string(),
-                    crate::capture::PassEventKind::PresentBlit,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    0,
-                    0,
-                );
-                self.backdrop_blur.finish_frame_scratch_copy(
-                    &self.gpu,
-                    cmd,
-                    self.external_color,
-                    self.external_present,
-                );
-                self.end_capture_scope(cmd, frame_slot, blit_scope);
-                if !self.external_present
-                    && let (true, Some((image, _, _, _))) =
-                        (self.external_shader_read_only, self.external_color)
-                {
-                    let to_read = [image_barrier(
-                        image,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                        vk::AccessFlags2::SHADER_SAMPLED_READ,
-                        false,
-                    )];
-                    // SAFETY: 同上。
-                    unsafe {
-                        self.gpu.device.cmd_pipeline_barrier2(
-                            cmd,
-                            &vk::DependencyInfo::default().image_memory_barriers(&to_read),
-                        );
+                if self.needs_srgb_premul_resolve() {
+                    let resolve_pipe = self
+                        .pipelines
+                        .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
+                        .srgb_premul_resolve;
+                    let resolve_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        "SrgbPremulResolve".to_string(),
+                        crate::capture::PassEventKind::PresentBlit,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        0,
+                        0,
+                    );
+                    self.backdrop_blur.finish_frame_srgb_premul_resolve(
+                        &self.gpu,
+                        cmd,
+                        &mut self.pipelines,
+                        resolve_pipe,
+                        frame_slot,
+                        self.external_color,
+                        self.external_present,
+                        self.external_shader_read_only,
+                    )?;
+                    self.end_capture_scope(cmd, frame_slot, resolve_scope);
+                } else {
+                    let blit_scope = self.begin_capture_scope(
+                        cmd,
+                        frame_slot,
+                        root_event_id,
+                        "PresentBlit".to_string(),
+                        crate::capture::PassEventKind::PresentBlit,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::TRANSFER,
+                        0,
+                        0,
+                    );
+                    self.backdrop_blur.finish_frame_scratch_copy(
+                        &self.gpu,
+                        cmd,
+                        self.external_color,
+                        self.external_present,
+                    );
+                    self.end_capture_scope(cmd, frame_slot, blit_scope);
+                    if !self.external_present
+                        && let (true, Some((image, _, _, _))) =
+                            (self.external_shader_read_only, self.external_color)
+                    {
+                        let to_read = [image_barrier(
+                            image,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                            vk::AccessFlags2::SHADER_SAMPLED_READ,
+                            false,
+                        )];
+                        // SAFETY: 同上。
+                        unsafe {
+                            self.gpu.device.cmd_pipeline_barrier2(
+                                cmd,
+                                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                            );
+                        }
                     }
                 }
             } else if let (true, Some((image, _, _, _))) =
@@ -3685,7 +3742,10 @@ impl Renderer {
             return Ok(());
         }
 
-        let active_graphics = if self.external_alpha_erase || !scene.backdrops.is_empty() {
+        let active_graphics = if self.external_alpha_erase
+            || !scene.backdrops.is_empty()
+            || self.needs_srgb_premul_resolve()
+        {
             self.pipelines
                 .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
         } else {
@@ -4063,24 +4123,49 @@ impl Renderer {
         self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
 
         if self.backdrop_blur.is_using_scratch() {
-            let blit_scope = self.begin_capture_scope(
-                cmd,
-                frame_slot,
-                root_event_id,
-                "PresentBlit".to_string(),
-                crate::capture::PassEventKind::PresentBlit,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::TRANSFER,
-                0,
-                0,
-            );
-            self.backdrop_blur.finish_frame_scratch_copy(
-                &self.gpu,
-                cmd,
-                self.external_color,
-                self.external_present,
-            );
-            self.end_capture_scope(cmd, frame_slot, blit_scope);
+            if self.needs_srgb_premul_resolve() {
+                let resolve_scope = self.begin_capture_scope(
+                    cmd,
+                    frame_slot,
+                    root_event_id,
+                    "SrgbPremulResolve".to_string(),
+                    crate::capture::PassEventKind::PresentBlit,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    0,
+                    0,
+                );
+                self.backdrop_blur.finish_frame_srgb_premul_resolve(
+                    &self.gpu,
+                    cmd,
+                    &mut self.pipelines,
+                    active_graphics.srgb_premul_resolve,
+                    frame_slot,
+                    self.external_color,
+                    self.external_present,
+                    self.external_shader_read_only,
+                )?;
+                self.end_capture_scope(cmd, frame_slot, resolve_scope);
+            } else {
+                let blit_scope = self.begin_capture_scope(
+                    cmd,
+                    frame_slot,
+                    root_event_id,
+                    "PresentBlit".to_string(),
+                    crate::capture::PassEventKind::PresentBlit,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    0,
+                    0,
+                );
+                self.backdrop_blur.finish_frame_scratch_copy(
+                    &self.gpu,
+                    cmd,
+                    self.external_color,
+                    self.external_present,
+                );
+                self.end_capture_scope(cmd, frame_slot, blit_scope);
+            }
         } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
         {
             // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
@@ -7004,6 +7089,43 @@ impl Renderer {
         res
     }
 
+    /// 将单帧渲染到指定像素格式与合成模式的外部颜色附件（供跨格式离屏验证 Resolve Pass 使用）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "External color attachment entry requires image handles, format, composite alpha mode, and sync semaphore"
+    )]
+    pub fn render_to_view_with_format_and_composite_alpha(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        color_image: vk::Image,
+        color_view: vk::ImageView,
+        color_format: vk::Format,
+        width: u32,
+        height: u32,
+        image_available: vk::Semaphore,
+        composite_alpha: crate::swapchain::CompositeAlphaMode,
+    ) -> Result<FrameStats, GpuError> {
+        self.render_external_with_damage(
+            scene,
+            color_image,
+            color_view,
+            color_format,
+            width,
+            height,
+            image_available,
+            vk::Semaphore::null(),
+            false,
+            composite_alpha,
+            None,
+            false,
+            false,
+            vk::ImageLayout::UNDEFINED,
+        )
+    }
+
     pub fn render_into_swapchain(
         &mut self,
         scene: &SceneUpload<'_>,
@@ -7012,7 +7134,7 @@ impl Renderer {
         height: u32,
     ) -> Result<FrameStats, GpuError> {
         self.external_supports_transfer_src = acquired.supports_transfer_src;
-        let res = self.render_external(
+        let res = self.render_external_with_damage(
             scene,
             acquired.image,
             acquired.view,
@@ -7022,6 +7144,11 @@ impl Renderer {
             acquired.available,
             acquired.render_finished,
             true,
+            acquired.composite_alpha,
+            None,
+            false,
+            false,
+            vk::ImageLayout::UNDEFINED,
         );
         self.external_supports_transfer_src = true;
         res
@@ -7055,6 +7182,7 @@ impl Renderer {
             acquired.available,
             acquired.render_finished,
             true,
+            acquired.composite_alpha,
             damage,
             image_previously_rendered,
             wsi_preserves_contents,
@@ -7092,7 +7220,8 @@ impl Renderer {
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
-            backdrop_active: !scene.backdrops.is_empty(),
+            backdrop_active: !scene.backdrops.is_empty()
+                || should_enable_srgb_premul_resolve(self.clear_alpha, acquired.composite_alpha),
             custom_viewport_active: self.custom_viewport.has_active_passes(),
             canvas_layer_active: scene.canvas_primitive_count > 0,
             alpha_erase_active: self.external_alpha_erase,
@@ -7429,6 +7558,7 @@ impl Renderer {
             image_available,
             render_finished,
             present,
+            crate::swapchain::CompositeAlphaMode::Opaque,
             None,
             false,
             false,
@@ -7438,7 +7568,7 @@ impl Renderer {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Internal external-attachment render entry carries Vulkan handles, sync semaphores, and partial-redraw guard parameters"
+        reason = "Internal external-attachment render entry carries Vulkan handles, sync semaphores, composite alpha, and partial-redraw guard parameters"
     )]
     fn render_external_with_damage(
         &mut self,
@@ -7451,6 +7581,7 @@ impl Renderer {
         image_available: vk::Semaphore,
         render_finished: vk::Semaphore,
         present: bool,
+        composite_alpha: crate::swapchain::CompositeAlphaMode,
         damage: Option<crate::damage::DamageRect>,
         image_previously_rendered: bool,
         wsi_preserves_contents: bool,
@@ -7463,6 +7594,7 @@ impl Renderer {
         self.ensure_depth_size(width, height)?;
         self.external_color = Some((color_image, color_view, width, height));
         self.external_color_format = color_format;
+        self.external_composite_alpha = composite_alpha;
         self.external_ready = image_available;
         self.external_signal = render_finished;
         self.external_present = present;
@@ -7475,6 +7607,7 @@ impl Renderer {
         );
         self.external_color = None;
         self.external_color_format = COLOR_FORMAT;
+        self.external_composite_alpha = crate::swapchain::CompositeAlphaMode::Opaque;
         self.external_ready = vk::Semaphore::null();
         self.external_signal = vk::Semaphore::null();
         self.external_present = false;
@@ -8409,11 +8542,18 @@ impl Renderer {
                 } else {
                     target_layout
                 };
+                // 复用离屏中转附件时，前序帧末可能刚完成片元采样（Resolve）或传输拷贝，
+                // 以执行依赖隔开读写冲突（WAR）防止校验层报错。
+                let src_stage = if scratch_info.is_some() {
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER
+                } else {
+                    vk::PipelineStageFlags2::TOP_OF_PIPE
+                };
                 [image_barrier(
                     target_color,
                     old_layout,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    src_stage,
                     vk::AccessFlags2::NONE,
                     vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                     vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,

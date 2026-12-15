@@ -71,8 +71,8 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
     //    Rest > Hover > Pressed.
     let l_canvas = light.color(Token::SURFACE);
     let l_card_rest = composite_over(light.color(Token::CARD_BG), l_canvas);
-    let l_card_hover = composite_over(light.color(Token::HOVER), l_canvas);
-    let l_card_pressed = composite_over(light.color(Token::PRESSED), l_canvas);
+    let l_card_hover = composite_over(light.color(Token::CARD_BG_HOVER), l_canvas);
+    let l_card_pressed = composite_over(light.color(Token::CARD_BG_PRESSED), l_canvas);
     assert!(
         l_card_rest.luminance() > l_card_hover.luminance()
             && l_card_hover.luminance() > l_card_pressed.luminance(),
@@ -106,8 +106,8 @@ fn light_and_dark_neutral_and_accent_control_luminance_trajectories_match_spec()
     // 2. Dark mode: neutral card & neutral controls brighten on Hover and drop below Rest on Pressed.
     let d_canvas = dark.color(Token::SURFACE);
     let d_card_rest = composite_over(dark.color(Token::CARD_BG), d_canvas);
-    let d_card_hover = composite_over(dark.color(Token::HOVER), d_canvas);
-    let d_card_pressed = composite_over(dark.color(Token::PRESSED), d_canvas);
+    let d_card_hover = composite_over(dark.color(Token::CARD_BG_HOVER), d_canvas);
+    let d_card_pressed = composite_over(dark.color(Token::CARD_BG_PRESSED), d_canvas);
     assert!(
         d_card_hover.luminance() > d_card_rest.luminance()
             && d_card_pressed.luminance() < d_card_rest.luminance(),

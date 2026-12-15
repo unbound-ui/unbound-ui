@@ -1056,7 +1056,13 @@ fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
     state.background.fit = BackgroundFit::Fit;
     state.background.opacity = 0.8;
 
-    let config = super::view::SettingsViewConfig::default()
+    let default_config = super::view::SettingsViewConfig::default();
+    assert!(
+        !default_config.sticky_preview_card,
+        "SettingsViewConfig::default().sticky_preview_card must default to false"
+    );
+
+    let config = default_config
         .with_sticky_preview_card(true)
         .with_preview_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19)))
         .with_preview_blurred_backdrop_asset(Some(AssetId(23)));
@@ -1702,7 +1708,7 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         "4-card theme selector should wrap across rows on narrow viewports"
     );
 
-    // 4. Background 模块保留单张实时预览卡。
+    // 4. Background 模块在非吸顶模式下由滚动列首位统一渲染单张实时预览卡，并屏蔽子模块重复渲染。
     let mut rt_bg = AppRuntime::new(
         ThemeSelectorTestApp {
             module: BuiltinSettingsModule::Background,
@@ -1711,10 +1717,17 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         Vec2::new(1280.0, 900.0),
     );
     let _ = rt_bg.frame(0.0);
+    let unified_preview_key = mix_key(ROOT_KEY, 0xc017_a003);
     let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
     assert!(
-        rt_bg.widget_rect(mix_key(bg_mod_key, 0x0)).is_some(),
-        "Background module must retain its single live preview card"
+        rt_bg
+            .widget_rect(mix_key(unified_preview_key, 0x0))
+            .is_some(),
+        "Background module must render unified live preview card at scroll column lead"
+    );
+    assert!(
+        rt_bg.widget_rect(mix_key(bg_mod_key, 0x0)).is_none(),
+        "Background module must suppress duplicate inline preview card"
     );
 
     // 5. 吸顶预览区启用时依然保留单张预览卡。
@@ -6671,5 +6684,438 @@ fn outline_focus_card_renders_and_auto_expands_on_search_hit() {
     assert!(
         rt.widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY).is_some(),
         "focus visual policy selector must mount when outline_focus is auto-expanded"
+    );
+}
+
+#[test]
+fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
+    use super::NoopSettingsHooks;
+    use super::i18n::LocalizedText;
+    use super::module::SettingsModuleDescriptor;
+    use super::view::{SettingsViewConfig, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_icons::FluentIcon;
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x1833_4e20;
+
+    struct HeroLayoutApp {
+        registry: SettingsRegistry,
+        active_module: SettingsModuleId,
+        sticky_preview: bool,
+        show_reset_button: bool,
+    }
+
+    impl Application for HeroLayoutApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = self.active_module.clone();
+            (SettingsState::default(), vs, self.registry.clone())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_sticky_preview_card(self.sticky_preview)
+                .with_reset_button(self.show_reset_button);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let preview_row_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x0);
+    let preview_card_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1);
+    let header_key = mix_key(ROOT_KEY, 0x4ead_0001);
+    let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
+    let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
+    let app_first_card_key = mix_key(app_mod_key, 0x100);
+    let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
+    let bg_first_card_key = mix_key(bg_mod_key, 0x10);
+
+    // 1. 默认非吸顶模式：Appearance 单页预览卡位于滚动区主列首位，距首张设置卡 18px。
+    let mut rt_app = AppRuntime::new(
+        HeroLayoutApp {
+            registry: SettingsRegistry::with_default_modules(),
+            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            sticky_preview: SettingsViewConfig::default().sticky_preview_card,
+            show_reset_button: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_app.frame(0.0);
+    let host_rect = rt_app.widget_rect(host_key).expect("host rect");
+    let preview_rect = rt_app
+        .widget_rect(preview_card_key)
+        .expect("scrolling preview card must render on Appearance");
+    let first_card_rect = rt_app
+        .widget_rect(app_first_card_key)
+        .expect("first appearance card must render");
+    assert!(
+        preview_rect.origin.y >= host_rect.origin.y - 0.5,
+        "non-sticky preview card must sit inside ScrollView host: preview={preview_rect:?}, host={host_rect:?}"
+    );
+    let app_gap = first_card_rect.origin.y - (preview_rect.origin.y + preview_rect.size.y);
+    assert!(
+        (app_gap - 18.0).abs() < 1.0,
+        "scrolling preview to first Appearance card gap must be 18px, got {app_gap}"
+    );
+
+    // 2. 默认非吸顶模式：Background 单页统一渲染一次预览卡，距首张设置卡 18px，无重复内联预览卡。
+    let mut rt_bg = AppRuntime::new(
+        HeroLayoutApp {
+            registry: SettingsRegistry::with_default_modules(),
+            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
+            sticky_preview: false,
+            show_reset_button: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_bg.frame(0.0);
+    let bg_preview_rect = rt_bg
+        .widget_rect(preview_card_key)
+        .expect("scrolling preview card must render on Background");
+    let bg_first_card_rect = rt_bg
+        .widget_rect(bg_first_card_key)
+        .expect("first background card must render");
+    assert!(
+        rt_bg.widget_rect(mix_key(bg_mod_key, 0x0)).is_none(),
+        "Background module must not render duplicate inline preview card"
+    );
+    let bg_gap = bg_first_card_rect.origin.y - (bg_preview_rect.origin.y + bg_preview_rect.size.y);
+    assert!(
+        (bg_gap - 18.0).abs() < 1.0,
+        "scrolling preview to first Background card gap must be 18px, got {bg_gap}"
+    );
+
+    // 3. 复合模块 [Appearance, Background, Display] 在非吸顶模式下仅渲染一次预览卡（18px 距首卡），
+    //    且第 2/3 个内置子模块补齐 Win11 标准分节标题（32px + 标题高 + 8px = ~59px 跨节节奏）。
+    let mut composite_reg = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("general_appearance".to_owned());
+    composite_reg.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::Display,
+        ],
+        LocalizedText::new("General & Appearance"),
+        LocalizedText::new("Combined appearance, background and display settings"),
+        FluentIcon::Palette,
+    ));
+    let mut rt_comp = AppRuntime::new(
+        HeroLayoutApp {
+            registry: composite_reg,
+            active_module: composite_id,
+            sticky_preview: false,
+            show_reset_button: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_comp.frame(0.0);
+    let comp_preview = rt_comp
+        .widget_rect(preview_card_key)
+        .expect("composite page must render unified preview card");
+    let comp_first_card = rt_comp
+        .widget_rect(app_first_card_key)
+        .expect("composite page must render first Appearance card");
+    assert!(
+        rt_comp.widget_rect(mix_key(bg_mod_key, 0x0)).is_none(),
+        "composite page must suppress duplicate Background preview card"
+    );
+    let comp_preview_gap = comp_first_card.origin.y - (comp_preview.origin.y + comp_preview.size.y);
+    assert!(
+        (comp_preview_gap - 18.0).abs() < 1.0,
+        "composite preview to first card gap must be 18px, got {comp_preview_gap}"
+    );
+
+    // 验证 Background 与 Display 子模块分节标题存在，且跨节间距满足 32px + title_h + 8px。
+    let app_stack_rect = rt_comp
+        .widget_rect(mix_key(app_mod_key, 0x057a_c400))
+        .expect("Appearance card stack must exist");
+    let bg_sec_key = mix_key(ROOT_KEY, 0xc017_5ec0 ^ 1);
+    let bg_title_rect = rt_comp
+        .widget_rect(mix_key(bg_sec_key, 0x5ec7_0001))
+        .expect("Background section title must render in multi-builtin composite module");
+    let bg_card_rect = rt_comp
+        .widget_rect(bg_first_card_key)
+        .expect("Background first card must render");
+    let gap_prev_to_title =
+        bg_title_rect.origin.y - (app_stack_rect.origin.y + app_stack_rect.size.y);
+    let gap_title_to_card = bg_card_rect.origin.y - (bg_title_rect.origin.y + bg_title_rect.size.y);
+    let total_cross_section =
+        bg_card_rect.origin.y - (app_stack_rect.origin.y + app_stack_rect.size.y);
+    assert!(
+        (gap_prev_to_title - 32.0).abs() < 1.0,
+        "cross-section gap from previous card to next section title must be 32px, got {gap_prev_to_title}"
+    );
+    assert!(
+        (gap_title_to_card - 8.0).abs() < 1.0,
+        "section title to first card gap must be 8px, got {gap_title_to_card}"
+    );
+    assert!(
+        (56.0..=64.0).contains(&total_cross_section),
+        "cross-section card-to-card rhythm must match Win11 ~59px (32 + title + 8), got {total_cross_section}"
+    );
+    let display_sec_key = mix_key(ROOT_KEY, 0xc017_5ec0 ^ 2);
+    assert!(
+        rt_comp
+            .widget_rect(mix_key(display_sec_key, 0x5ec7_0001))
+            .is_some(),
+        "Display section title must render in multi-builtin composite module"
+    );
+
+    // 4. 显式开启 sticky_preview_card: true 时，标题到预览卡间距严格为 19px 且位于滚动区外上方。
+    let mut rt_sticky = AppRuntime::new(
+        HeroLayoutApp {
+            registry: SettingsRegistry::with_default_modules(),
+            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            sticky_preview: true,
+            show_reset_button: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_sticky.frame(0.0);
+    let sticky_header_rect = rt_sticky
+        .widget_rect(header_key)
+        .expect("module header rect");
+    let sticky_preview_row_rect = rt_sticky
+        .widget_rect(preview_row_key)
+        .expect("sticky preview row rect");
+    let sticky_host_rect = rt_sticky.widget_rect(host_key).expect("sticky host rect");
+    assert!(
+        sticky_preview_row_rect.origin.y + sticky_preview_row_rect.size.y
+            <= sticky_host_rect.origin.y + 0.5,
+        "sticky preview must sit above ScrollView host"
+    );
+    let title_to_preview = sticky_preview_row_rect.origin.y
+        - (sticky_header_rect.origin.y + sticky_header_rect.size.y);
+    assert!(
+        (title_to_preview - 19.0).abs() < 1.0,
+        "sticky header title to preview card gap must be 19px, got {title_to_preview}"
+    );
+}
+
+#[test]
+fn appearance_and_network_cards_stack_with_win11_3px_gap() {
+    use super::NoopSettingsHooks;
+    use super::view::{SettingsViewConfig, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x1833_39a9;
+
+    struct StackSpacingApp {
+        module: BuiltinSettingsModule,
+    }
+
+    impl Application for StackSpacingApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = SettingsModuleId::Builtin(self.module);
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 外观模块 6 张核心设置卡均位于 settings_card_stack 内且相邻外框间距严格为 3px。
+    let mut rt_app = AppRuntime::new(
+        StackSpacingApp {
+            module: BuiltinSettingsModule::Appearance,
+        },
+        Vec2::new(1280.0, 1400.0),
+    );
+    let _ = rt_app.frame(0.0);
+    let app_stack_key = mix_key(mix_key(ROOT_KEY, 0xa99e_a200), 0x057a_c400);
+    let app_stack_id = rt_app
+        .world()
+        .find_key(app_stack_key)
+        .expect("Appearance settings_card_stack must exist");
+    let app_children: Vec<_> = rt_app.world().children(app_stack_id).collect();
+    assert_eq!(
+        app_children.len(),
+        6,
+        "Appearance settings_card_stack must contain all 6 core cards"
+    );
+    for pair in app_children.windows(2) {
+        let prev = rt_app.world().get(pair[0]).unwrap().world_rect;
+        let next = rt_app.world().get(pair[1]).unwrap().world_rect;
+        let gap = next.origin.y - (prev.origin.y + prev.size.y);
+        assert!(
+            (gap - 3.0).abs() < 0.5,
+            "adjacent Appearance cards must have 3px outer frame gap, got {gap}"
+        );
+    }
+
+    // 2. 网络模块同节 3 块核心卡片均位于 settings_card_stack 内且相邻外框间距严格为 3px。
+    let mut rt_net = AppRuntime::new(
+        StackSpacingApp {
+            module: BuiltinSettingsModule::Network,
+        },
+        Vec2::new(1280.0, 1400.0),
+    );
+    let _ = rt_net.frame(0.0);
+    let net_stack_key = mix_key(mix_key(ROOT_KEY, 0x0e70_0100), 0x057a_c401);
+    let net_stack_id = rt_net
+        .world()
+        .find_key(net_stack_key)
+        .expect("Network settings_card_stack must exist");
+    let net_children: Vec<_> = rt_net.world().children(net_stack_id).collect();
+    assert_eq!(
+        net_children.len(),
+        3,
+        "Network settings_card_stack must contain all 3 core card blocks"
+    );
+    for pair in net_children.windows(2) {
+        let prev = rt_net.world().get(pair[0]).unwrap().world_rect;
+        let next = rt_net.world().get(pair[1]).unwrap().world_rect;
+        let gap = next.origin.y - (prev.origin.y + prev.size.y);
+        assert!(
+            (gap - 3.0).abs() < 0.5,
+            "adjacent Network cards must have 3px outer frame gap, got {gap}"
+        );
+    }
+}
+
+#[test]
+fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
+    use super::NoopSettingsHooks;
+    use super::view::{SettingsSearchResultMode, SettingsViewConfig, render_settings_view};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x1833_b077;
+
+    struct BottomInsetApp {
+        search_query: String,
+    }
+
+    impl Application for BottomInsetApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+            vs.search_query = self.search_query.clone();
+            (
+                SettingsState::default(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+                .with_reset_button(false);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 普通设置页（Appearance）：滚至 max_offset 时末卡底边距视口底边保留完整 32px 留白。
+    let mut rt_settings = AppRuntime::new(
+        BottomInsetApp {
+            search_query: String::new(),
+        },
+        Vec2::new(1280.0, 480.0),
+    );
+    let _ = rt_settings.frame(0.0);
+    let scroll_key = rt_settings.state().1.content_scroll.id;
+    let scroll_id = rt_settings
+        .world()
+        .find_key(scroll_key)
+        .expect("settings content scroll_node must exist");
+    let content_key = scroll_key
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(17);
+    let content_id = rt_settings
+        .world()
+        .find_key(content_key)
+        .expect("settings content_node must exist");
+    let scroll_rect = rt_settings.world().get(scroll_id).unwrap().world_rect;
+    let content_rect = rt_settings.world().get(content_id).unwrap().world_rect;
+    let body_col_rect = rt_settings
+        .widget_rect(mix_key(ROOT_KEY, 0xc017_c010))
+        .expect("settings readable column must exist");
+    let max_offset = (content_rect.size.y - scroll_rect.size.y).max(0.0);
+    assert!(
+        max_offset > 0.0,
+        "Appearance page at 480px viewport must be scrollable"
+    );
+    let visual_bottom = body_col_rect.origin.y + body_col_rect.size.y - max_offset;
+    let bottom_inset = (scroll_rect.origin.y + scroll_rect.size.y) - visual_bottom;
+    assert!(
+        (bottom_inset - 32.0).abs() < 1.0,
+        "settings page at max_offset must preserve 32px bottom inset with zero clipping, got {bottom_inset}"
+    );
+
+    // 2. 全页搜索结果页：滚至 max_offset 时末卡底边同样保留完整 32px 留白且零反裁切。
+    let mut rt_search = AppRuntime::new(
+        BottomInsetApp {
+            search_query: "a".to_owned(),
+        },
+        Vec2::new(1280.0, 360.0),
+    );
+    let _ = rt_search.frame(0.0);
+    let search_scroll_key = rt_search.state().1.search_results_scroll.id;
+    let search_scroll_id = rt_search
+        .world()
+        .find_key(search_scroll_key)
+        .expect("search results scroll_node must exist");
+    let search_content_key = search_scroll_key
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(17);
+    let search_content_id = rt_search
+        .world()
+        .find_key(search_content_key)
+        .expect("search results content_node must exist");
+    let s_scroll_rect = rt_search.world().get(search_scroll_id).unwrap().world_rect;
+    let s_content_rect = rt_search.world().get(search_content_id).unwrap().world_rect;
+    let s_col_rect = rt_search
+        .widget_rect(mix_key(ROOT_KEY, 0x5ea2_c002))
+        .expect("search results readable column must exist");
+    let s_max_offset = (s_content_rect.size.y - s_scroll_rect.size.y).max(0.0);
+    assert!(
+        s_max_offset > 0.0,
+        "full-page search results at 360px viewport must be scrollable"
+    );
+    let s_visual_bottom = s_col_rect.origin.y + s_col_rect.size.y - s_max_offset;
+    let s_bottom_inset = (s_scroll_rect.origin.y + s_scroll_rect.size.y) - s_visual_bottom;
+    assert!(
+        (s_bottom_inset - 32.0).abs() < 1.0,
+        "full-page search results at max_offset must preserve 32px bottom inset, got {s_bottom_inset}"
     );
 }

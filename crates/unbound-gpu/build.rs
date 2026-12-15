@@ -34,6 +34,7 @@ const SHADERS: &[&str] = &[
     "exploded_uber.frag",
     "cull_exploded.comp",
     "indirect_single.comp",
+    "srgb_premul_resolve.frag",
 ];
 
 /// 独立懒编译诊断视图使用的 4 个片元着色器（与常规 19 个着色器物理隔离）。

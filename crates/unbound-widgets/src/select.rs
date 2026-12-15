@@ -583,11 +583,10 @@ pub fn emit_select_with_glyphs(
             radii,
             Token::NONE,
             // `ControlStrokeColorDefault`：6% 薄纱，暗色下几乎不可见。
-            // 用 `OUTLINE` 会把下拉框描成一道明显的黑边，与 Win11 不符；
-            // 聚焦/展开时换成 `FocusStrokeColorOuter`（强描边）。
+            // 鼠标点击展开态保持柔和 `CONTROL_STROKE`，仅键盘 `focus_visible` 显示强焦点描边。
             if control.disabled {
                 Token::CONTROL_DISABLED_BORDER
-            } else if control.focused || state.open {
+            } else if control.focus_visible {
                 Token::OUTLINE_STRONG
             } else {
                 Token::CONTROL_STROKE
@@ -603,7 +602,7 @@ pub fn emit_select_with_glyphs(
     // `ControlStrokeColorSecondary`，常态下比顶边深一档。聚焦/展开/禁用时
     // 边框已换成各自的高对比色，用透明令牌占位以保持图元数量恒定。
     // 该图元置于末尾，但不影响绘制顺序——它属于 `Border` 子元素层。
-    let accent = if control.disabled || control.focused || state.open {
+    let accent = if control.disabled || control.focus_visible {
         Token::NONE
     } else {
         Token::CONTROL_STROKE_SECONDARY
@@ -882,5 +881,49 @@ mod tests {
         assert_eq!(p_left.p2, p_right.p0, "both legs meet at exact shared apex");
         assert!((p_left.p0[0] + p_right.p2[0] - curves[0].size[0]).abs() < 1e-4);
         assert!((p_left.p0[1] - p_right.p2[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mouse_open_keeps_control_stroke_and_only_keyboard_focus_visible_uses_outline_strong() {
+        let d = SelectDesc::new(
+            Rect::new(0.0, 0.0, 200.0, 32.0),
+            vec!["Acrylic".into(), "Solid".into()],
+        );
+        let mut open_state = SelectState::new();
+        open_state.open();
+
+        // 鼠标点击展开态（focused=true, focus_visible=false, open=true）保持柔和 CONTROL_STROKE。
+        let mouse_open = emit_select(
+            1,
+            &d,
+            &open_state,
+            ControlState {
+                focused: true,
+                focus_visible: false,
+                ..ControlState::default()
+            },
+        );
+        assert_eq!(
+            mouse_open.primitives[1].border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert!(mouse_open.focus_visual.is_none());
+
+        // 键盘焦点可见态（focus_visible=true）才切换强描边与焦点环。
+        let kb_focused = emit_select(
+            1,
+            &d,
+            &SelectState::new(),
+            ControlState {
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+        );
+        assert_eq!(
+            kb_focused.primitives[1].border_token_or_tex,
+            u32::from(Token::OUTLINE_STRONG.raw())
+        );
+        assert!(kb_focused.focus_visual.is_some());
     }
 }

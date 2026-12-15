@@ -259,6 +259,9 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
+    /// `GpuClipNode` 圆角槽位无操作哨兵矩形（与片元着色器 `half_size >= 1.0e8` 短路约定一致）。
+    const NOOP_ROUNDED_CLIP: [f32; 4] = [0.0, 0.0, 1.0e9, 1.0e9];
+
     fn apply_corner_to_clip_node(&self, clip: &mut GpuClipNode) {
         if clip.is_corner_exempt() {
             return;
@@ -267,10 +270,16 @@ impl<'a> UiCanvas<'a> {
         if clip.radii_0 != [0; 4] {
             let r0 = f16::unpack_radii(clip.radii_0);
             clip.radii_0 = f16::pack_radii(self.corner_context.apply_to_radii(r0, false));
+            if clip.radii_0 == [0; 4] {
+                clip.rounded_clip_0 = Self::NOOP_ROUNDED_CLIP;
+            }
         }
         if clip.radii_1 != [0; 4] {
             let r1 = f16::unpack_radii(clip.radii_1);
             clip.radii_1 = f16::pack_radii(self.corner_context.apply_to_radii(r1, false));
+            if clip.radii_1 == [0; 4] {
+                clip.rounded_clip_1 = Self::NOOP_ROUNDED_CLIP;
+            }
         }
         clip.set_corner_n_pair(effective_n, effective_n);
     }
@@ -322,21 +331,26 @@ impl<'a> UiCanvas<'a> {
     /// 压入带显式超椭圆指数 `corner_n` 的圆角裁剪矩形（供 Showcase 对比实验等显式覆写）。
     pub fn push_rounded_clip_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32) {
         let idx = self.clips.len() as u32;
-        let half_w = (rect.size.x * 0.5).max(0.0);
-        let half_h = (rect.size.y * 0.5).max(0.0);
         let mut node = GpuClipNode::from_aabb([
             rect.origin.x,
             rect.origin.y,
             rect.origin.x + rect.size.x,
             rect.origin.y + rect.size.y,
         ]);
-        node.rounded_clip_0 = [
-            rect.origin.x + half_w,
-            rect.origin.y + half_h,
-            half_w,
-            half_h,
-        ];
-        node.radii_0 = f16::pack_radii([radius.max(0.0); 4]);
+        if radius > 0.0 {
+            let packed = f16::pack_radii([radius; 4]);
+            if packed != [0; 4] {
+                let half_w = (rect.size.x * 0.5).max(0.0);
+                let half_h = (rect.size.y * 0.5).max(0.0);
+                node.rounded_clip_0 = [
+                    rect.origin.x + half_w,
+                    rect.origin.y + half_h,
+                    half_w,
+                    half_h,
+                ];
+                node.radii_0 = packed;
+            }
+        }
         node.set_corner_n_pair(corner_n, corner_n);
         node.set_corner_exempt(true);
         self.clips.push(node);
@@ -1498,5 +1512,113 @@ mod animation_keepalive_tests {
         c4.loading_placeholder(rect, LoadingPlaceholder::new(Rect::ZERO), &policy, &gate);
         assert!(c4.animation_requested());
         assert!(!c4.primitives.is_empty());
+    }
+
+    #[test]
+    fn canvas_apply_corner_to_clip_node_resets_rounded_clip_to_sentinel_when_zeroed() {
+        use super::{CornerContext, GpuClipNode, f16};
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let zero_modes = [
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+            CornerContext::new(CornerSettings {
+                radius_scale: CornerRadiusScale::None,
+                ..CornerSettings::default()
+            }),
+        ];
+
+        for corner in zero_modes {
+            let canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(corner);
+            let mut clip = GpuClipNode::from_aabb([10.0, 20.0, 210.0, 140.0]);
+            clip.rounded_clip_0 = [110.0, 80.0, 100.0, 60.0];
+            clip.radii_0 = f16::pack_radii([6.0; 4]);
+            clip.rounded_clip_1 = [110.0, 80.0, 80.0, 40.0];
+            clip.radii_1 = f16::pack_radii([4.0; 4]);
+
+            canvas.apply_corner_to_clip_node(&mut clip);
+            assert_eq!(clip.radii_0, [0; 4]);
+            assert_eq!(clip.radii_1, [0; 4]);
+            assert_eq!(clip.rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+            assert_eq!(clip.rounded_clip_1, UiCanvas::NOOP_ROUNDED_CLIP);
+        }
+    }
+
+    #[test]
+    fn canvas_push_rounded_clip_keeps_sentinel_when_radius_non_positive_or_sharp() {
+        use super::CornerContext;
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(12.0, 24.0, 200.0, 80.0);
+
+        // 1. 直接传入 radius <= 0.0 时不写入有限 rounded_clip_0，保持哨兵。
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        canvas.push_rounded_clip_with_corner_n(rect, 0.0, 2.0);
+        canvas.push_rounded_clip_with_corner_n(rect, -4.0, 2.0);
+        canvas.push_rounded_clip_with_corner_n(rect, 8.0, 2.0);
+        assert_eq!(canvas.clips[0].radii_0, [0; 4]);
+        assert_eq!(canvas.clips[0].rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+        assert_eq!(canvas.clips[1].radii_0, [0; 4]);
+        assert_eq!(canvas.clips[1].rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+        assert_ne!(canvas.clips[2].radii_0, [0; 4]);
+        assert_eq!(canvas.clips[2].rounded_clip_0, [112.0, 64.0, 100.0, 40.0]);
+
+        // 2. 在 CornerPreset::Sharp 与 CornerRadiusScale::None 下通过 push_rounded_clip 压栈同样保持哨兵。
+        let zero_modes = [
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+            CornerContext::new(CornerSettings {
+                radius_scale: CornerRadiusScale::None,
+                ..CornerSettings::default()
+            }),
+        ];
+        for corner in zero_modes {
+            let mut sharp_canvas =
+                UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(corner);
+            sharp_canvas.push_rounded_clip(rect, 8.0);
+            assert_eq!(sharp_canvas.clips[0].radii_0, [0; 4]);
+            assert_eq!(
+                sharp_canvas.clips[0].rounded_clip_0,
+                UiCanvas::NOOP_ROUNDED_CLIP
+            );
+        }
+    }
+
+    #[test]
+    fn canvas_push_rounded_clip_handles_f16_underflow_and_preserves_8px_in_css_round() {
+        use super::{CornerContext, f16};
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(16.0, 32.0, 240.0, 96.0);
+
+        // 1. 极小正值（1e-9）经 f16 打包下溢归零时，必须维持 NOOP_ROUNDED_CLIP 哨兵。
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        canvas.push_rounded_clip_with_corner_n(rect, 1.0e-9, 2.0);
+        assert_eq!(canvas.clips[0].radii_0, [0; 4]);
+        assert_eq!(canvas.clips[0].rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+
+        // 2. 标准 CssRound 模式下 8px 非零圆角保留有限裁剪矩形与精确半径。
+        let mut round_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::CssRound,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+        );
+        round_canvas.push_rounded_clip(rect, 8.0);
+        assert_eq!(round_canvas.clips[0].radii_0, f16::pack_radii([8.0; 4]));
+        assert_eq!(round_canvas.clips[0].rounded_clip_0, rect.to_center_half());
     }
 }

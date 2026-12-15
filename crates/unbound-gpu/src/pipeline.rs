@@ -327,6 +327,8 @@ pub struct GraphicsPipelineSet {
     pub backdrop_erase: vk::Pipeline,
     /// 后景合成 Pass 2：按 `ONE / ONE` 叠加预乘模糊与亚克力输出。
     pub backdrop: vk::Pipeline,
+    /// 透明预乘合成窗口最终 sRGB-Premul Resolve 全屏管线（仅 `clear_alpha < 1.0 && PreMultiplied` 时启用）。
+    pub srgb_premul_resolve: vk::Pipeline,
 }
 
 /// 按颜色附件格式懒缓存图形管线变体的纯逻辑容器。
@@ -416,6 +418,7 @@ struct Tier1GraphicsPipelines {
     uber_alpha_erase: vk::Pipeline,
     backdrop_erase: vk::Pipeline,
     backdrop: vk::Pipeline,
+    srgb_premul_resolve: vk::Pipeline,
 }
 
 /// 供按格式懒构建图形管线变体复用的 6 个图形着色器模块。
@@ -427,6 +430,7 @@ struct GraphicsShaderModules {
     opaque_core_frag: vk::ShaderModule,
     backdrop_vert: vk::ShaderModule,
     backdrop_frag: vk::ShaderModule,
+    srgb_premul_resolve_frag: vk::ShaderModule,
 }
 
 struct Tier1Slot<T> {
@@ -649,6 +653,7 @@ impl Tier1PipelineRegistry {
                 uber_alpha_erase: vk::Pipeline::null(),
                 backdrop_erase: vk::Pipeline::null(),
                 backdrop: vk::Pipeline::null(),
+                srgb_premul_resolve: vk::Pipeline::null(),
             });
         }
         if let Some(&cached) = guard.by_format.get(&format) {
@@ -721,6 +726,7 @@ impl Tier1PipelineRegistry {
                     set.uber_alpha_erase,
                     set.backdrop_erase,
                     set.backdrop,
+                    set.srgb_premul_resolve,
                 ] {
                     if pipe != vk::Pipeline::null() {
                         device.destroy_pipeline(pipe, None);
@@ -793,6 +799,8 @@ pub struct Pipelines {
     pub backdrop_erase: vk::Pipeline,
     /// 全屏背景虚化 Pass 2 预乘合成图形管线（`ONE / ONE`）。
     pub backdrop: vk::Pipeline,
+    /// 透明预乘合成窗口最终 sRGB-Premul Resolve 全屏图形管线。
+    pub srgb_premul_resolve: vk::Pipeline,
     /// 视频 YUV/HDR 转 RGBA8 计算着色器的描述符集布局（3 个采样平面 + 1 个输出存储图像）。
     pub video_set_layout: vk::DescriptorSetLayout,
     /// 视频转换计算管线布局（携带 32 字节 [`crate::video::VideoConvertPush`]）。
@@ -970,6 +978,7 @@ impl Pipelines {
             opaque_core_frag: shader_module(gpu, shader::opaque_core_frag())?,
             backdrop_vert: shader_module(gpu, shader::backdrop_vert())?,
             backdrop_frag: shader_module(gpu, shader::backdrop_frag())?,
+            srgb_premul_resolve_frag: shader_module(gpu, shader::srgb_premul_resolve_frag())?,
         };
 
         // Tier 0 计算管线：单次批量编译首帧必需的 6 条 2D 驱动管线（`MtsdfPack` 延后至 Tier 1）。
@@ -1116,6 +1125,7 @@ impl Pipelines {
         let uber_alpha_erase = vk::Pipeline::null();
         let backdrop_erase = vk::Pipeline::null();
         let backdrop = vk::Pipeline::null();
+        let srgb_premul_resolve = vk::Pipeline::null();
         let blur_down = vk::Pipeline::null();
         let blur_up = vk::Pipeline::null();
         let backdrop_blur_down = vk::Pipeline::null();
@@ -1252,6 +1262,7 @@ impl Pipelines {
             backdrop_blur_up,
             backdrop_erase,
             backdrop,
+            srgb_premul_resolve,
             video_set_layout,
             video_layout,
             video_convert,
@@ -1625,6 +1636,33 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&writes, &[]);
     }
 
+    /// 仅更新模糊描述符集的 binding 0 采样器图像，供全屏只读片元 Pass（如 sRGB-Premul Resolve）使用。
+    ///
+    /// # Safety
+    /// 该描述符集当前不得被任何在飞帧使用。
+    pub unsafe fn update_blur_source_only(
+        &self,
+        gpu: &Gpu,
+        frame_slot: usize,
+        index: usize,
+        source_view: vk::ImageView,
+        source_layout: vk::ImageLayout,
+    ) {
+        let source = vk::DescriptorImageInfo::default()
+            .sampler(self.sampler_nearest)
+            .image_view(source_view)
+            .image_layout(source_layout);
+        let slot = frame_slot % self.blur_sets.len().max(1);
+        let set = self.blur_sets[slot][index];
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(core::slice::from_ref(&source));
+        gpu.device
+            .update_descriptor_sets(core::slice::from_ref(&write), &[]);
+    }
+
     /// 按需懒编译 4 条模糊计算管线（`blur_down`、`blur_up`、`backdrop_blur_down`、`backdrop_blur_up`）
     /// 并同步更新对应公开字段句柄。
     ///
@@ -1691,6 +1729,7 @@ impl Pipelines {
             opaque_core: tier0.opaque_core,
             backdrop_erase: tier1.map_or(vk::Pipeline::null(), |t| t.backdrop_erase),
             backdrop: tier1.map_or(vk::Pipeline::null(), |t| t.backdrop),
+            srgb_premul_resolve: tier1.map_or(vk::Pipeline::null(), |t| t.srgb_premul_resolve),
         })
     }
 
@@ -1709,11 +1748,13 @@ impl Pipelines {
         set.uber_alpha_erase = tier1.uber_alpha_erase;
         set.backdrop_erase = tier1.backdrop_erase;
         set.backdrop = tier1.backdrop;
+        set.srgb_premul_resolve = tier1.srgb_premul_resolve;
         if format == self.format_cache.default_format() {
             self.uber_additive = tier1.uber_additive;
             self.uber_alpha_erase = tier1.uber_alpha_erase;
             self.backdrop_erase = tier1.backdrop_erase;
             self.backdrop = tier1.backdrop;
+            self.srgb_premul_resolve = tier1.srgb_premul_resolve;
         }
         Ok(set)
     }
@@ -1982,6 +2023,7 @@ impl Pipelines {
         device.destroy_shader_module(self.graphics_shaders.opaque_core_frag, None);
         device.destroy_shader_module(self.graphics_shaders.backdrop_vert, None);
         device.destroy_shader_module(self.graphics_shaders.backdrop_frag, None);
+        device.destroy_shader_module(self.graphics_shaders.srgb_premul_resolve_frag, None);
         for &pool in &self.extra_blur_pools {
             device.destroy_descriptor_pool(pool, None);
         }
@@ -2280,6 +2322,8 @@ unsafe fn build_tier1_graphics_pipelines(
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
     let mut backdrop_composite_rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let mut srgb_premul_resolve_rendering =
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
 
     let additive_blends = [vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
@@ -2359,6 +2403,22 @@ unsafe fn build_tier1_graphics_pipelines(
             .name(c"main")
             .specialization_info(&composite_spec_info),
     ];
+    let resolve_blends = [vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(false)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let color_blend_resolve = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&resolve_blends);
+    let srgb_premul_resolve_stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(shaders.backdrop_vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(shaders.srgb_premul_resolve_frag)
+            .name(c"main"),
+    ];
 
     let pipelines = device
         .create_graphics_pipelines(
@@ -2412,6 +2472,18 @@ unsafe fn build_tier1_graphics_pipelines(
                     .dynamic_state(&dynamic)
                     .layout(blur_layout)
                     .push_next(&mut backdrop_composite_rendering),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&srgb_premul_resolve_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&tri_assembly)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&no_depth)
+                    .color_blend_state(&color_blend_resolve)
+                    .dynamic_state(&dynamic)
+                    .layout(blur_layout)
+                    .push_next(&mut srgb_premul_resolve_rendering),
             ],
             None,
         )
@@ -2422,6 +2494,7 @@ unsafe fn build_tier1_graphics_pipelines(
         uber_alpha_erase: pipelines[1],
         backdrop_erase: pipelines[2],
         backdrop: pipelines[3],
+        srgb_premul_resolve: pipelines[4],
     })
 }
 

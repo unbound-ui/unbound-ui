@@ -787,8 +787,8 @@ pub fn emit_settings_card(
     let (bg_token, border_token) = if desc.is_click_enabled && !disabled {
         match control.phase {
             PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
-            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER_HOVER),
-            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER_HOVER),
+            PointerPhase::Hovered => (Token::CARD_BG_HOVER, Token::CARD_BORDER_HOVER),
+            PointerPhase::Pressed => (Token::CARD_BG_PRESSED, Token::CARD_BORDER_HOVER),
         }
     } else {
         (Token::CARD_BG, Token::CARD_BORDER)
@@ -1233,6 +1233,25 @@ mod tests {
         // 悬停物理尺寸变化严格为 0×0px。
         assert_eq!(idle_bg.size, hovered_bg.size);
         assert_eq!(idle_bg.size, pressed_bg.size);
+
+        // 卡片悬停/按下底色使用专属 CARD_BG_HOVER / CARD_BG_PRESSED（绝不回退为纯黑 Token::HOVER）。
+        assert_eq!(
+            idle_bg.fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
+        assert_eq!(
+            hovered_bg.fill_token_or_uv,
+            u32::from(Token::CARD_BG_HOVER.raw())
+        );
+        assert_eq!(
+            pressed_bg.fill_token_or_uv,
+            u32::from(Token::CARD_BG_PRESSED.raw())
+        );
+        let light_pal = unbound_theme::win11::light();
+        assert!(
+            light_pal.color(Token::CARD_BG_HOVER).r > 0.85,
+            "light card hover must resolve to soft white veil, not black Token::HOVER"
+        );
 
         // 描边 Token：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
         assert_eq!(

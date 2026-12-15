@@ -501,6 +501,10 @@ impl Token {
     pub const FOCUS_RING_INNER: Self = Self(148);
     /// 设置卡片与折叠展开体内部 `1px` 清晰硬边分隔线颜色（Dark `#1D1D1D` / Light `#E5E5E5` / HighContrast 纯白）。
     pub const SETTINGS_CARD_DIVIDER: Self = Self(149);
+    /// 卡片悬停态表面底色（浅色对齐 WinUI 3 `CardBackgroundFillColorSecondary` 半透明柔白纱，深色保持提亮薄纱）。
+    pub const CARD_BG_HOVER: Self = Self(150);
+    /// 卡片按下态表面底色（浅色对齐 WinUI 3 `CardBackgroundFillColorTertiary` 半透明柔白纱，深色保持压暗薄纱）。
+    pub const CARD_BG_PRESSED: Self = Self(151);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -682,6 +686,8 @@ impl Token {
             Self::ICON_ACCENT_SOFT => Some("ICON_ACCENT_SOFT"),
             Self::FOCUS_RING_INNER => Some("FOCUS_RING_INNER"),
             Self::SETTINGS_CARD_DIVIDER => Some("SETTINGS_CARD_DIVIDER"),
+            Self::CARD_BG_HOVER => Some("CARD_BG_HOVER"),
+            Self::CARD_BG_PRESSED => Some("CARD_BG_PRESSED"),
             _ => None,
         }
     }
@@ -694,7 +700,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 147] = [
+pub const TOKENS: [Token; 149] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -842,6 +848,8 @@ pub const TOKENS: [Token; 147] = [
     Token::ICON_ACCENT_SOFT,
     Token::FOCUS_RING_INNER,
     Token::SETTINGS_CARD_DIVIDER,
+    Token::CARD_BG_HOVER,
+    Token::CARD_BG_PRESSED,
 ];
 
 /// 当前激活的主题。
@@ -906,15 +914,16 @@ impl Palette {
         &self.entries
     }
 
-    /// 按当前窗口是否处于透明 DWM（Mica/Tabbed）后景态返回校准后的调色板。
+    /// 按当前窗口是否处于透明 DWM（Mica/Tabbed）后景态返回校准后的调色板（ADR-0128）。
     ///
-    /// 仅在 `ThemeKind::Dark` 且 `transparent_backdrop == true` 时启用 `mica_veil` 校准，
-    /// 消除 `B8G8R8A8_SRGB` 透明交换链在 DWM 预乘合成中的二次提亮偏差。
+    /// 透明预乘合成窗口已由 GPU sRGB-Premul Resolve Pass 保证 DWM 在 sRGB 空间执行标准预乘合成：
+    /// 浅色调色板本身即采用真实 WinUI 3 sRGB alpha 语义；深色调色板在 `transparent_backdrop == true`
+    /// 时从不透明画布的线性反解 `veil` 映射回真实 WinUI 3 sRGB alpha，使深浅双主题透明云母语义归一。
     #[must_use]
     pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
         let mut calibrated = self.clone();
         if transparent_backdrop && calibrated.kind == ThemeKind::Dark {
-            crate::win11::apply_transparent_mica_dark_calibration(&mut calibrated.entries);
+            crate::win11::apply_transparent_mica_srgb_calibration(&mut calibrated.entries);
         }
         calibrated
     }
@@ -1051,6 +1060,11 @@ impl ThemeSet {
                 (Token::NAV_TEXT_MUTED, Color::from_srgb8(122, 128, 144, 255)),
                 (Token::SECONDARY, Color::from_srgb8(124, 106, 240, 255)),
                 (Token::CARD_BG, Color::from_srgb8(255, 255, 255, 255)),
+                (Token::CARD_BG_HOVER, Color::from_srgb8(246, 247, 250, 255)),
+                (
+                    Token::CARD_BG_PRESSED,
+                    Color::from_srgb8(238, 240, 246, 255),
+                ),
                 (Token::CARD_BORDER, Color::from_srgb8(228, 230, 238, 255)),
                 (Token::NAV_CONTENT_BG, Color::from_srgb8(250, 250, 250, 255)),
                 (
@@ -1161,20 +1175,20 @@ impl ThemeSet {
                 ),
                 (Token::INPUT_BG, Color::WHITE),
                 (Token::CONTROL_FILL, Color::WHITE),
-                (Token::CONTROL_STROKE, Color::from_srgb8(46, 49, 58, 255)),
+                (Token::CONTROL_STROKE, Color::from_srgb8(212, 216, 226, 255)),
                 (
                     Token::CONTROL_STROKE_SECONDARY,
-                    Color::from_srgb8(28, 30, 38, 255),
+                    Color::from_srgb8(192, 196, 208, 255),
                 ),
                 (
                     Token::CONTROL_STROKE_STRONG,
-                    Color::from_srgb8(20, 22, 28, 255),
+                    Color::from_srgb8(134, 138, 150, 255),
                 ),
                 (
                     Token::CONTROL_TRACK_STROKE,
                     Color::from_srgb8(138, 138, 138, 255),
                 ),
-                (Token::CONTROL_THUMB_ON, Color::BLACK),
+                (Token::CONTROL_THUMB_ON, Color::WHITE),
                 (Token::SWITCH_THUMB_OFF, Color::from_srgb8(0, 0, 0, 158)),
                 (
                     Token::CONTROL_ALT_FILL_SECONDARY,
@@ -1329,6 +1343,8 @@ impl ThemeSet {
                 (Token::NAV_TEXT_MUTED, Color::from_srgb8(142, 148, 164, 255)),
                 (Token::SECONDARY, Color::from_srgb8(160, 130, 255, 255)),
                 (Token::CARD_BG, Color::from_srgb8(26, 27, 33, 255)),
+                (Token::CARD_BG_HOVER, Color::from_srgb8(34, 36, 44, 255)),
+                (Token::CARD_BG_PRESSED, Color::from_srgb8(22, 23, 28, 255)),
                 (Token::CARD_BORDER, Color::from_srgb8(44, 47, 56, 255)),
                 (Token::NAV_CONTENT_BG, Color::from_srgb8(30, 31, 37, 255)),
                 (
@@ -1617,6 +1633,8 @@ impl ThemeSet {
             (Token::NAV_TEXT_MUTED, Color::from_srgb8(200, 200, 200, 255)),
             (Token::SECONDARY, Color::from_srgb8(200, 180, 255, 255)),
             (Token::CARD_BG, Color::BLACK),
+            (Token::CARD_BG_HOVER, Color::from_srgb8(36, 36, 36, 255)),
+            (Token::CARD_BG_PRESSED, Color::from_srgb8(56, 56, 56, 255)),
             (Token::CARD_BORDER, Color::WHITE),
             (Token::NAV_CONTENT_BG, Color::BLACK),
             (Token::NAV_CONTENT_STROKE, Color::WHITE),
@@ -2114,12 +2132,13 @@ impl AcrylicRecipe {
             AcrylicPreset::Solid => None,
             AcrylicPreset::Transient => {
                 if is_light {
+                    // 浅色瞬态浮层收敛亮度混合与饱和度，防止在浅色云母/卡片上被洗成纯白块（ADR-0127）。
                     Some(Self {
                         blur: 20.0,
                         tint_color: [rgb[0], rgb[1], rgb[2], 0.16],
-                        luminosity_opacity: 0.78,
+                        luminosity_opacity: 0.52,
                         noise_opacity: 0.014,
-                        saturation: 1.15,
+                        saturation: 1.05,
                     })
                 } else {
                     // 暗色瞬态浮层禁止对彩色底图增饱和（<= 1.0），并适度抬高灰度遮罩与色调不透明度，
@@ -2386,6 +2405,8 @@ mod tests {
             Token::CARD_BORDER_HOVER_BOTTOM.name(),
             Some("CARD_BORDER_HOVER_BOTTOM")
         );
+        assert_eq!(Token::CARD_BG_HOVER.name(), Some("CARD_BG_HOVER"));
+        assert_eq!(Token::CARD_BG_PRESSED.name(), Some("CARD_BG_PRESSED"));
 
         // 未分配的槽位 ID 必须返回 None。
         assert_eq!(Token::new(126).name(), None);
@@ -2410,6 +2431,11 @@ mod tests {
             AcrylicRecipe::resolve(ThemeKind::Light, AcrylicPreset::Transient, light_tint, true)
                 .expect("light transient acrylic must resolve");
         assert!(light.tint_color[0] > 0.9);
+        assert!((light.luminosity_opacity - 0.52).abs() < 1e-6);
+        assert!((light.saturation - 1.05).abs() < 1e-6);
+        // 核验深色 ADR-0127 参数未被扰动。
+        assert!((dark.luminosity_opacity - 0.78).abs() < 1e-6);
+        assert!((dark.saturation - 0.85).abs() < 1e-6);
 
         assert!(
             AcrylicRecipe::resolve(
@@ -2542,6 +2568,25 @@ mod tests {
         assert_eq!(Token::FOCUS_RING_INNER.raw(), 148);
         assert_eq!(Token::FOCUS_RING_INNER.name(), Some("FOCUS_RING_INNER"));
         assert!(TOKENS.contains(&Token::FOCUS_RING_INNER));
+        assert!(TOKENS.contains(&Token::CARD_BG_HOVER));
+        assert!(TOKENS.contains(&Token::CARD_BG_PRESSED));
+
+        // ThemeSet::standard() 浅色调色板不得残留深色硬编码令牌（#1834）。
+        let std_light = ThemeSet::standard().palette(ThemeKind::Light).clone();
+        assert!(
+            std_light.color(Token::CONTROL_STROKE).luminance() > 0.5,
+            "standard light CONTROL_STROKE must be light gray, got {:?}",
+            std_light.color(Token::CONTROL_STROKE)
+        );
+        assert!(
+            std_light.color(Token::CONTROL_STROKE_SECONDARY).luminance() > 0.4,
+            "standard light CONTROL_STROKE_SECONDARY must not be dark leftover"
+        );
+        assert!(
+            std_light.color(Token::CONTROL_STROKE_STRONG).luminance() > 0.2,
+            "standard light CONTROL_STROKE_STRONG must not be near-black"
+        );
+        assert_eq!(std_light.color(Token::CONTROL_THUMB_ON), Color::WHITE);
 
         for set in [ThemeSet::default_set(), ThemeSet::standard()] {
             let dark = set.palette(ThemeKind::Dark);

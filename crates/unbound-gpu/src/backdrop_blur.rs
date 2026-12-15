@@ -852,6 +852,7 @@ impl BackdropBlurPipeline {
         external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
         external_color_format: vk::Format,
         has_backdrops: bool,
+        needs_scratch: bool,
         frame_index: u64,
         frames_in_flight: u32,
     ) -> Result<(), GpuError> {
@@ -859,7 +860,7 @@ impl BackdropBlurPipeline {
         self.using_backdrop_scratch = false;
         self.last_frame_stats = BackdropBlurStats::default();
         if let Some((_, _, ext_w, ext_h)) = external_color
-            && has_backdrops
+            && needs_scratch
             && ext_w > 0
             && ext_h > 0
         {
@@ -1032,6 +1033,159 @@ impl BackdropBlurPipeline {
             );
         }
         scratch.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+    }
+
+    /// 若本帧启用了离屏中转附件且需要透明预乘 sRGB Resolve，则执行全屏 Resolve Pass，
+    /// 将线性预乘离屏像素精确转换为 DWM 所需的 sRGB 空间预乘字节并输出至 `external_color`。
+    ///
+    /// # Errors
+    /// 当描述符集分配失败时返回 [`GpuError`]。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Recording the sRGB premul resolve pass requires device, command buffer, pipelines, frame slot, and external attachment presentation state"
+    )]
+    pub(crate) fn finish_frame_srgb_premul_resolve(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        pipelines: &mut Pipelines,
+        resolve_pipeline: vk::Pipeline,
+        frame_slot: usize,
+        external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
+        external_present: bool,
+        external_shader_read_only: bool,
+    ) -> Result<(), GpuError> {
+        if !self.using_backdrop_scratch {
+            return Ok(());
+        }
+        let (Some((ext_image, ext_view, ext_w, ext_h)), Some(scratch)) =
+            (external_color, self.backdrop_scratch.as_mut())
+        else {
+            return Ok(());
+        };
+        let w = ext_w.min(scratch.width).max(1);
+        let h = ext_h.min(scratch.height).max(1);
+
+        let set_index = self.blur.set_cursor;
+        self.blur.set_cursor = self.blur.set_cursor.saturating_add(1);
+        let desc_set = pipelines.ensure_blur_set(gpu, frame_slot, set_index)?;
+        // SAFETY: 当前帧槽位前序提交已退役，且 `set_index` 在本帧内唯一递增。
+        unsafe {
+            pipelines.update_blur_source_only(
+                gpu,
+                frame_slot,
+                set_index,
+                scratch.view,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            );
+        }
+
+        let pre_resolve = [
+            image_barrier(
+                scratch.image,
+                scratch.layout,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            ),
+            image_barrier(
+                ext_image,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                vk::AccessFlags2::NONE,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                false,
+            ),
+        ];
+
+        let color_attachment = vk::RenderingAttachmentInfo::default()
+            .image_view(ext_view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE);
+        let render_area = vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D {
+                width: w,
+                height: h,
+            },
+        };
+        let rendering_info = vk::RenderingInfo::default()
+            .render_area(render_area)
+            .layer_count(1)
+            .color_attachments(core::slice::from_ref(&color_attachment));
+        let viewport = vk::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: w as f32,
+            height: h as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+
+        // SAFETY: `scratch` 与 `ext_image` 均已转换至预期布局，`resolve_pipeline` 匹配 `ext_image` 格式。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&pre_resolve),
+            );
+            gpu.device.cmd_begin_rendering(cmd, &rendering_info);
+            gpu.device
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, resolve_pipeline);
+            gpu.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipelines.blur_layout,
+                0,
+                core::slice::from_ref(&desc_set),
+                &[],
+            );
+            gpu.device
+                .cmd_set_viewport(cmd, 0, core::slice::from_ref(&viewport));
+            gpu.device
+                .cmd_set_scissor(cmd, 0, core::slice::from_ref(&render_area));
+            gpu.device.cmd_draw(cmd, 3, 1, 0, 0);
+            gpu.device.cmd_end_rendering(cmd);
+
+            if external_present {
+                let to_present = [image_barrier(
+                    ext_image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    false,
+                )];
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_present),
+                );
+            } else if external_shader_read_only {
+                let to_read = [image_barrier(
+                    ext_image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    false,
+                )];
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                );
+            }
+        }
+        scratch.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        Ok(())
     }
 
     /// 帧录制末尾归还本帧暂缓释放的全部模糊池槽位句柄。
@@ -2411,7 +2565,7 @@ mod tests {
 
         // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 2 张 BlurTargets 池纹理。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, 1, FRAMES_IN_FLIGHT)
+            .begin_frame(&gpu, ext_color, ext_format, true, true, 1, FRAMES_IN_FLIGHT)
             .expect("active frame begin");
         assert!(pipeline.is_using_scratch());
         let half_desc =
@@ -2444,7 +2598,15 @@ mod tests {
         // 第 2~3 帧：连续空闲 2 帧（< N），资源保持常驻以支持快速重开不抖动。
         for frame in 2..=3u64 {
             pipeline
-                .begin_frame(&gpu, ext_color, ext_format, false, frame, FRAMES_IN_FLIGHT)
+                .begin_frame(
+                    &gpu,
+                    ext_color,
+                    ext_format,
+                    false,
+                    false,
+                    frame,
+                    FRAMES_IN_FLIGHT,
+                )
                 .expect("idle frame before threshold");
             assert!(!pipeline.is_using_scratch());
             assert_eq!(pipeline.vram_bytes(), active_vram);
@@ -2454,7 +2616,7 @@ mod tests {
 
         // 第 4 帧：中途再次出现毛玻璃请求，空闲计数清零且不触发回收。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, 4, FRAMES_IN_FLIGHT)
+            .begin_frame(&gpu, ext_color, ext_format, true, true, 4, FRAMES_IN_FLIGHT)
             .expect("reactivated frame");
         assert_eq!(pipeline.blur_idle_frames(), 0);
         assert_eq!(pipeline.scratch_idle_frames(), 0);
@@ -2462,17 +2624,41 @@ mod tests {
 
         // 第 5~7 帧：关闭毛玻璃浮层并经历连续 N = 3 帧空闲，第 7 帧将全部模糊目标与中转附件转入延迟回收队列。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, 5, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                5,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 1");
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, 6, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                6,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 2");
         assert_eq!(pipeline.blur_idle_frames(), 2);
         assert_eq!(pipeline.scratch_idle_frames(), 2);
         assert_eq!(pipeline.inventory().2, 0);
 
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, 7, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                7,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 3 triggers deferred reclaim");
         let (targets_after, scratch_after, deferred_after) = pipeline.inventory();
         assert!(targets_after.is_empty());
@@ -2492,7 +2678,15 @@ mod tests {
 
         // 回收后再次打开毛玻璃浮层可按需重建，且 `pool_creation_count` 保持单调递增。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, 10, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
+                10,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("reopen after reclaim");
         let reopened = pipeline.blur.pool.acquire(half_desc);
         pipeline
