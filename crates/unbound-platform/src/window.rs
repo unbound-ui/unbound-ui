@@ -980,7 +980,8 @@ pub enum PlatformEvent {
 
 /// 操作系统会话锁定/切换与电源休眠/恢复事件。
 ///
-/// 由平台后端在捕获 Win32 `WM_WTSSESSION_CHANGE` / `WM_POWERBROADCAST` 等系统广播后统一映射，
+/// 由平台后端在捕获 Win32 `WM_WTSSESSION_CHANGE` / `WM_POWERBROADCAST` 或 Linux D-Bus
+/// （`org.freedesktop.login1` / `ScreenSaver`）等系统广播后统一映射，
 /// 供应用层在不触碰底层 OS 句柄的前提下响应锁屏、切换用户与休眠恢复。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemSessionEvent {

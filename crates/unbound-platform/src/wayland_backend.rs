@@ -159,6 +159,7 @@ enum WaylandCommand {
     SystemAccentChanged {
         color: [u8; 4],
     },
+    SystemSession(crate::window::SystemSessionEvent),
     FilesDropped {
         surface_id: u32,
         paths: Vec<std::path::PathBuf>,
@@ -1431,6 +1432,13 @@ impl WaylandState {
                     entry
                         .pending_events
                         .push(PlatformEvent::SystemAccentChanged { color });
+                }
+            }
+            WaylandCommand::SystemSession(event) => {
+                for entry in &mut self.windows {
+                    entry
+                        .pending_events
+                        .push(PlatformEvent::SystemSession(event));
                 }
             }
             WaylandCommand::FilesDropped {
@@ -2894,6 +2902,20 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             accent_wake.signal();
         }
     }));
+    let session_tx = Mutex::new(wl.cmd_tx.clone());
+    let session_wake = wake_signal.clone();
+    let _system_session_guard =
+        crate::linux_dbus::register_system_session_listener(Arc::new(move |event| {
+            let Ok(tx) = session_tx.lock() else {
+                return false;
+            };
+            if tx.send(WaylandCommand::SystemSession(event)).is_ok() {
+                session_wake.signal();
+                true
+            } else {
+                false
+            }
+        }));
 
     // 创建主顶层窗口并等待首次 configure。
     wl.create_toplevel(&qh, &config)?;
