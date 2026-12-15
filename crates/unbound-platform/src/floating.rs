@@ -16,6 +16,8 @@ pub struct FloatingLiveSync {
     pub visible: Option<bool>,
     pub topmost: Option<bool>,
     pub click_through: Option<bool>,
+    /// 可选保捕获视觉隐身开关（Win32 `WS_EX_LAYERED` + `alpha = 0` + 穿透，绝不调用 `SW_HIDE`）。
+    pub visual_stealth: Option<bool>,
     pub outer_rect: Option<ScreenRect>,
     /// 可选系统级真全屏切换目标。
     pub fullscreen: Option<bool>,

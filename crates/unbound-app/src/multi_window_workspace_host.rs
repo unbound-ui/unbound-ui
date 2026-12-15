@@ -6,7 +6,7 @@
 //! - 跨窗标签拆出（`SW_SHOWNOACTIVATE` 无激活真窗）、定向 `SetTargetOuterPosition` 逐帧跟随、
 //!   标签栏 `0ms` 吸回与内容区实时分屏/中心合入/`Alt` 嵌套；
 //! - 跨窗同 `ContentId` 实时业务内容渲染；
-//! - 试停期 `SetTargetVisible(false)` 隐藏复用与 `excluded_native_handles` 同步；
+//! - 试停期捕获源窗保捕获视觉隐身（`SetTargetVisualStealth`）与临时活窗穿透/复用及 `excluded_native_handles` 同步；
 //! - 移出 `12dp` 退出滞回带、命中第三方遮挡窗或 `Esc`/右键/`WM_CAPTURECHANGED`/看门狗超时
 //!   的 100% 原子回滚与原窗复显；
 //! - 松手提交仅写入 1 条原子撤销记录，并通过单窗围栏延迟回收已隐藏临时或空副窗。
@@ -26,7 +26,7 @@ use unbound_workspace::{
 
 use crate::workspace_delegate::WorkspaceDelegate;
 use crate::workspace_drag::{
-    DragCancelReason, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
+    DragCancelReason, DragDpiConverter, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
     WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
 };
 use crate::workspace_shell::{
@@ -43,6 +43,8 @@ struct ManagedWorkspaceWindow {
     is_main_window: bool,
     bounds: LayoutRect,
     visible: bool,
+    visual_stealth: bool,
+    click_through: bool,
     native_handle: Option<isize>,
     accepts_dock_drop: bool,
     is_ephemeral: bool,
@@ -66,6 +68,8 @@ pub struct MultiWindowWorkspaceHost<D: WorkspaceDelegate> {
     pending_deferred_recycles: Vec<WorkspaceWindowId>,
     pending_launch_tokens: FxHashMap<WindowLaunchToken, WorkspaceWindowId>,
     reusable_ephemeral_window: Option<WorkspaceWindowId>,
+    /// 当前活跃拖拽会话中持有 OS 鼠标捕获（`SetCapture`）的源窗口 ID。
+    capture_source_window: Option<WorkspaceWindowId>,
     dpi_scale: f32,
 }
 
@@ -92,6 +96,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             pending_deferred_recycles: Vec::new(),
             pending_launch_tokens: FxHashMap::default(),
             reusable_ephemeral_window: None,
+            capture_source_window: None,
             dpi_scale: 1.0,
         };
         host.register_window(main_window_id, main_workspace, main_bounds, true);
@@ -137,6 +142,13 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         self.dpi_scale = dpi_scale;
     }
 
+    /// 注入多屏混合 DPI 换算器至共享 [`WorkspaceDragCoordinator`]（物理 `screen_px` ↔ 逻辑 `dp`）。
+    pub fn set_dpi_converter(&mut self, converter: DragDpiConverter) {
+        if let Ok(mut coord) = self.drag_coordinator.lock() {
+            coord.set_dpi_converter(converter);
+        }
+    }
+
     /// 注册一个受管工作区窗口并绑定共享 [`WorkspaceDragCoordinator`]。
     pub fn register_window(
         &mut self,
@@ -158,6 +170,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 is_main_window,
                 bounds,
                 visible: true,
+                visual_stealth: false,
+                click_through: false,
                 native_handle: None,
                 accepts_dock_drop: true,
                 is_ephemeral: false,
@@ -172,16 +186,41 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             .shell
     }
 
-    /// 将工作区窗口与原生平台窗口 ID 及可选 OS 原生句柄（`HWND` / `X11 Window`）配对。
+    /// 将工作区窗口与原生平台窗口 ID 及可选 OS 原生句柄（`HWND` / `X11 Window`）配对，
+    /// 并同步动态绑定原生句柄至 [`WorkspaceDragCoordinator`]（阶段 1 临时活窗自动纳入 Z 序排除集）。
     pub fn bind_platform_window(
         &mut self,
         window_id: WorkspaceWindowId,
         platform_id: PlatformWindowId,
         native_handle: Option<isize>,
     ) {
+        let mut emit_click_through = false;
+        let mut emit_visual_stealth = false;
         if let Some(win) = self.windows.get_mut(&window_id) {
+            let prev_plat = win.platform_id;
             win.platform_id = Some(platform_id);
             win.native_handle = native_handle;
+            if prev_plat != Some(platform_id) {
+                emit_click_through = win.click_through;
+                emit_visual_stealth = win.visual_stealth;
+            }
+        }
+        if let Ok(mut coord) = self.drag_coordinator.lock() {
+            let _ = coord.bind_live_window_native_handle(window_id, native_handle);
+        }
+        if emit_click_through {
+            self.pending_commands
+                .push(WindowCommand::SetTargetClickThrough {
+                    target: platform_id,
+                    click_through: true,
+                });
+        }
+        if emit_visual_stealth {
+            self.pending_commands
+                .push(WindowCommand::SetTargetVisualStealth {
+                    target: platform_id,
+                    stealth: true,
+                });
         }
     }
 
@@ -248,6 +287,28 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
     #[must_use]
     pub fn is_window_visible(&self, window_id: WorkspaceWindowId) -> bool {
         self.windows.get(&window_id).is_some_and(|w| w.visible)
+    }
+
+    /// 查询指定窗口当前是否处于保捕获视觉隐身状态。
+    #[must_use]
+    pub fn is_window_visual_stealth(&self, window_id: WorkspaceWindowId) -> bool {
+        self.windows
+            .get(&window_id)
+            .is_some_and(|w| w.visual_stealth)
+    }
+
+    /// 查询指定窗口当前是否开启鼠标穿透（如阶段 1 未落定临时活窗）。
+    #[must_use]
+    pub fn is_window_click_through(&self, window_id: WorkspaceWindowId) -> bool {
+        self.windows
+            .get(&window_id)
+            .is_some_and(|w| w.click_through)
+    }
+
+    /// 查询当前活跃拖拽会话持有鼠标捕获的源窗口 ID。
+    #[must_use]
+    pub const fn capture_source_window(&self) -> Option<WorkspaceWindowId> {
+        self.capture_source_window
     }
 
     /// 查询指定窗口绑定的平台窗口 ID。
@@ -322,6 +383,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             now_ms,
             dpi_scale,
         )?;
+        drop(coord);
+        self.capture_source_window = Some(source_window);
         Ok(TitleBarDragAction::LiveWholeWindowDock)
     }
 
@@ -357,7 +420,10 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             .drag_coordinator
             .lock()
             .map_err(|_| WorkspaceDragStartError::WindowNotFound(source_window))?;
-        coord.begin_live_tab_drag(entries, params, policy, now_ms, dpi_scale)
+        let phase = coord.begin_live_tab_drag(entries, params, policy, now_ms, dpi_scale)?;
+        drop(coord);
+        self.capture_source_window = Some(source_window);
+        Ok(phase)
     }
 
     /// 启动多窗色彩组实时拖拽会话。
@@ -376,7 +442,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             .drag_coordinator
             .lock()
             .map_err(|_| WorkspaceDragStartError::WindowNotFound(source_window))?;
-        coord.begin_live_color_group_drag(
+        let phase = coord.begin_live_color_group_drag(
             entries,
             source_window,
             color_group_id,
@@ -385,7 +451,10 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             policy,
             now_ms,
             dpi_scale,
-        )
+        )?;
+        drop(coord);
+        self.capture_source_window = Some(source_window);
+        Ok(phase)
     }
 
     /// 推进多窗实时停靠拖拽：
@@ -404,6 +473,37 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         let (step, live_entries) = {
             let mut coord = self.drag_coordinator.lock().ok()?;
             let step = coord.update_live_tab_drag_at(cursor, modifiers, now_ms)?;
+            let entries = coord
+                .live_tab_drag_session()
+                .map(|s| s.windows().to_vec())
+                .unwrap_or_default();
+            (step, entries)
+        };
+
+        self.apply_step_and_entries(&step, &live_entries);
+        for ev in &step.lifecycle_events {
+            self.delegate.on_lifecycle_event(ev);
+        }
+        Some(step)
+    }
+
+    /// 显式传入物理屏幕像素坐标推进多窗实时停靠拖拽（混合 DPI 多屏首选入口）：
+    /// `cursor_logical_dp` 专供工作区热区与拓扑命中，`cursor_screen_px` 专供 OS 顶层 Z 序探测。
+    pub fn update_drag_with_screen_px(
+        &mut self,
+        cursor_logical_dp: Point2D,
+        cursor_screen_px: (i32, i32),
+        modifiers: WorkspaceDragModifiers,
+        now_ms: u64,
+    ) -> Option<LiveTabDragStep> {
+        let (step, live_entries) = {
+            let mut coord = self.drag_coordinator.lock().ok()?;
+            let step = coord.update_live_tab_drag_at_with_screen_px(
+                cursor_logical_dp,
+                cursor_screen_px,
+                modifiers,
+                now_ms,
+            )?;
             let entries = coord
                 .live_tab_drag_session()
                 .map(|s| s.windows().to_vec())
@@ -450,6 +550,19 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             LiveTabDragAction::CommittedInPlace {
                 active_window_id, ..
             } => {
+                // 阶段 1 临时活窗原地落定转为正式窗口时，必须立即清除鼠标穿透再激活前景。
+                if let Some(win) = self.windows.get_mut(active_window_id) {
+                    let had_ct = win.click_through;
+                    win.is_ephemeral = false;
+                    win.click_through = false;
+                    if had_ct && let Some(plat_id) = win.platform_id {
+                        self.pending_commands
+                            .push(WindowCommand::SetTargetClickThrough {
+                                target: plat_id,
+                                click_through: false,
+                            });
+                    }
+                }
                 if let Some(plat_id) = self.platform_window_id(*active_window_id) {
                     self.pending_commands
                         .push(WindowCommand::ActivateTargetWindow { target: plat_id });
@@ -493,6 +606,18 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         {
             self.enqueue_deferred_recycle(reusable);
         }
+
+        // 会话结束时，对所有未进入延迟回收队列的存活窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        let surviving_ids: Vec<WorkspaceWindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| !self.pending_deferred_recycles.contains(id))
+            .collect();
+        for id in surviving_ids {
+            self.restore_window_stealth_and_click_through(id);
+        }
+        self.capture_source_window = None;
 
         for ev in &step.lifecycle_events {
             self.delegate.on_lifecycle_event(ev);
@@ -552,6 +677,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 remaining_visible >= 1 && (!w.is_main_window || w.is_ephemeral)
             });
             if !can_recycle {
+                // 单窗围栏保活的窗口必须 100% 退出隐身与穿透态，严禁遗留透明/穿透僵尸窗。
+                self.restore_window_stealth_and_click_through(id);
                 continue;
             }
             if let Some(removed) = self.windows.remove(&id) {
@@ -599,6 +726,15 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 }
                 WindowCommand::SetTargetVisible { target, visible } => {
                     let _ = coordinator.set_target_window_visible(target, visible);
+                }
+                WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                    let _ = coordinator.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetClickThrough {
+                    target,
+                    click_through,
+                } => {
+                    let _ = coordinator.set_target_window_click_through(target, click_through);
                 }
                 WindowCommand::ActivateTargetWindow { target } => {
                     let _ = coordinator.activate_target_window(target);
@@ -732,10 +868,18 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                     *reused.shell.workspace_mut() = detached_ws;
                     reused.bounds = *new_window_bounds;
                     reused.visible = true;
+                    reused.visual_stealth = false;
                     reused.is_ephemeral = true;
+                    reused.click_through = true;
                     self.z_order_counter = self.z_order_counter.saturating_add(1);
                     reused.z_order = self.z_order_counter;
+                    let reused_hwnd = reused.native_handle;
                     if let Some(plat_id) = reused.platform_id {
+                        self.pending_commands
+                            .push(WindowCommand::SetTargetClickThrough {
+                                target: plat_id,
+                                click_through: true,
+                            });
                         self.pending_commands
                             .push(WindowCommand::SetTargetOuterPosition {
                                 target: plat_id,
@@ -747,10 +891,11 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                             visible: true,
                         });
                     }
-                    if let Some(hwnd) = reused.native_handle {
-                        self.remove_excluded_native_handle(hwnd);
-                    }
                     self.windows.insert(*new_window_id, reused);
+                    // 复用阶段 1 临时活窗时重新绑定其原生句柄至协调器，自动维持 Z 序排除防自遮挡。
+                    if let Ok(mut coord) = self.drag_coordinator.lock() {
+                        let _ = coord.bind_live_window_native_handle(*new_window_id, reused_hwnd);
+                    }
                 } else {
                     self.z_order_counter = self.z_order_counter.saturating_add(1);
                     let z_order = self.z_order_counter;
@@ -766,6 +911,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                             is_main_window: false,
                             bounds: *new_window_bounds,
                             visible: true,
+                            visual_stealth: false,
+                            click_through: true,
                             native_handle: None,
                             accepts_dock_drop: true,
                             is_ephemeral: true,
@@ -781,8 +928,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                     .with_role(WindowRole::Standard)
                     .with_launch_token(token)
                     .with_initial_position(Some((x, y)));
-                    // 拆出活窗严格采用 SW_SHOWNOACTIVATE 无激活语义，避免打断源窗指针捕获。
+                    // 阶段 1 拆出活窗严格采用无激活 + 鼠标穿透语义，未落定前不抢焦且防自遮挡。
                     cfg.floating_policy.no_activate = true;
+                    cfg.floating_policy.click_through = true;
                     self.pending_commands.push(WindowCommand::OpenWindow(cfg));
                 }
             }
@@ -862,6 +1010,17 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         if let Some(reusable) = self.reusable_ephemeral_window.take() {
             self.mark_window_hidden_and_queue_recycle(reusable);
         }
+        // 取消/看门狗中断回滚后，对所有非待回收窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        let surviving_ids: Vec<WorkspaceWindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| !self.pending_deferred_recycles.contains(id))
+            .collect();
+        for id in surviving_ids {
+            self.restore_window_stealth_and_click_through(id);
+        }
+        self.capture_source_window = None;
         self.sync_live_window_counts();
     }
 
@@ -880,14 +1039,30 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         visible: bool,
         sync_excluded_handles: bool,
     ) {
+        let is_capture_source = self.capture_source_window == Some(window_id);
         let Some(win) = self.windows.get_mut(&window_id) else {
             return;
         };
         let prev = win.visible;
+        let was_stealth = win.visual_stealth;
+        let is_ephemeral = win.is_ephemeral;
         win.visible = visible;
         let plat_id = win.platform_id;
         let hwnd = win.native_handle;
-        if prev != visible
+        if is_capture_source || was_stealth {
+            // 持有鼠标捕获的源窗在试停期严格走保捕获视觉隐身通道，绝不发 SetTargetVisible(false) / SW_HIDE。
+            let target_stealth = !visible;
+            win.visual_stealth = target_stealth;
+            if (prev != visible || was_stealth != target_stealth)
+                && let Some(target) = plat_id
+            {
+                self.pending_commands
+                    .push(WindowCommand::SetTargetVisualStealth {
+                        target,
+                        stealth: target_stealth,
+                    });
+            }
+        } else if prev != visible
             && let Some(target) = plat_id
         {
             self.pending_commands
@@ -896,8 +1071,36 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         if sync_excluded_handles && let Some(handle) = hwnd {
             if !visible {
                 self.add_excluded_native_handle(handle);
-            } else {
+            } else if !is_ephemeral {
                 self.remove_excluded_native_handle(handle);
+            }
+        }
+    }
+
+    fn restore_window_stealth_and_click_through(&mut self, window_id: WorkspaceWindowId) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        let plat_id = win.platform_id;
+        if win.visual_stealth {
+            win.visual_stealth = false;
+            win.visible = true;
+            if let Some(target) = plat_id {
+                self.pending_commands
+                    .push(WindowCommand::SetTargetVisualStealth {
+                        target,
+                        stealth: false,
+                    });
+            }
+        }
+        if win.click_through && !win.is_ephemeral {
+            win.click_through = false;
+            if let Some(target) = plat_id {
+                self.pending_commands
+                    .push(WindowCommand::SetTargetClickThrough {
+                        target,
+                        click_through: false,
+                    });
             }
         }
     }
@@ -1328,6 +1531,41 @@ mod tests {
                 ContentId::new(201),
             ),
             "external occlusion must rollback win1 to baseline"
+        );
+        assert!(
+            !host.is_window_visual_stealth(win2),
+            "external occlusion rollback must exit visual stealth on capture source"
+        );
+        let stealth_cmds = host.drain_window_commands();
+        assert!(
+            !stealth_cmds.iter().any(|c| matches!(
+                c,
+                WindowCommand::SetTargetVisible {
+                    target: PlatformWindowId(2),
+                    visible: false
+                }
+            )),
+            "capture source win2 must never receive SetTargetVisible(false) / SW_HIDE"
+        );
+        assert!(
+            stealth_cmds.iter().any(|c| matches!(
+                c,
+                WindowCommand::SetTargetVisualStealth {
+                    target: PlatformWindowId(2),
+                    stealth: true
+                }
+            )),
+            "capture source win2 must enter capture-preserving visual stealth on tentative dock"
+        );
+        assert!(
+            stealth_cmds.iter().any(|c| matches!(
+                c,
+                WindowCommand::SetTargetVisualStealth {
+                    target: PlatformWindowId(2),
+                    stealth: false
+                }
+            )),
+            "capture source win2 must idempotently exit visual stealth on rollback"
         );
         assert!(
             host.is_window_visible(win2),

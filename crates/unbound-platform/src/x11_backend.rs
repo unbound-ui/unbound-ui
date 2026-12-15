@@ -28,8 +28,9 @@ use x11rb::protocol::shape;
 use x11rb::protocol::xfixes::ConnectionExt as XfixesConnectionExt;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent, ClipOrdering,
-    ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, PropMode,
-    Property, Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
+    ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, GrabStatus,
+    NotifyMode, PropMode, Property, Rectangle, SelectionNotifyEvent, Window as X11WindowId,
+    WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 use x11rb::xcb_ffi::XCBConnection;
@@ -58,6 +59,140 @@ use crate::window::{
 };
 
 const X11_CSD_RESIZE_BORDER: f64 = 8.0;
+
+/// X11 无激活显示（`SetVisibleNoActivate`）的属性写入与映射步骤计划。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct X11NoActivateMapPlan {
+    /// 映射前是否必须写入 `_NET_WM_USER_TIME` 属性以阻止窗口管理器抢焦。
+    pub set_user_time: bool,
+    /// 写入 `_NET_WM_USER_TIME` 的时间戳值（EWMH 约定 `0` 表示新映射窗不初始获焦）。
+    pub user_time_value: u32,
+    /// `true` 表示调用 `map_window`，`false` 表示调用 `unmap_window`。
+    pub map_window: bool,
+}
+
+/// 计算 X11 `SetVisibleNoActivate` 的无抢焦映射计划。
+#[must_use]
+pub const fn plan_x11_visible_no_activate(visible: bool) -> X11NoActivateMapPlan {
+    if visible {
+        X11NoActivateMapPlan {
+            set_user_time: true,
+            user_time_value: 0,
+            map_window: true,
+        }
+    } else {
+        X11NoActivateMapPlan {
+            set_user_time: false,
+            user_time_value: 0,
+            map_window: false,
+        }
+    }
+}
+
+/// 判断 X11 事件的 `response_type` 是否为窗口管理器经 `SendEvent` 合成的 ICCCM 事件（bit 7 置位）。
+#[must_use]
+pub const fn is_x11_synthetic_event(response_type: u8) -> bool {
+    (response_type & 0x80) != 0
+}
+
+/// 解析 X11 `ConfigureNotify` 事件对应的根窗口绝对坐标。
+///
+/// - 若为 ICCCM 合成事件（`synthetic == true`），事件携带的 `(event_x, event_y)` 已是根窗口坐标；
+/// - 若为 X Server 直接派发的非合成事件，在 reparenting 窗口管理器下 `(event_x, event_y)` 仅相对父装饰框
+///   （常见为 `(0, 0)`），此时必须采用 `translate_coordinates(window, root, 0, 0)` 换算后的根坐标；
+/// - 仅当 `translate_coordinates` 不可用时安全回退至 `(event_x, event_y)`。
+#[must_use]
+pub const fn resolve_x11_configure_root_origin(
+    synthetic: bool,
+    event_x: i16,
+    event_y: i16,
+    translated_root_origin: Option<(i16, i16)>,
+) -> (i32, i32) {
+    if synthetic {
+        (event_x as i32, event_y as i32)
+    } else if let Some((root_x, root_y)) = translated_root_origin {
+        (root_x as i32, root_y as i32)
+    } else {
+        (event_x as i32, event_y as i32)
+    }
+}
+
+/// X11 显式指针捕获（`grab_pointer` / `ungrab_pointer`）协议动作。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum X11PointerCaptureAction {
+    /// 状态未变化或非当前持有者操作，无需下发 X11 协议请求。
+    Noop,
+    /// 对指定窗口 XID 执行 `grab_pointer`。
+    Grab(u32),
+    /// 释放当前活跃的 `ungrab_pointer`。
+    Ungrab,
+}
+
+/// X11 显式指针捕获状态机（单连接内跟踪当前持有显式抓取的窗口 XID）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct X11PointerCaptureStateMachine {
+    owner: Option<u32>,
+}
+
+impl X11PointerCaptureStateMachine {
+    /// 查询当前持有显式指针捕获的窗口 XID。
+    #[must_use]
+    pub const fn owner(&self) -> Option<u32> {
+        self.owner
+    }
+
+    /// 查询指定窗口是否正持有显式指针捕获。
+    #[must_use]
+    pub const fn has_capture(&self, window: u32) -> bool {
+        window != 0 && matches!(self.owner, Some(cur) if cur == window)
+    }
+
+    /// 请求为 `window` 开启显式指针捕获（重复请求同一窗口幂等返回 `Noop`）。
+    pub fn request_capture(&mut self, window: u32) -> X11PointerCaptureAction {
+        if window == 0 || self.owner == Some(window) {
+            return X11PointerCaptureAction::Noop;
+        }
+        self.owner = Some(window);
+        X11PointerCaptureAction::Grab(window)
+    }
+
+    /// 同步 `grab_pointer` 服务端回执：若抓取失败则回滚该窗口的持有状态。
+    pub fn on_grab_reply(&mut self, window: u32, succeeded: bool) -> bool {
+        if succeeded {
+            self.owner == Some(window)
+        } else {
+            if self.owner == Some(window) {
+                self.owner = None;
+            }
+            false
+        }
+    }
+
+    /// 释放指定窗口的显式指针捕获（仅当前持有者触发 `Ungrab`，避免误释放其他窗口捕获）。
+    pub fn release_capture(&mut self, window: u32) -> X11PointerCaptureAction {
+        if window != 0 && self.owner == Some(window) {
+            self.owner = None;
+            X11PointerCaptureAction::Ungrab
+        } else {
+            X11PointerCaptureAction::Noop
+        }
+    }
+
+    /// 窗口关闭或取消映射时自动释放其持有的显式指针捕获。
+    pub fn on_window_closed_or_unmapped(&mut self, window: u32) -> X11PointerCaptureAction {
+        self.release_capture(window)
+    }
+
+    /// 外部窗口或窗口管理器抢占抓取时同步失效当前捕获态。
+    pub fn on_external_grab_lost(&mut self, window: u32) -> bool {
+        if window != 0 && self.owner == Some(window) {
+            self.owner = None;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// 应用侧向 X11 事件循环发送的窗口控制命令。
 enum X11Command {
@@ -91,6 +226,17 @@ enum X11Command {
     SetClickThrough {
         window: X11WindowId,
         click_through: bool,
+    },
+    SetVisualStealth {
+        window: X11WindowId,
+        stealth: bool,
+        explicit_click_through: bool,
+    },
+    SetMouseCapture {
+        window: X11WindowId,
+    },
+    ReleaseMouseCapture {
+        window: X11WindowId,
     },
     SetWindowRegion {
         window: X11WindowId,
@@ -295,6 +441,9 @@ struct X11WindowShared {
     maximized: AtomicBool,
     fullscreen: AtomicBool,
     always_on_top: AtomicBool,
+    click_through: AtomicBool,
+    visual_stealth: AtomicBool,
+    mouse_captured: AtomicBool,
     visible: AtomicBool,
     destroyed: AtomicBool,
     redraw_requested: AtomicBool,
@@ -454,10 +603,54 @@ impl X11WindowHandle {
     }
 
     pub(crate) fn set_click_through(&self, click_through: bool) {
-        self.send(X11Command::SetClickThrough {
+        self.shared
+            .click_through
+            .store(click_through, Ordering::Release);
+        if !self.shared.visual_stealth.load(Ordering::Acquire) {
+            self.send(X11Command::SetClickThrough {
+                window: self.shared.xid,
+                click_through,
+            });
+        }
+    }
+
+    pub(crate) fn is_click_through(&self) -> bool {
+        self.shared.click_through.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_visual_stealth(&self, stealth: bool) {
+        let prev = self.shared.visual_stealth.swap(stealth, Ordering::AcqRel);
+        if prev == stealth {
+            return;
+        }
+        let explicit_click_through = self.shared.click_through.load(Ordering::Acquire);
+        self.send(X11Command::SetVisualStealth {
             window: self.shared.xid,
-            click_through,
+            stealth,
+            explicit_click_through,
         });
+    }
+
+    pub(crate) fn is_visual_stealth(&self) -> bool {
+        self.shared.visual_stealth.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_mouse_capture(&self) {
+        self.shared.mouse_captured.store(true, Ordering::Release);
+        self.send(X11Command::SetMouseCapture {
+            window: self.shared.xid,
+        });
+    }
+
+    pub(crate) fn release_mouse_capture(&self) {
+        self.shared.mouse_captured.store(false, Ordering::Release);
+        self.send(X11Command::ReleaseMouseCapture {
+            window: self.shared.xid,
+        });
+    }
+
+    pub(crate) fn has_mouse_capture(&self) -> bool {
+        self.shared.mouse_captured.load(Ordering::Acquire)
     }
 
     pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
@@ -879,6 +1072,8 @@ struct X11Atoms {
     net_wm_state_skip_taskbar: Atom,
     net_wm_state_skip_pager: Atom,
     wm_hints: Atom,
+    net_wm_user_time: Atom,
+    net_wm_window_opacity: Atom,
     net_wm_moveresize: Atom,
     motif_wm_hints: Atom,
     utf8_string: Atom,
@@ -925,6 +1120,8 @@ impl X11Atoms {
             net_wm_state_skip_taskbar: intern(b"_NET_WM_STATE_SKIP_TASKBAR")?,
             net_wm_state_skip_pager: intern(b"_NET_WM_STATE_SKIP_PAGER")?,
             wm_hints: intern(b"WM_HINTS")?,
+            net_wm_user_time: intern(b"_NET_WM_USER_TIME")?,
+            net_wm_window_opacity: intern(b"_NET_WM_WINDOW_OPACITY")?,
             net_wm_moveresize: intern(b"_NET_WM_MOVERESIZE")?,
             motif_wm_hints: intern(b"_MOTIF_WM_HINTS")?,
             utf8_string: intern(b"UTF8_STRING")?,
@@ -1313,6 +1510,35 @@ fn set_motif_borderless(conn: &XCBConnection, atoms: &X11Atoms, window: X11Windo
     );
 }
 
+fn set_x11_user_time(conn: &XCBConnection, atoms: &X11Atoms, window: X11WindowId, timestamp: u32) {
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        atoms.net_wm_user_time,
+        AtomEnum::CARDINAL,
+        &[timestamp],
+    );
+}
+
+fn set_x11_window_opacity(
+    conn: &XCBConnection,
+    atoms: &X11Atoms,
+    window: X11WindowId,
+    opacity: Option<u32>,
+) {
+    if let Some(value) = opacity {
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            atoms.net_wm_window_opacity,
+            AtomEnum::CARDINAL,
+            &[value],
+        );
+    } else {
+        let _ = conn.delete_property(window, atoms.net_wm_window_opacity);
+    }
+}
+
 fn set_x11_no_activate_hints(conn: &XCBConnection, atoms: &X11Atoms, window: X11WindowId) {
     // ICCCM `WM_HINTS`: flags = 1 (InputHint), input = 0 (False)
     let hints: [u32; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -1323,6 +1549,8 @@ fn set_x11_no_activate_hints(conn: &XCBConnection, atoms: &X11Atoms, window: X11
         atoms.wm_hints,
         &hints,
     );
+    // 同步设置 `_NET_WM_USER_TIME = 0`，请求窗口管理器在映射时不初始激活该窗。
+    set_x11_user_time(conn, atoms, window, 0);
 }
 
 #[must_use]
@@ -1856,6 +2084,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
             always_on_top: AtomicBool::new(cfg.floating_policy.always_on_top),
+            click_through: AtomicBool::new(cfg.floating_policy.click_through),
+            visual_stealth: AtomicBool::new(false),
+            mouse_captured: AtomicBool::new(false),
             visible: AtomicBool::new(cfg.visible),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -1905,6 +2136,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     }
 
     let x11_fd = conn.as_raw_fd();
+    let mut pointer_capture = X11PointerCaptureStateMachine::default();
 
     while !exit_requested && !windows.is_empty() {
         crate::heartbeat::MainLoopHeartbeat::global()
@@ -1929,14 +2161,25 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                                 PlatformEvent::Resized(Extent::new(new_w, new_h)),
                             );
                         }
+                        let synthetic = is_x11_synthetic_event(ev.response_type);
+                        let translated = if synthetic {
+                            None
+                        } else {
+                            conn.translate_coordinates(ev.window, root, 0, 0)
+                                .ok()
+                                .and_then(|cookie| cookie.reply().ok())
+                                .map(|reply| (reply.dst_x, reply.dst_y))
+                        };
+                        let root_origin =
+                            resolve_x11_configure_root_origin(synthetic, ev.x, ev.y, translated);
                         if let Ok(mut org) = entry.shared.screen_origin.lock() {
-                            if *org != (i32::from(ev.x), i32::from(ev.y)) {
-                                *org = (i32::from(ev.x), i32::from(ev.y));
+                            if *org != root_origin {
+                                *org = root_origin;
                                 push_coalesced_event(
                                     &mut entry.pending_events,
                                     PlatformEvent::Moved {
-                                        x: i32::from(ev.x),
-                                        y: i32::from(ev.y),
+                                        x: root_origin.0,
+                                        y: root_origin.1,
                                     },
                                 );
                             }
@@ -1963,6 +2206,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 }
                 X11Event::FocusOut(ev) => {
                     if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.event) {
+                        if ev.mode == NotifyMode::GRAB
+                            && pointer_capture.on_external_grab_lost(entry.xid)
+                        {
+                            entry.shared.mouse_captured.store(false, Ordering::Release);
+                        }
                         entry.a11y.set_focus(false);
                         entry.pending_events.push(PlatformEvent::Focused(false));
                     }
@@ -2621,13 +2869,33 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     if visible {
                         let _ = conn.map_window(window);
                     } else {
+                        if pointer_capture.on_window_closed_or_unmapped(window)
+                            == X11PointerCaptureAction::Ungrab
+                        {
+                            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                            if let Some(entry) = windows.iter().find(|w| w.xid == window) {
+                                entry.shared.mouse_captured.store(false, Ordering::Release);
+                            }
+                        }
                         let _ = conn.unmap_window(window);
                     }
                 }
                 X11Command::SetVisibleNoActivate { window, visible } => {
-                    if visible {
+                    let plan = plan_x11_visible_no_activate(visible);
+                    if plan.set_user_time {
+                        set_x11_user_time(&conn, &atoms, window, plan.user_time_value);
+                    }
+                    if plan.map_window {
                         let _ = conn.map_window(window);
                     } else {
+                        if pointer_capture.on_window_closed_or_unmapped(window)
+                            == X11PointerCaptureAction::Ungrab
+                        {
+                            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                            if let Some(entry) = windows.iter().find(|w| w.xid == window) {
+                                entry.shared.mouse_captured.store(false, Ordering::Release);
+                            }
+                        }
                         let _ = conn.unmap_window(window);
                     }
                 }
@@ -2653,6 +2921,69 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     click_through,
                 } => {
                     set_x11_click_through(&conn, window, click_through);
+                }
+                X11Command::SetVisualStealth {
+                    window,
+                    stealth,
+                    explicit_click_through,
+                } => {
+                    // 全程不调用 `unmap_window`，通过零透明度与空输入区域隐身以保留指针抓取。
+                    if stealth {
+                        set_x11_window_opacity(&conn, &atoms, window, Some(0));
+                        set_x11_click_through(&conn, window, true);
+                    } else {
+                        set_x11_window_opacity(&conn, &atoms, window, None);
+                        set_x11_click_through(&conn, window, explicit_click_through);
+                    }
+                }
+                X11Command::SetMouseCapture { window } => {
+                    let prev_owner = pointer_capture.owner();
+                    if let X11PointerCaptureAction::Grab(target) =
+                        pointer_capture.request_capture(window)
+                    {
+                        if let Some(old_xid) = prev_owner.filter(|&id| id != target)
+                            && let Some(old_entry) = windows.iter().find(|w| w.xid == old_xid)
+                        {
+                            old_entry
+                                .shared
+                                .mouse_captured
+                                .store(false, Ordering::Release);
+                        }
+                        let grab_mask = EventMask::POINTER_MOTION
+                            | EventMask::BUTTON_PRESS
+                            | EventMask::BUTTON_RELEASE
+                            | EventMask::ENTER_WINDOW
+                            | EventMask::LEAVE_WINDOW;
+                        let succeeded = conn
+                            .grab_pointer(
+                                false,
+                                target,
+                                grab_mask,
+                                GrabMode::ASYNC,
+                                GrabMode::ASYNC,
+                                x11rb::NONE,
+                                x11rb::NONE,
+                                x11rb::CURRENT_TIME,
+                            )
+                            .ok()
+                            .and_then(|cookie| cookie.reply().ok())
+                            .is_some_and(|reply| reply.status == GrabStatus::SUCCESS);
+                        let captured = pointer_capture.on_grab_reply(target, succeeded);
+                        if let Some(entry) = windows.iter().find(|w| w.xid == target) {
+                            entry
+                                .shared
+                                .mouse_captured
+                                .store(captured, Ordering::Release);
+                        }
+                    }
+                }
+                X11Command::ReleaseMouseCapture { window } => {
+                    if pointer_capture.release_capture(window) == X11PointerCaptureAction::Ungrab {
+                        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                    }
+                    if let Some(entry) = windows.iter().find(|w| w.xid == window) {
+                        entry.shared.mouse_captured.store(false, Ordering::Release);
+                    }
                 }
                 X11Command::SetWindowRegion { window, region } => {
                     set_x11_window_region(&conn, window, region.as_ref());
@@ -2942,6 +3273,12 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     }
                 }
                 let entry = windows.remove(pos);
+                if pointer_capture.on_window_closed_or_unmapped(entry.xid)
+                    == X11PointerCaptureAction::Ungrab
+                {
+                    let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                }
+                entry.shared.mouse_captured.store(false, Ordering::Release);
                 entry.shared.destroyed.store(true, Ordering::Release);
                 cursor_cache.remove_window(entry.xid);
                 app.window_closing(&entry.native_window);
@@ -2951,7 +3288,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         for (sync_id, sync) in app.take_pending_floating_syncs() {
             if let Some(entry) = windows.iter_mut().find(|w| u64::from(w.xid) == sync_id.0) {
                 crate::backend::apply_floating_live_sync(&entry.native_window, sync);
-                if sync.visible == Some(true) || sync.outer_rect.is_some() || sync.request_redraw {
+                if sync.visible == Some(true)
+                    || sync.visual_stealth == Some(false)
+                    || sync.outer_rect.is_some()
+                    || sync.request_redraw
+                {
                     entry.state.pacer.request_immediate(Instant::now());
                     entry.native_window.request_redraw();
                 }
@@ -3044,6 +3385,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         maximized: AtomicBool::new(false),
                         fullscreen: AtomicBool::new(false),
                         always_on_top: AtomicBool::new(false),
+                        click_through: AtomicBool::new(pcfg.click_through),
+                        visual_stealth: AtomicBool::new(false),
+                        mouse_captured: AtomicBool::new(false),
                         visible: AtomicBool::new(true),
                         destroyed: AtomicBool::new(false),
                         redraw_requested: AtomicBool::new(true),
@@ -3470,5 +3814,102 @@ mod tests {
         assert_eq!(x11_ghost_override_redirect(WindowRole::Ghost), 1);
         assert_eq!(x11_ghost_override_redirect(WindowRole::Standard), 0);
         assert_eq!(x11_ghost_override_redirect(WindowRole::FloatingIsland), 0);
+    }
+
+    #[test]
+    fn x11_visible_no_activate_plan_sets_user_time_zero_only_on_map() {
+        assert_eq!(
+            plan_x11_visible_no_activate(true),
+            X11NoActivateMapPlan {
+                set_user_time: true,
+                user_time_value: 0,
+                map_window: true,
+            }
+        );
+        assert_eq!(
+            plan_x11_visible_no_activate(false),
+            X11NoActivateMapPlan {
+                set_user_time: false,
+                user_time_value: 0,
+                map_window: false,
+            }
+        );
+    }
+
+    #[test]
+    fn x11_configure_notify_resolves_root_origin_under_reparenting_wm() {
+        // bit 7 置位表示 WM 通过 SendEvent 发送的 ICCCM 合成事件：已为根坐标，直接采纳。
+        assert!(is_x11_synthetic_event(0x80 | 22));
+        assert!(!is_x11_synthetic_event(22));
+        assert_eq!(
+            resolve_x11_configure_root_origin(true, 320, 180, Some((999, 999))),
+            (320, 180)
+        );
+
+        // 非合成事件在 reparenting WM 下通常上报相对父框的 (0, 0)，必须使用 translate_coordinates 结果。
+        assert_eq!(
+            resolve_x11_configure_root_origin(false, 0, 0, Some((640, 240))),
+            (640, 240)
+        );
+
+        // 支持多屏负坐标（左侧副屏）。
+        assert_eq!(
+            resolve_x11_configure_root_origin(false, 2, 28, Some((-1280, 120))),
+            (-1280, 120)
+        );
+
+        // translate_coordinates 失败时安全回退至事件坐标。
+        assert_eq!(
+            resolve_x11_configure_root_origin(false, 120, 90, None),
+            (120, 90)
+        );
+    }
+
+    #[test]
+    fn x11_pointer_capture_state_machine_enforces_ownership_and_cleanup() {
+        let mut sm = X11PointerCaptureStateMachine::default();
+        assert_eq!(sm.owner(), None);
+        assert!(!sm.has_capture(10));
+
+        // 无效 XID 0 应忽略。
+        assert_eq!(sm.request_capture(0), X11PointerCaptureAction::Noop);
+        assert_eq!(sm.owner(), None);
+
+        // 首次捕获成功。
+        assert_eq!(sm.request_capture(10), X11PointerCaptureAction::Grab(10));
+        assert!(sm.on_grab_reply(10, true));
+        assert!(sm.has_capture(10));
+        // 重复捕获同一窗口应幂等 Noop。
+        assert_eq!(sm.request_capture(10), X11PointerCaptureAction::Noop);
+
+        // 非持有窗口调用 release 不得误释放持有者的捕获。
+        assert_eq!(sm.release_capture(20), X11PointerCaptureAction::Noop);
+        assert!(sm.has_capture(10));
+
+        // 持有窗口释放后触发 Ungrab 并清零。
+        assert_eq!(sm.release_capture(10), X11PointerCaptureAction::Ungrab);
+        assert!(!sm.has_capture(10));
+        assert_eq!(sm.release_capture(10), X11PointerCaptureAction::Noop);
+
+        // 服务端拒绝 grab_pointer 回执时自动回滚持有状态。
+        assert_eq!(sm.request_capture(20), X11PointerCaptureAction::Grab(20));
+        assert!(!sm.on_grab_reply(20, false));
+        assert!(!sm.has_capture(20));
+        assert_eq!(sm.owner(), None);
+
+        // 窗口关闭/隐藏与外部抢占抓取均可安全清理。
+        assert_eq!(sm.request_capture(30), X11PointerCaptureAction::Grab(30));
+        assert!(sm.on_grab_reply(30, true));
+        assert_eq!(
+            sm.on_window_closed_or_unmapped(30),
+            X11PointerCaptureAction::Ungrab
+        );
+        assert!(!sm.has_capture(30));
+
+        assert_eq!(sm.request_capture(40), X11PointerCaptureAction::Grab(40));
+        assert!(sm.on_grab_reply(40, true));
+        assert!(!sm.on_external_grab_lost(99));
+        assert!(sm.on_external_grab_lost(40));
+        assert!(!sm.has_capture(40));
     }
 }

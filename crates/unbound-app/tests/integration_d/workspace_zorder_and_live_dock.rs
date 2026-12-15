@@ -1177,8 +1177,13 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
     );
     assert_eq!(
         mw.window_visible(plat_main),
-        Some(false),
-        "single-tab main window must be hidden in MultiWindowCoordinator during live dock"
+        Some(true),
+        "single-tab main window must stay OS-visible (never SW_HIDE) to preserve mouse capture"
+    );
+    assert_eq!(
+        mw.window_visual_stealth(plat_main),
+        Some(true),
+        "single-tab main window must enter visual stealth in MultiWindowCoordinator during live dock"
     );
     assert!(
         mw.drain_deferred_window_closes().is_empty(),
@@ -1210,7 +1215,12 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
     assert_eq!(
         mw.window_visible(plat_main),
         Some(true),
-        "single-tab main window must re-show after Esc cancel"
+        "single-tab main window must remain visible after Esc cancel"
+    );
+    assert_eq!(
+        mw.window_visual_stealth(plat_main),
+        Some(false),
+        "single-tab main window must exit visual stealth after Esc cancel"
     );
 
     // Part D：无预览模式下禁止停靠以 NotAllowed 光标替代旧半透明红框。
@@ -1625,8 +1635,9 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
         },
     );
 
-    // 试停期：单标签源窗 A 仅隐藏保活（仍在 window_map 且未排入延迟关窗队列），零幽灵窗。
-    assert_eq!(mw.window_visible(plat_a), Some(false));
+    // 试停期：单标签源窗 A 走保捕获视觉隐身保活（不调用 SW_HIDE，仍在 window_map 且未排入延迟关窗队列），零幽灵窗。
+    assert_eq!(mw.window_visible(plat_a), Some(true));
+    assert_eq!(mw.window_visual_stealth(plat_a), Some(true));
     assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
     assert!(mw.drain_deferred_window_closes().is_empty());
     assert!(mw.drag_proxy_ghost().is_none());

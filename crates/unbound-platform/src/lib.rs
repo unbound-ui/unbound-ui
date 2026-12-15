@@ -272,8 +272,10 @@ pub use win32_frame::{
 };
 pub use win32_window::{
     CursorIcon, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL, DpiChangeBoundsDecision, PhysicalPosition,
-    PhysicalSize, ProgrammaticBoundsGuard, ResizeDirection, Win32MinMaxTrackSizes,
-    Win32WindowSizeConstraints, Window, WindowId as NativeWindowId, compute_non_client_frame_extra,
+    PhysicalSize, ProgrammaticBoundsGuard, ResizeDirection, WIN32_LWA_ALPHA,
+    Win32LayeredAttributesSnapshot, Win32MinMaxTrackSizes, Win32VisualStealthSnapshot,
+    Win32VisualStealthStateMachine, Win32VisualStealthTransition, Win32WindowSizeConstraints,
+    Window, WindowId as NativeWindowId, compute_non_client_frame_extra,
     compute_win32_minmax_track_sizes,
 };
 pub use window::{
@@ -286,6 +288,11 @@ pub use window::{
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+pub use x11_backend::{
+    X11NoActivateMapPlan, X11PointerCaptureAction, X11PointerCaptureStateMachine,
+    is_x11_synthetic_event, plan_x11_visible_no_activate, resolve_x11_configure_root_origin,
+};
 pub use z_order::{
     MAX_Z_ORDER_SCAN, TopLevelWindowEntry, X11WindowSnapshot, ZOrderHitTarget, ZOrderProbeFilter,
     apply_x11_frame_extents, enumerate_top_level_windows_z_order,

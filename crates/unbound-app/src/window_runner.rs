@@ -1670,6 +1670,28 @@ impl<A: Application> WindowedRunner<A> {
                         "[unbound-app] WindowCommand::SnapFloatingWindow requires MultiWindowCoordinator"
                     );
                 }
+                crate::WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                    if target == WindowId(window.id().0 as u64) {
+                        window.set_visual_stealth(stealth);
+                    } else {
+                        eprintln!(
+                            "[unbound-app] Cross-window visual stealth requires MultiWindowCoordinator"
+                        );
+                    }
+                }
+                crate::WindowCommand::SetTargetClickThrough {
+                    target,
+                    click_through,
+                } => {
+                    if target == WindowId(window.id().0 as u64) {
+                        let caps = window.capabilities();
+                        window.set_click_through(click_through && caps.supports_click_through);
+                    } else {
+                        eprintln!(
+                            "[unbound-app] Cross-window click-through requires MultiWindowCoordinator"
+                        );
+                    }
+                }
                 crate::WindowCommand::SyncDragProxyGhost { .. }
                 | crate::WindowCommand::SyncDragProxyComposite { .. }
                 | crate::WindowCommand::CloseDragProxyGhost
@@ -1743,6 +1765,7 @@ impl<A: Application> WindowedRunner<A> {
                         visible,
                         topmost: Some(true),
                         click_through: Some(false),
+                        visual_stealth: None,
                         outer_rect,
                         fullscreen: None,
                         request_redraw,

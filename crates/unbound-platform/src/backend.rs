@@ -40,6 +40,12 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
     if let Some(click_through) = sync.click_through {
         window.set_click_through(click_through);
     }
+    if let Some(visual_stealth) = sync.visual_stealth {
+        window.set_visual_stealth(visual_stealth);
+        if !visual_stealth {
+            window.request_redraw();
+        }
+    }
     if let Some(rect) = sync.outer_rect {
         window.set_outer_rect(rect);
     }
@@ -592,15 +598,12 @@ pub(crate) mod style_bits {
         matches!(role, crate::floating::WindowRole::Ghost) || policy.click_through
     }
 
-    /// Computes Win32 `WNDCLASSEXW::style` bits for either the standard or layered ghost window class.
+    /// 计算 Win32 `WNDCLASSEXW::style` 位：标准窗与幽灵窗均不设置 `CS_OWNDC`/`CS_CLASSDC`，
+    /// 确保运行时动态施加 `WS_EX_LAYERED`（保捕获视觉隐身与临时窗穿透）在所有顶层窗上均有效。
     #[cfg(test)]
     #[must_use]
-    pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
-        if use_ghost_class {
-            CS_HREDRAW | CS_VREDRAW
-        } else {
-            CS_HREDRAW | CS_VREDRAW | CS_OWNDC
-        }
+    pub const fn window_class_style_bits(_use_ghost_class: bool) -> u32 {
+        CS_HREDRAW | CS_VREDRAW
     }
 }
 
@@ -1009,7 +1012,7 @@ mod win32 {
     use std::time::Duration;
 
     use ::windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+        COLORREF, CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
     use ::windows::Win32::Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -1045,29 +1048,30 @@ mod win32 {
     };
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-        DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
-        GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
-        HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed,
+        CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
+        DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
+        GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed, LWA_ALPHA,
         LoadCursorW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW,
         QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MINIMIZED, SW_MAXIMIZE, SW_MINIMIZE,
         SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WA_INACTIVE,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR,
-        WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-        WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
-        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
-        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN,
-        WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE,
-        WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
-        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+        WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED,
+        WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
+        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE,
+        WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -3033,10 +3037,7 @@ mod win32 {
         let redraw_requested = Arc::new(AtomicBool::new(true));
         let destroyed = Arc::new(AtomicBool::new(false));
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
-        let click_through = Arc::new(AtomicBool::new(
-            config.role != crate::floating::WindowRole::Standard
-                && config.floating_policy.click_through,
-        ));
+        let click_through = Arc::new(AtomicBool::new(config.floating_policy.click_through));
         let fullscreen = Arc::new(AtomicBool::new(false));
         let (eff_max_w, eff_max_h) = config.effective_max_size();
         let geometry_control = Arc::new(std::sync::Mutex::new(
@@ -3089,10 +3090,15 @@ mod win32 {
 
         let ex_style = if config.role != crate::floating::WindowRole::Standard {
             WINDOW_EX_STYLE(config.floating_policy.win32_ex_style_bits())
-        } else if config.floating_policy.always_on_top {
-            WS_EX_APPWINDOW | WS_EX_TOPMOST
         } else {
-            WS_EX_APPWINDOW
+            let mut bits = WS_EX_APPWINDOW;
+            if config.floating_policy.always_on_top {
+                bits |= WS_EX_TOPMOST;
+            }
+            if config.floating_policy.click_through {
+                bits |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            }
+            bits
         };
         let hwnd = unsafe {
             CreateWindowExW(
@@ -3114,6 +3120,13 @@ mod win32 {
 
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&user_data) as isize);
+        }
+        if (ex_style & WS_EX_LAYERED) != WINDOW_EX_STYLE(0) {
+            // SAFETY: `hwnd` 为刚通过 `CreateWindowExW` 创建的有效顶层窗口句柄；带 `WS_EX_LAYERED`
+            // 建窗时必须显式初始化 `alpha = 255`，避免首帧因分层属性未初始化而不可见。
+            unsafe {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
         }
         // 非幽灵顶层窗口注册系统剪贴板格式监听器，在外部修改剪贴板时即时派发 ClipboardChanged。
         if !user_data.is_ghost && unsafe { AddClipboardFormatListener(hwnd) }.is_ok() {
@@ -3641,9 +3654,10 @@ mod win32 {
         let ghost_class_name = w!("UnboundUiGhostClass");
         let default_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
 
+        // 不设置 `CS_OWNDC`，确保标准顶层窗在运行时可无障碍切换 `WS_EX_LAYERED`（保捕获视觉隐身与穿透）。
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW | CS_OWNDC,
+            style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -4141,7 +4155,10 @@ mod win32 {
                             entry.state.pacer.request_immediate(Instant::now());
                             entry.window.request_redraw();
                         }
-                    } else if sync.outer_rect.is_some() || sync.request_redraw {
+                    } else if sync.outer_rect.is_some()
+                        || sync.request_redraw
+                        || sync.visual_stealth == Some(false)
+                    {
                         entry.state.pacer.request_immediate(Instant::now());
                         entry.window.request_redraw();
                     }
@@ -4356,7 +4373,8 @@ mod style_tests {
             std_policy,
         ));
         let std_bits = window_class_style_bits(false);
-        assert_ne!(std_bits & CS_OWNDC, 0);
+        assert_eq!(std_bits & (CS_OWNDC | CS_CLASSDC), 0);
+        assert_ne!(std_bits & (CS_HREDRAW | CS_VREDRAW), 0);
 
         // Even a non-ghost floating window with click_through=true (which sets WS_EX_LAYERED)
         // must select the non-CS_OWNDC class.

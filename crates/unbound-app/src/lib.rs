@@ -5172,6 +5172,29 @@ impl AppContext {
             .push(WindowCommand::SetTargetVisible { target, visible });
     }
 
+    /// 请求多窗协调器切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
+    pub fn set_target_window_visual_stealth(
+        &mut self,
+        target: unbound_platform::WindowId,
+        stealth: bool,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetVisualStealth { target, stealth });
+    }
+
+    /// 请求多窗协调器切换指定目标窗口（含阶段 1 临时活窗与浮窗）的鼠标穿透状态。
+    pub fn set_target_window_click_through(
+        &mut self,
+        target: unbound_platform::WindowId,
+        click_through: bool,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetClickThrough {
+                target,
+                click_through,
+            });
+    }
+
     /// Requests the multi-window coordinator to activate and bring a specific target window to the foreground.
     pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
         self.pending_window_commands
@@ -15982,6 +16005,20 @@ pub enum WindowCommand {
         target: unbound_platform::WindowId,
         /// Target visibility state.
         visible: bool,
+    },
+    /// 切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
+    SetTargetVisualStealth {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+        /// 是否启用保捕获视觉隐身。
+        stealth: bool,
+    },
+    /// 切换指定目标窗口（含 `Standard` 阶段 1 临时活窗与浮窗）的鼠标穿透状态。
+    SetTargetClickThrough {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+        /// 是否启用指针命中测试鼠标穿透。
+        click_through: bool,
     },
     /// Activates a specific target window and brings it to the foreground.
     ActivateTargetWindow {
@@ -27646,6 +27683,29 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
         self.window_commands
             .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// 排队切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
+    pub fn set_target_window_visual_stealth(
+        &mut self,
+        target: unbound_platform::WindowId,
+        stealth: bool,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SetTargetVisualStealth { target, stealth });
+    }
+
+    /// 排队切换指定目标窗口（含阶段 1 临时活窗与浮窗）的鼠标穿透状态。
+    pub fn set_target_window_click_through(
+        &mut self,
+        target: unbound_platform::WindowId,
+        click_through: bool,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SetTargetClickThrough {
+                target,
+                click_through,
+            });
     }
 
     /// Queues a command to activate and bring a specific target window to the foreground.

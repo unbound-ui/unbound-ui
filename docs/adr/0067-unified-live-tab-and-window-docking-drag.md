@@ -59,7 +59,7 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 ## Consequences
 
 - 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、实体拒收窗、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
-- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）。
+- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）、#1818（#1819, #1820, #1821）。
 
 ## 修订说明（Spec #1438）
 
@@ -79,3 +79,17 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 ## 修订说明（Spec #1448）
 
 - 全运行时生产链路（`WorkspaceWindowShell`、`MultiWindowWorkspaceHost`、`MultiWindowCoordinator` 及官方停靠样板）彻底收口为无预览实时停靠，清退旧 `WindowDragSession`（`500ms` / `0.55`）、`ActiveCrossWindowDrag`、`CrossWindowDragRoute`、`GhostPurpose::TearOutPreview` 与 `unbound-widgets::DockArea`；试停期隐藏复用覆盖拆出临时窗、单标签源窗与整窗（含多标签与分屏）拖拽。
+
+## 修订说明（Spec #1818）
+
+基于真实 Win32 消息泵与高 DPI 多屏拖拽回归暴露的根因，本 ADR 增补以下三项平台与应用层强制契约：
+
+1. **物理屏幕像素探测契约（`PlatformDragProbe`）**：
+   - `WorkspaceDragCoordinator` 严格解耦逻辑 `dp` 与物理 `screen_px`：`cursor_logical_dp` 专供工作区热区、磁吸带与拓扑命中；传给 `PlatformDragProbe::probe_topmost_window_at_point` 的坐标**必须**为物理屏幕像素（由调用方经 `update_live_tab_drag_with_screen_px` / `update_live_tab_drag_at_with_screen_px` 显式传入，或经 `DragDpiConverter` 按多屏真实缩放比换算），严禁将逻辑 `dp` 直接取整传入。
+   - `LiveTabDragSession` 与 `WorkspaceDragCoordinator` 支持运行时动态绑定阶段 1 临时活窗原生句柄（`bind_live_window_native_handle`）并自动纳入 `excluded_native_handles`，同时阶段 1 临时活窗在未落定提交前开启鼠标穿透（`SetTargetClickThrough(true)` / Win32 `WS_EX_TRANSPARENT`），落定 `CommittedInPlace` 时立即清除穿透并激活，彻底消除临时活窗自遮挡。
+2. **捕获源窗保捕获视觉隐身机制（Capture-Preserving Visual Stealth）**：
+   - 任何持有 OS 鼠标捕获（Win32 `SetCapture` / X11 `grab_pointer`）的拖拽源窗（含独立单标签窗与多窗整窗拖拽）在试停隐藏期间**严禁调用 `ShowWindow(SW_HIDE)` / `SetTargetVisible(false)`**（否则 OS 立即发送 `WM_CAPTURECHANGED` 销毁捕获并引发闪退/回滚）。
+   - 统一通过 `WindowCommand::SetTargetVisualStealth` / `MultiWindowCoordinator::set_target_window_visual_stealth` / `NativeWindow::set_visual_stealth` 进入保捕获视觉隐身：Win32 侧保存原始扩展样式与分层透明度后施加 `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `SetLayeredWindowAttributes(alpha = 0)`（窗口保持 `WS_VISIBLE` 与鼠标捕获存活，同时被 `z_order.rs` 自然跳过），退出 `12dp` 滞回带、取消、看门狗中断或会话结束时 100% 幂等还原原始样式/透明度并刷新 DWM 帧，杜绝永久透明或穿透残留。
+3. **Linux X11 三项拖拽基建补齐与 Wayland 协议边界**：
+   - X11 后端同步补齐：① `SetVisibleNoActivate` 写入 `_NET_WM_USER_TIME = 0` 防止拆出窗抢焦；② `ConfigureNotify` 对非 ICCCM 合成事件执行 `translate_coordinates` 换算根窗口绝对坐标；③ 显式 `grab_pointer` / `ungrab_pointer` 鼠标捕获与 `_NET_WM_WINDOW_OPACITY = 0` + 空输入区域保捕获视觉隐身。
+   - Wayland 客户端协议不支持全局窗口绝对定位与跨窗指针捕获，维持 `Unsupported` 安全降级与进程内 MRU 回退边界。
