@@ -166,6 +166,7 @@ pub fn dark() -> Palette {
         // 关闭态的轨道是**透明底 + 1px 描边**，不是实心灰块——
         // 实心灰块会让开关看起来像一坨积灰的胶囊。
         (Token::CONTROL_TRACK_STROKE, c(255, 255, 255, veil(139))),
+        (Token::SCROLLBAR_THUMB, c(255, 255, 255, veil(139))),
         // 开启态旋钮是纯黑：Win11 的开关靠「亮色轨道 + 黑旋钮」读出开启。
         // 对应 WinUI 的 `TextOnAccentFillColorPrimary` 深色值 `#000000`。
         (Token::CONTROL_THUMB_ON, c(0, 0, 0, 255)),
@@ -374,6 +375,9 @@ pub fn light() -> Palette {
             Token::CONTROL_TRACK_STROKE,
             c(0, 0, 0, light_base_veil(114)),
         ),
+        // 浅色滚动条滑块对齐 Win11 `ControlStrongFillColorDefault` 叠在 `#F3F3F3` 上的实色中性灰 `#868686`，
+        // 避免透明云母区与离屏截图下按 72.5% 纯黑直出。
+        (Token::SCROLLBAR_THUMB, c(134, 134, 134, 255)),
         // 开启态旋钮在浅色下是**白色**：`TextOnAccentFillColorPrimary`
         // 跟着主题翻转（浅 `#FFFFFF` / 深 `#000000`）。
         (Token::CONTROL_THUMB_ON, c(255, 255, 255, 255)),

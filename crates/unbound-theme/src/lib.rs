@@ -505,6 +505,8 @@ impl Token {
     pub const CARD_BG_HOVER: Self = Self(150);
     /// 卡片按下态表面底色（浅色对齐 WinUI 3 `CardBackgroundFillColorTertiary` 半透明柔白纱，深色保持压暗薄纱）。
     pub const CARD_BG_PRESSED: Self = Self(151);
+    /// 滚动条滑块颜色（浅色对齐 Win11 实色中性灰 `#868686`，深色沿用半透明柔白）。
+    pub const SCROLLBAR_THUMB: Self = Self(152);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -684,6 +686,7 @@ impl Token {
             Self::ICON_SECONDARY => Some("ICON_SECONDARY"),
             Self::ICON_ACCENT => Some("ICON_ACCENT"),
             Self::ICON_ACCENT_SOFT => Some("ICON_ACCENT_SOFT"),
+            Self::SCROLLBAR_THUMB => Some("SCROLLBAR_THUMB"),
             Self::FOCUS_RING_INNER => Some("FOCUS_RING_INNER"),
             Self::SETTINGS_CARD_DIVIDER => Some("SETTINGS_CARD_DIVIDER"),
             Self::CARD_BG_HOVER => Some("CARD_BG_HOVER"),
@@ -700,7 +703,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 149] = [
+pub const TOKENS: [Token; 150] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -850,6 +853,7 @@ pub const TOKENS: [Token; 149] = [
     Token::SETTINGS_CARD_DIVIDER,
     Token::CARD_BG_HOVER,
     Token::CARD_BG_PRESSED,
+    Token::SCROLLBAR_THUMB,
 ];
 
 /// 当前激活的主题。
@@ -1188,6 +1192,10 @@ impl ThemeSet {
                     Token::CONTROL_TRACK_STROKE,
                     Color::from_srgb8(138, 138, 138, 255),
                 ),
+                (
+                    Token::SCROLLBAR_THUMB,
+                    Color::from_srgb8(134, 134, 134, 255),
+                ),
                 (Token::CONTROL_THUMB_ON, Color::WHITE),
                 (Token::SWITCH_THUMB_OFF, Color::from_srgb8(0, 0, 0, 158)),
                 (
@@ -1465,6 +1473,10 @@ impl ThemeSet {
                     Token::CONTROL_TRACK_STROKE,
                     Color::from_srgb8(138, 138, 138, 255),
                 ),
+                (
+                    Token::SCROLLBAR_THUMB,
+                    Color::from_srgb8(255, 255, 255, 139),
+                ),
                 (Token::CONTROL_THUMB_ON, Color::BLACK),
                 // 暗色下关闭态旋钮采用可见浅色薄纱（对齐 `TextFillColorSecondary` `#C5FFFFFF`）。
                 (
@@ -1706,6 +1718,10 @@ impl ThemeSet {
             (
                 Token::CONTROL_TRACK_STROKE,
                 Color::from_srgb8(138, 138, 138, 255),
+            ),
+            (
+                Token::SCROLLBAR_THUMB,
+                Color::from_srgb8(255, 255, 255, 255),
             ),
             (Token::CONTROL_THUMB_ON, Color::BLACK),
             // 关闭态旋钮在高对比下必须实心：半透明的黑叠在深色轨道上
@@ -2648,5 +2664,42 @@ mod tests {
             primary_width: 4.0,
             outset_gap: 0.0,
         }));
+    }
+
+    #[test]
+    fn scrollbar_thumb_token_exists_in_tokens_and_has_light_dark_parity() {
+        assert!(TOKENS.contains(&Token::SCROLLBAR_THUMB));
+        assert_eq!(Token::SCROLLBAR_THUMB.name(), Some("SCROLLBAR_THUMB"));
+
+        let light = win11::light();
+        let light_thumb = light.color(Token::SCROLLBAR_THUMB);
+        assert_eq!(light_thumb, Color::from_srgb8(134, 134, 134, 255));
+        assert!(
+            light_thumb.r > 0.0 && light_thumb.g > 0.0 && light_thumb.b > 0.0,
+            "win11::light() SCROLLBAR_THUMB must be non-black, got {light_thumb:?}"
+        );
+        assert!(
+            (light_thumb.r - light_thumb.g).abs() < 1e-4
+                && (light_thumb.g - light_thumb.b).abs() < 1e-4,
+            "win11::light() SCROLLBAR_THUMB must be neutral gray, got {light_thumb:?}"
+        );
+        assert!(
+            (light_thumb.a - 1.0).abs() < 1e-4,
+            "win11::light() SCROLLBAR_THUMB must be opaque, got {light_thumb:?}"
+        );
+
+        let dark = win11::dark();
+        let dark_thumb = dark.color(Token::SCROLLBAR_THUMB);
+        assert_eq!(
+            dark_thumb,
+            dark.color(Token::CONTROL_TRACK_STROKE),
+            "win11::dark() SCROLLBAR_THUMB must preserve dark veil parity"
+        );
+        assert!(
+            (dark_thumb.r - 1.0).abs() < 1e-4
+                && (dark_thumb.g - 1.0).abs() < 1e-4
+                && (dark_thumb.b - 1.0).abs() < 1e-4
+        );
+        assert!(dark_thumb.a > 0.0 && dark_thumb.a < 1.0);
     }
 }

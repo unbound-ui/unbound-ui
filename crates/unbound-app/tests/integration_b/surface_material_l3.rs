@@ -426,4 +426,85 @@ mod l3_offscreen_pixel_acceptance {
             "HighContrast must degrade Acrylic to opaque solid: left={hc_ov_l:?}, right={hc_ov_r:?}"
         );
     }
+
+    #[derive(Default)]
+    struct LightOverlayBackdropApp;
+
+    impl Application for LightOverlayBackdropApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut bg_out = WidgetOutput::default();
+            bg_out.primitives.push(rect_prim(
+                Rect::new(0.0, 0.0, 320.0, 200.0),
+                Token::SURFACE,
+                1,
+            ));
+            ui.push(1, bg_out);
+
+            let overlay_chrome = SurfaceChrome::overlay(Rect::new(60.0, 40.0, 200.0, 120.0), 1200)
+                .with_node(20)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(0.0);
+            ui.push(20, WidgetOutput::default().with_surface(overlay_chrome));
+        }
+    }
+
+    #[test]
+    fn l3_offscreen_light_theme_acrylic_overlay_renders_bright_tint_not_dark_charcoal() {
+        let mut harness = match OffscreenTestHarness::try_new(LightOverlayBackdropApp, 320, 200) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 light overlay backdrop test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let render_overlay = |h: &mut OffscreenTestHarness<LightOverlayBackdropApp>,
+                              theme: ThemeKind| {
+            h.runtime_mut().set_theme(theme);
+            h.runtime_mut()
+                .context_mut()
+                .set_surface_style(SurfaceStyle::Acrylic);
+            h.runtime_mut().context_mut().set_transparency_enabled(true);
+            h.runtime_mut().invalidate();
+            h.render_frame(1.0 / 60.0)
+                .expect("render light/dark acrylic overlay frame")
+        };
+
+        let light_frame = render_overlay(&mut harness, ThemeKind::Light);
+        assert_eq!(
+            harness.runtime().scene().backdrops.len(),
+            1,
+            "Light Acrylic overlay must emit 1 backdrop request"
+        );
+        let light_px = sample_rgb(&light_frame.rgba, light_frame.width, 160, 100);
+        assert!(
+            light_px[0] >= 180 && light_px[1] >= 180 && light_px[2] >= 180,
+            "Light Acrylic overlay center must render bright light-tinted pixels (>= 180), got {light_px:?}"
+        );
+
+        let dark_frame = render_overlay(&mut harness, ThemeKind::Dark);
+        let dark_px = sample_rgb(&dark_frame.rgba, dark_frame.width, 160, 100);
+        assert!(
+            dark_px[0] < 120 && dark_px[1] < 120 && dark_px[2] < 120,
+            "Dark Acrylic overlay center must remain dark charcoal (< 120), got {dark_px:?}"
+        );
+        assert!(
+            channel_diff(light_px, dark_px) > 150,
+            "Light and Dark Acrylic overlays must differ clearly: light={light_px:?}, dark={dark_px:?}"
+        );
+    }
 }

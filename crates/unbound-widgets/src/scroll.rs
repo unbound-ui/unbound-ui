@@ -1046,7 +1046,7 @@ fn emit_scrollbar_visual(owner_node: u64, params: ScrollbarVisualParams) -> Scro
     } else {
         // WinUI `ScrollBarThumbFill` = `ControlStrongFillColorDefaultBrush`，
         // 悬停与静止态同色，视觉变化由宽度（2 → 6）、不透明度与轨道胶囊体现。
-        Token::CONTROL_TRACK_STROKE
+        Token::SCROLLBAR_THUMB
     };
     let thumb_opacity = params
         .opacity_override
@@ -2586,7 +2586,7 @@ pub fn scrollbar_thumb_primitive(
     let mut primitive = surface(
         thumb,
         SCROLLBAR_THUMB_WIDTH * 0.5,
-        Token::CONTROL_TRACK_STROKE,
+        Token::SCROLLBAR_THUMB,
         desc.z,
     );
     primitive.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
@@ -4163,5 +4163,59 @@ mod tests {
         assert!((h_track.origin.x - viewport.origin.x).abs() < 1e-3);
         let h_thumb = bars[1].visible_thumb_rect.expect("horizontal thumb");
         assert!((h_thumb.max().y - (host.max().y - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scrollbar_emit_and_primitive_use_scrollbar_thumb_and_disabled_tokens() {
+        assert_eq!(
+            crate::remap_token_to_disabled(Token::SCROLLBAR_THUMB),
+            Token::CONTROL_DISABLED_THUMB
+        );
+
+        let viewport = Rect::new(0.0, 0.0, 240.0, 160.0);
+        let mut bar = ScrollBarDesc::vertical(viewport, 640.0, 40.0);
+
+        let enabled = emit_scrollbar(77, &bar);
+        assert_eq!(enabled.output.primitives.len(), 2);
+        assert_eq!(
+            enabled.output.primitives[1].fill_token_or_uv,
+            u32::from(Token::SCROLLBAR_THUMB.raw())
+        );
+
+        bar.disabled = true;
+        let disabled = emit_scrollbar(77, &bar);
+        assert_eq!(disabled.output.primitives.len(), 2);
+        assert_eq!(
+            disabled.output.primitives[1].fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_THUMB.raw())
+        );
+
+        let mut logical = LogicalScrollBarDesc::vertical(viewport, 0.25, 0.25);
+        let logical_enabled = emit_logical_scrollbar(78, &logical);
+        assert_eq!(logical_enabled.output.primitives.len(), 2);
+        assert_eq!(
+            logical_enabled.output.primitives[1].fill_token_or_uv,
+            u32::from(Token::SCROLLBAR_THUMB.raw())
+        );
+
+        logical.disabled = true;
+        let logical_disabled = emit_logical_scrollbar(78, &logical);
+        assert_eq!(logical_disabled.output.primitives.len(), 2);
+        assert_eq!(
+            logical_disabled.output.primitives[1].fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_THUMB.raw())
+        );
+
+        let view_desc = ScrollViewDesc::new(viewport, Vec2::new(640.0, 640.0));
+        let v_thumb = scrollbar_thumb_primitive(&view_desc, Vec2::ZERO, false);
+        assert_eq!(
+            v_thumb.fill_token_or_uv,
+            u32::from(Token::SCROLLBAR_THUMB.raw())
+        );
+        let h_thumb = scrollbar_thumb_primitive(&view_desc, Vec2::ZERO, true);
+        assert_eq!(
+            h_thumb.fill_token_or_uv,
+            u32::from(Token::SCROLLBAR_THUMB.raw())
+        );
     }
 }
