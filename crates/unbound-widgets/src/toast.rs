@@ -28,7 +28,9 @@ use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::surface;
 use crate::selectable_text::{SelectableTextLine, approx_char_advance};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
-use crate::{ControlState, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
+use crate::{
+    ControlState, OverlaySurface, PointerPhase, SurfaceChrome, SurfaceOverride, WidgetOutput,
+};
 
 use accesskit::{Live, Role};
 
@@ -293,6 +295,8 @@ pub struct ToastEntry {
     pub layout_y_spring: ToastSpring,
     /// 上一次同步的目标槽位 `y` 坐标，用于计算变高重排增量。
     pub last_slot_y: Option<f32>,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl ToastEntry {
@@ -329,7 +333,15 @@ impl ToastEntry {
             },
             layout_y_spring: ToastSpring::new(0.0),
             last_slot_y: None,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 附加自定义统一图标（非 [`WidgetIcon::None`] 时替代默认严重级别语义图标）。
@@ -1487,7 +1499,8 @@ pub fn emit_toast(
                 .with_node(node)
                 .with_radius(TOAST_RADIUS)
                 .with_shadow(TOAST_SHADOW)
-                .with_opacity(effective_opacity),
+                .with_opacity(effective_opacity)
+                .with_override_opt(entry.surface_override),
         );
 
     // 1. 左侧 16px 语义前置图标（或用户自定义统一图标替代）。

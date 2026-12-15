@@ -272,11 +272,20 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let rect = ctx.rect;
-        let eff_width = width.max(0.0);
+        let eff_width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
         if rect.width() <= 0.0 || rect.height() <= 0.0 || eff_width <= 0.0 || !color.is_visible() {
             return;
         }
-        let expand = *offset + eff_width;
+        let eff_offset = if offset.is_finite() {
+            offset.max(0.0)
+        } else {
+            0.0
+        };
+        let expand = eff_offset + eff_width;
         let expanded_rect = unbound_math::Rect::new(
             rect.origin.x - expand,
             rect.origin.y - expand,
@@ -286,8 +295,14 @@ impl<A: Application> AppRuntime<A> {
         if expanded_rect.width() <= 0.0 || expanded_rect.height() <= 0.0 {
             return;
         }
-        let outer_radii = radii.map(|r| if r > 0.0 { (r + expand).max(0.0) } else { 0.0 });
-        let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
+        // 按当前 CornerContext 结算同心外扩圆角（直角模式/内圆角 0.0 归零，保留超椭圆曲率 n），
+        // 并置位 CORNER_EXEMPT 防止 SceneCollector::apply_corner_to_primitive 对结果二次缩放。
+        let (outer_radii, effective_n) = unbound_widgets::resolve_concentric_outset_radii(
+            *radii,
+            expand,
+            self.collector.corner_context(),
+        );
+        let mut extra_flags = unbound_gpu::PrimFlags::CORNER_EXEMPT;
         let (border_word, border_tok) = match *color {
             unbound_abi::FillColor::Token(tok) => (u32::from(tok), unbound_theme::Token::new(tok)),
             unbound_abi::FillColor::Rgba(rgba) => {
@@ -310,13 +325,12 @@ impl<A: Application> AppRuntime<A> {
         stroke.fill_token_or_uv = 0;
         stroke.border_token_or_tex = border_word;
         stroke.set_border_width(eff_width);
-        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
-            stroke.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-                PrimType::Stroke,
-                unbound_gpu::BlendMode::Normal,
-                unbound_gpu::PrimFlags::with_sub(SubElement::Border, extra_flags).bits(),
-            );
-        }
+        stroke.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+            PrimType::Stroke,
+            unbound_gpu::BlendMode::Normal,
+            unbound_gpu::PrimFlags::with_sub(SubElement::Border, extra_flags).bits(),
+        );
+        stroke.set_corner_n(effective_n);
         stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
         let raster_scale = ctx.raster_scale;
         let mut text_ctx = unbound_widgets::TextCtx {

@@ -1,7 +1,12 @@
 //! 非锚定浮层表面（`Popup`）。
 //!
-//! 对齐 WinUI 3 `Popup`：提供 `OVERLAY_BG`/`CARD_BORDER` 浮层卡片（圆角 `8.0`），
-//! 呈现标题与正文内容，并在 24 态下维持恒定图元数。
+//! # 历史展台组件（已弃用）
+//!
+//! 本模块为早期静态展台对等卡片，停留在普通流层且未接入 `OverlayManager` 与
+//! `SurfaceChrome::overlay` 材质通道，仅保留用于历史展台回归兼容。
+//! 新代码请改用：
+//! - 瞬态轻关闭锚定弹层：`Flyout` / `Popover`（`OverlaySurface::popover` + `SurfaceChrome::overlay`）
+//! - 常驻或半常驻非阻断悬浮面：`FloatingSurface`（`OverlaySurface::floating_chrome`）
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -31,7 +36,7 @@ const BODY_FONT_SIZE: f32 = 13.0;
 /// 浮层柔和阴影模糊半径（逻辑像素）。
 const POPUP_SHADOW: f32 = 0.0;
 
-/// 非锚定浮层表面描述符。
+/// 非锚定浮层表面描述符（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupDesc {
     /// 浮层外框矩形。
@@ -45,7 +50,10 @@ pub struct PopupDesc {
 }
 
 impl PopupDesc {
-    /// 创建非锚定浮层表面描述符。
+    /// 创建非锚定浮层表面描述符（已弃用，请改用 `Flyout` / `Popover` / `OverlaySurface`）。
+    #[deprecated(
+        note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+    )]
     #[must_use]
     pub fn new(rect: Rect, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
@@ -56,17 +64,25 @@ impl PopupDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
+    /// 设置基础绘制顺序键（已弃用，请改用 `OverlaySurface` 统一 Z 域通道）。
+    #[deprecated(
+        note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+    )]
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
-    /// 构造标准对等展示示例（`"Popup Surface"` / `"Unanchored overlay"`）。
+    /// 构造标准对等展示示例（`"Popup Surface"` / `"Unanchored overlay"`，仅供历史展台兼容）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
-        Self::new(rect, "Popup Surface", "Unanchored overlay")
+        Self {
+            rect,
+            title: "Popup Surface".to_owned(),
+            body: "Unanchored overlay".to_owned(),
+            z: 200.0,
+        }
     }
 }
 
@@ -75,13 +91,13 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射非锚定浮层表面图元（不含文本字形塑形）。
+/// 发射非锚定浮层表面图元（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
 #[must_use]
 pub fn emit_popup(node: u64, desc: &PopupDesc, state: ControlState) -> WidgetOutput {
     emit_popup_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射非锚定浮层表面图元，并通过外部字形塑形回调绘制标题与正文文本。
+/// 发射非锚定浮层表面图元，并通过外部字形塑形回调绘制标题与正文文本（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
 #[must_use]
 pub fn emit_popup_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

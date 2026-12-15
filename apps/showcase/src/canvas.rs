@@ -2023,14 +2023,16 @@ mod tests {
             "rich tooltip must never enter focus order"
         );
         assert!(out.emitted_widgets.contains(&WidgetCatalogId::ToolTip));
-        // 校验边框采用 Token::CARD_BORDER 与 4.0px 圆角，无亮蓝 Token::PRIMARY 边框。
-        let has_card_border = scene.primitives.iter().any(|p| {
-            p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw())
+        // ADR-0126：气泡外壳统一经 `SurfaceChrome::overlay` 解析，默认 Acrylic 下为
+        // `ACRYLIC_TINT_TRANSIENT` 底板 + 1px `FLYOUT_STROKE` 描边 + 4.0px 圆角，不再手写纯色外壳。
+        let has_overlay_shell = scene.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+                && p.border_token_or_tex == u32::from(Token::FLYOUT_STROKE.raw())
                 && (unbound_math::f16::unpack_radii(p.corner_radii)[0] - 4.0).abs() < 0.05
         });
         assert!(
-            has_card_border,
-            "tooltip shell must use CARD_BORDER and 4px radius"
+            has_overlay_shell,
+            "tooltip shell must resolve through unified overlay chrome (FLYOUT_STROKE + 4px radius)"
         );
     }
 

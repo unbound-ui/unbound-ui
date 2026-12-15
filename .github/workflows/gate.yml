@@ -165,6 +165,12 @@ jobs:
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_popup_adaptive_height.py
 
+      - name: 校验统一浮层卫生防回退门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_overlay_hygiene.py --self-test
+          python3 scripts/check_overlay_hygiene.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

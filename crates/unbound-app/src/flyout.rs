@@ -24,7 +24,8 @@ use unbound_widgets::avoidance::{
     DEFAULT_AVOIDANCE_DIRECTIONS, OverflowPolicy,
 };
 use unbound_widgets::overlay::{
-    FixedRowVirtualWindow, OverlayEntry, OverlayGroupId, OverlayKind, POPUP_GAP,
+    FixedRowVirtualWindow, OverlayEntry, OverlayGroupId, OverlayKind, OverlayMotionKind,
+    OverlayPaddingPreset, POPUP_GAP, ResolvedOverlayMotion,
 };
 use unbound_widgets::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, Placement, ScrollAxis, ScrollBarStyle,
@@ -254,15 +255,42 @@ pub enum FlyoutPadding {
 }
 
 impl FlyoutPadding {
+    /// 从统一三档语义内边距 [`OverlayPaddingPreset`] 构造 `FlyoutPadding`。
+    #[must_use]
+    pub const fn from_preset(preset: OverlayPaddingPreset) -> Self {
+        match preset {
+            OverlayPaddingPreset::None => Self::None,
+            OverlayPaddingPreset::Compact => Self::Compact,
+            OverlayPaddingPreset::Comfortable => Self::Comfortable,
+        }
+    }
+
+    /// 若当前内边距属于标准三档预设，返回对应的 [`OverlayPaddingPreset`]。
+    #[must_use]
+    pub const fn as_preset(self) -> Option<OverlayPaddingPreset> {
+        match self {
+            Self::None => Some(OverlayPaddingPreset::None),
+            Self::Compact => Some(OverlayPaddingPreset::Compact),
+            Self::Comfortable => Some(OverlayPaddingPreset::Comfortable),
+            Self::Custom(_) => None,
+        }
+    }
+
     /// 解析为布局引擎使用的 [`Edges`]。
     #[must_use]
     pub const fn to_edges(self) -> Edges {
         match self {
-            Self::Compact => Edges::all(4.0),
-            Self::Comfortable => Edges::ltrb(16.0, 12.0, 14.0, 12.0),
-            Self::None => Edges::ZERO,
+            Self::Compact => OverlayPaddingPreset::Compact.to_edges(),
+            Self::Comfortable => OverlayPaddingPreset::Comfortable.to_edges(),
+            Self::None => OverlayPaddingPreset::None.to_edges(),
             Self::Custom(edges) => edges,
         }
+    }
+}
+
+impl From<OverlayPaddingPreset> for FlyoutPadding {
+    fn from(preset: OverlayPaddingPreset) -> Self {
+        Self::from_preset(preset)
     }
 }
 
@@ -478,6 +506,8 @@ pub struct FlyoutDesc {
     pub auto_focus_on_open: bool,
     /// 可选可拖拽调尺寸规格（`None` 表示不可拖拽调整尺寸；启用后自动挂载热区并按作用域管理期望尺寸）。
     pub resizable: Option<ResizableSpec>,
+    /// 入退场语义动效类型（默认随 `kind` 自动推导，供 `reduced_motion` 退化与动效管线挂接）。
+    pub motion: OverlayMotionKind,
 }
 
 impl FlyoutDesc {
@@ -504,6 +534,7 @@ impl FlyoutDesc {
             escape_dismissible: true,
             auto_focus_on_open: true,
             resizable: None,
+            motion: OverlayMotionKind::PopupSlide,
         }
     }
 
@@ -541,6 +572,7 @@ impl FlyoutDesc {
             escape_dismissible: true,
             auto_focus_on_open: true,
             resizable: None,
+            motion: OverlayMotionKind::PopupSlide,
         }
     }
 
@@ -596,6 +628,26 @@ impl FlyoutDesc {
         self
     }
 
+    /// 使用统一三档语义内边距 [`OverlayPaddingPreset`] 配置内容区内边距。
+    #[must_use]
+    pub const fn with_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
+        self.padding = FlyoutPadding::from_preset(preset);
+        self
+    }
+
+    /// 设置入退场语义动效类型。
+    #[must_use]
+    pub const fn with_motion(mut self, motion: OverlayMotionKind) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// 结合全局减弱动效偏好解析生效动效契约。
+    #[must_use]
+    pub const fn resolved_motion(&self, reduced_motion: bool) -> ResolvedOverlayMotion {
+        self.motion.resolve(reduced_motion)
+    }
+
     /// 设置主体纵向间距。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
@@ -618,6 +670,19 @@ impl FlyoutDesc {
     pub const fn with_kind(mut self, kind: OverlayKind) -> Self {
         if self.auto_focus_on_open == Self::default_auto_focus_for_kind(self.kind) {
             self.auto_focus_on_open = Self::default_auto_focus_for_kind(kind);
+        }
+        if matches!(
+            (self.motion, OverlayMotionKind::default_for_kind(self.kind)),
+            (OverlayMotionKind::None, OverlayMotionKind::None)
+                | (OverlayMotionKind::Fade, OverlayMotionKind::Fade)
+                | (OverlayMotionKind::PopupSlide, OverlayMotionKind::PopupSlide)
+                | (OverlayMotionKind::ModalScale, OverlayMotionKind::ModalScale)
+                | (
+                    OverlayMotionKind::DrawerSlide,
+                    OverlayMotionKind::DrawerSlide
+                )
+        ) {
+            self.motion = OverlayMotionKind::default_for_kind(kind);
         }
         self.kind = kind;
         self
@@ -794,6 +859,7 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
     pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
     pub(crate) resizable: Option<ResizableSpec>,
+    pub(crate) z_band_override: Option<unbound_abi::ZBand>,
 }
 
 impl PendingFlyoutPlacement {
@@ -884,7 +950,9 @@ pub fn assign_non_overlapping_flyout_tiers(
                 OverlayKind::Tooltip | OverlayKind::Toast => TOPMOST_SUBBAND_MAX,
                 OverlayKind::Modal => MODAL_SUBBAND_MAX,
                 OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
-                OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+                OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => {
+                    ZBand::WINDOW_OVERLAY_BASE
+                }
             };
             let batched_z = parent_z
                 .saturating_add(FLYOUT_LAYER_STRIDE)
@@ -1375,7 +1443,7 @@ impl<'a> ViewBuilder<'a> {
             | OverlayKind::Menu
             | OverlayKind::Popover
             | OverlayKind::WindowOverlay => Some(unbound_input::ScopeId::from_raw(effective_key)),
-            OverlayKind::Tooltip | OverlayKind::Toast => None,
+            OverlayKind::FloatingChrome | OverlayKind::Tooltip | OverlayKind::Toast => None,
         };
 
         let mut entry = match desc.kind {
@@ -1386,6 +1454,9 @@ impl<'a> ViewBuilder<'a> {
                 OverlayEntry::tooltip(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }
             OverlayKind::Toast => OverlayEntry::toast(effective_key, initial_bounds),
+            OverlayKind::FloatingChrome => {
+                OverlayEntry::floating_chrome(effective_key, initial_bounds)
+            }
             OverlayKind::WindowOverlay => {
                 OverlayEntry::window_overlay(effective_key, initial_bounds)
             }
@@ -1586,6 +1657,7 @@ impl<'a> ViewBuilder<'a> {
                 .then_some(overlay_scope_id)
                 .flatten(),
             resizable: desc.resizable,
+            z_band_override: None,
         });
 
         overlay_node

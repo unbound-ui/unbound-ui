@@ -17,7 +17,7 @@ use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
 use unbound_platform::window::{
     ButtonState, ImeEvent, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState,
-    ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
+    ScreenRect, SurfaceAlpha, SystemSessionEvent, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
     ExternalDragFeedback, FloatingLiveSync, InboundDragEvent, NativeWindow, OutboundDragRequest,
@@ -853,8 +853,8 @@ impl<A: Application> WindowedRunner<A> {
     pub fn with_on_before_render_context(
         mut self,
         callback: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Self {
         self.on_before_render_context = Some(Box::new(callback));
         self
@@ -1264,6 +1264,16 @@ impl<A: Application> WindowedRunner<A> {
         self.throttle_lifecycle()
             .should_skip_frame_for_throttle(&state.pacer)
             .0
+    }
+
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
+    pub(crate) fn apply_system_session_event(
+        &mut self,
+        state: &mut PlatformState,
+        event: SystemSessionEvent,
+    ) -> bool {
+        self.throttle_lifecycle()
+            .apply_system_session_event(&mut state.pacer, event)
     }
 
     /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
@@ -3329,6 +3339,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 let _ = self.runtime.notify_virtual_desktop_changed();
                 window.request_redraw();
             }
+            PlatformEvent::SystemSession(session) => {
+                if self.apply_system_session_event(state, session) {
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::HighContrastChanged { enabled } => {
                 let _ = self.runtime.notify_high_contrast_changed(enabled);
                 self.sync_appearance(window);
@@ -3758,7 +3773,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             callback(&mut self.runtime);
         }
         if let Some(callback) = self.on_before_render_context.as_mut() {
-            let snapshot_host = self.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let snapshot_host = self
+                .renderer
+                .as_mut()
+                .map(crate::OffscreenSnapshotHost::new);
             let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
             let dirty = callback(&mut render_ctx);
             if dirty != crate::DirtyFlags::NONE {
@@ -4411,8 +4429,8 @@ pub fn run_windowed_with_before_render_context<A: Application + 'static>(
     app: A,
     mut config: WindowConfig,
     on_before_render_context: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) -> Result<(), PlatformError> {
     let launch = crate::launch::launch_options();
     if launch.is_headless() {
@@ -4431,8 +4449,8 @@ pub fn run_windowed_with_before_render_context<A: Application + 'static>(
         );
     }
     config.decorations = false;
-    let runner = WindowedRunner::new(app, &config)
-        .with_on_before_render_context(on_before_render_context);
+    let runner =
+        WindowedRunner::new(app, &config).with_on_before_render_context(on_before_render_context);
     PlatformWindow::new(&config)?.run(runner)
 }
 
@@ -4566,6 +4584,60 @@ mod tests {
         assert!(!runner.should_skip_frame_for_throttle(&state));
         assert!(runner.frame_dropped);
         assert!(runner.runtime().needs_full_rebuild());
+    }
+
+    #[test]
+    fn single_window_runner_dispatches_system_session_and_minimized_events() {
+        struct SessionRecorderApp {
+            seen: Vec<AppEvent>,
+        }
+
+        impl Application for SessionRecorderApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut (),
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::SystemSession(_) | AppEvent::WindowMinimized(_) => {
+                        self.seen.push(event);
+                        EventOutcome::new(DirtyFlags::PAINT)
+                    }
+                    _ => EventOutcome::new(DirtyFlags::NONE),
+                }
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let config = WindowConfig::default();
+        let mut runner = WindowedRunner::new(SessionRecorderApp { seen: Vec::new() }, &config);
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+
+        assert!(runner.apply_system_session_event(&mut state, SystemSessionEvent::SessionLocked));
+        assert!(runner.apply_system_session_event(&mut state, SystemSessionEvent::PowerSuspending));
+        assert!(runner.apply_system_session_event(&mut state, SystemSessionEvent::PowerResumed));
+        assert!(runner.apply_system_session_event(&mut state, SystemSessionEvent::SessionUnlocked));
+        assert!(!runner.apply_minimized_event(&mut state, true));
+        assert!(runner.apply_minimized_event(&mut state, false));
+
+        assert_eq!(
+            runner.runtime().app().seen,
+            vec![
+                AppEvent::SystemSession(SystemSessionEvent::SessionLocked),
+                AppEvent::SystemSession(SystemSessionEvent::PowerSuspending),
+                AppEvent::SystemSession(SystemSessionEvent::PowerResumed),
+                AppEvent::SystemSession(SystemSessionEvent::SessionUnlocked),
+                AppEvent::WindowMinimized(true),
+                AppEvent::WindowMinimized(false),
+            ]
+        );
     }
 
     #[test]

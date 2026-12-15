@@ -38,7 +38,10 @@ impl OverlayKeyboardSessionKind {
             OverlayKind::Menu => Some(Self::Menu),
             OverlayKind::Modal => Some(Self::ModalDialog),
             OverlayKind::Popover => Some(Self::Popover),
-            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::WindowOverlay => None,
+            OverlayKind::FloatingChrome
+            | OverlayKind::Tooltip
+            | OverlayKind::Toast
+            | OverlayKind::WindowOverlay => None,
         }
     }
 }
@@ -211,6 +214,68 @@ impl OverlayManager {
         self.stack.focus_scope().is_some()
     }
 
+    /// 当前栈中是否存在阻断型或轻关闭型浮层（`Modal` / `Popover` / `Menu`）。
+    ///
+    /// 常驻/半常驻非阻断悬浮面（`FloatingChrome` / `WindowOverlay`）与 `Tooltip` / `Toast` 不计入阻断态。
+    #[must_use]
+    pub fn has_blocking_overlay(&self) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .any(|entry| !entry.kind.is_non_blocking())
+    }
+
+    /// 当前栈中是否存在非阻断常驻悬浮面（`FloatingChrome` 或 `WindowOverlay`）。
+    #[must_use]
+    pub fn has_non_blocking_floating_chrome(&self) -> bool {
+        self.stack.entries().iter().any(|entry| {
+            matches!(
+                entry.kind,
+                OverlayKind::FloatingChrome | OverlayKind::WindowOverlay
+            )
+        })
+    }
+
+    /// 判断指定浮层节点是否已注册为非阻断悬浮层（`FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`）。
+    #[must_use]
+    pub fn is_non_blocking_overlay(&self, node: u64) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .any(|entry| entry.node == node && entry.kind.is_non_blocking())
+    }
+
+    /// 当前栈中是否存在会阻断底层常规滚轮的浮层（`Modal` / `Popover` / `Menu`）。
+    #[must_use]
+    pub fn has_wheel_blocking_overlay(&self) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .any(|entry| entry.kind.blocks_sibling_wheel())
+    }
+
+    /// 判断指定锚点（宿主控件或浮层内控件）的托管 Tooltip 是否被当前浮层栈中的阻断型浮层抑制。
+    ///
+    /// 非阻断悬浮面（`FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`）绝不抑制宿主窗口
+    /// 或浮岛内部控件的托管 Tooltip；阻断型浮层（`Modal` / `Popover` / `Menu`）仅抑制其子树外部锚点。
+    #[must_use]
+    pub fn has_tooltip_blocking_overlay(
+        &self,
+        anchor: Option<u64>,
+        is_in_subtree: impl Fn(u64, u64) -> bool,
+    ) -> bool {
+        for entry in self.stack.entries() {
+            if !entry.kind.blocks_tooltips() {
+                continue;
+            }
+            if anchor.is_some_and(|a| is_in_subtree(a, entry.node)) {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
     /// 返回指定浮层条目对应的焦点陷阱级别与作用域。
     ///
     /// - `Modal`：强制安装 [`FocusTrapLevel::Modal`]；
@@ -230,7 +295,10 @@ impl OverlayManager {
                     .unwrap_or_else(|| ScopeId::from_raw(entry.node)),
                 FocusTrapLevel::LightDismiss,
             )),
-            OverlayKind::Tooltip | OverlayKind::WindowOverlay | OverlayKind::Toast => None,
+            OverlayKind::FloatingChrome
+            | OverlayKind::Tooltip
+            | OverlayKind::WindowOverlay
+            | OverlayKind::Toast => None,
         }
     }
 
@@ -1296,5 +1364,68 @@ mod tests {
         assert!(manager.stack().contains(OVERLAY_C));
         assert_eq!(manager.take_group_dismissed(), vec![OVERLAY_A]);
         assert!(manager.take_group_dismissed().is_empty());
+    }
+
+    #[test]
+    fn non_blocking_floating_chrome_and_window_overlay_do_not_block_tooltips_focus_or_escape() {
+        const HOST_BTN: u64 = 100;
+        const ISLAND_KEY: u64 = 6001;
+        const ISLAND_BTN: u64 = 6002;
+        const WINDOW_OV_KEY: u64 = 6003;
+        const POPOVER_KEY: u64 = 6004;
+        const POPOVER_BTN: u64 = 6005;
+
+        let mut manager = OverlayManager::new();
+        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let tree = FocusTree::new();
+
+        // 注册 FloatingChrome 与 WindowOverlay 两个非阻断悬浮面。
+        manager.open(
+            OverlayEntry::floating_chrome(ISLAND_KEY, Rect::new(20.0, 20.0, 240.0, 44.0)),
+            &mut focus,
+        );
+        manager.open(
+            OverlayEntry::window_overlay(WINDOW_OV_KEY, Rect::new(20.0, 80.0, 240.0, 44.0)),
+            &mut focus,
+        );
+
+        assert!(manager.has_non_blocking_floating_chrome());
+        assert!(manager.is_non_blocking_overlay(ISLAND_KEY));
+        assert!(manager.is_non_blocking_overlay(WINDOW_OV_KEY));
+        assert!(!manager.has_blocking_overlay());
+        assert!(!manager.has_wheel_blocking_overlay());
+        assert!(!manager.is_modal_active());
+        assert!(manager.top_keyboard_session().is_none());
+
+        // 宿主窗口与浮岛内部控件的托管 Tooltip 均不得被非阻断悬浮面抑制。
+        let in_subtree = |anchor: u64, overlay: u64| {
+            (anchor == ISLAND_BTN && overlay == ISLAND_KEY)
+                || (anchor == POPOVER_BTN && overlay == POPOVER_KEY)
+        };
+        assert!(!manager.has_tooltip_blocking_overlay(Some(HOST_BTN), in_subtree));
+        assert!(!manager.has_tooltip_blocking_overlay(Some(ISLAND_BTN), in_subtree));
+
+        // 外部点击与 Escape 均不关闭非阻断悬浮面。
+        assert_eq!(
+            manager.handle_pointer_down(Vec2::new(500.0, 500.0), &mut focus, &tree),
+            None
+        );
+        assert_eq!(
+            manager.handle_escape_outcome(&mut focus, &tree),
+            OverlayEscapeResult::PassThrough
+        );
+        assert!(manager.stack().contains(ISLAND_KEY));
+        assert!(manager.stack().contains(WINDOW_OV_KEY));
+
+        // 叠加 Popover 后：阻断态生效，抑制宿主按钮 Tooltip，但 Popover 子树内按钮仍允许 Tooltip。
+        manager.open(
+            OverlayEntry::popover(POPOVER_KEY, HOST_BTN, Rect::new(100.0, 100.0, 200.0, 160.0)),
+            &mut focus,
+        );
+        assert!(manager.has_blocking_overlay());
+        assert!(manager.has_wheel_blocking_overlay());
+        assert!(manager.has_tooltip_blocking_overlay(Some(HOST_BTN), in_subtree));
+        assert!(manager.has_tooltip_blocking_overlay(Some(ISLAND_BTN), in_subtree));
+        assert!(!manager.has_tooltip_blocking_overlay(Some(POPOVER_BTN), in_subtree));
     }
 }

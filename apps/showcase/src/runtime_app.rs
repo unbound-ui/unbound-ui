@@ -513,10 +513,12 @@ impl Application for GalleryApp {
             | AppEvent::WindowFocused(true)
             | AppEvent::SystemAccentChanged { .. }
             | AppEvent::SystemTransparencyChanged { .. }
+            | AppEvent::SystemSession(_)
             | AppEvent::SystemWallpaperChanged
             | AppEvent::DisplayTopologyChanged
             | AppEvent::MonitorChanged { .. }
             | AppEvent::VirtualDesktopChanged
+            | AppEvent::SystemSession(_)
             | AppEvent::ModifiersChanged { .. }
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }

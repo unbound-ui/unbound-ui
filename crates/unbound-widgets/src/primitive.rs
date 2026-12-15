@@ -11,7 +11,7 @@ use unbound_gpu::data::{
 };
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::{GlyphQuad, SpanColor};
-use unbound_theme::Token;
+use unbound_theme::{CornerContext, OutlineMetrics, ThemeState, Token};
 use unbound_vector::cubic_to_quads;
 
 /// 构建图元实例。
@@ -178,11 +178,238 @@ pub fn outlined(
     )
 }
 
-/// 构造纯外扩动态选框描边图元（`PrimType::Stroke`，遵循 ADR-0084 几何契约）。
+/// 外扩选框宽度相对全局主外框宽度的语义角色（ADR-0124）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub enum OutlineWidthRole {
+    /// 主选中外框（`1.0x`，读取 [`OutlineMetrics::selection_outline_width`]）。
+    #[default]
+    Primary,
+    /// 轻焦点/次级高亮派生外框（`0.75x`，读取 [`OutlineMetrics::light_focus_outline_width`]）。
+    LightFocus,
+    /// 按主外框宽度的自定义非负比例缩放（例如分段槽位 `0.5x`）。
+    Scaled(f32),
+}
+
+impl OutlineWidthRole {
+    /// 按当前 [`OutlineMetrics`] 解析该角色对应的逻辑描边宽度（像素）。
+    #[must_use]
+    pub fn resolve_width(self, metrics: OutlineMetrics) -> f32 {
+        match self {
+            Self::Primary => metrics.selection_outline_width.max(0.0),
+            Self::LightFocus => metrics.light_focus_outline_width.max(0.0),
+            Self::Scaled(ratio) => {
+                if ratio.is_finite() {
+                    (metrics.selection_outline_width * ratio.max(0.0)).max(0.0)
+                } else {
+                    metrics.selection_outline_width.max(0.0)
+                }
+            }
+        }
+    }
+}
+
+/// 声明式外扩选框规格，绑定到 `WidgetOutput::primitives[prim_index]`（ADR-0124）。
+///
+/// 控件发射默认度量下的 `outset_outline` 图元以维持直调兼容与图元数恒定，
+/// 同时登记本规格；[`crate::SceneCollector`] 在收集与局部增量更新阶段结合当前帧
+/// [`OutlineMetrics`] 与 [`CornerContext`] 重写该槽位的几何矩形、描边宽度、同心圆角与超椭圆曲率 `n`。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct OutsetOutlineSpec {
+    /// 对应图元在 `WidgetOutput::primitives` 中的索引。
+    pub prim_index: usize,
+    /// 未外扩的内层控件逻辑矩形。
+    pub inner_rect: Rect,
+    /// 未缩放的内层四角圆角半径 `[top_left, top_right, bottom_right, bottom_left]`。
+    pub inner_radii: [f32; 4],
+    /// 外框宽度语义角色。
+    pub role: OutlineWidthRole,
+    /// 在全局 [`OutlineMetrics::outset_gap`] 之上额外叠加的局部贴合间距（默认 `0.0`）。
+    pub extra_offset: f32,
+}
+
+impl OutsetOutlineSpec {
+    /// 创建均匀圆角的声明式外扩选框规格。
+    #[must_use]
+    pub const fn uniform(
+        prim_index: usize,
+        inner_rect: Rect,
+        inner_radius: f32,
+        role: OutlineWidthRole,
+    ) -> Self {
+        Self {
+            prim_index,
+            inner_rect,
+            inner_radii: [inner_radius; 4],
+            role,
+            extra_offset: 0.0,
+        }
+    }
+
+    /// 创建四角独立圆角的声明式外扩选框规格。
+    #[must_use]
+    pub const fn with_radii(
+        prim_index: usize,
+        inner_rect: Rect,
+        inner_radii: [f32; 4],
+        role: OutlineWidthRole,
+    ) -> Self {
+        Self {
+            prim_index,
+            inner_rect,
+            inner_radii,
+            role,
+            extra_offset: 0.0,
+        }
+    }
+
+    /// 附加额外的局部外扩间距（叠加在全局 [`OutlineMetrics::outset_gap`] 之上）。
+    #[must_use]
+    pub const fn with_extra_offset(mut self, extra_offset: f32) -> Self {
+        self.extra_offset = extra_offset;
+        self
+    }
+}
+
+/// 统一同心圆角推导函数（ADR-0124）。
+///
+/// 给定已解析的内层圆角半径 `inner_radius`、外扩距离 `outset_distance` 与当前 [`CornerContext`]：
+/// - 当 `inner_radius <= 0.0`、非有限值或 `corner` 处于直角模式
+///   （`CornerPreset::Sharp` / `CornerRadiusScale::None`）时强制返回 `0.0`；
+/// - 否则按 `inner_radius + outset_distance` 严格同心外扩。
+#[must_use]
+pub fn concentric_outset_radius(
+    inner_radius: f32,
+    outset_distance: f32,
+    corner: CornerContext,
+) -> f32 {
+    if corner.settings.is_sharp() || !inner_radius.is_finite() || inner_radius <= 0.0 {
+        return 0.0;
+    }
+    let delta = if outset_distance.is_finite() {
+        outset_distance.max(0.0)
+    } else {
+        0.0
+    };
+    (inner_radius + delta).max(0.0)
+}
+
+/// 四角独立圆角版本的统一同心圆角推导函数（[`concentric_outset_radius`] 批量封装）。
+#[must_use]
+pub fn concentric_outset_radii(
+    inner_radii: [f32; 4],
+    outset_distance: f32,
+    corner: CornerContext,
+) -> [f32; 4] {
+    inner_radii.map(|r| concentric_outset_radius(r, outset_distance, corner))
+}
+
+/// 从未缩放的内层基准四角圆角出发，先经 [`CornerContext`] 缩放内层半径，再按同心公式外扩，
+/// 并返回 `(outer_radii, effective_corner_n)`，确保圆角尺度缩放与超椭圆曲率 `n` 严格继承且不发生双重乘算。
+#[must_use]
+pub fn resolve_concentric_outset_radii(
+    base_inner_radii: [f32; 4],
+    outset_distance: f32,
+    corner: CornerContext,
+) -> ([f32; 4], f32) {
+    let effective_n = corner.settings.effective_n();
+    if corner.settings.is_sharp() {
+        return ([0.0; 4], effective_n);
+    }
+    let scaled_inner = corner.apply_to_radii(base_inner_radii, false);
+    let outer = concentric_outset_radii(scaled_inner, outset_distance, corner);
+    (outer, effective_n)
+}
+
+/// 均匀圆角版本的基准同心圆角解析（返回 `(outer_radius, effective_corner_n)`）。
+#[must_use]
+pub fn resolve_concentric_outset_radius(
+    base_inner_radius: f32,
+    outset_distance: f32,
+    corner: CornerContext,
+) -> (f32, f32) {
+    let ([r, _, _, _], n) =
+        resolve_concentric_outset_radii([base_inner_radius; 4], outset_distance, corner);
+    (r, n)
+}
+
+/// 将可能为 `NaN`、`Inf` 或负数的浮点几何参数清洗为非负有限值。
+#[inline]
+fn sanitize_non_negative(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// 经 [`OutlineMetrics`] 与 [`CornerContext`] 结算后的纯外扩选框几何结果。
+struct ResolvedOutsetOutlineGeometry {
+    expanded: Rect,
+    outer_radii: [f32; 4],
+    eff_width: f32,
+    effective_n: f32,
+}
+
+/// 统一计算外扩选框的线宽、外扩矩形、同心圆角与超椭圆曲率，供发射与收集期复用。
+#[inline]
+fn resolve_outset_outline_geometry(
+    inner_rect: Rect,
+    inner_radii: [f32; 4],
+    role: OutlineWidthRole,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    extra_offset: f32,
+) -> ResolvedOutsetOutlineGeometry {
+    let eff_width = role.resolve_width(metrics);
+    let eff_offset =
+        sanitize_non_negative(metrics.outset_gap) + sanitize_non_negative(extra_offset);
+    let expand = eff_offset + eff_width;
+    let expanded = Rect::new(
+        inner_rect.origin.x - expand,
+        inner_rect.origin.y - expand,
+        (inner_rect.size.x + expand * 2.0).max(0.0),
+        (inner_rect.size.y + expand * 2.0).max(0.0),
+    );
+    let (outer_radii, effective_n) = resolve_concentric_outset_radii(inner_radii, expand, corner);
+    ResolvedOutsetOutlineGeometry {
+        expanded,
+        outer_radii,
+        eff_width,
+        effective_n,
+    }
+}
+
+/// 结合 [`OutlineMetrics`] 与 [`CornerContext`] 原地重写已发射的 `outset_outline` 图元几何与圆角。
+pub fn apply_outset_outline_spec(
+    prim: &mut GpuPrimitiveInstance,
+    spec: OutsetOutlineSpec,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+) {
+    let geom = resolve_outset_outline_geometry(
+        spec.inner_rect,
+        spec.inner_radii,
+        spec.role,
+        metrics,
+        corner,
+        spec.extra_offset,
+    );
+
+    prim.local_pos = [geom.expanded.origin.x, geom.expanded.origin.y];
+    prim.size = [geom.expanded.size.x, geom.expanded.size.y];
+    prim.corner_radii = f16::pack_radii(geom.outer_radii);
+    prim.border_width = f16::f32_to_f16(geom.eff_width);
+    prim.set_corner_n(geom.effective_n);
+    if geom.eff_width <= 0.0 || prim.border_token_or_tex == u32::from(Token::NONE.raw()) {
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), 0.0);
+    }
+}
+
+/// 构造纯外扩动态选框描边图元（`PrimType::Stroke`，遵循 ADR-0084 / ADR-0124 几何契约）。
 ///
 /// GPU `PrimType::Stroke` 从图元外边界向内绘制 `width` 像素；
 /// 本辅助函数将 `rect` 向外扩张 `offset + width`（当 `offset == 0.0` 时内沿紧贴 `rect` 外边界），
-/// 并在 `r > 0` 时按同心圆角 `r + expand` 计算外圆角（`r == 0` 时保持直角 `0.0`），
+/// 并通过 [`concentric_outset_radii`] 在 `r > 0` 时按同心圆角 `r + expand` 计算外圆角（`r == 0` 保持 `0.0`），
 /// 确保动态选框完全位于内容区与静态结构边外部、绝不内侵内容区像素。
 ///
 /// 当 `opacity == 0.0` 或 `border == Token::NONE` 时保持图元槽位存在但完全透明，
@@ -197,15 +424,16 @@ pub fn outset_outline_radii(
     opacity: f32,
     z: u16,
 ) -> GpuPrimitiveInstance {
-    let eff_width = width.max(0.0);
-    let expand = offset + eff_width;
+    let eff_width = sanitize_non_negative(width);
+    let eff_offset = sanitize_non_negative(offset);
+    let expand = eff_offset + eff_width;
     let expanded = Rect::new(
         rect.origin.x - expand,
         rect.origin.y - expand,
         (rect.size.x + expand * 2.0).max(0.0),
         (rect.size.y + expand * 2.0).max(0.0),
     );
-    let outer_radii = radii.map(|r| if r > 0.0 { (r + expand).max(0.0) } else { 0.0 });
+    let outer_radii = concentric_outset_radii(radii, expand, CornerContext::default());
     let mut prim = instance(
         expanded,
         outer_radii,
@@ -238,6 +466,124 @@ pub fn outset_outline(
     z: u16,
 ) -> GpuPrimitiveInstance {
     outset_outline_radii(rect, [radius; 4], border, width, offset, opacity, z)
+}
+
+/// 接入全局 [`OutlineMetrics`] 与 [`CornerContext`] 的四角同心外扩选框描边图元（ADR-0124）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn outset_outline_radii_with_metrics(
+    rect: Rect,
+    base_radii: [f32; 4],
+    border: Token,
+    role: OutlineWidthRole,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    extra_offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    let geom =
+        resolve_outset_outline_geometry(rect, base_radii, role, metrics, corner, extra_offset);
+    let mut prim = instance(
+        geom.expanded,
+        geom.outer_radii,
+        Token::NONE,
+        border,
+        geom.eff_width,
+        0.0,
+        PrimType::Stroke,
+        SubElement::Border,
+        z,
+    );
+    prim.set_corner_n(geom.effective_n);
+    let effective_opacity = if border == Token::NONE || geom.eff_width <= 0.0 {
+        0.0
+    } else {
+        opacity.clamp(0.0, 1.0)
+    };
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, effective_opacity);
+    prim
+}
+
+/// 接入全局 [`OutlineMetrics`] 与 [`CornerContext`] 的均匀圆角外扩选框描边图元（ADR-0124）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn outset_outline_with_metrics(
+    rect: Rect,
+    base_radius: f32,
+    border: Token,
+    role: OutlineWidthRole,
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+    extra_offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    outset_outline_radii_with_metrics(
+        rect,
+        [base_radius; 4],
+        border,
+        role,
+        metrics,
+        corner,
+        extra_offset,
+        opacity,
+        z,
+    )
+}
+
+/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造四角同心外扩选框图元。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn outset_outline_radii_from_theme(
+    rect: Rect,
+    base_radii: [f32; 4],
+    border: Token,
+    role: OutlineWidthRole,
+    theme: &ThemeState,
+    corner: CornerContext,
+    extra_offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    outset_outline_radii_with_metrics(
+        rect,
+        base_radii,
+        border,
+        role,
+        theme.outline_metrics(),
+        corner,
+        extra_offset,
+        opacity,
+        z,
+    )
+}
+
+/// 直接从 [`ThemeState`] 读取外框度量并结合 [`CornerContext`] 构造均匀圆角同心外扩选框图元。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn outset_outline_from_theme(
+    rect: Rect,
+    base_radius: f32,
+    border: Token,
+    role: OutlineWidthRole,
+    theme: &ThemeState,
+    corner: CornerContext,
+    extra_offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    outset_outline_radii_from_theme(
+        rect,
+        [base_radius; 4],
+        border,
+        role,
+        theme,
+        corner,
+        extra_offset,
+        opacity,
+        z,
+    )
 }
 
 /// Emit positioned glyph quads with full opacity (`1.0`).

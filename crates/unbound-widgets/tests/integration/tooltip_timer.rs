@@ -11,11 +11,12 @@ use unbound_theme::Token;
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
 use unbound_widgets::kbd::{KbdDesc, KbdSize, emit_kbd};
 use unbound_widgets::overlay::OverlayKind;
+use unbound_widgets::surface_chrome::SurfaceRole;
 use unbound_widgets::tooltip::{
     TOOLTIP_BORDER_WIDTH, TOOLTIP_MAX_WIDTH, TOOLTIP_RADIUS, TOOLTIP_SHADOW, TooltipDelay,
     TooltipDesc, TooltipPadding, TooltipState, emit_tooltip, wrap_text,
 };
-use unbound_widgets::{ControlState, WidgetOutput};
+use unbound_widgets::{ControlState, SceneCollector, WidgetOutput};
 
 fn desc() -> TooltipDesc {
     TooltipDesc::new(
@@ -123,7 +124,8 @@ fn a_wrapped_bubble_sizes_itself_and_never_exceeds_the_max_width() {
 fn the_wrapped_bubble_still_emits_one_non_pickable_card() {
     let desc = desc().with_wrapped_text("two\nlines of explanation", 6.0, 16.0);
     let (output, _) = emit_tooltip(4, 2, &desc, ControlState::default());
-    assert_eq!(output.primitives.len(), 3, "shadow + bubble + border");
+    assert_eq!(output.surfaces.len(), 1, "SurfaceChrome::overlay shell");
+    assert!(output.primitives.is_empty());
     assert!(output.payloads.is_empty());
     assert!(output.hit.is_none(), "tooltips never eat the pointer");
 }
@@ -144,17 +146,22 @@ fn win11_fluent_default_shell_uses_card_border_and_asymmetric_padding() {
     assert_eq!(entry.kind, OverlayKind::Tooltip);
     assert!(output.hit.is_none());
     assert!(!output.focusable);
-    assert_eq!(output.primitives.len(), 3);
-    assert_eq!(output.primitives[0].shadow_blur(), TOOLTIP_SHADOW);
+    assert!(output.primitives.is_empty());
+    assert_eq!(output.surfaces.len(), 1);
+    let chrome = output.surfaces[0];
+    assert_eq!(chrome.role, SurfaceRole::Overlay);
+    assert_eq!(chrome.corner_radii, [TOOLTIP_RADIUS; 4]);
+    assert_eq!(chrome.elevation_shadow, TOOLTIP_SHADOW);
+    assert_eq!(chrome.border_width_override, Some(TOOLTIP_BORDER_WIDTH));
+
+    let mut collector = SceneCollector::default();
+    collector.push(11, output);
+    assert!(!collector.primitives.is_empty());
     assert_eq!(
-        output.primitives[1].fill_token_or_uv,
-        u32::from(Token::OVERLAY_BG.raw())
+        collector.primitives[0].border_token_or_tex,
+        u32::from(Token::FLYOUT_STROKE.raw())
     );
-    assert_eq!(
-        output.primitives[2].border_token_or_tex,
-        u32::from(Token::CARD_BORDER.raw())
-    );
-    assert_eq!(output.primitives[2].border_width(), TOOLTIP_BORDER_WIDTH);
+    assert_eq!(collector.primitives[0].border_width(), TOOLTIP_BORDER_WIDTH);
 
     // 兼容既有 Vec2 对称内边距调用方。
     let symmetric = d.with_padding(Vec2::new(10.0, 6.0));
@@ -191,9 +198,10 @@ fn rich_tooltip_container_composes_kbd_and_enforces_pointer_passthrough() {
     });
 
     assert_eq!(entry.kind, OverlayKind::Tooltip);
+    assert_eq!(output.surfaces.len(), 1, "SurfaceChrome::overlay shell");
     assert!(
-        output.primitives.len() > 3,
-        "shell primitives plus Kbd badge primitives should be emitted"
+        !output.primitives.is_empty(),
+        "Kbd badge primitives should be emitted"
     );
     assert!(output.hit.is_none());
     assert!(output.sub_hits.is_empty());

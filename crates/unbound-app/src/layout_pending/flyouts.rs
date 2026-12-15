@@ -335,6 +335,7 @@ impl<A: Application> AppRuntime<A> {
         let assignments = assign_non_overlapping_flyout_tiers(&batch_inputs);
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
+        let mut topmost_tier: u16 = 0;
         for ((p, final_rect, chosen_anchored_placement), assign) in
             active_surviving.iter().zip(assignments.iter())
         {
@@ -349,7 +350,17 @@ impl<A: Application> AppRuntime<A> {
                 runtime_resizing,
                 rendered_in_native_popup,
             );
-            node_batch_map.insert(p.overlay_node, (assign.batched_z, resolved_override));
+            let final_batched_z = match p.z_band_override {
+                Some(unbound_abi::ZBand::TopMost) => {
+                    let z = unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(
+                        topmost_tier.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE),
+                    );
+                    topmost_tier = topmost_tier.saturating_add(1);
+                    z
+                }
+                _ => assign.batched_z,
+            };
+            node_batch_map.insert(p.overlay_node, (final_batched_z, resolved_override));
 
             // 挂载可拖拽调尺寸边/角热区，并将 hit_owners 归属到浮层根节点保证 Light-Dismiss 子树保护。
             if p.kind != OverlayKind::Tooltip

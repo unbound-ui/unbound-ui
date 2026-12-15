@@ -748,6 +748,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         key: impl KeyDiscriminator,
         build: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
+        self.custom_row_highlighted(key, false, build)
+    }
+
+    /// 声明带可选搜索命中高亮边框的自定义卡片行容器。
+    pub fn custom_row_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        highlighted: bool,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
         use unbound_theme::typography::geometry as geo;
 
         let raw_key = key.into_u64();
@@ -778,6 +788,12 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::ltrb(pad_left, pad_y, pad_right, pad_y))
             .gap(gap);
+        if highlighted {
+            row_desc = row_desc
+                .radius(unbound_theme::CornerRole::Card.base_radius())
+                .outline(unbound_theme::Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
+        }
         row_desc.min_width = Dim::px(0.0);
         row_desc.flex_shrink = 0.0;
         self.view.container(raw_key, row_desc, build)
@@ -1141,6 +1157,16 @@ impl<'a, 'b> SettingsExpanderBody<'a, 'b> {
         build: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
         self.card.custom_row(key, build)
+    }
+
+    /// 挂载带可选搜索命中高亮边框的自定义声明式子行内容。
+    pub fn custom_row_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        highlighted: bool,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        self.card.custom_row_highlighted(key, highlighted, build)
     }
 }
 

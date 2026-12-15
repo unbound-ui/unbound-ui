@@ -798,6 +798,123 @@ pub(crate) fn should_emit_wallpaper_changed_for_message(
     }
 }
 
+/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_CONSOLE_DISCONNECT`。
+pub const WIN32_WTS_CONSOLE_DISCONNECT: usize = 0x2;
+/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_REMOTE_DISCONNECT`。
+pub const WIN32_WTS_REMOTE_DISCONNECT: usize = 0x4;
+/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_LOGOFF`。
+pub const WIN32_WTS_SESSION_LOGOFF: usize = 0x6;
+/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_LOCK`。
+pub const WIN32_WTS_SESSION_LOCK: usize = 0x7;
+/// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_SESSION_UNLOCK`。
+pub const WIN32_WTS_SESSION_UNLOCK: usize = 0x8;
+
+/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMSUSPEND`。
+pub const WIN32_PBT_APMSUSPEND: usize = 0x0004;
+/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMECRITICAL`。
+pub const WIN32_PBT_APMRESUMECRITICAL: usize = 0x0006;
+/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMESUSPEND`。
+pub const WIN32_PBT_APMRESUMESUSPEND: usize = 0x0007;
+/// Win32 `WM_POWERBROADCAST` 电源事件常量：`PBT_APMRESUMEAUTOMATIC`。
+pub const WIN32_PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+
+/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_RESTORED`。
+pub const WIN32_SIZE_RESTORED: u32 = 0;
+/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_MINIMIZED`。
+pub const WIN32_SIZE_MINIMIZED: u32 = 1;
+/// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_MAXIMIZED`。
+pub const WIN32_SIZE_MAXIMIZED: u32 = 2;
+
+/// 将 Win32 `WM_WTSSESSION_CHANGE` 的 `wParam` 分类为统一的 [`crate::window::SystemSessionEvent`]。
+///
+/// 零 OS 依赖纯 Rust 分类器；未关心的会话通知（如连接/登录/远控变更）返回 `None`。
+#[must_use]
+pub const fn classify_wts_session_change(
+    wparam: usize,
+) -> Option<crate::window::SystemSessionEvent> {
+    use crate::window::SystemSessionEvent;
+    match wparam {
+        WIN32_WTS_SESSION_LOCK => Some(SystemSessionEvent::SessionLocked),
+        WIN32_WTS_SESSION_UNLOCK => Some(SystemSessionEvent::SessionUnlocked),
+        WIN32_WTS_CONSOLE_DISCONNECT | WIN32_WTS_REMOTE_DISCONNECT | WIN32_WTS_SESSION_LOGOFF => {
+            Some(SystemSessionEvent::SessionSwitched)
+        }
+        _ => None,
+    }
+}
+
+/// 将 Win32 `WM_POWERBROADCAST` 的 `wParam` 分类为统一的 [`crate::window::SystemSessionEvent`]。
+///
+/// 零 OS 依赖纯 Rust 分类器；电源状态变化（如交直流切换、显示器亮灭设置变更）返回 `None`。
+#[must_use]
+pub const fn classify_power_broadcast(wparam: usize) -> Option<crate::window::SystemSessionEvent> {
+    use crate::window::SystemSessionEvent;
+    match wparam {
+        WIN32_PBT_APMSUSPEND => Some(SystemSessionEvent::PowerSuspending),
+        WIN32_PBT_APMRESUMECRITICAL | WIN32_PBT_APMRESUMESUSPEND | WIN32_PBT_APMRESUMEAUTOMATIC => {
+            Some(SystemSessionEvent::PowerResumed)
+        }
+        _ => None,
+    }
+}
+
+/// 处理单条 Win32 `WM_SIZE` 消息后的状态迁移结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win32SizeTransition {
+    /// 窗口新进入最小化态，已向事件队列无损推入 `PlatformEvent::Minimized(true)`。
+    EnteredMinimized,
+    /// 重复的最小化消息，未产生新事件。
+    NoOp,
+    /// 非最小化尺寸更新；携带是否刚从最小化恢复及是否推入了非零 `Resized` 事件。
+    Updated {
+        /// 本次 `WM_SIZE` 到达前是否处于最小化态。
+        was_minimized: bool,
+        /// 本次是否从最小化态恢复（已推入 `PlatformEvent::Minimized(false)`）。
+        exited_minimized: bool,
+        /// 本次是否推入/合并了非零尺寸的 `PlatformEvent::Resized`。
+        resized: bool,
+    },
+}
+
+/// 将 Win32 `WM_SIZE` 状态迁移写入合并事件队列，保证 `SIZE_MINIMIZED` 在高频尺寸消息合并下无损透传。
+#[must_use]
+pub fn enqueue_win32_size_event(
+    events: &mut Vec<PlatformEvent>,
+    minimized: &mut bool,
+    size_type: u32,
+    width: u32,
+    height: u32,
+    is_iconic: bool,
+) -> Win32SizeTransition {
+    if size_type == WIN32_SIZE_MINIMIZED {
+        if !std::mem::replace(minimized, true) {
+            push_coalesced_event(events, PlatformEvent::Minimized(true));
+            return Win32SizeTransition::EnteredMinimized;
+        }
+        return Win32SizeTransition::NoOp;
+    }
+    let was_minimized = *minimized;
+    let exited_minimized = (size_type == WIN32_SIZE_RESTORED || size_type == WIN32_SIZE_MAXIMIZED)
+        && std::mem::replace(minimized, false);
+    if exited_minimized {
+        push_coalesced_event(events, PlatformEvent::Minimized(false));
+    }
+    let resized = if !is_iconic && width > 0 && height > 0 {
+        push_coalesced_event(
+            events,
+            PlatformEvent::Resized(crate::resize::Extent::new(width, height)),
+        );
+        true
+    } else {
+        false
+    };
+    Win32SizeTransition::Updated {
+        was_minimized,
+        exited_minimized,
+        resized,
+    }
+}
+
 /// 判定非模态 `WM_SIZE` / `WM_DPICHANGED` 是否需要投递 `WM_APP_WAKE` 唤醒主循环。
 ///
 /// 外部进程通过 `MoveWindow` / `SetWindowPos` / 系统贴靠跨进程发送的 `WM_SIZE` 与 `WM_DPICHANGED`
@@ -906,6 +1023,9 @@ mod win32 {
     use ::windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
     };
+    use ::windows::Win32::System::RemoteDesktop::{
+        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+    };
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
         AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
@@ -932,21 +1052,21 @@ mod win32 {
         HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed,
         LoadCursorW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW,
-        QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
-        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE,
-        WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-        WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-        WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
-        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
-        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT,
-        WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN,
+        QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MINIMIZED, SW_MAXIMIZE, SW_MINIMIZE,
+        SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WA_INACTIVE,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR,
+        WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
+        WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE,
+        WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
         WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
@@ -1553,6 +1673,8 @@ mod win32 {
         child_focus_yielded: std::cell::Cell<bool>,
         /// 是否已通过 `AddClipboardFormatListener` 注册系统剪贴板变更监听。
         clipboard_listener_registered: std::cell::Cell<bool>,
+        /// 是否已通过 `WTSRegisterSessionNotification` 注册系统会话变更通知。
+        session_notification_registered: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_drag_events: RefCell<Vec<crate::drag_bridge::InboundDragEvent>>,
         events: RefCell<Vec<PlatformEvent>>,
@@ -1875,6 +1997,9 @@ mod win32 {
                 if data.clipboard_listener_registered.replace(false) {
                     let _ = unsafe { RemoveClipboardFormatListener(hwnd) };
                 }
+                if data.session_notification_registered.replace(false) {
+                    let _ = unsafe { WTSUnRegisterSessionNotification(hwnd) };
+                }
                 crate::win32_frame::unregister_borderless_dwm_config(hwnd.0 as isize);
                 if let Some(reg) = data.inbound_drop_reg.take() {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
@@ -1939,49 +2064,74 @@ mod win32 {
             }
             WM_SIZE => {
                 let size_type = wparam.0 as u32;
-                if size_type == SIZE_MINIMIZED {
-                    if !data.minimized.replace(true) {
-                        data.events
-                            .borrow_mut()
-                            .push(PlatformEvent::Minimized(true));
-                    }
-                    return LRESULT(0);
-                }
-                let was_minimized = data.minimized.get();
-                if (size_type == SIZE_RESTORED || size_type == SIZE_MAXIMIZED)
-                    && data.minimized.replace(false)
-                {
-                    data.events
-                        .borrow_mut()
-                        .push(PlatformEvent::Minimized(false));
-                    let _ = crate::win32_frame::win32::resync_dwm_glass_margins_if_needed(
-                        hwnd.0 as isize,
-                        crate::win32_frame::DwmMarginResyncTrigger::SizeEvent {
-                            was_minimized,
-                            size_type,
-                        },
-                    );
-                }
-                if unsafe { IsIconic(hwnd) }.as_bool() {
-                    return LRESULT(0);
-                }
                 let width = (lparam.0 & 0xFFFF) as u32;
                 let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-                if width > 0 && height > 0 {
-                    push_coalesced_event(
-                        &mut data.events.borrow_mut(),
-                        PlatformEvent::Resized(Extent::new(width, height)),
-                    );
-                    data.redraw_requested.store(true, Ordering::Release);
-                    let in_modal =
-                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
-                    if super::should_post_wake_on_size_change(width, height, in_modal) {
+                let is_iconic = size_type != SIZE_MINIMIZED && unsafe { IsIconic(hwnd) }.as_bool();
+                let mut minimized_state = data.minimized.get();
+                let transition = super::enqueue_win32_size_event(
+                    &mut data.events.borrow_mut(),
+                    &mut minimized_state,
+                    size_type,
+                    width,
+                    height,
+                    is_iconic,
+                );
+                data.minimized.set(minimized_state);
+                match transition {
+                    super::Win32SizeTransition::EnteredMinimized => {
                         let _ =
                             unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
                     }
-                    trigger_modal_immediate_frame(hwnd);
+                    super::Win32SizeTransition::NoOp => {}
+                    super::Win32SizeTransition::Updated {
+                        was_minimized,
+                        exited_minimized,
+                        resized,
+                    } => {
+                        if exited_minimized {
+                            let _ = crate::win32_frame::win32::resync_dwm_glass_margins_if_needed(
+                                hwnd.0 as isize,
+                                crate::win32_frame::DwmMarginResyncTrigger::SizeEvent {
+                                    was_minimized,
+                                    size_type,
+                                },
+                            );
+                        }
+                        if resized {
+                            data.redraw_requested.store(true, Ordering::Release);
+                            let in_modal = MainLoopHeartbeat::global().snapshot().phase
+                                == MainLoopPhase::ModalLoop;
+                            if super::should_post_wake_on_size_change(width, height, in_modal) {
+                                let _ = unsafe {
+                                    PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0))
+                                };
+                            }
+                            trigger_modal_immediate_frame(hwnd);
+                        }
+                    }
                 }
                 LRESULT(0)
+            }
+            WM_WTSSESSION_CHANGE => {
+                if let Some(session_event) = super::classify_wts_session_change(wparam.0) {
+                    push_coalesced_event(
+                        &mut data.events.borrow_mut(),
+                        PlatformEvent::SystemSession(session_event),
+                    );
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
+                }
+                LRESULT(0)
+            }
+            WM_POWERBROADCAST => {
+                if let Some(power_event) = super::classify_power_broadcast(wparam.0) {
+                    push_coalesced_event(
+                        &mut data.events.borrow_mut(),
+                        PlatformEvent::SystemSession(power_event),
+                    );
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
+                }
+                // Win32 规范要求应用程序对 WM_POWERBROADCAST 返回 TRUE(1) 以允许电源状态转换。
+                LRESULT(1)
             }
             WM_MOVE => {
                 // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标，本身不改变窗口尺寸与内部布局。
@@ -2929,6 +3079,7 @@ mod win32 {
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
             clipboard_listener_registered: std::cell::Cell::new(false),
+            session_notification_registered: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_drag_events: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -2967,6 +3118,12 @@ mod win32 {
         // 非幽灵顶层窗口注册系统剪贴板格式监听器，在外部修改剪贴板时即时派发 ClipboardChanged。
         if !user_data.is_ghost && unsafe { AddClipboardFormatListener(hwnd) }.is_ok() {
             user_data.clipboard_listener_registered.set(true);
+        }
+        // 非幽灵顶层窗口注册会话变更通知，捕获锁屏/解锁/会话断开；注册失败不阻塞窗口创建。
+        if !user_data.is_ghost
+            && unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }.is_ok()
+        {
+            user_data.session_notification_registered.set(true);
         }
         let accept_file_drops = should_accept_file_drops(config.role);
         let defer_integrations = super::should_defer_post_present_integrations(config);
@@ -3310,6 +3467,7 @@ mod win32 {
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
             clipboard_listener_registered: std::cell::Cell::new(false),
+            session_notification_registered: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_drag_events: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -4253,6 +4411,131 @@ mod style_tests {
             queue,
             vec![PlatformEvent::Resized(Extent::new(1050, 700))],
             "a burst of WM_SIZE messages must coalesce into a single final Resized event"
+        );
+    }
+
+    #[test]
+    fn wts_session_change_classifier_maps_lock_unlock_and_switch_events() {
+        use crate::window::SystemSessionEvent;
+        assert_eq!(
+            classify_wts_session_change(WIN32_WTS_SESSION_LOCK),
+            Some(SystemSessionEvent::SessionLocked)
+        );
+        assert_eq!(
+            classify_wts_session_change(WIN32_WTS_SESSION_UNLOCK),
+            Some(SystemSessionEvent::SessionUnlocked)
+        );
+        assert_eq!(
+            classify_wts_session_change(WIN32_WTS_CONSOLE_DISCONNECT),
+            Some(SystemSessionEvent::SessionSwitched)
+        );
+        assert_eq!(
+            classify_wts_session_change(WIN32_WTS_REMOTE_DISCONNECT),
+            Some(SystemSessionEvent::SessionSwitched)
+        );
+        assert_eq!(
+            classify_wts_session_change(WIN32_WTS_SESSION_LOGOFF),
+            Some(SystemSessionEvent::SessionSwitched)
+        );
+        // 连接/登录/未知通知码应被忽略。
+        assert_eq!(classify_wts_session_change(0x1), None);
+        assert_eq!(classify_wts_session_change(0x3), None);
+        assert_eq!(classify_wts_session_change(0x5), None);
+        assert_eq!(classify_wts_session_change(0x9), None);
+        assert_eq!(classify_wts_session_change(0xFF), None);
+    }
+
+    #[test]
+    fn power_broadcast_classifier_maps_suspend_and_resume_events() {
+        use crate::window::SystemSessionEvent;
+        assert_eq!(
+            classify_power_broadcast(WIN32_PBT_APMSUSPEND),
+            Some(SystemSessionEvent::PowerSuspending)
+        );
+        assert_eq!(
+            classify_power_broadcast(WIN32_PBT_APMRESUMESUSPEND),
+            Some(SystemSessionEvent::PowerResumed)
+        );
+        assert_eq!(
+            classify_power_broadcast(WIN32_PBT_APMRESUMEAUTOMATIC),
+            Some(SystemSessionEvent::PowerResumed)
+        );
+        assert_eq!(
+            classify_power_broadcast(WIN32_PBT_APMRESUMECRITICAL),
+            Some(SystemSessionEvent::PowerResumed)
+        );
+        // 电源交直流切换（PBT_APMPOWERSTATUSCHANGE = 0x000A）与电源设置变更（0x8013）应被忽略。
+        assert_eq!(classify_power_broadcast(0x000A), None);
+        assert_eq!(classify_power_broadcast(0x8013), None);
+        assert_eq!(classify_power_broadcast(0x0000), None);
+    }
+
+    #[test]
+    fn coalescing_preserves_size_minimized_and_system_session_events_amid_resize_bursts() {
+        use crate::resize::Extent;
+        use crate::window::SystemSessionEvent;
+        let mut queue = Vec::new();
+        let mut minimized = false;
+
+        // 连续高频 WM_SIZE 缩放后发生系统级最小化（SIZE_MINIMIZED），最小化事件必须无损保留。
+        for w in 900..=920 {
+            let t = enqueue_win32_size_event(
+                &mut queue,
+                &mut minimized,
+                WIN32_SIZE_RESTORED,
+                w,
+                600,
+                false,
+            );
+            assert!(matches!(
+                t,
+                Win32SizeTransition::Updated { resized: true, .. }
+            ));
+        }
+        assert_eq!(
+            enqueue_win32_size_event(&mut queue, &mut minimized, WIN32_SIZE_MINIMIZED, 0, 0, true),
+            Win32SizeTransition::EnteredMinimized
+        );
+        // 重复的 SIZE_MINIMIZED 应幂等忽略，不重复排队。
+        assert_eq!(
+            enqueue_win32_size_event(&mut queue, &mut minimized, WIN32_SIZE_MINIMIZED, 0, 0, true),
+            Win32SizeTransition::NoOp
+        );
+        // 最小化期间叠加系统锁屏与挂起广播，同样不得被合并吞没。
+        push_coalesced_event(
+            &mut queue,
+            PlatformEvent::SystemSession(SystemSessionEvent::SessionLocked),
+        );
+        push_coalesced_event(
+            &mut queue,
+            PlatformEvent::SystemSession(SystemSessionEvent::PowerSuspending),
+        );
+        // 随后恢复窗口尺寸，旧 Resized 被原地合并，而 Minimized(true)/SystemSession/Minimized(false) 均完整保留。
+        assert_eq!(
+            enqueue_win32_size_event(
+                &mut queue,
+                &mut minimized,
+                WIN32_SIZE_RESTORED,
+                1280,
+                720,
+                false
+            ),
+            Win32SizeTransition::Updated {
+                was_minimized: true,
+                exited_minimized: true,
+                resized: true,
+            }
+        );
+
+        assert_eq!(
+            queue,
+            vec![
+                PlatformEvent::Resized(Extent::new(1280, 720)),
+                PlatformEvent::Minimized(true),
+                PlatformEvent::SystemSession(SystemSessionEvent::SessionLocked),
+                PlatformEvent::SystemSession(SystemSessionEvent::PowerSuspending),
+                PlatformEvent::Minimized(false),
+            ]
         );
     }
 

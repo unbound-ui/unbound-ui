@@ -20,7 +20,7 @@ tracing.workspace = true
 png.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_System_Com_Marshal"] }
+windows = { workspace = true, features = ["Win32_System_Com_Marshal", "Win32_System_RemoteDesktop"] }
 windows-core.workspace = true
 # UI Automation 提供者：把同一棵语义树暴露给屏幕阅读器与第三方工具。
 # 与 accesskit 0.25 配对的版本是 0.35.x。

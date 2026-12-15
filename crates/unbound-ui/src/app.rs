@@ -3636,6 +3636,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::SystemSession(_) => Flow::Continue,
             PlatformEvent::WallpaperChanged
             | PlatformEvent::DisplayTopologyChanged
             | PlatformEvent::MonitorChanged { .. }

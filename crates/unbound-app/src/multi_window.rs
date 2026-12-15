@@ -22,7 +22,7 @@ use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
 use unbound_platform::window::{
     ButtonState, ImeEvent, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState,
-    ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
+    ScreenRect, SurfaceAlpha, SystemSessionEvent, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
     ExternalDragFeedback, FloatingPlacementStrategy, FloatingWindowCapabilities,
@@ -525,6 +525,20 @@ impl<A: Application> WindowContext<A> {
             self.snap_theme_to_current_context();
         }
         skip
+    }
+
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
+    pub(crate) fn apply_system_session_event(&mut self, event: SystemSessionEvent) -> bool {
+        WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            runtime: &mut self.runtime,
+        }
+        .apply_system_session_event(&mut self.pacer, event)
     }
 
     /// 处理窗口最小化状态切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
@@ -7384,6 +7398,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = ctx.runtime.notify_virtual_desktop_changed();
                 window.request_redraw();
             }
+            PlatformEvent::SystemSession(session) => {
+                if ctx.apply_system_session_event(session) {
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::HighContrastChanged { enabled } => {
                 let _ = ctx.runtime.notify_high_contrast_changed(enabled);
                 ctx.sync_appearance(window);
@@ -11285,6 +11304,62 @@ mod tests {
         assert!(ctx.swapchain_dirty);
         assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
         assert!(ctx.runtime.needs_full_rebuild());
+    }
+
+    #[test]
+    fn multi_window_dispatches_system_session_and_minimized_events_consistently() {
+        struct SessionWindowApp {
+            events: Vec<AppEvent>,
+        }
+
+        impl Application for SessionWindowApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::SystemSession(_) | AppEvent::WindowMinimized(_) => {
+                        self.events.push(event);
+                        EventOutcome::new(DirtyFlags::PAINT)
+                    }
+                    _ => EventOutcome::new(DirtyFlags::NONE),
+                }
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let primary_cfg = WindowConfig::default().with_title("Primary");
+        let secondary_cfg = WindowConfig::default().with_title("Secondary");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |_id: WindowId, _: &WindowConfig| {
+                SessionWindowApp { events: Vec::new() }
+            });
+        coord.register_headless_window(WindowId(1), primary_cfg);
+        coord.register_headless_window(WindowId(2), secondary_cfg);
+
+        for wid in [WindowId(1), WindowId(2)] {
+            let ctx = coord.registry_mut().get_mut(wid).unwrap();
+            assert!(ctx.apply_system_session_event(SystemSessionEvent::SessionLocked));
+            assert!(ctx.apply_system_session_event(SystemSessionEvent::SessionSwitched));
+            assert!(ctx.apply_system_session_event(SystemSessionEvent::PowerSuspending));
+            assert!(ctx.apply_system_session_event(SystemSessionEvent::PowerResumed));
+            assert!(!ctx.apply_minimized_event(true));
+            assert!(ctx.apply_minimized_event(false));
+        }
+
+        for wid in [WindowId(1), WindowId(2)] {
+            let ctx = coord.registry().get(wid).unwrap();
+            assert_eq!(
+                ctx.runtime.app().events,
+                vec![
+                    AppEvent::SystemSession(SystemSessionEvent::SessionLocked),
+                    AppEvent::SystemSession(SystemSessionEvent::SessionSwitched),
+                    AppEvent::SystemSession(SystemSessionEvent::PowerSuspending),
+                    AppEvent::SystemSession(SystemSessionEvent::PowerResumed),
+                    AppEvent::WindowMinimized(true),
+                    AppEvent::WindowMinimized(false),
+                ]
+            );
+        }
     }
 
     #[test]

@@ -144,8 +144,8 @@ pub use unbound_text::{
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token,
-    WindowCornerTier,
+    OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet,
+    ThemeState, Token, WindowCornerTier,
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
@@ -175,6 +175,13 @@ pub use unbound_widgets::{
     COPY_BUTTON_TEXT_INSET, COPY_BUTTON_TEXT_INSET_WITH_CLOSE, COPY_BUTTON_VISUAL_SIZE,
     CopyButtonDesc, CopyButtonEmphasis, copy_gutter_rect, copy_hit_rect, copy_text_column_rect,
     copy_visual_rect,
+};
+pub use unbound_widgets::{
+    OutlineWidthRole, OutsetOutlineSpec, build_focus_adorner_primitives,
+    build_focus_adorner_primitives_from_theme, build_focus_adorner_primitives_with_metrics,
+    concentric_outset_radii, concentric_outset_radius, outset_outline_from_theme,
+    outset_outline_radii_from_theme, outset_outline_radii_with_metrics,
+    outset_outline_with_metrics, resolve_concentric_outset_radii, resolve_concentric_outset_radius,
 };
 pub use unbound_widgets::{
     UPDATE_BANNER_DEFAULT_HEIGHT, UPDATE_STATUS_BADGE_DEFAULT_SIZE, UpdateBannerAction,
@@ -236,11 +243,17 @@ pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
+pub use unbound_app::floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
 pub use unbound_app::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
+};
+pub use unbound_app::idle_auto_hide::{
+    DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
+    DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
+    IdleAutoHideSuppressors,
 };
 pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
@@ -258,7 +271,13 @@ pub use unbound_app::{
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
 };
+pub use unbound_app::{
+    ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
+};
 pub use unbound_widgets::PersistKey;
+pub use unbound_widgets::overlay::{
+    OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
+};
 
 #[cfg(test)]
 mod reexport_tests {
@@ -267,6 +286,18 @@ mod reexport_tests {
         HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
         ManagedExternalTextureDesc, RectAnchor, TextureAddressMode,
     };
+
+    #[test]
+    fn facade_reexports_overlay_host_descriptors_and_key_helpers() {
+        use super::{
+            ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
+        };
+        let host = ToastHostDesc::new();
+        assert!(host.width > 0.0);
+        assert_ne!(toast_host_item_key(10, 1), toast_host_item_key(10, 2));
+        assert_ne!(command_palette_input_key(10), 10);
+        assert_ne!(tour_widget_key(10), 10);
+    }
 
     #[test]
     fn facade_and_widgets_reexport_rect_anchor() {
@@ -461,5 +492,25 @@ mod a11y_facade_tests {
         let region = SemanticRegion::new(42, Role::Region, "Preview", crate::Rect::ZERO)
             .with_space(SemanticRegionSpace::Viewport);
         assert_eq!(region.key, 42);
+    }
+
+    #[test]
+    fn facade_reexports_floating_surface_padding_preset_and_motion_contract() {
+        let mut idle = super::IdleAutoHideController::default();
+        let desc = super::FloatingSurfaceDesc::row(super::Vec2::new(24.0, 24.0))
+            .with_padding_preset(super::OverlayPaddingPreset::Compact)
+            .with_motion(super::OverlayMotionKind::Fade)
+            .with_idle_auto_hide(&idle);
+        assert!(desc.is_visible());
+        assert_eq!(desc.padding, super::OverlayPaddingPreset::Compact);
+        assert_eq!(
+            desc.resolved_motion(true).effective_kind,
+            super::OverlayMotionKind::None
+        );
+        assert!(!super::OverlayKind::FloatingChrome.blocks_tooltips());
+        let _ = idle.tick(10.0, super::MotionPolicy::reduced());
+        let hidden_desc = super::FloatingSurfaceDesc::row(super::Vec2::new(24.0, 24.0))
+            .with_idle_auto_hide(&idle);
+        assert!(!hidden_desc.is_visible());
     }
 }
