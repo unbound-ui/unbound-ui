@@ -5194,6 +5194,24 @@ where
                 &mut centered,
             )
         }
+        WidgetCatalogId::TransferStage => {
+            let phase = match variant_idx % 4 {
+                0 => crate::transfer_stage::TransferStagePhase::Setup,
+                1 => crate::transfer_stage::TransferStagePhase::Probing,
+                2 => crate::transfer_stage::TransferStagePhase::Active,
+                _ => crate::transfer_stage::TransferStagePhase::Done,
+            };
+            let desc =
+                crate::transfer_stage::TransferStageDesc::default_parity(rect).with_phase(phase);
+            let ts_state = crate::transfer_stage::TransferStageState { phase_time: 0.4 };
+            crate::transfer_stage::emit_transfer_stage_with_shaper(
+                node,
+                &desc,
+                state,
+                &ts_state,
+                |text, target, size, _| shape_centered(&mut shape, text, target, size),
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
