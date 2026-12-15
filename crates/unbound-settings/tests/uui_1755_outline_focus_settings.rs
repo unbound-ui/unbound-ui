@@ -1,3 +1,4 @@
+// lang-allow: bilingual Chinese search index and i18n copy contract test
 //! Spec #1755（ADR-0124）独立黑盒契约与回归测试：`unbound-settings` 外观「外框与焦点」面板与双语搜索。
 //!
 //! 仅通过 `unbound-settings` 公开 API 验证：
