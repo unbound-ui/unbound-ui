@@ -2965,6 +2965,15 @@ fn relocate_and_append_icons(
 /// `rounded_clip_0` / `rounded_clip_1`，若外层已占满 2 槽则保留外层圆角槽并叠加精确 AABB 交集。
 /// 将布局/世界坐标系下的 [`GpuClipNode`] 通过当前活跃的二维仿射变换（如滚动平移）
 /// 映射至视口/屏幕裁剪空间，使之与外层裁剪栈及着色器变换后图元坐标严格同源。
+/// `GpuClipNode` 圆角槽位无操作哨兵矩形（与片元着色器 `half_size >= 1.0e8` 短路约定一致）。
+const NOOP_ROUNDED_CLIP: [f32; 4] = [0.0, 0.0, 1.0e9, 1.0e9];
+
+/// 判定 `GpuClipNode` 圆角槽位是否为有限裁剪矩形（非 `1.0e9` 无操作哨兵）。
+#[inline]
+const fn is_finite_rounded_clip(rect: [f32; 4]) -> bool {
+    rect[2] < 1.0e8 && rect[3] < 1.0e8
+}
+
 #[must_use]
 pub fn transform_clip_node(mut node: GpuClipNode, affine: &unbound_math::Affine2) -> GpuClipNode {
     let [min_x, min_y, max_x, max_y] = node.aabb_clip;
@@ -2981,11 +2990,11 @@ pub fn transform_clip_node(mut node: GpuClipNode, affine: &unbound_math::Affine2
         transformed_aabb.max().x,
         transformed_aabb.max().y,
     ];
-    if node.radii_0 != [0; 4] {
+    if is_finite_rounded_clip(node.rounded_clip_0) {
         let r0 = center_half_rect(node.rounded_clip_0);
         node.rounded_clip_0 = affine.transform_rect_bounds(&r0).to_center_half();
     }
-    if node.radii_1 != [0; 4] {
+    if is_finite_rounded_clip(node.rounded_clip_1) {
         let r1 = center_half_rect(node.rounded_clip_1);
         node.rounded_clip_1 = affine.transform_rect_bounds(&r1).to_center_half();
     }
@@ -3415,7 +3424,8 @@ fn apply_corner_to_primitive(prim: &mut GpuPrimitiveInstance, corner: CornerCont
     }
 }
 
-/// 将全局圆角上下文应用到单个 GPU 裁剪节点（缩放 `radii_0`/`radii_1` 并同步 `corner_n`）。
+/// 将全局圆角上下文应用到单个 GPU 裁剪节点（缩放 `radii_0`/`radii_1` 并同步 `corner_n`；
+/// 当槽位半径归零时同步重置对应 `rounded_clip_*` 为无操作哨兵）。
 fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
     if clip.is_corner_exempt() {
         return;
@@ -3424,10 +3434,16 @@ fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
     if clip.radii_0 != [0; 4] {
         let r0 = f16::unpack_radii(clip.radii_0);
         clip.radii_0 = f16::pack_radii(corner.apply_to_radii(r0, false));
+        if clip.radii_0 == [0; 4] {
+            clip.rounded_clip_0 = NOOP_ROUNDED_CLIP;
+        }
     }
     if clip.radii_1 != [0; 4] {
         let r1 = f16::unpack_radii(clip.radii_1);
         clip.radii_1 = f16::pack_radii(corner.apply_to_radii(r1, false));
+        if clip.radii_1 == [0; 4] {
+            clip.rounded_clip_1 = NOOP_ROUNDED_CLIP;
+        }
     }
     clip.set_corner_n_pair(effective_n, effective_n);
 }
@@ -4927,11 +4943,11 @@ impl SceneCollector {
                     clip.aabb_clip[1] += delta.y;
                     clip.aabb_clip[2] += delta.x;
                     clip.aabb_clip[3] += delta.y;
-                    if clip.radii_0 != [0; 4] {
+                    if is_finite_rounded_clip(clip.rounded_clip_0) {
                         clip.rounded_clip_0[0] += delta.x;
                         clip.rounded_clip_0[1] += delta.y;
                     }
-                    if clip.radii_1 != [0; 4] {
+                    if is_finite_rounded_clip(clip.rounded_clip_1) {
                         clip.rounded_clip_1[0] += delta.x;
                         clip.rounded_clip_1[1] += delta.y;
                     }
@@ -6707,5 +6723,211 @@ mod tests {
         assert!((card_outline.local_pos[0] - (card_rect.origin.x - 5.0)).abs() < 1e-3);
         assert!((card_outline.local_pos[1] - (card_rect.origin.y - 5.0)).abs() < 1e-3);
         assert_eq!(card_outline.corner_radii, [0; 4]);
+    }
+
+    #[test]
+    fn apply_corner_to_clip_resets_rounded_clip_to_sentinel_when_zeroed() {
+        let zero_modes = [
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+            CornerContext::new(CornerSettings {
+                radius_scale: CornerRadiusScale::None,
+                ..CornerSettings::default()
+            }),
+        ];
+        for corner in zero_modes {
+            let outer_rect = Rect::new(10.0, 20.0, 300.0, 120.0);
+            let inner_rect = Rect::new(20.0, 30.0, 260.0, 90.0);
+            let mut clip = rounded_clip(outer_rect, 6.0);
+            clip.rounded_clip_1 = inner_rect.to_center_half();
+            clip.radii_1 = [f32_to_f16(4.0); 4];
+
+            apply_corner_to_clip(&mut clip, corner);
+            assert_eq!(clip.radii_0, [0; 4]);
+            assert_eq!(clip.radii_1, [0; 4]);
+            assert_eq!(clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+            assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+
+            // 豁免圆角节点保持原有有限圆角矩形与半径不变。
+            let mut exempt = rounded_clip(outer_rect, 6.0);
+            exempt.set_corner_exempt(true);
+            let before_rect = exempt.rounded_clip_0;
+            let before_radii = exempt.radii_0;
+            apply_corner_to_clip(&mut exempt, corner);
+            assert_eq!(exempt.rounded_clip_0, before_rect);
+            assert_eq!(exempt.radii_0, before_radii);
+        }
+    }
+
+    #[test]
+    fn transform_clip_node_transforms_finite_rounded_slots_even_when_radii_zero() {
+        let rect0 = Rect::new(16.0, 320.0, 280.0, 68.0);
+        let rect1 = Rect::new(24.0, 340.0, 260.0, 48.0);
+        let mut node = GpuClipNode::from_aabb(rect0.to_min_max_array());
+        node.rounded_clip_0 = rect0.to_center_half();
+        node.rounded_clip_1 = rect1.to_center_half();
+        node.radii_0 = [0; 4];
+        node.radii_1 = [0; 4];
+
+        let affine = unbound_math::Affine2::translation(Vec2::new(0.0, -200.0));
+        let transformed = transform_clip_node(node, &affine);
+        assert_eq!(transformed.aabb_clip, [16.0, 120.0, 296.0, 188.0]);
+        assert_eq!(
+            transformed.rounded_clip_0,
+            Rect::new(16.0, 120.0, 280.0, 68.0).to_center_half()
+        );
+        assert_eq!(
+            transformed.rounded_clip_1,
+            Rect::new(24.0, 140.0, 260.0, 48.0).to_center_half()
+        );
+
+        // 哨兵槽位保持无操作哨兵，不会被仿射变换污染。
+        let sentinel_node = GpuClipNode::from_aabb(rect0.to_min_max_array());
+        let transformed_sentinel = transform_clip_node(sentinel_node, &affine);
+        assert_eq!(transformed_sentinel.rounded_clip_0, NOOP_ROUNDED_CLIP);
+        assert_eq!(transformed_sentinel.rounded_clip_1, NOOP_ROUNDED_CLIP);
+    }
+
+    #[test]
+    fn sharp_mode_under_scroll_keeps_clip_nodes_and_expander_content_visible() {
+        let zero_modes = [
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+            CornerContext::new(CornerSettings {
+                radius_scale: CornerRadiusScale::None,
+                ..CornerSettings::default()
+            }),
+        ];
+
+        for corner in zero_modes {
+            let mut collector = SceneCollector::new(1);
+            collector.set_corner_context(corner);
+
+            // 视口 y = 100..700，向下滚动 240px。
+            let viewport = Rect::new(0.0, 100.0, 800.0, 600.0);
+            collector.push_scroll_clip(
+                GpuClipNode::from_aabb(viewport.to_min_max_array()),
+                viewport,
+            );
+            let mut scroll_tf = GpuTransform::IDENTITY;
+            scroll_tf.translation = [0.0, -240.0];
+            collector.push_transform(scroll_tf);
+
+            // 1. 模拟滚动容器中的折叠设置卡（SettingsExpander 外框与展开体嵌套裁剪）。
+            let expander_rect = Rect::new(24.0, 400.0, 600.0, 220.0);
+            let card_clip_idx = collector.push_clip_with_kind(
+                rounded_clip(expander_rect, 4.0),
+                expander_rect,
+                ClipKind::Layout,
+            );
+            let card_clip = collector.clips[card_clip_idx as usize];
+            assert_eq!(card_clip.aabb_clip, [24.0, 160.0, 624.0, 380.0]);
+            assert_eq!(card_clip.radii_0, [0; 4]);
+            assert_eq!(card_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+            assert_eq!(card_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+
+            let body_rect = Rect::new(24.0, 468.0, 600.0, 152.0);
+            let body_clip_idx = collector.push_clip_with_kind(
+                rounded_clip(body_rect, 3.0),
+                body_rect,
+                ClipKind::Layout,
+            );
+            let body_clip = collector.clips[body_clip_idx as usize];
+            assert_eq!(body_clip.aabb_clip, [24.0, 228.0, 624.0, 380.0]);
+            assert_eq!(body_clip.radii_0, [0; 4]);
+            assert_eq!(body_clip.radii_1, [0; 4]);
+            assert_eq!(body_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+            assert_eq!(body_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+
+            // 内部内容图元位于展开体内，经滚动变换后落在 body_clip.aabb_clip 内，且无残留未平移圆角矩形。
+            let mut inner_out = WidgetOutput::default();
+            inner_out.primitives.push(GpuPrimitiveInstance {
+                clip_idx: CLIP_NONE,
+                local_pos: [40.0, 480.0],
+                size: [200.0, 24.0],
+                ..Default::default()
+            });
+            collector.push(501, inner_out);
+            let inner_prim = collector.span(501).expect("expander inner primitive")[0];
+            assert_eq!(inner_prim.clip_idx, body_clip_idx);
+            let scrolled_y = inner_prim.local_pos[1] + scroll_tf.translation[1];
+            assert!(scrolled_y >= body_clip.aabb_clip[1] && scrolled_y < body_clip.aabb_clip[3]);
+
+            collector.pop_clip();
+            collector.pop_clip();
+
+            // 2. 控件局部裁剪（SceneCollector::push）在直角 + 滚动下同步重置哨兵并平移 AABB。
+            let local_rect = Rect::new(32.0, 500.0, 300.0, 80.0);
+            let mut local_out = WidgetOutput::default();
+            let local_idx = local_out.push_clip(rounded_clip(local_rect, 8.0));
+            local_out.primitives.push(GpuPrimitiveInstance {
+                clip_idx: local_idx,
+                local_pos: [40.0, 510.0],
+                size: [120.0, 30.0],
+                ..Default::default()
+            });
+            collector.push(502, local_out);
+            let pushed_local_clip =
+                collector.clips[collector.span(502).expect("local clip prim")[0].clip_idx as usize];
+            assert_eq!(pushed_local_clip.aabb_clip, [32.0, 260.0, 332.0, 340.0]);
+            assert_eq!(pushed_local_clip.radii_0, [0; 4]);
+            assert_eq!(pushed_local_clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+            assert_eq!(pushed_local_clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+
+            // 3. Overlay delta 平移路径：常规圆角裁剪归零为哨兵；豁免零半径有限槽位同步施加 delta 平移。
+            let overlay_bounds = Rect::new(40.0, 520.0, 220.0, 120.0);
+            let mut overlay = OverlaySurface::popover(601, overlay_bounds);
+            let sharp_overlay_clip = rounded_clip(overlay_bounds, 8.0);
+            let mut exempt_finite_clip = GpuClipNode::from_aabb(overlay_bounds.to_min_max_array());
+            exempt_finite_clip.rounded_clip_0 = overlay_bounds.to_center_half();
+            exempt_finite_clip.rounded_clip_1 =
+                Rect::new(48.0, 528.0, 200.0, 100.0).to_center_half();
+            exempt_finite_clip.set_corner_exempt(true);
+            overlay.clips.push(sharp_overlay_clip);
+            overlay.clips.push(exempt_finite_clip);
+            overlay.primitives.push(GpuPrimitiveInstance {
+                clip_idx: 0,
+                ..Default::default()
+            });
+            overlay.primitives.push(GpuPrimitiveInstance {
+                clip_idx: 1,
+                ..Default::default()
+            });
+            let clips_before_overlay = collector.clips.len();
+            let mut host_out = WidgetOutput::default();
+            host_out.overlays.push(overlay);
+            collector.push(503, host_out);
+
+            let resolved_sharp_overlay = collector.clips[clips_before_overlay];
+            assert_eq!(
+                resolved_sharp_overlay.aabb_clip,
+                [40.0, 280.0, 260.0, 400.0]
+            );
+            assert_eq!(resolved_sharp_overlay.radii_0, [0; 4]);
+            assert_eq!(resolved_sharp_overlay.rounded_clip_0, NOOP_ROUNDED_CLIP);
+
+            let resolved_exempt_overlay = collector.clips[clips_before_overlay + 1];
+            assert_eq!(
+                resolved_exempt_overlay.aabb_clip,
+                [40.0, 280.0, 260.0, 400.0]
+            );
+            assert_eq!(
+                resolved_exempt_overlay.rounded_clip_0,
+                Rect::new(40.0, 280.0, 220.0, 120.0).to_center_half()
+            );
+            assert_eq!(
+                resolved_exempt_overlay.rounded_clip_1,
+                Rect::new(48.0, 288.0, 200.0, 100.0).to_center_half()
+            );
+
+            collector.pop_transform();
+            collector.pop_clip();
+        }
     }
 }
