@@ -505,7 +505,9 @@ mod tests {
     #[test]
     fn cycles_four_state_when_include_high_contrast_enabled() {
         use crate::ergonomics::{UiWidget, WidgetInputEvent, WidgetReduceCtx};
-        use unbound_input::{KeyChord, KeyName, PointerButton};
+        use unbound_input::PointerButton;
+        use unbound_input::commands::{CommandId, builtin_commands};
+        use unbound_input::TriggerPhase;
         use unbound_math::Vec2;
 
         let light = ThemeModeToggleDesc::new(ThemePreference::Light, ThemeKind::Light)
@@ -537,7 +539,11 @@ mod tests {
             click_count: 1,
             shift: false,
         };
-        let enter = WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("Enter")));
+        // 键盘激活经由统一快捷键管线派发语义命令（ADR-0119），原生 `Enter` 已绑定 `NAV_CONFIRM`。
+        let enter = WidgetInputEvent::Command {
+            id: CommandId::new(builtin_commands::NAV_CONFIRM),
+            phase: TriggerPhase::Press,
+        };
 
         let _ = light.reduce(&mut state, rect, &click, &ctx);
         assert_eq!(state, ThemePreference::Dark);
