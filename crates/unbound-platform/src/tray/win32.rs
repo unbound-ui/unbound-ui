@@ -3017,14 +3017,22 @@ mod tests {
             backend.drain_custom_menu_requests().is_empty(),
             "stalled EventDispatch must bypass custom menu request completely"
         );
-        unsafe {
-            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_DOWN), LPARAM(0));
-            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_DOWN), LPARAM(0));
-            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_RETURN), LPARAM(0));
-            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_RETURN), LPARAM(0));
-        }
-        let cb_deadline = Instant::now() + Duration::from_secs(2);
+        // 给 Win32 原生 #32768 弹出菜单短暂就绪时间，并在等待窗口内周期性重试方向键+回车，
+        // 避免高负载 Windows CI Runner 上首次 PostMessage 早于 TrackPopupMenuEx 模态泵就绪被丢弃。
+        std::thread::sleep(Duration::from_millis(30));
+        let cb_deadline = Instant::now() + Duration::from_secs(3);
+        let mut last_send = Instant::now() - Duration::from_secs(1);
         while !rescue_fired.load(Ordering::SeqCst) && Instant::now() < cb_deadline {
+            if last_send.elapsed() >= Duration::from_millis(200) {
+                unsafe {
+                    let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_DOWN), LPARAM(0));
+                    let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_DOWN), LPARAM(0));
+                    std::thread::sleep(Duration::from_millis(20));
+                    let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_RETURN), LPARAM(0));
+                    let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_RETURN), LPARAM(0));
+                }
+                last_send = Instant::now();
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         if !rescue_fired.load(Ordering::SeqCst) {
