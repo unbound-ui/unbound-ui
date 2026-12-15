@@ -9,28 +9,28 @@
 | 控件 | 适用意图 | 生效时机 | 反模式 |
 | :--- | :--- | :--- | :--- |
 | `ToggleSwitch` | 立即生效的物理开关语义（开启/关闭某项功能或模式） | 切换即刻生效 | 需要点击「保存/确定」才提交的表单项 |
-| `CheckBox` | 表单多选、协议勾选、列表项批量勾选或三态父子勾选 | 随表单提交或组合过滤生效 | 拿它替代设置页即时总开关 |
+| `CheckBox` | 表单多选、协议勾选、列表项批量勾选或三态父子勾选（桌面浮层内行高 `>= 32dp`） | 随表单提交或组合过滤生效 | 拿它替代设置页即时总开关，或压扁至 `24px` 以下 |
 | `CheckBoxWithDescription` | 需要副标题解释后果的勾选框 | 同 `CheckBox` | 空间紧张的 `Compact` 工具条 |
-| `ToggleButton` | 工具栏/面板上的模式锁定（如加粗、网格吸附、同步滚动） | 切换即刻生效，靠凹陷/强调底板反馈 | 长表单中的普通布尔选项 |
+| `ToggleButton` | 工具栏/面板上的模式锁定（如加粗、网格吸附、同步滚动），激活态须走柔底 + 指示条 | 切换即刻生效，靠柔底/指示条反馈 | 长表单中的普通布尔选项，或非主 CTA 满铺 `Token::PRIMARY` 实心块 |
 | `RadioButton` / `RadioButtons` | 2–5 个互斥选项且需要同屏直接对比 | 选中即切换 | 超过 6 项仍铺开（应改用 `ComboBox`） |
-| `Segmented` | 2–4 个同级视图模式或过滤态切换（如 列表/网格/详情） | 切换即刻生效 | 选项文案过长导致按钮挤压截断 |
+| `Segmented` | 2–4 个同级视图模式或过滤态切换（默认 `4px` 圆角柔底 `Token::PRIMARY_SOFT` + `2px` 指示条） | 切换即刻生效 | 选项文案过长导致截断，或用 `ButtonDesc::pill_filter` 大药丸替代 |
 
 ### 按钮家族与命令入口
 
-| 控件 | 适用意图 | 典型位置 |
+| 控件 | 适用意图 | 典型位置与选型边界 |
 | :--- | :--- | :--- |
-| `Button` | 常规主/次要单步操作（主操作每区块最多 1 个 Accent 态） | 对话框底栏、表单、卡片右侧 |
+| `Button` | 常规主/次要单步操作（`ButtonVariant::Primary` 实心主 CTA 每浮层/区块最多 1 个；单选列表走 `ButtonDesc::list_item` 浅底 + 3px 竖条） | 对话框底栏、表单、卡片右侧；严禁将多个单选行写成 `ButtonVariant::Primary` 实心框 |
 | `HyperlinkButton` | 跳转文档、外链或非破坏性辅助引导 | 页脚、说明文案旁、关于页 |
 | `RepeatButton` | 按住连续递增/步进（如微调步进、缩放长按） | 数值微调器、帧步进 |
 | `DropDownButton` | 按钮本身不执行动作，点击仅展开一组相关动作菜单 | 工具栏分类操作（如「新建 ▾」） |
 | `SplitButton` | 左侧点击直接执行默认高频动作，右侧 `▾` 展开备选动作 | 「保存 / 另存为」、「运行 / 选择配置」 |
-| `ToggleSplitButton` | 可锁定的主操作 + 右侧参数/变体菜单 | 列表样式切换、画笔/滤镜开关 |
+| `ToggleSplitButton` | 可锁定的主操作 + 右侧参数/变体菜单（选中态对齐 `AppBarToggleButton` 柔底 + `2px` 指示条） | 列表样式切换、穿透模式、画笔/滤镜开关 |
 
 ### 菜单、工具栏与快捷指令
 
-| 控件 | 适用意图 | 选用边界 |
+| 控件 | 适用意图 | 选用边界与反模式 |
 | :--- | :--- | :--- |
-| `CommandBar` | 页面/面板顶部的核心操作栏，窄窗自动溢出至 `...` 菜单 | 配合 `AppBarButton`、`AppBarToggleButton`、`AppBarSeparator`、`AppBarElementContainer` 使用 |
+| `CommandBar` | 页面/面板顶部的核心操作栏，窄窗自动溢出至 `...` 菜单（核心前缀顺序与定宽永久锁定，上下文项尾部追加并优先折叠） | 配合 `AppBarButton`、`AppBarToggleButton`、`AppBarSeparator`、`AppBarElementContainer` 使用；严禁激活后扩宽按钮或动态插队 |
 | `TabbedCommandBar` | 专业创作软件的多分类 Ribbon 式分组命令栏 | 仅当命令超过 20+ 且天然分功能域时使用 |
 | `MenuBar` | 经典桌面应用顶栏菜单（文件/编辑/视图/帮助） | 适合 `Compact` 工程工具或快捷键密集型软件 |
 | `MenuFlyout` | 右键上下文菜单、三点溢出菜单（含嵌套子菜单与 `SplitMenuFlyoutItem`） | 瞬态弹出，不常驻占空间 |
@@ -38,17 +38,26 @@
 | `CanvasToolbar` | 悬浮在 2D/3D 视口边缘的 `8px` 圆角工具条（内部收口至 `SurfaceChrome::overlay`） | 视口内工具切换（平移/选择/标注）；自定义悬浮浮岛改用 `ViewBuilder::floating_surface()` |
 | `CommandPalette` | `Ctrl+K` / `Ctrl+P` 键盘驱动全局命令与跳转检索（通过 `ViewBuilder::command_palette()` 托管焦点陷阱与 Esc 退栈） | 高级用户加速入口，不替代可见主导航 |
 | `ShortcutBar` / `ShortcutHint` / `ShortcutManager` | 快捷键提示条、键帽提示与全局快捷键配置管理 | 辅助发现与自定义绑定 |
-| `StatusBar` | 窗口底部 `24px` 常驻状态条（选中数、缩放、编码、状态灯） | 仅放只读指标与极轻量视图开关 |
+| `StatusBar` | 窗口底部 `24px` 常驻状态条（选中数、缩放、编码、状态灯） | 仅放只读指标与极轻量视图开关；严禁把多钮模式控制栏硬塞入窄窗 `StatusBar` |
+
+### 工具栏开关、分段、单选列表与页内横幅选型边界
+
+| 场景意图 | 推荐原语 / 控件 | 视觉与布局契约 | 严禁出现的反模式 |
+| :--- | :--- | :--- | :--- |
+| **工具栏布尔锁定开关** | `AppBarToggleButton` / `ToggleSplitButton` | `Token::PRIMARY_SOFT` 柔底 + `2px` `Token::PRIMARY` 底部指示条 + 高对比文本/图标 | 工具栏出现刺眼 `Token::PRIMARY` 满铺实心块，或切换后按钮扩宽导致兄弟按钮横移 |
+| **浮层内多档/分段切换** | `Segmented`（`4.0 dp` 圆角） | 柔底滑块 + `2px` 指示条；自定义非预设值走 `Option<usize>` 避免误亮第 0 项 | 使用大圆角 `ButtonDesc::pill_filter` 药丸组进入桌面浮层 |
+| **浮层内单选预设/历史列表** | `ButtonDesc::list_item`（或 `ListView` 单选行） | `Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY` | 使用 `ButtonVariant::Primary` 整行实心蓝框堆砌多个单选选项 |
+| **工作区模式提示与页内横幅** | **FloatingSurface**（高频工作区）/ `InfoBar`（低频静态页） | 高频工作区用脱离文档流的底部/角落悬浮胶囊实现 `0px` 纵向推挤；`InfoBar` / `Callout` 仅用于静态页面流 | 在画廊/画布上方流内动态插入条件横幅或筛选芯片条下推主内容区 |
 
 ### 反馈、提示与浮层（打断程度从低到高；完整契约见 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)）
 
 | 控件 / 声明式原语 | 打断程度 | 适用意图 | 反模式与边界 |
 | :--- | :--- | :--- | :--- |
 | `ToolTip` | 零打断（悬停，提示与引导） | 图标按钮名称、快捷键提示、截断文本全称 | 塞入可点击链接或长段落 |
-| `InfoBadge` | 零打断（角标） | 导航项未读数、状态小圆点 | 替代完整错误说明 |
-| `InfoBar` / `Callout` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载页面/面板级通知与 1 个修复动作；`Callout` 为**页内**强调说明横幅 | 将 `Callout` 误当作锚定浮层弹窗使用，或频繁弹层覆盖内容 |
-| `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误 |
-| **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、媒体播控条、窗口级常驻悬浮卡（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条 |
+| `InfoBadge` | 零打断（角标） | 导航项未读数、工具栏按钮不撑宽激活计数、状态小圆点 | 替代完整错误说明，或用文本拼入按钮导致扩宽 |
+| `InfoBar` / `Callout` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载静态页面/设置页级通知与 1 个修复动作；`Callout` 为**页内**强调说明横幅 | 将 `Callout` 误当作锚定浮层弹窗使用，或在高频工作区动态插槽下推视口 |
+| `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误或高频工作区临时模式条 |
+| **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、扁平穿透控制胶囊、筛选回显胶囊、媒体播控条（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条，或塞回文档流下推主内容 |
 | **Toast** / **ToastHost**（`ViewBuilder::toast_host()`） / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **Toast** / **ToastHost** 承载瞬时异步结果吐司；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；**`Growl` 已弃用**（改用 **Toast** / **ToastHost**）；`NotificationCenter` / `StackedNotificationsBehavior` 仅用于持久化收件箱边界 |
 | `TeachingTip` / `Tour` | 中打断（提示与引导） | `TeachingTip` 锚定具体控件旁的上下文气泡引导；`Tour` 接入浮层管理器 OverlayManager 执行分步功能导览 | 当作破坏性删除确认框 |
 | `Flyout` | 中打断（瞬态轻关闭弹层） | 临时设置面板、筛选器、快速预览卡片（点外部即关，支持三档 `OverlayPaddingPreset::*` 与可调尺寸配置 ResizableSpec） | 复杂多步向导或不可丢弃的表单；**`Popup` 已弃用**（瞬态改用 `Flyout`，常驻改用 **FloatingSurface**） |
@@ -119,5 +128,5 @@
 
 1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
 2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼；需要承载全宽路径选择器或长文本输入框（`TextBox`）时，使用 `SettingsSection::full_width_card()` / `SettingsSection::full_width_card_with_action()`（或 `SettingsCardGroup::full_width_card()` / `SettingsCardGroup::full_width_card_with_action()`），上行放置图标、标题说明与可选右侧操作按钮，下行全宽内容槽自动遵循有图标 `59px` / 无图标 `17px` 左缩进（ADR-0079），严禁将全宽输入框塞进单行设置卡尾部槽位。
-3. 若需要**任何浮层、抽屉、吐司或常驻悬浮工具条**，先核对 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md) 五类分类与反模式表：不把 `Callout` 当浮层、不新写已弃用的 `Popup` / `Growl`、常驻悬浮面统一走 `ViewBuilder::floating_surface()`。
+3. 若需要**任何浮层、抽屉、吐司或常驻悬浮工具条**，先核对 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md) 五类分类与反模式表：不把 `Callout` 当浮层、不新写已弃用的 `Popup` / `Growl`、常驻悬浮面统一走 `ViewBuilder::floating_surface()`，且每张浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA。
 4. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。
