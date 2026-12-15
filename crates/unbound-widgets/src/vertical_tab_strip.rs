@@ -740,14 +740,24 @@ pub struct VerticalTabStripWidget {
     pub show_top_slot: bool,
     /// 是否显示右上角固定/折叠切换按钮。
     pub show_pin_toggle: bool,
-    /// 当前是否已固定展开（`true` 显示向左折叠图标，`false` 在悬停浮层显示图钉图标）。
+    /// 当前是否已固定展开（`true` 显示取消固定图钉图标，`false` 在悬停浮层显示固定图钉图标）。
     pub is_pinned: bool,
+    /// 停靠态是否省略全宽 `Token::SURFACE_SUNKEN` 实底以透出底层云母或自绘后景（默认 `false` 保持实底回退）。
+    pub transparent_background: bool,
     /// 拖拽重排/吸回时的水平 `2px` 插入线 Y 坐标（`None` 时不显示）。
     pub insert_indicator_y: Option<f32>,
     /// 当前指针悬停的普通/固定标签槽位 ID（用于透明未激活行悬停高亮与悬停渐显关闭钮）。
     pub hovered_slot_id: Option<u64>,
     /// 当前指针是否悬停在 `+ New Tab` 按钮上。
     pub hovered_add_button: bool,
+    /// 当前指针是否悬停在左上角标签操作菜单（`v`）按钮上。
+    pub hovered_workspace_menu_button: bool,
+    /// 左上角标签操作菜单（`v`）按钮当前是否获得键盘焦点。
+    pub focused_workspace_menu_button: bool,
+    /// 当前指针是否悬停在右上角固定/取消固定图钉按钮上。
+    pub hovered_pin_toggle_button: bool,
+    /// 右上角固定/取消固定图钉按钮当前是否获得键盘焦点。
+    pub focused_pin_toggle_button: bool,
     /// 当前指针悬停的色彩组 ID。
     pub hovered_color_group_id: Option<u64>,
     /// 慢拖成组 400ms 预览态目标 `(slot_id, rgba)`，在对应标签行外缘绘制 `2px` 组色轮廓环。
@@ -779,9 +789,14 @@ impl VerticalTabStripWidget {
             show_top_slot: true,
             show_pin_toggle: true,
             is_pinned: true,
+            transparent_background: false,
             insert_indicator_y: None,
             hovered_slot_id: None,
             hovered_add_button: false,
+            hovered_workspace_menu_button: false,
+            focused_workspace_menu_button: false,
+            hovered_pin_toggle_button: false,
+            focused_pin_toggle_button: false,
             hovered_color_group_id: None,
             group_merge_preview: None,
             new_tab_shortcut_hint: Some("Ctrl+T".to_owned()),
@@ -790,6 +805,13 @@ impl VerticalTabStripWidget {
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
             persistence_key: PersistKey::new("workspace.vertical_tab_strip"),
         }
+    }
+
+    /// 设置停靠态是否省略全宽不透明实底，直接透出窗口底层云母或自绘背景。
+    #[must_use]
+    pub const fn with_transparent_background(mut self, transparent: bool) -> Self {
+        self.transparent_background = transparent;
+        self
     }
 
     /// 按稳定标签 `slot_id` 查找在垂直标签栏中的当前索引。
@@ -879,12 +901,16 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部双矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 右上角 `<|` 折叠 / `Pin` 图钉切换钮。
+        // 1. 顶部双矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 右上角 `Unpin` / `Pin` 图钉切换钮。
         if let Some(menu_r) = layout.workspace_menu_button_rect {
             let menu_key = vertical_tab_workspace_menu_node(self.group_key);
-            let mut bg = surface(menu_r, 6.0, Token::HOVER, z + 1);
-            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity * 0.55);
-            primitives.push(bg);
+            if !self.interaction_blocked
+                && (self.hovered_workspace_menu_button || self.focused_workspace_menu_button)
+            {
+                let mut bg = surface(menu_r, 6.0, Token::HOVER, z + 1);
+                bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
+                primitives.push(bg);
+            }
             icons.push(IconDrawCommand::centered(
                 IconSource::fluent(FluentIcon::ChevronDown),
                 menu_r,
@@ -910,13 +936,20 @@ impl VerticalTabStripWidget {
 
         if let Some(pin_r) = layout.pin_toggle_button_rect {
             let pin_key = vertical_tab_pin_toggle_node(self.group_key);
+            if !self.interaction_blocked
+                && (self.hovered_pin_toggle_button || self.focused_pin_toggle_button)
+            {
+                let mut bg = surface(pin_r, 6.0, Token::HOVER, z + 1);
+                bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
+                primitives.push(bg);
+            }
             let pin_icon = if self.is_pinned {
-                FluentIcon::ChevronsLeft
+                FluentIcon::Unpin
             } else {
                 FluentIcon::Pin
             };
             let pin_label = if self.is_pinned {
-                "Collapse vertical tabs"
+                "Unpin vertical tabs"
             } else {
                 "Pin vertical tabs"
             };
@@ -1518,9 +1551,11 @@ impl UiWidget for VerticalTabStripWidget {
         let z = self.z;
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        let mut bg = surface(rect, 0.0, Token::SURFACE_SUNKEN, z);
-        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
-        primitives.push(bg);
+        if !self.transparent_background {
+            let mut bg = surface(rect, 0.0, Token::SURFACE_SUNKEN, z);
+            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+            primitives.push(bg);
+        }
 
         let mut right_border = surface(
             Rect::new(rect.max().x - 1.0, rect.origin.y, 1.0, rect.size.y),
@@ -2144,7 +2179,7 @@ mod tests {
         assert!(
             out.icons
                 .iter()
-                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronsLeft))
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::Unpin))
         );
     }
 
@@ -2349,5 +2384,193 @@ mod tests {
             .tab_anchor_rect(collapsed_bounds, 20)
             .expect("flyout expanded item rect");
         assert!(flyout_rect.size.x > VERTICAL_STRIP_COLLAPSED_WIDTH);
+    }
+
+    #[test]
+    fn transparent_background_omits_docked_solid_fill_keeps_divider_and_preserves_acrylic_flyout() {
+        let items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha"),
+            WorkspaceTabVisualItem::new(2, "Beta"),
+        ];
+        let docked_rect = Rect::new(0.0, 0.0, 240.0, 600.0);
+
+        // 默认关闭透底：停靠态必须回退全宽 Token::SURFACE_SUNKEN 实底并保留右侧 1px 分割线。
+        let solid_widget = VerticalTabStripWidget::new(401, items.clone());
+        assert!(!solid_widget.transparent_background);
+        let solid_out = emit_for_test(&solid_widget, docked_rect);
+        assert!(
+            solid_out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                    && (p.size[0] - docked_rect.size.x).abs() < 0.01
+                    && (p.size[1] - docked_rect.size.y).abs() < 0.01
+            }),
+            "default docked strip must emit full-width SURFACE_SUNKEN solid background"
+        );
+        assert!(
+            solid_out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+                    && (p.size[0] - 1.0).abs() < 0.01
+                    && (p.local_pos[0] - (docked_rect.max().x - 1.0)).abs() < 0.01
+                    && (p.size[1] - docked_rect.size.y).abs() < 0.01
+            }),
+            "default docked strip must emit right 1px DIVIDER"
+        );
+
+        // 开启透底：停靠态不得包含任何全宽 SURFACE_SUNKEN 实底，仍保留右侧 1px 分割线。
+        let transparent_widget =
+            VerticalTabStripWidget::new(402, items.clone()).with_transparent_background(true);
+        assert!(transparent_widget.transparent_background);
+        let transparent_out = emit_for_test(&transparent_widget, docked_rect);
+        assert!(
+            !transparent_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())),
+            "transparent docked strip must omit SURFACE_SUNKEN solid fill"
+        );
+        assert!(
+            transparent_out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+                    && (p.size[0] - 1.0).abs() < 0.01
+                    && (p.local_pos[0] - (docked_rect.max().x - 1.0)).abs() < 0.01
+                    && (p.size[1] - docked_rect.size.y).abs() < 0.01
+            }),
+            "transparent docked strip must retain right 1px DIVIDER"
+        );
+
+        // 折叠态悬停浮层：无论 transparent_background 取何值均维持 Popover + BackdropRequest + OVERLAY_BG 亚克力。
+        let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 600.0);
+        for transparent in [false, true] {
+            let mut flyout_widget =
+                VerticalTabStripWidget::new(403, items.clone()).with_transparent_background(transparent);
+            flyout_widget.collapsed = true;
+            flyout_widget.is_pinned = false;
+            flyout_widget.hover_flyout_open = true;
+            flyout_widget.flyout_width = 240.0;
+
+            let out = emit_for_test(&flyout_widget, collapsed_rect);
+            assert_eq!(out.overlays.len(), 1);
+            let overlay = &out.overlays[0];
+            assert_eq!(overlay.kind, crate::overlay::OverlayKind::Popover);
+            assert!(
+                overlay.backdrop.is_some(),
+                "hover flyout must retain BackdropRequest when transparent_background={transparent}"
+            );
+            assert!(
+                overlay.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+                        && (p.size[0] - 240.0).abs() < 0.01
+                }),
+                "hover flyout must retain OVERLAY_BG acrylic fill when transparent_background={transparent}"
+            );
+        }
+    }
+
+    #[test]
+    fn pin_toggle_uses_unpin_and_pin_icons_with_aligned_a11y_labels() {
+        let items = vec![WorkspaceTabVisualItem::new(1, "Alpha")];
+        let rect = Rect::new(0.0, 0.0, 240.0, 500.0);
+        let group_key = 410;
+        let pin_node = vertical_tab_pin_toggle_node(group_key);
+
+        // 固定展开态：渲染 FluentIcon::Unpin，禁用旧 ChevronsLeft，a11y 标签对齐取消固定语义。
+        let pinned_widget = VerticalTabStripWidget::new(group_key, items.clone());
+        assert!(pinned_widget.is_pinned);
+        let pinned_out = emit_for_test(&pinned_widget, rect);
+        assert!(
+            pinned_out
+                .icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::Unpin))
+        );
+        assert!(
+            !pinned_out
+                .icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronsLeft))
+        );
+        let pinned_a11y = pinned_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == pin_node)
+            .map(|(_, node)| node.label.as_str());
+        assert_eq!(pinned_a11y, Some("Unpin vertical tabs"));
+
+        // 未固定态：维持 FluentIcon::Pin 与 "Pin vertical tabs"。
+        let mut unpinned_widget = VerticalTabStripWidget::new(group_key, items);
+        unpinned_widget.is_pinned = false;
+        let unpinned_out = emit_for_test(&unpinned_widget, rect);
+        assert!(
+            unpinned_out
+                .icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::Pin))
+        );
+        let unpinned_a11y = unpinned_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == pin_node)
+            .map(|(_, node)| node.label.as_str());
+        assert_eq!(unpinned_a11y, Some("Pin vertical tabs"));
+    }
+
+    #[test]
+    fn workspace_menu_button_layout_and_hover_focus_interactive_fill() {
+        let items = vec![WorkspaceTabVisualItem::new(1, "Alpha")];
+        let rect = Rect::new(0.0, 0.0, 240.0, 500.0);
+        let layout = VerticalTabStripLayout::compute(rect, &items, 0.0, true, false, true, true);
+        let menu_r = layout
+            .workspace_menu_button_rect
+            .expect("top-left workspace menu button rect");
+        let pin_r = layout
+            .pin_toggle_button_rect
+            .expect("top-right pin toggle button rect");
+
+        // 左上角 `v` 按钮必须与右上角图钉按钮同行且位于最左侧。
+        assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
+        assert!(menu_r.origin.x < pin_r.origin.x);
+
+        let has_menu_hover_fill = |out: &WidgetOutput| {
+            out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                    && (p.local_pos[0] - menu_r.origin.x).abs() < 0.01
+                    && (p.local_pos[1] - menu_r.origin.y).abs() < 0.01
+                    && (p.size[0] - menu_r.size.x).abs() < 0.01
+                    && (p.size[1] - menu_r.size.y).abs() < 0.01
+            })
+        };
+
+        // 常态：不得绘制 Token::HOVER 实心灰底。
+        let mut widget = VerticalTabStripWidget::new(420, items);
+        let idle_out = emit_for_test(&widget, rect);
+        assert!(
+            !has_menu_hover_fill(&idle_out),
+            "idle workspace menu button must not draw static Token::HOVER background"
+        );
+
+        // 悬停态：必须绘制交互底色。
+        widget.hovered_workspace_menu_button = true;
+        let hover_out = emit_for_test(&widget, rect);
+        assert!(
+            has_menu_hover_fill(&hover_out),
+            "hovered workspace menu button must draw Token::HOVER fill"
+        );
+
+        // 焦点态：必须绘制交互底色。
+        widget.hovered_workspace_menu_button = false;
+        widget.focused_workspace_menu_button = true;
+        let focus_out = emit_for_test(&widget, rect);
+        assert!(
+            has_menu_hover_fill(&focus_out),
+            "focused workspace menu button must draw Token::HOVER fill"
+        );
+
+        // 交互屏蔽态：不绘制交互底色。
+        widget.interaction_blocked = true;
+        let blocked_out = emit_for_test(&widget, rect);
+        assert!(
+            !has_menu_hover_fill(&blocked_out),
+            "interaction_blocked must suppress menu button interactive fill"
+        );
     }
 }

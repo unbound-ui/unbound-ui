@@ -915,3 +915,74 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         );
     }
 }
+
+#[test]
+fn vertical_tab_top_menu_button_hover_and_focus_drive_interactive_fill() {
+    let (ws, root_group, _) = make_workspace_with_tabs(2);
+    let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
+    let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 560.0));
+
+    rt.app().shell.borrow_mut().set_vertical_tabs(true);
+    rt.request_full_rebuild();
+    rt.frame(0.0);
+
+    let layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_vertical_strip_layout()
+        .expect("vertical strip layout")
+        .clone();
+    let menu_r = layout
+        .workspace_menu_button_rect
+        .expect("top-left workspace menu button");
+    let pin_r = layout
+        .pin_toggle_button_rect
+        .expect("top-right pin toggle button");
+    assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
+    assert!(menu_r.origin.x < pin_r.origin.x);
+
+    let group_key = rt.app().shell.borrow().group_node_key(root_group);
+    let menu_node = vertical_tab_workspace_menu_node(group_key);
+    let hover_token = u32::from(unbound_theme::Token::HOVER.raw());
+    let has_menu_hover_fill = |rt: &AppRuntime<EdgeShellApp>| {
+        rt.host_primitives().iter().any(|p| {
+            p.fill_token_or_uv == hover_token
+                && (p.local_pos[0] - menu_r.origin.x).abs() < 0.5
+                && (p.local_pos[1] - menu_r.origin.y).abs() < 0.5
+                && (p.size[0] - menu_r.size.x).abs() < 0.5
+                && (p.size[1] - menu_r.size.y).abs() < 0.5
+        })
+    };
+
+    // 常态：左上角 `v` 按钮不绘制死灰底。
+    assert!(
+        !has_menu_hover_fill(&rt),
+        "idle top-left menu button must not emit Token::HOVER fill"
+    );
+
+    // 悬停态：指针移入命中热区后应绘制交互底色，移出后恢复无底色。
+    let menu_center = hit_center_by_node(&rt, menu_node).expect("menu button hit center");
+    rt.pointer_move(menu_center);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_menu_hover_fill(&rt),
+        "hovering top-left menu button must emit Token::HOVER interactive fill"
+    );
+
+    rt.pointer_move(Vec2::new(720.0, 320.0));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has_menu_hover_fill(&rt),
+        "moving pointer away must clear top-left menu button Token::HOVER fill"
+    );
+
+    // 焦点态：键盘焦点落入左上角 `v` 按钮时应绘制交互底色。
+    rt.focus_node(Some(menu_node));
+    rt.request_full_rebuild();
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_menu_hover_fill(&rt),
+        "focusing top-left menu button must emit Token::HOVER interactive fill"
+    );
+}

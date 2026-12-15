@@ -598,6 +598,10 @@ pub struct WorkspaceWindowShell {
     hovered_vertical_slot_id: Option<u64>,
     /// 垂直标签栏当前指针是否悬停在 `+ New Tab` 按钮上。
     hovered_vertical_add_button: bool,
+    /// 垂直标签栏当前指针是否悬停在左上角标签操作菜单（`v`）按钮上。
+    hovered_vertical_menu_button: bool,
+    /// 垂直标签栏当前指针是否悬停在右上角固定/取消固定图钉按钮上。
+    hovered_vertical_pin_button: bool,
     /// 垂直标签栏当前指针悬停的色彩组 ID。
     hovered_vertical_color_group_id: Option<u64>,
     /// 单标签慢拖 `400ms` 自动成组纯逻辑状态机。
@@ -690,6 +694,8 @@ impl WorkspaceWindowShell {
             vertical_hover_state: VerticalTabStripHoverState::new(),
             hovered_vertical_slot_id: None,
             hovered_vertical_add_button: false,
+            hovered_vertical_menu_button: false,
+            hovered_vertical_pin_button: false,
             hovered_vertical_color_group_id: None,
             slow_drag_group_sm: None,
             slow_drag_baseline_slots: Vec::new(),
@@ -1933,6 +1939,9 @@ impl WorkspaceWindowShell {
                 let next_v_add = hovered
                     .and_then(|node| self.resolve_add_button_node(node))
                     .is_some();
+                let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                let next_v_menu = *hovered == Some(vertical_tab_workspace_menu_node(v_group_key));
+                let next_v_pin = *hovered == Some(vertical_tab_pin_toggle_node(v_group_key));
                 let next_v_cg = hovered
                     .and_then(|node| {
                         self.resolve_color_group_header_node(node)
@@ -1942,10 +1951,14 @@ impl WorkspaceWindowShell {
                     .map(|(_, cg_id)| cg_id.raw());
                 if next_v_slot != self.hovered_vertical_slot_id
                     || next_v_add != self.hovered_vertical_add_button
+                    || next_v_menu != self.hovered_vertical_menu_button
+                    || next_v_pin != self.hovered_vertical_pin_button
                     || next_v_cg != self.hovered_vertical_color_group_id
                 {
                     self.hovered_vertical_slot_id = next_v_slot;
                     self.hovered_vertical_add_button = next_v_add;
+                    self.hovered_vertical_menu_button = next_v_menu;
+                    self.hovered_vertical_pin_button = next_v_pin;
                     self.hovered_vertical_color_group_id = next_v_cg;
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
@@ -3200,6 +3213,7 @@ impl WorkspaceWindowShell {
         };
         let v_pinned = self.workspace.policy().vertical_strip_pinned;
         let v_focused_group_id = self.workspace.focused_group_id();
+        let focused_raw = ui.ctx.focused_raw();
 
         ui.bind_scope_shortcut_context(
             unbound_input::ScopeId::from_raw(shell_root_key),
@@ -3256,6 +3270,14 @@ impl WorkspaceWindowShell {
                                 v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
                                 v_widget.hovered_slot_id = self.hovered_vertical_slot_id;
                                 v_widget.hovered_add_button = self.hovered_vertical_add_button;
+                                v_widget.hovered_workspace_menu_button =
+                                    self.hovered_vertical_menu_button;
+                                v_widget.focused_workspace_menu_button = focused_raw
+                                    == Some(vertical_tab_workspace_menu_node(group_key));
+                                v_widget.hovered_pin_toggle_button =
+                                    self.hovered_vertical_pin_button;
+                                v_widget.focused_pin_toggle_button = focused_raw
+                                    == Some(vertical_tab_pin_toggle_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;
@@ -3445,6 +3467,14 @@ impl WorkspaceWindowShell {
                                 v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
                                 v_widget.hovered_slot_id = self.hovered_vertical_slot_id;
                                 v_widget.hovered_add_button = self.hovered_vertical_add_button;
+                                v_widget.hovered_workspace_menu_button =
+                                    self.hovered_vertical_menu_button;
+                                v_widget.focused_workspace_menu_button = focused_raw
+                                    == Some(vertical_tab_workspace_menu_node(group_key));
+                                v_widget.hovered_pin_toggle_button =
+                                    self.hovered_vertical_pin_button;
+                                v_widget.focused_pin_toggle_button = focused_raw
+                                    == Some(vertical_tab_pin_toggle_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;
