@@ -16001,16 +16001,16 @@ pub enum WindowCommand {
     },
     /// 切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
     SetTargetVisualStealth {
-        /// Target window identifier.
+        /// 目标窗口标识。
         target: unbound_platform::WindowId,
-        /// Whether capture-preserving visual stealth is enabled.
+        /// 是否启用保捕获视觉隐身。
         stealth: bool,
     },
     /// 切换指定目标窗口（含 `Standard` 阶段 1 临时活窗与浮窗）的鼠标穿透状态。
     SetTargetClickThrough {
-        /// Target window identifier.
+        /// 目标窗口标识。
         target: unbound_platform::WindowId,
-        /// Whether pointer hit-test click-through is enabled.
+        /// 是否启用指针命中测试鼠标穿透。
         click_through: bool,
     },
     /// Activates a specific target window and brings it to the foreground.

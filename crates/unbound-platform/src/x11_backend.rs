@@ -3288,7 +3288,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         for (sync_id, sync) in app.take_pending_floating_syncs() {
             if let Some(entry) = windows.iter_mut().find(|w| u64::from(w.xid) == sync_id.0) {
                 crate::backend::apply_floating_live_sync(&entry.native_window, sync);
-                if sync.visible == Some(true) || sync.outer_rect.is_some() || sync.request_redraw {
+                if sync.visible == Some(true)
+                    || sync.visual_stealth == Some(false)
+                    || sync.outer_rect.is_some()
+                    || sync.request_redraw
+                {
                     entry.state.pacer.request_immediate(Instant::now());
                     entry.native_window.request_redraw();
                 }

@@ -511,14 +511,16 @@ impl Win32VisualStealthStateMachine {
             return Win32VisualStealthTransition::Noop;
         };
 
-        let restore_ex_style = if self.explicit_click_through == snap.initial_explicit_click_through
-        {
+        let stealth_mask = WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        let restored_bits = if self.explicit_click_through == snap.initial_explicit_click_through {
             snap.original_ex_style
         } else if self.explicit_click_through {
-            snap.original_ex_style | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT
+            snap.original_ex_style | stealth_mask
         } else {
-            snap.original_ex_style & !(WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT)
+            snap.original_ex_style & !stealth_mask
         };
+        // 仅按位还原 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，保留隐身期间对 `WS_EX_TOPMOST` 等其他扩展样式位的实时修改。
+        let restore_ex_style = (current_ex_style & !stealth_mask) | (restored_bits & stealth_mask);
 
         let keeps_layered = (restore_ex_style & WIN32_WS_EX_LAYERED) != 0;
         let restore_layered_attributes = if keeps_layered {
@@ -867,6 +869,8 @@ impl Window {
         #[cfg(windows)]
         let (current_ex_style, current_layered_attrs) = if stealth && !sm.is_stealth() {
             win32::query_visual_stealth_inputs(self.hwnd)
+        } else if !stealth && sm.is_stealth() {
+            (win32::query_ex_style(self.hwnd), None)
         } else {
             (0, None)
         };
@@ -1214,21 +1218,22 @@ pub(crate) mod win32 {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreateCaret,
         CreatePopupMenu, DestroyCaret, DestroyMenu, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
-        GetClientRect, GetCursorPos, GetForegroundWindow, GetLayeredWindowAttributes, GetSystemMenu,
-        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HCURSOR,
-        HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
-        IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-        IsIconic, IsWindowVisible, IsZoomed, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
-        LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-        MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
-        SC_SIZE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-        SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetCaretPos, SetCursor, SetForegroundWindow,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
-        SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-        WINDOWPLACEMENT, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_NULL, WM_SYSCOMMAND,
-        WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+        GetClientRect, GetCursorPos, GetForegroundWindow, GetLayeredWindowAttributes,
+        GetSystemMenu, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+        GetWindowThreadProcessId, HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+        IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+        IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
+        LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LoadCursorW, MF_BYCOMMAND, MF_ENABLED,
+        MF_GRAYED, MF_SEPARATOR, MF_STRING, MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE,
+        SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetCaretPos, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_NULL,
+        WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
+        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_LAYERED, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_THICKFRAME,
     };
     use ::windows::core::{BOOL, PCWSTR, w};
 
@@ -1561,20 +1566,29 @@ pub(crate) mod win32 {
                 // 避免阶段 1 临时活窗在开启穿透时因未初始化分层属性而不可见。
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             }
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
             if !click_through && had_layered && !has_layered && !decorated {
                 crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
-            } else {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
             }
         }
+    }
+
+    pub(crate) fn query_ex_style(raw_hwnd: isize) -> u32 {
+        if raw_hwnd == 0 {
+            return 0;
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 指向当前进程持有的原生窗口，
+        // 仅只读查询 `GWL_EXSTYLE` 扩展样式位。
+        unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
     }
 
     pub(crate) fn query_visual_stealth_inputs(
@@ -1584,6 +1598,8 @@ pub(crate) mod win32 {
             return (0, None);
         }
         let hwnd = hwnd_from_isize(raw_hwnd);
+        // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 为有效原生窗口句柄，
+        // `color_key`/`alpha`/`flags` 均为当前栈帧有效可写局部变量。
         unsafe {
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             let layered_attrs = if (ex_style & WS_EX_LAYERED.0) != 0 {
@@ -1627,37 +1643,12 @@ pub(crate) mod win32 {
             Win32VisualStealthTransition::EnterStealth {
                 target_ex_style,
                 stealth_alpha,
-            } => unsafe {
-                // 仅写入分层零透明与鼠标穿透扩展样式，严禁调用 `ShowWindow(SW_HIDE)`。
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, target_ex_style as isize);
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), stealth_alpha, LWA_ALPHA);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-            },
-            Win32VisualStealthTransition::ExitStealth {
-                restore_ex_style,
-                restore_layered_attributes,
-                needs_dwm_frame_refresh,
-            } => unsafe {
-                if let Some(attrs) = restore_layered_attributes {
-                    let _ = SetLayeredWindowAttributes(
-                        hwnd,
-                        COLORREF(attrs.color_key),
-                        attrs.alpha,
-                        LAYERED_WINDOW_ATTRIBUTES_FLAGS(attrs.flags),
-                    );
-                }
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restore_ex_style as isize);
-                if needs_dwm_frame_refresh && !decorated {
-                    crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
-                } else {
+            } => {
+                // SAFETY: 已在入口排除了 `raw_hwnd == 0`，在主线程同步更新目标窗口的
+                // `GWL_EXSTYLE`、分层透明属性与 `SWP_FRAMECHANGED` 缓存；绝不调用 `ShowWindow(SW_HIDE)`。
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, target_ex_style as isize);
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), stealth_alpha, LWA_ALPHA);
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -1668,8 +1659,39 @@ pub(crate) mod win32 {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     );
                 }
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            },
+            }
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style,
+                restore_layered_attributes,
+                needs_dwm_frame_refresh,
+            } => {
+                // SAFETY: 已在入口排除了 `raw_hwnd == 0`，`hwnd` 为当前有效原生窗口句柄；
+                // 按序恢复分层属性与 `GWL_EXSTYLE`，先刷 `SWP_FRAMECHANGED` 再按需刷新无边框 DWM 后景并请求重绘。
+                unsafe {
+                    if let Some(attrs) = restore_layered_attributes {
+                        let _ = SetLayeredWindowAttributes(
+                            hwnd,
+                            COLORREF(attrs.color_key),
+                            attrs.alpha,
+                            LAYERED_WINDOW_ATTRIBUTES_FLAGS(attrs.flags),
+                        );
+                    }
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restore_ex_style as isize);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                    if needs_dwm_frame_refresh && !decorated {
+                        crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
         }
     }
 
@@ -3136,5 +3158,46 @@ mod tests {
         win.set_click_through(false);
         assert!(!win.is_click_through());
         assert!(!click_through.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn win32_visual_stealth_exit_preserves_other_ex_style_bits_modified_during_stealth() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
+
+        // 场景 A：隐身期间通过 set_always_on_top 新增 WS_EX_TOPMOST，退出隐身必须保留该位，
+        // 仅按位清理 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
+        let base_ex = 0x0000_0100;
+        let mut sm = Win32VisualStealthStateMachine::new(false);
+        let enter = sm.set_stealth(true, base_ex, None);
+        assert_eq!(
+            enter,
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                stealth_alpha: 0,
+            }
+        );
+        let current_with_topmost =
+            base_ex | WIN32_WS_EX_TOPMOST | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        assert_eq!(
+            sm.set_stealth(false, current_with_topmost, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex | WIN32_WS_EX_TOPMOST,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
+
+        // 场景 B：进入隐身前带有 WS_EX_TOPMOST，隐身期间取消置顶，退出隐身不得回滚恢复置顶位。
+        let topmost_ex = base_ex | WIN32_WS_EX_TOPMOST;
+        let _ = sm.set_stealth(true, topmost_ex, None);
+        let current_without_topmost = base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        assert_eq!(
+            sm.set_stealth(false, current_without_topmost, None),
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
     }
 }

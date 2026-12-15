@@ -2390,11 +2390,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     .unwrap_or(false);
                 let click_through = stealth
                     || targeted_click_through
-                    || floating.map_or(
-                        role != WindowRole::Standard
-                            && slot.context.config.floating_policy.click_through,
-                        |s| s.effective_policy.click_through,
-                    );
+                    || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                        s.effective_policy.click_through
+                    });
                 WindowGeometry {
                     id: slot.id,
                     role,
@@ -2693,10 +2691,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .unwrap_or(false);
         let click_through = stealth
             || targeted_click_through
-            || floating.map_or(
-                role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
-                |s| s.effective_policy.click_through,
-            );
+            || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                s.effective_policy.click_through
+            });
         visible && !click_through && role != WindowRole::Ghost
     }
 
@@ -2910,7 +2907,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             let floating = self.floating_host.get(slot.id);
             let visible = floating.map_or(slot.visible, |s| s.visible);
-            let role = floating.map_or(slot.context.config.role, |s| s.role);
             let stealth = self
                 .window_visual_stealth
                 .get(&slot.id)
@@ -2923,11 +2919,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .unwrap_or(false);
             let click_through = stealth
                 || targeted_click_through
-                || floating.map_or(
-                    role != WindowRole::Standard
-                        && slot.context.config.floating_policy.click_through,
-                    |s| s.effective_policy.click_through,
-                );
+                || floating.map_or(slot.context.config.floating_policy.click_through, |s| {
+                    s.effective_policy.click_through
+                });
             if !visible || click_through {
                 continue;
             }

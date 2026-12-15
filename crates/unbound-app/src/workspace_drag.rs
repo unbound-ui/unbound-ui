@@ -909,6 +909,10 @@ pub struct WorkspaceDragCoordinator {
     hidden_temp_window_id: Option<PlatformWindowId>,
     /// 当前实时拖拽会话中已拆出（或复显）的临时工作区窗口 ID（用于松手停留在拆出态时激活新窗）。
     detached_temp_workspace_window: Option<WorkspaceWindowId>,
+    /// 当前实时拖拽会话持有鼠标捕获的源工作区窗口 ID（跨 commit/cancel 同步保留至终态清理）。
+    capture_source_window: Option<WorkspaceWindowId>,
+    /// 当前经由 `sync_live_tab_drag_step_to_multi_window` 进入保捕获视觉隐身的原生窗口 ID 集合。
+    stealth_platform_windows: Vec<PlatformWindowId>,
 }
 
 impl fmt::Debug for WorkspaceDragCoordinator {
@@ -934,6 +938,8 @@ impl fmt::Debug for WorkspaceDragCoordinator {
                 "detached_temp_workspace_window",
                 &self.detached_temp_workspace_window,
             )
+            .field("capture_source_window", &self.capture_source_window)
+            .field("stealth_platform_windows", &self.stealth_platform_windows)
             .finish()
     }
 }
@@ -967,6 +973,8 @@ impl WorkspaceDragCoordinator {
             tear_out_snapshot: None,
             hidden_temp_window_id: None,
             detached_temp_workspace_window: None,
+            capture_source_window: None,
+            stealth_platform_windows: Vec::new(),
         }
     }
 
@@ -1356,8 +1364,9 @@ impl WorkspaceDragCoordinator {
         now_ms: u64,
         dpi_scale: f32,
     ) -> Result<LiveTabDragPhase, WorkspaceDragStartError> {
+        let source_window = params.source_window;
         let kind = ActiveDragKind::TabDrag {
-            source_window: params.source_window,
+            source_window,
             slot_id: params.slot_id,
             duplicate: params.duplicate_requested && !params.is_singleton,
         };
@@ -1393,6 +1402,8 @@ impl WorkspaceDragCoordinator {
         self.last_live_rollback = None;
         self.last_live_windows.clear();
         self.clear_bound_ephemeral_native_handles();
+        self.capture_source_window = Some(source_window);
+        self.stealth_platform_windows.clear();
         self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
@@ -1459,6 +1470,8 @@ impl WorkspaceDragCoordinator {
         self.last_live_rollback = None;
         self.last_live_windows.clear();
         self.clear_bound_ephemeral_native_handles();
+        self.capture_source_window = Some(source_window);
+        self.stealth_platform_windows.clear();
         self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
@@ -1525,6 +1538,8 @@ impl WorkspaceDragCoordinator {
         self.last_live_rollback = None;
         self.last_live_windows.clear();
         self.clear_bound_ephemeral_native_handles();
+        self.capture_source_window = Some(source_window);
+        self.stealth_platform_windows.clear();
         self.sync_default_dpi_converter(dpi_scale);
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
@@ -1777,10 +1792,24 @@ impl WorkspaceDragCoordinator {
         self.hidden_temp_window_id
     }
 
+    /// 判断指定工作区窗口是否为当前实时拖拽会话持有鼠标捕获的源窗。
+    #[must_use]
+    fn is_capture_source_window(&self, ws_win_id: WorkspaceWindowId) -> bool {
+        if self.capture_source_window == Some(ws_win_id) {
+            return true;
+        }
+        matches!(
+            self.arbitrator.active(),
+            ActiveDragKind::TabDrag { source_window, .. }
+                | ActiveDragKind::WindowDrag { source_window, .. }
+                if source_window == ws_win_id
+        )
+    }
+
     /// 将包含隐藏/复显窗口指令的完整 [`LiveTabDragStep`] 同步到 [`MultiWindowCoordinator`]：
-    /// - 执行 `step.hidden_windows`：仅隐藏（不销毁 Swapchain），并将对应 `hwnd` 加入 OS Z 序排除集；
-    /// - 执行 `step.shown_windows`：复显对应窗口，并将对应 `hwnd` 移出 OS Z 序排除集；
-    /// - 继续分发 `step.action`（新建/复用拆出窗、位移跟随、最终 commit/rollback 统一清理）。
+    /// - 执行 `step.hidden_windows`：对持有鼠标捕获的源窗走保捕获视觉隐身（`set_target_window_visual_stealth`，绝不 `SW_HIDE`），非源临时窗常规隐藏，并将对应 `hwnd` 加入 OS Z 序排除集；
+    /// - 执行 `step.shown_windows`：对已隐身源窗幂等退出视觉隐身并唤醒重绘，其余窗口常规复显，并将对应 `hwnd` 移出 OS Z 序排除集；
+    /// - 继续分发 `step.action`（新建/复用拆出窗附带鼠标穿透、位移跟随、最终 commit/rollback 清除穿透与隐身并统一清理）。
     pub fn sync_live_tab_drag_step_to_multi_window<A: Application>(
         &mut self,
         step: &LiveTabDragStep,
@@ -1788,9 +1817,19 @@ impl WorkspaceDragCoordinator {
         window_map: &mut FxHashMap<WorkspaceWindowId, PlatformWindowId>,
         make_window_config: impl FnMut(WorkspaceWindowId, LayoutRect) -> WindowConfig,
     ) -> Option<WindowLaunchToken> {
+        if let LiveTabDragAction::DetachedToNewLiveWindow { source_window, .. } = &step.action {
+            self.capture_source_window.get_or_insert(*source_window);
+        }
         for ws_win_id in &step.hidden_windows {
             if let Some(&plat_id) = window_map.get(ws_win_id) {
-                let _ = coordinator.set_target_window_visible(plat_id, false);
+                if self.is_capture_source_window(*ws_win_id) {
+                    let _ = coordinator.set_target_window_visual_stealth(plat_id, true);
+                    if !self.stealth_platform_windows.contains(&plat_id) {
+                        self.stealth_platform_windows.push(plat_id);
+                    }
+                } else {
+                    let _ = coordinator.set_target_window_visible(plat_id, false);
+                }
                 if let Some(hwnd) = coordinator.window_hwnd(plat_id)
                     && !self.excluded_native_handles.contains(&hwnd)
                 {
@@ -1800,7 +1839,14 @@ impl WorkspaceDragCoordinator {
         }
         for ws_win_id in &step.shown_windows {
             if let Some(&plat_id) = window_map.get(ws_win_id) {
-                let _ = coordinator.set_target_window_visible(plat_id, true);
+                if self.stealth_platform_windows.contains(&plat_id)
+                    || self.is_capture_source_window(*ws_win_id)
+                {
+                    let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+                    self.stealth_platform_windows.retain(|&id| id != plat_id);
+                } else {
+                    let _ = coordinator.set_target_window_visible(plat_id, true);
+                }
                 if let Some(hwnd) = coordinator.window_hwnd(plat_id)
                     && !self.is_bound_ephemeral_native_handle(hwnd)
                 {
@@ -1820,6 +1866,7 @@ impl WorkspaceDragCoordinator {
                 if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
                     self.excluded_native_handles.retain(|&h| h != hwnd);
                 }
+                self.stealth_platform_windows.retain(|&id| id != plat_id);
                 if self.hidden_temp_window_id == Some(plat_id) {
                     self.hidden_temp_window_id = None;
                 }
@@ -1832,6 +1879,10 @@ impl WorkspaceDragCoordinator {
                 | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
                 | LiveTabDragAction::RolledBack { .. }
         ) {
+            for plat_id in self.stealth_platform_windows.drain(..) {
+                let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+            }
+            self.capture_source_window = None;
             self.excluded_native_handles.clear();
         }
         token
@@ -1853,6 +1904,7 @@ impl WorkspaceDragCoordinator {
                 new_window_bounds,
                 ..
             } => {
+                self.capture_source_window.get_or_insert(*source_window);
                 let converter = build_dpi_converter_from_coordinator(
                     coordinator,
                     window_map,
@@ -1872,6 +1924,7 @@ impl WorkspaceDragCoordinator {
                         *new_window_id,
                         coordinator.window_hwnd(reused_plat_id),
                     );
+                    let _ = coordinator.set_target_window_click_through(reused_plat_id, true);
                     let _ = coordinator.set_target_window_outer_position(reused_plat_id, x, y);
                     let _ = coordinator.set_target_window_visible(reused_plat_id, true);
                     return None;
@@ -1881,7 +1934,9 @@ impl WorkspaceDragCoordinator {
                 cfg.launch_token = Some(token);
                 cfg.ghost_purpose = None;
                 cfg.role = WindowRole::Standard;
+                // 阶段 1 拆出活窗严格采用无激活 + 鼠标穿透语义，未落定前不抢焦且防自遮挡。
                 cfg.floating_policy.no_activate = true;
+                cfg.floating_policy.click_through = true;
                 cfg.initial_position = Some((x, y));
                 coordinator.queue_window(cfg);
                 Some(token)
@@ -1928,8 +1983,17 @@ impl WorkspaceDragCoordinator {
                         let _ = coordinator.set_target_window_visible(plat_id, false);
                     }
                 } else if let Some(&plat_id) = window_map.get(destroyed_window_id) {
-                    // 基线源窗试停期仅隐藏挂起复用，绝不移出 window_map 或加入延迟关窗队列。
-                    let _ = coordinator.set_target_window_visible(plat_id, false);
+                    // 基线捕获源窗试停期走保捕获视觉隐身，绝不调用 `SW_HIDE` 或加入延迟关窗队列。
+                    if self.is_capture_source_window(*destroyed_window_id)
+                        || self.stealth_platform_windows.contains(&plat_id)
+                    {
+                        let _ = coordinator.set_target_window_visual_stealth(plat_id, true);
+                        if !self.stealth_platform_windows.contains(&plat_id) {
+                            self.stealth_platform_windows.push(plat_id);
+                        }
+                    } else {
+                        let _ = coordinator.set_target_window_visible(plat_id, false);
+                    }
                 }
                 None
             }
@@ -1943,8 +2007,13 @@ impl WorkspaceDragCoordinator {
                 if was_detached == Some(*active_window_id)
                     && let Some(&plat_id) = window_map.get(active_window_id)
                 {
+                    let _ = coordinator.set_target_window_click_through(plat_id, false);
                     let _ = coordinator.activate_target_window(plat_id);
                 }
+                for plat_id in self.stealth_platform_windows.drain(..) {
+                    let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+                }
+                self.capture_source_window = None;
                 None
             }
             LiveTabDragAction::CommittedEdgeOrNestDock {
@@ -1956,8 +2025,13 @@ impl WorkspaceDragCoordinator {
                 }
                 self.detached_temp_workspace_window = None;
                 if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                    self.stealth_platform_windows.retain(|&id| id != plat_id);
                     let _ = coordinator.schedule_deferred_window_close(plat_id);
                 }
+                for plat_id in self.stealth_platform_windows.drain(..) {
+                    let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+                }
+                self.capture_source_window = None;
                 None
             }
             LiveTabDragAction::RolledBack {
@@ -1970,14 +2044,26 @@ impl WorkspaceDragCoordinator {
                 self.detached_temp_workspace_window = None;
                 for ws_win_id in destroyed_temp_windows {
                     if let Some(plat_id) = window_map.remove(ws_win_id) {
+                        self.stealth_platform_windows.retain(|&id| id != plat_id);
                         let _ = coordinator.schedule_deferred_window_close(plat_id);
                     }
                 }
                 for ws_win_id in restored_window_ids {
                     if let Some(&plat_id) = window_map.get(ws_win_id) {
-                        let _ = coordinator.set_target_window_visible(plat_id, true);
+                        if self.stealth_platform_windows.contains(&plat_id)
+                            || self.is_capture_source_window(*ws_win_id)
+                        {
+                            let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+                            self.stealth_platform_windows.retain(|&id| id != plat_id);
+                        } else {
+                            let _ = coordinator.set_target_window_visible(plat_id, true);
+                        }
                     }
                 }
+                for plat_id in self.stealth_platform_windows.drain(..) {
+                    let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+                }
+                self.capture_source_window = None;
                 None
             }
             LiveTabDragAction::None | LiveTabDragAction::ReorderedInTabStrip { .. } => None,
@@ -2384,6 +2470,7 @@ mod tests {
         let queued = mw.take_window_request().expect("detached window queued");
         assert_eq!(queued.role, WindowRole::Standard);
         assert!(queued.floating_policy.no_activate);
+        assert!(queued.floating_policy.click_through);
         assert_eq!(queued.initial_position, Some((240, 120)));
 
         // 模拟原生窗口创建完成并绑定映射。
@@ -2462,6 +2549,129 @@ mod tests {
             drag.sync_live_tab_drag_to_multi_window(&commit, &mut mw, &mut window_map, |_, _| {
                 WindowConfig::default()
             });
+        assert_eq!(mw.window_click_through(temp_plat), Some(false));
+        assert_eq!(mw.take_pending_window_activations(), vec![temp_plat]);
+    }
+
+    #[test]
+    fn sync_live_tab_drag_step_uses_visual_stealth_for_capture_source_and_clears_temp_click_through()
+     {
+        use unbound_platform::PlatformApp;
+
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let mut drag = WorkspaceDragCoordinator::new();
+        let mut mw = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: PlatformWindowId, _: &WindowConfig| DummyApp,
+        );
+        mw.set_headless_capabilities(unbound_platform::FloatingWindowCapabilities::win32_full());
+        let src_plat = PlatformWindowId(1);
+        let temp_plat = PlatformWindowId(2);
+        mw.register_headless_window(src_plat, WindowConfig::default());
+
+        let mut window_map = FxHashMap::default();
+        let src_ws = WorkspaceWindowId::new(1);
+        let temp_ws = WorkspaceWindowId::new(2);
+        window_map.insert(src_ws, src_plat);
+
+        // 通过拆出记录捕获源窗，验证临时活窗建窗即带 click_through=true 且可被 MultiWindowCoordinator 透传识别。
+        let detach_step = LiveTabDragStep {
+            action: LiveTabDragAction::DetachedToNewLiveWindow {
+                source_window: src_ws,
+                new_window_id: temp_ws,
+                new_window_bounds: LayoutRect::new(240.0, 120.0, 640.0, 480.0),
+                slot_id: SlotId::new(10),
+                content_ids: vec![ContentId::new(100)],
+                source_window_became_empty: true,
+                duplicated: false,
+                singleton_degraded: false,
+            },
+            phase: None,
+            lifecycle_events: Vec::new(),
+            cloned_content_origins: Vec::new(),
+            hidden_windows: vec![src_ws],
+            shown_windows: Vec::new(),
+            destroyed_windows: Vec::new(),
+            live_dock_applied: false,
+        };
+        let _ = drag.sync_live_tab_drag_step_to_multi_window(
+            &detach_step,
+            &mut mw,
+            &mut window_map,
+            |_, _| WindowConfig::default(),
+        );
+        // 捕获源窗严禁 SW_HIDE（visible 必须维持 true），必须走保捕获视觉隐身。
+        assert_eq!(mw.window_visible(src_plat), Some(true));
+        assert_eq!(mw.window_visual_stealth(src_plat), Some(true));
+
+        let queued = mw.take_window_request().expect("queued temp live window");
+        assert_eq!(queued.role, WindowRole::Standard);
+        assert!(queued.floating_policy.click_through);
+        mw.register_headless_window(temp_plat, queued);
+        window_map.insert(temp_ws, temp_plat);
+        // P1-1 联动验证：Standard 临时活窗刚注册即在 all_window_geometries 中体现 click_through=true。
+        let temp_geom = mw
+            .all_window_geometries()
+            .into_iter()
+            .find(|g| g.id == temp_plat)
+            .expect("temp geometry");
+        assert!(temp_geom.click_through);
+
+        // 源窗复显走退出视觉隐身而非 SW_SHOW。
+        let show_step = LiveTabDragStep {
+            action: LiveTabDragAction::None,
+            phase: None,
+            lifecycle_events: Vec::new(),
+            cloned_content_origins: Vec::new(),
+            hidden_windows: Vec::new(),
+            shown_windows: vec![src_ws],
+            destroyed_windows: Vec::new(),
+            live_dock_applied: false,
+        };
+        let _ = drag.sync_live_tab_drag_step_to_multi_window(
+            &show_step,
+            &mut mw,
+            &mut window_map,
+            |_, _| WindowConfig::default(),
+        );
+        assert_eq!(mw.window_visible(src_plat), Some(true));
+        assert_eq!(mw.window_visual_stealth(src_plat), Some(false));
+
+        // 落定提交清除临时活窗穿透并激活。
+        let commit_step = LiveTabDragStep {
+            action: LiveTabDragAction::CommittedInPlace {
+                active_window_id: temp_ws,
+                slot_id: SlotId::new(10),
+            },
+            phase: None,
+            lifecycle_events: Vec::new(),
+            cloned_content_origins: Vec::new(),
+            hidden_windows: Vec::new(),
+            shown_windows: Vec::new(),
+            destroyed_windows: Vec::new(),
+            live_dock_applied: false,
+        };
+        let _ = drag.sync_live_tab_drag_step_to_multi_window(
+            &commit_step,
+            &mut mw,
+            &mut window_map,
+            |_, _| WindowConfig::default(),
+        );
+        assert_eq!(mw.window_click_through(temp_plat), Some(false));
         assert_eq!(mw.take_pending_window_activations(), vec![temp_plat]);
     }
 
