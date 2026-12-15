@@ -24,6 +24,7 @@ REQUIRED_CONSOLIDATED_TEST_DIRS = (
 # 允许保留独立顶层测试二进制的白名单（例如 justfile 显式通过 --test 调用的独立基准测试）
 ALLOWED_TOP_LEVEL_TESTS = {
     pathlib.Path("crates/unbound-text/tests/text_render_baseline.rs"),
+    pathlib.Path("crates/unbound-gpu/tests/vulkan_probe.rs"),
 }
 
 
