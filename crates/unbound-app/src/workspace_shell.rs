@@ -3213,7 +3213,7 @@ impl WorkspaceWindowShell {
         };
         let v_pinned = self.workspace.policy().vertical_strip_pinned;
         let v_focused_group_id = self.workspace.focused_group_id();
-        let focused_raw = ui.ctx.focused_raw();
+        let focused_raw = ui.ctx.focused;
 
         ui.bind_scope_shortcut_context(
             unbound_input::ScopeId::from_raw(shell_root_key),
@@ -3276,8 +3276,8 @@ impl WorkspaceWindowShell {
                                     == Some(vertical_tab_workspace_menu_node(group_key));
                                 v_widget.hovered_pin_toggle_button =
                                     self.hovered_vertical_pin_button;
-                                v_widget.focused_pin_toggle_button = focused_raw
-                                    == Some(vertical_tab_pin_toggle_node(group_key));
+                                v_widget.focused_pin_toggle_button =
+                                    focused_raw == Some(vertical_tab_pin_toggle_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;
@@ -3473,8 +3473,8 @@ impl WorkspaceWindowShell {
                                     == Some(vertical_tab_workspace_menu_node(group_key));
                                 v_widget.hovered_pin_toggle_button =
                                     self.hovered_vertical_pin_button;
-                                v_widget.focused_pin_toggle_button = focused_raw
-                                    == Some(vertical_tab_pin_toggle_node(group_key));
+                                v_widget.focused_pin_toggle_button =
+                                    focused_raw == Some(vertical_tab_pin_toggle_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;

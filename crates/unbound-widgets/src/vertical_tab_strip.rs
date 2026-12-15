@@ -2441,8 +2441,8 @@ mod tests {
         // 折叠态悬停浮层：无论 transparent_background 取何值均维持 Popover + BackdropRequest + OVERLAY_BG 亚克力。
         let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 600.0);
         for transparent in [false, true] {
-            let mut flyout_widget =
-                VerticalTabStripWidget::new(403, items.clone()).with_transparent_background(transparent);
+            let mut flyout_widget = VerticalTabStripWidget::new(403, items.clone())
+                .with_transparent_background(transparent);
             flyout_widget.collapsed = true;
             flyout_widget.is_pinned = false;
             flyout_widget.hover_flyout_open = true;
