@@ -15,6 +15,9 @@ half.workspace = true
 serde = { workspace = true }
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
+[lints.cargo]
+unused_dependencies = "allow"
+
 [lints.rust]
 # `[lints] workspace = true` cannot coexist with a table override, so this crate
 # restates the workspace's one rust lint and adds its own ban on `unsafe`.
