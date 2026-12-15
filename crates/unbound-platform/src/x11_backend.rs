@@ -152,6 +152,7 @@ enum X11Command {
     SystemAccentChanged {
         color: [u8; 4],
     },
+    SystemSession(crate::window::SystemSessionEvent),
     StartOutboundFileDrag {
         uri_list: String,
     },
@@ -1722,6 +1723,20 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             accent_wake.signal();
         }
     }));
+    let session_tx = Mutex::new(cmd_tx.clone());
+    let session_wake = wake_signal.clone();
+    let _system_session_guard =
+        crate::linux_dbus::register_system_session_listener(Arc::new(move |event| {
+            let Ok(tx) = session_tx.lock() else {
+                return false;
+            };
+            if tx.send(X11Command::SystemSession(event)).is_ok() {
+                session_wake.signal();
+                true
+            } else {
+                false
+            }
+        }));
 
     let mut windows: Vec<X11ToplevelEntry> = Vec::new();
     let mut popups: HashMap<u64, X11PopupEntry> = HashMap::new();
@@ -2812,6 +2827,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         entry
                             .pending_events
                             .push(PlatformEvent::SystemAccentChanged { color });
+                    }
+                }
+                X11Command::SystemSession(event) => {
+                    for entry in &mut windows {
+                        entry
+                            .pending_events
+                            .push(PlatformEvent::SystemSession(event));
                     }
                 }
                 X11Command::StartOutboundFileDrag { uri_list } => {

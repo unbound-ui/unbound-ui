@@ -36,6 +36,7 @@ pub mod linux_backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod linux_dbus;
 pub mod linux_dnd;
+pub mod linux_session_logic;
 pub mod monitor_topology;
 pub mod native_window;
 pub mod ole_drag;
@@ -177,6 +178,13 @@ pub use linux_dnd::{
     UNBOUND_TAB_TEAR_MIME, URI_LIST_MIME, XdndSourceAction, XdndSourceState,
     active_drag_icon_bitmap, decode_uri_list, dispatch_linux_outbound_file_drag, encode_uri_list,
     register_linux_outbound_drag, set_active_drag_icon_bitmap,
+};
+pub use linux_session_logic::{
+    DBUS_PROPERTIES_IFACE, FREEDESKTOP_SCREENSAVER_IFACE, GNOME_SCREENSAVER_IFACE, LOGIN1_BUS_NAME,
+    LOGIN1_MANAGER_IFACE, LOGIN1_MANAGER_PATH, LOGIN1_SESSION_IFACE, LinuxSessionEventTracker,
+    LinuxSessionSignalPayload, classify_linux_session_signal, classify_login1_prepare_for_sleep,
+    classify_login1_session_property, classify_login1_session_signal,
+    classify_screensaver_active_changed,
 };
 pub use monitor_topology::{
     TopologyAnchorKind, TopologySolveRequest, TopologySolveResult, X11StrutPartial,
