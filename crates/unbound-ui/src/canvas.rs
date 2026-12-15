@@ -1593,4 +1593,32 @@ mod animation_keepalive_tests {
             );
         }
     }
+
+    #[test]
+    fn canvas_push_rounded_clip_handles_f16_underflow_and_preserves_8px_in_css_round() {
+        use super::{CornerContext, f16};
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(16.0, 32.0, 240.0, 96.0);
+
+        // 1. 极小正值（1e-9）经 f16 打包下溢归零时，必须维持 NOOP_ROUNDED_CLIP 哨兵。
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        canvas.push_rounded_clip_with_corner_n(rect, 1.0e-9, 2.0);
+        assert_eq!(canvas.clips[0].radii_0, [0; 4]);
+        assert_eq!(canvas.clips[0].rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+
+        // 2. 标准 CssRound 模式下 8px 非零圆角保留有限裁剪矩形与精确半径。
+        let mut round_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::CssRound,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+        );
+        round_canvas.push_rounded_clip(rect, 8.0);
+        assert_eq!(round_canvas.clips[0].radii_0, f16::pack_radii([8.0; 4]));
+        assert_eq!(round_canvas.clips[0].rounded_clip_0, rect.to_center_half());
+    }
 }

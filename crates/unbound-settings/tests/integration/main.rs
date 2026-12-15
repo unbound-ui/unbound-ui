@@ -7,3 +7,4 @@
 mod uui_1477_indep_audit;
 mod uui_1665_mirror_settings;
 mod uui_1755_outline_focus_settings;
+mod uui_1830_indep_regression;

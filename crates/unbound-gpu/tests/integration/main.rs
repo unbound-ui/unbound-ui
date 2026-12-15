@@ -18,3 +18,4 @@ mod replay_diag_1498;
 mod srgb_premul_resolve;
 mod tile_atlas_contract;
 mod transform_camera_origin;
+mod uui_1830_indep_regression;

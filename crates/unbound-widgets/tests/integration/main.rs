@@ -59,3 +59,4 @@ mod viewport_2d_contract;
 mod widget_zoom_regression;
 mod win11_controls_and_transitions;
 mod win11_settings_conformance;
+mod uui_1830_indep_regression;
