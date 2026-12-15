@@ -584,6 +584,18 @@ impl LayoutTransitionState {
             .map(|anim| anim.delay)
     }
 
+    /// 判断指定业务键当前是否位于基线在场集合中。
+    #[must_use]
+    pub fn contains_baseline_key(&self, key: u64) -> bool {
+        self.baselines.contains_key(&key)
+    }
+
+    /// 判断指定业务键当前是否正处于退场 Ghost 动画中。
+    #[must_use]
+    pub fn is_exiting_key(&self, key: u64) -> bool {
+        self.exiting_items.iter().any(|anim| anim.key == key)
+    }
+
     /// 遍历当前正在退场的 Ghost 条目。
     pub fn exiting_items(&self) -> impl Iterator<Item = ExitingLayoutItem> + '_ {
         self.exiting_items.iter().map(|anim| ExitingLayoutItem {

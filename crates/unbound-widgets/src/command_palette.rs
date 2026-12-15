@@ -206,7 +206,7 @@ impl CommandPaletteDesc {
             let local_rect = crate::layout_transition::to_container_local_rect(
                 screen_rect,
                 list_rect.origin,
-                Vec2::ZERO,
+                unbound_math::Vec2::ZERO,
             );
             let key = crate::layout_transition::stable_layout_item_key_u64(
                 "command_palette",
@@ -216,7 +216,7 @@ impl CommandPaletteDesc {
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: list_rect,
-            scroll_offset: Vec2::ZERO,
+            scroll_offset: unbound_math::Vec2::ZERO,
             axis: unbound_anim::LayoutTransitionAxis::Vertical,
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),

@@ -214,9 +214,10 @@ impl VirtualMasonryDesc {
             let local_rect = Rect::new(x, y, col_w, h);
             let screen_y = self.rect.origin.y + y - state.scroll_y;
             let visible = screen_y + h > self.rect.origin.y && screen_y < self.rect.max().y;
-            let key = item_keys.get(i).copied().unwrap_or_else(|| {
-                crate::layout_transition::stable_layout_item_key_u64("virtual_masonry", i as u64)
-            });
+            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的卡片显式跳过不参与 FLIP。
+            let Some(&key) = item_keys.get(i) else {
+                continue;
+            };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
         }
 
@@ -230,15 +231,6 @@ impl VirtualMasonryDesc {
                 0,
             ),
         }
-    }
-
-    /// 生成虚拟瀑布流的声明式 FLIP 布局过渡快照。
-    #[must_use]
-    pub fn layout_transition_snapshot(
-        &self,
-        state: &VirtualMasonryState,
-    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
-        self.layout_transition_snapshot_with_keys(state, &[])
     }
 
     /// 绑定当前活跃的橡皮筋选区矩形（视口坐标系）。

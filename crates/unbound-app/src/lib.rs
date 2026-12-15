@@ -1081,6 +1081,13 @@ pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
     ) -> unbound_widgets::WidgetTickOutcome;
     /// 声明该控件在当前配置下是否满足 CPU Tier 2 原语直写契约（ADR-0107）。
     fn supports_tier2_direct_patch_erased(&self) -> bool;
+    /// 返回内置集合/表格/树/搜索控件的声明式 FLIP 布局过渡快照（普通控件返回 `None`）。
+    fn layout_transition_snapshot_erased(
+        &self,
+        key: u64,
+        rect: Rect,
+        store: &WidgetStateStore,
+    ) -> Option<unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot>;
     /// 使用已解析的布局矩形与类型化状态发出图元。
     fn emit_laid_out_erased(
         &self,
@@ -1147,6 +1154,20 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
 
     fn supports_tier2_direct_patch_erased(&self) -> bool {
         self.supports_tier2_direct_patch()
+    }
+
+    fn layout_transition_snapshot_erased(
+        &self,
+        key: u64,
+        rect: Rect,
+        store: &WidgetStateStore,
+    ) -> Option<unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if let Some(state) = store.get::<W::State>(key) {
+            self.layout_transition_snapshot(rect, state)
+        } else {
+            let init = self.initial_state();
+            self.layout_transition_snapshot(rect, &init)
+        }
     }
 
     fn emit_laid_out_erased(

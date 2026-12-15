@@ -225,6 +225,8 @@ struct PendingLayoutTransitionScopeSample {
     scope_key: u64,
     config: crate::LayoutTransitionConfig,
     scope_world_rect: Rect,
+    outer_viewport_size: Option<Vec2>,
+    main_axis_auto: bool,
     scroll_offset: Vec2,
     scroll_ratio: Option<f64>,
     viewport_local_rect: Rect,
@@ -244,11 +246,11 @@ impl<A: Application> AppRuntime<A> {
         }
         self.layout_transitions.begin_reconcile_frame();
         if !has_any_scope {
-            self.layout_transitions.end_reconcile_frame();
             return;
         }
 
         let policy = self.ctx.motion_policy;
+        let window_viewport_size = self.ctx.viewport;
         let mut scroll_offset_stack: Vec<(Vec2, Rect)> = Vec::new();
         let mut scroll_ratio_stack: Vec<(f64, Rect)> = Vec::new();
         let mut scope_stack: Vec<PendingLayoutTransitionScopeSample> = Vec::new();
@@ -296,30 +298,55 @@ impl<A: Application> AppRuntime<A> {
                         config.scroll_offset_override.unwrap_or(inherited_scroll);
                     let scroll_ratio = scroll_ratio_stack.last().map(|&(r, _)| r);
 
-                    // 计算容器局部可视视口矩形（用于超 96 项可见优先截断与视口外滑入判定）。
-                    let viewport_local_rect = if let Some(explicit) = config.viewport_local_rect {
-                        explicit
-                    } else if let Some(&(off, vp_rect)) = scroll_offset_stack.last() {
-                        Rect {
-                            origin: (vp_rect.origin - scope_world_rect.origin) + off,
-                            size: vp_rect.size,
+                    // 计算容器局部可视视口矩形与外层视口尺寸（用于超 96 项可见优先截断、
+                    // 视口外滑入判定以及区分外部视口 Resize 与 `height: auto` 内容区自撑开）。
+                    let (viewport_local_rect, outer_viewport_size) =
+                        if let Some(explicit) = config.viewport_local_rect {
+                            (explicit, Some(explicit.size))
+                        } else if let Some(&(off, vp_rect)) = scroll_offset_stack.last() {
+                            (
+                                Rect {
+                                    origin: (vp_rect.origin - scope_world_rect.origin) + off,
+                                    size: vp_rect.size,
+                                },
+                                Some(vp_rect.size),
+                            )
+                        } else if let Some(&(_, vp_rect)) = scroll_ratio_stack.last() {
+                            (
+                                Rect {
+                                    origin: (vp_rect.origin - scope_world_rect.origin)
+                                        + effective_scroll,
+                                    size: vp_rect.size,
+                                },
+                                Some(vp_rect.size),
+                            )
+                        } else {
+                            (
+                                Rect {
+                                    origin: effective_scroll,
+                                    size: scope_world_rect.size,
+                                },
+                                None,
+                            )
+                        };
+                    let main_axis_auto = self.world.get(entry.node).is_some_and(|n| {
+                        let auto_u8 = unbound_abi::DimUnit::Auto as u8;
+                        match config.options.axis {
+                            unbound_anim::LayoutTransitionAxis::Horizontal => {
+                                n.desc.width.unit == auto_u8
+                            }
+                            unbound_anim::LayoutTransitionAxis::Vertical => {
+                                n.desc.height.unit == auto_u8
+                            }
                         }
-                    } else if let Some(&(_, vp_rect)) = scroll_ratio_stack.last() {
-                        Rect {
-                            origin: (vp_rect.origin - scope_world_rect.origin) + effective_scroll,
-                            size: vp_rect.size,
-                        }
-                    } else {
-                        Rect {
-                            origin: effective_scroll,
-                            size: scope_world_rect.size,
-                        }
-                    };
+                    });
 
                     scope_stack.push(PendingLayoutTransitionScopeSample {
                         scope_key: *scope_key,
                         config: *config,
                         scope_world_rect,
+                        outer_viewport_size,
+                        main_axis_auto,
                         scroll_offset: effective_scroll,
                         scroll_ratio,
                         viewport_local_rect,
@@ -361,8 +388,12 @@ impl<A: Application> AppRuntime<A> {
                             sample.scope_key,
                             sample.config,
                             sample.scope_world_rect,
+                            window_viewport_size,
+                            sample.outer_viewport_size,
+                            sample.main_axis_auto,
                             sample.scroll_offset,
                             sample.scroll_ratio,
+                            unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
                             &sample.items,
                             policy,
                         );
@@ -372,19 +403,23 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 兜底收口异常未闭合的作用域栈。
+        // 兜底收口异常未闭合的作用域栈（`end_reconcile_frame` 延后至发射循环尾部统一回收，
+        // 以涵盖发射期对账的内置控件 FLIP 作用域）。
         while let Some(sample) = scope_stack.pop() {
             self.layout_transitions.reconcile_scope(
                 sample.scope_key,
                 sample.config,
                 sample.scope_world_rect,
+                window_viewport_size,
+                sample.outer_viewport_size,
+                sample.main_axis_auto,
                 sample.scroll_offset,
                 sample.scroll_ratio,
+                unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
                 &sample.items,
                 policy,
             );
         }
-        self.layout_transitions.end_reconcile_frame();
     }
 
     /// 求解延迟控件布局并按控件族分派图元发射。
@@ -700,18 +735,24 @@ impl<A: Application> AppRuntime<A> {
                         if item.pushed_transform {
                             self.collector.pop_transform();
                         }
-                        // 记录只读纯视觉图元切片快照，供条目下次消失时无残留 Ghost 退场。
-                        let prim_slice = &self.collector.primitives[item.prims_start..];
-                        let canvas_slice = &self.collector.canvas_primitives[item.canvas_start..];
-                        self.layout_transitions.capture_item_snapshot(
-                            item.scope_key,
-                            item.item_key,
-                            item.scope_origin,
-                            item.item_world_rect,
-                            prim_slice,
-                            canvas_slice,
-                            item.opacity_value,
-                        );
+                        // 仅在启用退场、策略开启且非抑制态时采集只读 Ghost 图元快照，热路径直接短路零冗余克隆。
+                        if self
+                            .layout_transitions
+                            .should_capture_ghosts(item.scope_key)
+                        {
+                            let prim_slice = &self.collector.primitives[item.prims_start..];
+                            let canvas_slice =
+                                &self.collector.canvas_primitives[item.canvas_start..];
+                            self.layout_transitions.capture_item_snapshot(
+                                item.scope_key,
+                                item.item_key,
+                                item.scope_origin,
+                                item.item_world_rect,
+                                prim_slice,
+                                canvas_slice,
+                                item.opacity_value,
+                            );
+                        }
                     }
                 }
                 WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
@@ -807,6 +848,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.collector.set_active_z_guard(None);
+        self.layout_transitions.end_reconcile_frame();
         if self.layout_transitions.has_active_animations() {
             self.animation_demand
                 .borrow_mut()

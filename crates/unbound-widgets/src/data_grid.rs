@@ -244,14 +244,14 @@ impl DataGridDesc {
                 self.rect.origin,
                 scroll_offset,
             );
-            let key = row_keys.get(row).copied().unwrap_or_else(|| {
-                fallback_keys.get(row).copied().unwrap_or_else(|| {
-                    crate::layout_transition::stable_layout_item_key_u64(
-                        "data_grid",
-                        (self.row_offset + row) as u64,
-                    )
-                })
-            });
+            // 严禁回退行视觉下标作为 FLIP 键：无显式键且无单元格内容时跳过不参与 FLIP。
+            let Some(key) = row_keys
+                .get(row)
+                .copied()
+                .or_else(|| fallback_keys.get(row).copied())
+            else {
+                continue;
+            };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {

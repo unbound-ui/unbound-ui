@@ -461,7 +461,19 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.z = u32::from(scrim_z);
             }
         }
+        let lt_snapshot = widget.layout_transition_snapshot_erased(entry.key, rect, &store);
+        if let Some(snap) = lt_snapshot.as_ref() {
+            self.layout_transitions.reconcile_widget_snapshot(
+                entry.key,
+                snap,
+                self.ctx.viewport,
+                self.ctx.motion_policy,
+            );
+        }
+        let lt_prims_start = self.collector.primitives.len();
+        let lt_base_tx = self.collector.active_transform_index();
         let can_record_tier2 = is_active_tick
+            && lt_snapshot.is_none()
             && widget.supports_tier2_direct_patch_erased()
             && output.pass_layer == unbound_gpu::data::PassLayer::Ui
             && output.surfaces.is_empty()
@@ -489,6 +501,16 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
+        if let Some(snap) = lt_snapshot.as_ref() {
+            self.layout_transitions
+                .apply_widget_snapshot_transforms_and_ghosts(
+                    entry.key,
+                    snap,
+                    lt_prims_start,
+                    lt_base_tx,
+                    &mut self.collector,
+                );
+        }
         if let Some((prim_start, payload_start, clip_idx, transform_idx, active_opacity, z_guard)) =
             tier2_meta
         {

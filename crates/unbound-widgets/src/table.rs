@@ -174,9 +174,10 @@ impl TableDesc {
                 body.origin,
                 scroll_offset,
             );
-            let key = row_keys.get(row_idx).copied().unwrap_or_else(|| {
-                crate::layout_transition::stable_layout_item_key_u64("table", row_idx as u64)
-            });
+            // 严禁回退行视觉下标作为 FLIP 键：缺少稳定业务键的行显式跳过不参与 FLIP。
+            let Some(&key) = row_keys.get(row_idx) else {
+                continue;
+            };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
@@ -186,15 +187,6 @@ impl TableDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
-    }
-
-    /// 生成表格的声明式 FLIP 布局过渡快照。
-    #[must_use]
-    pub fn layout_transition_snapshot(
-        &self,
-        state: &TableState,
-    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
-        self.layout_transition_snapshot_with_keys(state, &[])
     }
 
     /// 创建带 32 px 表头与 32 px 行高的表格。

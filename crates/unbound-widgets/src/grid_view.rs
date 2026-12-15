@@ -103,9 +103,10 @@ impl GridViewDesc {
                 self.rect.origin,
                 unbound_math::Vec2::ZERO,
             );
-            let key = item_keys.get(i).copied().unwrap_or_else(|| {
-                crate::layout_transition::stable_layout_item_key_u64("grid_view", i as u64)
-            });
+            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的单元格显式跳过不参与 FLIP。
+            let Some(&key) = item_keys.get(i) else {
+                continue;
+            };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
@@ -115,14 +116,6 @@ impl GridViewDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
-    }
-
-    /// 生成网格视图的声明式 FLIP 布局过渡快照。
-    #[must_use]
-    pub fn layout_transition_snapshot(
-        &self,
-    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
-        self.layout_transition_snapshot_with_keys(&[])
     }
 
     /// 第 `index` 个单元的矩形。

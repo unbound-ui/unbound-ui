@@ -22,7 +22,162 @@ use unbound_math::{Rect, Vec2};
 use crate::SceneCollector;
 
 /// 容器尺寸或滚动偏移变化触发自动抑制的最小阈值（逻辑像素，dp）。
-const SUPPRESS_DELTA_EPSILON_DP: f32 = 0.5;
+pub const SUPPRESS_DELTA_EPSILON_DP: f32 = 0.5;
+
+/// 虚拟视口逻辑滚动比例变化触发自动抑制的最小阈值。
+pub const SUPPRESS_SCROLL_RATIO_EPSILON: f64 = 1e-5;
+
+/// 单帧 FLIP 抑制判定的统一输入（由 `unbound-widgets` 与 `unbound-app` 共享同一事实源）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SuppressionEvalInput {
+    /// 布局主轴方向（决定自撑开容器的主轴与交叉轴区分）。
+    pub axis: LayoutTransitionAxis,
+    /// 数据集世代号（换代时 0ms 瞬切）。
+    pub dataset_epoch: u64,
+    /// 调用方显式抑制标志（如框选冻结、侧栏推挤、异步尺寸回填）。
+    pub explicit_suppressed: bool,
+    /// 手动拖拽重排抑制信号（ADR-0125 / ADR-0122）。
+    pub reorder: ReorderSuppressionSignal,
+    /// 可选的外层窗口视口尺寸（窗口 Resize 时 0ms 瞬切）。
+    pub window_viewport_size: Option<Vec2>,
+    /// 可选的外层滚动视口或显式局部视口尺寸（滚动视口 Resize 时 0ms 瞬切）。
+    pub outer_viewport_size: Option<Vec2>,
+    /// 当前作用域自身的布局尺寸。
+    pub scope_size: Vec2,
+    /// 作用域主轴尺寸是否为 `Dim::AUTO`（自撑开内容容器过滤/增删条目时不得误判 Resize）。
+    pub main_axis_auto: bool,
+    /// 当前容器逻辑滚动偏移（dp）。
+    pub scroll_offset: Vec2,
+    /// 可选的虚拟视口逻辑滚动比例。
+    pub scroll_ratio: Option<f64>,
+    /// 全局及五分类正交动效策略。
+    pub policy: MotionPolicy,
+}
+
+/// 单帧 FLIP 抑制判定结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SuppressionDecision {
+    /// 是否应立即执行 `snap_baseline()` 0ms 瞬切（含首次挂载、抑制态或策略禁用）。
+    pub should_snap: bool,
+    /// 本帧是否处于非首次挂载的显式/外部抑制态（Resize、滚动、拖拽提交、换代等）。
+    pub suppressed_non_mount: bool,
+    /// 动效策略是否禁用 `MotionCategory::LayoutTransition`（含 `reduced_motion`）。
+    pub policy_disabled: bool,
+}
+
+/// `unbound-widgets` 与 `unbound-app` 共用的单一事实源 FLIP 抑制门控状态机。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct LayoutTransitionSuppressionGate {
+    initialized: bool,
+    last_dataset_epoch: u64,
+    last_window_viewport_size: Option<Vec2>,
+    last_outer_viewport_size: Option<Vec2>,
+    last_scope_size: Vec2,
+    last_scroll_offset: Vec2,
+    last_scroll_ratio: Option<f64>,
+    last_reorder_revision: u64,
+}
+
+impl LayoutTransitionSuppressionGate {
+    /// 创建尚未建立基线的抑制门控。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            initialized: false,
+            last_dataset_epoch: 0,
+            last_window_viewport_size: None,
+            last_outer_viewport_size: None,
+            last_scope_size: Vec2::ZERO,
+            last_scroll_offset: Vec2::ZERO,
+            last_scroll_ratio: None,
+            last_reorder_revision: 0,
+        }
+    }
+
+    /// 评估本帧是否触发 FLIP 抑制/瞬切，并推进内部跨帧基线。
+    pub fn evaluate(&mut self, input: SuppressionEvalInput) -> SuppressionDecision {
+        let first_mount = !self.initialized;
+        let epoch_changed = self.initialized && input.dataset_epoch != self.last_dataset_epoch;
+        let reorder_committed =
+            self.initialized && input.reorder.commit_revision != self.last_reorder_revision;
+
+        let delta_exceeds = |a: Vec2, b: Vec2| {
+            (a.x - b.x).abs() > SUPPRESS_DELTA_EPSILON_DP
+                || (a.y - b.y).abs() > SUPPRESS_DELTA_EPSILON_DP
+        };
+
+        let window_resized = self.initialized
+            && match (self.last_window_viewport_size, input.window_viewport_size) {
+                (Some(prev), Some(curr)) => delta_exceeds(curr, prev),
+                _ => false,
+            };
+
+        let outer_viewport_resized = self.initialized
+            && match (self.last_outer_viewport_size, input.outer_viewport_size) {
+                (Some(prev), Some(curr)) => delta_exceeds(curr, prev),
+                _ => false,
+            };
+
+        // 区分“外部容器 Resize / 侧栏推挤”与“`height: auto` / `ScrollScope` 内容区增删条目自撑开”：
+        // 交叉轴尺寸变化（如侧栏推挤导致列表宽度改变）始终视为 Resize 抑制；
+        // 主轴尺寸变化仅当主轴为定长（非 `Dim::AUTO`）时才视为容器 Resize。
+        let dx = (input.scope_size.x - self.last_scope_size.x).abs();
+        let dy = (input.scope_size.y - self.last_scope_size.y).abs();
+        let scope_resized = self.initialized
+            && match input.axis {
+                LayoutTransitionAxis::Horizontal => {
+                    dy > SUPPRESS_DELTA_EPSILON_DP
+                        || (!input.main_axis_auto && dx > SUPPRESS_DELTA_EPSILON_DP)
+                }
+                LayoutTransitionAxis::Vertical => {
+                    dx > SUPPRESS_DELTA_EPSILON_DP
+                        || (!input.main_axis_auto && dy > SUPPRESS_DELTA_EPSILON_DP)
+                }
+            };
+
+        let resized = window_resized || outer_viewport_resized || scope_resized;
+        let scroll_offset_changed =
+            self.initialized && delta_exceeds(input.scroll_offset, self.last_scroll_offset);
+        let scroll_ratio_changed = self.initialized
+            && match (self.last_scroll_ratio, input.scroll_ratio) {
+                (Some(prev), Some(curr)) => (curr - prev).abs() > SUPPRESS_SCROLL_RATIO_EPSILON,
+                (None, None) => false,
+                _ => true,
+            };
+        let policy_disabled = !input
+            .policy
+            .effective_enabled(MotionCategory::LayoutTransition);
+
+        let suppressed_non_mount = input.explicit_suppressed
+            || input.reorder.active_drag
+            || reorder_committed
+            || epoch_changed
+            || resized
+            || scroll_offset_changed
+            || scroll_ratio_changed;
+        let should_snap = first_mount || suppressed_non_mount || policy_disabled;
+
+        self.initialized = true;
+        self.last_dataset_epoch = input.dataset_epoch;
+        self.last_window_viewport_size = input.window_viewport_size;
+        self.last_outer_viewport_size = input.outer_viewport_size;
+        self.last_scope_size = input.scope_size;
+        self.last_scroll_offset = input.scroll_offset;
+        self.last_scroll_ratio = input.scroll_ratio;
+        self.last_reorder_revision = input.reorder.commit_revision;
+
+        SuppressionDecision {
+            should_snap,
+            suppressed_non_mount,
+            policy_disabled,
+        }
+    }
+
+    /// 标记已通过显式 `snap_baseline` 建立基线。
+    pub fn mark_initialized(&mut self) {
+        self.initialized = true;
+    }
+}
 
 /// FNV-1a 64-bit 偏移基值。
 const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -272,11 +427,7 @@ impl WidgetLayoutTransitionSnapshot {
 pub struct WidgetLayoutTransition {
     state: LayoutTransitionState,
     options: LayoutTransitionOptions,
-    initialized: bool,
-    last_dataset_epoch: u64,
-    last_viewport_size: Vec2,
-    last_scroll_offset: Vec2,
-    last_reorder_revision: u64,
+    gate: LayoutTransitionSuppressionGate,
     last_suppressed: bool,
 }
 
@@ -331,46 +482,30 @@ impl WidgetLayoutTransition {
         extra_suppressed: bool,
         policy: MotionPolicy,
     ) -> bool {
-        let first_mount = !self.initialized;
-        let epoch_changed = self.initialized && dataset_epoch != self.last_dataset_epoch;
-        let reorder_committed =
-            self.initialized && snapshot.suppression.commit_revision != self.last_reorder_revision;
-        let resized = self.initialized
-            && ((snapshot.viewport_rect.size.x - self.last_viewport_size.x).abs()
-                > SUPPRESS_DELTA_EPSILON_DP
-                || (snapshot.viewport_rect.size.y - self.last_viewport_size.y).abs()
-                    > SUPPRESS_DELTA_EPSILON_DP);
-        let scrolled = self.initialized
-            && ((snapshot.scroll_offset.x - self.last_scroll_offset.x).abs()
-                > SUPPRESS_DELTA_EPSILON_DP
-                || (snapshot.scroll_offset.y - self.last_scroll_offset.y).abs()
-                    > SUPPRESS_DELTA_EPSILON_DP);
-        let policy_disabled = !policy.effective_enabled(MotionCategory::LayoutTransition);
-
-        let should_snap = first_mount
-            || extra_suppressed
-            || snapshot.suppression.active_drag
-            || reorder_committed
-            || epoch_changed
-            || resized
-            || scrolled
-            || policy_disabled;
+        let decision = self.gate.evaluate(SuppressionEvalInput {
+            axis: snapshot.axis,
+            dataset_epoch,
+            explicit_suppressed: extra_suppressed,
+            reorder: snapshot.suppression,
+            window_viewport_size: None,
+            outer_viewport_size: Some(snapshot.viewport_rect.size),
+            scope_size: snapshot.viewport_rect.size,
+            main_axis_auto: false,
+            scroll_offset: snapshot.scroll_offset,
+            scroll_ratio: None,
+            policy,
+        });
 
         let mut opts = self.options;
         opts.axis = snapshot.axis;
 
-        if should_snap {
+        if decision.should_snap {
             self.state.snap_baseline(&snapshot.items);
         } else {
             self.state.reconcile(&snapshot.items, opts, policy);
         }
 
-        self.initialized = true;
-        self.last_dataset_epoch = dataset_epoch;
-        self.last_viewport_size = snapshot.viewport_rect.size;
-        self.last_scroll_offset = snapshot.scroll_offset;
-        self.last_reorder_revision = snapshot.suppression.commit_revision;
-        self.last_suppressed = should_snap;
+        self.last_suppressed = decision.should_snap;
 
         self.state.is_animating()
     }
@@ -378,7 +513,7 @@ impl WidgetLayoutTransition {
     /// 显式立即瞬切同步基线（0ms，清除所有活跃与退场条目）。
     pub fn snap_baseline(&mut self, items: &[LayoutItemSnapshot]) {
         self.state.snap_baseline(items);
-        self.initialized = true;
+        self.gate.mark_initialized();
         self.last_suppressed = true;
     }
 
@@ -411,9 +546,8 @@ impl WidgetLayoutTransition {
         self.state.exiting_item_count()
     }
 
-    /// 返回当前正在退场的条目切片。
-    #[must_use]
-    pub fn exiting_items(&self) -> &[ExitingLayoutItem] {
+    /// 返回当前正在退场的条目迭代器。
+    pub fn exiting_items(&self) -> impl Iterator<Item = ExitingLayoutItem> + '_ {
         self.state.exiting_items()
     }
 
@@ -510,11 +644,9 @@ mod tests {
         assert!(tr.offset_y < -10.0);
 
         // 关闭 LayoutTransition 分类时 0ms 瞬切
-        let mut disabled = MotionPolicy::normal();
-        disabled.set_category(
-            MotionCategory::LayoutTransition,
-            CategoryMotionPolicy::disabled(),
-        );
+        let mut cats = [CategoryMotionPolicy::normal(); 5];
+        cats[MotionCategory::LayoutTransition.index()].enabled = false;
+        let disabled = MotionPolicy::with_categories(true, false, 1.0, cats);
         assert!(!ctrl.reconcile(
             &snap(vec![item(ka, 0.0), item(kb, 32.0)]),
             0,
@@ -553,10 +685,8 @@ mod tests {
 
         let mut session = ReorderDragSession::new(ReorderAxis::Vertical);
         session.begin_press("a", Vec2::new(10.0, 10.0));
-        let _ = session.update_pointer(
-            Vec2::new(10.0, 48.0),
-            Some(ReorderDropTarget::new("b", DropPlacement::After)),
-        );
+        let _ = session.update_pointer(Vec2::new(10.0, 48.0));
+        session.set_drop_target(Some(ReorderDropTarget::new("b", DropPlacement::After)));
         assert!(session.is_dragging());
 
         // 拖拽过程中强制抑制
@@ -675,15 +805,15 @@ mod tests {
         let ch1 = ColumnHeaderBarDesc::new(
             Rect::new(0.0, 0.0, 300.0, 32.0),
             vec![
-                ColumnHeaderSpec::new("Name", 120.0).with_persist_id("col_name"),
-                ColumnHeaderSpec::new("Size", 80.0).with_persist_id("col_size"),
+                ColumnHeaderSpec::new("Name", 120.0).with_id("col_name"),
+                ColumnHeaderSpec::new("Size", 80.0).with_id("col_size"),
             ],
         );
         let ch2 = ColumnHeaderBarDesc::new(
             Rect::new(0.0, 0.0, 300.0, 32.0),
             vec![
-                ColumnHeaderSpec::new("Size", 80.0).with_persist_id("col_size"),
-                ColumnHeaderSpec::new("Name", 120.0).with_persist_id("col_name"),
+                ColumnHeaderSpec::new("Size", 80.0).with_id("col_size"),
+                ColumnHeaderSpec::new("Name", 120.0).with_id("col_name"),
             ],
         );
         assert!(!ch_ctrl.reconcile(
@@ -778,8 +908,19 @@ mod tests {
         let vm1 = VirtualMasonryDesc::new(rect, 2).item_count(6);
         let vm2 = VirtualMasonryDesc::new(rect, 3).item_count(6);
         let vm_state = VirtualMasonryState::new();
-        assert!(!vm_ctrl.reconcile(&vm1.layout_transition_snapshot(&vm_state), 0, false, policy));
-        assert!(vm_ctrl.reconcile(&vm2.layout_transition_snapshot(&vm_state), 0, false, policy));
+        let vm_keys = [101, 102, 103, 104, 105, 106];
+        assert!(!vm_ctrl.reconcile(
+            &vm1.layout_transition_snapshot_with_keys(&vm_state, &vm_keys),
+            0,
+            false,
+            policy
+        ));
+        assert!(vm_ctrl.reconcile(
+            &vm2.layout_transition_snapshot_with_keys(&vm_state, &vm_keys),
+            0,
+            false,
+            policy
+        ));
 
         // 5. Table / DataGrid / GenericDataTable / ExcelColumnFilterTable
         let mut tb_ctrl = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
@@ -809,7 +950,8 @@ mod tests {
 
         let mut gdt_ctrl = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
         let gdt_state = GenericDataTableState::default();
-        let mut gdt1 = GenericDataTableDesc::new(rect, vec![DataColumnSpec::new("Name", 160.0)], 8);
+        let mut gdt1 =
+            GenericDataTableDesc::new(rect, vec![DataColumnSpec::new("name", "Name", 160.0)], 8);
         gdt1.rows = vec![vec!["Alpha".into()], vec!["Beta".into()]];
         let mut gdt2 = gdt1.clone();
         gdt2.rows.reverse();
@@ -839,7 +981,7 @@ mod tests {
         // 6. TreeView & TreeTable
         let mut tv_ctrl = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
         let tv_desc = TreeViewDesc::new(rect);
-        let tv_state = TreeViewState::new();
+        let tv_state = TreeViewState::new(28.0);
         let make_tree_row = |id: u64, y: f32| TreeViewRow {
             row: TreeRow {
                 id,
@@ -987,5 +1129,55 @@ mod tests {
         // 8. ToastStack 显式排除 FLIP
         assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION);
         assert!(!ToastStack::uses_layout_transition());
+    }
+
+    #[test]
+    fn keyless_widgets_never_fallback_to_visual_index_keys() {
+        use crate::data_grid::DataGridDesc;
+        use crate::grid_view::GridViewDesc;
+        use crate::items_view::ItemsViewDesc;
+        use crate::table::{ColumnSpec, TableDesc, TableState};
+        use crate::virtual_grid::{VirtualGridDesc, VirtualGridState};
+        use crate::virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState};
+
+        let rect = Rect::new(0.0, 0.0, 320.0, 240.0);
+
+        let gv = GridViewDesc::new(rect, 2, 2);
+        assert!(
+            gv.layout_transition_snapshot_with_keys(&[])
+                .items
+                .is_empty()
+        );
+
+        let iv = ItemsViewDesc::new(rect, 4);
+        assert!(
+            iv.layout_transition_snapshot_with_keys(&[])
+                .items
+                .is_empty()
+        );
+
+        let tb = TableDesc::new(rect, vec![ColumnSpec::new("Name", 200.0)]);
+        let mut tb_state = TableState::new();
+        tb_state.set_row_count(4);
+        assert!(
+            tb.layout_transition_snapshot_with_keys(&tb_state, &[])
+                .items
+                .is_empty()
+        );
+
+        let vg = VirtualGridDesc::new(rect, 20);
+        let vg_state = VirtualGridState::new();
+        assert!(vg.layout_transition_snapshot(&vg_state).items.is_empty());
+
+        let vm = VirtualMasonryDesc::new(rect, 2).item_count(6);
+        let vm_state = VirtualMasonryState::new();
+        assert!(
+            vm.layout_transition_snapshot_with_keys(&vm_state, &[])
+                .items
+                .is_empty()
+        );
+
+        let dg = DataGridDesc::new(rect, (0, 0), false);
+        assert!(dg.layout_transition_snapshot(0.0).items.is_empty());
     }
 }

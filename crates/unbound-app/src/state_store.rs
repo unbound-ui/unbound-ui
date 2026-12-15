@@ -621,10 +621,10 @@ impl WidgetStateStore {
         freeze.active = true;
         let mut newly_frozen = Vec::new();
         for key in candidate_keys {
-            if self.mounted_last_frame.contains(&key) || self.visited.contains(&key) {
-                if freeze.frozen_keys.insert(key) {
-                    newly_frozen.push(key);
-                }
+            if (self.mounted_last_frame.contains(&key) || self.visited.contains(&key))
+                && freeze.frozen_keys.insert(key)
+            {
+                newly_frozen.push(key);
             }
         }
         let frozen_count = freeze.len();
@@ -648,10 +648,10 @@ impl WidgetStateStore {
         let mut newly_frozen = Vec::new();
         for key in keys {
             scope_entry.insert(key);
-            if self.mounted_last_frame.contains(&key) || self.visited.contains(&key) {
-                if freeze.frozen_keys.insert(key) {
-                    newly_frozen.push(key);
-                }
+            if (self.mounted_last_frame.contains(&key) || self.visited.contains(&key))
+                && freeze.frozen_keys.insert(key)
+            {
+                newly_frozen.push(key);
             }
         }
         let frozen_count = freeze.len();

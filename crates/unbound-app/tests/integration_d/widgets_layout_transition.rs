@@ -17,6 +17,7 @@ use unbound_app::{
 };
 use unbound_input::{PointerButton, PointerEvent};
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::alert::Severity;
 use unbound_widgets::column_header_bar::{
     ColumnHeaderBarDesc, ColumnHeaderBarState, ColumnHeaderSpec,
 };
@@ -28,9 +29,7 @@ use unbound_widgets::list_box::{ListBoxDesc, ListBoxItem, ListBoxState};
 use unbound_widgets::reorderable_list::{
     ReorderDirection, ReorderableListController, stable_reorder_item_id,
 };
-use unbound_widgets::toast::{
-    Severity, TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION, ToastEntry, ToastStack,
-};
+use unbound_widgets::toast::{TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION, ToastEntry, ToastStack};
 use unbound_widgets::virtual_grid::{VirtualGridDesc, VirtualGridState};
 
 const SCOPE_KEY: u64 = 0x1828_0001;
@@ -83,12 +82,12 @@ impl Application for SnapshotHostApp {
 
         view.layout_transition_scope_with_desc(SCOPE_KEY, scope_desc, config, |scope_ui| {
             for item in &snap.items {
-                let item_desc = RawNodeDesc::container()
-                    .absolute()
-                    .left(Dim::px(item.rect.origin.x))
-                    .top(Dim::px(item.rect.origin.y))
-                    .width(Dim::px(item.rect.width().max(1.0)))
-                    .height(Dim::px(item.rect.height().max(1.0)));
+                let item_desc = RawNodeDesc::container().absolute().bounds(
+                    item.rect.origin.x,
+                    item.rect.origin.y,
+                    item.rect.width().max(1.0),
+                    item.rect.height().max(1.0),
+                );
                 scope_ui.layout_transition_item_with_hint(
                     item.key,
                     item_desc,
@@ -146,11 +145,9 @@ fn command_palette_search_filter_triggers_flip_and_respects_layout_transition_po
     );
 
     // 关闭 MotionCategory::LayoutTransition 分类开关时 0ms 瞬切
-    let mut disabled = MotionPolicy::normal();
-    disabled.set_category(
-        MotionCategory::LayoutTransition,
-        CategoryMotionPolicy::disabled(),
-    );
+    let mut cats = [CategoryMotionPolicy::normal(); 5];
+    cats[MotionCategory::LayoutTransition.index()].enabled = false;
+    let disabled = MotionPolicy::with_categories(true, false, 1.0, cats);
     rt.set_motion_policy(disabled);
     cp.set_query("");
     rt.state_mut().snapshot = desc.layout_transition_snapshot(&cp);
@@ -301,9 +298,9 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
     let ch_desc = ColumnHeaderBarDesc::new(
         Rect::new(0.0, 0.0, 360.0, 32.0),
         vec![
-            ColumnHeaderSpec::new("Name", 120.0).with_persist_id("col_name"),
-            ColumnHeaderSpec::new("Size", 120.0).with_persist_id("col_size"),
-            ColumnHeaderSpec::new("Date", 120.0).with_persist_id("col_date"),
+            ColumnHeaderSpec::new("Name", 120.0).with_id("col_name"),
+            ColumnHeaderSpec::new("Size", 120.0).with_id("col_size"),
+            ColumnHeaderSpec::new("Date", 120.0).with_id("col_date"),
         ],
     );
     let mut ch_state = ColumnHeaderBarState::new();
@@ -388,9 +385,9 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
     // 1. 指针拖拽超过 5dp 阈值并落位提交
     ctrl.begin_pointer_press(order[0], 0, Vec2::new(10.0, 20.0), "Rule A", false);
     let slot_rects = vec![
-        Rect::new(0.0, 0.0, 320.0, 40.0),
-        Rect::new(0.0, 44.0, 320.0, 40.0),
-        Rect::new(0.0, 88.0, 320.0, 40.0),
+        (order[0], Rect::new(0.0, 0.0, 320.0, 40.0)),
+        (order[1], Rect::new(0.0, 44.0, 320.0, 40.0)),
+        (order[2], Rect::new(0.0, 88.0, 320.0, 40.0)),
     ];
     let _ = ctrl.update_pointer_move(Vec2::new(10.0, 110.0), &slot_rects);
     assert!(ctrl.is_dragging());
@@ -439,11 +436,9 @@ fn toast_stack_is_explicitly_excluded_from_flip_and_keeps_independent_animator()
     assert!(!ToastStack::uses_layout_transition());
 
     // 即使关闭 MotionCategory::LayoutTransition，ToastStack 自身独立弹簧动画仍独立运行
-    let mut policy = MotionPolicy::normal();
-    policy.set_category(
-        MotionCategory::LayoutTransition,
-        CategoryMotionPolicy::disabled(),
-    );
+    let mut cats = [CategoryMotionPolicy::normal(); 5];
+    cats[MotionCategory::LayoutTransition.index()].enabled = false;
+    let policy = MotionPolicy::with_categories(true, false, 1.0, cats);
 
     let mut stack = ToastStack::new();
     stack.push(ToastEntry::new(1, "Saved", Severity::Success));
@@ -452,4 +447,379 @@ fn toast_stack_is_explicitly_excluded_from_flip_and_keeps_independent_animator()
         tick.animating,
         "ToastStack independent spring animator must not be suppressed by LayoutTransition toggle"
     );
+}
+
+const REAL_CP_KEY: u64 = 0x1828_A001;
+const REAL_CHB_KEY: u64 = 0x1828_A002;
+const REAL_GDT_KEY: u64 = 0x1828_A003;
+const REAL_LB_KEY: u64 = 0x1828_A004;
+const REAL_TV_KEY: u64 = 0x1828_A005;
+
+struct RealCommandPaletteState {
+    cp: CommandPaletteState,
+}
+
+struct RealCommandPaletteApp;
+
+impl Application for RealCommandPaletteApp {
+    type State = RealCommandPaletteState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        let mut cp = CommandPaletteState::new(vec![
+            Command::new(101, "Open Workspace", "File"),
+            Command::new(202, "Save All Files", "File"),
+            Command::new(303, "Toggle Terminal", "View"),
+            Command::new(404, "Save Current File", "File"),
+        ]);
+        cp.open();
+        RealCommandPaletteState { cp }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let desc = CommandPaletteDesc::new(Rect::new(40.0, 40.0, 420.0, 280.0));
+        view.command_palette(REAL_CP_KEY, desc, &state.cp);
+    }
+}
+
+#[test]
+fn real_command_palette_view_builder_search_triggers_flip_and_ghost() {
+    let mut rt = AppRuntime::new(RealCommandPaletteApp, Vec2::new(640.0, 480.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 通过真实 view.command_palette(...) 管线驱动搜索过滤与重排。
+    rt.state_mut().cp.set_query("save");
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "real view.command_palette search must trigger FLIP"
+    );
+    assert!(
+        rt.active_layout_transition_ghost_count(unbound_app::command_palette_input_key(
+            REAL_CP_KEY
+        )) > 0,
+        "filtered-out commands must emit Ghost exit in real command_palette pipeline"
+    );
+    assert!(
+        rt.scene().transforms.len() > 1,
+        "real command_palette FLIP must inject non-identity GpuTransform"
+    );
+
+    // 后续动画帧保持 ZeroLayout。
+    let _ = rt.frame(0.04);
+    assert!(!rt.last_frame_ran_layout());
+
+    // 关闭 LayoutTransition 分类时 0ms 瞬切。
+    let mut cats = [CategoryMotionPolicy::normal(); 5];
+    cats[MotionCategory::LayoutTransition.index()].enabled = false;
+    let disabled = MotionPolicy::with_categories(true, false, 1.0, cats);
+    rt.set_motion_policy(disabled);
+    rt.state_mut().cp.set_query("");
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+}
+
+struct RealColumnHeaderBarState {
+    columns: Vec<ColumnHeaderSpec>,
+    header_state: ColumnHeaderBarState,
+}
+
+struct RealColumnHeaderBarApp;
+
+impl Application for RealColumnHeaderBarApp {
+    type State = RealColumnHeaderBarState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        RealColumnHeaderBarState {
+            columns: vec![
+                ColumnHeaderSpec::new("Name", 120.0).with_id("col_name"),
+                ColumnHeaderSpec::new("Size", 120.0).with_id("col_size"),
+                ColumnHeaderSpec::new("Date", 120.0).with_id("col_date"),
+            ],
+            header_state: ColumnHeaderBarState::new(),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let desc =
+            ColumnHeaderBarDesc::new(Rect::new(0.0, 0.0, 360.0, 32.0), state.columns.clone());
+        view.column_header_bar(REAL_CHB_KEY, desc, &state.header_state);
+    }
+}
+
+#[test]
+fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorder_flips() {
+    let mut rt = AppRuntime::new(RealColumnHeaderBarApp, Vec2::new(600.0, 200.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 1. 程序化列重排（非手动拖拽）：通过真实 view.column_header_bar(...) 管线触发平滑 FLIP 变换。
+    rt.state_mut().columns.reverse();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "real column_header_bar programmatic reorder must trigger FLIP"
+    );
+    assert!(
+        rt.scene().transforms.len() > 1,
+        "real column_header_bar FLIP must inject non-identity GpuTransform"
+    );
+    for _ in 0..15 {
+        let _ = rt.frame(0.05);
+    }
+    assert!(!rt.has_active_layout_transitions());
+
+    // 2. 通过真实 view.column_header_bar(...) 执行 ADR-0125 手动拖拽与落位提交：必须 0ms 瞬切。
+    let ch_desc =
+        ColumnHeaderBarDesc::new(Rect::new(0.0, 0.0, 360.0, 32.0), rt.state().columns.clone());
+    assert!(rt.state_mut().header_state.handle_pointer_event(
+        &ch_desc,
+        PointerEvent::Down {
+            target: Some(1),
+            position: Vec2::new(40.0, 16.0),
+            button: PointerButton::Left,
+            click_count: 1,
+        },
+    ));
+    assert!(rt.state_mut().header_state.handle_pointer_event(
+        &ch_desc,
+        PointerEvent::Move {
+            target: Some(1),
+            position: Vec2::new(330.0, 16.0),
+            delta: Vec2::new(290.0, 0.0),
+        },
+    ));
+    assert!(rt.state().header_state.is_reordering());
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "real column_header_bar active drag must suppress FLIP"
+    );
+
+    assert!(rt.state_mut().header_state.handle_pointer_event(
+        &ch_desc,
+        PointerEvent::Up {
+            target: Some(1),
+            position: Vec2::new(330.0, 16.0),
+            button: PointerButton::Left,
+        },
+    ));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "real column_header_bar drop commit must snap at 0ms"
+    );
+}
+
+struct RealTableAndListState {
+    rows: Vec<Vec<String>>,
+    lb_items: Vec<ListBoxItem>,
+}
+
+struct RealTableAndListApp;
+
+impl Application for RealTableAndListApp {
+    type State = RealTableAndListState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        RealTableAndListState {
+            rows: vec![
+                vec!["Charlie".to_owned(), "30".to_owned()],
+                vec!["Alpha".to_owned(), "10".to_owned()],
+                vec!["Bravo".to_owned(), "20".to_owned()],
+            ],
+            lb_items: vec![
+                ListBoxItem::new("Alpha").with_id("lb_a"),
+                ListBoxItem::new("Beta").with_id("lb_b"),
+                ListBoxItem::new("Gamma").with_id("lb_c"),
+            ],
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if matches!(event, AppEvent::NodePointerEnter { node, .. } if node == REAL_GDT_KEY) {
+            let mut store = ctx.state_store_mut();
+            let gdt_state = store.use_state::<unbound_widgets::GenericDataTableState>(REAL_GDT_KEY);
+            gdt_state.cycle_sort(0);
+            return EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT));
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        use unbound_widgets::{DataColumnSpec, GenericDataTableDesc};
+
+        let gdt = GenericDataTableDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 200.0),
+            vec![
+                DataColumnSpec::new("name", "Name", 180.0),
+                DataColumnSpec::new("score", "Score", 100.0),
+            ],
+            6,
+        )
+        .with_rows(state.rows.clone());
+        view.generic_data_table(REAL_GDT_KEY, gdt);
+
+        let mut lb =
+            ListBoxDesc::from_items(Rect::new(0.0, 220.0, 260.0, 140.0), state.lb_items.clone());
+        lb.allow_reorder = true;
+        view.add(REAL_LB_KEY, lb);
+    }
+}
+
+#[test]
+fn real_generic_data_table_and_list_box_view_builder_flip_and_drag_snap() {
+    let mut rt = AppRuntime::new(RealTableAndListApp, Vec2::new(640.0, 480.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 1. 通过真实 view.generic_data_table(...) 的列排序触发 FLIP 并注入 GpuTransform。
+    let _ = rt.dispatch(AppEvent::NodePointerEnter {
+        node: REAL_GDT_KEY,
+        local_pos: Vec2::ZERO,
+    });
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.active_layout_transition_item_count(REAL_GDT_KEY) >= 2,
+        "real view.generic_data_table sort must trigger FLIP on reordered rows"
+    );
+    assert!(
+        rt.scene().transforms.len() > 1,
+        "real generic_data_table FLIP must inject non-identity GpuTransform"
+    );
+
+    // 推进至收敛。
+    for _ in 0..15 {
+        let _ = rt.frame(0.02);
+        if !rt.has_active_layout_transitions() {
+            break;
+        }
+    }
+    assert!(!rt.has_active_layout_transitions());
+
+    // 2. 通过真实 view.add(REAL_LB_KEY, ListBoxDesc) 执行程序化重排触发 FLIP。
+    rt.state_mut().lb_items.reverse();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.active_layout_transition_item_count(REAL_LB_KEY) >= 2,
+        "real view.add(ListBoxDesc) programmatic reorder must trigger FLIP"
+    );
+    assert!(rt.scene().transforms.len() > 1);
+}
+
+struct RealTreeViewState {
+    tree_state: RefCell<unbound_widgets::TreeViewState>,
+}
+
+struct RealTreeViewApp;
+
+impl Application for RealTreeViewApp {
+    type State = RealTreeViewState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        use unbound_widgets::TreeViewDensity;
+        use unbound_world::TreeRow;
+        let mut ts = unbound_widgets::TreeViewState::new_with_density(TreeViewDensity::Standard);
+        let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
+        ts.set_expanded(1, true, &roots, |id| {
+            if id == 1 {
+                vec![TreeRow::new(11, 1, false), TreeRow::new(12, 1, false)]
+            } else {
+                Vec::new()
+            }
+        });
+        ts.set_row_label(1, "Folder A");
+        ts.set_row_label(11, "Child 1");
+        ts.set_row_label(12, "Child 2");
+        ts.set_row_label(2, "Sibling B");
+        RealTreeViewState {
+            tree_state: RefCell::new(ts),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let desc = unbound_widgets::TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 220.0));
+        let mut ts = state.tree_state.borrow_mut();
+        view.tree_view(REAL_TV_KEY, desc, &mut ts);
+    }
+}
+
+#[test]
+fn real_tree_view_view_builder_collapse_triggers_flip_and_ghost() {
+    let mut rt = AppRuntime::new(RealTreeViewApp, Vec2::new(400.0, 320.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 折叠父节点 1：子节点 11/12 退场 Ghost，兄弟节点 2 上移 FLIP。
+    {
+        use unbound_world::TreeRow;
+        let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
+        rt.state()
+            .tree_state
+            .borrow_mut()
+            .set_expanded(1, false, &roots, |_| Vec::new());
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "real view.tree_view collapse must trigger FLIP"
+    );
+    assert!(
+        rt.active_layout_transition_item_count(REAL_TV_KEY) >= 1,
+        "sibling row moving upward after tree collapse must animate FLIP"
+    );
+    assert_eq!(
+        rt.active_layout_transition_ghost_count(REAL_TV_KEY),
+        2,
+        "collapsed child rows must emit 2 exiting Ghosts"
+    );
+    assert!(rt.scene().transforms.len() > 1);
 }

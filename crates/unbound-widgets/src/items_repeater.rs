@@ -79,10 +79,10 @@ impl ItemsRepeaterDesc {
             DEFAULT_CARD_HEIGHT
         };
         let mut items = Vec::with_capacity(item_count);
-        for i in 0..item_count {
+        for (i, &fallback_key) in fallback_keys.iter().enumerate().take(item_count) {
             let y = i as f32 * (card_h + gap);
             let local_rect = Rect::new(0.0, y, self.rect.width(), card_h);
-            let key = item_keys.get(i).copied().unwrap_or(fallback_keys[i]);
+            let key = item_keys.get(i).copied().unwrap_or(fallback_key);
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {

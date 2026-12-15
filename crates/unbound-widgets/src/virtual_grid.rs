@@ -272,7 +272,7 @@ impl VirtualGridDesc {
         item_keys: &[u64],
     ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
         let win = self.window(state.scroll_y);
-        let scroll_offset = Vec2::new(0.0, state.scroll_y);
+        let scroll_offset = unbound_math::Vec2::new(0.0, state.scroll_y);
         let mut items = Vec::with_capacity(win.visible_count());
         for idx in win.item_range {
             let Some(screen_rect) = self.cell_rect(idx, state.scroll_y) else {
@@ -285,12 +285,13 @@ impl VirtualGridDesc {
                 self.rect.origin,
                 scroll_offset,
             );
+            // 严禁回退虚拟化槽位或视觉下标作为 FLIP 键：无显式键且无标签时跳过不参与 FLIP。
             let key = if let Some(&k) = item_keys.get(idx) {
                 k
             } else if let Some(label) = self.item_labels.get(idx) {
                 crate::layout_transition::stable_layout_item_key("virtual_grid", label)
             } else {
-                crate::layout_transition::stable_layout_item_key_u64("virtual_grid", idx as u64)
+                continue;
             };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
         }

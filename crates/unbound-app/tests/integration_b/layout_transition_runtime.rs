@@ -450,3 +450,173 @@ fn layout_transition_config_builders_and_color_unused_guard() {
     assert_eq!(cfg.options.effective_max_items(), MAX_ANIMATED_ITEMS);
     assert!((cfg.options.effective_max_stagger_secs() - 0.030).abs() < 1e-6);
 }
+
+const AUTO_SCOPE_KEY: u64 = 0xF119_5001;
+const AUTO_SCROLL_KEY: u64 = 0xF119_5002;
+const AUTO_SURF_BASE: u64 = 0xF119_6000;
+
+struct AutoHeightScrollState {
+    items: Vec<DemoItem>,
+    list_width: f32,
+    in_scroll_scope: bool,
+    config: LayoutTransitionConfig,
+}
+
+struct AutoHeightScrollApp {
+    initial_items: Vec<DemoItem>,
+    in_scroll_scope: bool,
+    config: LayoutTransitionConfig,
+}
+
+impl Application for AutoHeightScrollApp {
+    type State = AutoHeightScrollState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        AutoHeightScrollState {
+            items: self.initial_items.clone(),
+            list_width: 360.0,
+            in_scroll_scope: self.in_scroll_scope,
+            config: self.config,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if matches!(event, AppEvent::Resize { .. }) {
+            return EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT));
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        // 关键：不指定固定 height（默认 Dim::AUTO），过滤增删条目会导致容器主轴高度变化。
+        let build_list = |ui: &mut ViewBuilder<'_>| {
+            let scope_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(state.list_width));
+            ui.layout_transition_scope_with_desc(
+                AUTO_SCOPE_KEY,
+                scope_desc,
+                state.config,
+                |list_ui| {
+                    for item in &state.items {
+                        let item_desc = RawNodeDesc::container()
+                            .width(Dim::px(item.width))
+                            .height(Dim::px(item.height));
+                        list_ui.layout_transition_item_with_desc(item.id, item_desc, |item_ui| {
+                            let surf = RawNodeDesc::container()
+                                .width(Dim::px(item.width))
+                                .height(Dim::px(item.height))
+                                .fill_rgba([0x3A, 0x7A, 0xFE, 0xFF]);
+                            item_ui.container(AUTO_SURF_BASE.wrapping_add(item.id), surf, |_| {});
+                        });
+                    }
+                },
+            );
+        };
+
+        if state.in_scroll_scope {
+            let vp_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(380.0))
+                .height(Dim::px(220.0));
+            view.scroll_view_with(AUTO_SCROLL_KEY, vp_desc, true, |scroll_ui| {
+                build_list(scroll_ui);
+            });
+        } else {
+            build_list(view);
+        }
+    }
+}
+
+#[test]
+fn auto_height_and_scroll_scope_filter_animates_flip_and_ghost_while_resize_snaps() {
+    for in_scroll_scope in [false, true] {
+        let initial = vec![
+            DemoItem::new(1, 320.0, 40.0),
+            DemoItem::new(2, 320.0, 40.0),
+            DemoItem::new(3, 320.0, 40.0),
+            DemoItem::new(4, 320.0, 40.0),
+        ];
+        let mut rt = AppRuntime::new(
+            AutoHeightScrollApp {
+                initial_items: initial,
+                in_scroll_scope,
+                config: LayoutTransitionConfig::new(),
+            },
+            Vec2::new(400.0, 400.0),
+        );
+        rt.set_motion_policy(MotionPolicy::normal());
+
+        // Frame 1: 首帧建立基线（height: auto，内容总高 160dp）。
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(!rt.has_active_layout_transitions());
+
+        // Frame 2: 过滤删除 1 和 3 并反转保留项（高度由 160dp 缩至 80dp）。
+        // height: auto / ScrollScope 内容区主轴高度随过滤变化，严禁误判 Resize！
+        rt.state_mut().items = vec![DemoItem::new(4, 320.0, 40.0), DemoItem::new(2, 320.0, 40.0)];
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.has_active_layout_transitions(),
+            "height:auto (scroll={in_scroll_scope}) filter must play FLIP instead of false resize snap"
+        );
+        assert!(
+            rt.active_layout_transition_item_count(AUTO_SCOPE_KEY) >= 1,
+            "remaining items must animate FLIP on filter (scroll={in_scroll_scope})"
+        );
+        assert_eq!(
+            rt.active_layout_transition_ghost_count(AUTO_SCOPE_KEY),
+            2,
+            "removed items 1 and 3 must emit 2 exiting Ghosts (scroll={in_scroll_scope})"
+        );
+        assert!(
+            rt.scene().transforms.len() > 1,
+            "auto-height filter FLIP must inject non-identity GpuTransform"
+        );
+
+        // Frame 3: 模拟侧栏推挤导致交叉轴宽度变更（360 -> 280）：必须 0ms 瞬切抑制。
+        rt.state_mut().list_width = 280.0;
+        rt.state_mut().items = vec![DemoItem::new(2, 260.0, 40.0), DemoItem::new(4, 260.0, 40.0)];
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.has_active_layout_transitions(),
+            "cross-axis sidebar push must snap FLIP at 0ms (scroll={in_scroll_scope})"
+        );
+
+        // Frame 4: 窗口 Resize 事件：必须 0ms 瞬切抑制。
+        let _ = rt.resize(Vec2::new(520.0, 420.0));
+        rt.state_mut().items = vec![DemoItem::new(4, 260.0, 40.0), DemoItem::new(2, 260.0, 40.0)];
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.has_active_layout_transitions(),
+            "window resize must snap FLIP at 0ms (scroll={in_scroll_scope})"
+        );
+    }
+}
+
+#[test]
+fn disabled_exit_short_circuits_ghost_capture_while_preserving_reorder_flip() {
+    let config = LayoutTransitionConfig::new().with_enter_exit(true, false);
+    let items = vec![
+        DemoItem::new(1, 200.0, 40.0),
+        DemoItem::new(2, 200.0, 40.0),
+        DemoItem::new(3, 200.0, 40.0),
+    ];
+    let mut rt = make_runtime(items, config, false);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 移除条目 1：enable_exit == false 应跳过 Ghost 采集且退场 Ghost 数为 0，但条目 2/3 仍正常上移 FLIP。
+    rt.state_mut().items = vec![DemoItem::new(2, 200.0, 40.0), DemoItem::new(3, 200.0, 40.0)];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.has_active_layout_transitions());
+    assert_eq!(rt.active_layout_transition_ghost_count(SCOPE_KEY), 0);
+    assert_eq!(rt.active_layout_transition_item_count(SCOPE_KEY), 2);
+}

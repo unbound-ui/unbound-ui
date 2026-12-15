@@ -3,33 +3,32 @@
 //! 与 [`unbound_anim::LayoutTransitionState`] 分层协作：
 //! - 声明式边界：[`crate::ViewBuilder::layout_transition_scope`] /
 //!   [`crate::ViewBuilder::layout_transition_item`] 及 [`LayoutTransitionConfig`]；
+//! - 内置控件直连：[`unbound_widgets::UiWidget::layout_transition_snapshot`]、`emit_tree_view`、
+//!   `emit_command_palette` 与 `emit_column_header_bar` 共用同一运行时实例与抑制门控；
 //! - 采样与注入：在 `layout_pending` 完成 Taffy 布局求解之后、图元发射之前，
 //!   自动扣除所属 `ScrollScope` / `VirtualViewport` 滚动偏移得到容器局部坐标，
 //!   完成 `First / Last / Invert` 采样并在发射期向 `SceneCollector` 注入 `GpuTransform` + `Opacity`
 //!   （自动复用 ADR-0057 变换感知裁剪）；
-//! - 只读 Ghost 退场：发射期为作用域内每个 `item_key` 记录只读图元切片快照，
+//! - 只读 Ghost 退场：仅在 `enable_exit == true` 且未禁用/未抑制时为条目复用缓冲区记录只读图元快照，
 //!   条目消失且非抑制态时在作用域尾以纯视觉图元重放（零 `UiWorld` 节点残留、零命中测试污染、
-//!   零 `WidgetStateStore` 滞留），播完即刻释放；
+//!   零 `WidgetStateStore` 滞留），播完即刻按基线在场键精准释放；
 //! - 零重排与停表：后续过渡帧严格走 CPU Tier 1 ZeroLayout（仅 `DirtyFlags::PAINT`），
 //!   100% 兼容 `ViewBuilder::memo`，收敛后严格停表并交回静止 `DirtyFlags::NONE`（ADR-0107）。
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionKind,
-    LayoutTransitionOptions, LayoutTransitionState, LayoutTransitionStepResult, MotionCategory,
-    MotionPolicy,
+    LayoutTransitionOptions, LayoutTransitionState, LayoutTransitionStepResult, MotionPolicy,
 };
 use unbound_gpu::CLIP_NONE;
 use unbound_gpu::GpuTransform;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::{Affine2, Rect, Vec2};
+use unbound_widgets::layout_transition::{
+    LayoutTransitionSuppressionGate, ReorderSuppressionSignal, SuppressionEvalInput,
+    WidgetLayoutTransitionSnapshot,
+};
 use unbound_widgets::{SceneCollector, WidgetOutput};
-
-/// 容器尺寸或滚动偏移变化触发自动抑制的阈值（dp）。
-const SUPPRESS_DELTA_EPSILON_DP: f32 = 0.5;
-
-/// 虚拟视口逻辑滚动比例变化触发自动抑制的阈值。
-const SUPPRESS_SCROLL_RATIO_EPSILON: f64 = 1e-5;
 
 /// 声明式布局过渡作用域配置（用于 [`crate::ViewBuilder::layout_transition_scope`]）。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -149,7 +148,7 @@ impl LayoutTransitionConfig {
 }
 
 /// 单个条目的只读纯视觉 Ghost 图元快照（零 `UiWorld` 节点、零 `HitRegion`、零 `WidgetStateStore`）。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct GhostPrimitiveSnapshot {
     primitives: Vec<GpuPrimitiveInstance>,
     canvas_primitives: Vec<GpuPrimitiveInstance>,
@@ -161,11 +160,8 @@ struct GhostPrimitiveSnapshot {
 #[derive(Clone, Debug, Default)]
 struct ScopeRuntimeState {
     state: LayoutTransitionState,
-    initialized: bool,
-    last_dataset_epoch: u64,
-    last_scope_size: Vec2,
-    last_scroll_offset: Vec2,
-    last_scroll_ratio: Option<f64>,
+    gate: LayoutTransitionSuppressionGate,
+    capture_ghosts_this_frame: bool,
     ghosts: FxHashMap<u64, GhostPrimitiveSnapshot>,
 }
 
@@ -174,6 +170,7 @@ struct ScopeRuntimeState {
 pub(crate) struct LayoutTransitionRuntime {
     scopes: FxHashMap<u64, ScopeRuntimeState>,
     seen_scopes_scratch: FxHashSet<u64>,
+    widget_capture_scratch: Vec<GpuPrimitiveInstance>,
 }
 
 impl LayoutTransitionRuntime {
@@ -204,6 +201,14 @@ impl LayoutTransitionRuntime {
             .map_or(0, |s| s.state.exiting_item_count())
     }
 
+    /// 返回指定作用域本帧是否需要采集只读 Ghost 图元快照（供热路径短路）。
+    #[must_use]
+    pub(crate) fn should_capture_ghosts(&self, scope_key: u64) -> bool {
+        self.scopes
+            .get(&scope_key)
+            .is_some_and(|s| s.capture_ghosts_this_frame)
+    }
+
     /// 查询指定 `(scope_key, item_key)` 的当前帧 FLIP 视觉变换与不透明度。
     #[must_use]
     pub(crate) fn item_transform(
@@ -228,7 +233,7 @@ impl LayoutTransitionRuntime {
             .and_then(|s| s.state.item_transition_kind(item_key))
     }
 
-    /// 在每帧 `advance(dt)` 推进全部活跃作用域，并在退场播完时即时清理 Ghost 快照。
+    /// 在每帧 `advance(dt)` 推进全部活跃作用域，并在退场播完时按基线在场键精准裁剪 Ghost 快照。
     pub(crate) fn step(
         &mut self,
         dt_secs: f32,
@@ -239,16 +244,17 @@ impl LayoutTransitionRuntime {
         let mut any_changed = false;
 
         for scope in self.scopes.values_mut() {
-            let had_exiting = scope.state.exiting_item_count() > 0;
+            let exiting_before = scope.state.exiting_item_count();
             let res = scope.state.step(dt_secs, policy);
             any_active |= res.active;
             any_converged |= res.converged_this_frame;
             any_changed |= res.any_changed;
-            if had_exiting && scope.state.exiting_item_count() == 0 {
-                // 所有退场 Ghost 已播完，立即裁剪不再存在的 Ghost 快照（保留当前在场项快照供下次退场使用）。
-                scope
-                    .ghosts
-                    .retain(|&k, _| scope.state.item_transform(k).is_some() || res.active);
+            if exiting_before > 0 && scope.state.exiting_item_count() < exiting_before {
+                // 退场 Ghost 播完时立即按基线在场键（与仍在退场键）精准释放已播完快照，
+                // 既不误清静止在场项快照，也不滞留已完成退场的 Ghost。
+                scope.ghosts.retain(|&k, _| {
+                    scope.state.contains_baseline_key(k) || scope.state.is_exiting_key(k)
+                });
             }
         }
 
@@ -264,69 +270,94 @@ impl LayoutTransitionRuntime {
         self.seen_scopes_scratch.clear();
     }
 
-    /// 对账单个声明式作用域：检测抑制条件（首帧、Resize、滚动偏移变更、`dataset_epoch`、`suppressed`、
-    /// `reduced_motion` / 分类关闭）并驱动底层 FLIP 状态机。
-    #[allow(clippy::too_many_arguments)]
+    /// 对账单个声明式作用域：复用 [`LayoutTransitionSuppressionGate`] 单一事实源检测抑制条件
+    /// （首帧、窗口/视口/交叉轴 Resize、滚动偏移变更、`dataset_epoch`、`suppressed`、
+    /// 手动拖拽重排、`reduced_motion` / 分类关闭）并驱动底层 FLIP 状态机。
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn reconcile_scope(
         &mut self,
         scope_key: u64,
         config: LayoutTransitionConfig,
         scope_world_rect: Rect,
+        window_viewport_size: Vec2,
+        outer_viewport_size: Option<Vec2>,
+        main_axis_auto: bool,
         scroll_offset: Vec2,
         scroll_ratio: Option<f64>,
+        suppression: ReorderSuppressionSignal,
         items: &[LayoutItemSnapshot],
         policy: MotionPolicy,
     ) {
         self.seen_scopes_scratch.insert(scope_key);
         let scope = self.scopes.entry(scope_key).or_default();
 
-        let first_mount = !scope.initialized;
-        let epoch_changed = scope.initialized && config.dataset_epoch != scope.last_dataset_epoch;
-        let resized = scope.initialized
-            && ((scope_world_rect.size.x - scope.last_scope_size.x).abs()
-                > SUPPRESS_DELTA_EPSILON_DP
-                || (scope_world_rect.size.y - scope.last_scope_size.y).abs()
-                    > SUPPRESS_DELTA_EPSILON_DP);
-        let scroll_offset_changed = scope.initialized
-            && ((scroll_offset.x - scope.last_scroll_offset.x).abs() > SUPPRESS_DELTA_EPSILON_DP
-                || (scroll_offset.y - scope.last_scroll_offset.y).abs()
-                    > SUPPRESS_DELTA_EPSILON_DP);
-        let scroll_ratio_changed = scope.initialized
-            && match (scope.last_scroll_ratio, scroll_ratio) {
-                (Some(prev), Some(curr)) => (curr - prev).abs() > SUPPRESS_SCROLL_RATIO_EPSILON,
-                (None, None) => false,
-                _ => true,
-            };
-        let policy_disabled = !policy.effective_enabled(MotionCategory::LayoutTransition);
+        let decision = scope.gate.evaluate(SuppressionEvalInput {
+            axis: config.options.axis,
+            dataset_epoch: config.dataset_epoch,
+            explicit_suppressed: config.suppressed,
+            reorder: suppression,
+            window_viewport_size: Some(window_viewport_size),
+            outer_viewport_size,
+            scope_size: scope_world_rect.size,
+            main_axis_auto,
+            scroll_offset,
+            scroll_ratio,
+            policy,
+        });
 
-        let should_snap = first_mount
-            || config.suppressed
-            || epoch_changed
-            || resized
-            || scroll_offset_changed
-            || scroll_ratio_changed
-            || policy_disabled;
+        // 当退场关闭、策略禁用（含 reduced_motion）或本帧处于外部抑制态时直接短路 Ghost 采集。
+        scope.capture_ghosts_this_frame = config.options.enable_exit
+            && !decision.policy_disabled
+            && !decision.suppressed_non_mount;
 
-        if should_snap {
+        if decision.should_snap {
             scope.state.snap_baseline(items);
-            // 瞬切时清空所有退场 Ghost，防止旧数据/旧尺寸残影闪现。
-            let live_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
-            scope.ghosts.retain(|k, _| live_keys.contains(k));
+            if !config.options.enable_exit || decision.policy_disabled {
+                scope.ghosts.clear();
+            } else {
+                // 瞬切时清空所有退场 Ghost，防止旧数据/旧尺寸残影闪现。
+                let live_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
+                scope.ghosts.retain(|k, _| live_keys.contains(k));
+            }
         } else {
             scope.state.reconcile(items, config.options, policy);
-            // 保留在场条目与当前仍在退场的 Ghost 快照，彻底释放已收敛退场项。
-            let mut keep_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
-            for exiting in scope.state.exiting_items() {
-                keep_keys.insert(exiting.key);
+            if !config.options.enable_exit {
+                scope.ghosts.clear();
+            } else {
+                // 保留在场条目与当前仍在退场的 Ghost 快照，彻底释放已收敛退场项。
+                let mut keep_keys: FxHashSet<u64> = items.iter().map(|i| i.key).collect();
+                for exiting in scope.state.exiting_items() {
+                    keep_keys.insert(exiting.key);
+                }
+                scope.ghosts.retain(|k, _| keep_keys.contains(k));
             }
-            scope.ghosts.retain(|k, _| keep_keys.contains(k));
         }
+    }
 
-        scope.initialized = true;
-        scope.last_dataset_epoch = config.dataset_epoch;
-        scope.last_scope_size = scope_world_rect.size;
-        scope.last_scroll_offset = scroll_offset;
-        scope.last_scroll_ratio = scroll_ratio;
+    /// 对账内置控件（`UiWidget` / `TreeView` / `CommandPalette` / `ColumnHeaderBar`）产出的 FLIP 快照。
+    pub(crate) fn reconcile_widget_snapshot(
+        &mut self,
+        scope_key: u64,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        window_viewport_size: Vec2,
+        policy: MotionPolicy,
+    ) {
+        let config = LayoutTransitionConfig::new()
+            .with_axis(snapshot.axis)
+            .with_scroll_offset(snapshot.scroll_offset);
+        self.reconcile_scope(
+            scope_key,
+            config,
+            snapshot.viewport_rect,
+            window_viewport_size,
+            None,
+            true,
+            snapshot.scroll_offset,
+            None,
+            snapshot.suppression,
+            &snapshot.items,
+            policy,
+        );
     }
 
     /// 帧末回收本帧未再挂载的作用域及其 Ghost 快照，确保零内存滞留。
@@ -336,7 +367,9 @@ impl LayoutTransitionRuntime {
     }
 
     /// 发射期为作用域内单个条目记录只读纯视觉图元快照（自动剥离瞬态变换索引与裁剪索引，并还原基础不透明度）。
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// 当作用域禁用退场、策略关闭或处于抑制态时直接短路零分配；正常采集中复用既有 `Vec` 容量。
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn capture_item_snapshot(
         &mut self,
         scope_key: u64,
@@ -350,11 +383,16 @@ impl LayoutTransitionRuntime {
         let Some(scope) = self.scopes.get_mut(&scope_key) else {
             return;
         };
+        if !scope.capture_ghosts_this_frame {
+            return;
+        }
         let restore_opacity = pushed_opacity.is_finite()
             && pushed_opacity > 0.01
             && (pushed_opacity - 1.0).abs() > 1e-4;
-        let normalize = |slice: &[GpuPrimitiveInstance]| -> Vec<GpuPrimitiveInstance> {
-            let mut out = Vec::with_capacity(slice.len());
+        let normalize_into = |slice: &[GpuPrimitiveInstance],
+                              out: &mut Vec<GpuPrimitiveInstance>| {
+            out.clear();
+            out.reserve(slice.len());
             for &raw in slice {
                 let mut p = raw;
                 p.transform_idx = 0;
@@ -365,18 +403,120 @@ impl LayoutTransitionRuntime {
                 }
                 out.push(p);
             }
-            out
         };
 
-        scope.ghosts.insert(
-            item_key,
-            GhostPrimitiveSnapshot {
-                primitives: normalize(primitives),
-                canvas_primitives: normalize(canvas_primitives),
-                captured_scope_origin: scope_origin,
-                captured_world_rect: item_world_rect,
-            },
-        );
+        let entry = scope.ghosts.entry(item_key).or_default();
+        normalize_into(primitives, &mut entry.primitives);
+        normalize_into(canvas_primitives, &mut entry.canvas_primitives);
+        entry.captured_scope_origin = scope_origin;
+        entry.captured_world_rect = item_world_rect;
+    }
+
+    /// 为整体发射 `WidgetOutput` 的内置控件按快照条目矩形注入 FLIP `GpuTransform` / `Opacity`、
+    /// 按需采集 Ghost 快照，并在作用域尾重放退场 Ghost。
+    pub(crate) fn apply_widget_snapshot_transforms_and_ghosts(
+        &mut self,
+        scope_key: u64,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        prims_start: usize,
+        base_tx_idx: u32,
+        collector: &mut SceneCollector,
+    ) {
+        let capture_ghosts = self.should_capture_ghosts(scope_key);
+        let has_active = self.active_item_count(scope_key) > 0;
+        let has_ghosts = self.active_ghost_count(scope_key) > 0;
+        if !capture_ghosts && !has_active && !has_ghosts {
+            return;
+        }
+
+        let scope_origin = snapshot.viewport_rect.origin - snapshot.scroll_offset;
+        let item_screen_rect = |local: Rect| {
+            Rect::new(
+                scope_origin.x + local.origin.x,
+                scope_origin.y + local.origin.y,
+                local.size.x,
+                local.size.y,
+            )
+        };
+        let prim_in_rect = |p: &GpuPrimitiveInstance, r: Rect| {
+            let cx = (p.chunk_id[0] as f32) * 4096.0 + p.local_pos[0] + p.size[0] * 0.5;
+            let cy = (p.chunk_id[1] as f32) * 4096.0 + p.local_pos[1] + p.size[1] * 0.5;
+            cx >= r.origin.x - 0.5
+                && cx <= r.max().x + 0.5
+                && cy >= r.origin.y - 0.5
+                && cy <= r.max().y + 0.5
+        };
+
+        if capture_ghosts && prims_start < collector.primitives.len() {
+            for item in &snapshot.items {
+                if !item.visible {
+                    continue;
+                }
+                let screen_r = item_screen_rect(item.rect);
+                if screen_r.is_empty() {
+                    continue;
+                }
+                self.widget_capture_scratch.clear();
+                for &p in &collector.primitives[prims_start..] {
+                    if p.transform_idx == base_tx_idx && prim_in_rect(&p, screen_r) {
+                        self.widget_capture_scratch.push(p);
+                    }
+                }
+                if !self.widget_capture_scratch.is_empty() {
+                    let captured = core::mem::take(&mut self.widget_capture_scratch);
+                    self.capture_item_snapshot(
+                        scope_key,
+                        item.key,
+                        scope_origin,
+                        screen_r,
+                        &captured,
+                        &[],
+                        1.0,
+                    );
+                    self.widget_capture_scratch = captured;
+                }
+            }
+        }
+
+        if has_active && prims_start < collector.primitives.len() {
+            for item in &snapshot.items {
+                let Some(tr) = self.item_transform(scope_key, item.key) else {
+                    continue;
+                };
+                if tr.is_identity() {
+                    continue;
+                }
+                let screen_r = item_screen_rect(item.rect);
+                if screen_r.is_empty() {
+                    continue;
+                }
+                let tx_idx = if !tr.is_spatial_identity() {
+                    let affine = tr.to_affine_around_rect(screen_r);
+                    let idx = collector.push_transform(GpuTransform::from_affine(affine));
+                    collector.pop_transform();
+                    Some(idx)
+                } else {
+                    None
+                };
+                let apply_opacity = (tr.opacity - 1.0).abs() > 1e-4;
+                for p in &mut collector.primitives[prims_start..] {
+                    if p.transform_idx == base_tx_idx && prim_in_rect(p, screen_r) {
+                        if let Some(idx) = tx_idx {
+                            p.transform_idx = idx;
+                        }
+                        if apply_opacity {
+                            let new_op = (p.opacity() * tr.opacity).clamp(0.0, 1.0);
+                            p.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), new_op);
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_ghosts {
+            self.emit_exiting_ghosts(scope_key, scope_origin, collector);
+        }
     }
 
     /// 在作用域结束时将全部活跃退场 Ghost 以纯视觉只读图元重放至 `SceneCollector`。

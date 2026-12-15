@@ -805,18 +805,22 @@ impl GenericDataTableDesc {
         } else {
             Vec::new()
         };
+        let visible_indices = state.resolve_visible_indices(&self.rows);
         let row_h = self.row_height.max(1.0);
-        let mut items = Vec::with_capacity(self.rows.len());
-        for (i, _) in self.rows.iter().enumerate() {
-            let logical_row = self.row_window_start + i;
+        let mut items = Vec::with_capacity(visible_indices.len());
+        for (visual_pos, orig_idx) in visible_indices.into_iter().enumerate() {
+            let logical_row = self.row_window_start + visual_pos;
             let content_y = logical_row as f32 * row_h;
             let screen_y = body.origin.y + content_y - scroll_y;
             let visible = screen_y + row_h > body.origin.y && screen_y < body.max().y;
             let local_rect = Rect::new(0.0, content_y, body.width(), row_h);
-            let key = row_keys
-                .get(i)
+            let Some(key) = row_keys
+                .get(orig_idx)
                 .copied()
-                .unwrap_or_else(|| fallback_keys[i]);
+                .or_else(|| fallback_keys.get(orig_idx).copied())
+            else {
+                continue;
+            };
             items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
         }
         let suppressed = state.column_drag.is_some()
