@@ -154,6 +154,8 @@ webview2-com = "0.39"
 # warns about the ones a given build does not touch yet. That is noise, not a bug.
 unused_workspace_dependencies = "allow"
 unused_workspace_package_fields = "allow"
+# 接入 cargo-hakari（unbound-workspace-hack）后，workspace-hack 及成员挂载依赖天生仅用于统一 feature、不在源码中引用。
+unused_dependencies = "allow"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
