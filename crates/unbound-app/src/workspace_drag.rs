@@ -1181,13 +1181,17 @@ impl WorkspaceDragCoordinator {
             return WatchdogVerdict::KeepAlive;
         }
         let (source_window, mut target_window) = self.active_source_and_target_windows();
-        // 实时拖拽会话可能同时关联源窗、拆出活窗与试停目标窗三个窗口，任一意外关闭均触发原子回滚。
+        // 实时拖拽会话可能同时关联源窗、拆出活窗、试停目标窗及会话内任意已注册候选副窗，任一意外关闭均触发原子回滚。
         if let Some(closed_id) = input.closed_window
-            && self
+            && (self
                 .live_tab_drag_watched_windows()
                 .into_iter()
                 .flatten()
                 .any(|w| w == closed_id)
+                || self
+                    .live_tab_drag
+                    .as_ref()
+                    .is_some_and(|live| live.window(closed_id).is_some()))
             && source_window != Some(closed_id)
         {
             target_window = Some(closed_id);

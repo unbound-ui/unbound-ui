@@ -3214,6 +3214,10 @@ impl WorkspaceWindowShell {
         let v_pinned = self.workspace.policy().vertical_strip_pinned;
         let v_focused_group_id = self.workspace.focused_group_id();
 
+        ui.bind_scope_shortcut_context(
+            unbound_input::ScopeId::from_raw(shell_root_key),
+            unbound_input::commands::builtin_contexts::TAB_VIEW,
+        );
         ui.container(shell_root_key, shell_desc, |root_ui| {
             if vertical_tabs {
                 if fused {
@@ -5143,108 +5147,10 @@ impl WorkspaceWindowShell {
         false
     }
 
-    fn update_live_drag_hud<D: WorkspaceDelegate>(&mut self, cursor: Point2D, delegate: &D) {
-        let Some(session) = self.tab_drag else {
-            self.active_hud_spec = None;
-            self.active_hud_rect = None;
-            return;
-        };
-        let (active_drag, phase, indicator) = {
-            let coord = self
-                .drag_coordinator
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            (
-                coord.active_drag_kind(),
-                coord.live_tab_drag_phase().cloned(),
-                coord.live_dock_indicator().cloned(),
-            )
-        };
-        let is_detached = matches!(
-            phase,
-            Some(unbound_workspace::LiveTabDragPhase::DetachedLiveWindow { .. })
-        );
-        let has_multi_level = self.workspace.root().max_nesting_depth() > 0;
-        let nest_mode = self.current_modifiers.alt;
-        let singleton_copy_blocked = self.current_modifiers.ctrl && self.live_drag_slot_singleton;
-        let duplicate_copy = self.current_modifiers.ctrl && !self.live_drag_slot_singleton;
-        let unpinned_notice = self.live_drag_slot_pinned && is_detached;
-        let can_step_level = has_multi_level && (is_detached || nest_mode);
-
-        let key_hints = DragFeedbackHudSpec::build_tab_drag_key_hints(
-            true,
-            !self.live_drag_slot_singleton,
-            can_step_level,
-            singleton_copy_blocked,
-            unpinned_notice,
-        );
-
-        let depth = self.workspace.root().max_nesting_depth();
-        let hierarchy_breadcrumb = if depth > 0 && (nest_mode || is_detached) {
-            let total_levels = depth + 1;
-            let active_idx = self.live_drag_nest_level_step.min(total_levels - 1);
-            (0..total_levels)
-                .map(|idx| {
-                    let label = if idx == 0 {
-                        "Nested Pane".to_owned()
-                    } else if idx + 1 == total_levels {
-                        "Root Window".to_owned()
-                    } else {
-                        format!("Level {}", total_levels - idx)
-                    };
-                    if idx == active_idx {
-                        format!("[{label}]")
-                    } else {
-                        label
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let intent_label = if nest_mode {
-            "Nest Into Pane".to_owned()
-        } else if duplicate_copy {
-            "Duplicate Tab".to_owned()
-        } else if indicator.is_some() {
-            "Dock Tab".to_owned()
-        } else if is_detached {
-            "Detach Window".to_owned()
-        } else {
-            "Reorder Tab".to_owned()
-        };
-
-        let raw_spec = DragFeedbackHudSpec::TabDrag {
-            intent_label,
-            hierarchy_breadcrumb,
-            duplicate_copy,
-            nest_mode,
-            blocked: false,
-            reject_reason: None,
-            key_hints,
-        };
-        let content_id = self
-            .workspace
-            .root()
-            .find_group(session.group_id)
-            .and_then(|g| g.find_slot(session.slot_id))
-            .and_then(|slot| slot.leaf_content_ids().first().copied());
-        let custom = delegate.customize_drag_hud(
-            &crate::DragHudCustomizeContext {
-                active_drag,
-                slot_id: Some(session.slot_id),
-                content_id,
-            },
-            raw_spec,
-        );
-        self.active_hud_spec = Some(custom);
-        self.active_hud_rect = Some(Rect::new(
-            (cursor.x as f32 + 16.0).max(8.0),
-            (cursor.y as f32 + 20.0).max(8.0),
-            220.0,
-            40.0,
-        ));
+    fn update_live_drag_hud<D: WorkspaceDelegate>(&mut self, _cursor: Point2D, _delegate: &D) {
+        // 工作区实时标签/分屏拖拽已按 ADR-0067 全面废除 DragFeedbackHud，恒清零残留规格。
+        self.active_hud_spec = None;
+        self.active_hud_rect = None;
     }
 
     fn advance_live_drag_step<D: WorkspaceDelegate>(
@@ -5352,8 +5258,28 @@ impl WorkspaceWindowShell {
                 f64::from(session.press_pos.y),
             );
             let current_cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+            if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                self.pending_drag_commands
+                    .push(WorkspaceShellDragCommand::Begin {
+                        source_window: self.workspace.window_id(),
+                        source_group: session.group_id,
+                        slot_id: session.slot_id,
+                        color_group_id: session.color_group_id,
+                        is_singleton: all_singletons,
+                        press_cursor_local: press_cursor,
+                        current_cursor_local: current_cursor,
+                        modifiers: self.current_modifiers,
+                        now_ms: self.clock_ms,
+                        scale_factor: self.window_scale_factor,
+                    });
+                self.active_hud_spec = None;
+                self.active_hud_rect = None;
+                return true;
+            }
+
             let next_window_id = self.workspace.window_id().raw().saturating_add(1);
             let drag_policy = self.workspace.policy().drag.clone();
+            let scale_factor = self.window_scale_factor;
 
             {
                 let mut coord = self
@@ -5369,7 +5295,7 @@ impl WorkspaceWindowShell {
                         next_window_id,
                         drag_policy,
                         self.clock_ms,
-                        1.0,
+                        scale_factor,
                     );
                 } else {
                     let params = LiveTabDragStartParams {
@@ -5385,7 +5311,7 @@ impl WorkspaceWindowShell {
                         params,
                         drag_policy,
                         self.clock_ms,
-                        1.0,
+                        scale_factor,
                     );
                 }
             }
@@ -5420,8 +5346,21 @@ impl WorkspaceWindowShell {
         }
 
         if session.dragging {
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+            if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                self.pending_drag_commands
+                    .push(WorkspaceShellDragCommand::Update {
+                        source_window: self.workspace.window_id(),
+                        cursor_local: cursor,
+                        modifiers: self.current_modifiers,
+                        now_ms: self.clock_ms,
+                        scale_factor: self.window_scale_factor,
+                    });
+                self.active_hud_spec = None;
+                self.active_hud_rect = None;
+                return true;
+            }
+            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let _ = self.advance_live_drag_step(cursor, delegate);
             return true;
         }
@@ -5462,16 +5401,30 @@ impl WorkspaceWindowShell {
             return true;
         }
 
+        if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+            self.pending_drag_commands
+                .push(WorkspaceShellDragCommand::Commit {
+                    source_window: self.workspace.window_id(),
+                });
+            return true;
+        }
+
         let (step, final_windows) = {
             let mut coord = self
                 .drag_coordinator
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let step = coord.commit_live_tab_drag();
-            let final_windows = Some(coord.take_last_live_windows());
+            let final_windows = coord.last_live_windows().map(<[LiveWindowEntry]>::to_vec);
             (step, final_windows)
         };
         if let Some(windows) = final_windows {
+            let self_wid = self.workspace.window_id();
+            for win in &windows {
+                if win.window_id != self_wid {
+                    self.detached_live_windows.push(win.clone());
+                }
+            }
             let _ = self.sync_workspace_from_live_windows(&windows);
         }
         let mut emitted_unpinned = false;
@@ -5560,7 +5513,16 @@ impl WorkspaceWindowShell {
     }
 
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
-        let _had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
+        let had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
+        if had_tab_drag
+            && self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge
+        {
+            self.pending_drag_commands
+                .push(WorkspaceShellDragCommand::Cancel {
+                    source_window: self.workspace.window_id(),
+                    reason,
+                });
+        }
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
@@ -5597,7 +5559,7 @@ impl WorkspaceWindowShell {
                     let _ = coord.cancel_active_drag(reason);
                     (
                         coord.take_last_live_rollback(),
-                        Some(coord.take_last_live_windows()),
+                        coord.last_live_windows().map(<[LiveWindowEntry]>::to_vec),
                     )
                 } else {
                     (None, None)

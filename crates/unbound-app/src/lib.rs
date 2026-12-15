@@ -1529,6 +1529,10 @@ pub struct ImeUpdate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
     /// 指针移动；`hovered` 为其下方的节点。
+    ///
+    /// 契约说明：一旦路由器进入拖拽态并发射 [`AppEvent::DragStart`] / [`AppEvent::Drag`]，
+    /// 拖拽期间不会伴随发射 `PointerMove`；物理指针移动由 `AppRuntime::pointer_move`
+    /// 在路由拆分前先行喂入 `ShortcutEngine`。
     PointerMove { pos: Vec2, hovered: Option<u64> },
     /// 指针进入指定命中节点，携带相对该节点左上角的局部逻辑坐标。
     NodePointerEnter { node: u64, local_pos: Vec2 },
@@ -1554,12 +1558,16 @@ pub enum AppEvent {
     /// 完成一次双击。
     DoubleClick { node: u64, pos: Vec2 },
     /// 在 `node` 上开始拖拽。
+    ///
+    /// 契约说明：`DragStart` 与后续 [`AppEvent::Drag`] 期间不会伴随发射 [`AppEvent::PointerMove`]；
+    /// 需要在拖拽过程中响应物理指针移动的快捷键手势由 `AppRuntime::pointer_move` 在路由拆分前
+    /// 直接喂入 `ShortcutEngine`。
     DragStart {
         node: u64,
         pos: Vec2,
         button: PointerButton,
     },
-    /// 拖拽移动了 `delta`。
+    /// 拖拽移动了 `delta`（`DragStart`/`Drag` 期间不伴随发射 [`AppEvent::PointerMove`]）。
     Drag { node: u64, pos: Vec2, delta: Vec2 },
     /// Emitted when a pointer drag gesture ends on button release.
     DragEnd {
@@ -22394,6 +22402,18 @@ impl<A: Application> AppRuntime<A> {
             if let Some(name) = tree.node(focused_id).and_then(|node| node.shortcut_context) {
                 push_dedup(&mut ordered, name.to_owned(), Some(focused_id.raw()));
             }
+        } else if self.focus.active_modal_scope().is_none()
+            && let Some((&scope_id, _)) = self.scope_shortcut_contexts.iter().find(|(_, ctx)| {
+                ctx.as_str() == unbound_input::commands::builtin_contexts::TAB_VIEW
+            })
+        {
+            // 窗口内尚未显式聚焦任何控件时，若当前帧注册了 `TabView` 壳层作用域，
+            // 允许工作区级标签快捷键（如 `Ctrl+Shift+T` 恢复已关闭标签/嵌套工作台）正常命中。
+            push_dedup(
+                &mut ordered,
+                unbound_input::commands::builtin_contexts::TAB_VIEW.to_owned(),
+                Some(scope_id.raw()),
+            );
         }
 
         let mut stack = ShortcutContextStack::new();

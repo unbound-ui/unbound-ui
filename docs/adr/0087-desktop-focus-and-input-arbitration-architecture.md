@@ -62,6 +62,7 @@ Related: 关联 [ADR-0046（统一快捷键引擎、全维度触发时机与内�
     - `InputArbiter` 统一承担鼠标按键与滚轮的确定性仲裁（`PointerArbiterSnapshot` / `PointerArbitrationDecision::{HotkeyRecording, ShortcutMatch, NormalDispatch}`），与键盘仲裁共享“Step 1 录制态优先 → IME 预编辑屏蔽快捷键 → 统一 `ShortcutEngine` 仲裁 → 常规派发”全序规则；录制态通过 `InputArbiter::allows_hotkey_pointer_record` 直接捕获非左键、带修饰键的左键组合及全部滚轮方向，裸左键保留给控件自身交互；滚轮在 `overlay_blocks_input` 为真时退回常规派发。
     - 鼠标与滚轮快捷键在仲裁前不再受“未命中任何 UI 节点”限制，而是通过 `ShortcutContextStack::with_pointer_target` 将当前活跃 `FocusScope` 祖先链的快捷键上下文与最内层指针命中目标上下文（`PointerTargetContext`）合并（指针目标位于最内层，优先于焦点栈匹配，并由 `resolve_target_with_pointer` 精确回传目标节点 ID）；一旦命中即停止传播并记录消费按键同步截断释放态，严禁继续穿透至挂载控件、应用原始指针回调或触发中键自动滚动。
     - 窗口失去激活态（`WindowFocused(false)`）在维持失活逻辑焦点保留的同时，必须调用 `ShortcutEngine::clear_transient()` 清空全部快捷键瞬态（活跃按压、待定连击与多步序列）。
+    - 物理指针移动在 `AppRuntime::pointer_move` 中先于路由器拖拽拆分向 `ShortcutEngine` 喂入 `ShortcutInputEvent::Move`；一旦进入拖拽态，路由器发射 `AppEvent::DragStart` / `AppEvent::Drag` 期间不伴随发射 `AppEvent::PointerMove`，确保手势快捷键与业务拖拽回调各司其职、互不重复触发。
 
 13. **控件指针事件按键字段补齐与非左键默认隔离契约**：
     - `WidgetInputEvent::PointerDown` 与 `WidgetInputEvent::PointerUp` 统一携带 `button: PointerButton` 字段，并在 `UiWidget`（及类型擦除层 `ErasedUiWidget`）引入 `accepts_pointer_button(&self, button: PointerButton) -> bool`，默认仅返回 `button == PointerButton::Left`，彻底废除运行时硬编码控件黑名单。
