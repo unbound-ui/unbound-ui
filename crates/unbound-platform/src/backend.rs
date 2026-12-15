@@ -40,6 +40,12 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
     if let Some(click_through) = sync.click_through {
         window.set_click_through(click_through);
     }
+    if let Some(visual_stealth) = sync.visual_stealth {
+        window.set_visual_stealth(visual_stealth);
+        if !visual_stealth {
+            window.request_redraw();
+        }
+    }
     if let Some(rect) = sync.outer_rect {
         window.set_outer_rect(rect);
     }
@@ -4139,7 +4145,10 @@ mod win32 {
                             entry.state.pacer.request_immediate(Instant::now());
                             entry.window.request_redraw();
                         }
-                    } else if sync.outer_rect.is_some() || sync.request_redraw {
+                    } else if sync.outer_rect.is_some()
+                        || sync.request_redraw
+                        || sync.visual_stealth == Some(false)
+                    {
                         entry.state.pacer.request_immediate(Instant::now());
                         entry.window.request_redraw();
                     }
