@@ -288,7 +288,9 @@ pub use gesture_session::{
     GestureTermination,
 };
 pub use guest_bridge::GuestAppAdapter;
-pub use i18n::{AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale};
+pub use i18n::{
+    AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale,
+};
 pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;

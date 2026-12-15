@@ -1592,14 +1592,20 @@ impl GalleryState {
         )
     }
 
-    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
-    pub fn set_locale(&mut self, locale: Locale) {
+    /// 应用已解析的运行时语言至 Showcase、内置 `I18nBundle` 与全局语言状态，
+    /// 不覆写设置状态中的 `locale_tag`（以保留 `"auto"` 跟随系统哨兵值）。
+    pub fn apply_resolved_locale(&mut self, locale: Locale) {
         set_global_locale(locale);
         self.locale = locale;
         self.i18n.set_locale_enum(locale);
-        self.settings_state.language.locale_tag = locale.tag().to_owned();
         self.lang_dropdown_open = false;
         self.bump();
+    }
+
+    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.settings_state.language.locale_tag = locale.tag().to_owned();
+        self.apply_resolved_locale(locale);
     }
 
     /// 按键查询当前语言下的外壳文案。

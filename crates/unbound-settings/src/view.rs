@@ -6195,7 +6195,10 @@ fn render_language_module(
         let options: Vec<String> = locales
             .iter()
             .map(|opt| {
-                if opt.tag.eq_ignore_ascii_case(unbound_app::i18n::AUTO_LOCALE_TAG) {
+                if opt
+                    .tag
+                    .eq_ignore_ascii_case(unbound_app::i18n::AUTO_LOCALE_TAG)
+                {
                     strings.language_follow_system.to_owned()
                 } else {
                     format!("{} ({})", opt.native_name, opt.tag)

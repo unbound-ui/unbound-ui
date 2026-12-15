@@ -494,7 +494,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     let _ = ctx.set_ui_scale(scale);
 
     let parsed_locale = Locale::resolve_tag_or_system(&state.settings_state.language.locale_tag);
-    state.set_locale(parsed_locale);
+    state.apply_resolved_locale(parsed_locale);
     ctx.set_locale_enum(parsed_locale);
 
     apply_motion_to_context(&state.settings_state.motion, ctx);
@@ -563,7 +563,7 @@ pub fn apply_settings_event_to_showcase(
         }
         SettingsEvent::LocaleChanged(tag) => {
             let parsed = Locale::resolve_tag_or_system(tag);
-            state.set_locale(parsed);
+            state.apply_resolved_locale(parsed);
             ctx.set_locale_enum(parsed);
         }
         SettingsEvent::MotionChanged(motion) => {
@@ -1064,5 +1064,47 @@ mod tests {
         apply_settings_event_to_showcase(&mut state, &reset_all, &mut ctx);
         assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
+    }
+
+    #[test]
+    fn follow_system_locale_and_reset_preserve_auto_locale_tag() {
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+
+        // 1. 先显式切到具体语种，确认 locale_tag 被同步为该语种。
+        let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
+        apply_event(&mut state.settings_state, &zh_ev);
+        apply_settings_event_to_showcase(&mut state, &zh_ev, &mut ctx);
+        assert_eq!(state.settings_state.language.locale_tag, "zh-CN");
+        assert_eq!(state.locale, Locale::ZhCn);
+        assert_eq!(ctx.locale(), Locale::ZhCn);
+
+        // 2. 选择「跟随系统」（"auto"）后，运行时生效语种按系统解析，但设置态必须保留 "auto"。
+        let auto_ev = SettingsEvent::LocaleChanged(unbound_app::AUTO_LOCALE_TAG.to_owned());
+        apply_event(&mut state.settings_state, &auto_ev);
+        apply_settings_event_to_showcase(&mut state, &auto_ev, &mut ctx);
+        let expected_system = Locale::from_system();
+        assert_eq!(
+            state.settings_state.language.locale_tag,
+            unbound_app::AUTO_LOCALE_TAG
+        );
+        assert_eq!(state.locale, expected_system);
+        assert_eq!(ctx.locale(), expected_system);
+
+        // 3. 切回非默认语种后执行全局重置，locale_tag 同样必须恢复并保持为 "auto"。
+        let ja_ev = SettingsEvent::LocaleChanged("ja-JP".to_owned());
+        apply_event(&mut state.settings_state, &ja_ev);
+        apply_settings_event_to_showcase(&mut state, &ja_ev, &mut ctx);
+        assert_eq!(state.settings_state.language.locale_tag, "ja-JP");
+
+        let reset_all = SettingsEvent::ResetRequested(None);
+        apply_event(&mut state.settings_state, &reset_all);
+        apply_settings_event_to_showcase(&mut state, &reset_all, &mut ctx);
+        assert_eq!(
+            state.settings_state.language.locale_tag,
+            unbound_app::AUTO_LOCALE_TAG
+        );
+        assert_eq!(state.locale, expected_system);
+        assert_eq!(ctx.locale(), expected_system);
     }
 }

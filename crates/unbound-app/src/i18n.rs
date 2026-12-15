@@ -732,7 +732,9 @@ mod tests {
             }
         }
 
-        let _lock = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _guard = EnvGuard::set("fr-FR:zh_CN.UTF-8");
 
         assert_eq!(AUTO_LOCALE_TAG, "auto");

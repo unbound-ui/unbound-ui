@@ -28,10 +28,7 @@ pub fn normalize_locale_tag(raw: &str) -> Option<String> {
         Some(idx) => trimmed[..idx].trim(),
         None => trimmed,
     };
-    if base.is_empty()
-        || base.eq_ignore_ascii_case("c")
-        || base.eq_ignore_ascii_case("posix")
-    {
+    if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
         return None;
     }
 
@@ -118,7 +115,10 @@ fn parse_override_locales(raw: &str) -> Vec<String> {
 
 /// 向偏好列表追加语言标签，按 ASCII 忽略大小写去重保序。
 fn push_unique_locale(out: &mut Vec<String>, tag: String) {
-    if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
+    if !out
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&tag))
+    {
         out.push(tag);
     }
 }
@@ -187,9 +187,7 @@ mod win32 {
         if !preferred.is_empty() {
             return preferred;
         }
-        query_user_default_locale_name()
-            .into_iter()
-            .collect()
+        query_user_default_locale_name().into_iter().collect()
     }
 
     fn query_user_preferred_ui_languages() -> Vec<String> {
@@ -231,10 +229,13 @@ mod win32 {
         let mut buf = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         // SAFETY: `buf` 为栈上有效可写 UTF-16 切片，长度为 `LOCALE_NAME_MAX_LENGTH`。
         let written = unsafe { GetUserDefaultLocaleName(&mut buf) };
-        if written <= 1 {
+        let Ok(written_len) = usize::try_from(written) else {
+            return None;
+        };
+        if written_len <= 1 {
             return None;
         }
-        let len = (written as usize).saturating_sub(1).min(buf.len());
+        let len = written_len.saturating_sub(1).min(buf.len());
         let slice = &buf[..len];
         let end = slice.iter().position(|&u| u == 0).unwrap_or(slice.len());
         let raw = String::from_utf16_lossy(&slice[..end]);
@@ -282,6 +283,15 @@ mod tests {
             }
             Self { key, previous }
         }
+
+        fn remove(key: &'static str) -> Self {
+            let previous = std::env::var(key).ok();
+            // SAFETY: 测试内通过 `ENV_LOCK` 串行化环境变量变更并在作用域结束时还原。
+            unsafe {
+                std::env::remove_var(key);
+            }
+            Self { key, previous }
+        }
     }
 
     impl Drop for EnvRestoreGuard {
@@ -305,7 +315,10 @@ mod tests {
 
     #[test]
     fn normalize_locale_tag_strips_encoding_modifier_filters_posix_and_formats_bcp47() {
-        assert_eq!(normalize_locale_tag("zh_CN.UTF-8"), Some("zh-CN".to_owned()));
+        assert_eq!(
+            normalize_locale_tag("zh_CN.UTF-8"),
+            Some("zh-CN".to_owned())
+        );
         assert_eq!(
             normalize_locale_tag("  en_US.utf8@euro  "),
             Some("en-US".to_owned())
@@ -319,7 +332,10 @@ mod tests {
             Some("zh-Hant-TW".to_owned())
         );
         assert_eq!(normalize_locale_tag("es_419"), Some("es-419".to_owned()));
-        assert_eq!(normalize_locale_tag("sr_RS@latin"), Some("sr-RS".to_owned()));
+        assert_eq!(
+            normalize_locale_tag("sr_RS@latin"),
+            Some("sr-RS".to_owned())
+        );
         assert_eq!(normalize_locale_tag("ja"), Some("ja".to_owned()));
         assert_eq!(
             normalize_locale_tag("en-US-u-ca-gregory"),
@@ -390,10 +406,45 @@ mod tests {
 
     #[test]
     fn system_preferred_locales_honors_unbound_locale_override() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _guard = EnvRestoreGuard::set("UNBOUND_LOCALE", "fr_FR:zh_CN.UTF-8:fr-FR");
 
         assert_eq!(system_preferred_locales(), vec!["fr-FR", "zh-CN"]);
         assert_eq!(system_locale_tag(), Some("fr-FR".to_owned()));
+    }
+
+    #[test]
+    fn parse_win32_multi_sz_handles_empty_double_nul_buffer() {
+        assert!(parse_win32_multi_sz(&[0, 0]).is_empty());
+        assert!(parse_win32_multi_sz(&[]).is_empty());
+    }
+
+    #[test]
+    fn system_preferred_locales_falls_back_when_unbound_locale_is_empty_or_posix_c() {
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(unix)]
+        let _lc_all = EnvRestoreGuard::set("LC_ALL", "ja_JP.UTF-8");
+        #[cfg(unix)]
+        let _language = EnvRestoreGuard::remove("LANGUAGE");
+
+        let expected = {
+            let _unset = EnvRestoreGuard::remove("UNBOUND_LOCALE");
+            system_preferred_locales()
+        };
+        #[cfg(unix)]
+        assert_eq!(expected.first().map(String::as_str), Some("ja-JP"));
+
+        for invalid in ["", "   ", "C", "C.UTF-8", "POSIX"] {
+            let _guard = EnvRestoreGuard::set("UNBOUND_LOCALE", invalid);
+            assert_eq!(
+                system_preferred_locales(),
+                expected,
+                "UNBOUND_LOCALE={invalid:?} should fall back to platform backend"
+            );
+        }
     }
 }
