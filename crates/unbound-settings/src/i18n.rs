@@ -312,6 +312,32 @@ pub struct SettingsStrings {
     pub corner_preview_pill_exempt_note: &'static str,
     /// 圆角实时预览无障碍描述名称。
     pub corner_preview_a11y_label: &'static str,
+    /// 外框与焦点折叠卡片标题。
+    pub outline_focus_label: &'static str,
+    /// 外框与焦点折叠卡片说明。
+    pub outline_focus_description: &'static str,
+    /// 外框主宽度设置行标题。
+    pub outline_primary_width_label: &'static str,
+    /// 外框主宽度设置行说明。
+    pub outline_primary_width_description: &'static str,
+    /// 派生轻焦点宽度（0.75x）实时读数前缀。
+    pub outline_light_focus_hint: &'static str,
+    /// 焦点环双层线宽实时读数前缀。
+    pub outline_focus_ring_hint: &'static str,
+    /// 外扩贴合间距设置行标题。
+    pub outline_outset_gap_label: &'static str,
+    /// 外扩贴合间距设置行说明。
+    pub outline_outset_gap_description: &'static str,
+    /// 0.0px 外扩间距的“紧贴”提示词。
+    pub outline_gap_flush_hint: &'static str,
+    /// 焦点显示策略设置行标题。
+    pub focus_visual_policy_label: &'static str,
+    /// 焦点显示策略设置行说明。
+    pub focus_visual_policy_description: &'static str,
+    /// 焦点显示策略：仅键盘触发（Auto）。
+    pub focus_policy_auto: &'static str,
+    /// 焦点显示策略：始终显示（Always）。
+    pub focus_policy_always: &'static str,
 
     // ── 背景模块选项标签 ──
     /// 背景模式标题。
@@ -828,6 +854,19 @@ impl SettingsStrings {
         corner_preview_reference_exact: "Matches standard CSS n = 2.0 arc",
         corner_preview_pill_exempt_note: "Pill controls remain circular",
         corner_preview_a11y_label: "Live superellipse corner preview",
+        outline_focus_label: "Outline & focus",
+        outline_focus_description: "Adjust selection outline width, outset fit gap, and focus ring visibility",
+        outline_primary_width_label: "Outline primary width",
+        outline_primary_width_description: "Selection outline width (1.0–4.0 px); focus ring thickness scales proportionally",
+        outline_light_focus_hint: "Light focus (0.75x)",
+        outline_focus_ring_hint: "Focus ring",
+        outline_outset_gap_label: "Outset fit gap",
+        outline_outset_gap_description: "Space between element edge and outset outline (0.0–4.0 px)",
+        outline_gap_flush_hint: "Flush",
+        focus_visual_policy_label: "Focus ring visibility",
+        focus_visual_policy_description: "Show high-contrast focus ring only on keyboard navigation or always (selection outline is unaffected)",
+        focus_policy_auto: "Keyboard only (Auto)",
+        focus_policy_always: "Always show",
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
@@ -1126,6 +1165,19 @@ impl SettingsStrings {
         corner_preview_reference_exact: "当前与标准 CSS n = 2.0 圆弧重合",
         corner_preview_pill_exempt_note: "胶囊控件保持正圆不受影响",
         corner_preview_a11y_label: "超椭圆圆角实时预览",
+        outline_focus_label: "外框与焦点",
+        outline_focus_description: "调节选中外框主宽度、外扩贴合间距与焦点环显示策略",
+        outline_primary_width_label: "外框主宽度",
+        outline_primary_width_description: "控制选中外框主宽度（1.0–4.0 px），焦点环线宽同步按比例缩放",
+        outline_light_focus_hint: "轻焦点 (0.75x)",
+        outline_focus_ring_hint: "焦点环",
+        outline_outset_gap_label: "外扩贴合间距",
+        outline_outset_gap_description: "控制外框相对内层控件边界的外扩贴合间距（0.0–4.0 px）",
+        outline_gap_flush_hint: "紧贴",
+        focus_visual_policy_label: "焦点显示策略",
+        focus_visual_policy_description: "选择高对比双层焦点环仅在键盘导航时显现，或聚焦时始终显示（不影响选中外框）",
+        focus_policy_auto: "仅键盘触发",
+        focus_policy_always: "始终显示",
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",
@@ -1424,6 +1476,19 @@ impl SettingsStrings {
         corner_preview_reference_exact: "目前與標準 CSS n = 2.0 圓弧重合",
         corner_preview_pill_exempt_note: "膠囊控制項維持正圓不受影響",
         corner_preview_a11y_label: "超橢圓圓角即時預覽",
+        outline_focus_label: "外框與焦點",
+        outline_focus_description: "調整選取外框主寬度、外擴貼合間距與焦點環顯示策略",
+        outline_primary_width_label: "外框主寬度",
+        outline_primary_width_description: "控制選取外框主寬度（1.0–4.0 px），焦點環線寬同步依比例縮放",
+        outline_light_focus_hint: "輕焦點 (0.75x)",
+        outline_focus_ring_hint: "焦點環",
+        outline_outset_gap_label: "外擴貼合間距",
+        outline_outset_gap_description: "控制外框相對內層控制項邊界的外擴貼合間距（0.0–4.0 px）",
+        outline_gap_flush_hint: "緊貼",
+        focus_visual_policy_label: "焦點顯示策略",
+        focus_visual_policy_description: "選擇高對比雙層焦點環僅在鍵盤導覽時顯示，或聚焦時始終顯示（不影響選取外框）",
+        focus_policy_auto: "僅鍵盤觸發",
+        focus_policy_always: "始終顯示",
 
         background_mode_label: "個人化您的背景",
         background_follow_desktop: "跟隨桌面",
@@ -1722,6 +1787,19 @@ impl SettingsStrings {
         corner_preview_reference_exact: "標準 CSS n = 2.0 円弧と一致しています",
         corner_preview_pill_exempt_note: "ピル型コントロールは正円を維持します",
         corner_preview_a11y_label: "スーパー楕円角丸のライブプレビュー",
+        outline_focus_label: "アウトラインとフォーカス",
+        outline_focus_description: "選択アウトラインの幅、外向きフィット間隔、フォーカスリングの表示方針を調整します",
+        outline_primary_width_label: "アウトライン主幅",
+        outline_primary_width_description: "選択アウトラインの幅（1.0–4.0 px）を設定し、フォーカスリング線幅を比例連動させます",
+        outline_light_focus_hint: "ライトフォーカス (0.75x)",
+        outline_focus_ring_hint: "フォーカスリング",
+        outline_outset_gap_label: "外向きフィット間隔",
+        outline_outset_gap_description: "要素境界と外向きアウトラインの間隔（0.0–4.0 px）を調整します",
+        outline_gap_flush_hint: "密着",
+        focus_visual_policy_label: "フォーカスリング表示ポリシー",
+        focus_visual_policy_description: "高コントラストのフォーカスリングをキーボード操作時のみ表示するか常に表示するか選択します（選択アウトラインには影響しません）",
+        focus_policy_auto: "キーボード操作時のみ",
+        focus_policy_always: "常に表示",
 
         background_mode_label: "背景をカスタマイズ",
         background_follow_desktop: "デスクトップに従う",
@@ -2020,6 +2098,19 @@ impl SettingsStrings {
         corner_preview_reference_exact: "표준 CSS n = 2.0 원호와 일치합니다",
         corner_preview_pill_exempt_note: "필 형태 컨트롤은 원형을 유지합니다",
         corner_preview_a11y_label: "실시간 초타원 모서리 미리보기",
+        outline_focus_label: "외곽선 및 포커스",
+        outline_focus_description: "선택 외곽선 너비, 바깥쪽 맞춤 간격 및 포커스 링 표시 정책을 조정합니다",
+        outline_primary_width_label: "외곽선 기본 너비",
+        outline_primary_width_description: "선택 외곽선 너비(1.0–4.0 px)를 설정하며 포커스 링 두께도 비례하여 조정됩니다",
+        outline_light_focus_hint: "약한 포커스 (0.75x)",
+        outline_focus_ring_hint: "포커스 링",
+        outline_outset_gap_label: "바깥쪽 맞춤 간격",
+        outline_outset_gap_description: "요소 경계와 바깥쪽 외곽선 사이의 간격(0.0–4.0 px)을 조정합니다",
+        outline_gap_flush_hint: "밀착",
+        focus_visual_policy_label: "포커스 링 표시 정책",
+        focus_visual_policy_description: "고대비 포커스 링을 키보드 탐색 시에만 표시하거나 항상 표시합니다(선택 외곽선에는 영향을 주지 않음)",
+        focus_policy_auto: "키보드 탐색 시에만",
+        focus_policy_always: "항상 표시",
 
         background_mode_label: "배경 개인 설정",
         background_follow_desktop: "데스크톱 따르기",
@@ -2353,6 +2444,12 @@ mod tests {
                 s.accent_label,
                 s.backdrop_label,
                 s.corner_label,
+                s.outline_focus_label,
+                s.outline_primary_width_label,
+                s.outline_outset_gap_label,
+                s.focus_visual_policy_label,
+                s.focus_policy_auto,
+                s.focus_policy_always,
                 s.background_mode_label,
                 s.ui_scale_label,
                 s.display_language_label,

@@ -512,6 +512,24 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::CornerCustomNChanged(_) => {
             ctx.set_corner_settings(state.settings_state.appearance.corner);
         }
+        SettingsEvent::OutlinePrimaryWidthChanged(_)
+        | SettingsEvent::OutlineOutsetGapChanged(_)
+        | SettingsEvent::FocusVisualPolicyChanged(_) => {
+            ctx.set_outline_settings(
+                state
+                    .settings_state
+                    .appearance
+                    .outline_focus
+                    .to_theme_outline(),
+            );
+            ctx.set_focus_visual_policy(
+                state
+                    .settings_state
+                    .appearance
+                    .outline_focus
+                    .effective_focus_visual_policy(),
+            );
+        }
         SettingsEvent::AccentModeChanged(_) => {
             let accent = state
                 .settings_state

@@ -18,16 +18,17 @@ use unbound_gpu::data::{
 };
 use unbound_icons::FluentIcon;
 use unbound_input::{
-    CursorKind, FocusScope, HitRegion, RovingOrientation, RovingPolicy, ScopeId, Shape,
-    TabNavigationMode,
+    CursorKind, FocusScope, FocusVisualPolicy, HitRegion, RovingOrientation, RovingPolicy, ScopeId,
+    Shape, TabNavigationMode,
 };
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale, CornerRole,
-    FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, SurfaceStyle,
-    ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
-    step_ui_scale, typography,
+    FontSettings, MAX_APP_ZOOM, MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH, MIN_APP_ZOOM,
+    MIN_OUTLINE_OUTSET_GAP, MIN_OUTLINE_PRIMARY_WIDTH, MotionSettings, ReducedMotionMode,
+    SurfaceStyle, ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
@@ -91,6 +92,8 @@ const KIND_NAV_BACK: u16 = 0x0003;
 const KIND_THEME_PREF: u16 = 0x0010;
 const KIND_BACKDROP: u16 = 0x0012;
 const KIND_SURFACE_STYLE: u16 = 0x0019;
+const KIND_OUTLINE_WIDTH_PRESET: u16 = 0x001A;
+const KIND_OUTLINE_GAP_PRESET: u16 = 0x001B;
 const KIND_ACCENT_SYSTEM: u16 = 0x0013;
 const KIND_ACCENT_BRAND: u16 = 0x0014;
 const KIND_ACCENT_PALETTE: u16 = 0x0015;
@@ -199,6 +202,10 @@ const CORNER_PREVIEW_STACK_BREAKPOINT: f32 = 640.0;
 pub const SETTINGS_SEARCH_DROPDOWN_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 16);
 /// 全页搜索模式下侧栏搜索命中计数徽标确定性节点键。
 pub const SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 17);
+/// 外框与焦点主宽度连续步进滑块（`1.0..=4.0px`）确定性节点键。
+pub const SETTINGS_SLIDER_OUTLINE_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 18);
+/// 外框与焦点外扩贴合间距连续步进滑块（`0.0..=4.0px`）确定性节点键。
+pub const SETTINGS_SLIDER_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 19);
 /// 标准 Win11 面包屑页头（`ViewBuilder::win11_breadcrumb_header`）确定性节点键。
 pub const SETTINGS_BREADCRUMB_HEADER_KEY: u64 = encode_action_key(KIND_NAV_BACK, 1);
 /// 设置内容区页面转场容器确定性节点键（兼容保留，内容区现由 `content_transition_host` 托管）。
@@ -283,6 +290,8 @@ pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 =
 /// 多源/多版本镜像预设下拉选择框确定性键。
 pub const SETTINGS_SELECT_MIRROR_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 29 << 16);
+/// 焦点环显示策略下拉选择框确定性键（`Auto` 仅键盘触发 / `Always` 始终显示）。
+pub const SETTINGS_SELECT_FOCUS_POLICY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 35 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
@@ -320,6 +329,8 @@ pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPA
 pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
 /// 外观「动画」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 6);
+/// 外观「外框与焦点」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 7);
 /// 外观「动画」折叠卡头总开关确定性键。
 pub const SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY: u64 = encode_action_key(KIND_ANIMATIONS_MASTER, 0);
 
@@ -430,6 +441,10 @@ pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25
 pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
 /// 常用动画速度倍率档位（彻底废弃 `0.0x Off`，开关与速度解耦）。
 pub const ANIMATION_SPEED_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// 外框主宽度快捷预设档位（逻辑像素，受控范围 `1.0..=4.0px`，默认 `2.0px`）。
+pub const OUTLINE_PRIMARY_WIDTH_PRESETS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
+/// 外扩贴合间距快捷预设档位（逻辑像素，受控范围 `0.0..=4.0px`，默认 `0.0px`）。
+pub const OUTLINE_OUTSET_GAP_PRESETS: [f32; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
 /// 常用背景不透明度档位。
 pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
 /// 常用自定义媒体背景模糊强度档位（默认 `0.0` 清晰直出）。
@@ -1008,6 +1023,8 @@ impl SettingsActionDecoder {
         matches!(
             action_key,
             SETTINGS_SLIDER_CORNER_N_KEY
+                | SETTINGS_SLIDER_OUTLINE_WIDTH_KEY
+                | SETTINGS_SLIDER_OUTLINE_GAP_KEY
                 | SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
                 | SETTINGS_ACCENT_COLOR_PICKER_KEY
         )
@@ -1072,6 +1089,12 @@ impl SettingsActionDecoder {
             }
             if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
                 view_state.corner_custom_n_input = n;
+            }
+            if let Some(width) = ctx.slider_value(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY) {
+                view_state.outline_primary_width_input = width;
+            }
+            if let Some(gap) = ctx.slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY) {
+                view_state.outline_outset_gap_input = gap;
             }
         }
         if has_background {
@@ -1539,6 +1562,14 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::CornerRadiusScaleChanged(scale));
         }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_FOCUS_POLICY_KEY, 2) {
+            let policy = match idx {
+                0 => FocusVisualPolicy::Auto,
+                1 => FocusVisualPolicy::Always,
+                _ => return None,
+            };
+            return Some(SettingsEvent::FocusVisualPolicyChanged(policy));
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
             let kind = match idx {
                 0 => BackdropPreferenceKind::Mica,
@@ -1841,6 +1872,10 @@ impl SettingsActionDecoder {
             view_state.toggle_section("appearance.corner_system");
             return None;
         }
+        if action_key == SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY {
+            view_state.toggle_section("appearance.outline_focus");
+            return None;
+        }
         if action_key == SETTINGS_EXPANDER_ANIMATIONS_KEY {
             view_state.toggle_section("appearance.animations");
             return None;
@@ -1848,6 +1883,16 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
             return Some(SettingsEvent::CornerCustomNChanged(
                 view_state.corner_custom_n_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_OUTLINE_WIDTH_KEY {
+            return Some(SettingsEvent::OutlinePrimaryWidthChanged(
+                view_state.outline_primary_width_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_OUTLINE_GAP_KEY {
+            return Some(SettingsEvent::OutlineOutsetGapChanged(
+                view_state.outline_outset_gap_input,
             ));
         }
         if action_key == SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY {
@@ -2007,6 +2052,16 @@ impl SettingsActionDecoder {
                     _ => return None,
                 };
                 Some(SettingsEvent::SurfaceStyleChanged(style))
+            }
+            KIND_OUTLINE_WIDTH_PRESET => {
+                let width = *OUTLINE_PRIMARY_WIDTH_PRESETS.get(payload as usize)?;
+                view_state.outline_primary_width_input = width;
+                Some(SettingsEvent::OutlinePrimaryWidthChanged(width))
+            }
+            KIND_OUTLINE_GAP_PRESET => {
+                let gap = *OUTLINE_OUTSET_GAP_PRESETS.get(payload as usize)?;
+                view_state.outline_outset_gap_input = gap;
+                Some(SettingsEvent::OutlineOutsetGapChanged(gap))
             }
             KIND_BACKDROP => {
                 let backdrop = match payload {
@@ -4910,6 +4965,177 @@ fn render_appearance_module(
                         });
                     });
                 });
+            },
+        );
+    });
+
+    // 外观「外框与焦点（Outline & Focus）」折叠卡片组（ADR-0114 / ADR-0124：
+    // 统一调节主外框宽度 1.0..=4.0px、外扩贴合间距 0.0..=4.0px 与焦点环显示策略，并展示实时像素读数与 0.75x 轻焦点派生提示）。
+    let outline_focus = state.appearance.outline_focus;
+    let outline_metrics = outline_focus.metrics();
+    let effective_policy = outline_focus.effective_focus_visual_policy();
+    let policy_label = match effective_policy {
+        FocusVisualPolicy::Auto | FocusVisualPolicy::Never => strings.focus_policy_auto,
+        FocusVisualPolicy::Always => strings.focus_policy_always,
+    };
+    let outline_subtitle = format!(
+        "{:.1}px · {:.1}px · {}",
+        outline_metrics.selection_outline_width, outline_metrics.outset_gap, policy_label
+    );
+    let outline_expanded = view_state.is_section_expanded("appearance.outline_focus")
+        || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+            id == "appearance.outline_focus" || id.starts_with("appearance.outline_focus.")
+        });
+    col.unscoped(|ui| {
+        ui.settings_expander_with_icon_slot(
+            SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY,
+            SettingsIconSlot::fluent(FluentIcon::SelectAll),
+            strings.outline_focus_label,
+            outline_subtitle,
+            outline_expanded,
+            |card| {
+                // 第 1 行：外框主宽度调节（1.0..=4.0px 连续步进滑块 + 预设档位 + 实时像素与 0.75x 轻焦点/焦点环读数）。
+                card.custom_row(mix_key(mod_key, 0x51), |row| {
+                    row.col_stretch(mix_key(mod_key, 0x510), 8.0, |inner| {
+                        inner.text_primary(
+                            mix_key(mod_key, 0x511),
+                            strings.outline_primary_width_label,
+                            typography::font_size::BODY,
+                            typography::weight::REGULAR,
+                        );
+                        inner.text_muted_wrap(
+                            mix_key(mod_key, 0x512),
+                            strings.outline_primary_width_description,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                        let width_readout = format!(
+                            "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
+                            outline_metrics.selection_outline_width,
+                            strings.outline_light_focus_hint,
+                            outline_metrics.light_focus_outline_width,
+                            strings.outline_focus_ring_hint,
+                            outline_metrics.focus_ring_outer_width,
+                            outline_metrics.focus_ring_inner_width,
+                        );
+                        inner.text_muted_wrap(
+                            mix_key(mod_key, 0x513),
+                            width_readout,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                        inner.unscoped(|u| {
+                            let slider = SliderDesc::new(
+                                Rect::ZERO,
+                                strings.outline_primary_width_label,
+                                outline_metrics.selection_outline_width,
+                                MIN_OUTLINE_PRIMARY_WIDTH,
+                                MAX_OUTLINE_PRIMARY_WIDTH,
+                            )
+                            .with_step(0.25);
+                            u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                        });
+                        inner.row_wrap(mix_key(mod_key, 0x514), 6.0, |wrap| {
+                            for (idx, &preset_w) in OUTLINE_PRIMARY_WIDTH_PRESETS.iter().enumerate()
+                            {
+                                let active = (outline_metrics.selection_outline_width - preset_w)
+                                    .abs()
+                                    < 0.01;
+                                let label = format!("{preset_w:.1}px");
+                                let key = encode_action_key(KIND_OUTLINE_WIDTH_PRESET, idx as u32);
+                                wrap.unscoped(|u| {
+                                    u.button_action(
+                                        key,
+                                        segment_button(label, active),
+                                        SettingsEvent::OutlinePrimaryWidthChanged(preset_w),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                });
+
+                // 第 2 行：外扩贴合间距调节（0.0..=4.0px 连续步进滑块 + 预设档位 + 实时像素读数）。
+                card.custom_row(mix_key(mod_key, 0x52), |row| {
+                    row.col_stretch(mix_key(mod_key, 0x520), 8.0, |inner| {
+                        inner.text_primary(
+                            mix_key(mod_key, 0x521),
+                            strings.outline_outset_gap_label,
+                            typography::font_size::BODY,
+                            typography::weight::REGULAR,
+                        );
+                        inner.text_muted_wrap(
+                            mix_key(mod_key, 0x522),
+                            strings.outline_outset_gap_description,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                        let gap_readout = if outline_metrics.outset_gap <= 0.01 {
+                            format!(
+                                "{:.1}px ({})",
+                                outline_metrics.outset_gap, strings.outline_gap_flush_hint
+                            )
+                        } else {
+                            format!("{:.1}px", outline_metrics.outset_gap)
+                        };
+                        inner.text_muted_wrap(
+                            mix_key(mod_key, 0x523),
+                            gap_readout,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                        inner.unscoped(|u| {
+                            let slider = SliderDesc::new(
+                                Rect::ZERO,
+                                strings.outline_outset_gap_label,
+                                outline_metrics.outset_gap,
+                                MIN_OUTLINE_OUTSET_GAP,
+                                MAX_OUTLINE_OUTSET_GAP,
+                            )
+                            .with_step(0.5);
+                            u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                        });
+                        inner.row_wrap(mix_key(mod_key, 0x524), 6.0, |wrap| {
+                            for (idx, &preset_g) in OUTLINE_OUTSET_GAP_PRESETS.iter().enumerate() {
+                                let active = (outline_metrics.outset_gap - preset_g).abs() < 0.01;
+                                let label = format!("{preset_g:.1}px");
+                                let key = encode_action_key(KIND_OUTLINE_GAP_PRESET, idx as u32);
+                                wrap.unscoped(|u| {
+                                    u.button_action(
+                                        key,
+                                        segment_button(label, active),
+                                        SettingsEvent::OutlineOutsetGapChanged(preset_g),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                });
+
+                // 第 3 行：焦点显示策略（仅键盘触发 Auto / 始终显示 Always）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x53),
+                    strings.focus_visual_policy_label,
+                    strings.focus_visual_policy_description,
+                    hl("appearance.outline_focus.policy"),
+                    |right, _| {
+                        let options = vec![
+                            strings.focus_policy_auto.to_owned(),
+                            strings.focus_policy_always.to_owned(),
+                        ];
+                        let selected = match effective_policy {
+                            FocusVisualPolicy::Auto | FocusVisualPolicy::Never => 0,
+                            FocusVisualPolicy::Always => 1,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(SETTINGS_SELECT_FOCUS_POLICY_KEY, desc, |idx| {
+                                let policy = match idx {
+                                    1 => FocusVisualPolicy::Always,
+                                    _ => FocusVisualPolicy::Auto,
+                                };
+                                SettingsEvent::FocusVisualPolicyChanged(policy)
+                            });
+                        });
+                    },
+                );
             },
         );
     });
