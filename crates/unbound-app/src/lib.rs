@@ -1689,12 +1689,30 @@ pub enum AppEvent {
     },
     /// 系统文件拖拽离开窗口且未放下。
     FileHoverCancelled,
-    /// 收到跨程序拖入的多形态标准载荷（含 `Files` / `Text` / `Url`）。
+    /// 收到跨程序拖入的单一权威事件（携带完整 OS 协议上下文与多形态载荷）。
     InboundDragPayload {
-        /// 结构化跨程序拖拽载荷。
+        /// 结构化跨程序拖拽载荷（`files` / `virtual_files` / `image` / `text` / `url`）。
         payload: unbound_platform::PlatformDragPayload,
-        /// `false` 表示悬停进入/更新，`true` 表示释放投递。
+        /// `false` 表示悬停或离开，`true` 表示释放投递（以 `phase` 为权威区分）。
         dropped: bool,
+        /// 当前入站拖放生命周期阶段（悬停 / 投放 / 离开取消）。
+        phase: unbound_platform::InboundDragPhase,
+        /// 相对窗口客户区的逻辑坐标（DPI 缩放后）；无法获取或离开阶段为 `None`。
+        pos: Option<Vec2>,
+        /// 悬停或投放时的实时键盘修饰键状态。
+        modifiers: Modifiers,
+        /// 拖拽源声明的允许效果掩码（Windows `dwOKEffects` / Wayland `source_actions`）。
+        allowed_effects: unbound_platform::DropEffectMask,
+        /// 拖拽源声明的首选默认效果（Windows `CFSTR_PREFERREDDROPEFFECT`）。
+        preferred_effect: Option<unbound_platform::DropEffect>,
+        /// 是否为右键拖拽（在 `DragEnter` / `DragOver` 捕获 `MK_RBUTTON` 并保留至 `Drop`）。
+        is_right_drag: bool,
+        /// 平台层同期与宿主协商出的生效效果。
+        negotiated_effect: unbound_platform::DropEffect,
+        /// 若本次投放包含虚拟文件流，提供异步或有界流式落盘句柄。
+        virtual_file_drop: Option<unbound_platform::VirtualFileDropHandle>,
+        /// 若非异步虚拟文件源超出 `64 MiB` 上限被显式拒收，携带结构化原因。
+        virtual_files_rejected_reason: Option<String>,
     },
     /// 管理员降级模式下 30ms 非侵入式悬停轮询上报的外部拖拽悬停状态。
     ElevatedDragHover {
@@ -17423,23 +17441,29 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
         active_stack: &ShortcutContextStack,
-    ) -> DirtyFlags {
+    ) -> (DirtyFlags, bool) {
         let mut dirty = DirtyFlags::NONE;
+        let mut handled = false;
         for m in matches {
             if let Some(host_dirty) = self.try_dispatch_host_command(&m.action, m.phase) {
                 dirty = dirty.merge(host_dirty);
+                handled = true;
                 continue;
             }
             let target = active_stack
                 .resolve_target_for_context(m.context.as_deref())
                 .or_else(|| self.ctx.focused_raw());
-            dirty = dirty.merge(self.dispatch(AppEvent::Command {
+            let outcome = self.dispatch_outcome(AppEvent::Command {
                 id: m.action,
                 target,
                 phase: m.phase,
-            }));
+            });
+            dirty = dirty.merge(outcome.dirty);
+            if outcome.propagation == Propagation::Stop || outcome.dirty != DirtyFlags::NONE {
+                handled = true;
+            }
         }
-        dirty
+        (dirty, handled)
     }
 
     fn dispatch_shortcut_matches_with_pointer(
@@ -22581,22 +22605,60 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::FileHoverCancelled)
     }
 
-    /// 将跨程序拖入的多形态标准载荷回灌给应用运行时。
+    /// 将跨程序拖入的单一权威事件（含完整 OS 协议上下文）回灌给应用运行时。
+    pub fn notify_inbound_drag_event(
+        &mut self,
+        event: unbound_platform::InboundDragEvent,
+    ) -> DirtyFlags {
+        let dropped = event.is_drop();
+        let hovering = matches!(event.phase, unbound_platform::InboundDragPhase::Hover);
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            if !hovering {
+                self.external_drag_hover_active = false;
+            }
+            return DirtyFlags::NONE;
+        }
+        let mods = Modifiers {
+            shift: event.modifiers.shift,
+            ctrl: event.modifiers.control,
+            alt: event.modifiers.alt,
+            meta: event.modifiers.meta,
+        };
+        self.external_drag_hover_active = hovering;
+        self.current_modifiers = mods;
+        self.ctx.modifiers = mods;
+        let flags = self.dispatch(AppEvent::InboundDragPayload {
+            payload: event.payload,
+            dropped,
+            phase: event.phase,
+            pos: event.pos.map(|(x, y)| Vec2::new(x, y)),
+            modifiers: mods,
+            allowed_effects: event.allowed_effects,
+            preferred_effect: event.preferred_effect,
+            is_right_drag: event.is_right_drag,
+            negotiated_effect: event.negotiated_effect,
+            virtual_file_drop: event.virtual_file_drop,
+            virtual_files_rejected_reason: event.virtual_files_rejected_reason,
+        });
+        self.mark(flags);
+        flags
+    }
+
+    /// 将跨程序拖入的多形态标准载荷回灌给应用运行时（便捷封装）。
     pub fn notify_inbound_drag_payload(
         &mut self,
         payload: unbound_platform::PlatformDragPayload,
         dropped: bool,
     ) -> DirtyFlags {
-        if self.window_content_overlay.blocks_workspace_file_drop() {
-            if dropped {
-                self.external_drag_hover_active = false;
-            }
-            return DirtyFlags::NONE;
-        }
-        self.external_drag_hover_active = !dropped;
-        let flags = self.dispatch(AppEvent::InboundDragPayload { payload, dropped });
-        self.mark(flags);
-        flags
+        self.notify_inbound_drag_event(unbound_platform::InboundDragEvent {
+            phase: if dropped {
+                unbound_platform::InboundDragPhase::Drop
+            } else {
+                unbound_platform::InboundDragPhase::Hover
+            },
+            payload,
+            ..unbound_platform::InboundDragEvent::default()
+        })
     }
 
     /// 将管理员降级模式下 30ms 非侵入式悬停轮询状态回灌给应用运行时。
@@ -30806,6 +30868,67 @@ impl<A: Application> AppRuntime<A> {
                         {
                             widget_consumed = true;
                             clipboard_handled = true;
+                        }
+                        if !clipboard_handled
+                            && self.ctx.event_target.is_none()
+                            && !self.shortcut_engine.bindings().is_empty()
+                            && !self.ctx.ime_preedit_active
+                            && !crate::input_arbiter::InputArbiter::is_l0_widget_command_blocked(
+                                self.ctx.is_text_input_active(),
+                                self.ctx.ime_preedit_active,
+                                *key,
+                                *modifiers,
+                            )
+                        {
+                            let active_stack = self.collect_active_shortcut_context_stack();
+                            let ctx_refs = active_stack.context_names();
+                            let input_chord = InputChord::from(key.chord(*modifiers));
+                            let shortcut_event = ShortcutInputEvent::Press {
+                                chord: input_chord,
+                                position: self.ctx.pointer,
+                                now: self.time,
+                            };
+                            let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
+                            for m in matches {
+                                let w_evt = unbound_widgets::WidgetInputEvent::Command {
+                                    id: m.action,
+                                    phase: m.phase,
+                                };
+                                let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+                                let mut store = self.widget_state.borrow_mut();
+                                let reduce_outcome = widget.reduce_erased(
+                                    target_key,
+                                    rect,
+                                    &w_evt,
+                                    &reduce_ctx,
+                                    &mut store,
+                                );
+                                let pending_copy = Self::take_widget_pending_clipboard_copy(
+                                    widget.as_ref(),
+                                    target_key,
+                                    &mut store,
+                                );
+                                drop(store);
+                                if let Some(copy_text) = pending_copy {
+                                    self.ctx.clipboard_set(&copy_text);
+                                }
+                                if let Some(intent) = reduce_outcome.intent {
+                                    pending_widget_intent =
+                                        Some((target_key, route.active_sub_key, intent));
+                                }
+                                if reduce_outcome.consumed {
+                                    if pending_widget_intent.is_none()
+                                        && self.sync_form_binding(target_key)
+                                    {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                    widget_consumed = true;
+                                    clipboard_handled = true;
+                                    break;
+                                }
+                            }
                         }
                         if !clipboard_handled {
                             let chord = key.chord(*modifiers);

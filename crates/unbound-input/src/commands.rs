@@ -204,6 +204,9 @@ pub struct CommandMeta {
     pub context: Option<String>,
     /// 出厂默认绑定（可为空，表示默认未绑定）。
     pub default_binding: Option<DefaultBinding>,
+    /// 可选的附加出厂默认绑定（如 DevTools 同时支持 `F12` 与 `Ctrl+Shift+I`），仅在未被用户覆写时生效。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_default_bindings: Vec<DefaultBinding>,
     /// 命令来源（内置或宿主）。
     pub source: CommandSource,
 }
@@ -223,6 +226,7 @@ impl CommandMeta {
             keywords: Vec::new(),
             context: None,
             default_binding: None,
+            secondary_default_bindings: Vec::new(),
             source: CommandSource::Host,
         }
     }
@@ -252,6 +256,13 @@ impl CommandMeta {
     #[must_use]
     pub fn with_default_binding(mut self, binding: DefaultBinding) -> Self {
         self.default_binding = Some(binding);
+        self
+    }
+
+    /// 追加一条附加默认绑定（仅在命令未被用户覆写时随主默认绑定一同生效）。
+    #[must_use]
+    pub fn with_secondary_default_binding(mut self, binding: DefaultBinding) -> Self {
+        self.secondary_default_bindings.push(binding);
         self
     }
 }
@@ -701,7 +712,10 @@ impl CommandRegistry {
             )
             .with_source(CommandSource::Builtin)
             .with_keywords(&["devtools", "inspector", "debug"])
-            .with_default_binding(DefaultBinding::press(InputChord::function(12))),
+            .with_default_binding(DefaultBinding::press(InputChord::function(12)))
+            .with_secondary_default_binding(DefaultBinding::press(
+                InputChord::character('i').with_ctrl().with_shift(),
+            )),
             CommandMeta::new(
                 builtin_commands::DEVTOOLS_PICK_NODE,
                 "Toggle Node Picker",
@@ -856,9 +870,21 @@ impl CommandRegistry {
                 engine.bind(ShortcutBinding {
                     sequence: seq,
                     phase: eff.phase,
-                    context: eff.context,
-                    action: eff.command_id,
+                    context: eff.context.clone(),
+                    action: eff.command_id.clone(),
                 });
+            }
+            if !eff.overridden
+                && let Some(meta) = self.get(&eff.command_id)
+            {
+                for extra in &meta.secondary_default_bindings {
+                    engine.bind(ShortcutBinding {
+                        sequence: extra.sequence.clone(),
+                        phase: extra.phase,
+                        context: meta.context.clone(),
+                        action: meta.id.clone(),
+                    });
+                }
             }
         }
         engine

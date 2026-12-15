@@ -53,6 +53,7 @@ pub mod tray;
 #[cfg(windows)]
 pub mod uia_win32;
 pub mod virtual_dnd;
+pub mod virtual_file;
 pub mod wallpaper_watch;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod wayland_backend;
@@ -85,10 +86,16 @@ pub use child_window_host::{
     logical_rect_to_physical, raise_native_popup_topmost, should_yield_parent_message_to_child,
 };
 pub use clipboard::{
-    ClipboardError, ClipboardFileDropEffect, ClipboardProvider, GNOME_COPIED_FILES_MIME,
-    MAX_CLIPBOARD_BYTES, MemoryClipboard, SystemClipboard, decode_gnome_copied_files,
-    encode_gnome_copied_files, is_headless_clipboard_loopback_enabled,
-    set_headless_clipboard_loopback,
+    ClipboardError, ClipboardFileDropEffect, ClipboardPasteCallback, ClipboardPasteCompletedEvent,
+    ClipboardProvider, GNOME_COPIED_FILES_MIME, IMAGE_PNG_MIME, KDE_CUT_SELECTION_MIME,
+    MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_IMAGE_DIMENSION, MemoryClipboard,
+    OPEN_CLIPBOARD_MAX_ATTEMPTS, OPEN_CLIPBOARD_RETRY_BACKOFF, SystemClipboard,
+    build_canonical_cf_hdrop_payload, decode_dib_to_rgba, decode_gnome_copied_files,
+    decode_kde_cut_selection, decode_linux_clipboard_files, decode_png_to_rgba,
+    encode_gnome_copied_files, encode_kde_cut_selection, encode_rgba_to_bottom_up_dib,
+    encode_rgba_to_png, has_win32_extended_path_prefix, is_headless_clipboard_loopback_enabled,
+    normalize_win32_cf_hdrop_path, register_clipboard_paste_completed_callback,
+    set_headless_clipboard_injected_error, set_headless_clipboard_loopback,
 };
 pub use custom_cursor::{
     CustomCursorBitmap, CustomCursorRegistry, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE,
@@ -102,24 +109,33 @@ pub use dialogs::{
     pick_folder_async, pick_folders, pick_folders_async, save_file, save_file_async,
     set_mock_dialog_path, set_mock_dialog_paths, show_native_crash_dialog,
 };
+#[cfg(windows)]
+pub use drag_bridge::create_inbound_ole_drop_target;
 pub use drag_bridge::{
-    CF_DIBV5_FORMAT, CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, CFSTR_FILECONTENTS_FORMAT_NAME,
-    CFSTR_FILEDESCRIPTORW_FORMAT_NAME, ELEVATED_HOVER_POLL_INTERVAL, EXTERNAL_DRAG_PROBE_INTERVAL,
-    ElevatedDropHoverPoller, ElevatedHoverPollGate, ElevatedHoverSample, ElevatedHoverTransition,
-    ExternalDragFeedback, ExternalDropRejectReason, InProcessDragDropResult, InProcessDragRoute,
-    InProcessFileDragSession, InboundDropStrategy, NativePlatformDragProbe,
+    CF_DIB_FORMAT, CF_DIBV5_FORMAT, CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT,
+    CFSTR_FILECONTENTS_FORMAT_NAME, CFSTR_FILEDESCRIPTORW_FORMAT_NAME,
+    CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME, CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
+    CFSTR_PREFERREDDROPEFFECT_FORMAT_NAME, DropEffect, DropEffectMask,
+    ELEVATED_HOVER_POLL_INTERVAL, EXTERNAL_DRAG_PROBE_INTERVAL, ElevatedDropHoverPoller,
+    ElevatedHoverPollGate, ElevatedHoverSample, ElevatedHoverTransition, ExternalDragContext,
+    ExternalDragFeedback, ExternalDropPolicy, ExternalDropRejectReason, InProcessDragDropResult,
+    InProcessDragRoute, InProcessFileDragSession, InboundDragEvent, InboundDragPhase,
+    InboundDropNegotiator, InboundDropStrategy, MK_RBUTTON_BIT, NativePlatformDragProbe,
     PNG_CLIPBOARD_FORMAT_NAME, PlatformDragCategory, PlatformDragInterrupt,
     PlatformDragInterruptAction, PlatformDragPayload, PlatformDragProbe, PlatformImagePayload,
     PlatformVirtualFileDescriptor, ProcessElevationLevel, ProcessIntegrityLevel,
-    UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, VIRTUAL_EXTERNAL_OCCLUDER_HWND,
+    TargetDropCapabilities, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, VIRTUAL_EXTERNAL_OCCLUDER_HWND,
     VIRTUAL_EXTERNAL_OCCLUDER_PID, VirtualExternalDropEvent, VirtualExternalTarget,
     VirtualPlatformDnD, WM_COPYGLOBALDATA, classify_external_drag_feedback,
-    current_process_elevation, current_process_integrity, decode_cf_unicodetext,
-    decode_uniform_resource_locator_w, encode_cf_unicodetext, encode_uniform_resource_locator_w,
-    evaluate_drag_interrupt, extract_url_with_text_fallback, looks_like_url,
-    modifiers_from_ole_key_state, negotiate_ole_effect_mask, physical_client_to_logical,
-    probe_external_drag_feedback, sample_elevated_drag_hover, screen_physical_to_client_logical,
-    select_inbound_drop_strategy, should_dedup_drag_hover, virtual_desktop_hit_to_client_logical,
+    clear_inbound_drop_negotiator, current_process_elevation, current_process_integrity,
+    decode_cf_unicodetext, decode_uniform_resource_locator_w, effective_allowed_drop_effects,
+    encode_cf_unicodetext, encode_uniform_resource_locator_w, evaluate_drag_interrupt,
+    extract_platform_image_from_bytes, extract_url_with_text_fallback, is_any_path_in_temp_dir,
+    is_path_in_temp_dir, is_path_under_dir_lexical, looks_like_url, lookup_inbound_drop_negotiator,
+    modifiers_from_ole_key_state, negotiate_drop_effect, negotiate_ole_effect_mask,
+    physical_client_to_logical, probe_external_drag_feedback, register_inbound_drop_negotiator,
+    sample_elevated_drag_hover, screen_physical_to_client_logical, select_inbound_drop_strategy,
+    should_dedup_drag_hover, virtual_desktop_hit_to_client_logical,
 };
 pub use floating::{
     EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
@@ -269,3 +285,22 @@ pub use overlay_host::{
 };
 
 pub use win32_icon::{SystemIconPixels, extract_system_icon_rgba, system_icons_available};
+
+pub use virtual_file::{
+    BoundedVirtualFileItem, CFSTR_FILECONTENTS_NAME, CFSTR_FILEDESCRIPTORA_NAME,
+    CFSTR_FILEDESCRIPTORW_NAME, DEFAULT_STREAM_CHUNK_BYTES, DEFAULT_SYNC_COPY_MAX_BYTES,
+    FD_ACCESSTIME, FD_ATTRIBUTES, FD_CREATETIME, FD_FILESIZE, FD_PROGRESSUI, FD_UNICODE,
+    FD_WRITESTIME, FILE_ATTRIBUTE_DIRECTORY_FLAG, FILE_ATTRIBUTE_READONLY_FLAG,
+    VirtualFileDescriptor, VirtualFileDropHandle, VirtualFileError, VirtualFileProgress,
+    VirtualFileStreamSession, VirtualFileTransferStatus, ensure_contained_directory,
+    filetime_to_system_time, has_clipboard_virtual_files, parse_file_group_descriptor_a,
+    parse_file_group_descriptor_w, part_path_for, resolve_contained_target_path,
+    sanitize_virtual_relative_path, stream_clipboard_virtual_files, system_time_to_filetime,
+    truncate_hglobal_bytes, write_bounded_virtual_files, write_stream_atomic_part,
+};
+#[cfg(windows)]
+pub use virtual_file::{
+    begin_virtual_file_drop_from_data_object, copy_bounded_virtual_files_sync,
+    extract_descriptors_from_data_object, stream_data_object_on_current_sta,
+    stream_data_object_virtual_files,
+};

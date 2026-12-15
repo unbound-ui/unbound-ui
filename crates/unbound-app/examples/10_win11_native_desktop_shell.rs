@@ -44,6 +44,14 @@ impl Application for Win11ShellApp {
                 state.dropped_files += paths.len();
                 EventOutcome::new(DirtyFlags::PAINT)
             }
+            AppEvent::InboundDragPayload {
+                payload,
+                dropped: true,
+                ..
+            } => {
+                state.dropped_files += payload.files.len() + payload.virtual_files.len();
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
             _ => EventOutcome::new(DirtyFlags::NONE),
         }
     }

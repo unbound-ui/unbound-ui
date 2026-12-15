@@ -14,7 +14,9 @@
 //!    `Url` (`UniformResourceLocatorW` / `CF_UNICODETEXT` 回退)，并预留 `Image` 与 `VirtualFiles`
 //!    平台扩展位。
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::ole_drag::{
@@ -28,19 +30,29 @@ use crate::z_order::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
 pub const CF_UNICODETEXT_FORMAT: u16 = 13;
 /// Win32 标准剪贴板格式 `CF_HDROP`（值为 15）。
 pub const CF_HDROP_FORMAT: u16 = 15;
-/// Win32 标准剪贴板格式 `CF_DIBV5`（值为 17，二期图像扩展位）。
+/// Win32 标准剪贴板格式 `CF_DIB`（值为 8）。
+pub const CF_DIB_FORMAT: u16 = 8;
+/// Win32 标准剪贴板格式 `CF_DIBV5`（值为 17，图像扩展位）。
 pub const CF_DIBV5_FORMAT: u16 = 17;
+/// Win32 OLE `grfKeyState` 中的鼠标右键标志位（`MK_RBUTTON = 0x0002`）。
+pub const MK_RBUTTON_BIT: u32 = 0x0002;
 /// Windows 拖拽降级链路所需的未公开消息编号 `WM_COPYGLOBALDATA`（`0x0049`）。
 pub const WM_COPYGLOBALDATA: u32 = 0x0049;
 
 /// Windows 注册剪贴板格式名：宽字符 URL（`UniformResourceLocatorW`）。
 pub const UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME: &str = "UniformResourceLocatorW";
-/// 二期虚拟文件描述符剪贴板格式名（`FileGroupDescriptorW`）。
+/// 虚拟文件描述符剪贴板格式名（`FileGroupDescriptorW`）。
 pub const CFSTR_FILEDESCRIPTORW_FORMAT_NAME: &str = "FileGroupDescriptorW";
-/// 二期虚拟文件内容流剪贴板格式名（`FileContents`）。
+/// 虚拟文件内容流剪贴板格式名（`FileContents`）。
 pub const CFSTR_FILECONTENTS_FORMAT_NAME: &str = "FileContents";
-/// 二期 PNG 位图剪贴板格式名（`PNG`）。
+/// PNG 位图剪贴板格式名（`PNG`）。
 pub const PNG_CLIPBOARD_FORMAT_NAME: &str = "PNG";
+/// Windows Shell 首选拖放效果格式名（`Preferred DropEffect`）。
+pub const CFSTR_PREFERREDDROPEFFECT_FORMAT_NAME: &str = "Preferred DropEffect";
+/// Windows Shell 实际已执行拖放效果格式名（`Performed DropEffect`）。
+pub const CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME: &str = "Performed DropEffect";
+/// Windows Shell 逻辑已执行拖放效果格式名（`Logical Performed DropEffect`）。
+pub const CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME: &str = "Logical Performed DropEffect";
 
 /// 跨程序外拖期间的外部目标与禁止态探测间隔（30ms）。
 pub const EXTERNAL_DRAG_PROBE_INTERVAL: Duration = Duration::from_millis(30);
@@ -117,15 +129,28 @@ pub struct PlatformImagePayload {
     pub bytes: Vec<u8>,
 }
 
-/// 二期扩展位：平台层虚拟文件流描述（预留对接 `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILECONTENTS`）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 平台层虚拟文件流描述（对接 `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILECONTENTS`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlatformVirtualFileDescriptor {
-    /// 虚拟文件建议文件名。
+    /// 经 CVE-2019-0887 安全净化后的虚拟文件相对路径/文件名。
     pub file_name: String,
     /// 可选字节长度。
     pub file_size: Option<u64>,
+    /// 是否为目录条目（含空目录）。
+    pub is_directory: bool,
     /// 可选 MIME 类型。
     pub mime: Option<String>,
+}
+
+impl From<&crate::virtual_file::VirtualFileDescriptor> for PlatformVirtualFileDescriptor {
+    fn from(desc: &crate::virtual_file::VirtualFileDescriptor) -> Self {
+        Self {
+            file_name: desc.relative_path.to_string_lossy().into_owned(),
+            file_size: desc.file_size,
+            is_directory: desc.is_directory,
+            mime: None,
+        }
+    }
 }
 
 /// 平台层统一多形态拖拽载荷。
@@ -1104,6 +1129,583 @@ pub const fn negotiate_ole_effect_mask(
     }
 }
 
+/// 跨平台外部拖放的单一协商结果效果。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DropEffect {
+    /// 拒绝投放（光标显示禁止态）。
+    #[default]
+    None,
+    /// 复制（目标创建副本，不删除源）。
+    Copy,
+    /// 移动（同卷优化移动或源删除）。
+    Move,
+    /// 创建快捷方式/符号链接。
+    Link,
+}
+
+impl DropEffect {
+    /// 转换为 Win32 OLE `DROPEFFECT_*` 位掩码。
+    #[must_use]
+    pub const fn to_win32_mask(self) -> u32 {
+        match self {
+            Self::None => DROPEFFECT_NONE_MASK,
+            Self::Copy => DROPEFFECT_COPY_MASK,
+            Self::Move => DROPEFFECT_MOVE_MASK,
+            Self::Link => DROPEFFECT_LINK_MASK,
+        }
+    }
+
+    /// 从 Win32 OLE `DROPEFFECT_*` 单一位解析 [`DropEffect`]（多位置位时按 `Copy > Move > Link` 解析）。
+    #[must_use]
+    pub const fn from_win32_mask(mask: u32) -> Option<Self> {
+        if (mask & DROPEFFECT_COPY_MASK) != 0 {
+            Some(Self::Copy)
+        } else if (mask & DROPEFFECT_MOVE_MASK) != 0 {
+            Some(Self::Move)
+        } else if (mask & DROPEFFECT_LINK_MASK) != 0 {
+            Some(Self::Link)
+        } else {
+            None
+        }
+    }
+
+    /// 转换为对应的单位 [`DropEffectMask`]。
+    #[must_use]
+    pub const fn to_mask(self) -> DropEffectMask {
+        match self {
+            Self::None => DropEffectMask::NONE,
+            Self::Copy => DropEffectMask::COPY,
+            Self::Move => DropEffectMask::MOVE,
+            Self::Link => DropEffectMask::LINK,
+        }
+    }
+}
+
+/// 跨平台拖放允许效果位掩码（对应 Windows `dwOKEffects` / Wayland `source_actions` / macOS mask）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DropEffectMask(u8);
+
+impl DropEffectMask {
+    /// 空掩码（禁止任何投放动作）。
+    pub const NONE: Self = Self(0);
+    /// 允许复制（`DROPEFFECT_COPY`）。
+    pub const COPY: Self = Self(1 << 0);
+    /// 允许移动（`DROPEFFECT_MOVE`）。
+    pub const MOVE: Self = Self(1 << 1);
+    /// 允许链接/快捷方式（`DROPEFFECT_LINK`）。
+    pub const LINK: Self = Self(1 << 2);
+    /// 源请求询问用户（Wayland `ask` / Windows 右键拖拽 / XDND `ask`）。
+    pub const ASK: Self = Self(1 << 3);
+    /// 标准三动作全集（`COPY | MOVE | LINK`）。
+    pub const ALL: Self = Self((1 << 0) | (1 << 1) | (1 << 2));
+
+    /// 按位截断构造掩码。
+    #[must_use]
+    pub const fn from_bits_truncate(bits: u8) -> Self {
+        Self(bits & 0x0F)
+    }
+
+    /// 返回底层位表示。
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// 掩码是否为空。
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// 当前掩码是否完整包含 `other` 中的所有置位。
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// 当前掩码是否允许指定 [`DropEffect`]。
+    #[must_use]
+    pub const fn contains_effect(self, effect: DropEffect) -> bool {
+        match effect {
+            DropEffect::None => false,
+            DropEffect::Copy => self.contains(Self::COPY),
+            DropEffect::Move => self.contains(Self::MOVE),
+            DropEffect::Link => self.contains(Self::LINK),
+        }
+    }
+
+    /// 计算与 `other` 的按位交集。
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// 计算与 `other` 的按位并集。
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// 从 Win32 `dwOKEffects` 构造 [`DropEffectMask`]（自动剥离非标准高位）。
+    #[must_use]
+    pub const fn from_win32_mask(mask: u32) -> Self {
+        let mut bits = 0u8;
+        if (mask & DROPEFFECT_COPY_MASK) != 0 {
+            bits |= Self::COPY.0;
+        }
+        if (mask & DROPEFFECT_MOVE_MASK) != 0 {
+            bits |= Self::MOVE.0;
+        }
+        if (mask & DROPEFFECT_LINK_MASK) != 0 {
+            bits |= Self::LINK.0;
+        }
+        Self(bits)
+    }
+
+    /// 转换为 Win32 `DROPEFFECT_*` 位掩码。
+    #[must_use]
+    pub const fn to_win32_mask(self) -> u32 {
+        let mut out = DROPEFFECT_NONE_MASK;
+        if self.contains(Self::COPY) {
+            out |= DROPEFFECT_COPY_MASK;
+        }
+        if self.contains(Self::MOVE) {
+            out |= DROPEFFECT_MOVE_MASK;
+        }
+        if self.contains(Self::LINK) {
+            out |= DROPEFFECT_LINK_MASK;
+        }
+        out
+    }
+
+    /// 若标准三动作位中仅置位单一动作，则返回该 [`DropEffect`]；否则返回 `None`。
+    #[must_use]
+    pub const fn only_effect(self) -> Option<DropEffect> {
+        let core = self.0 & Self::ALL.0;
+        match core {
+            0b001 => Some(DropEffect::Copy),
+            0b010 => Some(DropEffect::Move),
+            0b100 => Some(DropEffect::Link),
+            _ => None,
+        }
+    }
+}
+
+impl core::ops::BitOr for DropEffectMask {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl core::ops::BitOrAssign for DropEffectMask {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl core::ops::BitAnd for DropEffectMask {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        self.intersection(rhs)
+    }
+}
+
+impl core::ops::BitAndAssign for DropEffectMask {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
+/// 跨进程外部拖入无修饰键时的默认动作策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExternalDropPolicy {
+    /// 跟随系统原生规则（同卷移动、跨卷复制，保留 `%TEMP%` 通用安全护栏）。
+    #[default]
+    FollowSystem,
+    /// 跨进程外部拖入无修饰键时一律默认复制（按住 `Shift` 显式移动）。
+    AlwaysCopy,
+}
+
+/// 投放目标在当前指针位置的能力声明（零 I/O 纯内存查表结果）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TargetDropCapabilities {
+    /// 目标允许接受的动作集合（如可写目录为 `ALL`，只读/禁放区为 `NONE`）。
+    pub allowed_effects: DropEffectMask,
+    /// 源与目标是否位于同一存储卷（仅当 `COPY | MOVE` 均允许且无偏好时生效）。
+    pub same_volume: bool,
+}
+
+impl Default for TargetDropCapabilities {
+    fn default() -> Self {
+        Self {
+            allowed_effects: DropEffectMask::ALL,
+            same_volume: false,
+        }
+    }
+}
+
+impl TargetDropCapabilities {
+    /// 禁止投放目标（如只读视图或非落点 Chrome 区域）。
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            allowed_effects: DropEffectMask::NONE,
+            same_volume: false,
+        }
+    }
+
+    /// 仅支持复制的投放目标。
+    #[must_use]
+    pub const fn copy_only() -> Self {
+        Self {
+            allowed_effects: DropEffectMask::COPY,
+            same_volume: false,
+        }
+    }
+
+    /// 可写目录投放目标（支持 `COPY | MOVE | LINK`，并指定是否同卷）。
+    #[must_use]
+    pub const fn writable_folder(same_volume: bool) -> Self {
+        Self {
+            allowed_effects: DropEffectMask::ALL,
+            same_volume,
+        }
+    }
+}
+
+/// 跨平台外部拖放协议上下文（无 OS 句柄依赖，供纯函数 [`negotiate_drop_effect`] 消费）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalDragContext {
+    /// 拖拽源声明的允许效果位掩码（Windows `dwOKEffects` / Wayland `source_actions`）。
+    pub allowed_effects: DropEffectMask,
+    /// 拖拽源声明的首选默认效果（Windows `CFSTR_PREFERREDDROPEFFECT`）。
+    pub preferred_effect: Option<DropEffect>,
+    /// 实时键盘修饰键状态。
+    pub modifiers: Modifiers,
+    /// 是否为右键拖拽（Windows 需在 `DragEnter` / `DragOver` 捕获 `MK_RBUTTON` 并保留至 `Drop`）。
+    pub is_right_drag: bool,
+    /// 载荷是否为虚拟文件（`CFSTR_FILEDESCRIPTORW` 且无本地 `CF_HDROP` 路径）。
+    pub is_virtual_files: bool,
+    /// 源文件路径是否位于系统临时目录（`%TEMP%` 通用安全护栏）。
+    pub is_from_temp_dir: bool,
+}
+
+/// 计算源允许掩码与目标能力的有效交集（虚拟文件强制收敛为仅 `COPY`）。
+///
+/// 供右键拖拽扩展菜单裁剪可用动作，以及 [`negotiate_drop_effect`] 前置交集复用。
+#[must_use]
+pub const fn effective_allowed_drop_effects(
+    ctx: &ExternalDragContext,
+    target_caps: TargetDropCapabilities,
+) -> DropEffectMask {
+    let mut allowed = ctx
+        .allowed_effects
+        .intersection(target_caps.allowed_effects)
+        .intersection(DropEffectMask::ALL);
+    if ctx.is_virtual_files {
+        allowed = allowed.intersection(DropEffectMask::COPY);
+    }
+    allowed
+}
+
+/// 在无修饰键（或右键悬停预览）时根据精确 Windows Shell 优先级计算默认 [`DropEffect`]。
+#[must_use]
+const fn default_drop_effect_from_allowed(
+    effective_allowed: DropEffectMask,
+    ctx: &ExternalDragContext,
+    target_caps: TargetDropCapabilities,
+    policy: ExternalDropPolicy,
+) -> DropEffect {
+    if let Some(single) = effective_allowed.only_effect() {
+        return single;
+    }
+    if let Some(preferred) = ctx.preferred_effect {
+        if effective_allowed.contains_effect(preferred) {
+            return preferred;
+        }
+    }
+    if ctx.is_from_temp_dir && effective_allowed.contains_effect(DropEffect::Copy) {
+        return DropEffect::Copy;
+    }
+    match policy {
+        ExternalDropPolicy::AlwaysCopy => {
+            if effective_allowed.contains_effect(DropEffect::Copy) {
+                return DropEffect::Copy;
+            }
+        }
+        ExternalDropPolicy::FollowSystem => {
+            if target_caps.same_volume && effective_allowed.contains_effect(DropEffect::Move) {
+                return DropEffect::Move;
+            }
+            if effective_allowed.contains_effect(DropEffect::Copy) {
+                return DropEffect::Copy;
+            }
+        }
+    }
+    if effective_allowed.contains_effect(DropEffect::Copy) {
+        DropEffect::Copy
+    } else if effective_allowed.contains_effect(DropEffect::Move) {
+        DropEffect::Move
+    } else if effective_allowed.contains_effect(DropEffect::Link) {
+        DropEffect::Link
+    } else {
+        DropEffect::None
+    }
+}
+
+/// 纯 Rust 跨平台外部拖放效果协商引擎（严格遵循 Windows Shell 协议优先级）。
+///
+/// 优先级顺序：
+/// 1. **能力交集硬前置**：`effective_allowed = ctx.allowed_effects & target_caps.allowed_effects`
+///    （虚拟文件进一步 `& DropEffectMask::COPY`）；为空时返回 [`DropEffect::None`]；
+/// 2. **右键拖拽**：只要 `effective_allowed` 非空即返回有效预览指示效果（绝不返回 `None`），
+///    实际动作集合由 [`effective_allowed_drop_effects`] 交由右键菜单裁剪；
+/// 3. **显式修饰键**：`Alt` 或 `Ctrl+Shift` → `Link`，`Ctrl` → `Copy`，`Shift` → `Move`；
+///    若请求效果不在 `effective_allowed` 内，**严格返回 [`DropEffect::None`]**（绝不在仅复制源上静默降级）；
+/// 4. **无修饰键默认**：单效果位直接命中 → 源 `preferred_effect` → `%TEMP%` 通用护栏降级 `Copy` →
+///    [`ExternalDropPolicy::AlwaysCopy`] 降级 `Copy` → [`ExternalDropPolicy::FollowSystem`]
+///    按同卷 `Move` / 跨卷 `Copy` 回落。
+#[must_use]
+pub const fn negotiate_drop_effect(
+    ctx: &ExternalDragContext,
+    target_caps: TargetDropCapabilities,
+    policy: ExternalDropPolicy,
+) -> DropEffect {
+    let effective_allowed = effective_allowed_drop_effects(ctx, target_caps);
+    if effective_allowed.is_empty() {
+        return DropEffect::None;
+    }
+
+    if ctx.is_right_drag {
+        return default_drop_effect_from_allowed(effective_allowed, ctx, target_caps, policy);
+    }
+
+    let requested = if ctx.modifiers.alt || (ctx.modifiers.control && ctx.modifiers.shift) {
+        Some(DropEffect::Link)
+    } else if ctx.modifiers.control {
+        Some(DropEffect::Copy)
+    } else if ctx.modifiers.shift {
+        Some(DropEffect::Move)
+    } else {
+        None
+    };
+
+    if let Some(req) = requested {
+        return if effective_allowed.contains_effect(req) {
+            req
+        } else {
+            DropEffect::None
+        };
+    }
+
+    default_drop_effect_from_allowed(effective_allowed, ctx, target_caps, policy)
+}
+
+/// 零 I/O 词法路径标准化辅助（统一 `/`、剥离尾部 `/` 与 Windows 扩展前缀，供 `%TEMP%` 护栏使用）。
+fn normalize_lexical_path_for_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(&raw);
+    let mut normalized = stripped.replace('\\', "/");
+    while normalized.len() > 1 && normalized.ends_with('/') {
+        normalized.pop();
+    }
+    #[cfg(windows)]
+    {
+        normalized.make_ascii_lowercase();
+    }
+    normalized
+}
+
+/// 判断给定路径是否位于指定临时目录前缀下（纯词法零 I/O，按路径边界匹配避免前缀误伤）。
+#[must_use]
+pub fn is_path_under_dir_lexical(path: &Path, dir: &Path) -> bool {
+    let norm_path = normalize_lexical_path_for_prefix(path);
+    let norm_dir = normalize_lexical_path_for_prefix(dir);
+    if norm_dir.is_empty() || norm_path.is_empty() {
+        return false;
+    }
+    if norm_path == norm_dir {
+        return true;
+    }
+    if let Some(rest) = norm_path.strip_prefix(&norm_dir) {
+        return norm_dir == "/" || rest.starts_with('/');
+    }
+    false
+}
+
+/// 零 I/O 判断路径是否位于当前系统临时目录（`std::env::temp_dir()` 或 `TEMP`/`TMP`）。
+#[must_use]
+pub fn is_path_in_temp_dir(path: &Path) -> bool {
+    let sys_temp = std::env::temp_dir();
+    if is_path_under_dir_lexical(path, &sys_temp) {
+        return true;
+    }
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        if let Some(val) = std::env::var_os(key) {
+            let dir = PathBuf::from(val);
+            if !dir.as_os_str().is_empty() && is_path_under_dir_lexical(path, &dir) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 零 I/O 判断文件路径集合中是否存在位于系统临时目录的条目。
+#[must_use]
+pub fn is_any_path_in_temp_dir(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| is_path_in_temp_dir(p))
+}
+
+/// 按 `"PNG"` → `CF_DIBV5` → `CF_DIB` 优先级将原始字节解码为统一 [`PlatformImagePayload`]。
+#[must_use]
+pub fn extract_platform_image_from_bytes(
+    png_bytes: Option<&[u8]>,
+    dibv5_bytes: Option<&[u8]>,
+    dib_bytes: Option<&[u8]>,
+) -> Option<PlatformImagePayload> {
+    if let Some(raw_png) = png_bytes
+        && let Ok((width, height, _)) = crate::clipboard::decode_png_to_rgba(raw_png)
+    {
+        return Some(PlatformImagePayload {
+            width,
+            height,
+            mime: crate::clipboard::IMAGE_PNG_MIME.to_string(),
+            bytes: raw_png.to_vec(),
+        });
+    }
+    for raw_dib in [dibv5_bytes, dib_bytes].into_iter().flatten() {
+        if let Ok((width, height, rgba)) = crate::clipboard::decode_dib_to_rgba(raw_dib)
+            && let Ok(encoded_png) = crate::clipboard::encode_rgba_to_png(width, height, &rgba)
+        {
+            return Some(PlatformImagePayload {
+                width,
+                height,
+                mime: crate::clipboard::IMAGE_PNG_MIME.to_string(),
+                bytes: encoded_png,
+            });
+        }
+    }
+    None
+}
+
+/// 跨程序入站拖放生命周期阶段。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InboundDragPhase {
+    /// 外部载荷正在窗口上方悬停或移动（`DragEnter` / `DragOver`）。
+    #[default]
+    Hover,
+    /// 外部载荷已释放投递（`Drop` / `WM_DROPFILES`）。
+    Drop,
+    /// 外部载荷已离开窗口且未投递（`DragLeave`）。
+    Leave,
+}
+
+/// 单一权威跨程序入站拖放事件（完整携带 OS 协议上下文与多形态载荷）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InboundDragEvent {
+    /// 当前入站拖放阶段（悬停 / 投放 / 离开）。
+    pub phase: InboundDragPhase,
+    /// 相对窗口客户区的逻辑坐标（DPI 缩放后）；无法获取或离开阶段为 `None`。
+    pub pos: Option<(f32, f32)>,
+    /// 悬停或投放时的实时键盘修饰键状态。
+    pub modifiers: Modifiers,
+    /// 拖拽源声明的允许效果掩码（Windows `dwOKEffects` / Wayland `source_actions`）。
+    pub allowed_effects: DropEffectMask,
+    /// 拖拽源声明的首选默认效果（Windows `CFSTR_PREFERREDDROPEFFECT`）。
+    pub preferred_effect: Option<DropEffect>,
+    /// 是否为右键拖拽（在 `DragEnter` / `DragOver` 捕获 `MK_RBUTTON` 并保留至 `Drop`）。
+    pub is_right_drag: bool,
+    /// 平台层同期与宿主协商出的最终生效效果。
+    pub negotiated_effect: DropEffect,
+    /// 统一多形态拖拽载荷（`files` / `virtual_files` / `image` / `text` / `url`）。
+    pub payload: PlatformDragPayload,
+    /// 若本次 `Drop` 涉及虚拟文件流，提供异步/有界流式落盘句柄。
+    pub virtual_file_drop: Option<crate::virtual_file::VirtualFileDropHandle>,
+    /// 若非异步虚拟文件源超出 `64 MiB` 上限或路径不安全被显式拒收，携带结构化原因。
+    pub virtual_files_rejected_reason: Option<String>,
+}
+
+impl InboundDragEvent {
+    /// 构造离开取消事件（`InboundDragPhase::Leave`）。
+    #[must_use]
+    pub fn leave() -> Self {
+        Self {
+            phase: InboundDragPhase::Leave,
+            ..Self::default()
+        }
+    }
+
+    /// 兼容辅助：是否为投放事件（`phase == InboundDragPhase::Drop`）。
+    #[must_use]
+    pub const fn is_drop(&self) -> bool {
+        matches!(self.phase, InboundDragPhase::Drop)
+    }
+
+    /// 构造基于已有 [`InboundDragEvent`] 协议字段的 [`ExternalDragContext`]。
+    #[must_use]
+    pub fn to_external_drag_context(&self) -> ExternalDragContext {
+        ExternalDragContext {
+            allowed_effects: self.allowed_effects,
+            preferred_effect: self.preferred_effect,
+            modifiers: self.modifiers,
+            is_right_drag: self.is_right_drag,
+            is_virtual_files: self.payload.files.is_empty()
+                && !self.payload.virtual_files.is_empty(),
+            is_from_temp_dir: is_any_path_in_temp_dir(&self.payload.files),
+        }
+    }
+}
+
+/// O(1) 零 I/O 同步外部拖放效果协商回调签名。
+///
+/// 在 Win32 `IDropTarget::{DragEnter, DragOver, Drop}` 内同步调用，必须基于纯内存命中缓存与
+/// 卷/属性缓存即时返回生效 [`DropEffect`]，严禁执行任何同步磁盘或网络 I/O。
+pub type InboundDropNegotiator = Arc<
+    dyn Fn(Option<(f32, f32)>, &ExternalDragContext, &PlatformDragPayload) -> DropEffect
+        + Send
+        + Sync,
+>;
+
+fn inbound_drop_negotiators() -> &'static Mutex<HashMap<isize, InboundDropNegotiator>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<isize, InboundDropNegotiator>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 为指定原生窗口句柄注册或移除 O(1) 零 I/O 同步外部拖放效果协商回调。
+pub fn register_inbound_drop_negotiator(hwnd: isize, negotiator: Option<InboundDropNegotiator>) {
+    if let Ok(mut map) = inbound_drop_negotiators().lock() {
+        match negotiator {
+            Some(cb) => {
+                map.insert(hwnd, cb);
+            }
+            None => {
+                map.remove(&hwnd);
+            }
+        }
+    }
+}
+
+/// 查询指定原生窗口句柄已注册的同步外部拖放效果协商回调。
+#[must_use]
+pub fn lookup_inbound_drop_negotiator(hwnd: isize) -> Option<InboundDropNegotiator> {
+    inbound_drop_negotiators()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&hwnd).cloned())
+}
+
+/// 清理指定窗口句柄的同步效果协商回调（窗口销毁时调用）。
+pub fn clear_inbound_drop_negotiator(hwnd: isize) {
+    register_inbound_drop_negotiator(hwnd, None);
+}
+
 /// 单次拖拽悬停采样的逻辑坐标与修饰键快照，用于 `DragOver` 节流去重。
 pub type DragHoverSnapshot = (Option<(f32, f32)>, crate::window::Modifiers);
 
@@ -1124,25 +1726,35 @@ pub fn should_dedup_drag_hover(
     }
 }
 
-/// 窗口级跨程序拖入事件回调接口（供 Win32 OLE `IDropTarget` 回传事件到 `WindowUserData`）。
+/// 窗口级跨程序拖入事件回调接口（供 Win32 OLE `IDropTarget` 同步协商与回传单一权威事件）。
 #[cfg(windows)]
 pub(crate) trait InboundDropSink: 'static {
-    /// 外部载荷悬停进入或移动时回调（携带客户区逻辑坐标与修饰键）。
-    fn on_hover(
+    /// O(1) 零 I/O 同步协商当前悬停或投放位置的生效 [`DropEffect`]，用于精确回写 `*pdwEffect`。
+    fn negotiate(
         &self,
-        payload: PlatformDragPayload,
         pos: Option<(f32, f32)>,
-        modifiers: crate::window::Modifiers,
-    );
+        ctx: &ExternalDragContext,
+        payload: &PlatformDragPayload,
+    ) -> DropEffect;
+    /// 外部载荷悬停进入或移动时回调（单一权威 [`InboundDragEvent`]）。
+    fn on_hover(&self, event: InboundDragEvent);
     /// 外部载荷离开窗口时回调。
     fn on_leave(&self);
-    /// 外部载荷释放投递时回调（携带客户区逻辑坐标与修饰键）。
-    fn on_drop(
-        &self,
-        payload: PlatformDragPayload,
-        pos: Option<(f32, f32)>,
-        modifiers: crate::window::Modifiers,
-    );
+    /// 外部载荷释放投递时回调（单一权威 [`InboundDragEvent`]）。
+    fn on_drop(&self, event: InboundDragEvent);
+}
+
+/// 构造原生 Win32 OLE `IDropTarget` COM 对象（供窗口桥接与 Windows STA COM 集成测试直接驱动）。
+#[cfg(windows)]
+pub fn create_inbound_ole_drop_target<F>(
+    hwnd: isize,
+    negotiator: Option<InboundDropNegotiator>,
+    on_event: F,
+) -> ::windows::Win32::System::Ole::IDropTarget
+where
+    F: Fn(InboundDragEvent) + 'static,
+{
+    win32::create_inbound_ole_drop_target(hwnd, negotiator, on_event)
 }
 
 /// 窗口已安装的跨程序拖入桥接句柄。
@@ -1170,14 +1782,19 @@ pub(crate) fn revoke_inbound_drop_bridge(hwnd: isize, registration: InboundDropR
 #[cfg(windows)]
 mod win32 {
     use core::ffi::c_void;
-    use std::cell::RefCell;
+    use core::mem::ManuallyDrop;
+    use std::cell::{Cell, RefCell};
 
-    use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, POINTL};
+    use ::windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND, POINT, POINTL};
     use ::windows::Win32::Graphics::Gdi::ScreenToClient;
-    use ::windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
+    use ::windows::Win32::System::Com::{
+        DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    };
     use ::windows::Win32::System::DataExchange::RegisterClipboardFormatW;
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-    use ::windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use ::windows::Win32::System::Memory::{
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    };
     use ::windows::Win32::System::Ole::{
         DROPEFFECT, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
         RevokeDragDrop,
@@ -1194,14 +1811,23 @@ mod win32 {
     use ::windows::core::{BOOL, PCWSTR, Ref, implement, s, w};
 
     use super::{
-        CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, ExternalDragFeedback, InboundDropRegistration,
-        InboundDropSink, InboundDropStrategy, PlatformDragPayload, ProcessElevationLevel,
-        ProcessIntegrityLevel, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
-        classify_external_drag_feedback, decode_cf_unicodetext, extract_url_with_text_fallback,
-        modifiers_from_ole_key_state, negotiate_ole_effect_mask, physical_client_to_logical,
+        CF_DIB_FORMAT, CF_DIBV5_FORMAT, CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT,
+        CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME, CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
+        CFSTR_PREFERREDDROPEFFECT_FORMAT_NAME, DropEffect, DropEffectMask, ExternalDragContext,
+        ExternalDragFeedback, ExternalDropPolicy, InboundDragEvent, InboundDragPhase,
+        InboundDropNegotiator, InboundDropRegistration, InboundDropSink, InboundDropStrategy,
+        MK_RBUTTON_BIT, PNG_CLIPBOARD_FORMAT_NAME, PlatformDragPayload,
+        PlatformVirtualFileDescriptor, ProcessElevationLevel, ProcessIntegrityLevel,
+        TargetDropCapabilities, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
+        classify_external_drag_feedback, clear_inbound_drop_negotiator, decode_cf_unicodetext,
+        extract_platform_image_from_bytes, extract_url_with_text_fallback, is_any_path_in_temp_dir,
+        modifiers_from_ole_key_state, negotiate_drop_effect, physical_client_to_logical,
         select_inbound_drop_strategy, should_dedup_drag_hover,
     };
     use crate::ole_drag::parse_cf_hdrop_payload;
+    use crate::ole_drag::{
+        DROPEFFECT_COPY_MASK, DROPEFFECT_LINK_MASK, DROPEFFECT_MOVE_MASK, DROPEFFECT_NONE_MASK,
+    };
     use crate::overlay_host::FileDragEffect;
     use crate::z_order::{ZOrderHitTarget, ZOrderProbeFilter, probe_topmost_window_at_point};
 
@@ -1529,22 +2155,26 @@ mod win32 {
         };
         // SAFETY: 按 COM `IDataObject::GetData` 契约读取后必须通过 `ReleaseStgMedium` 释放介质。
         let mut medium = unsafe { data_obj.GetData(&fmt) }.ok()?;
-        let result = unsafe {
-            let hglobal = medium.u.hGlobal;
-            let size = GlobalSize(hglobal);
-            if size == 0 {
-                None
-            } else {
-                let ptr = GlobalLock(hglobal).cast::<u8>();
-                if ptr.is_null() {
+        let result = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            unsafe {
+                let hglobal = medium.u.hGlobal;
+                let size = GlobalSize(hglobal);
+                if size == 0 {
                     None
                 } else {
-                    let slice = core::slice::from_raw_parts(ptr, size);
-                    let owned = slice.to_vec();
-                    let _ = GlobalUnlock(hglobal);
-                    Some(owned)
+                    let ptr = GlobalLock(hglobal).cast::<u8>();
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        let slice = core::slice::from_raw_parts(ptr, size);
+                        let owned = slice.to_vec();
+                        let _ = GlobalUnlock(hglobal);
+                        Some(owned)
+                    }
                 }
             }
+        } else {
+            None
         };
         unsafe {
             ReleaseStgMedium(&mut medium);
@@ -1552,25 +2182,126 @@ mod win32 {
         result
     }
 
-    fn register_url_w_format() -> u16 {
-        let wide: Vec<u16> = UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME
-            .encode_utf16()
-            .chain(core::iter::once(0))
-            .collect();
+    fn register_clipboard_format(name: &str) -> u16 {
+        let wide: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
         // SAFETY: `wide` 以 NUL 终止且在调用期间有效。
         unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) as u16 }
+    }
+
+    fn read_preferred_drop_effect(data_obj: &IDataObject) -> Option<DropEffect> {
+        let cf = register_clipboard_format(CFSTR_PREFERREDDROPEFFECT_FORMAT_NAME);
+        if cf == 0 {
+            return None;
+        }
+        let bytes = read_hglobal_bytes(data_obj, cf)?;
+        if bytes.len() < 4 {
+            return None;
+        }
+        let mask = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        DropEffect::from_win32_mask(mask)
+    }
+
+    fn write_dword_format_to_data_object(data_obj: &IDataObject, format_name: &str, value: u32) {
+        let cf = register_clipboard_format(format_name);
+        if cf == 0 {
+            return;
+        }
+        // SAFETY: 分配 4 字节可移动全局内存写入 DWORD，若 `SetData` 失败则释放介质避免泄漏。
+        unsafe {
+            let Ok(hglobal) = GlobalAlloc(GMEM_MOVEABLE, 4) else {
+                return;
+            };
+            let ptr = GlobalLock(hglobal).cast::<u8>();
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hglobal));
+                return;
+            }
+            core::ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), ptr, 4);
+            let _ = GlobalUnlock(hglobal);
+
+            let fmt = FORMATETC {
+                cfFormat: cf,
+                ptd: core::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            let mut medium = STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: hglobal },
+                pUnkForRelease: ManuallyDrop::new(None),
+            };
+            if data_obj.SetData(&fmt, &medium, true).is_err() {
+                ReleaseStgMedium(&mut medium);
+            }
+        }
+    }
+
+    /// 按 Microsoft Learn Shell 协议向源 `IDataObject` 回写执行结果，彻底防止优化移动双删。
+    fn write_drop_effect_feedback_to_data_object(data_obj: &IDataObject, effect: DropEffect) {
+        match effect {
+            DropEffect::Move => {
+                // 优化移动协议：目标直接移动磁盘文件，回写 Performed = NONE + LogicalPerformed = MOVE。
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_NONE_MASK,
+                );
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_MOVE_MASK,
+                );
+            }
+            DropEffect::Copy => {
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_COPY_MASK,
+                );
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_COPY_MASK,
+                );
+            }
+            DropEffect::Link => {
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_PERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_LINK_MASK,
+                );
+                write_dword_format_to_data_object(
+                    data_obj,
+                    CFSTR_LOGICALPERFORMEDDROPEFFECT_FORMAT_NAME,
+                    DROPEFFECT_LINK_MASK,
+                );
+            }
+            DropEffect::None => {}
+        }
     }
 
     fn extract_payload_from_data_object(data_obj: &IDataObject) -> PlatformDragPayload {
         let mut payload = PlatformDragPayload::default();
 
-        if let Some(hdrop_bytes) = read_hglobal_bytes(data_obj, CF_HDROP_FORMAT) {
-            if let Ok(paths) = parse_cf_hdrop_payload(&hdrop_bytes) {
-                payload.files = paths;
-            }
+        if let Some(hdrop_bytes) = read_hglobal_bytes(data_obj, CF_HDROP_FORMAT)
+            && let Ok(paths) = parse_cf_hdrop_payload(&hdrop_bytes)
+        {
+            payload.files = paths;
         }
 
-        let url_fmt = register_url_w_format();
+        // 仅当无本地 CF_HDROP 路径时提取轻量虚拟文件描述符（零 CFSTR_FILECONTENTS 请求，绝不触发延迟渲染）。
+        if payload.files.is_empty()
+            && let Ok(descriptors) =
+                crate::virtual_file::extract_descriptors_from_data_object(data_obj)
+        {
+            payload.virtual_files = descriptors
+                .iter()
+                .map(PlatformVirtualFileDescriptor::from)
+                .collect();
+        }
+
+        let url_fmt = register_clipboard_format(UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME);
         let url_bytes = if url_fmt != 0 {
             read_hglobal_bytes(data_obj, url_fmt)
         } else {
@@ -1578,31 +2309,44 @@ mod win32 {
         };
         let text_bytes = read_hglobal_bytes(data_obj, CF_UNICODETEXT_FORMAT);
 
-        if let Some(ref raw_text) = text_bytes {
-            if let Ok(text) = decode_cf_unicodetext(raw_text) {
-                if !text.is_empty() {
-                    payload.text = Some(text);
-                }
-            }
+        if let Some(ref raw_text) = text_bytes
+            && let Ok(text) = decode_cf_unicodetext(raw_text)
+            && !text.is_empty()
+        {
+            payload.text = Some(text);
         }
         payload.url = extract_url_with_text_fallback(url_bytes.as_deref(), text_bytes.as_deref());
+
+        // 提取入站图像载荷（按 PNG -> CF_DIBV5 -> CF_DIB 优先级）。
+        let png_fmt = register_clipboard_format(PNG_CLIPBOARD_FORMAT_NAME);
+        let png_bytes = if png_fmt != 0 {
+            read_hglobal_bytes(data_obj, png_fmt)
+        } else {
+            None
+        };
+        let dibv5_bytes = if png_bytes.is_none() {
+            read_hglobal_bytes(data_obj, CF_DIBV5_FORMAT)
+        } else {
+            None
+        };
+        let dib_bytes = if png_bytes.is_none() && dibv5_bytes.is_none() {
+            read_hglobal_bytes(data_obj, CF_DIB_FORMAT)
+        } else {
+            None
+        };
+        payload.image = extract_platform_image_from_bytes(
+            png_bytes.as_deref(),
+            dibv5_bytes.as_deref(),
+            dib_bytes.as_deref(),
+        );
 
         payload
     }
 
-    fn negotiate_ole_effect(
-        allowed: DROPEFFECT,
-        key_state: MODIFIERKEYS_FLAGS,
-        has_payload: bool,
-    ) -> DROPEFFECT {
-        DROPEFFECT(negotiate_ole_effect_mask(
-            allowed.0,
-            key_state.0,
-            has_payload,
-        ))
-    }
-
     fn ole_point_to_logical(hwnd: HWND, pt: &POINTL) -> Option<(f32, f32)> {
+        if hwnd.0.is_null() {
+            return Some((pt.x as f32, pt.y as f32));
+        }
         let mut client_pt = POINT { x: pt.x, y: pt.y };
         // SAFETY: `hwnd` 为已注册 `IDropTarget` 的有效窗口句柄，`client_pt` 指向有效栈内存。
         if unsafe { ScreenToClient(hwnd, &mut client_pt) }.as_bool() {
@@ -1626,7 +2370,35 @@ mod win32 {
         hwnd: HWND,
         sink: Box<dyn InboundDropSink>,
         hovering_payload: RefCell<Option<PlatformDragPayload>>,
+        hovering_preferred_effect: Cell<Option<DropEffect>>,
+        hovering_is_right_drag: Cell<bool>,
+        hovering_is_virtual_files: Cell<bool>,
+        hovering_is_from_temp_dir: Cell<bool>,
         last_hover_state: RefCell<Option<super::DragHoverSnapshot>>,
+    }
+
+    impl NativeOleDropTarget {
+        fn new(hwnd: HWND, sink: Box<dyn InboundDropSink>) -> Self {
+            Self {
+                hwnd,
+                sink,
+                hovering_payload: RefCell::new(None),
+                hovering_preferred_effect: Cell::new(None),
+                hovering_is_right_drag: Cell::new(false),
+                hovering_is_virtual_files: Cell::new(false),
+                hovering_is_from_temp_dir: Cell::new(false),
+                last_hover_state: RefCell::new(None),
+            }
+        }
+
+        fn clear_hover_state(&self) {
+            *self.hovering_payload.borrow_mut() = None;
+            self.hovering_preferred_effect.set(None);
+            self.hovering_is_right_drag.set(false);
+            self.hovering_is_virtual_files.set(false);
+            self.hovering_is_from_temp_dir.set(false);
+            *self.last_hover_state.borrow_mut() = None;
+        }
     }
 
     impl IDropTarget_Impl for NativeOleDropTarget_Impl {
@@ -1637,25 +2409,67 @@ mod win32 {
             pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
+            let raw_allowed = if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::DragEnter` 契约读取入口 `dwOKEffects`。
+                unsafe { (*pdweffect).0 }
+            } else {
+                0
+            };
+            let allowed_effects = DropEffectMask::from_win32_mask(raw_allowed);
+            let preferred_effect = pdataobj.as_ref().and_then(read_preferred_drop_effect);
             let payload = pdataobj
                 .as_ref()
                 .map(extract_payload_from_data_object)
                 .unwrap_or_default();
             let has_payload = !payload.is_empty();
-            if has_payload {
+            let is_right_drag = (grfkeystate.0 & MK_RBUTTON_BIT) != 0;
+            let is_virtual_files = payload.files.is_empty() && !payload.virtual_files.is_empty();
+            let is_from_temp_dir = is_any_path_in_temp_dir(&payload.files);
+
+            let negotiated = if has_payload {
                 let pos = ole_point_to_logical(self.hwnd, pt);
                 let modifiers = ole_modifiers(grfkeystate);
+                let ctx = ExternalDragContext {
+                    allowed_effects,
+                    preferred_effect,
+                    modifiers,
+                    is_right_drag,
+                    is_virtual_files,
+                    is_from_temp_dir,
+                };
+                let effect = self.sink.negotiate(pos, &ctx, &payload);
                 *self.hovering_payload.borrow_mut() = Some(payload.clone());
+                self.hovering_preferred_effect.set(preferred_effect);
+                self.hovering_is_right_drag.set(is_right_drag);
+                self.hovering_is_virtual_files.set(is_virtual_files);
+                self.hovering_is_from_temp_dir.set(is_from_temp_dir);
                 *self.last_hover_state.borrow_mut() = Some((pos, modifiers));
-                self.sink.on_hover(payload, pos, modifiers);
+                self.sink.on_hover(InboundDragEvent {
+                    phase: InboundDragPhase::Hover,
+                    pos,
+                    modifiers,
+                    allowed_effects: if is_virtual_files {
+                        allowed_effects & DropEffectMask::COPY
+                    } else {
+                        allowed_effects
+                    },
+                    preferred_effect,
+                    is_right_drag,
+                    negotiated_effect: effect,
+                    payload,
+                    virtual_file_drop: None,
+                    virtual_files_rejected_reason: None,
+                });
+                effect
             } else {
-                *self.hovering_payload.borrow_mut() = None;
-                *self.last_hover_state.borrow_mut() = None;
-            }
+                self.clear_hover_state();
+                DropEffect::None
+            };
+
             if !pdweffect.is_null() {
-                // SAFETY: 按 COM `IDropTarget::DragEnter` 契约读写输出效果指针。
+                // SAFETY: 按 COM `IDropTarget::DragEnter` 契约写回精确协商的 `*pdwEffect`。
                 unsafe {
-                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                    *pdweffect = DROPEFFECT(negotiated.to_win32_mask());
                 }
             }
             Ok(())
@@ -1667,29 +2481,72 @@ mod win32 {
             pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
+            let raw_allowed = if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::DragOver` 契约读取入口 `dwOKEffects`。
+                unsafe { (*pdweffect).0 }
+            } else {
+                0
+            };
+            let allowed_effects = DropEffectMask::from_win32_mask(raw_allowed);
+            if (grfkeystate.0 & MK_RBUTTON_BIT) != 0 {
+                self.hovering_is_right_drag.set(true);
+            }
             let payload_opt = self.hovering_payload.borrow().clone();
-            let has_payload = payload_opt.is_some();
-            if let Some(payload) = payload_opt {
+            let negotiated = if let Some(payload) = payload_opt {
                 let pos = ole_point_to_logical(self.hwnd, pt);
                 let modifiers = ole_modifiers(grfkeystate);
+                let preferred_effect = self.hovering_preferred_effect.get();
+                let is_right_drag = self.hovering_is_right_drag.get();
+                let is_virtual_files = self.hovering_is_virtual_files.get();
+                let is_from_temp_dir = self.hovering_is_from_temp_dir.get();
+                let ctx = ExternalDragContext {
+                    allowed_effects,
+                    preferred_effect,
+                    modifiers,
+                    is_right_drag,
+                    is_virtual_files,
+                    is_from_temp_dir,
+                };
+                // 每次 DragOver 均同步协商并写回 *pdwEffect，确保 OS 光标与目标命中实时同步。
+                let effect = self.sink.negotiate(pos, &ctx, &payload);
                 let last = *self.last_hover_state.borrow();
                 if !should_dedup_drag_hover(last, pos, modifiers) {
                     *self.last_hover_state.borrow_mut() = Some((pos, modifiers));
-                    self.sink.on_hover(payload, pos, modifiers);
+                    self.sink.on_hover(InboundDragEvent {
+                        phase: InboundDragPhase::Hover,
+                        pos,
+                        modifiers,
+                        allowed_effects: if is_virtual_files {
+                            allowed_effects & DropEffectMask::COPY
+                        } else {
+                            allowed_effects
+                        },
+                        preferred_effect,
+                        is_right_drag,
+                        negotiated_effect: effect,
+                        payload,
+                        virtual_file_drop: None,
+                        virtual_files_rejected_reason: None,
+                    });
                 }
-            }
+                effect
+            } else {
+                DropEffect::None
+            };
+
             if !pdweffect.is_null() {
-                // SAFETY: 按 COM `IDropTarget::DragOver` 契约读写输出效果指针。
+                // SAFETY: 按 COM `IDropTarget::DragOver` 契约写回精确协商的 `*pdwEffect`。
                 unsafe {
-                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                    *pdweffect = DROPEFFECT(negotiated.to_win32_mask());
                 }
             }
             Ok(())
         }
 
         fn DragLeave(&self) -> windows_core::Result<()> {
-            *self.last_hover_state.borrow_mut() = None;
-            if self.hovering_payload.borrow_mut().take().is_some() {
+            let had_payload = self.hovering_payload.borrow().is_some();
+            self.clear_hover_state();
+            if had_payload {
                 self.sink.on_leave();
             }
             Ok(())
@@ -1702,28 +2559,160 @@ mod win32 {
             pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
-            *self.last_hover_state.borrow_mut() = None;
-            let cached = self.hovering_payload.borrow_mut().take();
+            let raw_allowed = if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::Drop` 契约读取入口 `dwOKEffects`。
+                unsafe { (*pdweffect).0 }
+            } else {
+                0
+            };
+            let allowed_effects = DropEffectMask::from_win32_mask(raw_allowed);
+            let cached_payload = self.hovering_payload.borrow().clone();
+            let cached_preferred = self.hovering_preferred_effect.get();
+            // `Drop` 时 `grfKeyState` 中的鼠标按键位已清零，必须继承 `DragEnter`/`DragOver` 捕获的 `MK_RBUTTON`。
+            let is_right_drag =
+                self.hovering_is_right_drag.get() || ((grfkeystate.0 & MK_RBUTTON_BIT) != 0);
+            self.clear_hover_state();
+
+            let preferred_effect = pdataobj
+                .as_ref()
+                .and_then(read_preferred_drop_effect)
+                .or(cached_preferred);
             let payload = pdataobj
                 .as_ref()
                 .map(extract_payload_from_data_object)
                 .filter(|p| !p.is_empty())
-                .or(cached)
+                .or(cached_payload)
                 .unwrap_or_default();
             let has_payload = !payload.is_empty();
-            if has_payload {
+            let is_virtual_files = payload.files.is_empty() && !payload.virtual_files.is_empty();
+            let is_from_temp_dir = is_any_path_in_temp_dir(&payload.files);
+
+            let final_effect = if has_payload {
                 let pos = ole_point_to_logical(self.hwnd, pt);
                 let modifiers = ole_modifiers(grfkeystate);
-                self.sink.on_drop(payload, pos, modifiers);
-            }
+                let ctx = ExternalDragContext {
+                    allowed_effects,
+                    preferred_effect,
+                    modifiers,
+                    is_right_drag,
+                    is_virtual_files,
+                    is_from_temp_dir,
+                };
+                let mut effect = self.sink.negotiate(pos, &ctx, &payload);
+                let mut virtual_file_drop = None;
+                let mut virtual_files_rejected_reason = None;
+
+                if is_virtual_files && effect != DropEffect::None {
+                    if let Some(data_obj) = pdataobj.as_ref() {
+                        match crate::virtual_file::begin_virtual_file_drop_from_data_object(
+                            data_obj,
+                            crate::virtual_file::DEFAULT_SYNC_COPY_MAX_BYTES,
+                        ) {
+                            Ok(handle) => {
+                                virtual_file_drop = Some(handle);
+                            }
+                            Err(err) => {
+                                // 非异步源超限（> 64 MiB）或安全校验失败时显式拒收，绝不阻塞 UI。
+                                effect = DropEffect::None;
+                                virtual_files_rejected_reason = Some(err.to_string());
+                            }
+                        }
+                    } else {
+                        effect = DropEffect::None;
+                        virtual_files_rejected_reason =
+                            Some("virtual file drop missing IDataObject".to_string());
+                    }
+                }
+
+                // 非右键菜单延迟决断时，立即向源 IDataObject 回写 Performed / LogicalPerformed 协议防双删。
+                if !is_right_drag && let Some(data_obj) = pdataobj.as_ref() {
+                    write_drop_effect_feedback_to_data_object(data_obj, effect);
+                }
+
+                self.sink.on_drop(InboundDragEvent {
+                    phase: InboundDragPhase::Drop,
+                    pos,
+                    modifiers,
+                    allowed_effects: if is_virtual_files {
+                        allowed_effects & DropEffectMask::COPY
+                    } else {
+                        allowed_effects
+                    },
+                    preferred_effect,
+                    is_right_drag,
+                    negotiated_effect: effect,
+                    payload,
+                    virtual_file_drop,
+                    virtual_files_rejected_reason,
+                });
+                effect
+            } else {
+                DropEffect::None
+            };
+
             if !pdweffect.is_null() {
-                // SAFETY: 按 COM `IDropTarget::Drop` 契约读写输出效果指针。
+                // SAFETY: 按 COM `IDropTarget::Drop` 契约写回最终执行效果 `*pdwEffect`。
                 unsafe {
-                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                    *pdweffect = DROPEFFECT(final_effect.to_win32_mask());
                 }
             }
             Ok(())
         }
+    }
+
+    struct CallbackDropSink<F> {
+        negotiator: Option<InboundDropNegotiator>,
+        on_event: F,
+    }
+
+    impl<F> InboundDropSink for CallbackDropSink<F>
+    where
+        F: Fn(InboundDragEvent) + 'static,
+    {
+        fn negotiate(
+            &self,
+            pos: Option<(f32, f32)>,
+            ctx: &ExternalDragContext,
+            payload: &PlatformDragPayload,
+        ) -> DropEffect {
+            if let Some(neg) = &self.negotiator {
+                neg(pos, ctx, payload)
+            } else {
+                negotiate_drop_effect(
+                    ctx,
+                    TargetDropCapabilities::default(),
+                    ExternalDropPolicy::default(),
+                )
+            }
+        }
+
+        fn on_hover(&self, event: InboundDragEvent) {
+            (self.on_event)(event);
+        }
+
+        fn on_leave(&self) {
+            (self.on_event)(InboundDragEvent::leave());
+        }
+
+        fn on_drop(&self, event: InboundDragEvent) {
+            (self.on_event)(event);
+        }
+    }
+
+    pub(super) fn create_inbound_ole_drop_target<F>(
+        hwnd_raw: isize,
+        negotiator: Option<InboundDropNegotiator>,
+        on_event: F,
+    ) -> IDropTarget
+    where
+        F: Fn(InboundDragEvent) + 'static,
+    {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let sink = CallbackDropSink {
+            negotiator,
+            on_event,
+        };
+        NativeOleDropTarget::new(hwnd, Box::new(sink)).into()
     }
 
     pub(super) fn install_inbound_drop_bridge<S: InboundDropSink>(
@@ -1751,13 +2740,7 @@ mod win32 {
                 }
             }
             InboundDropStrategy::NativeOleDropTarget => {
-                let target: IDropTarget = NativeOleDropTarget {
-                    hwnd,
-                    sink: Box::new(sink),
-                    hovering_payload: RefCell::new(None),
-                    last_hover_state: RefCell::new(None),
-                }
-                .into();
+                let target: IDropTarget = NativeOleDropTarget::new(hwnd, Box::new(sink)).into();
                 // SAFETY: 当前线程已处于 OLE STA 套间，`hwnd` 为有效窗口句柄。
                 let ole_ok = unsafe { RegisterDragDrop(hwnd, &target) }.is_ok();
                 if !ole_ok {
@@ -1778,6 +2761,9 @@ mod win32 {
         hwnd_raw: isize,
         registration: InboundDropRegistration,
     ) {
+        if hwnd_raw != 0 {
+            clear_inbound_drop_negotiator(hwnd_raw);
+        }
         if hwnd_raw == 0 || !registration.ole_registered {
             return;
         }
@@ -2535,5 +3521,209 @@ mod tests {
             negotiate_ole_effect_mask(copy_and_move, MK_CONTROL_BIT | MK_SHIFT_BIT, true),
             DROPEFFECT_MOVE_MASK
         );
+    }
+
+    #[test]
+    fn negotiate_drop_effect_enforces_intersection_and_virtual_file_copy_lock() {
+        let mut ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_drop_effect(
+                &ctx,
+                TargetDropCapabilities::none(),
+                ExternalDropPolicy::FollowSystem,
+            ),
+            DropEffect::None
+        );
+
+        // 虚拟文件强制收敛为仅 COPY，即便源声明 ALL 且同卷亦不可 Move 或 Link。
+        ctx.is_virtual_files = true;
+        let writable_same = TargetDropCapabilities::writable_folder(true);
+        assert_eq!(
+            effective_allowed_drop_effects(&ctx, writable_same),
+            DropEffectMask::COPY
+        );
+        assert_eq!(
+            negotiate_drop_effect(&ctx, writable_same, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+        ctx.modifiers.shift = true;
+        assert_eq!(
+            negotiate_drop_effect(&ctx, writable_same, ExternalDropPolicy::FollowSystem),
+            DropEffect::None
+        );
+    }
+
+    #[test]
+    fn negotiate_drop_effect_copy_link_source_never_moves_and_rejects_shift() {
+        // 典型仅允许 COPY|LINK 源：同卷默认 COPY，按 Shift 严格返回 None。
+        let mut ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::COPY | DropEffectMask::LINK,
+            ..Default::default()
+        };
+        let same_vol = TargetDropCapabilities::writable_folder(true);
+        assert_eq!(
+            negotiate_drop_effect(&ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+
+        ctx.modifiers.shift = true;
+        assert_eq!(
+            negotiate_drop_effect(&ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::None
+        );
+
+        ctx.modifiers.shift = false;
+        ctx.modifiers.alt = true;
+        assert_eq!(
+            negotiate_drop_effect(&ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Link
+        );
+    }
+
+    #[test]
+    fn negotiate_drop_effect_respects_preferred_temp_guardrail_and_policies() {
+        let same_vol = TargetDropCapabilities::writable_folder(true);
+        let cross_vol = TargetDropCapabilities::writable_folder(false);
+
+        // 1. 源 preferred_effect 优先于默认同卷/策略，但受限于 effective_allowed。
+        let pref_ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::ALL,
+            preferred_effect: Some(DropEffect::Copy),
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_drop_effect(&pref_ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+
+        let disallowed_pref = ExternalDragContext {
+            allowed_effects: DropEffectMask::COPY,
+            preferred_effect: Some(DropEffect::Move),
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_drop_effect(&disallowed_pref, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+
+        // 2. %TEMP% 通用安全护栏：同卷无修饰键降级 COPY。
+        let temp_ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::ALL,
+            is_from_temp_dir: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_drop_effect(&temp_ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+
+        // 3. FollowSystem vs AlwaysCopy 策略切换。
+        let normal_ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_drop_effect(&normal_ctx, same_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Move
+        );
+        assert_eq!(
+            negotiate_drop_effect(&normal_ctx, cross_vol, ExternalDropPolicy::FollowSystem),
+            DropEffect::Copy
+        );
+        assert_eq!(
+            negotiate_drop_effect(&normal_ctx, same_vol, ExternalDropPolicy::AlwaysCopy),
+            DropEffect::Copy
+        );
+
+        // 4. AlwaysCopy 下按住 Shift 仍允许显式 Move。
+        let mut shift_ctx = normal_ctx;
+        shift_ctx.modifiers.shift = true;
+        assert_eq!(
+            negotiate_drop_effect(&shift_ctx, same_vol, ExternalDropPolicy::AlwaysCopy),
+            DropEffect::Move
+        );
+    }
+
+    #[test]
+    fn negotiate_drop_effect_right_drag_never_returns_none_when_allowed_non_empty() {
+        let ctx = ExternalDragContext {
+            allowed_effects: DropEffectMask::COPY | DropEffectMask::LINK,
+            is_right_drag: true,
+            modifiers: crate::window::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let target = TargetDropCapabilities::writable_folder(true);
+        let eff = negotiate_drop_effect(&ctx, target, ExternalDropPolicy::FollowSystem);
+        assert_ne!(eff, DropEffect::None);
+        assert_eq!(
+            effective_allowed_drop_effects(&ctx, target),
+            DropEffectMask::COPY | DropEffectMask::LINK
+        );
+    }
+
+    #[test]
+    fn lexical_temp_dir_matching_enforces_path_boundaries() {
+        let base = Path::new("/tmp/sandbox-temp");
+        assert!(is_path_under_dir_lexical(
+            Path::new("/tmp/sandbox-temp/a.txt"),
+            base
+        ));
+        assert!(is_path_under_dir_lexical(
+            Path::new("/tmp/sandbox-temp/sub/b.png"),
+            base
+        ));
+        assert!(!is_path_under_dir_lexical(
+            Path::new("/tmp/sandbox-temp-other/a.txt"),
+            base
+        ));
+    }
+
+    #[test]
+    fn extract_platform_image_prefers_png_and_falls_back_to_dib() {
+        let rgba = vec![255, 0, 0, 128, 0, 255, 0, 255];
+        let png = crate::clipboard::encode_rgba_to_png(2, 1, &rgba).expect("encode png");
+        let dib = crate::clipboard::encode_rgba_to_bottom_up_dib(2, 1, &rgba).expect("encode dib");
+
+        let from_png =
+            extract_platform_image_from_bytes(Some(&png), Some(&dib), None).expect("extract png");
+        assert_eq!(from_png.width, 2);
+        assert_eq!(from_png.height, 1);
+        assert_eq!(from_png.mime, "image/png");
+        assert_eq!(from_png.bytes, png);
+
+        let from_dibv5 = extract_platform_image_from_bytes(None, Some(&dib), None)
+            .expect("extract dibv5 fallback");
+        assert_eq!(from_dibv5.width, 2);
+        assert_eq!(from_dibv5.height, 1);
+        assert_eq!(from_dibv5.mime, "image/png");
+        let (w, h, decoded) =
+            crate::clipboard::decode_png_to_rgba(&from_dibv5.bytes).expect("decode fallback png");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn inbound_drop_negotiator_registry_roundtrip() {
+        let hwnd = 0x55AA_1730isize;
+        assert!(lookup_inbound_drop_negotiator(hwnd).is_none());
+        let neg: InboundDropNegotiator = std::sync::Arc::new(|_, _, _| DropEffect::Link);
+        register_inbound_drop_negotiator(hwnd, Some(neg));
+        let found = lookup_inbound_drop_negotiator(hwnd).expect("registered negotiator");
+        assert_eq!(
+            found(
+                None,
+                &ExternalDragContext::default(),
+                &PlatformDragPayload::default()
+            ),
+            DropEffect::Link
+        );
+        clear_inbound_drop_negotiator(hwnd);
+        assert!(lookup_inbound_drop_negotiator(hwnd).is_none());
     }
 }

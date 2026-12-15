@@ -26,13 +26,13 @@ use unbound_platform::window::{
 };
 use unbound_platform::{
     ExternalDragFeedback, FloatingPlacementStrategy, FloatingWindowCapabilities,
-    FloatingWindowPolicy, FramePacer, MonitorWorkArea, NativePlatformDragProbe, NativeWindow,
-    OutboundDragModalDriver, OutboundDragRequest, OutboundFileDragOutcome, PlatformDragPayload,
-    PlatformDragProbe, PlatformFileDropEvent, PopupHostRegistry, PopupWindowConfig,
-    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, WindowSlot, ZOrderHitTarget,
-    ZOrderProbeFilter, begin_outbound_drag_with_driver, clamp_rect_to_work_area,
-    resolve_floating_placement, screen_physical_to_client_logical, solve_edge_snap,
-    virtual_desktop_hit_to_client_logical,
+    FloatingWindowPolicy, FramePacer, InboundDragEvent, InboundDragPhase, MonitorWorkArea,
+    NativePlatformDragProbe, NativeWindow, OutboundDragModalDriver, OutboundDragRequest,
+    OutboundFileDragOutcome, PlatformDragPayload, PlatformDragProbe, PlatformFileDropEvent,
+    PopupHostRegistry, PopupWindowConfig, RelativeMonitorAnchor, WindowId, WindowRegistry,
+    WindowRole, WindowSlot, ZOrderHitTarget, ZOrderProbeFilter, begin_outbound_drag_with_driver,
+    clamp_rect_to_work_area, resolve_floating_placement, screen_physical_to_client_logical,
+    solve_edge_snap, virtual_desktop_hit_to_client_logical,
 };
 use unbound_theme::ThemeSet;
 use unbound_widgets::context_menu::ContextMenuState;
@@ -6611,20 +6611,27 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         window.request_redraw();
     }
 
-    fn on_inbound_drag_payload(
-        &mut self,
-        window: &NativeWindow,
-        payload: &PlatformDragPayload,
-        dropped: bool,
-    ) {
+    fn on_inbound_drag_payload(&mut self, window: &NativeWindow, event: &InboundDragEvent) {
         let id = WindowId(window.id().0 as u64);
         if !self.drag_arbitrator.allows_file_drop_zone() {
             return;
         }
+        let external = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        match event.phase {
+            InboundDragPhase::Hover => {
+                let _ = self.drag_arbitrator.try_begin(external);
+            }
+            InboundDragPhase::Drop | InboundDragPhase::Leave => {
+                let _ = self.drag_arbitrator.end(external);
+                self.tab_hover_timer.reset();
+                self.active_drag_hud = None;
+            }
+        }
         if let Some(ctx) = self.registry.get_mut(id) {
-            let _ = ctx
-                .runtime
-                .notify_inbound_drag_payload(payload.clone(), dropped);
+            let _ = ctx.runtime.notify_inbound_drag_event(event.clone());
             ctx.pacer.request_immediate(Instant::now());
         }
         window.request_redraw();

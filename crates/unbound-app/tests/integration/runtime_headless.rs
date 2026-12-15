@@ -688,7 +688,9 @@ impl Application for FileDropCoordsApp {
                 pos,
                 modifiers,
             } => state.drops.push((paths, pos, modifiers)),
-            AppEvent::InboundDragPayload { payload, dropped } => {
+            AppEvent::InboundDragPayload {
+                payload, dropped, ..
+            } => {
                 state.payloads.push((payload, dropped));
             }
             AppEvent::ElevatedDragHover {
@@ -755,4 +757,111 @@ fn runtime_and_driver_file_hover_drop_at_forward_coords_and_modifiers() {
         st.elevated_hovers,
         vec![(true, Some(Vec2::new(64.0, 96.0)), (164, 196))]
     );
+}
+
+#[test]
+fn inbound_drag_event_single_track_forwards_full_os_protocol_context() {
+    use unbound_platform::{
+        DropEffect, DropEffectMask, InboundDragEvent, InboundDragPhase, PlatformDragPayload,
+    };
+
+    #[derive(Default)]
+    struct SingleTrackApp;
+
+    type RecordedInboundEvent = (
+        InboundDragPhase,
+        Option<Vec2>,
+        unbound_app::Modifiers,
+        DropEffectMask,
+        Option<DropEffect>,
+        bool,
+        DropEffect,
+        usize,
+    );
+
+    #[derive(Default)]
+    struct SingleTrackState {
+        file_hover_count: usize,
+        file_drop_count: usize,
+        inbound_events: Vec<RecordedInboundEvent>,
+    }
+
+    impl Application for SingleTrackApp {
+        type State = SingleTrackState;
+
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::FileHover { .. } => state.file_hover_count += 1,
+                AppEvent::FileDrop { .. } => state.file_drop_count += 1,
+                AppEvent::InboundDragPayload {
+                    payload,
+                    phase,
+                    pos,
+                    modifiers,
+                    allowed_effects,
+                    preferred_effect,
+                    is_right_drag,
+                    negotiated_effect,
+                    ..
+                } => state.inbound_events.push((
+                    phase,
+                    pos,
+                    modifiers,
+                    allowed_effects,
+                    preferred_effect,
+                    is_right_drag,
+                    negotiated_effect,
+                    payload.files.len(),
+                )),
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _view: &mut unbound_app::ViewBuilder) {}
+    }
+
+    let mut harness = unbound_app::HeadlessTestHarness::new(SingleTrackApp, 800, 600);
+    let _ = harness
+        .runtime_mut()
+        .notify_inbound_drag_event(InboundDragEvent {
+            phase: InboundDragPhase::Drop,
+            pos: Some((320.5, 180.25)),
+            modifiers: unbound_platform::Modifiers {
+                shift: false,
+                control: true,
+                alt: false,
+                meta: false,
+            },
+            allowed_effects: DropEffectMask::COPY | DropEffectMask::LINK,
+            preferred_effect: Some(DropEffect::Copy),
+            is_right_drag: true,
+            negotiated_effect: DropEffect::Copy,
+            payload: PlatformDragPayload::from_files(vec![std::path::PathBuf::from("asset.png")]),
+            virtual_file_drop: None,
+            virtual_files_rejected_reason: None,
+        });
+
+    let st = harness.runtime().state();
+    assert_eq!(st.file_hover_count, 0, "must not double-dispatch FileHover");
+    assert_eq!(st.file_drop_count, 0, "must not double-dispatch FileDrop");
+    assert_eq!(st.inbound_events.len(), 1);
+    let ev = &st.inbound_events[0];
+    assert_eq!(ev.0, InboundDragPhase::Drop);
+    assert_eq!(ev.1, Some(Vec2::new(320.5, 180.25)));
+    assert!(ev.2.ctrl && !ev.2.shift);
+    assert_eq!(ev.3, DropEffectMask::COPY | DropEffectMask::LINK);
+    assert_eq!(ev.4, Some(DropEffect::Copy));
+    assert!(ev.5, "right-drag flag must be preserved");
+    assert_eq!(ev.6, DropEffect::Copy);
+    assert_eq!(ev.7, 1);
 }

@@ -141,6 +141,10 @@ enum X11Command {
     ClipboardWriteFiles {
         uri_list: String,
         gnome_copied_files: String,
+        kde_cut_selection: String,
+    },
+    ClipboardWriteImage {
+        png_bytes: Vec<u8>,
     },
     ThemeChanged {
         dark: bool,
@@ -619,8 +623,13 @@ impl HasDisplayHandle for X11WindowHandle {
 /// X11 剪贴板跨线程桥接实现。
 struct X11ClipboardBridge {
     cached_text: Arc<Mutex<Option<String>>>,
-    cached_files: Arc<Mutex<Vec<std::path::PathBuf>>>,
-    cached_file_effect: Arc<Mutex<Option<crate::clipboard::ClipboardFileDropEffect>>>,
+    cached_files: Arc<
+        Mutex<(
+            Vec<std::path::PathBuf>,
+            Option<crate::clipboard::ClipboardFileDropEffect>,
+        )>,
+    >,
+    cached_image_png: Arc<Mutex<Option<Vec<u8>>>>,
     cmd_tx: Mutex<mpsc::Sender<X11Command>>,
     wake_signal: X11WakeSignal,
 }
@@ -650,11 +659,20 @@ impl WaylandClipboardBackend for X11ClipboardBridge {
     }
 
     fn read_file_paths(&self) -> Option<Vec<std::path::PathBuf>> {
-        self.cached_files.lock().ok().map(|g| g.clone())
+        self.cached_files.lock().ok().map(|g| g.0.clone())
     }
 
     fn read_file_drop_effect(&self) -> Option<crate::clipboard::ClipboardFileDropEffect> {
-        self.cached_file_effect.lock().ok().and_then(|g| *g)
+        self.cached_files.lock().ok().and_then(|g| g.1)
+    }
+
+    fn read_files_with_effect(
+        &self,
+    ) -> Option<(
+        Vec<std::path::PathBuf>,
+        Option<crate::clipboard::ClipboardFileDropEffect>,
+    )> {
+        self.cached_files.lock().ok().map(|g| g.clone())
     }
 
     fn write_file_paths(
@@ -665,16 +683,38 @@ impl WaylandClipboardBackend for X11ClipboardBridge {
         gnome_copied_files: &str,
     ) -> bool {
         if let Ok(mut guard) = self.cached_files.lock() {
-            *guard = paths.to_vec();
-        }
-        if let Ok(mut guard) = self.cached_file_effect.lock() {
-            *guard = Some(effect);
+            *guard = (paths.to_vec(), Some(effect));
         }
         if let Ok(tx) = self.cmd_tx.lock() {
             let ok = tx
                 .send(X11Command::ClipboardWriteFiles {
                     uri_list: uri_list.to_owned(),
                     gnome_copied_files: gnome_copied_files.to_owned(),
+                    kde_cut_selection: crate::clipboard::encode_kde_cut_selection(effect)
+                        .to_owned(),
+                })
+                .is_ok();
+            if ok {
+                self.wake_signal.signal();
+            }
+            ok
+        } else {
+            false
+        }
+    }
+
+    fn read_image_png(&self) -> Option<Vec<u8>> {
+        self.cached_image_png.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn write_image_png(&self, png_bytes: &[u8]) -> bool {
+        if let Ok(mut guard) = self.cached_image_png.lock() {
+            *guard = Some(png_bytes.to_vec());
+        }
+        if let Ok(tx) = self.cmd_tx.lock() {
+            let ok = tx
+                .send(X11Command::ClipboardWriteImage {
+                    png_bytes: png_bytes.to_vec(),
                 })
                 .is_ok();
             if ok {
@@ -858,6 +898,8 @@ struct X11Atoms {
     xdnd_action_copy: Atom,
     uri_list: Atom,
     gnome_copied_files: Atom,
+    kde_cut_selection: Atom,
+    image_png: Atom,
     xdnd_prop: Atom,
 }
 
@@ -902,6 +944,8 @@ impl X11Atoms {
             xdnd_action_copy: intern(b"XdndActionCopy")?,
             uri_list: intern(b"text/uri-list")?,
             gnome_copied_files: intern(b"x-special/gnome-copied-files")?,
+            kde_cut_selection: intern(b"application/x-kde-cutselection")?,
+            image_png: intern(b"image/png")?,
             xdnd_prop: intern(b"UNBOUND_XDND_PROP")?,
         })
     }
@@ -1627,12 +1671,15 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let wake_signal = wake_pipe.signal_handle();
     let (cmd_tx, cmd_rx) = mpsc::channel::<X11Command>();
     let clipboard_cache = Arc::new(Mutex::new(None));
-    let clipboard_files_cache = Arc::new(Mutex::new(Vec::new()));
-    let clipboard_file_effect_cache = Arc::new(Mutex::new(None));
+    let clipboard_files_cache = Arc::new(Mutex::new((Vec::new(), None)));
+    let clipboard_image_cache = Arc::new(Mutex::new(None));
     let mut clipboard_owned_text = String::new();
     let mut clipboard_owned_uri_list = String::new();
     let mut clipboard_owned_gnome_files = String::new();
+    let mut clipboard_owned_kde_cut = String::new();
+    let mut clipboard_owned_image_png: Vec<u8> = Vec::new();
     let mut clipboard_has_files = false;
+    let mut clipboard_has_image = false;
     let mut xdnd_outbound_uri_list = String::new();
     let mut xdnd_outbound_state = crate::linux_dnd::XdndSourceState::default();
     let mut xdnd_outbound_source_xid: X11WindowId = 0;
@@ -1645,7 +1692,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     register_wayland_clipboard(Some(Arc::new(X11ClipboardBridge {
         cached_text: Arc::clone(&clipboard_cache),
         cached_files: clipboard_files_cache,
-        cached_file_effect: clipboard_file_effect_cache,
+        cached_image_png: clipboard_image_cache,
         cmd_tx: Mutex::new(cmd_tx.clone()),
         wake_signal: wake_signal.clone(),
     })));
@@ -2236,6 +2283,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         if ev.selection == atoms.clipboard && clipboard_has_files {
                             supported.push(atoms.uri_list);
                             supported.push(atoms.gnome_copied_files);
+                            supported.push(atoms.kde_cut_selection);
+                        }
+                        if ev.selection == atoms.clipboard && clipboard_has_image {
+                            supported.push(atoms.image_png);
                         }
                         let _ = conn.change_property32(
                             PropMode::REPLACE,
@@ -2259,6 +2310,16 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             && ev.target == atoms.gnome_copied_files
                         {
                             Some(clipboard_owned_gnome_files.as_bytes())
+                        } else if ev.selection == atoms.clipboard
+                            && clipboard_has_files
+                            && ev.target == atoms.kde_cut_selection
+                        {
+                            Some(clipboard_owned_kde_cut.as_bytes())
+                        } else if ev.selection == atoms.clipboard
+                            && clipboard_has_image
+                            && ev.target == atoms.image_png
+                        {
+                            Some(clipboard_owned_image_png.as_slice())
                         } else if ev.target == atoms.utf8_string
                             || ev.target == Atom::from(AtomEnum::STRING)
                         {
@@ -2700,6 +2761,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Command::ClipboardWrite { text } => {
                     clipboard_owned_text = text;
                     clipboard_has_files = false;
+                    clipboard_has_image = false;
                     if let Some(first) = windows.first() {
                         let _ = conn.set_selection_owner(
                             first.xid,
@@ -2711,10 +2773,25 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Command::ClipboardWriteFiles {
                     uri_list,
                     gnome_copied_files,
+                    kde_cut_selection,
                 } => {
                     clipboard_owned_uri_list = uri_list;
                     clipboard_owned_gnome_files = gnome_copied_files;
+                    clipboard_owned_kde_cut = kde_cut_selection;
                     clipboard_has_files = true;
+                    clipboard_has_image = false;
+                    if let Some(first) = windows.first() {
+                        let _ = conn.set_selection_owner(
+                            first.xid,
+                            atoms.clipboard,
+                            x11rb::CURRENT_TIME,
+                        );
+                    }
+                }
+                X11Command::ClipboardWriteImage { png_bytes } => {
+                    clipboard_owned_image_png = png_bytes;
+                    clipboard_has_files = false;
+                    clipboard_has_image = true;
                     if let Some(first) = windows.first() {
                         let _ = conn.set_selection_owner(
                             first.xid,
