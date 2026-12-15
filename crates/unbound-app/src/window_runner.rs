@@ -601,6 +601,8 @@ pub struct WindowedRunner<A: Application> {
     /// Agent 操作界面时既不抢真实鼠标，也不会把渲染栈的线程约束
     /// 传染给业务代码。
     on_frame: Option<FrameHook<A>>,
+    /// 每帧开始时的可选受管帧前渲染上下文回调（对称暴露 `AppRuntime` 与 `OffscreenSnapshotHost`）。
+    on_before_render_context: Option<SingleWindowBeforeRenderContextHook<A>>,
     /// 窗口外观意图账本。
     appearance: WindowAppearance,
     /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
@@ -751,6 +753,7 @@ impl<A: Application> WindowedRunner<A> {
             theme_driver,
             on_hwnd_created: None,
             on_frame: None,
+            on_before_render_context: None,
             renderer: None,
             surface: None,
             swapchain: None,
@@ -842,6 +845,18 @@ impl<A: Application> WindowedRunner<A> {
         callback: impl FnMut(&mut AppRuntime<A>) + Send + 'static,
     ) -> Self {
         self.on_frame = Some(Box::new(callback));
+        self
+    }
+
+    /// 注册携带受管离屏快照宿主的每帧渲染前上下文回调（ADR-0117）。
+    #[must_use]
+    pub fn with_on_before_render_context(
+        mut self,
+        callback: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
+            + Send
+            + 'static,
+    ) -> Self {
+        self.on_before_render_context = Some(Box::new(callback));
         self
     }
 
@@ -3749,6 +3764,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if let Some(callback) = self.on_frame.as_mut() {
             callback(&mut self.runtime);
         }
+        if let Some(callback) = self.on_before_render_context.as_mut() {
+            let snapshot_host = self.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
+            let dirty = callback(&mut render_ctx);
+            if dirty != crate::DirtyFlags::NONE {
+                self.runtime.mark(dirty);
+            }
+        }
 
         let mut should_exit_after_first_present = false;
         if !self.first_frame_presented {
@@ -4385,6 +4408,40 @@ pub fn run_windowed_with_hooks<A: Application + 'static>(
 }
 
 type WindowedHeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
+
+/// 单窗口宿主携带受管离屏快照宿主的每帧渲染前上下文回调类型（ADR-0117）。
+pub type SingleWindowBeforeRenderContextHook<A> =
+    Box<dyn FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static>;
+
+/// 带受管帧前渲染上下文回调的单窗口化应用入口函数（ADR-0117）。
+pub fn run_windowed_with_before_render_context<A: Application + 'static>(
+    app: A,
+    mut config: WindowConfig,
+    on_before_render_context: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
+        + Send
+        + 'static,
+) -> Result<(), PlatformError> {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        let mut hook = on_before_render_context;
+        return run_windowed_headless(
+            app,
+            &config,
+            Some(Box::new(move |runtime| {
+                let mut render_ctx = crate::BeforeRenderContext::new(runtime, None);
+                let dirty = hook(&mut render_ctx);
+                if dirty != crate::DirtyFlags::NONE {
+                    runtime.mark(dirty);
+                }
+            })),
+            launch,
+        );
+    }
+    config.decorations = false;
+    let runner = WindowedRunner::new(app, &config)
+        .with_on_before_render_context(on_before_render_context);
+    PlatformWindow::new(&config)?.run(runner)
+}
 
 /// 单窗运行器无头模式分流实现（ADR-0082）。
 fn run_windowed_headless<A: Application + 'static>(

@@ -1,7 +1,7 @@
 # ADR-0117：托管离屏缩略图降采样、稳定纹理槽原位覆写与隔离沙盒捕获契约
 
 - **状态**：已采纳（2026-12-14）
-- **关联工单**：`unbound-ui/unbound-ui#1640`（父 Spec）、`#1641`、`#1642`、`#1643`
+- **关联工单**：`unbound-ui/unbound-ui#1640`（父 Spec）、`#1641`、`#1642`、`#1643`、`#1750`（增量补齐 Spec）、`#1751`
 - **关联 ADR**：ADR-0105、ADR-0107
 - **编号说明**：父 Spec `#1640` 原规划顺延编号为 `0114`，因 `0114-unified-declarative-settings-center-and-extension-architecture.md` 已先期占用，按 `docs/adr/` 连续编号顺延定号为 `ADR-0117`。
 
@@ -44,6 +44,13 @@
 
 - `TabsDesc` 与 `VerticalTabStripWidget` 暴露基于稳定标签 ID 的单项锚点键与可视矩形查询，同时保留原有索引键向后兼容；
 - `VerticalTabStripWidget` 与 `VerticalTabStripHoverState` 暴露折叠态 `120ms` 展开动画完成后的稳态判定接口，供上层抑制过渡期冲突弹卡并精准锚定预览浮层。
+
+### 5. 真窗受管离屏快照宿主 `OffscreenSnapshotHost<'a>` 与沙盒图集同步（`#1751`）
+
+- **对称受管帧前上下文**：新增窄封装句柄 `OffscreenSnapshotHost<'a>`（内部托管 `&mut unbound_gpu::Renderer`，严禁向外暴露裸 `Renderer` 或 Vulkan 句柄），仅暴露 `capture_subtree_offscreen` 与 `capture_sandbox_offscreen` 两项受管能力；由 `BeforeRenderContext<'a, A>` 统一承载当前 `AppRuntime<A>` 与 `Option<OffscreenSnapshotHost<'a>>`，在单窗宿主（`WindowedRunner::with_on_before_render_context` / `run_windowed_with_before_render_context`）、多窗宿主（`MultiWindowConfig::with_on_before_render_context` / `MultiWindowCoordinator::with_on_before_render_context`）与离屏测试宿主（`OffscreenTestHarness::with_on_before_render_context`）对称暴露。
+- **沙盒只读 `AssetHub` 视图**：`AppRuntime::build_offscreen_sandbox_snapshot` 期间通过 `AssetHub::readonly_sandbox_view` 为沙盒 `ViewBuilder` 提供主资产中心的只读查询视图，允许查询已有外部纹理就绪态（`external_texture_slot` / `external_texture_state` 等）与已驻留图集元数据，但所有写操作与队列均落于临时沙盒实例并在返回时销毁，绝不污染主资产表。
+- **光栅化前强制图集 flush**：`build_offscreen_sandbox_snapshot` 保留沙盒内收集的 `extra_atlas_uploads` 至 `deferred_atlas_uploads`；`capture_offscreen_sandbox_snapshot` 在调用 `Renderer::rasterize_primitives_offscreen_supersampled` 之前强制通过 `renderer.atlases()` 将 `glyph_cache`、`icon_atlas` 与 `extra_atlas_uploads` 全部脏区 flush 上传至 GPU，确保后台页首次渲染的未缓存文字与图标在离屏快照中完整呈现而非空白。
+- **富内容托管提示与待绑纹理首帧刷新**：`emit_tooltip_shell` 将外壳固定于所属 `OverlayKind::Tooltip` 的基准层级且内容容器抬升至 `z_base + 1`，避免遮挡低层级自定义子内容；控件自带 `OverlaySurface` 的命中节点归属（`overlay_hit_owners`）纳入 `is_key_in_overlay_subtree` 判定，使折叠垂直标签栏展开浮层内的合法锚点不被误拦截；`AppRuntime::has_pending_dirty` 纳入外部纹理待提交脏状态，确保待绑外部纹理完成宿主绑定后必定唤醒下一帧重绘。
 
 ## 不变量与红线
 

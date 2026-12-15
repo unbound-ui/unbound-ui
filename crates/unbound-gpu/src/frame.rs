@@ -884,6 +884,8 @@ pub struct Renderer {
     last_clear_color: [f32; 4],
     /// 上一帧渲染目标物理像素尺寸（用于检测缩放/尺寸变化）。
     last_target_extent: Option<(u32, u32)>,
+    /// 离屏快照渲染借用共享 SSBO 后保留的主窗已提交场景代数，用于避免误判 `SceneDiffWhole`。
+    offscreen_preserved_generation: Option<u64>,
     /// 局部重绘允许的最大脏区面积占比（默认 40%）。
     partial_redraw_max_area_ratio: f32,
     /// 最近一帧是否实际执行了局部重绘。
@@ -1403,6 +1405,7 @@ impl Renderer {
             last_theme_generation: 0,
             last_clear_color: [0.07, 0.07, 0.08, 1.0],
             last_target_extent: None,
+            offscreen_preserved_generation: None,
             partial_redraw_max_area_ratio: crate::damage::DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO,
             last_frame_partial_redraw: false,
             last_frame_render_damage: None,
@@ -2083,6 +2086,7 @@ impl Renderer {
         self.ensure_depth_size(width, height)?;
         self.offscreen_rendered = false;
         self.last_target_extent = None;
+        self.offscreen_preserved_generation = None;
         Ok(())
     }
 
@@ -2525,6 +2529,7 @@ impl Renderer {
     pub fn invalidate_partial_redraw_history(&mut self) {
         self.offscreen_rendered = false;
         self.last_target_extent = None;
+        self.offscreen_preserved_generation = None;
     }
 
     fn render_with_damage_internal(
@@ -2672,8 +2677,9 @@ impl Renderer {
         self.stats.patches = upload.patch_count;
         self.stats.bytes_uploaded = upload.bytes;
 
+        let ssbo_only_reupload = self.offscreen_preserved_generation == Some(scene.generation);
         let guards = crate::damage::PartialRedrawGuards {
-            scene_diff_whole: upload.full_upload
+            scene_diff_whole: (upload.full_upload && !ssbo_only_reupload)
                 || self.exploded_active_plan.is_some()
                 || self
                     .replay_diagnostic_override
@@ -2827,6 +2833,7 @@ impl Renderer {
         self.frames[frame_slot].timeline_value = timeline_value;
         // 帧已成功提交至 GPU：持久化池现已持有该版本场景，可确认提交版本号。
         self.generation.commit();
+        self.offscreen_preserved_generation = None;
         self.frame_index += 1;
         self.active_render_damage = None;
         self.external_initial_layout = vk::ImageLayout::UNDEFINED;
@@ -7072,8 +7079,9 @@ impl Renderer {
     ) -> Result<(FrameStats, Option<crate::damage::DamageRect>), GpuError> {
         let (width, height) = swapchain.extent();
         let was_rendered = swapchain.damage_ring().is_image_rendered(acquired.index);
+        let ssbo_only_reupload = self.offscreen_preserved_generation == Some(scene.generation);
         let pre_guards = crate::damage::PartialRedrawGuards {
-            scene_diff_whole: self.generation.needs_full(scene.generation)
+            scene_diff_whole: (self.generation.needs_full(scene.generation) && !ssbo_only_reupload)
                 || self.exploded_view.is_some()
                 || self
                     .replay_diagnostic_override
@@ -7210,6 +7218,18 @@ impl Renderer {
         let render_dpi = effective_dpi * (render_w as f32 / dst_w.max(1) as f32);
 
         let prev_clear = self.clear_color;
+        // 保存主窗局部重绘基线与已提交代数，避免离屏快照通道的临时尺寸、相机与清屏色污染主窗下一帧的 PartialRedraw 判定。
+        let prev_last_camera = self.last_camera;
+        let prev_host_generation = self
+            .generation
+            .committed_generation()
+            .or(self.offscreen_preserved_generation);
+        let prev_last_theme_generation = self.last_theme_generation;
+        let prev_last_clear_color = self.last_clear_color;
+        let prev_last_target_extent = self.last_target_extent;
+        let prev_last_frame_partial_redraw = self.last_frame_partial_redraw;
+        let prev_last_frame_render_damage = self.last_frame_render_damage;
+        let prev_last_frame_full_redraw_reason = self.last_frame_full_redraw_reason;
         self.clear_color = [0.0, 0.0, 0.0, 0.0];
 
         let safe_w = logical_size[0].max(1.0);
@@ -7359,7 +7379,15 @@ impl Renderer {
         self.external_shader_read_only = false;
         self.external_blit_target = None;
         self.clear_color = prev_clear;
+        self.last_camera = prev_last_camera;
+        self.last_theme_generation = prev_last_theme_generation;
+        self.last_clear_color = prev_last_clear_color;
+        self.last_target_extent = prev_last_target_extent;
+        self.last_frame_partial_redraw = prev_last_frame_partial_redraw;
+        self.last_frame_render_damage = prev_last_frame_render_damage;
+        self.last_frame_full_redraw_reason = prev_last_frame_full_redraw_reason;
         self.generation.invalidate();
+        self.offscreen_preserved_generation = prev_host_generation;
 
         final_res?;
         Ok(tex)
@@ -10166,6 +10194,15 @@ impl UploadGeneration {
     fn commit(&mut self) {
         if let Some(generation) = self.staged.take() {
             self.committed = generation;
+        }
+    }
+
+    /// 返回已提交到 GPU 的主窗场景代数（未提交或已失效时为 `None`）。
+    const fn committed_generation(&self) -> Option<u64> {
+        if self.committed == u64::MAX {
+            None
+        } else {
+            Some(self.committed)
         }
     }
 

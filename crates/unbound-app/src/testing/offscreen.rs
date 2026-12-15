@@ -262,6 +262,7 @@ pub struct OffscreenTestHarness<A: Application> {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     on_before_render: Option<BeforeRenderHookFn<A>>,
+    on_before_render_context: Option<crate::SingleWindowBeforeRenderContextHook<A>>,
     viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
     external_gpu_slots: FxHashMap<
         ExternalTextureHandle,
@@ -342,6 +343,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             atlases,
             theme_driver,
             on_before_render: None,
+            on_before_render_context: None,
             viewport_pass_factories: Vec::new(),
             external_gpu_slots: FxHashMap::default(),
             bound_snapshots: FxHashMap::default(),
@@ -395,6 +397,29 @@ impl<A: Application> OffscreenTestHarness<A> {
     /// 设置或替换 `on_before_render` 钩子。
     pub fn set_on_before_render(&mut self, hook: impl FnMut(&mut AppRuntime<A>) + Send + 'static) {
         self.on_before_render = Some(Box::new(hook));
+        self.runtime.invalidate();
+    }
+
+    /// 注册携带受管离屏快照宿主的 `on_before_render_context` 钩子（链式构造，ADR-0117）。
+    #[must_use]
+    pub fn with_on_before_render_context(
+        mut self,
+        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
+            + Send
+            + 'static,
+    ) -> Self {
+        self.on_before_render_context = Some(Box::new(hook));
+        self
+    }
+
+    /// 设置或替换 `on_before_render_context` 钩子（ADR-0117）。
+    pub fn set_on_before_render_context(
+        &mut self,
+        hook: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
+            + Send
+            + 'static,
+    ) {
+        self.on_before_render_context = Some(Box::new(hook));
         self.runtime.invalidate();
     }
 
@@ -698,6 +723,15 @@ impl<A: Application> OffscreenTestHarness<A> {
     pub fn render_frame(&mut self, dt: f32) -> Result<RgbaImage, String> {
         if let Some(hook) = self.on_before_render.as_mut() {
             hook(&mut self.runtime);
+        }
+        if let Some(hook) = self.on_before_render_context.as_mut() {
+            let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let snapshot_host = self.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
+            let dirty = hook(&mut render_ctx);
+            if dirty != crate::DirtyFlags::NONE {
+                self.runtime.mark(dirty);
+            }
         }
 
         let prev_revision = self.runtime.scene_revision();

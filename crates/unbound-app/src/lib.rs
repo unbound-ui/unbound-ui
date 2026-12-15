@@ -307,7 +307,8 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeGpuRecoveryHook, BeforeRenderHook, DragProxyCompositePayload, GhostPurpose,
+    BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
+    GhostPurpose,
     MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
     WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
     run_multi_window_with_config,
@@ -575,7 +576,8 @@ pub use video::{
     VideoSurfaceOp, VideoSurfaceState,
 };
 pub use window_runner::{
-    ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_frame_callback,
+    SingleWindowBeforeRenderContextHook, ViewportPassFactory, WindowedRunner, run_windowed,
+    run_windowed_with_before_render_context, run_windowed_with_frame_callback,
     run_windowed_with_hooks, run_windowed_with_hwnd,
 };
 pub use workspace_delegate::{
@@ -10898,7 +10900,11 @@ impl<'a> ViewBuilder<'a> {
                     padding.right,
                     padding.bottom,
                 ));
+            let prev_z = ov.z_base;
+            // 确保自定义富内容子节点始终位于工具提示背景外壳（`prev_z`）之上，即便子节点自身 `z = 0`。
+            ov.z_base = prev_z.saturating_add(1);
             ov.container(content_key, content_desc, build);
+            ov.z_base = prev_z;
         })
     }
 
@@ -16420,6 +16426,147 @@ struct NativePopupAnchorSuppress {
     dismissed_at: f64,
 }
 
+/// 受管离屏快照宿主句柄（ADR-0117）。
+///
+/// 内部封装底层渲染器可变借用，严禁向外泄露裸 `Renderer` 或 Vulkan 句柄；
+/// 仅对外提供主窗子树离屏捕获与后台页只读沙盒捕获两项受管能力。
+pub struct OffscreenSnapshotHost<'a> {
+    renderer: &'a mut unbound_gpu::Renderer,
+}
+
+impl<'a> OffscreenSnapshotHost<'a> {
+    pub(crate) fn new(renderer: &'a mut unbound_gpu::Renderer) -> Self {
+        Self { renderer }
+    }
+
+    /// 按宿主容器键从最近帧 `Scene` 截取子树并执行 GPU 超采线性降采样捕获（不二次触发 `app.view()`）。
+    ///
+    /// # Errors
+    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_subtree_offscreen<A: Application>(
+        &mut self,
+        runtime: &AppRuntime<A>,
+        key: u64,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let dpi_scale = runtime.context().effective_scale();
+        runtime.capture_subtree_snapshot_offscreen(
+            self.renderer,
+            key,
+            dpi_scale,
+            supersample_scale,
+            feather,
+        )
+    }
+
+    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并执行 GPU 超采线性降采样捕获。
+    ///
+    /// # Errors
+    /// 当图集上传、离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_sandbox_offscreen<A: Application, F>(
+        &mut self,
+        runtime: &mut AppRuntime<A>,
+        viewport: Vec2,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+        build_view: F,
+    ) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError>
+    where
+        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
+    {
+        let dpi_scale = runtime.context().effective_scale();
+        runtime.capture_offscreen_sandbox_snapshot(
+            self.renderer,
+            viewport,
+            dpi_scale,
+            supersample_scale,
+            feather,
+            build_view,
+        )
+    }
+}
+
+/// 单窗、多窗与离屏测试宿主对称暴露的帧前渲染上下文（ADR-0117）。
+///
+/// 统一承载当前窗口 [`AppRuntime`] 与可选 [`OffscreenSnapshotHost`]，
+/// 使业务层在帧前钩子中按需触发受管离屏快照捕获，且全程无法触碰裸渲染器。
+pub struct BeforeRenderContext<'a, A: Application> {
+    runtime: &'a mut AppRuntime<A>,
+    snapshot_host: Option<OffscreenSnapshotHost<'a>>,
+}
+
+impl<'a, A: Application> BeforeRenderContext<'a, A> {
+    pub(crate) fn new(
+        runtime: &'a mut AppRuntime<A>,
+        snapshot_host: Option<OffscreenSnapshotHost<'a>>,
+    ) -> Self {
+        Self {
+            runtime,
+            snapshot_host,
+        }
+    }
+
+    /// 只读借用当前窗口运行时。
+    #[must_use]
+    pub fn runtime(&self) -> &AppRuntime<A> {
+        self.runtime
+    }
+
+    /// 可变借用当前窗口运行时。
+    pub fn runtime_mut(&mut self) -> &mut AppRuntime<A> {
+        self.runtime
+    }
+
+    /// 当前宿主是否已就绪受管离屏快照能力（无头纯逻辑模式或渲染器尚未创建时为 `false`）。
+    #[must_use]
+    pub const fn has_snapshot_host(&self) -> bool {
+        self.snapshot_host.is_some()
+    }
+
+    /// 拆分可变借用为运行时与受管离屏快照宿主，便于在单次帧前回调内交替读写状态与触发捕获。
+    pub fn split_mut(&mut self) -> (&mut AppRuntime<A>, Option<&mut OffscreenSnapshotHost<'a>>) {
+        (self.runtime, self.snapshot_host.as_mut())
+    }
+
+    /// 通过受管离屏快照宿主从最近帧 `Scene` 截取子树并降采样捕获（无可用渲染器时返回 `Ok(None)`）。
+    ///
+    /// # Errors
+    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_subtree_offscreen(
+        &mut self,
+        key: u64,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let Some(host) = self.snapshot_host.as_mut() else {
+            return Ok(None);
+        };
+        host.capture_subtree_offscreen(self.runtime, key, supersample_scale, feather)
+    }
+
+    /// 通过受管离屏快照宿主在只读隔离沙盒中构建并降采样捕获页面快照（无可用渲染器时返回 `Ok(None)`）。
+    ///
+    /// # Errors
+    /// 当图集上传、离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
+    pub fn capture_sandbox_offscreen<F>(
+        &mut self,
+        viewport: Vec2,
+        supersample_scale: f32,
+        feather: unbound_gpu::SnapshotFeather,
+        build_view: F,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError>
+    where
+        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
+    {
+        let Some(host) = self.snapshot_host.as_mut() else {
+            return Ok(None);
+        };
+        host.capture_sandbox_offscreen(self.runtime, viewport, supersample_scale, feather, build_view)
+            .map(Some)
+    }
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: Box<A::State>,
@@ -16625,6 +16772,7 @@ pub struct AppRuntime<A: Application> {
     node_keys: FxHashMap<u64, NodeId>,
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
+    overlay_hit_owners: FxHashMap<u64, u64>,
     seen_keys: FxHashSet<u64>,
     /// 复用暂存缓冲：收集本帧消失的旧节点键值，避免每帧堆分配临时 `Vec`。
     vanished_nodes_scratch: Vec<(u64, NodeId)>,
@@ -16983,6 +17131,7 @@ impl<A: Application> AppRuntime<A> {
             premultiplied_surface: false,
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
+            overlay_hit_owners: FxHashMap::default(),
             seen_keys: FxHashSet::default(),
             vanished_nodes_scratch: Vec::new(),
             declared_children: FxHashMap::default(),
@@ -19007,6 +19156,9 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn is_key_in_overlay_subtree(&self, key: u64, overlay_node: u64) -> bool {
+        if self.overlay_hit_owners.get(&key).copied() == Some(overlay_node) {
+            return true;
+        }
         let lookup_key = self.hit_owners.get(&key).copied().unwrap_or(key);
         if key == overlay_node || lookup_key == overlay_node {
             return true;
@@ -19445,6 +19597,7 @@ impl<A: Application> AppRuntime<A> {
         let mut sb_overlays = OverlayManager::new();
         let mut sb_focus = FocusManager::default();
         let mut sb_hit_owners = FxHashMap::default();
+        let mut sb_overlay_hit_owners = FxHashMap::default();
         let mut sb_memo_cache = ViewMemoCache::new();
         let mut sb_scroll_areas = Rc::new(RefCell::new(Vec::new()));
         let mut sb_expanders = Rc::new(RefCell::new(Vec::new()));
@@ -19476,7 +19629,7 @@ impl<A: Application> AppRuntime<A> {
         let mut sb_workspace_pending_ranges = Vec::new();
         let mut sb_tooltip_anchors = FxHashMap::default();
         let mut sb_extra_atlas_uploads = Vec::new();
-        let mut sb_assets = AssetHub::new();
+        let mut sb_assets = self.asset_hub.readonly_sandbox_view();
 
         // 暂存并隔离主运行时状态，确保沙盒视图构建与布局求解零副作用。
         let prev_vp = self.ctx.viewport;
@@ -19502,6 +19655,7 @@ impl<A: Application> AppRuntime<A> {
         core::mem::swap(&mut self.overlays, &mut sb_overlays);
         core::mem::swap(&mut self.focus, &mut sb_focus);
         core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
+        core::mem::swap(&mut self.overlay_hit_owners, &mut sb_overlay_hit_owners);
         core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
         core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
         core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
@@ -19692,6 +19846,7 @@ impl<A: Application> AppRuntime<A> {
         core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
         core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
         core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
+        core::mem::swap(&mut self.overlay_hit_owners, &mut sb_overlay_hit_owners);
         core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
         core::mem::swap(&mut self.focus, &mut sb_focus);
         core::mem::swap(&mut self.overlays, &mut sb_overlays);
@@ -19713,6 +19868,9 @@ impl<A: Application> AppRuntime<A> {
         self.custom_viewport_frame_resize_count = prev_vp_resize_count;
         self.custom_viewport_scale_dirty = prev_vp_scale_dirty;
         self.has_active_avoidance_animations = prev_avoidance_anims;
+        if !sb_extra_atlas_uploads.is_empty() {
+            self.deferred_atlas_uploads.extend(sb_extra_atlas_uploads);
+        }
 
         snap
     }
@@ -19735,6 +19893,14 @@ impl<A: Application> AppRuntime<A> {
         F: FnOnce(&A::State, &mut ViewBuilder<'_>),
     {
         let snap = self.build_offscreen_sandbox_snapshot(viewport, build_view);
+        // 沙盒首次光栅化的字形缓存、图标图集与额外图集上传脏区必须在离屏超采光栅化前强制 flush 至 GPU，
+        // 否则未缓存文字与图标将在离屏快照纹理中采样为空白。
+        if let Some(atlases) = renderer.atlases() {
+            let uploads = self.collect_atlas_uploads();
+            if !uploads.is_empty() {
+                atlases.upload_batch(&renderer.gpu, &uploads)?;
+            }
+        }
         let scene = snap.to_scene_upload(1, dpi_scale);
         renderer.rasterize_primitives_offscreen_supersampled(
             &scene,
@@ -20381,8 +20547,10 @@ impl<A: Application> AppRuntime<A> {
     /// 与 `FrameReport::dirty`（代表本帧开头已消费的旧脏位）不同，本方法反映本帧结束后
     /// 仍然挂起、需要继续唤醒下一帧的真实待处理工作。
     #[must_use]
-    pub const fn has_pending_dirty(&self) -> bool {
-        self.dirty.bits() != 0 || self.force_rebuild
+    pub fn has_pending_dirty(&self) -> bool {
+        self.dirty.bits() != 0
+            || self.force_rebuild
+            || self.asset_hub.has_pending_external_redraw()
     }
 
     /// 获取焦点管理器，供外壳接入平台焦点事件。
@@ -24301,6 +24469,10 @@ impl<A: Application> AppRuntime<A> {
             if hit_key != owner_key || !self.hit_owners.contains_key(&hit_key) {
                 self.hit_owners.insert(hit_key, owner_key);
             }
+        }
+        self.overlay_hit_owners.clear();
+        for (hit_key, overlay_key) in core::mem::take(&mut self.collector.overlay_hit_owners) {
+            self.overlay_hit_owners.insert(hit_key, overlay_key);
         }
         self.sync_performance_commands_from_ctx();
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，

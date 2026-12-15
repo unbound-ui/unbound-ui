@@ -245,6 +245,7 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
             .with_runtime_dir(dir_bg)
             .with_transport(ControlPlaneTransport::LocalIpc);
         let hooks = HeadlessMultiWindowHooks {
+            on_before_render_context: None,
             on_before_render: Some(Box::new(
                 |_id: WindowId, rt: &mut unbound_app::AppRuntime<HeadlessHookApp>| {
                     rt.application_mut().before_render_seen += 1;

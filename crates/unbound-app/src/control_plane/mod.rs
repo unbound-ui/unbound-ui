@@ -1356,6 +1356,8 @@ fn run_headless_offscreen_control_host<A: Application>(
 pub struct HeadlessMultiWindowHooks<A: Application> {
     /// 每帧渲染前钩子（与桌面多窗路径复用同一份 `BeforeRenderHook`）。
     pub on_before_render: Option<crate::multi_window::BeforeRenderHook<A>>,
+    /// 每帧渲染前受管上下文钩子（与桌面多窗路径复用同一份 `BeforeRenderContextHook`）。
+    pub on_before_render_context: Option<crate::multi_window::BeforeRenderContextHook<A>>,
     /// 多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
     pub control_extension: Option<ExtensionCallback<A>>,
     /// 应用级自定义控制面业务命令元信息。
@@ -1376,6 +1378,7 @@ impl<A: Application> Default for HeadlessMultiWindowHooks<A> {
     fn default() -> Self {
         Self {
             on_before_render: None,
+            on_before_render_context: None,
             control_extension: None,
             custom_commands: Vec::new(),
             gateway_extension: None,
@@ -1451,6 +1454,7 @@ where
 
     // 100% 复用桌面路径的 `on_before_render` 钩子。
     harness.coordinator_mut().on_before_render = hooks.on_before_render;
+    harness.coordinator_mut().on_before_render_context = hooks.on_before_render_context;
 
     if let Some(ref mut setup) = hooks.on_harness_ready {
         setup(&mut harness);

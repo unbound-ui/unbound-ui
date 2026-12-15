@@ -2959,6 +2959,8 @@ pub struct SceneCollector {
     /// 多部件控件的 `sub_hits` 常用 `node ^ (1 << 63)` 一类合成键，它们不在
     /// 世界树中；运行时据此把这类命中映射回逻辑父链，使子部件同样参与冒泡。
     pub hit_owners: Vec<(u64, u64)>,
+    /// 控件自带浮层表面（`OverlaySurface`）内命中节点到浮层键的归属映射。
+    pub overlay_hit_owners: Vec<(u64, u64)>,
     /// 语义树。
     pub semantics: Semantics,
     /// 真正承载语义节点的控件键集合。
@@ -3495,6 +3497,7 @@ impl SceneCollector {
         self.inspector_params.clear();
         self.regions.clear();
         self.hit_owners.clear();
+        self.overlay_hit_owners.clear();
         self.focus_tree.clear();
         self.scroll_areas.clear();
         self.node_spans.clear();
@@ -4821,6 +4824,9 @@ impl SceneCollector {
             let raw_hit_z = u32::from(overlay_z).saturating_add(hit.z);
             hit.z = self.clamp_hit_z_for_base(hit.node, overlay_z, raw_hit_z);
             self.hit_owners.push((hit.node, owner_key));
+            if overlay.key != 0 {
+                self.overlay_hit_owners.push((hit.node, overlay.key));
+            }
             self.regions.push(hit);
         }
 

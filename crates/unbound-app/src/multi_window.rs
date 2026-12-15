@@ -1032,6 +1032,10 @@ pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 /// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
+/// 携带受管离屏快照宿主（[`crate::OffscreenSnapshotHost`]）的帧前渲染上下文回调钩子（ADR-0117）。
+pub type BeforeRenderContextHook<A> =
+    Box<dyn FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static>;
+
 /// 共享 GPU 发生设备丢失并即将销毁旧 `VkDevice` 前执行的可选宿主预清理钩子。
 ///
 /// 应用层可在此回调中主动释放所有外部持有的共享 [`Arc<Gpu>`] 派生资源（如 3D 视口、
@@ -1046,6 +1050,8 @@ pub struct MultiWindowConfig<A: Application> {
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
+    /// 每扇窗口每帧渲染前的受管上下文回调钩子（对称暴露 `AppRuntime` 与 `OffscreenSnapshotHost`）。
+    pub on_before_render_context: Option<BeforeRenderContextHook<A>>,
     /// 共享 GPU 发生设备丢失、销毁旧设备前的可选预清理钩子。
     pub on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     /// 可选的浅/深双态应用图标（未提供时自动使用框架默认双态图标）。
@@ -1084,6 +1090,7 @@ impl<A: Application> MultiWindowConfig<A> {
             primary_config,
             on_window_created: None,
             on_before_render: None,
+            on_before_render_context: None,
             on_before_gpu_recovery: None,
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
@@ -1117,6 +1124,16 @@ impl<A: Application> MultiWindowConfig<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) -> Self {
         self.on_before_render = Some(Box::new(hook));
+        self
+    }
+
+    /// 绑定携带受管离屏快照宿主的每帧渲染前上下文回调钩子（ADR-0117）。
+    #[must_use]
+    pub fn with_on_before_render_context(
+        mut self,
+        hook: impl FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static,
+    ) -> Self {
+        self.on_before_render_context = Some(Box::new(hook));
         self
     }
 
@@ -1346,6 +1363,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
     pub(crate) on_before_render: Option<BeforeRenderHook<A>>,
+    pub(crate) on_before_render_context: Option<BeforeRenderContextHook<A>>,
     pub(crate) on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
@@ -1504,6 +1522,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             factory: Box::new(factory),
             on_window_created: None,
             on_before_render: None,
+            on_before_render_context: None,
             on_before_gpu_recovery: None,
             app_icon: crate::icon::AppIcon::framework_default(),
             primary_splash: crate::splash::SplashConfig::disabled(),
@@ -1585,6 +1604,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) {
         self.on_before_render = Some(Box::new(hook));
+    }
+
+    /// 绑定携带受管离屏快照宿主的帧前上下文回调钩子（ADR-0117）。
+    #[must_use]
+    pub fn with_on_before_render_context(
+        mut self,
+        hook: impl FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static,
+    ) -> Self {
+        self.on_before_render_context = Some(Box::new(hook));
+        self
+    }
+
+    /// 运行期替换携带受管离屏快照宿主的帧前上下文回调钩子。
+    pub fn set_on_before_render_context(
+        &mut self,
+        hook: impl FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static,
+    ) {
+        self.on_before_render_context = Some(Box::new(hook));
     }
 
     /// 绑定共享 GPU 设备丢失前的预清理回调钩子。
@@ -1725,15 +1762,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     fn invoke_before_render(
         hook: &mut Option<BeforeRenderHook<A>>,
+        context_hook: &mut Option<BeforeRenderContextHook<A>>,
         id: WindowId,
         ctx: &mut WindowContext<A>,
     ) -> DirtyFlags {
-        let Some(callback) = hook.as_mut() else {
-            return DirtyFlags::NONE;
-        };
-        let dirty = callback(id, &mut ctx.runtime);
-        if dirty != DirtyFlags::NONE {
-            ctx.runtime.mark(dirty);
+        let mut dirty = DirtyFlags::NONE;
+        if let Some(callback) = hook.as_mut() {
+            let d = callback(id, &mut ctx.runtime);
+            if d != DirtyFlags::NONE {
+                ctx.runtime.mark(d);
+                dirty |= d;
+            }
+        }
+        if let Some(callback) = context_hook.as_mut() {
+            let snapshot_host = ctx.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut ctx.runtime, snapshot_host);
+            let d = callback(id, &mut render_ctx);
+            if d != DirtyFlags::NONE {
+                ctx.runtime.mark(d);
+                dirty |= d;
+            }
         }
         dirty
     }
@@ -1754,7 +1802,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if ctx.should_skip_frame_for_throttle() {
             return None;
         }
-        let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
+        let before_render_dirty = Self::invoke_before_render(
+            &mut self.on_before_render,
+            &mut self.on_before_render_context,
+            id,
+            ctx,
+        );
 
         let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
         let _ = ctx.runtime.tick(dt);
@@ -7896,7 +7949,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.runtime
             .sync_supports_global_window_positioning(window.supports_global_window_positioning());
 
-        let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
+        let before_render_dirty = Self::invoke_before_render(
+            &mut self.on_before_render,
+            &mut self.on_before_render_context,
+            id,
+            ctx,
+        );
 
         let mut should_exit_after_first_present = false;
         if !ctx.first_frame_presented {
@@ -8855,6 +8913,7 @@ where
     let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
     coordinator.on_window_created = config.on_window_created;
     coordinator.on_before_render = config.on_before_render;
+    coordinator.on_before_render_context = config.on_before_render_context;
     coordinator.on_before_gpu_recovery = config.on_before_gpu_recovery;
     coordinator.app_icon = resolved_icon;
     coordinator.primary_splash = config.splash;
@@ -8915,6 +8974,7 @@ where
         let mut harness =
             crate::testing::VirtualDesktopHarness::new(config.primary_config.clone(), factory);
         harness.coordinator_mut().on_before_render = config.on_before_render;
+        harness.coordinator_mut().on_before_render_context = config.on_before_render_context;
         startup_trace.mark(crate::startup_trace::StartupMilestone::WindowCreated);
 
         let gpu_opt = gpu_handle.join().ok().and_then(Result::ok).map(Arc::new);
@@ -9001,6 +9061,7 @@ where
                 config.primary_config.height = h;
                 let hooks = crate::control_plane::HeadlessMultiWindowHooks {
                     on_before_render: config.on_before_render,
+                    on_before_render_context: config.on_before_render_context,
                     control_extension: config.control_extension,
                     custom_commands: config.custom_commands,
                     gateway_extension: config.gateway_extension,
@@ -9037,6 +9098,7 @@ where
             let mut harness =
                 crate::testing::VirtualDesktopHarness::new(config.primary_config, factory);
             harness.coordinator_mut().on_before_render = config.on_before_render;
+            harness.coordinator_mut().on_before_render_context = config.on_before_render_context;
             for _ in 0..2 {
                 let _ = harness.step_frame(1.0 / 60.0);
             }

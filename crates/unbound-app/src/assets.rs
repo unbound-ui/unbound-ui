@@ -846,6 +846,33 @@ impl AssetHub {
         }
     }
 
+    /// 创建供只读隔离离屏沙盒使用的资产查询视图（ADR-0117）。
+    ///
+    /// 仅复制主资产中心的外部纹理与图集驻留只读查询表，不共享或回写任何操作队列、
+    /// 待提交快照或内容去重缓存，确保沙盒期间允许查询外部纹理就绪态且零写污染主资产表。
+    #[must_use]
+    pub(crate) fn readonly_sandbox_view(&self) -> Self {
+        let mut hub = Self::new();
+        hub.residency = self.residency.clone();
+        hub.external_textures = self.external_textures.clone();
+        hub.external_texture_labels = self.external_texture_labels.clone();
+        hub.blurred_slots = self.blurred_slots.clone();
+        hub.slot_generations = self.slot_generations.clone();
+        hub.gpu_device_luid = self.gpu_device_luid;
+        hub.next_id = self.next_id;
+        hub.next_external_id = self.next_external_id;
+        hub
+    }
+
+    /// 返回是否存在尚未被宿主渲染器提交或待重绘的外部纹理脏状态。
+    #[must_use]
+    pub(crate) fn has_pending_external_redraw(&self) -> bool {
+        self.external_dirty
+            || !self.external_ops.is_empty()
+            || !self.managed_external_ops.is_empty()
+            || !self.dirty_in_place_handles.is_empty()
+    }
+
     /// 为指定 [`AssetId`] 设置或清除可读调试标签（供 VRAM 盘点视图展示）。
     pub fn set_asset_label(&mut self, id: AssetId, label: impl Into<Arc<str>>) {
         let label: Arc<str> = label.into();

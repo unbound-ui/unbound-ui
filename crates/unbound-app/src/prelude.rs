@@ -33,10 +33,11 @@ pub use crate::launch::{
     strip_framework_args,
 };
 pub use crate::multi_window::{
-    BeforeGpuRecoveryHook, BeforeRenderHook, MultiWindowConfig, MultiWindowCoordinator,
-    MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry, run_multi_window,
-    run_multi_window_with_config,
+    BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, MultiWindowConfig,
+    MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
+    run_multi_window, run_multi_window_with_config,
 };
+pub use crate::{BeforeRenderContext, OffscreenSnapshotHost};
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
