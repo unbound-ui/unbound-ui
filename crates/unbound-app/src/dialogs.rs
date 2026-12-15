@@ -27,7 +27,7 @@ use unbound_widgets::alert_dialog::{
 use unbound_widgets::button::{ButtonDesc, ButtonTokens, ButtonVariant};
 use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
 use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW};
-use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::overlay::{OverlayEntry, OverlayPaddingPreset};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::shell::IconButtonDesc;
 use unbound_widgets::{
@@ -1180,6 +1180,8 @@ pub struct StandardModal {
     pub scrim_dismissible: bool,
     /// 内容区内边距（逻辑像素，默认 `20.0`）。
     pub content_padding: f32,
+    /// 可选三档语义内边距预设（非 `None` 时优先于 `content_padding`）。
+    pub content_padding_preset: Option<OverlayPaddingPreset>,
     /// 内容区子元素间距（逻辑像素，默认 `12.0`）。
     pub content_gap: f32,
     /// 圆角半径（默认 [`MODAL_RADIUS`] = `8.0`）。
@@ -1235,6 +1237,7 @@ impl StandardModal {
             escape_dismissible: true,
             scrim_dismissible: true,
             content_padding: 20.0,
+            content_padding_preset: None,
             content_gap: 12.0,
             radius: MODAL_RADIUS,
             backdrop_blur: 0.0,
@@ -1371,11 +1374,28 @@ impl StandardModal {
         self
     }
 
-    /// 设置内容区内边距（逻辑像素）。
+    /// 设置内容区内边距（逻辑像素，同时清除三档语义内边距预设）。
     #[must_use]
     pub fn content_padding(mut self, padding: f32) -> Self {
         self.content_padding = padding;
+        self.content_padding_preset = None;
         self
+    }
+
+    /// 设置三档语义内容区内边距预设（ADR-0126）。
+    #[must_use]
+    pub const fn content_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
+        self.content_padding_preset = Some(preset);
+        self
+    }
+
+    /// 解析最终生效的内容区内边距（优先采用 [`Self::content_padding_preset`]）。
+    #[must_use]
+    pub fn resolved_content_padding(&self) -> Edges {
+        match self.content_padding_preset {
+            Some(preset) => preset.to_edges(),
+            None => Edges::all(self.content_padding.max(0.0)),
+        }
     }
 
     /// 设置内容区子元素间距（逻辑像素）。
@@ -1413,11 +1433,61 @@ impl StandardModal {
         self
     }
 
+    /// 快捷设为贴靠视口左侧定位（垂直居中）。
+    #[must_use]
+    pub fn docked_left(mut self, margin: f32) -> Self {
+        self.placement = ModalPlacement::DockedLeft { margin };
+        self
+    }
+
     /// 快捷设为贴靠视口右侧定位（垂直居中）。
     #[must_use]
     pub fn docked_right(mut self, margin: f32) -> Self {
         self.placement = ModalPlacement::DockedRight { margin };
         self
+    }
+
+    /// 构造左侧停靠抽屉的 [`StandardModal`] 语义配置（与 [`Self::drawer_right`] 完全对称）。
+    #[must_use]
+    pub fn drawer_left(scrim_key: u64, drawer_key: u64, width: f32) -> Self {
+        Self::drawer_on_side(
+            scrim_key,
+            drawer_key,
+            width,
+            ModalPlacement::DockedLeft { margin: 0.0 },
+        )
+    }
+
+    /// 构造右侧停靠抽屉的 [`StandardModal`] 语义配置（与 [`Self::drawer_left`] 完全对称）。
+    #[must_use]
+    pub fn drawer_right(scrim_key: u64, drawer_key: u64, width: f32) -> Self {
+        Self::drawer_on_side(
+            scrim_key,
+            drawer_key,
+            width,
+            ModalPlacement::DockedRight { margin: 0.0 },
+        )
+    }
+
+    /// 左右停靠抽屉共享的基础配置构造器，确保双侧在材质、内边距、焦点陷阱、
+    /// `EscapePolicy`、`DefaultActionPolicy` 与 `ResizableSpec` 入口上语义完全一致。
+    fn drawer_on_side(
+        scrim_key: u64,
+        drawer_key: u64,
+        width: f32,
+        placement: ModalPlacement,
+    ) -> Self {
+        Self::new(scrim_key, ModalSizePreset::Sm)
+            .scrim_key(scrim_key)
+            .card_key(drawer_key)
+            .with_width(width)
+            .placement(placement)
+            .close_button(false)
+            .scrim_dismissible(true)
+            .escape_policy(EscapePolicy::Dismiss)
+            .default_action(DefaultActionPolicy::None)
+            .content_padding_preset(OverlayPaddingPreset::Comfortable)
+            .label("Drawer")
     }
 
     /// 快捷设为锚定到指定视口矩形定位（自动防越界钳制）。
@@ -2218,7 +2288,8 @@ impl<'a> ViewBuilder<'a> {
                 .padding(Edges::ZERO)
                 .gap(0.0)
                 .radius(modal.radius)
-                .flags(NodeFlags::CLIP)
+                .flags(NodeFlags::CLIP | NodeFlags::INTERACTIVE)
+                .stop_pointer_bubble()
                 .cursor_icon(NodeCursorIcon::Default);
             if is_centered {
                 if adaptive_height {
@@ -2249,7 +2320,13 @@ impl<'a> ViewBuilder<'a> {
             let card_z = overlay.z_base;
             let effective_card_key = overlay.scoped_key(card_key);
 
-            let card_node = overlay.container(card_key, card_desc, |card| {
+            let card_label = if a11y_label.is_empty() {
+                "Dialog".to_owned()
+            } else {
+                a11y_label.clone()
+            };
+            let card_intent = SemanticIntent::new(Role::Dialog, card_label).with_modal(true);
+            let card_node = overlay.container_semantic(card_key, card_desc, card_intent, |card| {
                 if show_header {
                     let mut header_desc = RawNodeDesc::container()
                         .row()
@@ -2294,7 +2371,7 @@ impl<'a> ViewBuilder<'a> {
                 let mut body_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
-                    .padding(Edges::all(modal.content_padding.max(0.0)))
+                    .padding(modal.resolved_content_padding())
                     .gap(modal.content_gap.max(0.0))
                     .flags(NodeFlags::CLIP);
                 if adaptive_height {
@@ -2398,5 +2475,252 @@ impl<'a> ViewBuilder<'a> {
                 },
             );
         })
+    }
+}
+
+// ============================================================================
+// 托管浮层宿主入口：ToastHost / CommandPalette / Tour（ADR-0126）
+// ============================================================================
+
+/// 返回 [`ViewBuilder::toast_host`] 中单条通知的确定性节点键。
+#[must_use]
+pub const fn toast_host_item_key(host_key: u64, toast_id: u64) -> u64 {
+    mix_key(host_key, toast_id)
+}
+
+/// 返回 [`ViewBuilder::command_palette`] 内部命令面板主体的确定性节点键。
+#[must_use]
+pub const fn command_palette_input_key(overlay_key: u64) -> u64 {
+    mix_key(overlay_key, 0x434D_4450)
+}
+
+/// 返回 [`ViewBuilder::tour`] 内部聚光灯引导主体的确定性节点键。
+#[must_use]
+pub const fn tour_widget_key(overlay_key: u64) -> u64 {
+    mix_key(overlay_key, 0x544F_5552)
+}
+
+/// 声明式 [`ViewBuilder::toast_host`] 托管通知堆栈宿主配置。
+///
+/// 统一封装 `ZBand::TopMost` 通道、四角停靠布局（[`unbound_widgets::ToastAnchor`]）、
+/// `SurfaceChrome::overlay` 通知卡渲染以及视口级 [`crate::avoidance_session::AvoidanceSession`]
+/// 排除区注册，避免常驻浮岛或弹层与通知堆栈重叠。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastHostDesc {
+    /// 单条 Toast 卡片宽度（逻辑像素，默认 [`unbound_widgets::TOAST_WIDTH`] = `360.0`）。
+    pub width: f32,
+    /// 相邻 Toast 之间的垂直间距（逻辑像素，默认 `8.0`）。
+    pub gap: f32,
+    /// 距离视口边缘的安全边距（逻辑像素，默认 `16.0`）。
+    pub margin: f32,
+    /// 堆栈停靠的视口角落（默认 [`unbound_widgets::ToastAnchor::BottomEnd`]）。
+    pub anchor: unbound_widgets::ToastAnchor,
+    /// 是否将活跃堆栈包围盒自动注册为本帧视口级避让排除区（默认 `true`）。
+    pub register_avoidance: bool,
+    /// 避让排除区附加安全间距（`None` 时采用全局默认避让间距）。
+    pub avoidance_gap: Option<f32>,
+}
+
+impl Default for ToastHostDesc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ToastHostDesc {
+    /// 创建默认右下角停靠且自动注册避让排除区的通知宿主配置。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            width: unbound_widgets::TOAST_WIDTH,
+            gap: 8.0,
+            margin: 16.0,
+            anchor: unbound_widgets::ToastAnchor::BottomEnd,
+            register_avoidance: true,
+            avoidance_gap: None,
+        }
+    }
+
+    /// 设置单条 Toast 卡片宽度（逻辑像素）。
+    #[must_use]
+    pub const fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// 设置相邻 Toast 之间的垂直间距（逻辑像素）。
+    #[must_use]
+    pub const fn with_gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// 设置距离视口边缘的安全边距（逻辑像素）。
+    #[must_use]
+    pub const fn with_margin(mut self, margin: f32) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    /// 设置堆栈停靠的视口角落锚点。
+    #[must_use]
+    pub const fn with_anchor(mut self, anchor: unbound_widgets::ToastAnchor) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    /// 控制是否将活跃堆栈包围盒自动注册为视口级避让排除区。
+    #[must_use]
+    pub const fn with_avoidance(mut self, enabled: bool) -> Self {
+        self.register_avoidance = enabled;
+        self
+    }
+
+    /// 设置避让排除区的附加安全间距（逻辑像素）。
+    #[must_use]
+    pub const fn with_avoidance_gap(mut self, gap: f32) -> Self {
+        self.avoidance_gap = Some(gap);
+        self
+    }
+
+    /// 依据当前视口矩形构造 [`unbound_widgets::ToastLayout`]。
+    #[must_use]
+    pub fn layout_for(&self, viewport: Rect) -> unbound_widgets::ToastLayout {
+        unbound_widgets::ToastLayout::new(viewport, self.width.max(120.0))
+            .with_anchor(self.anchor)
+            .with_gap(self.gap.max(0.0))
+            .with_margin(self.margin.max(0.0))
+    }
+}
+
+impl ViewBuilder<'_> {
+    /// 声明式 Toast 托管宿主入口：将 [`unbound_widgets::ToastStack`] 中的可见通知统一挂载至
+    /// `ZBand::TopMost` 通道（[`unbound_widgets::overlay::OverlayKind::Toast`]），经由
+    /// `SurfaceChrome::overlay` 渲染，并自动向视口级避让会话注册堆栈包围盒排除区。
+    ///
+    /// 当堆栈无可见条目时返回 `None`，不挂载空浮层且不占用避让区域。
+    #[track_caller]
+    pub fn toast_host(
+        &mut self,
+        key: u64,
+        stack: &unbound_widgets::ToastStack,
+        desc: ToastHostDesc,
+    ) -> Option<NodeId> {
+        let visible = stack.visible_entries();
+        if visible.is_empty() {
+            return None;
+        }
+
+        let viewport = self.viewport_rect();
+        let layout = desc.layout_for(viewport);
+        let owned_entries: Vec<unbound_widgets::ToastEntry> =
+            visible.into_iter().cloned().collect();
+        let slots = layout.slots_for_entries_clamped(&owned_entries);
+        if slots.is_empty() {
+            return None;
+        }
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for slot in &slots {
+            min_x = min_x.min(slot.origin.x);
+            min_y = min_y.min(slot.origin.y);
+            max_x = max_x.max(slot.max().x);
+            max_y = max_y.max(slot.max().y);
+        }
+        let stack_rect = Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(1.0),
+            (max_y - min_y).max(1.0),
+        );
+
+        if desc.register_avoidance {
+            let mut zone = unbound_widgets::avoidance::ExclusionZone::new(stack_rect);
+            if let Some(gap) = desc.avoidance_gap {
+                zone = zone.with_gap(gap);
+            }
+            self.register_avoidance_exclusion_zone(zone);
+        }
+
+        let effective_key = self.scoped_key(key);
+        let entry = OverlayEntry::toast(effective_key, stack_rect);
+        let node = self.overlay_layer(key, entry, |ov| {
+            for (toast_entry, slot) in owned_entries.into_iter().zip(slots) {
+                let rel_x = (slot.origin.x - stack_rect.origin.x).max(0.0);
+                let rel_y = (slot.origin.y - stack_rect.origin.y).max(0.0);
+                let item_layout = RawNodeDesc::container().absolute().bounds(
+                    rel_x,
+                    rel_y,
+                    slot.width().max(1.0),
+                    slot.height().max(1.0),
+                );
+                let item_key = toast_host_item_key(key, toast_entry.id);
+                ov.add_with_layout(item_key, item_layout, toast_entry);
+            }
+        });
+        Some(node)
+    }
+
+    /// 声明式聚光灯引导漫游（[`unbound_widgets::TourDesc`]）托管宿主入口：
+    /// 自动接入 [`crate::OverlayManager`] 模态焦点陷阱、首次打开入焦、焦点归还与 `Esc` 退栈，
+    /// 气泡表面统一经由 `SurfaceChrome::overlay` 渲染并响应全局 `SurfaceStyle` 切换。
+    ///
+    /// 当 `state.active == false` 或已被 `Esc` 关闭时返回 `None`。
+    #[track_caller]
+    pub fn tour(
+        &mut self,
+        key: u64,
+        mut desc: unbound_widgets::TourDesc,
+        state: &unbound_widgets::TourState,
+    ) -> Option<NodeId> {
+        if !state.active {
+            return None;
+        }
+
+        let effective_key = self.scoped_key(key);
+        let was_open = self.overlays.stack().contains(effective_key);
+        if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
+            desc.rect = self.viewport_rect();
+        }
+        let scope_id = unbound_input::ScopeId::from_raw(effective_key);
+        let entry = OverlayEntry::modal(effective_key, desc.rect, scope_id)
+            .with_escape_policy(EscapePolicy::Dismiss);
+        let widget_key = tour_widget_key(key);
+        let widget_rect = desc.rect;
+
+        let overlay_node = self.overlay_layer(key, entry, |ov| {
+            let layout = RawNodeDesc::container().absolute().bounds(
+                0.0,
+                0.0,
+                widget_rect.width().max(1.0),
+                widget_rect.height().max(1.0),
+            );
+            ov.add_with_layout(widget_key, layout, desc);
+        });
+
+        if self.overlays.is_dismissed(effective_key) {
+            return None;
+        }
+
+        let scoped_widget = self.scoped_key(widget_key);
+        let initial_focus_target = unbound_widgets::tour::tour_next_node(scoped_widget);
+        let focus_inside = self.focus.focused().is_some_and(|focused| {
+            focused.raw() == scoped_widget
+                || focused.raw() == initial_focus_target
+                || self
+                    .focus
+                    .is_focus_within(self.collector.focus_tree(), scope_id)
+        });
+        if !was_open || !focus_inside {
+            self.focus.request_focus(
+                unbound_input::FocusId::new(initial_focus_target),
+                FocusCause::Programmatic,
+            );
+        }
+
+        Some(overlay_node)
     }
 }

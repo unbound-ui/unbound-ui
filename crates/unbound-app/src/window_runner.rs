@@ -853,8 +853,8 @@ impl<A: Application> WindowedRunner<A> {
     pub fn with_on_before_render_context(
         mut self,
         callback: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Self {
         self.on_before_render_context = Some(Box::new(callback));
         self
@@ -3758,7 +3758,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             callback(&mut self.runtime);
         }
         if let Some(callback) = self.on_before_render_context.as_mut() {
-            let snapshot_host = self.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
+            let snapshot_host = self
+                .renderer
+                .as_mut()
+                .map(crate::OffscreenSnapshotHost::new);
             let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
             let dirty = callback(&mut render_ctx);
             if dirty != crate::DirtyFlags::NONE {
@@ -4411,8 +4414,8 @@ pub fn run_windowed_with_before_render_context<A: Application + 'static>(
     app: A,
     mut config: WindowConfig,
     on_before_render_context: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) -> Result<(), PlatformError> {
     let launch = crate::launch::launch_options();
     if launch.is_headless() {
@@ -4431,8 +4434,8 @@ pub fn run_windowed_with_before_render_context<A: Application + 'static>(
         );
     }
     config.decorations = false;
-    let runner = WindowedRunner::new(app, &config)
-        .with_on_before_render_context(on_before_render_context);
+    let runner =
+        WindowedRunner::new(app, &config).with_on_before_render_context(on_before_render_context);
     PlatformWindow::new(&config)?.run(runner)
 }
 

@@ -259,7 +259,6 @@ fn managed_snapshot_in_place_overwrite_preserves_slot_hits_paint_damage_and_isol
     let _ = harness.render_frame(0.016).expect("release cleanup frame");
 }
 
-
 // ============================================================================
 // #1751 端到端真像素集成测试：
 // 1. OffscreenSnapshotHost / BeforeRenderContext 对称受管捕获 + 沙盒只读 AssetHub
@@ -332,7 +331,7 @@ impl Application for ManagedHostPixelApp {
 
 #[test]
 fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_keeps_readonly_assets()
-{
+ {
     let Ok(mut harness) = OffscreenTestHarness::try_new(ManagedHostPixelApp, 320, 240) else {
         return;
     };
@@ -373,7 +372,11 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
         let stage = ctx.runtime().state().stage;
         if stage == 1 {
             let tex = ctx
-                .capture_subtree_offscreen(RICH_SUBTREE_KEY, 2.0, unbound_gpu::SnapshotFeather::NONE)
+                .capture_subtree_offscreen(
+                    RICH_SUBTREE_KEY,
+                    2.0,
+                    unbound_gpu::SnapshotFeather::NONE,
+                )
                 .expect("managed subtree capture")
                 .expect("subtree exists");
             assert_eq!(tex.physical_size(), (120, 80));
@@ -398,12 +401,8 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
                         // 验证沙盒内可只读查询主 AssetHub 已有外部纹理就绪态。
                         saw_ready = sb_view.assets().external_texture_slot(existing).is_some();
                         // 故意在沙盒内执行写操作，验证结束后绝不污染主 AssetHub。
-                        polluted = Some(sb_view.upload_external_rgba8(
-                            2,
-                            2,
-                            true,
-                            vec![255; 2 * 2 * 4],
-                        ));
+                        polluted =
+                            Some(sb_view.upload_external_rgba8(2, 2, true, vec![255; 2 * 2 * 4]));
                         sb_view.container(
                             RICH_SANDBOX_BG_KEY,
                             RawNodeDesc::container()
@@ -421,10 +420,7 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
                                 // 带文字按钮 + 主 AssetHub 已就绪红色外部纹理，验证图集与外部槽位同帧可用。
                                 v.button(
                                     RICH_SANDBOX_BTN_KEY,
-                                    ButtonDesc::new(
-                                        Rect::new(4.0, 26.0, 72.0, 26.0),
-                                        "Action",
-                                    ),
+                                    ButtonDesc::new(Rect::new(4.0, 26.0, 72.0, 26.0), "Action"),
                                 );
                                 v.image_external_with(
                                     RICH_SANDBOX_EXT_KEY,
@@ -445,7 +441,10 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
             rt.state_mut().sandbox_saw_existing_ready = saw_ready;
             rt.state_mut().sandbox_polluted_handle = polluted;
             let handle = rt.state().preview_handle.expect("bound preview handle");
-            assert!(rt.asset_hub_mut().overwrite_shared_snapshot_texture(handle, tex));
+            assert!(
+                rt.asset_hub_mut()
+                    .overwrite_shared_snapshot_texture(handle, tex)
+            );
             rt.state_mut().stage = 0;
             return DirtyFlags::NONE;
         }
@@ -486,7 +485,9 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
         .0;
 
     // 稳态帧
-    let _ = harness.render_frame(0.016).expect("steady frame before stage 2");
+    let _ = harness
+        .render_frame(0.016)
+        .expect("steady frame before stage 2");
 
     // Stage 2：通过受管上下文执行沙盒捕获 + 原位覆写。
     let prev_tier1 = harness.runtime().tier1_zero_layout_frames();
@@ -503,7 +504,10 @@ fn before_render_context_host_captures_real_pixels_flushes_sandbox_atlases_and_k
         .sandbox_polluted_handle
         .expect("polluted handle recorded");
     assert_eq!(
-        harness.runtime().asset_hub().external_texture_state(polluted),
+        harness
+            .runtime()
+            .asset_hub()
+            .external_texture_state(polluted),
         None,
         "sandbox writes must never pollute main AssetHub"
     );
@@ -616,8 +620,7 @@ impl Application for TooltipAndFlyoutApp {
                 item1,
                 unbound_widgets::WorkspaceTabVisualItem::new(2, "Tab Beta"),
             ];
-            let mut widget =
-                unbound_widgets::VerticalTabStripWidget::new(VSTRIP_GROUP_KEY, items);
+            let mut widget = unbound_widgets::VerticalTabStripWidget::new(VSTRIP_GROUP_KEY, items);
             widget.collapsed = true;
             widget.is_pinned = false;
             widget.hover_flyout_open = true;

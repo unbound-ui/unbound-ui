@@ -1888,6 +1888,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 pop_h,
             );
             let body = format!("Unanchored overlay surface • z-index {z_val:.0}");
+            #[expect(deprecated, reason = "legacy showcase demo")]
             let desc = PopupDesc::new(pop_r, "Quick Inspector", body).with_z(z_val);
             let out = emit_popup_with_shaper(node, &desc, state, |text, origin, size| {
                 ctx.canvas.shape(text, origin, size)

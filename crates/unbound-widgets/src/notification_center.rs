@@ -1,4 +1,11 @@
-//! NotificationCenter 抽屉，聚合 Toast 历史、严重级别过滤与已读状态。
+//! NotificationCenter 历史通知面板，聚合 Toast 历史、严重级别过滤与已读状态。
+//!
+//! # 历史展台组件（已弃用边界说明）
+//!
+//! 本模块为早期展台面板实现，停留在普通流层且未接入 `OverlayManager` / `SurfaceChrome::overlay`。
+//! 新代码请按场景改用：
+//! - 瞬态通知与堆叠反馈：`Toast` / `ToastHost`
+//! - 侧边停靠通知历史抽屉：`StandardModal` 停靠抽屉变体（`drawer_right` / `drawer_left`）
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -47,7 +54,7 @@ pub struct NotificationItem {
     pub read: bool,
 }
 
-/// [`NotificationCenterDesc`] 的交互状态。
+/// [`NotificationCenterDesc`] 的交互状态（历史展台组件，已弃用；推荐改用 `ToastHost` 或 `StandardModal` 停靠抽屉）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotificationCenterState {
     /// 已归档的通知列表。
@@ -57,26 +64,35 @@ pub struct NotificationCenterState {
 }
 
 impl NotificationCenterState {
-    /// 将所有通知标记为已读。
+    /// 将所有通知标记为已读（历史展台组件方法，已弃用）。
+    #[deprecated(
+        note = "Legacy showcase notification center; prefer ToastHost or StandardModal docked drawer instead."
+    )]
     pub fn mark_all_read(&mut self) {
         for item in &mut self.items {
             item.read = true;
         }
     }
 
-    /// 清空所有通知。
+    /// 清空所有通知（历史展台组件方法，已弃用）。
+    #[deprecated(
+        note = "Legacy showcase notification center; prefer ToastHost or StandardModal docked drawer instead."
+    )]
     pub fn clear(&mut self) {
         self.items.clear();
     }
 
-    /// 统计未读项数量。
+    /// 统计未读项数量（历史展台组件方法，已弃用）。
+    #[deprecated(
+        note = "Legacy showcase notification center; prefer ToastHost or StandardModal docked drawer instead."
+    )]
     #[must_use]
     pub fn unread_count(&self) -> usize {
         self.items.iter().filter(|i| !i.read).count()
     }
 }
 
-/// [`NotificationCenter`] 的描述符。
+/// 历史通知中心面板描述符（历史展台组件，已弃用；新代码请改用 `ToastHost` 或 `StandardModal` 停靠抽屉）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotificationCenterDesc {
     /// 边界矩形。
@@ -205,6 +221,9 @@ impl NotificationCenterDesc {
     /// 在容器 `self.rect` 的 `push_clip` / `pop_clip` 裁剪作用域内向 [`SceneCollector`] 提交通知中心。
     ///
     /// 自动对超长标题执行 [`TextCtx::ellipsize_line`] 省略截断并施加容器级硬裁剪。
+    #[deprecated(
+        note = "Legacy showcase notification center; prefer ToastHost or StandardModal docked drawer instead."
+    )]
     pub fn collect_scoped(
         &self,
         collector: &mut SceneCollector,
@@ -510,6 +529,7 @@ mod tests {
         }
 
         let mut collector = SceneCollector::default();
+        #[expect(deprecated)]
         desc.collect_scoped(
             &mut collector,
             101,

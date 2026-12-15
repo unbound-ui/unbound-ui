@@ -2539,7 +2539,11 @@ where
             let tip_size = Vec2::new(168.0, 30.0);
             let desc = TooltipDesc::new(trig_r, rect, tip_size);
             let tip_r = desc.rect();
-            let mut out = crate::tooltip::emit_tooltip(node, 2, &desc, state).0;
+            let mut out = if variant_idx % 2 == 1 {
+                crate::tooltip::emit_tooltip_overlay(node, 2, &desc, state).0
+            } else {
+                crate::tooltip::emit_tooltip(node, 2, &desc, state).0
+            };
             out.primitives.insert(
                 0,
                 crate::primitive::outlined(

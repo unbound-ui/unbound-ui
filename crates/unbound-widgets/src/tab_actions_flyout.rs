@@ -1,7 +1,7 @@
 //! 左上角「标签操作与跨空间搜索」浮层控件（`TabActionsFlyout`，ADR-0060 / ADR-0064 / ADR-0069 / ADR-0070）。
 //!
 //! 锚定于标签栏左上角触发按钮（或由 `Ctrl+Shift+A` 唤起），采用 `OverlaySurface::popover`
-//! （`ZBand::Popup`）+ `place_adaptive_popup` + 应用内亚克力 `BackdropRequest` 承载：
+//! （`ZBand::Popup`）+ `place_adaptive_popup` + `SurfaceChrome::overlay` 统一材质通道承载：
 //! - 顶区标准动作：`Turn on/off vertical tabs`（接入 `ShortcutHint` 显示 `Ctrl+Shift+,`）、
 //!   可选 `Organize tabs`（仅当 `can_organize_tabs` 为 `true` 时显示）与 `Manage workspaces`；
 //! - 搜索区：直接复用 [`SearchBoxState`] + [`SearchMatcher`]（完整支持 `TextEditState`、
@@ -1473,5 +1473,83 @@ mod tests {
                 .iter()
                 .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs)
         );
+    }
+
+    #[test]
+    fn flyout_uses_surface_chrome_overlay_and_responds_to_surface_style() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let widget = TabActionsFlyoutWidget {
+            base_key: 0x3000,
+            anchor_rect: Rect::new(8.0, 8.0, 32.0, 32.0),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            vertical_tabs: false,
+            can_organize_tabs: true,
+            state,
+            open_tabs: Vec::new(),
+            recently_closed: Vec::new(),
+            external_space_tabs: Vec::new(),
+        };
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(
+            0x3000,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        assert!(ov.backdrop.is_none(), "no standalone BackdropRequest");
+        let chrome = ov
+            .surface_chrome
+            .expect("TabActionsFlyout must emit SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(0x3000, out.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(0x3000, out.clone());
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(0x3000, out);
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
     }
 }

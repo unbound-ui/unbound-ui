@@ -240,7 +240,7 @@ pub fn emit_drawer(
     let radius = desc.radius.max(0.0);
     let primitives: Vec<GpuPrimitiveInstance> =
         vec![surface(desc.viewport, 0.0, Token::SCRIM, desc.z)];
-    let panel_chrome = SurfaceChrome::panel(rect, desc.z)
+    let panel_chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(radius)
         .with_shadow(DRAWER_SHADOW)
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn drawer_panel_surface_chrome_requests_pane_blur_in_acrylic_and_degrades_cleanly() {
+    fn drawer_overlay_surface_chrome_requests_transient_blur_in_acrylic_and_degrades_cleanly() {
         let desc = DrawerDesc::new(viewport(), DrawerSide::Right, 320.0);
         let state = DrawerState::new(true);
         let emitted = emit_drawer(
@@ -396,16 +396,16 @@ mod tests {
             ControlState::default(),
         );
         assert_eq!(emitted.output.surfaces.len(), 1);
-        assert_eq!(emitted.output.surfaces[0].role, crate::SurfaceRole::Panel);
+        assert_eq!(emitted.output.surfaces[0].role, crate::SurfaceRole::Overlay);
 
-        // Acrylic：产出 Pane 档亚克力背板模糊请求
+        // Acrylic：产出 Transient 档亚克力浮层模糊请求
         let mut acrylic = crate::SceneCollector::new(0);
         acrylic.set_surface_context(crate::SurfaceContext::default());
         acrylic.push(7, emitted.output.clone());
         assert_eq!(acrylic.backdrops.len(), 1);
         assert_eq!(
             acrylic.backdrops[0].preset,
-            unbound_theme::AcrylicPreset::Pane
+            unbound_theme::AcrylicPreset::Transient
         );
 
         // Flat：0 模糊 + 阴影归零 + 全不透明

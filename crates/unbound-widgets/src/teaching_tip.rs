@@ -11,7 +11,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -206,7 +206,7 @@ pub fn emit_teaching_tip(
     let disabled = control.disabled || desc.disabled;
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
 
-    let mut primitives = Vec::with_capacity(6 + text_glyphs.len());
+    let mut primitives = Vec::with_capacity(5 + text_glyphs.len());
     let mut payloads = Vec::with_capacity(text_glyphs.len());
 
     // 1. 气泡卡片表面、1px 微描边与 24px 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
@@ -223,7 +223,18 @@ pub fn emit_teaching_tip(
     } else if hovered {
         chrome = chrome.with_border_token(Token::FOCUS_RING);
     }
-    primitives.push(surface(desc.tail_rect(), 2.0, Token::OVERLAY_BG, z + 1));
+    // 2. 尖角底板同步经由 `SurfaceChrome::overlay` 解析，避免手写静态 `Token::OVERLAY_BG`。
+    let tail_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x7A11;
+    let mut tail_chrome = SurfaceChrome::overlay(desc.tail_rect(), z + 1)
+        .with_node(tail_node)
+        .with_radius(2.0)
+        .with_shadow(0.0)
+        .with_border_width(0.0);
+    if disabled {
+        tail_chrome = tail_chrome
+            .with_fill_token(Token::CONTROL_DISABLED_BG)
+            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+    }
     primitives.push(outlined(
         desc.primary_rect(),
         4.0,
@@ -297,7 +308,8 @@ pub fn emit_teaching_tip(
         focus_visual,
         ..Default::default()
     }
-    .with_surface(chrome);
+    .with_surface(chrome)
+    .with_surface(tail_chrome);
 
     if !disabled {
         let primary_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x800;
@@ -408,5 +420,83 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn card_and_tail_use_surface_chrome_overlay_and_respond_to_surface_style() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
+        use crate::SceneCollector;
+        use unbound_theme::ThemeKind;
+
+        let d = desc();
+        let output = emit_teaching_tip(11, &d, ControlState::default(), &mut []);
+        assert_eq!(output.surfaces.len(), 2, "card + tail must both use SurfaceChrome::overlay");
+        assert!(output
+            .surfaces
+            .iter()
+            .all(|s| s.role == SurfaceRole::Overlay && s.fill_override.is_none()));
+        assert!(!output
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())));
+
+        // Acrylic：卡片与尖角均走统一材质通道并产生背板模糊请求与半透明底板。
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        assert!(!acrylic.backdrops.is_empty());
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+
+        // Translucent：无背板模糊请求，保留半透明底板。
+        let mut translucent = SceneCollector::default();
+        translucent.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Translucent,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        translucent.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        assert!(translucent.backdrops.is_empty());
+        assert!(translucent.primitives[0].opacity() < 1.0);
+
+        // Flat：无背板模糊请求，不透明且海拔阴影归零。
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        // HighContrast 与关闭系统透明：均降级为无模糊不透明实色表面。
+        for ctx in [
+            SurfaceContext {
+                theme: ThemeKind::HighContrast,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                ..SurfaceContext::default()
+            },
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: false,
+                ..SurfaceContext::default()
+            },
+        ] {
+            let mut collector = SceneCollector::default();
+            collector.set_surface_context(ctx);
+            collector.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+            assert!(collector.backdrops.is_empty());
+            assert_eq!(collector.primitives[0].opacity(), 1.0);
+        }
     }
 }

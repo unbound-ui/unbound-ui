@@ -2,7 +2,7 @@
 //!
 //! 锚定于左上角工作空间按钮（或由「标签操作与搜索」浮层中的 `Manage workspaces` 入口唤起），
 //! 采用 `OverlaySurface::popover`（`ZBand::Popup`）+ `place_adaptive_popup` +
-//! 应用内亚克力 `BackdropRequest` 承载：
+//! `SurfaceChrome::overlay` 统一材质通道承载：
 //! - 空间列表区：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 展示所有命名工作空间
 //!   （图标、强调色点、名称、标签计数、当前激活勾选标记，以及新窗打开/编辑/删除动作）；
 //! - 内联新建/编辑区：直接复用 [`InlineEditableTextState`] / [`emit_inline_editable_text`]
@@ -1051,5 +1051,79 @@ mod tests {
         let first_swatch = workspace_spaces_flyout_color_node(0x2000, 0);
         assert!(overlay.hits.iter().any(|h| h.node == save_node));
         assert!(overlay.hits.iter().any(|h| h.node == first_swatch));
+    }
+
+    #[test]
+    fn flyout_surface_chrome_responds_to_surface_style_and_high_contrast() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let mut state = WorkspaceSpacesFlyoutState::new();
+        state.open();
+        let widget = WorkspaceSpacesFlyoutWidget {
+            base_key: 0x3100,
+            anchor_rect: Rect::new(4.0, 4.0, 26.0, 26.0),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            dark_mode: true,
+            state,
+            spaces: sample_entries(),
+        };
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(
+            0x3100,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        assert_eq!(out.overlays.len(), 1);
+        assert!(out.overlays[0].backdrop.is_none());
+        let chrome = out.overlays[0]
+            .surface_chrome
+            .expect("WorkspaceSpacesFlyout must emit SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(0x3100, out.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(0x3100, out.clone());
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(0x3100, out);
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
     }
 }

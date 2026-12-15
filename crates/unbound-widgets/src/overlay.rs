@@ -9,6 +9,7 @@
 //!    弹窗绝不能比其触发器存活更久而留下幽灵命中区。
 
 use serde::{Deserialize, Serialize};
+use unbound_abi::Edges;
 use unbound_gpu::data::PassLayer;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, ScopeId};
 use unbound_math::{Rect, Vec2};
@@ -1089,6 +1090,10 @@ impl FixedRowVirtualWindow {
 /// 浮层条目的类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// 常驻或半常驻非阻断悬浮面（画布浮岛、悬浮工具条、播控条与常驻 HUD；落入
+    /// `ZBand::WindowOverlay`，不抑制托管 Tooltip、不抢占焦点、不触发 light-dismiss，
+    /// 也不拦截兄弟滚动区滚轮）。
+    FloatingChrome,
     /// 窗口级非模态常驻悬浮浮卡（落入 `ZBand::WindowOverlay`，不触发 light-dismiss）。
     WindowOverlay,
     /// 下拉框、选择器或气泡框。
@@ -1108,7 +1113,8 @@ impl OverlayKind {
     #[must_use]
     pub const fn layer(self) -> PassLayer {
         match self {
-            Self::WindowOverlay
+            Self::FloatingChrome
+            | Self::WindowOverlay
             | Self::Popover
             | Self::Menu
             | Self::Tooltip
@@ -1120,13 +1126,166 @@ impl OverlayKind {
     /// 点击外部是否关闭。
     #[must_use]
     pub const fn light_dismiss(self) -> bool {
-        !matches!(self, Self::Modal | Self::WindowOverlay | Self::Toast)
+        !matches!(
+            self,
+            Self::Modal | Self::FloatingChrome | Self::WindowOverlay | Self::Toast
+        )
     }
 
     /// 按下 `Escape` 是否关闭。
     #[must_use]
     pub const fn escape_closes(self) -> bool {
-        !matches!(self, Self::Tooltip | Self::WindowOverlay | Self::Toast)
+        !matches!(
+            self,
+            Self::Tooltip | Self::FloatingChrome | Self::WindowOverlay | Self::Toast
+        )
+    }
+
+    /// 是否属于非阻断悬浮面/状态反馈通道（不抢占焦点、不抑制托管 Tooltip、不拦截兄弟滚动区滚轮）。
+    #[must_use]
+    pub const fn is_non_blocking(self) -> bool {
+        matches!(
+            self,
+            Self::FloatingChrome | Self::WindowOverlay | Self::Tooltip | Self::Toast
+        )
+    }
+
+    /// 该浮层激活时是否应抑制其子树外部的托管 Tooltip 弹出。
+    #[must_use]
+    pub const fn blocks_tooltips(self) -> bool {
+        !self.is_non_blocking()
+    }
+
+    /// 该浮层激活时是否应截断其覆盖或兄弟区域外的底层常规滚动区滚轮。
+    #[must_use]
+    pub const fn blocks_sibling_wheel(self) -> bool {
+        !self.is_non_blocking()
+    }
+}
+
+/// 浮层三档语义内边距预设（ADR-0126）。
+///
+/// 收敛各类弹层、模态与悬浮面的内容密度，避免业务侧绕过预设手写魔数内边距：
+/// - `None`：零内边距（`0dp`），仅限纯列表、菜单或无边框媒体容器；
+/// - `Compact`：紧凑内边距（`4dp`），适用于悬浮工具条、胶囊与紧凑选项弹层；
+/// - `Comfortable`：舒适内边距（左 `16dp` / 右 `14dp` / 上下 `12dp`），适用于表单、信息弹层与模态框。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverlayPaddingPreset {
+    /// 零内边距（`0dp`，仅限纯列表、菜单或无边框媒体）。
+    None,
+    /// 紧凑内边距（四周 `4dp`，适用于紧凑悬浮条、胶囊与紧凑列表）。
+    Compact,
+    /// 舒适内边距（左 `16dp` / 右 `14dp` / 上下 `12dp`，适用于表单、信息弹层与模态框）。
+    #[default]
+    Comfortable,
+}
+
+impl OverlayPaddingPreset {
+    /// 解析为布局引擎使用的 [`Edges`]。
+    #[must_use]
+    pub const fn to_edges(self) -> Edges {
+        match self {
+            Self::None => Edges::ZERO,
+            Self::Compact => Edges::all(4.0),
+            Self::Comfortable => Edges::ltrb(16.0, 12.0, 14.0, 12.0),
+        }
+    }
+}
+
+/// 浮层入退场语义动效类型（ADR-0126 契约挂点，与四分类动效策略解耦对齐）。
+///
+/// 本枚举仅声明语义类别与减弱动效（`reduced_motion`）退化契约，不承载完整物理弹簧状态机。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverlayMotionKind {
+    /// 无入退场动效（瞬切显隐，适用于高频状态指示或静态悬浮面）。
+    None,
+    /// 纯透明度淡入淡出（无空间位移与缩放，适用于 Tooltip、Toast 与常驻悬浮面）。
+    Fade,
+    /// 轻位移叠加淡入弹层转场（适用于 Flyout、Menu、Popover 等瞬态弹层）。
+    #[default]
+    PopupSlide,
+    /// 模态对话框微缩放与遮罩淡入转场。
+    ModalScale,
+    /// 边缘停靠抽屉滑入滑出转场。
+    DrawerSlide,
+}
+
+/// 浮层在给定 `reduced_motion` 偏好下解析出的生效动效契约。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResolvedOverlayMotion {
+    /// 退化后的实际生效语义类型（`reduced_motion = true` 时退化为 [`OverlayMotionKind::None`]）。
+    pub effective_kind: OverlayMotionKind,
+    /// 是否允许空间位移或缩放（`reduced_motion = true` 时强制为 `false`）。
+    pub allow_spatial_motion: bool,
+    /// 建议入场时长（毫秒，`0` 表示瞬切）。
+    pub enter_duration_ms: u16,
+    /// 建议退场时长（毫秒，`0` 表示瞬切）。
+    pub exit_duration_ms: u16,
+}
+
+impl OverlayMotionKind {
+    /// 根据 [`OverlayKind`] 推导默认语义动效类别。
+    #[must_use]
+    pub const fn default_for_kind(kind: OverlayKind) -> Self {
+        match kind {
+            OverlayKind::Popover | OverlayKind::Menu => Self::PopupSlide,
+            OverlayKind::Modal => Self::ModalScale,
+            OverlayKind::FloatingChrome
+            | OverlayKind::WindowOverlay
+            | OverlayKind::Tooltip
+            | OverlayKind::Toast => Self::Fade,
+        }
+    }
+
+    /// 该语义动效是否包含空间位移或缩放。
+    #[must_use]
+    pub const fn is_spatial(self) -> bool {
+        matches!(self, Self::PopupSlide | Self::ModalScale | Self::DrawerSlide)
+    }
+
+    /// 结合全局减弱动效偏好解析生效契约；开启 `reduced_motion` 时一律退化为零时长瞬切且禁用空间位移。
+    #[must_use]
+    pub const fn resolve(self, reduced_motion: bool) -> ResolvedOverlayMotion {
+        if reduced_motion {
+            return ResolvedOverlayMotion {
+                effective_kind: Self::None,
+                allow_spatial_motion: false,
+                enter_duration_ms: 0,
+                exit_duration_ms: 0,
+            };
+        }
+        match self {
+            Self::None => ResolvedOverlayMotion {
+                effective_kind: Self::None,
+                allow_spatial_motion: false,
+                enter_duration_ms: 0,
+                exit_duration_ms: 0,
+            },
+            Self::Fade => ResolvedOverlayMotion {
+                effective_kind: Self::Fade,
+                allow_spatial_motion: false,
+                enter_duration_ms: 120,
+                exit_duration_ms: 100,
+            },
+            Self::PopupSlide => ResolvedOverlayMotion {
+                effective_kind: Self::PopupSlide,
+                allow_spatial_motion: true,
+                enter_duration_ms: 150,
+                exit_duration_ms: 100,
+            },
+            Self::ModalScale => ResolvedOverlayMotion {
+                effective_kind: Self::ModalScale,
+                allow_spatial_motion: true,
+                enter_duration_ms: 180,
+                exit_duration_ms: 120,
+            },
+            Self::DrawerSlide => ResolvedOverlayMotion {
+                effective_kind: Self::DrawerSlide,
+                allow_spatial_motion: true,
+                enter_duration_ms: 200,
+                exit_duration_ms: 150,
+            },
+        }
     }
 }
 
@@ -1247,6 +1406,26 @@ impl OverlayEntry {
             lifecycle_anchor: None,
             exclusive_group: None,
             kind: OverlayKind::Toast,
+            bounds,
+            focus_scope: None,
+            pass_through_outside_pointer: true,
+            anchor_clipped: false,
+            prefer_native_popup: false,
+            parent_overlay: None,
+            default_action: DefaultActionPolicy::None,
+            escape_policy: EscapePolicy::Dismiss,
+        }
+    }
+
+    /// 创建常驻或半常驻非阻断悬浮面条目（落入 `ZBand::WindowOverlay`，不抑制 Tooltip、不抢焦、不触发 light-dismiss）。
+    #[must_use]
+    pub fn floating_chrome(node: u64, bounds: Rect) -> Self {
+        Self {
+            node,
+            geometry_anchor: None,
+            lifecycle_anchor: None,
+            exclusive_group: None,
+            kind: OverlayKind::FloatingChrome,
             bounds,
             focus_scope: None,
             pass_through_outside_pointer: true,
@@ -1933,9 +2112,10 @@ impl From<OverlayKind> for OverlayLayerKind {
             OverlayKind::Modal => Self::Modal,
             OverlayKind::Popover => Self::Popup,
             OverlayKind::Menu => Self::ContextMenu,
-            OverlayKind::Tooltip | OverlayKind::WindowOverlay | OverlayKind::Toast => {
-                Self::Persistent
-            }
+            OverlayKind::FloatingChrome
+            | OverlayKind::Tooltip
+            | OverlayKind::WindowOverlay
+            | OverlayKind::Toast => Self::Persistent,
         }
     }
 }
@@ -3569,5 +3749,85 @@ mod tests {
         window.register_popup_ephemeral_scroll_with_z(2, popup_rect, 3000, &mut out_nested);
         assert_eq!(out_nested.scroll_areas.len(), 1);
         assert_eq!(out_nested.scroll_areas[0].z, 3100);
+    }
+
+    #[test]
+    fn floating_chrome_and_window_overlay_are_non_blocking_kinds() {
+        for non_blocking in [
+            OverlayKind::FloatingChrome,
+            OverlayKind::WindowOverlay,
+            OverlayKind::Tooltip,
+            OverlayKind::Toast,
+        ] {
+            assert!(non_blocking.is_non_blocking());
+            assert!(!non_blocking.blocks_tooltips());
+            assert!(!non_blocking.blocks_sibling_wheel());
+            assert!(!non_blocking.escape_closes());
+            assert_eq!(OverlayLayerKind::from(non_blocking), OverlayLayerKind::Persistent);
+        }
+        assert!(!OverlayKind::FloatingChrome.light_dismiss());
+        assert!(!OverlayKind::WindowOverlay.light_dismiss());
+
+        for blocking in [OverlayKind::Popover, OverlayKind::Menu, OverlayKind::Modal] {
+            assert!(!blocking.is_non_blocking());
+            assert!(blocking.blocks_tooltips());
+            assert!(blocking.blocks_sibling_wheel());
+        }
+
+        let entry = OverlayEntry::floating_chrome(0xFC01, Rect::new(10.0, 20.0, 200.0, 44.0));
+        assert_eq!(entry.kind, OverlayKind::FloatingChrome);
+        assert_eq!(entry.focus_scope, None);
+        assert!(entry.pass_through_outside_pointer);
+    }
+
+    #[test]
+    fn overlay_padding_preset_maps_three_semantic_tiers() {
+        assert_eq!(OverlayPaddingPreset::default(), OverlayPaddingPreset::Comfortable);
+        assert_eq!(OverlayPaddingPreset::None.to_edges(), Edges::ZERO);
+        assert_eq!(OverlayPaddingPreset::Compact.to_edges(), Edges::all(4.0));
+        assert_eq!(
+            OverlayPaddingPreset::Comfortable.to_edges(),
+            Edges::ltrb(16.0, 12.0, 14.0, 12.0)
+        );
+    }
+
+    #[test]
+    fn overlay_motion_kind_defaults_and_reduced_motion_degradation() {
+        assert_eq!(
+            OverlayMotionKind::default_for_kind(OverlayKind::Popover),
+            OverlayMotionKind::PopupSlide
+        );
+        assert_eq!(
+            OverlayMotionKind::default_for_kind(OverlayKind::Modal),
+            OverlayMotionKind::ModalScale
+        );
+        assert_eq!(
+            OverlayMotionKind::default_for_kind(OverlayKind::FloatingChrome),
+            OverlayMotionKind::Fade
+        );
+
+        let normal_popup = OverlayMotionKind::PopupSlide.resolve(false);
+        assert_eq!(normal_popup.effective_kind, OverlayMotionKind::PopupSlide);
+        assert!(normal_popup.allow_spatial_motion);
+        assert!(normal_popup.enter_duration_ms > 0);
+        assert!(normal_popup.exit_duration_ms > 0);
+
+        let normal_fade = OverlayMotionKind::Fade.resolve(false);
+        assert!(!normal_fade.allow_spatial_motion);
+        assert!(normal_fade.enter_duration_ms > 0);
+
+        for kind in [
+            OverlayMotionKind::None,
+            OverlayMotionKind::Fade,
+            OverlayMotionKind::PopupSlide,
+            OverlayMotionKind::ModalScale,
+            OverlayMotionKind::DrawerSlide,
+        ] {
+            let degraded = kind.resolve(true);
+            assert_eq!(degraded.effective_kind, OverlayMotionKind::None);
+            assert!(!degraded.allow_spatial_motion);
+            assert_eq!(degraded.enter_duration_ms, 0);
+            assert_eq!(degraded.exit_duration_ms, 0);
+        }
     }
 }

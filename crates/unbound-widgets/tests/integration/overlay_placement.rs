@@ -235,9 +235,10 @@ fn tooltip_in_window_auto_flips_and_clamps_inside_safe_viewport() {
                 "TooltipDesc {placement:?} at {anchor:?} escaped safe viewport: {:?}",
                 desc.rect()
             );
-            // 气泡由阴影、背景与边框三个图元组成；未传入字形时载荷表为空。
+            // 气泡外壳经由 SurfaceChrome::overlay 统一材质通道发射；未传入字形时图元与载荷表均为空。
             let (out, _entry) = desc.render_with_glyphs(77, 0, ControlState::default(), &[]);
-            assert_eq!(out.primitives.len(), 3);
+            assert_eq!(out.surfaces.len(), 1);
+            assert!(out.primitives.is_empty());
             assert!(out.payloads.is_empty());
         }
     }

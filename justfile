@@ -264,6 +264,11 @@ check-integration-test-layout:
 check-popup-adaptive-height:
     @python3 scripts/check_popup_adaptive_height.py
 
+# 校验核心浮层材质通道与遗留 Z 序常量静态防回退门禁（零编译门禁，ADR-0126）
+check-overlay-hygiene:
+    @python3 scripts/check_overlay_hygiene.py --self-test
+    @python3 scripts/check_overlay_hygiene.py
+
 # 校验组件与宿主是否存在绕过 CommandId 的物理按键硬编码反模式（零编译门禁，ADR-0119）
 check-no-hardcoded-shortcuts:
     @python3 scripts/check_no_hardcoded_shortcuts.py --self-test
@@ -275,6 +280,7 @@ gate-check:
     @just check-no-dot-stamping
     @just check-integration-test-layout
     @just check-popup-adaptive-height
+    @just check-overlay-hygiene
     @just check-no-hardcoded-shortcuts
     @just check-inventory
 # ---------------------------------------------------------------------------

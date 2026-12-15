@@ -1,7 +1,10 @@
 //! 角落可堆叠通知卡片（`Growl`）。
 //!
-//! 对齐 DevWinUI `Growl`：提供左侧严重度色条、主标题、正文摘要与右上角关闭按钮槽位，
-//! 并在 24 态下维持恒定图元数。
+//! # 历史双轨组件（已弃用，推荐迁移至 `Toast` / `ToastHost`）
+//!
+//! 本模块为早期与 `Toast` 双轨并行的角落通知卡片，未接入 `OverlaySurface::toast` 与
+//! `SurfaceChrome::overlay` 统一材质通道，仅保留用于历史展台与既有提示家族兼容测试。
+//! 新代码请统一使用 `Toast` / `ToastHost` 托管通知通道。
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
@@ -71,7 +74,7 @@ impl GrowlSeverity {
     }
 }
 
-/// 角落可堆叠通知卡片描述符。
+/// 角落可堆叠通知卡片描述符（历史双轨组件，已弃用；新代码请改用 `Toast` / `ToastHost`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrowlDesc {
     /// 卡片外框矩形。
@@ -113,7 +116,10 @@ impl GrowlDesc {
         }
     }
 
-    /// 设置基础绘制顺序键。
+    /// 设置基础绘制顺序键（已弃用，请改用 `Toast` / `ToastHost` 托管浮层通道）。
+    #[deprecated(
+        note = "Legacy duplicate notification card; prefer Toast and ToastHost instead."
+    )]
     #[must_use]
     pub const fn with_z(mut self, z: f32) -> Self {
         self.z = z;
@@ -207,13 +213,13 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射角落通知卡片图元（不含文本字形塑形）。
+/// 发射角落通知卡片图元（不含文本字形塑形；历史双轨组件，已弃用，新代码请改用 `Toast` / `ToastHost`）。
 #[must_use]
 pub fn emit_growl(node: u64, desc: &GrowlDesc, state: ControlState) -> WidgetOutput {
     emit_growl_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射角落通知卡片图元，并通过外部字形塑形回调绘制标题与正文。
+/// 发射角落通知卡片图元，并通过外部字形塑形回调绘制标题与正文（历史双轨组件，已弃用；新代码请改用 `Toast` / `ToastHost`）。
 #[must_use]
 pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,

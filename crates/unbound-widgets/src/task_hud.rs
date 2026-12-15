@@ -17,7 +17,13 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use unbound_gpu::data::GpuPrimitiveInstance;
+
+use crate::avoidance::{
+    AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, LayeredAvoidanceSolver,
+};
+use crate::primitive::{glyphs as emit_glyphs, surface};
+use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -1161,9 +1167,41 @@ impl TaskHudDesc {
         }
         self.placement.resolve_rect(viewport, desired_h)
     }
+
+    /// 构造参与分层避让求解（[`AvoidanceLayerId::CHROME`]）的避让描述符。
+    #[must_use]
+    pub fn avoidance_item(&self, node: u64, viewport: Rect, priority: i32) -> AvoidanceItem {
+        AvoidanceItem::movable(
+            node,
+            AvoidanceLayerId::CHROME,
+            priority,
+            self.resolved_floating_rect(viewport),
+        )
+    }
+
+    /// 结合视口级分层避让求解器与额外排除矩形求解最终悬浮矩形。
+    #[must_use]
+    pub fn resolved_floating_rect_avoiding(
+        &self,
+        node: u64,
+        viewport: Rect,
+        exclusions: &[Rect],
+    ) -> Rect {
+        let desired = self.resolved_floating_rect(viewport);
+        if desired.width() <= 0.0 || desired.height() <= 0.0 || exclusions.is_empty() {
+            return desired;
+        }
+        let inset = self.placement.inset.max(0.0);
+        let config = AvoidanceLayoutConfig::new(viewport)
+            .with_safe_insets(inset, inset, inset, inset)
+            .with_exclusion_rects(exclusions.iter().copied());
+        let item = AvoidanceItem::movable(node, AvoidanceLayerId::CHROME, 0, desired);
+        let solution = LayeredAvoidanceSolver::solve(&config, &[item]);
+        solution.rect_of(node).unwrap_or(desired)
+    }
 }
 
-/// 发射后台任务 HUD（保持 24 态恒定图元数：`2 + tasks.len() * 3`）。
+/// 发射后台任务 HUD（外框交由 `SurfaceChrome::overlay` 统一解析，保持 24 态恒定图元数：`tasks.len() * 3`）。
 #[must_use]
 pub fn emit_task_hud(
     node: u64,
@@ -1171,22 +1209,18 @@ pub fn emit_task_hud(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(2 + desc.tasks.len() * 3 + glyphs.len());
+    let mut primitives = Vec::with_capacity(desc.tasks.len() * 3 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
     let mut sub_hits = smallvec::SmallVec::new();
     let r = desc.rect;
     let z = desc.z;
 
-    // 浮层圆角对齐 WinUI `OverlayCornerRadius`（8），描边用 1px `ControlStrokeColorDefault`。
-    primitives.push(outlined(
-        r,
-        8.0,
-        Token::HUD_BG,
-        Token::CONTROL_STROKE,
-        1.0,
-        12.0,
-        z,
-    ));
+    // 浮层底板、1px 微描边与 12px 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
+    let chrome = SurfaceChrome::overlay(r, z)
+        .with_node(node)
+        .with_radius(8.0)
+        .with_shadow(12.0)
+        .with_border_width(1.0);
 
     if !control.disabled && (desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1) {
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
@@ -1238,7 +1272,7 @@ pub fn emit_task_hud(
         } else if control.phase == crate::PointerPhase::Hovered {
             Token::HOVER
         } else {
-            Token::SURFACE_RAISED
+            Token::CONTROL_FILL
         };
         let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
         primitives.push(surface(btn_r, 4.0, action_fill, z + 2));
@@ -1326,6 +1360,7 @@ pub fn emit_task_hud(
         focus_visual,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 /// 将 `TaskHud` 挂载为独立 [`OverlaySurface`]（`OverlayKind::WindowOverlay` / `ZBand::WindowOverlay`），
@@ -1338,23 +1373,61 @@ pub fn emit_task_hud_overlay(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    build_task_hud_overlay_avoiding(node, viewport, desc, control, glyphs, &[])
+}
+
+/// 将 `TaskHud` 挂载为独立 [`OverlaySurface`] 并接入视口级分层避让求解（避开给定排除矩形）。
+#[must_use]
+pub fn build_task_hud_overlay_avoiding(
+    node: u64,
+    viewport: Rect,
+    desc: &TaskHudDesc,
+    control: ControlState,
+    glyphs: &[GlyphQuad],
+    exclusions: &[Rect],
+) -> WidgetOutput {
     if desc.tasks.is_empty() && desc.total_task_count == 0 {
         return WidgetOutput::default();
     }
-    let floating_rect = desc.resolved_floating_rect(viewport);
+    let base_rect = desc.resolved_floating_rect(viewport);
+    let floating_rect = desc.resolved_floating_rect_avoiding(node, viewport, exclusions);
     if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
         return WidgetOutput::default();
     }
+    let delta = floating_rect.origin - base_rect.origin;
+    let shifted_glyphs: Vec<GlyphQuad> = if delta.x == 0.0 && delta.y == 0.0 {
+        glyphs.to_vec()
+    } else {
+        glyphs
+            .iter()
+            .copied()
+            .map(|mut q| {
+                q.rect.origin += delta;
+                q
+            })
+            .collect()
+    };
     let mut positioned = desc.clone();
     positioned.rect = floating_rect;
     positioned.z = 0;
-    let inner = emit_task_hud(node, &positioned, control, glyphs);
-    let surface = OverlaySurface::from_widget_output(
+    let mut inner = emit_task_hud(node, &positioned, control, &shifted_glyphs);
+    let chrome = inner.surfaces.pop();
+    let mut surface = OverlaySurface::from_widget_output(
         node,
         crate::overlay::OverlayKind::WindowOverlay,
         floating_rect,
         inner,
     );
+    if let Some(chrome) = chrome {
+        for prim in &mut surface.primitives {
+            let shifted = prim.depth_u16().saturating_add(1);
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(shifted, prim.opacity());
+        }
+        for cmd in &mut surface.icons {
+            cmd.options.z = cmd.options.z.saturating_add(1);
+        }
+        surface = surface.with_surface_chrome(chrome.with_node(node));
+    }
     let mut out = WidgetOutput::default();
     out.overlays.push(surface);
     out
@@ -1418,7 +1491,8 @@ mod tests {
         let st = TaskHudState::new();
         let desc = st.to_desc(rect);
         let out = emit_task_hud(1, &desc, ControlState::default(), &[]);
-        assert_eq!(out.primitives.len(), 1);
+        assert!(out.primitives.is_empty());
+        assert_eq!(out.surfaces.len(), 1);
 
         // 零任务浮层输出应完全隐藏。
         let overlay_out = emit_task_hud_overlay(
@@ -1458,10 +1532,11 @@ mod tests {
 
         let desc = st.to_desc(Rect::new(20.0, 20.0, 340.0, 80.0));
         let out = emit_task_hud(9, &desc, ControlState::default(), &[]);
-        // 1 个外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）= 4 个图元。
-        assert_eq!(out.primitives.len(), 4);
+        // 1 个 SurfaceChrome::overlay 外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）。
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.primitives.len(), 3);
         assert_eq!(
-            out.primitives[2].fill_token_or_uv,
+            out.primitives[1].fill_token_or_uv,
             u32::from(Token::WARNING.raw())
         );
     }
@@ -1576,5 +1651,86 @@ mod tests {
             TaskHudDirtyHint::LayoutAndPaint
         );
         assert!(st.tasks.is_empty());
+    }
+
+    #[test]
+    fn task_hud_overlay_uses_surface_chrome_and_responds_to_surface_style_and_avoidance() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use crate::SceneCollector;
+        use unbound_theme::ThemeKind;
+
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut st = TaskHudState::new();
+        st.upsert_task(TaskActivityItem::new(1, "Sync Assets", 0.5));
+        let desc = st.to_overlay_desc(viewport);
+
+        let overlay_out = emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]);
+        assert_eq!(overlay_out.overlays.len(), 1);
+        let ov = &overlay_out.overlays[0];
+        let chrome = ov.surface_chrome.expect("TaskHud overlay must carry SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+        assert!(ov.backdrop.is_none(), "no standalone BackdropRequest");
+
+        // 四种 SurfaceStyle 与高对比/无透明降级一致响应。
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(
+            77,
+            emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]),
+        );
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(
+            77,
+            emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]),
+        );
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(
+            77,
+            emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]),
+        );
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
+
+        // 分层避让求解：避开右下角排除区。
+        let blocker = Rect::new(900.0, 620.0, 380.0, 100.0);
+        let avoided = build_task_hud_overlay_avoiding(
+            77,
+            viewport,
+            &desc,
+            ControlState::default(),
+            &[],
+            &[blocker],
+        );
+        assert_eq!(avoided.overlays.len(), 1);
+        assert!(
+            !avoided.overlays[0].bounds.intersects(&blocker),
+            "TaskHud overlay {:?} must avoid exclusion rect {:?}",
+            avoided.overlays[0].bounds,
+            blocker
+        );
     }
 }

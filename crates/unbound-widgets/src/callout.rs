@@ -1,4 +1,9 @@
-//! 提示框（Callout）：页面内通知横幅，包含标题、消息、严重级别与关闭操作。
+//! 页内通知横幅（`Callout`）：归属常规文档流层的内联提示横幅（**非浮层组件**）。
+//!
+//! 本组件直接嵌入页面布局流中呈现标题、消息、严重级别、一键复制与关闭操作，
+//! 不进入 `OverlayManager` / `OverlaySurface` / `ZBand::Popup` 浮层通道。
+//! 若需要锚定弹层、引导气泡或顶层瞬态反馈，请分别选用 `Flyout` / `Popover`、`TeachingTip`
+//! 或 `Toast` / `ToastHost`。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -16,13 +21,13 @@ use crate::copy_button::{
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 提示框圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 `CornerRadius`）。
+/// 页内通知横幅圆角半径（`8.0dp`，普通流层卡片圆角）。
 pub const CALLOUT_RADIUS: f32 = 8.0;
-/// 提示框描边宽度。对齐 WinUI `SurfaceStroke`（1px 微描边）。
+/// 页内通知横幅描边宽度（`1px` 微描边）。
 pub const CALLOUT_BORDER_WIDTH: f32 = 1.0;
-/// 内容内边距。对齐 WinUI `TeachingTipContentMargin = 12` 与 `FlyoutContentPadding` 的水平 16。
+/// 页内通知横幅水平内容内边距（`16.0dp`）。
 pub const CALLOUT_PADDING: f32 = 16.0;
-/// 关闭按钮边长。WinUI `TeachingTipAlternateCloseButtonSize = 40`，这里取 32 的紧凑值。
+/// 页内通知横幅关闭按钮边长（`32.0dp` 紧凑命中区）。
 const CALLOUT_CLOSE_SIZE: f32 = 32.0;
 /// 关闭叉号半臂长。16px 字形（`TeachingTipAlternateCloseButtonGlyphSize = 16`）在 32px
 /// 按钮内取 8px 的叉号外接尺寸。
@@ -42,7 +47,7 @@ pub const fn callout_copy_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xCA11
 }
 
-/// 提示框栏描述符。
+/// 页内通知横幅描述符（常规文档流内联横幅，非浮层组件）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalloutDesc {
     pub rect: Rect,

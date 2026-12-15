@@ -1,21 +1,27 @@
 //! 浮动画布工具栏（CanvasToolbar）：工具选择、缩放与自适应画布。
 //!
 //! 工具栏刻意设计为单*行*互斥工具加缩放读数。可滚动或嵌套的工具面板每次都需二次查找；
-//! 单行布局只需记忆一次。工具栏会在自身背后请求模糊通道，使其在任意画面上都清晰可读。
+//! 单行布局只需记忆一次。底板材质统一经由 [`crate::surface_chrome::SurfaceChrome::overlay`]
+//! 解析并响应全局 `SurfaceStyle` 与高对比/无透明降级，可通过 [`build_canvas_toolbar_overlay`]
+//! 挂载至非阻断 `OverlaySurface::floating_chrome` 浮层通道并接入分层避让。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CommandId, CursorKind, HitRegion, InputChord, ShortcutDisplaySpec};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
-use crate::overlay::{BackdropRequest, Placement};
-use crate::tooltip::TooltipDesc;
-use crate::primitive::{instance, outlined, surface};
+use crate::avoidance::{
+    AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, LayeredAvoidanceSolver,
+};
+use crate::overlay::{BackdropRequest, OverlayKind, Placement};
+use crate::primitive::surface;
+use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::tooltip::TooltipDesc;
+use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 /// 工具栏高度。对齐 WinUI `AppBarThemeCompactHeight = 48`（`CommandBar_themeresources.xaml`）。
 pub const TOOLBAR_HEIGHT: f32 = 48.0;
@@ -32,6 +38,8 @@ pub const ZOOM_RANGE: (f32, f32) = (0.05, 64.0);
 
 /// 浮动工具栏圆角。对齐 WinUI `OverlayCornerRadius = 8`（浮层容器）。
 const TOOLBAR_RADIUS: f32 = 8.0;
+/// 浮动工具栏基础海拔阴影模糊半径（逻辑像素）。
+const TOOLBAR_SHADOW: f32 = 18.0;
 /// 按钮与缩放读数圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const BUTTON_RADIUS: f32 = 4.0;
 /// 分隔线上下留白。对齐 WinUI `AppBarSeparatorMargin = 2,8,2,8`。
@@ -261,6 +269,39 @@ impl CanvasToolbarDesc {
             (TOOLBAR_HEIGHT - SEPARATOR_MARGIN * 2.0).max(0.0),
         )
     }
+
+    /// 构造参与分层避让求解（[`AvoidanceLayerId::CHROME`]）的避让描述符。
+    #[must_use]
+    pub fn avoidance_item(&self, node: u64, priority: i32) -> AvoidanceItem {
+        AvoidanceItem::movable(node, AvoidanceLayerId::CHROME, priority, self.rect())
+    }
+
+    /// 结合视口级分层避让求解器与额外排除矩形求解最终浮动矩形。
+    #[must_use]
+    pub fn resolved_rect_avoiding(&self, node: u64, exclusions: &[Rect]) -> Rect {
+        let desired = self.rect();
+        if desired.width() <= 0.0 || desired.height() <= 0.0 || exclusions.is_empty() {
+            return desired;
+        }
+        let config = AvoidanceLayoutConfig::new(self.viewport)
+            .with_safe_insets(8.0, 8.0, 8.0, 8.0)
+            .with_exclusion_rects(exclusions.iter().copied());
+        let item = self.avoidance_item(node, 0);
+        let solution = LayeredAvoidanceSolver::solve(&config, &[item]);
+        solution.rect_of(node).unwrap_or(desired)
+    }
+
+    fn build_surface_chrome(&self, node: u64, rect: Rect, z: u16) -> SurfaceChrome {
+        let mut chrome = SurfaceChrome::overlay(rect, z)
+            .with_node(node)
+            .with_radius(TOOLBAR_RADIUS)
+            .with_shadow(TOOLBAR_SHADOW)
+            .with_border_width(1.0);
+        if self.backdrop_blur <= 0.0 {
+            chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+        }
+        chrome
+    }
 }
 
 /// 工具栏状态。
@@ -326,29 +367,8 @@ pub fn emit_canvas_toolbar(
     control: ControlState,
 ) -> CanvasToolbarOutput {
     let rect = desc.rect();
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
-        instance(
-            rect,
-            [TOOLBAR_RADIUS; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            18.0,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        // 浮层圆角 `OverlayCornerRadius = 8`，1px 描边对齐浮动工具条表面。
-        outlined(
-            rect,
-            TOOLBAR_RADIUS,
-            Token::HUD_BG,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            desc.z,
-        ),
-    ];
+    let chrome = desc.build_surface_chrome(node, rect, desc.z);
+    let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(CanvasTool::ALL.len() + 2);
 
     let zoom_r = desc.zoom_rect();
     let zoom_fits = zoom_r.origin.x >= rect.origin.x + 8.0 && zoom_r.max().x <= rect.max().x - 8.0;
@@ -443,15 +463,90 @@ pub fn emit_canvas_toolbar(
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
-        },
+        }
+        .with_surface(chrome),
         tools,
         zoom: HitRegion::new(node ^ 1, CONTROL_LAYER, u32::from(desc.z), desc.zoom_rect())
             .with_cursor(CursorKind::Pointer),
         fit: HitRegion::new(node ^ 2, CONTROL_LAYER, u32::from(desc.z), desc.fit_rect())
             .with_cursor(CursorKind::Pointer),
-        backdrop: BackdropRequest::new(node, rect, desc.backdrop_blur),
+        // 背板模糊统一由 `SurfaceChrome::overlay` 按全局 `SurfaceStyle` 解析，不再手写独立请求。
+        backdrop: None,
         rect,
     }
+}
+
+/// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`]（`OverlayKind::FloatingChrome` /
+/// `ZBand::WindowOverlay`），底板统一经由 `SurfaceChrome::overlay` 解析。
+#[must_use]
+pub fn build_canvas_toolbar_overlay(
+    node: u64,
+    desc: &CanvasToolbarDesc,
+    state: &CanvasToolbarState,
+    glyphs: &[GlyphQuad],
+    control: ControlState,
+) -> CanvasToolbarOutput {
+    build_canvas_toolbar_overlay_avoiding(node, desc, state, glyphs, control, &[])
+}
+
+/// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`] 并结合分层避让避开给定排除矩形。
+#[must_use]
+pub fn build_canvas_toolbar_overlay_avoiding(
+    node: u64,
+    desc: &CanvasToolbarDesc,
+    state: &CanvasToolbarState,
+    glyphs: &[GlyphQuad],
+    control: ControlState,
+    exclusions: &[Rect],
+) -> CanvasToolbarOutput {
+    let base_rect = desc.rect();
+    let avoided_rect = desc.resolved_rect_avoiding(node, exclusions);
+    let delta = avoided_rect.origin - base_rect.origin;
+
+    let mut positioned = *desc;
+    positioned.z = 0;
+    positioned.viewport = Rect::new(
+        desc.viewport.origin.x + delta.x,
+        desc.viewport.origin.y + delta.y,
+        desc.viewport.size.x,
+        desc.viewport.size.y,
+    );
+
+    let shifted_glyphs: Vec<GlyphQuad> = if delta.x == 0.0 && delta.y == 0.0 {
+        glyphs.to_vec()
+    } else {
+        glyphs
+            .iter()
+            .copied()
+            .map(|mut q| {
+                q.rect.origin += delta;
+                q
+            })
+            .collect()
+    };
+
+    let mut emitted = emit_canvas_toolbar(node, &positioned, state, &shifted_glyphs, control);
+    let chrome = emitted.output.surfaces.pop();
+    let mut overlay = OverlaySurface::from_widget_output(
+        node,
+        OverlayKind::FloatingChrome,
+        emitted.rect,
+        emitted.output,
+    );
+    if let Some(chrome) = chrome {
+        for prim in &mut overlay.primitives {
+            let shifted = prim.depth_u16().saturating_add(1);
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(shifted, prim.opacity());
+        }
+        for cmd in &mut overlay.icons {
+            cmd.options.z = cmd.options.z.saturating_add(1);
+        }
+        overlay = overlay.with_surface_chrome(chrome.with_node(node));
+    }
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    emitted.output = out;
+    emitted
 }
 
 #[cfg(test)]
@@ -518,18 +613,34 @@ mod tests {
 
     #[test]
     fn the_emitter_reports_every_button_and_the_blur() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
+        use crate::SceneCollector;
+        use unbound_theme::ThemeKind;
+
         let desc = desc();
         let state = CanvasToolbarState::new(1.0);
         let output = emit_canvas_toolbar(6, &desc, &state, &[], ControlState::default());
         assert_eq!(output.tools.len(), CanvasTool::ALL.len());
         assert_eq!(output.rect, desc.rect());
-        assert_eq!(
-            output.backdrop.map(|request| request.blur),
-            Some(TOOLBAR_BLUR)
+        assert!(
+            output.backdrop.is_none(),
+            "backdrop must be resolved via SurfaceChrome::overlay instead of standalone BackdropRequest"
         );
-        let a11y = output.output.a11y.expect("toolbar");
+        assert_eq!(output.output.surfaces.len(), 1);
+        assert_eq!(output.output.surfaces[0].role, SurfaceRole::Overlay);
+        let a11y = output.output.a11y.clone().expect("toolbar");
         assert_eq!(a11y.role, Role::Toolbar);
         assert!(a11y.value.contains("Select"));
+
+        let mut collector = SceneCollector::default();
+        collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        collector.push(6, output.output);
+        assert_eq!(collector.backdrops.len(), 1);
     }
 
     #[test]
@@ -566,5 +677,87 @@ mod tests {
         let _ = router.pointer_move(desc.rect().center());
         assert_eq!(router.hover(), Some(6));
         assert!(!router.is_hovered(9001));
+    }
+
+    #[test]
+    fn canvas_toolbar_overlay_uses_floating_chrome_surface_chrome_and_avoidance() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
+        use crate::SceneCollector;
+        use unbound_theme::ThemeKind;
+
+        let desc = desc();
+        let state = CanvasToolbarState::new(1.0);
+        let emitted = build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default());
+        assert!(emitted.backdrop.is_none());
+        assert_eq!(emitted.output.overlays.len(), 1);
+        let ov = &emitted.output.overlays[0];
+        assert_eq!(ov.kind, OverlayKind::FloatingChrome);
+        assert!(ov.backdrop.is_none());
+        let chrome = ov
+            .surface_chrome
+            .expect("CanvasToolbar overlay must carry SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+
+        // Acrylic / Translucent / Solid / Flat 及高对比度降级均一致响应。
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(
+            6,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+        );
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(
+            6,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+        );
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(
+            6,
+            build_canvas_toolbar_overlay(6, &desc, &state, &[], ControlState::default()).output,
+        );
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
+
+        // 分层避让：避开与工具栏重叠的底部排除区。
+        let blocker = desc.rect();
+        let avoided = build_canvas_toolbar_overlay_avoiding(
+            6,
+            &desc,
+            &state,
+            &[],
+            ControlState::default(),
+            &[blocker],
+        );
+        assert_eq!(avoided.output.overlays.len(), 1);
+        assert!(
+            !avoided.rect.intersects(&blocker),
+            "avoided toolbar {:?} must not overlap blocker {:?}",
+            avoided.rect,
+            blocker
+        );
     }
 }
