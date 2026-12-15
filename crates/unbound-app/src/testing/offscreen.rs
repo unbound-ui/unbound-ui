@@ -830,7 +830,15 @@ impl<A: Application> OffscreenTestHarness<A> {
             renderer.set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
             let effective_scale = self.runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
-            let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
+            let active_theme = self.runtime.context().theme;
+            let active_palette = self.runtime.active_palette();
+            let backdrops = crate::collect_backdrops_for_theme(
+                &report.backdrops,
+                effective_scale,
+                active_theme,
+                &active_palette,
+                self.runtime.context().transparency_enabled,
+            );
             let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
             let host_primitive_count = self.runtime.host_primitive_count();
             let host_backdrop_count = self.runtime.host_backdrop_count();
@@ -2070,7 +2078,15 @@ impl OffscreenSurface {
             let (actual_w, actual_h) = renderer.size();
             let effective_scale = runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
-            let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
+            let active_theme = runtime.context().theme;
+            let active_palette = runtime.active_palette();
+            let backdrops = crate::collect_backdrops_for_theme(
+                &report.backdrops,
+                effective_scale,
+                active_theme,
+                &active_palette,
+                runtime.context().transparency_enabled,
+            );
             let canvas_camera = runtime.resolved_canvas_gpu_camera();
             let scene_data = runtime.scene();
             let scene = crate::scene_upload_with_canvas_camera(

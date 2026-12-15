@@ -11,12 +11,14 @@
 
 use std::sync::Arc;
 
-use unbound_app::{AppContext, collect_backdrops, scene_upload, sync_scene_inspector_params};
+use unbound_app::{
+    AppContext, collect_backdrops_for_theme, scene_upload, sync_scene_inspector_params,
+};
 use unbound_gpu::atlas::{AtlasSet, AtlasUpload};
 use unbound_gpu::device::{Gpu, create_headless_gpu};
 use unbound_gpu::{Camera, GpuError, Renderer};
 use unbound_math::{Color, Vec2};
-use unbound_theme::{ThemeSet, ThemeState};
+use unbound_theme::{Palette, ThemeKind, ThemeSet, ThemeState};
 use unbound_widgets::SceneCollector;
 
 /// 一帧画面。
@@ -117,6 +119,9 @@ pub struct OffscreenPixelSource {
         unbound_theme::ProductPreset,
         unbound_theme::AccentBrand,
     )>,
+    active_theme: ThemeKind,
+    active_palette: Palette,
+    transparency_enabled: bool,
     width: u32,
     height: u32,
     scale: f32,
@@ -153,6 +158,9 @@ impl OffscreenPixelSource {
             renderer,
             atlases,
             theme_key: None,
+            active_theme: ThemeKind::Dark,
+            active_palette: ThemeSet::standard().palette(ThemeKind::Dark).clone(),
+            transparency_enabled: true,
             width,
             height,
             scale,
@@ -192,10 +200,14 @@ impl OffscreenPixelSource {
     ) -> Result<(), GpuError> {
         let key = (ctx.theme, ctx.preset, ctx.accent);
         if self.theme_key != Some(key) {
-            let theme = ThemeState::new(ThemeSet::for_product(ctx.preset, ctx.accent), ctx.theme);
+            let theme_set = ThemeSet::for_product(ctx.preset, ctx.accent);
+            self.active_theme = ctx.theme;
+            self.active_palette = theme_set.palette(ctx.theme).clone();
+            let theme = ThemeState::new(theme_set, ctx.theme);
             self.renderer.write_theme_lut(theme.lut())?;
             self.theme_key = Some(key);
         }
+        self.transparency_enabled = ctx.transparency_enabled;
         if !atlas_uploads.is_empty() {
             self.atlases
                 .upload_batch(&self.renderer.gpu, atlas_uploads)?;
@@ -208,7 +220,13 @@ impl OffscreenPixelSource {
     /// # Errors
     /// 透传 GPU 渲染错误。
     pub fn render(&mut self, scene: &SceneCollector) -> Result<(), GpuError> {
-        let backdrops = collect_backdrops(&scene.backdrops, self.scale);
+        let backdrops = collect_backdrops_for_theme(
+            &scene.backdrops,
+            self.scale,
+            self.active_theme,
+            &self.active_palette,
+            self.transparency_enabled,
+        );
         let camera = Camera::ui((self.width as f32, self.height as f32), self.scale);
         // 上传代次必须每帧递增：版本号相同时渲染器会整帧跳过上传。
         self.generation = self.generation.wrapping_add(1).max(1);

@@ -3487,7 +3487,8 @@ pub fn remap_token_to_disabled(token: Token) -> Token {
         | Token::ACCENT
         | Token::PRIMARY_HOVER
         | Token::PRIMARY_PRESSED
-        | Token::CONTROL_TRACK_STROKE => Token::CONTROL_DISABLED_THUMB,
+        | Token::CONTROL_TRACK_STROKE
+        | Token::SCROLLBAR_THUMB => Token::CONTROL_DISABLED_THUMB,
 
         Token::HOVER
         | Token::PRESSED
