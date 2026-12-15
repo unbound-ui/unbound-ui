@@ -16,6 +16,7 @@ slotmap.workspace = true
 serde.workspace = true
 postcard.workspace = true
 rkyv.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [dev-dependencies]
 accesskit.workspace = true

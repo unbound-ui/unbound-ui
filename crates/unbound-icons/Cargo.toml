@@ -17,3 +17,4 @@ rustc-hash.workspace = true
 tiny-skia.workspace = true
 unbound-math.workspace = true
 unbound-theme.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }

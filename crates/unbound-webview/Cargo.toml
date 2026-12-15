@@ -23,6 +23,7 @@ webview2 = [
 ]
 
 [dependencies]
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]
 unbound-gpu = { workspace = true, optional = true }

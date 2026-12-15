@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 serde = { workspace = true }
 unbound-input = { workspace = true }
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

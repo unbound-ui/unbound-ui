@@ -104,6 +104,7 @@ dependencies = [
  "serde",
  "unbound-abi",
  "unbound-host",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -1091,6 +1092,7 @@ dependencies = [
  "unbound-math",
  "unbound-platform",
  "unbound-theme",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -2413,6 +2415,7 @@ dependencies = [
  "unbound-vector",
  "unbound-widgets",
  "unbound-workspace",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3006,6 +3009,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3016,6 +3020,7 @@ dependencies = [
  "accesskit_consumer",
  "rustc-hash",
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3024,6 +3029,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "postcard",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3041,6 +3047,7 @@ dependencies = [
  "unbound-math",
  "unbound-theme",
  "unbound-widgets",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3048,6 +3055,7 @@ name = "unbound-anim"
 version = "0.1.0"
 dependencies = [
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3088,6 +3096,7 @@ dependencies = [
  "unbound-vector",
  "unbound-widgets",
  "unbound-workspace",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3097,6 +3106,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "png",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3104,6 +3114,7 @@ name = "unbound-backdrop"
 version = "0.1.0"
 dependencies = [
  "png",
+ "unbound-workspace-hack",
  "windows",
  "zune-jpeg",
 ]
@@ -3114,6 +3125,7 @@ version = "0.1.0"
 dependencies = [
  "rustc-hash",
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3129,6 +3141,7 @@ dependencies = [
  "unbound-text",
  "unbound-theme",
  "unbound-widgets",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3144,6 +3157,7 @@ dependencies = [
  "unbound-math",
  "unbound-theme",
  "unbound-vector",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3151,6 +3165,7 @@ name = "unbound-graph"
 version = "0.1.0"
 dependencies = [
  "rustc-hash",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3165,6 +3180,7 @@ dependencies = [
  "unbound-a11y",
  "unbound-input",
  "unbound-math",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3175,6 +3191,7 @@ dependencies = [
  "libloading 0.9.0",
  "rustc-hash",
  "unbound-abi",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3187,6 +3204,7 @@ dependencies = [
  "tiny-skia",
  "unbound-math",
  "unbound-theme",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3201,6 +3219,7 @@ dependencies = [
  "unbound-canvas",
  "unbound-math",
  "unbound-vector",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3214,6 +3233,7 @@ dependencies = [
  "unbound-layout",
  "unbound-math",
  "unbound-theme",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3226,6 +3246,7 @@ dependencies = [
  "taffy",
  "unbound-abi",
  "unbound-math",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3236,6 +3257,7 @@ dependencies = [
  "bytemuck",
  "half",
  "serde",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3246,6 +3268,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3258,6 +3281,7 @@ dependencies = [
  "futures-lite",
  "libc",
  "log",
+ "png",
  "raw-window-handle",
  "smithay-client-toolkit",
  "tracing",
@@ -3266,6 +3290,7 @@ dependencies = [
  "unbound-icons",
  "unbound-input",
  "unbound-math",
+ "unbound-workspace-hack",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -3295,6 +3320,7 @@ dependencies = [
  "unbound-text",
  "unbound-theme",
  "unbound-widgets",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3310,6 +3336,7 @@ dependencies = [
  "swash",
  "unbound-math",
  "unbound-theme",
+ "unbound-workspace-hack",
  "windows",
  "windows-numerics",
 ]
@@ -3320,7 +3347,9 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unbound-anim",
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3342,6 +3371,7 @@ dependencies = [
  "unbound-updater",
  "unbound-welcome",
  "unbound-widgets",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3357,6 +3387,7 @@ dependencies = [
  "serde_json",
  "toml",
  "unbound-settings",
+ "unbound-workspace-hack",
  "url",
  "windows",
 ]
@@ -3367,6 +3398,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
@@ -3375,6 +3407,7 @@ version = "0.1.0"
 dependencies = [
  "unbound-gpu",
  "unbound-platform",
+ "unbound-workspace-hack",
  "webview2-com",
  "windows",
  "windows-core",
@@ -3397,6 +3430,7 @@ dependencies = [
  "unbound-text",
  "unbound-theme",
  "unbound-widgets",
+ "unbound-workspace-hack",
  "unbound-world",
 ]
 
@@ -3425,6 +3459,7 @@ dependencies = [
  "unbound-theme",
  "unbound-vector",
  "unbound-workspace",
+ "unbound-workspace-hack",
  "unbound-world",
  "unicode-segmentation",
 ]
@@ -3436,6 +3471,44 @@ dependencies = [
  "serde",
  "serde_json",
  "unbound-input",
+ "unbound-workspace-hack",
+]
+
+[[package]]
+name = "unbound-workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "cosmic-text",
+ "crossbeam-utils",
+ "either",
+ "fastrand",
+ "futures-core",
+ "futures-io",
+ "futures-util",
+ "hashbrown",
+ "libc",
+ "log",
+ "memchr",
+ "once_cell",
+ "phf_shared",
+ "proc-macro2",
+ "quote",
+ "rustc-hash",
+ "serde",
+ "serde_core",
+ "slab",
+ "slotmap",
+ "smallvec",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3447,6 +3520,7 @@ dependencies = [
  "slotmap",
  "unbound-abi",
  "unbound-math",
+ "unbound-workspace-hack",
 ]
 
 [[package]]
