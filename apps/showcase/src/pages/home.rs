@@ -72,7 +72,7 @@ pub const CAPABILITIES: [(&str, &str, PageId, Icon); 4] = [
 /// 按当前语言返回四项核心特性的本地化标题与副标题。
 const fn localized_capability(index: usize, locale: Locale) -> (&'static str, &'static str) {
     match locale {
-        Locale::EnUs | Locale::JaJp | Locale::KoKr => {
+        Locale::EnUs | Locale::JaJp | Locale::KoKr | Locale::DeDe | Locale::FrFr => {
             (CAPABILITIES[index].0, CAPABILITIES[index].1)
         }
         Locale::ZhCn | Locale::ZhTw => match index {

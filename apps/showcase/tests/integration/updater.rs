@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pengj_updater::{PackManifestOptions, pack_manifest};
+use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use showcase::pages::settings::build_showcase_settings_registry;
 use showcase::shell::{GalleryApp, Interaction};
 use showcase::state::TrayIconMode;
@@ -27,7 +27,7 @@ use unbound_app::AppRuntime;
 use unbound_math::Vec2;
 use unbound_platform::{TrayIconSource, TrayStatus};
 use unbound_settings::{BuiltinSettingsModule, SettingsEvent, SettingsModuleId, UpdatePhaseState};
-use unbound_updater::{
+use unbound_updater_ui::{
     AppUpdaterConfig, ArtifactFetcher, DetectedSystemProxy, DownloadChunkCallback,
     ExternalUpdaterLaunchPlan, HttpDownloadResponse, InstallCapability, MirrorLatencyBand,
     MirrorProbeResult, ProcessLauncher, SharedNetworkProfile, UpdaterBackend, UpdaterError,
@@ -221,9 +221,9 @@ fn build_test_updater(
         compression: String::from("none"),
         out_dir: pack_out_dir.clone(),
         out_manifest: out_manifest.clone(),
-        full_package: Some(pengj_updater::FullPackage {
+        full_package: Some(unbound_updater_core::FullPackage {
             url: format!("{base_url}/showcase-{platform}.tar.gz"),
-            sha256: pengj_updater::sha256_hex(b"full-showcase-pkg"),
+            sha256: unbound_updater_core::sha256_hex(b"full-showcase-pkg"),
             size: 4096,
             compression: String::from("tar.gz"),
         }),

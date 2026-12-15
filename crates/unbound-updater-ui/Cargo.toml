@@ -1,0 +1,19 @@
+[package]
+name = "unbound-updater-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Unbound UI settings-center runtime bridge (AppUpdaterRuntime & UpdateSettingsBridge) for unbound-updater"
+
+[dependencies]
+unbound-updater.workspace = true
+unbound-updater-core.workspace = true
+unbound-settings.workspace = true
+url.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[lints]
+workspace = true

@@ -1386,7 +1386,7 @@ impl GalleryApp {
     /// 应用正常退出临界区钩子：交接已暂存待应用的更新事务。
     pub fn on_app_exit(
         &self,
-    ) -> unbound_updater::UpdaterResult<Option<unbound_updater::ExternalUpdaterLaunchPlan>> {
+    ) -> unbound_updater_ui::UpdaterResult<Option<unbound_updater_ui::ExternalUpdaterLaunchPlan>> {
         self.updater.on_exit()
     }
 
@@ -7363,7 +7363,7 @@ fn draw_shell_update_banner(
     );
     let managed_readonly = matches!(
         updater.bridge().banner_snapshot(),
-        unbound_updater::UpdateBannerSnapshot::Available {
+        unbound_updater_ui::UpdateBannerSnapshot::Available {
             managed_readonly: true,
             ..
         }

@@ -23,7 +23,7 @@ use unbound_theme::{
     CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
     typography,
 };
-use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
+use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
 use crate::pages::{ExampleDef, PageInfo};

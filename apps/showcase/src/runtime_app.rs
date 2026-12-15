@@ -1231,28 +1231,28 @@ impl GalleryApp {
 
     fn handle_updater_host_action(
         &mut self,
-        action: unbound_updater::BridgeHostAction,
+        action: unbound_updater_ui::BridgeHostAction,
         ctx: &mut AppContext,
     ) {
         match action {
-            unbound_updater::BridgeHostAction::CopyToClipboard(text) => {
+            unbound_updater_ui::BridgeHostAction::CopyToClipboard(text) => {
                 ctx.clipboard_set(&text);
             }
-            unbound_updater::BridgeHostAction::OpenExternalUrl(url) => {
+            unbound_updater_ui::BridgeHostAction::OpenExternalUrl(url) => {
                 crate::updater::open_external_url(&url);
             }
-            unbound_updater::BridgeHostAction::ExportNetworkProfileFile { suggested_toml } => {
+            unbound_updater_ui::BridgeHostAction::ExportNetworkProfileFile { suggested_toml } => {
                 ctx.clipboard_set(&suggested_toml);
                 self.state.settings_state.network.connectivity_status = Some(String::from(
                     "Exported redacted network profile TOML to clipboard",
                 ));
                 self.state.bump();
             }
-            unbound_updater::BridgeHostAction::BrowseLocalPackageFile => {
+            unbound_updater_ui::BridgeHostAction::BrowseLocalPackageFile => {
                 self.state.settings_state.updates.manual_download_expanded = Some(true);
                 self.state.bump();
             }
-            unbound_updater::BridgeHostAction::ImportNetworkProfileFile => {
+            unbound_updater_ui::BridgeHostAction::ImportNetworkProfileFile => {
                 if let Some(raw) = ctx.clipboard_get() {
                     match self.updater.runtime().import_network_profile_str(&raw) {
                         Ok(view) => {
@@ -1268,7 +1268,7 @@ impl GalleryApp {
                     self.state.bump();
                 }
             }
-            unbound_updater::BridgeHostAction::RequestAppExitAfterHandoff(_) => {
+            unbound_updater_ui::BridgeHostAction::RequestAppExitAfterHandoff(_) => {
                 ctx.push_window_command(RuntimeWindowCommand::Close);
             }
         }
