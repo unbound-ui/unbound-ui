@@ -257,6 +257,7 @@ pub fn emit_grid_view(
 
     let mut primitives = Vec::with_capacity(3 + desc.cell_count() * 2 + cell_glyphs.len());
     let mut payloads = Vec::with_capacity(cell_glyphs.len());
+    let mut outset_outlines = Vec::with_capacity(desc.cell_count());
 
     primitives.push(outlined(
         rect,
@@ -305,6 +306,7 @@ pub fn emit_grid_view(
             z + 1,
         ));
         // 动态选中框采用纯外扩 Stroke（ADR-0084），不向内增厚侵占单元内容区；未选中时透明度为 0 保持图元数恒定。
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             cell,
             GRID_VIEW_CELL_RADIUS,
@@ -313,6 +315,12 @@ pub fn emit_grid_view(
             0.0,
             if !disabled && selected { 1.0 } else { 0.0 },
             z + 2,
+        ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            cell,
+            GRID_VIEW_CELL_RADIUS,
+            crate::OutlineWidthRole::Primary,
         ));
     }
 
@@ -333,6 +341,7 @@ pub fn emit_grid_view(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })

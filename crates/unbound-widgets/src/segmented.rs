@@ -297,9 +297,11 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
     // 动画胶囊驻留在外框中而非槽位中：它必须是单个可移动的图元，
     // 否则填充色会在槽位间瞬移，“动画”就会变成闪烁。
     //
+    let mut outset_outlines = Vec::new();
     if desc.thumb.is_some() {
         let thumb_rect = desc.thumb_rect();
         primitives.push(surface(thumb_rect, 4.0, tokens.selected, desc.z));
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             thumb_rect,
             4.0,
@@ -309,6 +311,12 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             1.0,
             desc.z,
         ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            thumb_rect,
+            4.0,
+            crate::OutlineWidthRole::Scaled(0.5),
+        ));
     }
     WidgetOutput {
         primitives,
@@ -316,6 +324,7 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
         hit: None,
         a11y: None,
         focusable: false,
+        outset_outlines,
         ..Default::default()
     }
 }
@@ -356,6 +365,7 @@ pub fn emit_segmented_segment(
         (Token::NONE, Token::NONE, 0.0)
     };
     primitives.push(surface(segment, 4.0, fill, z));
+    let outline_idx = primitives.len();
     primitives.push(outset_outline(
         segment,
         4.0,
@@ -365,6 +375,12 @@ pub fn emit_segmented_segment(
         outline_opacity,
         z,
     ));
+    let outset_outlines = vec![crate::OutsetOutlineSpec::uniform(
+        outline_idx,
+        segment,
+        4.0,
+        crate::OutlineWidthRole::Scaled(0.5),
+    )];
 
     let label_color = if disabled {
         Token::TEXT_DISABLED
@@ -404,6 +420,7 @@ pub fn emit_segmented_segment(
         a11y: Some(a11y),
         focusable: !disabled,
         focus_visual,
+        outset_outlines,
         ..Default::default()
     }
 }
@@ -447,6 +464,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let active_index = desc.selected.min(count.saturating_sub(1));
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
+    let mut outset_outlines = Vec::with_capacity(count);
 
     primitives.push(outlined(
         desc.rect,
@@ -489,6 +507,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
         primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             seg_rect,
             4.0,
@@ -497,6 +516,12 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             0.0,
             outline_opacity,
             slot_z,
+        ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            seg_rect,
+            4.0,
+            crate::OutlineWidthRole::Scaled(0.5),
         ));
 
         let label_color = if slot_disabled {
@@ -546,6 +571,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
@@ -648,6 +674,7 @@ pub fn shape_and_emit_segmented(
     let active_index = desc.selected.min(count.saturating_sub(1));
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
+    let mut outset_outlines = Vec::with_capacity(count);
 
     primitives.push(outlined(
         desc.rect,
@@ -690,6 +717,7 @@ pub fn shape_and_emit_segmented(
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
         primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             seg_rect,
             4.0,
@@ -698,6 +726,12 @@ pub fn shape_and_emit_segmented(
             0.0,
             outline_opacity,
             slot_z,
+        ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            seg_rect,
+            4.0,
+            crate::OutlineWidthRole::Scaled(0.5),
         ));
 
         let label_color = if slot_disabled {
@@ -739,6 +773,7 @@ pub fn shape_and_emit_segmented(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
@@ -815,6 +850,7 @@ pub fn shape_and_emit_segmented_with_state(
 
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
+    let mut outset_outlines = Vec::with_capacity(count);
 
     primitives.push(outlined(
         desc.rect,
@@ -863,6 +899,7 @@ pub fn shape_and_emit_segmented_with_state(
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
         primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let outline_idx = primitives.len();
         primitives.push(outset_outline(
             seg_rect,
             4.0,
@@ -871,6 +908,12 @@ pub fn shape_and_emit_segmented_with_state(
             0.0,
             outline_opacity,
             slot_z,
+        ));
+        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
+            outline_idx,
+            seg_rect,
+            4.0,
+            crate::OutlineWidthRole::Scaled(0.5),
         ));
 
         let label_color = if slot_disabled {
@@ -912,6 +955,7 @@ pub fn shape_and_emit_segmented_with_state(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        outset_outlines,
         hit: None,
         a11y: Some(list_a11y),
         focusable: false,
