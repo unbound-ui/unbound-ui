@@ -77,7 +77,7 @@
 
 3. **Edge 风格垂直标签栏视觉精修与窗口顶层双入口唯一性**：
    - **窗口顶层 Chrome 双入口不变量**：左上角 `v` 标签操作菜单（`TabActionsFlyout`）与命名工作区切换药丸（`WorkspaceSpacesFlyout`，`workspace_switcher_pill_key`）严格归属**窗口顶层 Chrome**、每窗唯一；水平/垂直多窗格分屏子窗格与嵌套工作台严禁重复绘制顶层双入口。标签搜索（`Ctrl+Shift+A`）聚合当前工作区全部窗格并支持跨窗格激活聚焦。
-   - **视觉与防抖不变量**：右上角提供固定/折叠切换按钮（`<|` / `Pin`）；顶部固定标签网格下方绘制 `1px` 水平分割线；`+ New Tab`（右侧附 `Ctrl+T` 提示）配备双态 `1px` 分割线（未溢出紧跟末标签、溢出吸底固定）；未固定 `48dp` 窄图标条由 `VerticalTabStripHoverState` 驱动 **`120ms` 悬停展开应用内亚克力浮层 / `200ms` 移出收起**，且在右键菜单、`ColorGroupEditorPopover`、`TabActionsFlyout`、`WorkspaceSpacesFlyout` 或拖拽会话打开时强制 `locked_by_overlay = true` 绝不塌陷；垂直标签栏滚轮与 `ScrollChanged` 经 `VerticalTabStripLayout::apply_wheel_scroll` 联动滚动。
+   - **视觉与防抖不变量**：右上角提供固定/取消固定切换按钮（`Unpin` / `Pin`），停靠态支持经 `transparent_background` 省略不透明实底透出底层云母并保留右侧 `1px` 分割线，左上角 `v` 按钮常态无实心灰底、仅悬停或焦点态呈现交互底色；顶部固定标签网格下方绘制 `1px` 水平分割线；`+ New Tab`（右侧附 `Ctrl+T` 提示）配备双态 `1px` 分割线（未溢出紧跟末标签、溢出吸底固定）；未固定 `48dp` 窄图标条由 `VerticalTabStripHoverState` 驱动 **`120ms` 悬停展开应用内亚克力浮层 / `200ms` 移出收起**，且在右键菜单、`ColorGroupEditorPopover`、`TabActionsFlyout`、`WorkspaceSpacesFlyout` 或拖拽会话打开时强制 `locked_by_overlay = true` 绝不塌陷；垂直标签栏滚轮与 `ScrollChanged` 经 `VerticalTabStripLayout::apply_wheel_scroll` 联动滚动。
 
 4. **标签色彩组（`TabColorGroup`）9 色对齐、慢拖 `400ms` 自动成组与整组停靠**：
    - 内置 **9 色 Fluent 2 语义色盘**（`TabGroupColor::rgba(dark_mode)`），标签栏组色、慢拖预览环与 `ColorGroupEditorPopoverWidget` 色板 1:1 精确对齐；水平栏使用 `2px` 组色线，垂直栏使用左侧 `3px` 组色条、紧凑组头药丸及右侧 `+`（组内新建）/`✎`（内联编辑）快捷按钮。
