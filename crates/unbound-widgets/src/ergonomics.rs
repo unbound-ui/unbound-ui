@@ -2698,6 +2698,7 @@ fn dual_line_notice_lines(
 }
 
 fn attach_notice_selection_highlights(
+    node: u64,
     output: &mut WidgetOutput,
     full_text: &str,
     lines: &[crate::selectable_text::SelectableTextLine],
@@ -2705,6 +2706,12 @@ fn attach_notice_selection_highlights(
     opacity: f32,
     text_ctx: &mut TextCtx<'_>,
 ) {
+    if output.focusable {
+        output.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_shortcut_context(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        );
+    }
     if let Some(range) = selection.selection_range() {
         let rects = crate::selectable_text::selection_line_rects(full_text, lines, range, text_ctx);
         if !rects.is_empty() {
@@ -2856,6 +2863,7 @@ impl UiWidget for AlertDesc {
         }
         out.focusable = !control.disabled;
         attach_notice_selection_highlights(
+            node,
             &mut out,
             &full_text,
             &lines,
@@ -5315,6 +5323,7 @@ impl UiWidget for CalloutDesc {
         if !state.closed {
             out.focusable = !control.disabled;
             attach_notice_selection_highlights(
+                node,
                 &mut out,
                 &full_text,
                 &lines,
@@ -8996,6 +9005,7 @@ impl UiWidget for BannerDesc {
             400,
         );
         attach_notice_selection_highlights(
+            node,
             &mut out,
             &desc.message,
             &lines,
@@ -9086,6 +9096,7 @@ impl UiWidget for crate::growl::GrowlDesc {
         let full_text = desc.copy_text();
         let lines = growl_notice_lines(&desc);
         attach_notice_selection_highlights(
+            node,
             &mut out,
             &full_text,
             &lines,
@@ -9220,6 +9231,7 @@ impl UiWidget for crate::toast::ToastEntry {
             })
             .collect();
         attach_notice_selection_highlights(
+            node,
             &mut out,
             &full_text,
             &shifted_lines,
