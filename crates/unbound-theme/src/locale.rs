@@ -50,10 +50,7 @@ fn normalize_raw_tag(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let base = match trimmed.find(['.', '@']) {
-        Some(idx) => trimmed[..idx].trim(),
-        None => trimmed,
-    };
+    let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed).trim();
     if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
         return None;
     }

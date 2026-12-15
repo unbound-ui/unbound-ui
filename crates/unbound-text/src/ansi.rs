@@ -167,7 +167,9 @@ pub fn parse_ansi_line(raw: &str, state: &mut AnsiStyle) -> AnsiLine {
         }
 
         if i > seg_start {
-            push_plain_segment(&mut plain, &mut spans, &raw[seg_start..i], *state);
+            if let Some(seg) = raw.get(seg_start..i) {
+                push_plain_segment(&mut plain, &mut spans, seg, *state);
+            }
         }
 
         i = consume_escape_sequence(bytes, i, Some(state));
@@ -175,7 +177,9 @@ pub fn parse_ansi_line(raw: &str, state: &mut AnsiStyle) -> AnsiLine {
     }
 
     if seg_start < bytes.len() {
-        push_plain_segment(&mut plain, &mut spans, &raw[seg_start..], *state);
+        if let Some(seg) = raw.get(seg_start..) {
+            push_plain_segment(&mut plain, &mut spans, seg, *state);
+        }
     }
 
     AnsiLine { plain, spans }
@@ -207,7 +211,9 @@ pub fn strip_ansi(raw: &str) -> String {
         }
 
         if i > seg_start {
-            plain.push_str(&raw[seg_start..i]);
+            if let Some(seg) = raw.get(seg_start..i) {
+                plain.push_str(seg);
+            }
         }
 
         i = consume_escape_sequence(bytes, i, None);
@@ -215,7 +221,9 @@ pub fn strip_ansi(raw: &str) -> String {
     }
 
     if seg_start < bytes.len() {
-        plain.push_str(&raw[seg_start..]);
+        if let Some(seg) = raw.get(seg_start..) {
+            plain.push_str(seg);
+        }
     }
 
     plain
@@ -549,17 +557,17 @@ mod tests {
         assert_eq!(line.plain, "ERR hot rgb end");
         assert_eq!(line.spans.len(), 3);
 
-        assert_eq!(&line.plain[line.spans[0].range.clone()], "ERR");
+        assert_eq!(line.plain.get(line.spans[0].range.clone()), Some("ERR"));
         assert_eq!(
             line.spans[0].style.fg,
             Some(SpanColor::Token(Token::ANSI_RED))
         );
         assert!(line.spans[0].style.is_bold());
 
-        assert_eq!(&line.plain[line.spans[1].range.clone()], "hot");
+        assert_eq!(line.plain.get(line.spans[1].range.clone()), Some("hot"));
         assert_eq!(line.spans[1].style.fg, Some(ansi_256_to_span_color(196)));
 
-        assert_eq!(&line.plain[line.spans[2].range.clone()], "rgb");
+        assert_eq!(line.plain.get(line.spans[2].range.clone()), Some("rgb"));
         assert_eq!(
             line.spans[2].style.fg,
             Some(SpanColor::Rgba([10, 20, 30, 255]))
@@ -604,7 +612,7 @@ mod tests {
         );
         assert_eq!(l3.plain, "done plain");
         assert_eq!(l3.spans.len(), 1);
-        assert_eq!(&l3.plain[l3.spans[0].range.clone()], "done");
+        assert_eq!(l3.plain.get(l3.spans[0].range.clone()), Some("done"));
         assert!(state.is_default());
     }
 

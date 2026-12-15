@@ -25,7 +25,7 @@ pub fn normalize_locale_tag(raw: &str) -> Option<String> {
 
     // 剥离编码后缀（`.UTF-8`）与修饰符（`@euro`）。
     let base = match trimmed.find(['.', '@']) {
-        Some(idx) => trimmed[..idx].trim(),
+        Some(idx) => trimmed.get(..idx).unwrap_or(trimmed).trim(),
         None => trimmed,
     };
     if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {

@@ -1295,14 +1295,7 @@ impl AddressBarDesc {
         if candidate.len() <= current_text.len() {
             return None;
         }
-        if candidate.starts_with(current_text)
-            || (candidate.is_char_boundary(current_text.len())
-                && candidate[..current_text.len()].eq_ignore_ascii_case(current_text))
-        {
-            Some(&candidate[current_text.len()..])
-        } else {
-            None
-        }
+        unbound_text::strip_prefix_ignore_ascii_case(candidate, current_text)
     }
 
     /// 设置绘制深度键。
@@ -3972,7 +3965,7 @@ where
         return 0.0;
     }
     let trimmed_end = text.trim_end_matches(char::is_whitespace);
-    let trailing_w = trailing_whitespace_advance(&text[trimmed_end.len()..], font_size);
+    let trailing_w = trailing_whitespace_advance(text.get(trimmed_end.len()..).unwrap_or(""), font_size);
     if trimmed_end.is_empty() {
         return trailing_w;
     }
@@ -4008,7 +4001,7 @@ where
     let mut prev_w = 0.0f32;
     for (start, ch) in text.char_indices() {
         let end = start + ch.len_utf8();
-        let next_w = measure_width(&text[..end]);
+        let next_w = measure_width(text.get(..end).unwrap_or(""));
         let mid = (prev_w + next_w) * 0.5;
         if local_x < mid {
             return start;
@@ -4115,7 +4108,7 @@ where
         let prefix_w = if clamped == 0 {
             0.0
         } else {
-            measure(&text[..clamped])
+            measure(text.get(..clamped).unwrap_or(""))
         };
         (text_rect.origin.x + prefix_w - scroll_x).clamp(text_rect.origin.x, text_rect.max().x)
     };
@@ -5650,7 +5643,7 @@ where
                                 {
                                     let trimmed_end = slice.trim_end_matches(char::is_whitespace);
                                     let trailing_w = trailing_whitespace_advance(
-                                        &slice[trimmed_end.len()..],
+                                        slice.get(trimmed_end.len()..).unwrap_or(""),
                                         ADDRESS_BAR_FONT_SIZE,
                                     );
                                     let span_glyphs = if trimmed_end.is_empty() {

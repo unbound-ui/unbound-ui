@@ -49,6 +49,19 @@ fn zh_cn_labels() -> DragHudLabels {
         hint_ctrl_copy: "Ctrl 复制".to_owned(),
         hint_level_step: "滚轮/方向键切层".to_owned(),
         hint_esc_cancel: "Esc 取消".to_owned(),
+        import_folder_named: "文件夹：{name}".to_owned(),
+        import_single_folder: "导入 1 个文件夹".to_owned(),
+        import_multiple_folders: "{count} 个文件夹".to_owned(),
+        import_file_named: "文件：{name}".to_owned(),
+        import_mixed_entries: "{folders} 个文件夹、{files} 个文件".to_owned(),
+        import_named_more: "{name}（+ 其余 {rest} 项）".to_owned(),
+        import_text_preview: "文本：{preview}".to_owned(),
+        import_text_generic: "松手导入文本".to_owned(),
+        import_url_preview: "链接：{url}".to_owned(),
+        import_url_generic: "松手导入链接".to_owned(),
+        import_image_sized: "图片 ({width}x{height})".to_owned(),
+        import_image_generic: "松手导入图片".to_owned(),
+        import_unknown_items: "{count} 个未知项目".to_owned(),
     }
 }
 
@@ -729,8 +742,12 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
         Some(&mut text_ctx),
         800,
     );
-    let spacious_card = &spacious_out.primitives[0];
-    assert!(spacious_card.size[1] > 44.0);
+    let spacious_card = spacious_out
+        .surfaces
+        .first()
+        .expect("drag proxy must emit acrylic overlay surface")
+        .rect;
+    assert!(spacious_card.size.y > 44.0);
     let spacious_glyph_count = spacious_out
         .primitives
         .iter()
@@ -747,9 +764,13 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
             Some(&mut text_ctx),
             800,
         );
-        let card = &out.primitives[0];
-        let top = card.local_pos[1];
-        let bot = top + card.size[1];
+        let card = out
+            .surfaces
+            .first()
+            .expect("drag proxy must emit acrylic overlay surface")
+            .rect;
+        let top = card.origin.y;
+        let bot = card.max().y;
         let glyphs: Vec<_> = out
             .primitives
             .iter()
@@ -833,4 +854,167 @@ fn tab_view_realtime_tear_off_threshold_crossed_event_and_release_compatibility(
             ],
         })
     );
+}
+
+#[test]
+fn external_drop_hint_semantic_variants_cover_zero_ms_probing_and_utf8_truncation() {
+    // 1. 本地文件 0-ms 首帧（probing = true）：展示首项文件名 + 余项计数，不误标文件/文件夹。
+    let probing_multi = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::LocalFiles {
+            item_count: 4,
+            primary_name: Some("report.pdf".to_owned()),
+            directory_count: 0,
+            file_count: 0,
+            unknown_count: 4,
+            probing: true,
+        },
+        effect: DropEffect::Copy,
+        target_label: Some("Workspace".to_owned()),
+        reject_reason: None,
+    });
+    assert_eq!(probing_multi.primary_label, "report.pdf (+3 more)");
+    assert_eq!(probing_multi.secondary_label.as_deref(), Some("Workspace"));
+    assert_eq!(probing_multi.tone, DragHudTone::Copy);
+
+    // 2. 异步探测完成后：单文件夹、单文件、混合列表精确升级。
+    let probed_folder = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::LocalFiles {
+            item_count: 1,
+            primary_name: Some("Assets".to_owned()),
+            directory_count: 1,
+            file_count: 0,
+            unknown_count: 0,
+            probing: false,
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert_eq!(probed_folder.primary_label, "Folder: Assets");
+
+    let probed_mixed = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::LocalFiles {
+            item_count: 5,
+            primary_name: Some("Docs".to_owned()),
+            directory_count: 2,
+            file_count: 3,
+            unknown_count: 0,
+            probing: false,
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert_eq!(probed_mixed.primary_label, "2 folders, 3 files");
+
+    // 3. 虚拟文件零 I/O 目录位语义。
+    let virtual_mixed = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::VirtualFiles {
+            item_count: 3,
+            primary_name: Some("archive".to_owned()),
+            directory_count: 1,
+            file_count: 2,
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert_eq!(virtual_mixed.primary_label, "1 folders, 2 files");
+
+    // 4. Text 多字节 UTF-8（中文 + Emoji）首行安全截断，永不 panic。
+    let long_cjk = "\n  🚀这是一段包含多字节中文字符与表情符号的超长外部拖拽文本内容需要安全截断  \n第二行忽略";
+    let text_layout = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::Text {
+            preview: long_cjk.to_owned(),
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert!(text_layout.primary_label.starts_with("Text: 🚀"));
+    assert!(text_layout.primary_label.ends_with("..."));
+    assert!(!text_layout.primary_label.contains("第二行"));
+
+    // 5. URL 与 Image 语义预览。
+    let url_layout = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::Url {
+            summary: "example.com/docs/guide".to_owned(),
+        },
+        effect: DropEffect::Link,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert_eq!(url_layout.primary_label, "Link: example.com/docs/guide");
+
+    let img_layout = build_drag_hud_layout(&DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::Image {
+            width: Some(1920),
+            height: Some(1080),
+            label: Some("image/png".to_owned()),
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    });
+    assert_eq!(img_layout.primary_label, "Image (1920x1080)");
+    assert_eq!(img_layout.secondary_label.as_deref(), Some("image/png"));
+}
+
+#[test]
+fn drag_hud_and_dock_proxy_emit_acrylic_surface_chrome_and_non_empty_backdrops() {
+    use unbound_widgets::SceneCollector;
+    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
+
+    let hud_spec = DragFeedbackHudSpec::InboundExternalDrag {
+        hint: ExternalDropHint::LocalFiles {
+            item_count: 2,
+            primary_name: Some("readme.md".to_owned()),
+            directory_count: 0,
+            file_count: 2,
+            unknown_count: 0,
+            probing: false,
+        },
+        effect: DropEffect::Copy,
+        target_label: None,
+        reject_reason: None,
+    };
+    let hud_out = emit_drag_feedback_hud_with_text(
+        &hud_spec,
+        Rect::new(20.0, 20.0, 220.0, DRAG_HUD_SINGLE_LINE_HEIGHT),
+        DragHudTokens::standard(),
+        &[],
+        &[],
+        None,
+        60_100,
+    );
+    assert_eq!(hud_out.surfaces.len(), 1);
+    assert_eq!(
+        hud_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert!((hud_out.surfaces[0].elevation_shadow - ACRYLIC_OVERLAY_SHADOW).abs() < 1e-4);
+
+    let mut hud_collector = SceneCollector::new(1);
+    hud_collector.push(7001, hud_out);
+    assert!(!hud_collector.backdrops.is_empty());
+
+    let proxy = DockDragProxy::new("Inspector", Vec2::new(60.0, 40.0));
+    let proxy_out = emit_drag_proxy_with_text(
+        &proxy,
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        DockOverlayTokens::standard(),
+        &[],
+        None,
+        60_200,
+    );
+    assert_eq!(proxy_out.surfaces.len(), 1);
+    assert_eq!(
+        proxy_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert!((proxy_out.surfaces[0].elevation_shadow - ACRYLIC_OVERLAY_SHADOW).abs() < 1e-4);
+
+    let mut proxy_collector = SceneCollector::new(1);
+    proxy_collector.push(7002, proxy_out);
+    assert!(!proxy_collector.backdrops.is_empty());
 }

@@ -759,6 +759,10 @@ impl TextEditState {
         self.insert_with(text, max_bytes, true);
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "selection start/end and accepted byte length are normalized via floor_boundary"
+    )]
     fn insert_with(&mut self, text: &str, max_bytes: usize, coalesce: bool) {
         if text.is_empty() {
             return;
@@ -888,6 +892,10 @@ impl TextEditState {
     ///
     /// 组合文本真实写入缓冲区；连续调用只保留最新一份，不会累积。
     /// 组合开始时会记录缓冲区快照，使取消或提交各自形成一个撤销步骤。
+    #[expect(
+        clippy::string_slice,
+        reason = "accepted byte length is normalized via floor_boundary"
+    )]
     fn set_preedit(&mut self, text: &str, cursor: Option<usize>, max_bytes: usize) {
         if self.preedit.is_none() {
             self.preedit_origin = Some(self.snapshot());
@@ -953,6 +961,10 @@ impl TextEditState {
     /// 在 `start..end` 内写入 `text`（受 `max_bytes` 限制），不写撤销栈。
     ///
     /// 返回实际写入的字节数。
+    #[expect(
+        clippy::string_slice,
+        reason = "start, end, and accepted byte offsets are normalized via floor_boundary"
+    )]
     fn replace_range(&mut self, start: usize, end: usize, text: &str, max_bytes: usize) -> usize {
         let room = max_bytes.saturating_sub(self.text.len() - (end - start));
         let mut accepted = 0usize;
@@ -1749,6 +1761,10 @@ pub fn next_boundary(text: &str, offset: usize) -> usize {
 /// 本 crate 不依赖 `unicode_segmentation`，因此“单词”定义为连续的 `char::is_alphanumeric`（或 `_`）标量，
 /// 其余字符（空格与标点）均被跳过。这与 [`word_range`] 用于双击选词的规则一致。
 #[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "previous and index are char_boundary offsets stepped by prev_char_boundary"
+)]
 pub fn prev_word_boundary(text: &str, offset: usize) -> usize {
     let mut index = floor_boundary(text, offset);
     while index > 0 {
@@ -1776,6 +1792,10 @@ pub fn prev_word_boundary(text: &str, offset: usize) -> usize {
 
 /// 下一个单词边界（先跳过分隔符）。
 #[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "index and next are char_boundary offsets stepped by next_char_boundary"
+)]
 pub fn next_word_boundary(text: &str, offset: usize) -> usize {
     let mut index = floor_boundary(text, offset);
     while index < text.len() {
@@ -1806,6 +1826,10 @@ pub fn next_word_boundary(text: &str, offset: usize) -> usize {
 /// 单词字符为 Unicode 字母数字与 `_`；标点与空白符用于分隔单词。
 /// 从偏移处向外扫描（而非依赖分词器）可将连续的中日韩汉字保持在一起，符合双击选词的预期。
 #[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "start, end, previous, and next are char_boundary offsets"
+)]
 pub fn word_range(text: &str, offset: usize) -> Option<(usize, usize)> {
     let offset = floor_boundary(text, offset);
     let mut start = offset;

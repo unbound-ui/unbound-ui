@@ -50,7 +50,7 @@ fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
             i += 2;
             continue;
         }
-        if let Some(ch) = line[i..].chars().next() {
+        if let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) {
             out.push(ch);
             i += ch.len_utf8();
         } else {

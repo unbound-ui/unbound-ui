@@ -280,7 +280,12 @@ impl I18nBundle {
             grouped.push(ch);
         }
         let rev_start = usize::from(neg);
-        let digits_rev: String = grouped[rev_start..].chars().rev().collect();
+        let digits_rev: String = grouped
+            .get(rev_start..)
+            .unwrap_or("")
+            .chars()
+            .rev()
+            .collect();
         grouped.replace_range(rev_start.., &digits_rev);
         if let Some(frac) = frac_part {
             if !frac.is_empty() {
@@ -309,6 +314,12 @@ impl I18nBundle {
 #[must_use]
 pub fn path_picker_labels(locale: Locale) -> unbound_widgets::PathPickerLabels {
     unbound_widgets::PathPickerLabels::for_locale(locale)
+}
+
+/// 返回指定语言区域的 [`unbound_widgets::DragHudLabels`] 本地化文案集合。
+#[must_use]
+pub fn drag_hud_labels(locale: Locale) -> unbound_widgets::DragHudLabels {
+    unbound_widgets::DragHudLabels::for_locale(locale)
 }
 
 #[cfg(test)]
@@ -583,5 +594,127 @@ mod tests {
         let pc_loc = pc.with_locale(Locale::KoKr);
         assert!(pc_loc.has_custom_actions());
         assert_eq!(pc_loc.cancel_label, "취소");
+    }
+
+    #[test]
+    fn drag_hud_labels_cover_all_locales_non_empty_and_preserve_placeholders() {
+        for locale in Locale::ALL {
+            let l = drag_hud_labels(locale);
+            for field in [
+                &l.drop_blocked,
+                &l.external_drop_blocked,
+                &l.blocked_by_process,
+                &l.import_blocked,
+                &l.effect_drag,
+                &l.effect_copy,
+                &l.effect_move,
+                &l.effect_link,
+                &l.single_item,
+                &l.multiple_items,
+                &l.to_target,
+                &l.to_process,
+                &l.hold_to_confirm,
+                &l.ready_to_drop,
+                &l.import_named,
+                &l.import_single_file,
+                &l.import_multiple_files,
+                &l.elevated_generic_primary,
+                &l.elevated_generic_secondary,
+                &l.default_tab_intent,
+                &l.blocked_tab_intent,
+                &l.copy_badge,
+                &l.hint_unpinned,
+                &l.hint_singleton_copy_blocked,
+                &l.hint_alt_nest,
+                &l.hint_ctrl_copy,
+                &l.hint_level_step,
+                &l.hint_esc_cancel,
+                &l.import_folder_named,
+                &l.import_single_folder,
+                &l.import_multiple_folders,
+                &l.import_file_named,
+                &l.import_mixed_entries,
+                &l.import_named_more,
+                &l.import_text_preview,
+                &l.import_text_generic,
+                &l.import_url_preview,
+                &l.import_url_generic,
+                &l.import_image_sized,
+                &l.import_image_generic,
+                &l.import_unknown_items,
+            ] {
+                assert!(
+                    !field.trim().is_empty(),
+                    "drag_hud_labels({locale:?}) must not contain empty fields"
+                );
+            }
+            assert!(l.blocked_by_process.contains("{process}"));
+            assert!(l.multiple_items.contains("{count}"));
+            assert!(l.to_target.contains("{target}"));
+            assert!(l.to_process.contains("{process}"));
+            assert!(l.import_named.contains("{name}"));
+            assert!(l.import_multiple_files.contains("{count}"));
+            assert!(l.blocked_tab_intent.contains("{intent}"));
+            assert!(l.import_folder_named.contains("{name}"));
+            assert!(l.import_multiple_folders.contains("{count}"));
+            assert!(l.import_file_named.contains("{name}"));
+            assert!(l.import_mixed_entries.contains("{folders}"));
+            assert!(l.import_mixed_entries.contains("{files}"));
+            assert!(l.import_named_more.contains("{name}"));
+            assert!(l.import_named_more.contains("{rest}"));
+            assert!(l.import_text_preview.contains("{preview}"));
+            assert!(l.import_url_preview.contains("{url}"));
+            assert!(l.import_image_sized.contains("{width}"));
+            assert!(l.import_image_sized.contains("{height}"));
+            assert!(l.import_unknown_items.contains("{count}"));
+        }
+    }
+
+    #[test]
+    fn path_picker_labels_cover_all_locales_drop_guidance_and_rejections() {
+        for locale in Locale::ALL {
+            let l = path_picker_labels(locale);
+            for field in [
+                &l.placeholder_directory,
+                &l.placeholder_file,
+                &l.placeholder_save_file,
+                &l.browse_label,
+                &l.browse_tooltip,
+                &l.error_empty,
+                &l.error_control_character,
+                &l.error_invalid_character,
+                &l.error_trailing_dot_or_space,
+                &l.error_reserved_device_name,
+                &l.drop_standby_directory,
+                &l.drop_standby_file,
+                &l.drop_standby_save_file,
+                &l.drop_release_directory,
+                &l.drop_release_file,
+                &l.drop_release_save_file,
+                &l.drop_reject_multiple_directory,
+                &l.drop_reject_multiple_file,
+                &l.drop_reject_requires_directory,
+                &l.drop_reject_requires_file,
+                &l.drop_reject_unsupported_extension,
+                &l.drop_reject_non_local,
+            ] {
+                assert!(
+                    !field.trim().is_empty(),
+                    "path_picker_labels({locale:?}) must not contain empty fields"
+                );
+            }
+            assert!(
+                l.drop_reject_unsupported_extension.contains("{extensions}"),
+                "path_picker_labels({locale:?}) must keep {{extensions}} placeholder"
+            );
+            let formatted = l.format_drop_rejection(
+                unbound_widgets::PathPickerMode::File,
+                &unbound_widgets::PathPickerDropRejection::UnsupportedExtension(vec![
+                    "png".to_owned(),
+                    "jpg".to_owned(),
+                ]),
+            );
+            assert!(formatted.contains(".png, .jpg"));
+        }
     }
 }

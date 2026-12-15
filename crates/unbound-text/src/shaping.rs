@@ -562,7 +562,9 @@ fn split_east_asian(text: &str) -> Vec<(&str, bool)> {
         match current {
             Some(previous) if previous == east_asian => {}
             Some(previous) => {
-                result.push((&text[start..offset], previous));
+                if let Some(seg) = text.get(start..offset) {
+                    result.push((seg, previous));
+                }
                 start = offset;
                 current = Some(east_asian);
             }
@@ -573,7 +575,9 @@ fn split_east_asian(text: &str) -> Vec<(&str, bool)> {
         }
     }
     if let Some(kind) = current {
-        result.push((&text[start..], kind));
+        if let Some(seg) = text.get(start..) {
+            result.push((seg, kind));
+        }
     }
     result
 }
@@ -1921,12 +1925,14 @@ impl TextEngine {
                     if current_cut == 0 {
                         break self.shape("\u{2026}", style);
                     }
-                    let elided = format!("{}\u{2026}", &text[..current_cut]);
+                    let elided = format!("{}\u{2026}", text.get(..current_cut).unwrap_or(""));
                     let candidate = self.shape_uncached(&elided, style);
                     if candidate.width <= max_width {
                         break Arc::new(candidate);
                     }
-                    let prev = text[..current_cut]
+                    let prev = text
+                        .get(..current_cut)
+                        .unwrap_or("")
                         .char_indices()
                         .next_back()
                         .map_or(0, |(idx, _)| idx);
@@ -2206,7 +2212,8 @@ impl TextEngine {
             let width = if mid == 0 {
                 0.0
             } else {
-                self.shape_uncached(&text[..boundaries[mid]], style).width
+                self.shape_uncached(text.get(..boundaries[mid]).unwrap_or(""), style)
+                    .width
             };
             if width + dots <= max_width {
                 best_width = width;
@@ -2672,8 +2679,8 @@ mod tests {
             assert_eq!(line.start, start, "line start for {content:?}");
             assert_eq!(line.end, end, "line end for {content:?}");
             assert_eq!(
-                &text[line.start as usize..line.end as usize],
-                content,
+                text.get(line.start as usize..line.end as usize),
+                Some(content),
                 "the range must select the line's text"
             );
         }

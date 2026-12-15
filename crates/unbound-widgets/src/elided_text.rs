@@ -92,6 +92,10 @@ where
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "chars table stores char_indices byte offsets"
+)]
 fn byte_prefix<'a>(text: &'a str, chars: &[(usize, char)], count: usize) -> &'a str {
     if count == 0 {
         ""
@@ -102,6 +106,10 @@ fn byte_prefix<'a>(text: &'a str, chars: &[(usize, char)], count: usize) -> &'a 
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "chars table stores char_indices byte offsets"
+)]
 fn byte_suffix<'a>(text: &'a str, chars: &[(usize, char)], count: usize) -> &'a str {
     if count == 0 {
         ""
@@ -165,6 +173,10 @@ where
 
 /// 路径感知的中部省略：若包含路径分隔符（`/` 或 `\`），优先完整保留末段文件名（含扩展名）
 /// 与前导盘符/根段；否则在字符级别均衡保留首尾两端。
+#[expect(
+    clippy::string_slice,
+    reason = "sep_pos and dot_pos are ASCII separator/dot offsets returned by rfind"
+)]
 fn elide_middle<F>(
     text: &str,
     chars: &[(usize, char)],
@@ -284,6 +296,10 @@ where
 }
 
 /// 提取路径前导盘符或根前缀（如 `"C:\\"`、`"C:/"` 或 `"/"`）。
+#[expect(
+    clippy::string_slice,
+    reason = "caller checks ASCII drive letter + ':' (+ separator) prefix before slicing"
+)]
 fn extract_path_root(head: &str) -> &str {
     let bytes = head.as_bytes();
     if bytes.len() >= 3

@@ -438,3 +438,57 @@ fn overlapping_toasts_allocate_distinct_topmost_split_z() {
     assert_eq!(ZBand::classify(collector.backdrops[0].z), ZBand::TopMost);
     assert_eq!(ZBand::classify(collector.backdrops[1].z), ZBand::TopMost);
 }
+
+#[test]
+fn drag_hud_and_dock_proxy_surface_chrome_resolve_to_acrylic_backdrops() {
+    use unbound_widgets::docking_overlay::{DockDragProxy, DockOverlayTokens, emit_drag_proxy};
+    use unbound_widgets::drag_hud::{
+        DRAG_HUD_SINGLE_LINE_HEIGHT, DragFeedbackHudSpec, DragHudTokens, ExternalDropHint,
+        emit_drag_feedback_hud,
+    };
+    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
+    use unbound_workspace::DropEffect;
+
+    let mut collector = SceneCollector::new(1);
+    let hud_out = emit_drag_feedback_hud(
+        &DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ElevatedGenericImport,
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: None,
+        },
+        Rect::new(10.0, 10.0, 200.0, DRAG_HUD_SINGLE_LINE_HEIGHT),
+        DragHudTokens::standard(),
+        &[],
+        &[],
+        ZBand::TOP_MOST_BASE,
+    );
+    assert_eq!(hud_out.surfaces.len(), 1);
+    assert_eq!(
+        hud_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert!((hud_out.surfaces[0].elevation_shadow - ACRYLIC_OVERLAY_SHADOW).abs() < 1e-4);
+    collector.push(8101, hud_out);
+
+    let proxy_out = emit_drag_proxy(
+        &DockDragProxy::new("Panel", Vec2::new(40.0, 40.0)),
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        DockOverlayTokens::standard(),
+        &[],
+        ZBand::TOP_MOST_BASE + 10,
+    );
+    assert_eq!(proxy_out.surfaces.len(), 1);
+    assert_eq!(
+        proxy_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert!((proxy_out.surfaces[0].elevation_shadow - ACRYLIC_OVERLAY_SHADOW).abs() < 1e-4);
+    collector.push(8102, proxy_out);
+
+    assert_eq!(
+        collector.backdrops.len(),
+        2,
+        "both drag HUD and dock proxy must emit acrylic backdrop requests"
+    );
+}

@@ -263,20 +263,16 @@ pub fn extract_prefix_trigger<'a>(
     if prefix.is_empty() {
         return None;
     }
-    let mut end = cursor_byte.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let before = &text[..end];
+    let before = unbound_text::truncate_utf8_bytes(text, cursor_byte);
     let prefix_pos = before.rfind(prefix)?;
     if prefix_pos > 0 {
-        let prev_char = before[..prefix_pos].chars().next_back()?;
+        let prev_char = before.get(..prefix_pos)?.chars().next_back()?;
         if !prev_char.is_whitespace() {
             return None;
         }
     }
     let query_start = prefix_pos + prefix.len();
-    let query = &before[query_start..];
+    let query = before.get(query_start..)?;
     if query.chars().any(char::is_whitespace) {
         return None;
     }
@@ -351,13 +347,15 @@ pub fn apply_rich_suggestion(
     insertion: &str,
 ) -> Option<(String, usize)> {
     let trigger = extract_prefix_trigger(text, cursor_byte, prefix)?;
-    let end = cursor_byte.min(text.len());
+    let end = unbound_text::truncate_utf8_bytes(text, cursor_byte).len();
+    let before_prefix = text.get(..trigger.prefix_byte_index)?;
+    let after_cursor = text.get(end..)?;
     let mut next = String::with_capacity(text.len() + insertion.len() + 1);
-    next.push_str(&text[..trigger.prefix_byte_index]);
+    next.push_str(before_prefix);
     next.push_str(prefix);
     next.push_str(insertion);
     let new_cursor = next.len();
-    next.push_str(&text[end..]);
+    next.push_str(after_cursor);
     Some((next, new_cursor))
 }
 
@@ -437,5 +435,33 @@ mod tests {
                 .expect("apply suggestion");
         assert_eq!(updated, "Hello @Alice");
         assert_eq!(new_cursor, updated.len());
+    }
+
+    #[test]
+    fn apply_rich_suggestion_handles_multibyte_cjk_and_emoji_at_any_byte_offset() {
+        use crate::rich_suggest_box::apply_rich_suggestion;
+
+        // 覆盖中文与 Emoji 混合输入的所有字节偏移（含落在多字节字符内部的偏移），确保永不 panic。
+        let text = "你好 @测试🚀尾部"; // lang-ok: UTF-8 CJK+Emoji regression fixture
+        for cursor_byte in 0..=text.len() + 4 {
+            if let Some((updated, new_cursor)) =
+                apply_rich_suggestion(text, cursor_byte, "@", "Alice")
+            {
+                assert!(updated.is_char_boundary(new_cursor));
+                assert!(updated.starts_with("你好 @Alice")); // lang-ok: UTF-8 CJK+Emoji regression fixture
+            }
+        }
+
+        // 光标落在“试”字节内部时向下对齐到“测”之后，保留“试🚀尾部”。
+        let prefix_idx = text.find('@').expect("prefix @");
+        let inside_second_cjk = prefix_idx + 1 + "测".len() + 1; // lang-ok: UTF-8 CJK regression fixture
+        let (updated, new_cursor) =
+            apply_rich_suggestion(text, inside_second_cjk, "@", "Alice")
+                .expect("interior byte offset aligns safely");
+        assert_eq!(updated, "你好 @Alice试🚀尾部"); // lang-ok: UTF-8 CJK+Emoji regression fixture
+        assert_eq!(
+            updated.get(..new_cursor),
+            Some("你好 @Alice") // lang-ok: UTF-8 CJK+Emoji regression fixture
+        );
     }
 }

@@ -946,7 +946,13 @@ impl UiWidget for TabActionsFlyoutWidget {
             text_r.origin.x
         } else {
             let cursor_byte = sb_state.edit.cursor().min(sb_state.edit.text().len());
-            let char_idx = sb_state.edit.text()[..cursor_byte].chars().count();
+            let char_idx = sb_state
+                .edit
+                .text()
+                .get(..cursor_byte)
+                .unwrap_or("")
+                .chars()
+                .count();
             input_glyphs
                 .get(char_idx.saturating_sub(1))
                 .or_else(|| input_glyphs.last())

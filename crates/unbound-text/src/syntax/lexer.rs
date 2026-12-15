@@ -186,10 +186,9 @@ fn lex_code_family(
             return state;
         }
         if spec.batch_comments && ws < len {
-            let rest = &line[ws..];
+            let rest = line.get(ws..).unwrap_or("");
             if rest.starts_with("::")
-                || (rest.len() >= 3
-                    && rest[..3].eq_ignore_ascii_case("rem")
+                || (crate::starts_with_ignore_ascii_case(rest, "rem")
                     && (rest.len() == 3 || bytes[ws + 3].is_ascii_whitespace()))
             {
                 if ws > 0 {
@@ -471,7 +470,7 @@ fn lex_code_family(
             while i < len && is_ident_continue(bytes[i]) {
                 i += 1;
             }
-            let word = &line[start..i];
+            let word = line.get(start..i).unwrap_or("");
             let token = classify_identifier(lang, spec, bytes, i, word);
             if token == SyntaxToken::Macro && i < len && bytes[i] == b'!' {
                 i += 1;
@@ -1296,7 +1295,7 @@ fn lex_json_line(
             while i < len && is_ident_continue(bytes[i]) {
                 i += 1;
             }
-            let word = &line[start..i];
+            let word = line.get(start..i).unwrap_or("");
             let tok = if matches!(word, "true" | "false" | "null") {
                 SyntaxToken::Constant
             } else {
@@ -1383,7 +1382,7 @@ fn lex_log_line(line: &str, out: &mut Option<&mut Vec<SyntaxSpan>>) -> LineHighl
             while i < len && is_ident_continue(bytes[i]) {
                 i += 1;
             }
-            let word = &line[start..i];
+            let word = line.get(start..i).unwrap_or("");
             let tok = if word.eq_ignore_ascii_case("error")
                 || word.eq_ignore_ascii_case("fatal")
                 || word.eq_ignore_ascii_case("panic")

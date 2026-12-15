@@ -1,0 +1,6 @@
+# 禁止直接调用可能因非 UTF-8 字符边界触发 panic 的字符串切分方法；
+# 请优先使用 `str::split_at_checked` 或 `unbound_text` 提供的 UTF-8 安全原语。
+disallowed-methods = [
+    { path = "str::split_at", reason = "Use `str::split_at_checked` or `unbound_text::truncate_utf8_bytes` to avoid UTF-8 char boundary panics." },
+    { path = "str::split_at_mut", reason = "Use `str::split_at_mut_checked` to avoid UTF-8 char boundary panics." },
+]

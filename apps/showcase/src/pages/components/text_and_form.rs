@@ -577,7 +577,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     if y + 14.0 > text_rect.max().y {
                         break;
                     }
-                    let slice = &text[line.start..line.end];
+                    let slice = text.get(line.start..line.end).unwrap_or("");
                     if !slice.is_empty() {
                         glyphs.extend(ctx.canvas.shape(
                             slice,
@@ -616,7 +616,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
 
             let caret_rect = if let Some(line) = lines.get(caret_line_idx) {
-                let slice = &text[line.start..line.end];
+                let slice = text.get(line.start..line.end).unwrap_or("");
                 let rel = cursor.saturating_sub(line.start).min(slice.len());
                 let cx = (text_rect.origin.x + caret_x(ctx.canvas.labels, slice, rel, 13.0)).clamp(
                     text_rect.origin.x,
@@ -686,7 +686,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     cur
                 } else {
                     // 掩码模式下每个字符等宽映射为圆点符号，按字符数换算字节偏移。
-                    let char_count = raw[..cur].chars().count();
+                    let char_count = raw.get(..cur).unwrap_or("").chars().count();
                     display
                         .char_indices()
                         .nth(char_count)
@@ -995,7 +995,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     if y + 14.0 > editor.max().y {
                         break;
                     }
-                    let slice = &text[line.start..line.end];
+                    let slice = text.get(line.start..line.end).unwrap_or("");
                     if !slice.is_empty() {
                         let line_x = if italic {
                             editor.origin.x + 2.0
@@ -1020,7 +1020,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             if focused {
                 if let Some(line) = lines.get(caret_line_idx) {
-                    let slice = &text[line.start..line.end];
+                    let slice = text.get(line.start..line.end).unwrap_or("");
                     let rel = cursor.saturating_sub(line.start).min(slice.len());
                     let line_x = if italic {
                         editor.origin.x + 2.0

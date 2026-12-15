@@ -159,7 +159,7 @@ pub fn normalize_win32_cf_hdrop_path(raw: &str) -> String {
 fn strip_prefix_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
+        s.get(prefix.len()..)
     } else {
         None
     }

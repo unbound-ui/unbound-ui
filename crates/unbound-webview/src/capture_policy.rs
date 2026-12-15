@@ -221,10 +221,7 @@ impl PageRecoverySnapshot {
 /// 零依赖解码 `ExecuteScript` 返回的 JSON 字符串字面量（如 `"https://...\n0\n777\n..."`）。
 fn unescape_json_string_literal(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.len() < 2 || !trimmed.starts_with('"') || !trimmed.ends_with('"') {
-        return None;
-    }
-    let inner = &trimmed[1..trimmed.len() - 1];
+    let inner = trimmed.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {

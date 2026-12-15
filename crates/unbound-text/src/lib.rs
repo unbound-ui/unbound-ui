@@ -42,6 +42,7 @@ pub mod settings;
 pub mod shaping;
 pub mod shared_font_db;
 pub mod syntax;
+pub mod utf8;
 
 pub use atlas::{
     Atlas, AtlasConfig, AtlasReport, GlyphAtlas, GlyphKey, GlyphSlot, SUBPIXEL_PHASES,
@@ -79,6 +80,9 @@ pub use shaping::{
 pub use shared_font_db::{
     FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, global_shared_font_db,
     on_full_fonts_ready, shared_font_stats, trigger_background_font_scan,
+};
+pub use utf8::{
+    starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case, truncate_utf8_bytes,
 };
 
 // 亚像素相位档位运行期可切与整表失效支持。

@@ -35,12 +35,12 @@ fn facade_reexports_soft_wrap_line_and_layout_primitives() {
     let word_subs: Vec<VisualSubLine> = wrap_line_str(line, 6, 4, SoftWrapStrategy::Word);
     assert_eq!(word_subs.len(), 2);
     assert_eq!(
-        &line[word_subs[0].byte_start..word_subs[0].byte_end],
-        "alpha "
+        line.get(word_subs[0].byte_start..word_subs[0].byte_end),
+        Some("alpha ")
     );
     assert_eq!(
-        &line[word_subs[1].byte_start..word_subs[1].byte_end],
-        "beta"
+        line.get(word_subs[1].byte_start..word_subs[1].byte_end),
+        Some("beta")
     );
 
     let byte_subs: Vec<VisualSubLine> =

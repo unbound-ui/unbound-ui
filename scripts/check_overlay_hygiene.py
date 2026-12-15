@@ -53,6 +53,8 @@ CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/hover_card.rs",
     "crates/unbound-widgets/src/popconfirm.rs",
     "crates/unbound-widgets/src/scale_osd.rs",
+    "crates/unbound-widgets/src/drag_hud.rs",
+    "crates/unbound-widgets/src/docking_overlay.rs",
     "crates/unbound-app/src/floating_surface.rs",
 )
 

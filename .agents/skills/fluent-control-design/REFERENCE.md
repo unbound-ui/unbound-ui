@@ -80,7 +80,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 | `TimelineTrack` / `Timeline` | `ListView` + `Slider` | 轨道行交替/悬停薄纱同 `ListView`；播放头（Playhead）使用 `PRIMARY` 竖线 + 顶部 `4px` 圆角五边形头 |
 | `CommandPalette` | `Flyout` + `AutoSuggestBox` + `ListView` | 外框 `8px` 圆角 + `SurfaceChrome::overlay` + 解析阴影；经声明式托管宿主接入 `OverlayManager`（焦点陷阱 + Esc 退栈）；顶部搜索栏同 `AutoSuggestBox`；结果行高亮同 `ListView` |
 | `CodeBlock` / `CodeEditor` / `TerminalView` | `ScrollView` + `TextBox` | 容器 `CODE_BG` + `CARD_BORDER` + `8px` 圆角；右上角复制按钮同 `Button (Subtle)`；行号槽使用 `TEXT_SECONDARY` |
-| `PinInput` / `HotkeyInput` / `AddressBar` | `TextBox` + `BreadcrumbBar` | 高度严格 `32px`；圆角 `4px`；激活态底部绘制 `2px` `PRIMARY` 强调线 |
+| `PinInput` / `HotkeyInput` / `AddressBar` / `PathPicker` | `TextBox` + `BreadcrumbBar` | 高度严格 `32px`（含辅助行 `52px`）；圆角 `4px`；激活态底部绘制 `2px` `PRIMARY` 强调线；`PathPicker` 外部拖入双阶段变形为 Fluent 虚线接收区（待命 `SURFACE_SUNKEN`+`OUTLINE_STRONG`、悬停接受 `PRIMARY_SOFT`+`PRIMARY`、悬停拒绝 `ERROR_SOFT`+`ERROR`），严格保持 `0×0px` 零高度跳动与 24-state 图元数恒定 |
 | `PropertyGrid` / `SchemaForm` / `QueryBuilder` | `Expander` + `TextBox` + `ComboBox` | 分组折叠头严格对齐 `Expander`；字段行高 `32px~36px`；内嵌输入控件与独立 `TextBox`/`ComboBox` 零差异 |
 | `Dock` / `MultiSplit` | `TabView` + `GridSplitter` | 标签栏激活态圆角与关闭按钮同 `TabView`；分割条悬停显示 `PRIMARY` 指示条；拖拽落点预览框使用 `PRIMARY_SOFT` 填充 + `PRIMARY` 描边 |
 

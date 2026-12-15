@@ -23,3 +23,6 @@ unused_dependencies = "allow"
 # restates the workspace's one rust lint and adds its own ban on `unsafe`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+string_slice = "deny"

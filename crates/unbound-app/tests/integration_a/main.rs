@@ -24,6 +24,7 @@ mod outline_system;
 mod overlay_focus_trap;
 mod partial_redraw_regression;
 mod path_picker_contract;
+mod path_picker_drop_contract;
 mod read_only_input;
 mod render_debugger_e2e_1496;
 mod router_navigation;

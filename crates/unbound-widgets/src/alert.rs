@@ -537,11 +537,11 @@ fn hard_break_byte_ranges(
         let mut lo = 1usize;
         let mut hi = char_ends.len();
         let mut best_len = 1usize;
-        let mut best_w = engine.shape(&text[seg_start..char_ends[0]], style).width;
+        let mut best_w = engine.shape(text.get(seg_start..char_ends[0]).unwrap_or(""), style).width;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
             let cand_end = char_ends[mid - 1];
-            let w = engine.shape(&text[seg_start..cand_end], style).width;
+            let w = engine.shape(text.get(seg_start..cand_end).unwrap_or(""), style).width;
             if w <= limit {
                 best_len = mid;
                 best_w = w;

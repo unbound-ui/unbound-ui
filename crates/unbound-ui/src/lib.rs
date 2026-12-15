@@ -109,14 +109,21 @@ pub use welcome::{
 
 pub use unbound_app::{
     A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy,
-    Edges, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
+    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
+    Edges, ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
+    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
+    F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
     FocusVisualPolicy, FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode,
-    LaunchOptions, LayoutDirection, Live, MotionCategory, MotionPolicy, OperationSilenceGuard,
-    PathPickerDialogOptions, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
+    LaunchOptions, LayoutDirection, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MotionCategory,
+    MotionPolicy, OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
+    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetsHandle,
+    PathPickerOverlayLayer, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
     ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent,
     SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode,
-    TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested,
-    launch_options, path_picker_labels, strip_framework_args,
+    TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
+    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
+    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
+    strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -141,7 +148,8 @@ pub use unbound_text::{
     SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, SpanColor, TextSpan, TextStyle,
     ansi, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
     global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
-    set_global_shuangpin_scheme, syntax,
+    set_global_shuangpin_scheme, starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case,
+    syntax, truncate_utf8_bytes,
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
@@ -150,9 +158,12 @@ pub use unbound_theme::{
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
-    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerLabels,
-    PathPickerMode, PathValidationError, PathValidationStatus, append_subdir_if_missing,
-    evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
+    PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP,
+    PathPickerDesc, PathPickerDropRejection, PathPickerDropVisualState, PathPickerDropZoneDesc,
+    PathPickerLabels, PathPickerMode, PathValidationError, PathValidationStatus,
+    append_subdir_if_missing, emit_path_picker_drop_zone, evaluate_path_status,
+    format_extension_list, normalize_accept_extensions, normalize_path_input,
+    path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
 };
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,

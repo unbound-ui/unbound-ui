@@ -1660,9 +1660,12 @@ pub use parallax_view::{ParallaxViewDesc, emit_parallax_view, emit_parallax_view
 pub use path_icon::{PathIconDesc, emit_path_icon};
 pub use path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
-    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerLabels,
-    PathPickerMode, PathValidationError, PathValidationStatus, append_subdir_if_missing,
-    evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
+    PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP,
+    PathPickerDesc, PathPickerDropRejection, PathPickerDropVisualState, PathPickerDropZoneDesc,
+    PathPickerLabels, PathPickerMode, PathValidationError, PathValidationStatus,
+    append_subdir_if_missing, emit_path_picker_drop_zone, evaluate_path_status,
+    format_extension_list, normalize_accept_extensions, normalize_path_input,
+    path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
 };
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{

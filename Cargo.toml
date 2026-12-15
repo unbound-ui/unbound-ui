@@ -162,6 +162,10 @@ unused_dependencies = "allow"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+[workspace.lints.clippy]
+# 禁止直接对 &str/String 做字节索引切片，阻断非 UTF-8 字符边界 panic。
+string_slice = "deny"
+
 # 开发与测试构建对齐：工作区 crate 统一采用 opt-level = 0 与 line-tables-only（保留完整 panic 行号，
 # 压低编译耗时与链接内存峰值；CI 可通过 CARGO_PROFILE_TEST_DEBUG=0 进一步瘦身）；
 # 第三方依赖在 dev 与 test 间严格对齐 opt-level = 2 / debug = 0（像素与解码热点维持 opt-level = 3），

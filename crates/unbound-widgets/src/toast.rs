@@ -902,7 +902,7 @@ fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<u
             ranges.push(line_start..brk);
             // 断行后重新累计断点之后的宽度（断点落在空白之后时空白不再占宽）。
             line_start = brk;
-            line_width = text[line_start..idx]
+            line_width = text.get(line_start..idx).unwrap_or("")
                 .chars()
                 .map(|c| approx_char_advance(c, font_size))
                 .sum();

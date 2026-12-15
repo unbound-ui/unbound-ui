@@ -214,7 +214,7 @@ pub fn parse_rgba(text: &str) -> Option<Hsva> {
     if close <= open {
         return None;
     }
-    let mut parts = text[open + 1..close]
+    let mut parts = text.get(open + 1..close)?
         .split([',', ' '])
         .filter(|part| !part.trim().is_empty());
     let mut channel = || -> Option<u8> {
@@ -258,7 +258,7 @@ pub fn parse_oklch(text: &str) -> Option<Hsva> {
     if close <= open {
         return None;
     }
-    let body = &text[open + 1..close];
+    let body = text.get(open + 1..close)?;
     let (channels, alpha) = match body.split_once('/') {
         Some((left, right)) => (left, Some(right.trim().parse::<f32>().ok()?)),
         None => (body, None),

@@ -128,7 +128,7 @@ fn normalize_resource_key(raw: &str) -> String {
         let drive_lower = bytes[0].to_ascii_lowercase() as char;
         let mut out = String::with_capacity(normalized.len());
         out.push(drive_lower);
-        out.push_str(&normalized[1..]);
+        out.push_str(normalized.get(1..).unwrap_or(""));
         return out;
     }
 

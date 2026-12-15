@@ -965,7 +965,7 @@ const fn is_separator(ch: char) -> bool {
 
 fn truncate_chars(s: &str, max_chars: usize) -> (&str, bool) {
     match s.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => (&s[..byte_idx], true),
+        Some((byte_idx, _)) => (s.get(..byte_idx).unwrap_or(s), true),
         None => (s, false),
     }
 }

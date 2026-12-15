@@ -245,7 +245,7 @@ pub fn wrap_text(text: &str, max_width: f32, char_width: f32) -> Vec<String> {
                 lines.push(std::mem::take(&mut current));
             }
             let chunk: String = remaining.chars().take(max_chars).collect();
-            remaining = &remaining[chunk.len()..];
+            remaining = remaining.get(chunk.len()..).unwrap_or("");
             lines.push(chunk);
         }
         if remaining.is_empty() {

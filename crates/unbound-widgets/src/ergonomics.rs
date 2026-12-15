@@ -1731,9 +1731,9 @@ fn display_prefix_for_byte_offset<'a>(
     byte_offset: usize,
 ) -> &'a str {
     let clamped = floor_char_boundary(raw_text, byte_offset);
-    let char_count = raw_text[..clamped].chars().count();
+    let char_count = raw_text.get(..clamped).unwrap_or("").chars().count();
     match display_text.char_indices().nth(char_count) {
-        Some((byte_idx, _)) => &display_text[..byte_idx],
+        Some((byte_idx, _)) => display_text.get(..byte_idx).unwrap_or(display_text),
         None => display_text,
     }
 }
@@ -1742,7 +1742,7 @@ fn display_prefix_for_byte_offset<'a>(
 fn sync_edit_scroll_estimate(state: &mut TextEditState, viewport_width: f32, font_size: f32) {
     let approx_char_w = (font_size * 0.56).max(6.0);
     let clamped = floor_char_boundary(state.text(), state.cursor());
-    let caret_chars = state.text()[..clamped].chars().count();
+    let caret_chars = state.text().get(..clamped).unwrap_or("").chars().count();
     let total_chars = state.text().chars().count();
     state.sync_scroll_estimate(
         caret_chars as f32 * approx_char_w,
@@ -2837,7 +2837,7 @@ impl UiWidget for AlertDesc {
         let full_text = desc.copy_text();
         for line in &lines {
             glyphs.extend(text_ctx.shape_line(
-                &full_text[line.text_range.clone()],
+                full_text.get(line.text_range.clone()).unwrap_or(""),
                 line.rect,
                 line.font_size,
                 line.weight,
@@ -3456,9 +3456,9 @@ fn shape_highlighted_code_line(
                 }
             }
             let mut combined = String::with_capacity(line.len() + preedit_len);
-            combined.push_str(&line[..split]);
+            combined.push_str(line.get(..split).unwrap_or(""));
             combined.push_str(preedit);
-            combined.push_str(&line[split..]);
+            combined.push_str(line.get(split..).unwrap_or(""));
             (combined, remapped)
         } else {
             if line.is_empty() {
@@ -5311,7 +5311,7 @@ impl UiWidget for CalloutDesc {
         let mut glyphs = Vec::new();
         for line in &lines {
             glyphs.extend(text_ctx.shape_line(
-                &full_text[line.text_range.clone()],
+                full_text.get(line.text_range.clone()).unwrap_or(""),
                 line.rect,
                 line.font_size,
                 line.weight,
@@ -9207,7 +9207,7 @@ impl UiWidget for crate::toast::ToastEntry {
         let mut glyphs = Vec::new();
         for line in &lines {
             glyphs.extend(text_ctx.shape_line(
-                &full_text[line.text_range.clone()],
+                full_text.get(line.text_range.clone()).unwrap_or(""),
                 line.rect,
                 line.font_size,
                 line.weight,

@@ -179,7 +179,7 @@ fn ansi_attributes_individual_resets_and_empty_reset() {
     assert!(!s4.is_inverse() && s4.is_strikethrough());
 
     // `NONE` 段落所有属性复位为默认，不产生 span；第 5 个 span 对应 `RED`。
-    assert_eq!(&line.plain[line.spans[5].range.clone()], "RED");
+    assert_eq!(line.plain.get(line.spans[5].range.clone()), Some("RED"));
     assert_eq!(
         line.spans[5].style.fg,
         Some(SpanColor::Token(Token::ANSI_RED))
@@ -208,7 +208,7 @@ fn ansi_cross_line_state_persistence_carries_and_resets() {
     let l3 = parse_ansi_line("tail\x1b[0m reset", &mut state);
     assert_eq!(l3.plain, "tail reset");
     assert_eq!(l3.spans.len(), 1);
-    assert_eq!(&l3.plain[l3.spans[0].range.clone()], "tail");
+    assert_eq!(l3.plain.get(l3.spans[0].range.clone()), Some("tail"));
     assert!(state.is_default());
 }
 
@@ -248,7 +248,7 @@ fn ansi_malformed_osc_4kib_guard_cursor_strip_and_utf8_interleaving() {
     let r = utf8_parsed.spans[0].range.clone();
     assert!(utf8_parsed.plain.is_char_boundary(r.start));
     assert!(utf8_parsed.plain.is_char_boundary(r.end));
-    assert_eq!(&utf8_parsed.plain[r], "\u{1F680}\u{2713}");
+    assert_eq!(utf8_parsed.plain.get(r), Some("\u{1F680}\u{2713}"));
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
     assert_eq!(cursor, parsed.plain.len());
 
     // 第一处反色（仅指定 fg=ANSI_RED，未指定 bg）：前景切为 CODE_BG，背景切为 ANSI_RED。
-    assert_eq!(&parsed.plain[text_spans[1].range.clone()], "INV");
+    assert_eq!(parsed.plain.get(text_spans[1].range.clone()), Some("INV"));
     assert_eq!(text_spans[1].color, SpanColor::Token(Token::CODE_BG));
     assert_eq!(
         text_spans[1].background,
@@ -278,7 +278,7 @@ fn ansi_spans_to_text_spans_handles_inverse_swap_and_gap_filling() {
     );
 
     // 第二处反色（同时指定 fg=ANSI_GREEN, bg=ANSI_BLUE）：前景与背景精确互换。
-    assert_eq!(&parsed.plain[text_spans[3].range.clone()], "BOTH");
+    assert_eq!(parsed.plain.get(text_spans[3].range.clone()), Some("BOTH"));
     assert_eq!(text_spans[3].color, SpanColor::Token(Token::ANSI_BLUE));
     assert_eq!(
         text_spans[3].background,
@@ -463,11 +463,11 @@ fn syntax_json_diff_and_four_shader_builtins() {
     );
     let key_span = json_spans
         .iter()
-        .find(|s| &json_line[s.range.clone()] == "\"name\"")
+        .find(|s| json_line.get(s.range.clone()) == Some("\"name\""))
         .expect("JSON key span missing");
     let val_span = json_spans
         .iter()
-        .find(|s| &json_line[s.range.clone()] == "\"unbound\"")
+        .find(|s| json_line.get(s.range.clone()) == Some("\"unbound\""))
         .expect("JSON string value span missing");
     assert_eq!(key_span.token, SyntaxToken::Attribute);
     assert_eq!(val_span.token, SyntaxToken::String);

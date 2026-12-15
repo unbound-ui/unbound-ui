@@ -1146,7 +1146,7 @@ where
                 push_glyphs(&mut out, &num_g, Token::TEXT_SECONDARY, desc.z + 2);
                 let mut x_cursor = text_pos.x;
                 for span in crate::code_block::highlight_line(line) {
-                    let seg = &line[span.range.clone()];
+                    let seg = line.get(span.range.clone()).unwrap_or("");
                     if !seg.is_empty() {
                         let seg_g = shape(seg, Vec2::new(x_cursor, text_pos.y), 12.5);
                         let adv = seg_g

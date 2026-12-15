@@ -1294,11 +1294,11 @@ pub fn compute_source_fingerprint(
 fn parse_meta_f32(text: &str, key: &str) -> Option<f32> {
     let needle = format!("\"{key}\":");
     let start = text.find(&needle)? + needle.len();
-    let rest = text[start..].trim_start();
+    let rest = text.get(start..)?.trim_start();
     let end = rest
         .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+'))
         .unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    rest.get(..end)?.parse().ok()
 }
 
 /// 按用例名构造描述符并发射图元，返回固有尺寸。
@@ -5517,23 +5517,27 @@ mod tests {
         let start = catalog_src
             .find("ControlNameList =")
             .expect("ControlNameList declaration not found in Catalog.cs");
-        let body_start = catalog_src[start..]
+        let body_start = catalog_src
+            .get(start..)
+            .expect("ControlNameList start boundary")
             .find('{')
             .map(|offset| start + offset + 1)
             .expect("ControlNameList opening brace not found");
-        let body_end = catalog_src[body_start..]
+        let body_end = catalog_src
+            .get(body_start..)
+            .expect("ControlNameList body boundary")
             .find("};")
             .map(|offset| body_start + offset)
             .expect("ControlNameList closing brace not found");
         let mut cs_names = Vec::new();
-        for line in catalog_src[body_start..body_end].lines() {
+        for line in catalog_src.get(body_start..body_end).unwrap_or("").lines() {
             let code = line.split("//").next().unwrap_or("");
             let mut rest = code;
             while let Some(open) = rest.find('"') {
-                let after = &rest[open + 1..];
-                if let Some(close) = after.find('"') {
-                    cs_names.push(after[..close].to_owned());
-                    rest = &after[close + 1..];
+                let after = rest.get(open + 1..).unwrap_or("");
+                if let Some((quoted, tail)) = after.split_once('"') {
+                    cs_names.push(quoted.to_owned());
+                    rest = tail;
                 } else {
                     break;
                 }

@@ -13,7 +13,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_workspace::DockEdge;
 
-use crate::primitive::{glyphs, outlined, surface};
+use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
+use crate::primitive::{glyphs, surface};
+use crate::surface_chrome::SurfaceChrome;
 use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
 
 /// 拖拽代理卡片默认逻辑高度（含标题、次要提示、CJK 行高余量与上下内边距）。
@@ -63,9 +65,6 @@ pub const NEST_FILL_ALPHA: f32 = 0.22;
 
 /// 停靠预览边框厚度（1 px）。
 pub const PREVIEW_BORDER_WIDTH: f32 = 1.0;
-
-/// 预览矩形圆角半径（与停靠面板 `ControlCornerRadius = 4px` 保持一致）。
-const OVERLAY_CORNER: f32 = 4.0;
 
 /// 光标提示胶囊最大宽度（逻辑像素）。
 pub const HINT_PILL_MAX_WIDTH: f32 = 220.0;
@@ -167,11 +166,11 @@ impl DockOverlayTokens {
             nest_border: None,
             nest_alpha: NEST_FILL_ALPHA,
             reorder_line: Token::PRIMARY,
-            pill_bg: Token::SURFACE_RAISED,
-            pill_border: Token::OUTLINE,
+            pill_bg: Token::CARD_BG,
+            pill_border: Token::CARD_BORDER,
             pill_text: Token::TEXT_PRIMARY,
-            proxy_bg: Token::SURFACE_RAISED,
-            proxy_border: Token::OUTLINE_STRONG,
+            proxy_bg: Token::CARD_BG,
+            proxy_border: Token::CARD_BORDER,
             proxy_accent: Token::PRIMARY,
         }
     }
@@ -483,15 +482,24 @@ pub fn emit_drag_proxy_with_text(
     let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
-    primitives.push(outlined(
-        rect,
-        OVERLAY_CORNER,
-        tokens.proxy_bg,
-        border,
-        PREVIEW_BORDER_WIDTH,
-        10.0,
-        z,
-    ));
+    // 1. 代理卡片底板统一经 `SurfaceChrome::overlay` 解析（8px 圆角、1px 描边与 20px 解析阴影）。
+    let chrome = SurfaceChrome::overlay(rect, z)
+        .with_radius(ACRYLIC_OVERLAY_RADIUS)
+        .with_border_token(border)
+        .with_border_width(PREVIEW_BORDER_WIDTH)
+        .with_shadow(ACRYLIC_OVERLAY_SHADOW);
+
+    // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃浮层顶边层次感。
+    let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
+    let edge_w = (rect.size.x - edge_inset * 2.0).max(0.0);
+    if edge_w > 0.0 {
+        primitives.push(surface(
+            Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
+            0.0,
+            Token::CARD_BORDER_HOVER_TOP,
+            z,
+        ));
+    }
 
     // 左侧 3px 状态强调条，区分允许/禁止/分离语义。
     let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
@@ -607,6 +615,7 @@ pub fn emit_drag_proxy_with_text(
         focusable: false,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 #[cfg(test)]
@@ -627,10 +636,19 @@ mod tests {
         assert!(out.primitives.len() >= 2);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
-        // 代理卡片不得超出视口右/下边缘
-        let card = &out.primitives[0];
-        assert!(card.local_pos[0] + card.size[0] <= 300.0 + 1e-4);
-        assert!(card.local_pos[1] + card.size[1] <= 200.0 + 1e-4);
+        // 代理卡片通过 SurfaceChrome::overlay 渲染（8px 圆角、20px 阴影）且不得超出视口右/下边缘
+        assert_eq!(out.surfaces.len(), 1);
+        let chrome = out.surfaces[0];
+        assert_eq!(chrome.corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        assert!((chrome.elevation_shadow - ACRYLIC_OVERLAY_SHADOW).abs() < 1e-4);
+        assert!(chrome.rect.max().x <= 300.0 + 1e-4);
+        assert!(chrome.rect.max().y <= 200.0 + 1e-4);
+        let mut collector = crate::SceneCollector::new(1);
+        collector.push(901, out);
+        assert!(
+            !collector.backdrops.is_empty(),
+            "docking drag proxy must emit non-empty acrylic backdrops via SurfaceChrome::overlay"
+        );
 
         let empty = emit_drag_proxy(&proxy, Rect::ZERO, DockOverlayTokens::standard(), &[], 20);
         assert!(empty.primitives.is_empty());

@@ -276,6 +276,10 @@ pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
 
 /// 推进单行的 `/* ... */` 跨行注释状态。
 #[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "scanner advances index strictly by char::len_utf8 or verified ASCII comment delimiters"
+)]
 pub fn advance_block_comment_state(line: &str, mut in_comment: bool) -> bool {
     let mut index = 0usize;
     let bytes = line.as_bytes();
@@ -352,6 +356,10 @@ pub fn highlight_line_with_state(
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "quote scanner advances idx strictly by char::len_utf8"
+)]
 fn find_quoted_end(line: &str, start_quote_idx: usize, quote: char) -> usize {
     let mut idx = start_quote_idx + quote.len_utf8();
     let mut escaped = false;
@@ -369,6 +377,10 @@ fn find_quoted_end(line: &str, start_quote_idx: usize, quote: char) -> usize {
     line.len()
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "caller only invokes after verifying two-byte ASCII radix prefix (0x/0b/0o)"
+)]
 fn scan_number_end(rest: &str) -> usize {
     if rest.starts_with("0x")
         || rest.starts_with("0X")
@@ -660,6 +672,10 @@ fn classify_c_like_word(language: CodeLanguage, word: &str, followed_by_paren: b
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "C-like highlighter advances index strictly by char::len_utf8 or verified ASCII tokens"
+)]
 fn highlight_c_like_line(
     line: &str,
     language: CodeLanguage,
@@ -855,6 +871,10 @@ fn is_spirv_type_or_storage_word(word: &str) -> bool {
     )
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "SPIR-V highlighter advances index strictly by char::len_utf8 or verified ASCII tokens"
+)]
 fn highlight_spirv_asm_line(line: &str) -> Vec<CodeSpan> {
     let mut spans = Vec::new();
     let mut index = 0usize;
@@ -931,6 +951,10 @@ fn highlight_spirv_asm_line(line: &str) -> Vec<CodeSpan> {
     spans
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "JSON highlighter advances index strictly by char::len_utf8 or verified ASCII tokens"
+)]
 fn highlight_json_line(line: &str) -> Vec<CodeSpan> {
     let mut spans = Vec::new();
     let mut index = 0usize;
@@ -990,6 +1014,10 @@ fn highlight_json_line(line: &str) -> Vec<CodeSpan> {
     spans
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "hex highlighter advances index strictly by char::len_utf8 or verified ASCII tokens"
+)]
 fn highlight_hex_line(line: &str) -> Vec<CodeSpan> {
     let mut spans = Vec::new();
     let mut index = 0usize;
@@ -1748,7 +1776,7 @@ mod tests {
         let spans = highlight_line("let x = 1; // note");
         let last = spans.last().expect("comment");
         assert_eq!(last.token, SyntaxToken::Comment);
-        assert_eq!(&"let x = 1; // note"[last.range.clone()], "// note");
+        assert_eq!("let x = 1; // note".get(last.range.clone()), Some("// note"));
     }
 
     #[test]
@@ -1758,7 +1786,7 @@ mod tests {
             .iter()
             .find(|span| span.token == SyntaxToken::String)
             .expect("string");
-        assert_eq!(&"let s = \"hi\";"[string.range.clone()], "\"hi\"");
+        assert_eq!("let s = \"hi\";".get(string.range.clone()), Some("\"hi\""));
     }
 
     #[test]

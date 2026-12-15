@@ -1763,7 +1763,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if show_preview {
                 let sec_idx = ((thumb * (sections.len() - 1) as f32).round() as usize)
                     .min(sections.len() - 1);
-                let preview_txt = format!("{} {:.0}%", &sections[sec_idx][..3], thumb * 100.0);
+                let preview_txt = format!(
+                    "{} {:.0}%",
+                    unbound_text::truncate_utf8_bytes(sections[sec_idx], 3),
+                    thumb * 100.0
+                );
                 let (pv, _) = ctx.canvas.layout_text(
                     &preview_txt,
                     desc.preview_rect(),

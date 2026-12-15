@@ -226,6 +226,10 @@ fn split_heading(line: &str) -> Option<(u8, &str)> {
 }
 
 /// 将单行拆分为普通文本、粗体、行内代码与链接片段。
+#[expect(
+    clippy::string_slice,
+    reason = "rich text inline parser advances index strictly by char::len_utf8 and ASCII marker offsets"
+)]
 fn parse_inline(text: &str, base: &TextStyle, link_id: &mut u32) -> Vec<TextSpan> {
     let mut spans: Vec<TextSpan> = Vec::new();
     let mut plain_start = 0usize;

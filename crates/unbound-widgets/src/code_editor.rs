@@ -377,9 +377,9 @@ impl CodeHighlighter for LanguageHighlighter {
             if e_byte == s_byte {
                 continue;
             }
-            cursor_col += line[cursor_byte..s_byte].chars().count();
+            cursor_col += line.get(cursor_byte..s_byte).unwrap_or("").chars().count();
             let start_col = cursor_col;
-            let span_cols = line[s_byte..e_byte].chars().count();
+            let span_cols = line.get(s_byte..e_byte).unwrap_or("").chars().count();
             cursor_col += span_cols;
             cursor_byte = e_byte;
             result.push(CodeHighlightSpan {
@@ -1682,6 +1682,10 @@ impl CodeEditorState {
 
     /// 提取当前选区内的文本（支持单行与跨行选区，用于复制到剪贴板）。
     #[must_use]
+    #[expect(
+        clippy::string_slice,
+        reason = "selection byte offsets are resolved from char-boundary cursor coordinates"
+    )]
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selection?;
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
@@ -1749,6 +1753,10 @@ impl CodeEditorState {
     }
 
     /// 删除选区或光标前一个字符（只读模式下拒绝修改并返回 `false`）。
+    #[expect(
+        clippy::string_slice,
+        reason = "end_byte and prev_char_byte are verified UTF-8 char boundaries"
+    )]
     pub fn backspace(&mut self) -> bool {
         if self.read_only {
             return false;
@@ -1808,6 +1816,10 @@ impl CodeEditorState {
     }
 
     /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
+    #[expect(
+        clippy::string_slice,
+        reason = "start_byte is a verified UTF-8 char boundary"
+    )]
     pub fn delete(&mut self) -> bool {
         if self.read_only {
             return false;
@@ -1959,6 +1971,10 @@ impl CodeEditorState {
     }
 
     /// 在源码中执行行内查找（大小写不敏感），高亮并跳转至首个命中项，返回总命中数。
+    #[expect(
+        clippy::string_slice,
+        reason = "search_from and match_byte come from str::find on lower_line"
+    )]
     pub fn find(&mut self, query: &str) -> usize {
         self.search_query = query.to_owned();
         self.search_matches.clear();
@@ -3195,7 +3211,7 @@ fn render_code_editor_chrome<'a>(
             while clamped > 0 && !preedit.is_char_boundary(clamped) {
                 clamped -= 1;
             }
-            line_visual_cols_up_to(&preedit[..clamped], usize::MAX)
+            line_visual_cols_up_to(preedit.get(..clamped).unwrap_or(""), usize::MAX)
         } else {
             line_visual_cols_up_to(preedit, usize::MAX)
         }
@@ -3481,7 +3497,7 @@ fn render_code_editor_chrome<'a>(
             while cut > 0 && !line.is_char_boundary(cut) {
                 cut -= 1;
             }
-            bounded_value.push_str(&line[..cut]);
+            bounded_value.push_str(line.get(..cut).unwrap_or(""));
             break;
         }
     }

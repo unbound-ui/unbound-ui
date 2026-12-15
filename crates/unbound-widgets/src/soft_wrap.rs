@@ -787,13 +787,13 @@ impl SoftWrapLayout {
             .char_indices()
             .nth(cursor_col)
             .map_or(line_text.len(), |(b, _)| b);
-        let split_char = line_text[..split_byte].chars().count();
+        let split_char = line_text.get(..split_byte).unwrap_or("").chars().count();
         let preedit_chars = preedit.chars().count();
 
         let mut combined = String::with_capacity(line_text.len() + preedit.len());
-        combined.push_str(&line_text[..split_byte]);
+        combined.push_str(line_text.get(..split_byte).unwrap_or(""));
         combined.push_str(preedit);
-        combined.push_str(&line_text[split_byte..]);
+        combined.push_str(line_text.get(split_byte..).unwrap_or(""));
 
         let caret_in_preedit_byte = if let Some((byte_pos, _)) = ime_cursor {
             let mut clamped = byte_pos.min(preedit.len());
@@ -804,7 +804,11 @@ impl SoftWrapLayout {
         } else {
             preedit.len()
         };
-        let caret_in_preedit_char = preedit[..caret_in_preedit_byte].chars().count();
+        let caret_in_preedit_char = preedit
+            .get(..caret_in_preedit_byte)
+            .unwrap_or("")
+            .chars()
+            .count();
         let caret_byte = split_byte + caret_in_preedit_byte;
         let caret_char = split_char + caret_in_preedit_char;
 
@@ -889,7 +893,10 @@ mod tests {
 
     fn slice_sublines<'a>(line: &'a str, subs: &[VisualSubLine]) -> Vec<&'a str> {
         subs.iter()
-            .map(|s| &line[s.byte_start..s.byte_end])
+            .map(|s| {
+                line.get(s.byte_start..s.byte_end)
+                    .expect("valid subline range")
+            })
             .collect()
     }
 
@@ -931,18 +938,18 @@ mod tests {
         let cjk_subs = wrap_line_str(cjk, 4, 4, SoftWrapStrategy::Grapheme);
         assert_eq!(cjk_subs.len(), 3);
         assert_eq!(
-            &cjk[cjk_subs[0].byte_start..cjk_subs[0].byte_end],
-            "\u{4e2d}\u{6587}"
+            cjk.get(cjk_subs[0].byte_start..cjk_subs[0].byte_end),
+            Some("\u{4e2d}\u{6587}")
         );
         assert_eq!(cjk_subs[0].visual_cols, 4);
         assert_eq!(
-            &cjk[cjk_subs[1].byte_start..cjk_subs[1].byte_end],
-            "\u{6d4b}\u{8bd5}"
+            cjk.get(cjk_subs[1].byte_start..cjk_subs[1].byte_end),
+            Some("\u{6d4b}\u{8bd5}")
         );
         assert_eq!(cjk_subs[1].visual_cols, 4);
         assert_eq!(
-            &cjk[cjk_subs[2].byte_start..cjk_subs[2].byte_end],
-            "\u{884c}"
+            cjk.get(cjk_subs[2].byte_start..cjk_subs[2].byte_end),
+            Some("\u{884c}")
         );
         assert_eq!(cjk_subs[2].visual_cols, 2);
 
@@ -954,13 +961,13 @@ mod tests {
         let emoji_subs = wrap_line_str(&emoji_line, 4, 4, SoftWrapStrategy::Grapheme);
         assert_eq!(emoji_subs.len(), 2);
         assert_eq!(
-            &emoji_line[emoji_subs[0].byte_start..emoji_subs[0].byte_end],
-            format!("{family}{wave_skin}")
+            emoji_line.get(emoji_subs[0].byte_start..emoji_subs[0].byte_end),
+            Some(format!("{family}{wave_skin}").as_str())
         );
         assert_eq!(emoji_subs[0].visual_cols, 4);
         assert_eq!(
-            &emoji_line[emoji_subs[1].byte_start..emoji_subs[1].byte_end],
-            flag_jp
+            emoji_line.get(emoji_subs[1].byte_start..emoji_subs[1].byte_end),
+            Some(flag_jp)
         );
         assert_eq!(emoji_subs[1].visual_cols, 2);
 
@@ -1021,8 +1028,12 @@ mod tests {
                 2,
                 "opening punct {open:?} should wrap onto next subline with following char"
             );
-            let first = &line[subs[0].byte_start..subs[0].byte_end];
-            let second = &line[subs[1].byte_start..subs[1].byte_end];
+            let first = line
+                .get(subs[0].byte_start..subs[0].byte_end)
+                .expect("valid first subline");
+            let second = line
+                .get(subs[1].byte_start..subs[1].byte_end)
+                .expect("valid second subline");
             assert!(
                 !first.ends_with(open),
                 "opening punct {open:?} must not be stranded at end of subline: {first:?}"

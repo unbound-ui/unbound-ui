@@ -476,6 +476,10 @@ pub fn parse_markdown_document(source: &str) -> Vec<MarkdownBlock> {
 
 /// 解析单段文本内的行内 Markdown 语法（加粗、斜体、行内代码、超链接）。
 #[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "inline markdown parser advances idx strictly by char::len_utf8 and ASCII marker offsets"
+)]
 pub fn parse_inline_markdown(text: &str, next_link_id: &mut u32) -> Vec<MarkdownInline> {
     let mut out = Vec::new();
     let mut plain_start = 0usize;
@@ -635,7 +639,7 @@ fn strip_ordered_list_prefix(trimmed: &str) -> Option<(u32, &str)> {
     if digits_len == 0 {
         return None;
     }
-    let num: u32 = trimmed[..digits_len].parse().ok()?;
+    let num: u32 = trimmed.get(..digits_len)?.parse().ok()?;
     let rest = trimmed.get(digits_len..)?.strip_prefix(". ")?;
     Some((num, rest))
 }

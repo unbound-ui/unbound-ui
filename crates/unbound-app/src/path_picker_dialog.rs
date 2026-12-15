@@ -133,13 +133,13 @@ fn extract_parent_dir_str(path: &str) -> Option<&str> {
     }
     let idx = trimmed.rfind(['/', '\\'])?;
     if idx == 0 {
-        return Some(&trimmed[..1]);
+        return trimmed.get(..1);
     }
-    let prefix = &trimmed[..idx];
+    let prefix = trimmed.get(..idx)?;
     // Windows 盘符根路径（例如 `C:\file.txt` -> `C:\`）。
     let bytes = prefix.as_bytes();
     if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Some(&trimmed[..=idx]);
+        return trimmed.get(..=idx);
     }
     Some(prefix)
 }
