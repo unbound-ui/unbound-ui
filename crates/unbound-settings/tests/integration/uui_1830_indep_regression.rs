@@ -39,10 +39,21 @@ impl Application for SettingsRegressionApp {
         let mut vs = SettingsViewState::new();
         vs.active_module = self.active_module.clone();
         vs.search_query = self.search_query.clone();
-        (SettingsState::default(), vs, self.registry.clone(), 0.0, 0.0)
+        (
+            SettingsState::default(),
+            vs,
+            self.registry.clone(),
+            0.0,
+            0.0,
+        )
     }
 
-    fn reduce(&mut self, state: &mut Self::State, event: AppEvent, _: &mut AppContext) -> EventOutcome {
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _: &mut AppContext,
+    ) -> EventOutcome {
         if let AppEvent::ScrollChanged { target, offset, .. } = event {
             if target == state.1.content_scroll.id {
                 state.3 = offset.y;
@@ -100,7 +111,10 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
     let content_id = rt_app.world().find_key(content_key).expect("content_node");
     let content_rect = rt_app.world().get(content_id).unwrap().world_rect;
     let max_offset = (content_rect.size.y - scroll_rect.size.y).max(0.0);
-    assert!(max_offset > 100.0, "Appearance page must overflow 460px viewport");
+    assert!(
+        max_offset > 100.0,
+        "Appearance page must overflow 460px viewport"
+    );
 
     let live_offset = rt_app.state().3;
     assert!(
@@ -296,7 +310,10 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
     let dark_opaque = unbound_theme::win11::dark();
     let dark_mica = dark_opaque.with_transparent_mica_calibration(true);
     let dark_uncalibrated = dark_opaque.with_transparent_mica_calibration(false);
-    assert_eq!(dark_opaque.color(Token::CARD_BG), dark_uncalibrated.color(Token::CARD_BG));
+    assert_eq!(
+        dark_opaque.color(Token::CARD_BG),
+        dark_uncalibrated.color(Token::CARD_BG)
+    );
 
     let mica_card = dark_mica.color(Token::CARD_BG);
     let dwm_lift = (255.0 * mica_card.a + 32.0 * (1.0 - mica_card.a)) - 32.0;
@@ -312,7 +329,10 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
 
     let light_opaque = unbound_theme::win11::light();
     let light_mica = light_opaque.with_transparent_mica_calibration(true);
-    assert_eq!(light_opaque.color(Token::CARD_BG), light_mica.color(Token::CARD_BG));
+    assert_eq!(
+        light_opaque.color(Token::CARD_BG),
+        light_mica.color(Token::CARD_BG)
+    );
     assert_eq!(
         light_opaque.color(Token::CARD_BG_HOVER),
         light_mica.color(Token::CARD_BG_HOVER)

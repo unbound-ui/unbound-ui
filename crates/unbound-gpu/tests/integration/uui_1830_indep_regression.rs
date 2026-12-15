@@ -422,8 +422,8 @@ fn srgb_premul_resolve_covers_dark_mica_lift_light_veils_midtones_and_extreme_al
 
         // 3. 浅色 CARD_BG（a = 178/255）在 0.94 浅色云母上绝不溢白截断。
         let px_light_card = pixel_at(&rgba_p, width, 72, 24);
-        let dwm_light_card =
-            f32::from(px_light_card[0]) / 255.0 + (1.0 - f32::from(px_light_card[3]) / 255.0) * 0.94;
+        let dwm_light_card = f32::from(px_light_card[0]) / 255.0
+            + (1.0 - f32::from(px_light_card[3]) / 255.0) * 0.94;
         assert!(
             (175..=181).contains(&px_light_card[0]) && dwm_light_card < 0.995,
             "format={format:?}: light CARD_BG must stay ~178 and avoid white clip, px={px_light_card:?}, dwm={dwm_light_card:.4}"
@@ -613,10 +613,30 @@ fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity()
     let center_idx = ((48 * width + 48) * 4) as usize;
 
     let cases = [
-        ("dark_threshold_0.49", [0.49, 0.49, 0.49, 0.10], 0.40, 145u8..=151u8),
-        ("light_threshold_0.51", [0.51, 0.51, 0.51, 0.10], 0.40, 109u8..=115u8),
-        ("dark_upper_clamp_0.84", [0.15, 0.15, 0.15, 0.90], 0.80, 211u8..=217u8),
-        ("light_upper_clamp_0.84", [0.95, 0.95, 0.95, 0.90], 0.80, 211u8..=217u8),
+        (
+            "dark_threshold_0.49",
+            [0.49, 0.49, 0.49, 0.10],
+            0.40,
+            145u8..=151u8,
+        ),
+        (
+            "light_threshold_0.51",
+            [0.51, 0.51, 0.51, 0.10],
+            0.40,
+            109u8..=115u8,
+        ),
+        (
+            "dark_upper_clamp_0.84",
+            [0.15, 0.15, 0.15, 0.90],
+            0.80,
+            211u8..=217u8,
+        ),
+        (
+            "light_upper_clamp_0.84",
+            [0.95, 0.95, 0.95, 0.90],
+            0.80,
+            211u8..=217u8,
+        ),
     ];
 
     for (i, (label, tint, lum, expected_range)) in cases.into_iter().enumerate() {

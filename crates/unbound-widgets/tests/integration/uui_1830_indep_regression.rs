@@ -10,9 +10,7 @@ use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransfo
 use unbound_math::{Rect, f16};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::{CornerContext, CornerPreset, CornerRadiusScale, CornerSettings, Token};
-use unbound_widgets::combobox::{
-    ComboItem, ComboboxDesc, ComboboxState, emit_combobox_trigger,
-};
+use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_trigger};
 use unbound_widgets::select::{SelectDesc, SelectState, emit_select};
 use unbound_widgets::settings_card::{SettingsCardDesc, emit_settings_card};
 use unbound_widgets::settings_expander::{
@@ -69,7 +67,10 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
 
         // 视口 y = 80..680，模拟向下滚动 260px。
         let viewport = Rect::new(0.0, 80.0, 800.0, 600.0);
-        collector.push_scroll_clip(GpuClipNode::from_aabb(viewport.to_min_max_array()), viewport);
+        collector.push_scroll_clip(
+            GpuClipNode::from_aabb(viewport.to_min_max_array()),
+            viewport,
+        );
         let mut scroll_tf = GpuTransform::IDENTITY;
         scroll_tf.translation = [0.0, -260.0];
         collector.push_transform(scroll_tf);
@@ -78,12 +79,18 @@ fn sharp_and_none_corner_modes_nested_settings_expander_scroll_and_overlay_never
         let outer_rect = Rect::new(24.0, 360.0, 620.0, 300.0);
         let mid_rect = Rect::new(32.0, 420.0, 604.0, 232.0);
         let inner_rect = Rect::new(40.0, 432.0, 588.0, 200.0);
-        let outer_clip_idx =
-            collector.push_clip_with_kind(rounded_clip(outer_rect, 8.0), outer_rect, ClipKind::Layout);
+        let outer_clip_idx = collector.push_clip_with_kind(
+            rounded_clip(outer_rect, 8.0),
+            outer_rect,
+            ClipKind::Layout,
+        );
         let mid_clip_idx =
             collector.push_clip_with_kind(rounded_clip(mid_rect, 6.0), mid_rect, ClipKind::Layout);
-        let inner_clip_idx =
-            collector.push_clip_with_kind(rounded_clip(inner_rect, 4.0), inner_rect, ClipKind::Layout);
+        let inner_clip_idx = collector.push_clip_with_kind(
+            rounded_clip(inner_rect, 4.0),
+            inner_rect,
+            ClipKind::Layout,
+        );
 
         for idx in [outer_clip_idx, mid_clip_idx, inner_clip_idx] {
             let clip = collector.clips[idx as usize];
@@ -163,7 +170,10 @@ fn nonzero_rounded_corner_8px_preserves_finite_rounded_clip_and_translates_under
     }));
 
     let viewport = Rect::new(0.0, 80.0, 800.0, 600.0);
-    collector.push_scroll_clip(GpuClipNode::from_aabb(viewport.to_min_max_array()), viewport);
+    collector.push_scroll_clip(
+        GpuClipNode::from_aabb(viewport.to_min_max_array()),
+        viewport,
+    );
     let mut scroll_tf = GpuTransform::IDENTITY;
     scroll_tf.translation = [0.0, -180.0];
     collector.push_transform(scroll_tf);
@@ -257,11 +267,17 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         &[],
     );
     assert_eq!(
-        hover_out.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        hover_out.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG_HOVER.raw())
     );
     assert_eq!(
-        press_out.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        press_out.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG_PRESSED.raw())
     );
 
@@ -279,7 +295,10 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         &[],
     );
     assert_eq!(
-        static_hover.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        static_hover.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())
     );
     let disabled_hover = emit_settings_card(
@@ -295,7 +314,10 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         &[],
     );
     assert_eq!(
-        disabled_hover.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        disabled_hover.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())
     );
 
@@ -334,15 +356,24 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
         )
     });
     assert_eq!(
-        exp_hover.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        exp_hover.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG_HOVER.raw())
     );
     assert_eq!(
-        exp_press.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        exp_press.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG_PRESSED.raw())
     );
     assert_eq!(
-        exp_disabled.surfaces[0].resolve(SurfaceContext::default()).primitives[0].fill_token_or_uv,
+        exp_disabled.surfaces[0]
+            .resolve(SurfaceContext::default())
+            .primitives[0]
+            .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())
     );
 

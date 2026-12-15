@@ -1061,7 +1061,10 @@ impl ThemeSet {
                 (Token::SECONDARY, Color::from_srgb8(124, 106, 240, 255)),
                 (Token::CARD_BG, Color::from_srgb8(255, 255, 255, 255)),
                 (Token::CARD_BG_HOVER, Color::from_srgb8(246, 247, 250, 255)),
-                (Token::CARD_BG_PRESSED, Color::from_srgb8(238, 240, 246, 255)),
+                (
+                    Token::CARD_BG_PRESSED,
+                    Color::from_srgb8(238, 240, 246, 255),
+                ),
                 (Token::CARD_BORDER, Color::from_srgb8(228, 230, 238, 255)),
                 (Token::NAV_CONTENT_BG, Color::from_srgb8(250, 250, 250, 255)),
                 (

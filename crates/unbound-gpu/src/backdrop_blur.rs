@@ -2598,7 +2598,15 @@ mod tests {
         // 第 2~3 帧：连续空闲 2 帧（< N），资源保持常驻以支持快速重开不抖动。
         for frame in 2..=3u64 {
             pipeline
-                .begin_frame(&gpu, ext_color, ext_format, false, false, frame, FRAMES_IN_FLIGHT)
+                .begin_frame(
+                    &gpu,
+                    ext_color,
+                    ext_format,
+                    false,
+                    false,
+                    frame,
+                    FRAMES_IN_FLIGHT,
+                )
                 .expect("idle frame before threshold");
             assert!(!pipeline.is_using_scratch());
             assert_eq!(pipeline.vram_bytes(), active_vram);
@@ -2616,17 +2624,41 @@ mod tests {
 
         // 第 5~7 帧：关闭毛玻璃浮层并经历连续 N = 3 帧空闲，第 7 帧将全部模糊目标与中转附件转入延迟回收队列。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, false, 5, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                5,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 1");
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, false, 6, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                6,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 2");
         assert_eq!(pipeline.blur_idle_frames(), 2);
         assert_eq!(pipeline.scratch_idle_frames(), 2);
         assert_eq!(pipeline.inventory().2, 0);
 
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, false, false, 7, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                7,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("idle frame 3 triggers deferred reclaim");
         let (targets_after, scratch_after, deferred_after) = pipeline.inventory();
         assert!(targets_after.is_empty());
@@ -2646,7 +2678,15 @@ mod tests {
 
         // 回收后再次打开毛玻璃浮层可按需重建，且 `pool_creation_count` 保持单调递增。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, true, 10, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
+                10,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("reopen after reclaim");
         let reopened = pipeline.blur.pool.acquire(half_desc);
         pipeline
