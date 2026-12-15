@@ -537,6 +537,311 @@ fn tree_view_keeps_row_highlighted_on_toggle_hover_and_hides_scrollbar_when_idle
     );
 }
 
+#[test]
+fn tree_view_row_and_background_hover_reveals_thin_scrollbar_without_expanding() {
+    struct DividerTreeApp;
+
+    impl Application for DividerTreeApp {
+        type State = TreeInteractionState;
+
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {
+            let mut tree = unbound_widgets::TreeViewState::new_with_density(
+                unbound_widgets::TreeViewDensity::Compact,
+            );
+            let roots: Vec<unbound_world::virtualize::TreeRow> = (1..=10)
+                .map(|id| unbound_world::virtualize::TreeRow::new(id, 0, id == 1))
+                .collect();
+            tree.rebuild(&roots, |_| Vec::new());
+            tree.set_row_divider_before(2, true);
+            TreeInteractionState {
+                tree: std::cell::RefCell::new(tree),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = unbound_widgets::TreeViewDesc::new(Rect::new(20.0, 20.0, 240.0, 120.0))
+                .with_density(unbound_widgets::TreeViewDensity::Compact)
+                .with_navigation_pane(true);
+            let mut tree = state.tree.borrow_mut();
+            view.tree_view(TREE_KEY, desc, &mut tree);
+        }
+    }
+
+    let mut rt = AppRuntime::new(DividerTreeApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+    let sb_key = TREE_KEY ^ 0x5452_4545_0003;
+
+    // 1. 指针悬停树条目行中心（远离右侧滚动条轨道）：唤醒 2px 细线可见态，但不展开为粗滑块与轨道胶囊。
+    let row1_bounds = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|h| h.node == 1)
+        .expect("row 1 hit region")
+        .bounds;
+    rt.pointer_move(Vec2::new(
+        row1_bounds.origin.x + 60.0,
+        row1_bounds.center().y,
+    ));
+    rt.frame(1.0 / 60.0);
+
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert_eq!(
+        sb_prims[0].opacity(),
+        0.0,
+        "hovering a tree row must not expand the scrollbar track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH,
+        "hovering a tree row must keep the scrollbar thumb at 2px thin width"
+    );
+    assert!(
+        sb_prims[1].opacity() > 0.5,
+        "hovering a tree row must reveal the thin scrollbar indicator"
+    );
+
+    // 2. 指针悬停树视口背景（第 1 行与第 2 行之间的分区分隔空隙）：同样仅保持 2px 细线可见且不展开。
+    let row2_bounds = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|h| h.node == 2)
+        .expect("row 2 hit region")
+        .bounds;
+    let gap_y = (row1_bounds.max().y + row2_bounds.origin.y) * 0.5;
+    assert!(
+        row2_bounds.origin.y > row1_bounds.max().y + 1.0,
+        "divider_before must create a background gap between row 1 and row 2"
+    );
+    rt.pointer_move(Vec2::new(row1_bounds.origin.x + 60.0, gap_y));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.router().hover(),
+        Some(TREE_KEY),
+        "pointer in the divider gap must hit the TreeView background"
+    );
+
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert_eq!(
+        sb_prims[0].opacity(),
+        0.0,
+        "hovering tree background must not expand the scrollbar track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH,
+        "hovering tree background must keep the scrollbar thumb at 2px thin width"
+    );
+    assert!(
+        sb_prims[1].opacity() > 0.5,
+        "hovering tree background must reveal the thin scrollbar indicator"
+    );
+}
+
+#[test]
+fn tree_view_scrollbar_hover_and_drag_expands_scrollbar() {
+    let mut rt = AppRuntime::new(TreeInteractionApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+    let sb_key = TREE_KEY ^ 0x5452_4545_0003;
+    let v_track =
+        unbound_widgets::scrollbar_track_node(TREE_KEY, unbound_widgets::ScrollbarAxis::Vertical);
+    let v_thumb =
+        unbound_widgets::scrollbar_thumb_node(TREE_KEY, unbound_widgets::ScrollbarAxis::Vertical);
+
+    let track_bounds = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|h| h.node == v_track)
+        .expect("vertical scrollbar track hit region")
+        .bounds;
+    let thumb_bounds = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|h| h.node == v_thumb)
+        .expect("vertical scrollbar thumb hit region")
+        .bounds;
+
+    // 1. 悬停垂直滚动条轨道（滑块下方轨道处）：展开轨道胶囊与粗滑块。
+    let track_only_pos = Vec2::new(track_bounds.center().x, track_bounds.max().y - 4.0);
+    rt.pointer_move(track_only_pos);
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert!(
+        sb_prims[0].opacity() > 0.0,
+        "hovering the overflowing scrollbar track must expand the track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_WIDTH,
+        "hovering the overflowing scrollbar track must expand the thumb width"
+    );
+
+    // 2. 悬停垂直滚动条滑块：保持展开态。
+    rt.pointer_move(thumb_bounds.center());
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert!(
+        sb_prims[0].opacity() > 0.0,
+        "hovering the scrollbar thumb must expand the track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_WIDTH,
+        "hovering the scrollbar thumb must expand the thumb width"
+    );
+
+    // 3. 按下并向轨道外侧拖拽滑块：拖拽期间仍维持展开态。
+    rt.pointer_down(thumb_bounds.center(), PointerButton::Left);
+    rt.pointer_move(Vec2::new(60.0, thumb_bounds.center().y + 24.0));
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert!(
+        sb_prims[0].opacity() > 0.0,
+        "dragging the scrollbar thumb must keep the track capsule expanded"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_WIDTH,
+        "dragging the scrollbar thumb must keep the thumb expanded"
+    );
+
+    // 4. 松开并移出树视口后恢复未展开细线态。
+    rt.pointer_up(
+        Vec2::new(60.0, thumb_bounds.center().y + 24.0),
+        PointerButton::Left,
+    );
+    rt.pointer_move(Vec2::new(500.0, 500.0));
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert_eq!(
+        sb_prims[0].opacity(),
+        0.0,
+        "releasing scrollbar drag outside the bar must collapse the track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH,
+        "releasing scrollbar drag outside the bar must restore thin thumb width"
+    );
+}
+
+#[test]
+fn tree_view_wheel_and_keyboard_scroll_reveals_thin_scrollbar_without_expanding() {
+    struct ScrollableTreeApp;
+
+    impl Application for ScrollableTreeApp {
+        type State = TreeInteractionState;
+
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {
+            let mut tree = unbound_widgets::TreeViewState::new_with_density(
+                unbound_widgets::TreeViewDensity::Compact,
+            );
+            let roots: Vec<unbound_world::virtualize::TreeRow> = (1..=12)
+                .map(|id| unbound_world::virtualize::TreeRow::new(id, 0, id == 1))
+                .collect();
+            tree.rebuild(&roots, |_| Vec::new());
+            TreeInteractionState {
+                tree: std::cell::RefCell::new(tree),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key {
+                key: AppKey::PageDown,
+                pressed: true,
+                ..
+            } = event
+            {
+                let desc = unbound_widgets::TreeViewDesc::new(Rect::new(20.0, 20.0, 240.0, 120.0))
+                    .with_density(unbound_widgets::TreeViewDensity::Compact)
+                    .with_navigation_pane(true);
+                let _ = state.tree.borrow_mut().scroll_by(&desc, 48.0);
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = unbound_widgets::TreeViewDesc::new(Rect::new(20.0, 20.0, 240.0, 120.0))
+                .with_density(unbound_widgets::TreeViewDensity::Compact)
+                .with_navigation_pane(true);
+            let mut tree = state.tree.borrow_mut();
+            view.tree_view(TREE_KEY, desc, &mut tree);
+        }
+    }
+
+    let mut rt = AppRuntime::new(ScrollableTreeApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+    let sb_key = TREE_KEY ^ 0x5452_4545_0003;
+
+    // 1. 滚轮在树行区滚动并将指针移出树视口：细线滚动条保持可见，但绝不误触发悬停展开。
+    rt.wheel(Vec2::new(80.0, 60.0), Vec2::new(0.0, -1.0));
+    rt.pointer_move(Vec2::new(500.0, 500.0));
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert_eq!(
+        sb_prims[0].opacity(),
+        0.0,
+        "wheel scroll must not expand the scrollbar track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH,
+        "wheel scroll must keep the scrollbar thumb at 2px thin width"
+    );
+    assert!(
+        sb_prims[1].opacity() > 0.5,
+        "wheel scroll must reveal the thin scrollbar indicator"
+    );
+
+    // 2. 等待细线淡出回静止态，再触发键盘翻页滚动：再次唤醒细线可见态且不误触发悬停展开。
+    for _ in 0..4 {
+        rt.frame(1.0);
+    }
+    rt.key(AppKey::PageDown, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+    let (sb_start, sb_end) = rt.scene().node_spans[&sb_key];
+    let sb_prims = &rt.scene().primitives[sb_start as usize..sb_end as usize];
+    assert_eq!(
+        sb_prims[0].opacity(),
+        0.0,
+        "keyboard scroll must not expand the scrollbar track capsule"
+    );
+    assert_eq!(
+        sb_prims[1].size[0],
+        unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH,
+        "keyboard scroll must keep the scrollbar thumb at 2px thin width"
+    );
+    assert!(
+        sb_prims[1].opacity() > 0.5,
+        "keyboard scroll must reveal the thin scrollbar indicator"
+    );
+}
+
 /// 用于验证 `AddressBar` 在无头运行时自动追踪子热区悬停/按压态的测试应用。
 #[derive(Default)]
 struct AddressBarAutoTrackApp;
