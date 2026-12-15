@@ -530,7 +530,7 @@ pub use unbound_input::{
 };
 pub use unbound_platform::{
     HostMemoryTelemetry, MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot,
-    MainLoopPhase, WindowBackdropMaterial, WindowCornerPreference,
+    MainLoopPhase, SystemSessionEvent, WindowBackdropMaterial, WindowCornerPreference,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
@@ -1646,6 +1646,8 @@ pub enum AppEvent {
     MonitorChanged { monitor_id: isize },
     /// 操作系统虚拟桌面切换或当前虚拟桌面壁纸变更。
     VirtualDesktopChanged,
+    /// 操作系统会话状态（锁屏/解锁/会话切换）或电源状态（休眠/恢复）变更。
+    SystemSession(SystemSessionEvent),
     /// 辅助技术请求执行动作。
     A11y {
         target: u64,
@@ -27182,6 +27184,13 @@ impl<A: Application> AppRuntime<A> {
         let flags = self
             .dispatch(AppEvent::VirtualDesktopChanged)
             .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应操作系统会话锁定/切换或电源休眠/恢复事件：派发 [`AppEvent::SystemSession`]。
+    pub fn notify_system_session_event(&mut self, event: SystemSessionEvent) -> DirtyFlags {
+        let flags = self.dispatch(AppEvent::SystemSession(event));
         self.mark(flags);
         flags
     }

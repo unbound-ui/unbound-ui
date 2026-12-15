@@ -954,6 +954,8 @@ pub enum PlatformEvent {
     MonitorChanged { monitor_id: isize },
     /// 操作系统虚拟桌面切换或当前虚拟桌面独立壁纸变更。
     VirtualDesktopChanged,
+    /// 操作系统会话状态（锁屏/解锁/会话切换）或电源状态（休眠/恢复）发生变化。
+    SystemSession(SystemSessionEvent),
     /// 操作系统高对比度模式开关发生变化（如 Windows `WM_THEMECHANGED` / `SPI_GETHIGHCONTRAST`）。
     HighContrastChanged { enabled: bool },
     /// 操作系统剪贴板内容发生变化（如 Windows `WM_CLIPBOARDUPDATE` 附带 `GetClipboardSequenceNumber()`）。
@@ -974,6 +976,24 @@ pub enum PlatformEvent {
     PopupDismissed { id: u64 },
     /// 用户请求关闭窗口。
     CloseRequested,
+}
+
+/// 操作系统会话锁定/切换与电源休眠/恢复事件。
+///
+/// 由平台后端在捕获 Win32 `WM_WTSSESSION_CHANGE` / `WM_POWERBROADCAST` 等系统广播后统一映射，
+/// 供应用层在不触碰底层 OS 句柄的前提下响应锁屏、切换用户与休眠恢复。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemSessionEvent {
+    /// 用户锁定屏幕（如 Win32 `WTS_SESSION_LOCK`）。
+    SessionLocked,
+    /// 用户解锁屏幕（如 Win32 `WTS_SESSION_UNLOCK`）。
+    SessionUnlocked,
+    /// 控制台或远程会话断开、用户切换或注销（如 Win32 `WTS_CONSOLE_DISCONNECT`、`WTS_REMOTE_DISCONNECT`、`WTS_SESSION_LOGOFF`）。
+    SessionSwitched,
+    /// 系统即将挂起或休眠（如 Win32 `PBT_APMSUSPEND`）。
+    PowerSuspending,
+    /// 系统从挂起或休眠恢复（如 Win32 `PBT_APMRESUMEAUTOMATIC`、`PBT_APMRESUMESUSPEND`、`PBT_APMRESUMECRITICAL`）。
+    PowerResumed,
 }
 
 /// 操作系统入站文件拖放事件载荷（携带原子批量路径、窗口逻辑坐标与修饰键状态）。
@@ -1313,6 +1333,9 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::VirtualDesktopChanged => {
             out.push(PlatformEvent::VirtualDesktopChanged);
+        }
+        PlatformEvent::SystemSession(session) => {
+            out.push(PlatformEvent::SystemSession(*session));
         }
         PlatformEvent::HighContrastChanged { enabled } => {
             out.push(PlatformEvent::HighContrastChanged { enabled: *enabled });
