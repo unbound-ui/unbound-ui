@@ -110,6 +110,9 @@ CARGO_PROFILE_TEST_DEBUG = "0"
 # 拆为 256 个小 CGU 并配合 CARGO_BUILD_JOBS=1 + `-Z threads=1` 逐个串行后端生成，压低单进程 LLVM 峰值内存
 CARGO_PROFILE_TEST_CODEGEN_UNITS = "256"
 RUSTFLAGS = "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--threads=1 -Z threads=1"
+# 限制 glibc malloc arena 数量，抑制多 CGU 编译期内存碎片导致的 RSS 虚高
+MALLOC_ARENA_MAX = "2"
+CARGO_TERM_QUIET = "false"
 NEXTEST_TEST_THREADS = "2"
 
 [[partition]]
