@@ -29,4 +29,5 @@ jobs:
       default_branch: main
       submodules: false
       force: ${{ inputs.force || false }}
+      partition_timeout_minutes: 60
     secrets: inherit

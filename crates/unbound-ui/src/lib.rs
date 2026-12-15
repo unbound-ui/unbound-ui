@@ -496,6 +496,10 @@ mod reexport_tests {
         );
         assert_eq!(
             super::Locale::from_preferred_tags(["fr-FR", "ja-JP"]),
+            super::Locale::FrFr
+        );
+        assert_eq!(
+            super::Locale::from_preferred_tags(["sv-SE", "ja-JP"]),
             super::Locale::JaJp
         );
         let _preferred: Vec<String> = super::system_preferred_locales();
