@@ -143,7 +143,6 @@ impl RuntimeInner {
 
     fn finish_worker(&self, shared: &mut RuntimeSharedState) {
         shared.in_flight_workers = shared.in_flight_workers.saturating_sub(1);
-        shared.revision = shared.revision.saturating_add(1);
         if shared.in_flight_workers == 0 {
             self.idle_cv.notify_all();
         }
@@ -337,9 +336,11 @@ impl InstallArtifactsRuntime {
                 {
                     let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     reconcile_apply_outcome(&mut guard.state, &operations, outcome);
-                    inner.finish_worker(&mut guard);
+                    guard.revision = guard.revision.saturating_add(1);
                 }
                 inner.notify_wake();
+                let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                inner.finish_worker(&mut guard);
             });
 
         if let Err(err) = spawn_res {
@@ -352,6 +353,7 @@ impl InstallArtifactsRuntime {
             let msg = format!("failed to spawn artifacts worker thread: {err}");
             guard.state.phase = InstallArtifactsPhase::Failed(msg.clone());
             guard.state.last_message = Some(msg);
+            guard.revision = guard.revision.saturating_add(1);
             self.inner.finish_worker(&mut guard);
             return false;
         }
@@ -411,9 +413,11 @@ impl InstallArtifactsRuntime {
                 {
                     let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     reconcile_query_outcome(&mut guard.state, outcome);
-                    inner.finish_worker(&mut guard);
+                    guard.revision = guard.revision.saturating_add(1);
                 }
                 inner.notify_wake();
+                let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                inner.finish_worker(&mut guard);
             });
 
         if let Err(err) = spawn_res {
@@ -427,6 +431,7 @@ impl InstallArtifactsRuntime {
                 guard.state.phase = InstallArtifactsPhase::Failed(msg.clone());
                 guard.state.last_message = Some(msg);
             }
+            guard.revision = guard.revision.saturating_add(1);
             self.inner.finish_worker(&mut guard);
             return false;
         }

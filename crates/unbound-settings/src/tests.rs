@@ -3912,6 +3912,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
         },
         Vec2::new(1280.0, 900.0),
     );
+    rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
     let _ = rt.frame(1.0 / 60.0);
 
     let header_wrap_key = mix_key(ROOT_KEY, 0xc017_a001);
@@ -5444,6 +5445,7 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
     };
 
     let mut rt = AppRuntime::new(ManagedTransitionApp, Vec2::new(1280.0, 860.0));
+    rt.set_motion_policy(MotionPolicy::normal());
     let _ = rt.frame(0.0);
 
     // 不得在 content_transition_host 内再嵌套手工 page_transition_container。

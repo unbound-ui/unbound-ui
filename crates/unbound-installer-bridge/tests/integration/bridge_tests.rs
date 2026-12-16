@@ -13,13 +13,15 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(unix)]
+use unbound_installer_bridge::INSTALLER_RECEIPT_FILE_NAME;
 use unbound_installer_bridge::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,
     ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus, ArtifactsQueryResponse,
-    DefaultInstallArtifactsBackend, INSTALLER_RECEIPT_FILE_NAME, InstallArtifactsBackend,
-    InstallArtifactsBridgeOutcome, InstallArtifactsError, InstallArtifactsRuntime,
-    InstallArtifactsSettingsBridge, ProtocolArtifactDescriptor, ProtocolError, decode_apply_result,
-    decode_query_response, encode_apply_plan,
+    DefaultInstallArtifactsBackend, InstallArtifactsBackend, InstallArtifactsBridgeOutcome,
+    InstallArtifactsError, InstallArtifactsRuntime, InstallArtifactsSettingsBridge,
+    ProtocolArtifactDescriptor, ProtocolError, decode_apply_result, decode_query_response,
+    encode_apply_plan,
 };
 use unbound_settings::{
     BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BuiltinSettingsModule, InstallArtifactAction,
