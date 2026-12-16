@@ -35,6 +35,11 @@ pub const BADGE_PADDING: (f32, f32, f32, f32) = (4.0, 0.0, 4.0, 2.0);
 /// 即 WinUI `TemplateSettings.InfoBadgeCornerRadius` 的胶囊形态。
 pub const BADGE_MAX_HEIGHT: f32 = 16.0;
 
+/// 克制短标签（`BadgeDesc::tag` / `BadgeDesc::subtle_rect`）标准圆角半径。
+///
+/// 对齐 Fluent 2 桌面小圆角阶梯（`4px`），用于替代过大的全圆彩色药丸。
+pub const BADGE_SUBTLE_RECT_RADIUS: f32 = 4.0;
+
 /// 徽标的语义色系。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeVariant {
@@ -96,6 +101,8 @@ pub struct BadgeDesc {
     pub dot: bool,
     /// 圆角半径；默认为完整胶囊圆角。
     pub radius: f32,
+    /// 可选轮廓描边令牌；默认 [`Token::NONE`]（无描边），克制短标签使用 [`Token::CONTROL_STROKE_SUBTLE`]。
+    pub border: Token,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -112,8 +119,38 @@ impl BadgeDesc {
             // WinUI `TemplateSettings.InfoBadgeCornerRadius` 取高度的一半；
             // 16px 高的标准徽标即 8px 圆角的胶囊。
             radius: rect.size.y * 0.5,
+            border: Token::NONE,
             z: 560,
         }
+    }
+
+    /// 创建克制短标签（`4px` 圆角、中性底 + `1px` 柔和描边，无 Rect 声明式构造）。
+    #[must_use]
+    pub fn tag(text: impl Into<String>) -> Self {
+        Self::new(Rect::ZERO, text).subtle_rect()
+    }
+
+    /// 切换为克制短标签样式（`4px` 圆角、中性底 + `1px` [`Token::CONTROL_STROKE_SUBTLE`] 柔和描边）。
+    #[must_use]
+    pub fn subtle_rect(mut self) -> Self {
+        self.variant = BadgeVariant::Neutral;
+        self.radius = BADGE_SUBTLE_RECT_RADIUS;
+        self.border = Token::CONTROL_STROKE_SUBTLE;
+        self
+    }
+
+    /// 显式设置圆角半径。
+    #[must_use]
+    pub fn with_radius(mut self, radius: f32) -> Self {
+        self.radius = radius.max(0.0);
+        self
+    }
+
+    /// 显式设置轮廓描边令牌（传入 [`Token::NONE`] 可关闭描边）。
+    #[must_use]
+    pub fn with_border(mut self, border: Token) -> Self {
+        self.border = border;
+        self
     }
 
     /// 设置语义色系。
@@ -139,6 +176,7 @@ impl BadgeDesc {
             variant,
             dot: true,
             radius: rect.size.x.min(rect.size.y) * 0.5,
+            border: Token::NONE,
             z: 560,
         }
     }
@@ -166,7 +204,19 @@ impl BadgeDesc {
 pub fn emit_badge(desc: &BadgeDesc, badge_glyphs: &[GlyphQuad]) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2 + badge_glyphs.len());
     let mut payloads = Vec::with_capacity(badge_glyphs.len());
-    let mut bg = surface(desc.rect, desc.radius, desc.variant.fill(), desc.z);
+    let mut bg = if desc.border == Token::NONE {
+        surface(desc.rect, desc.radius, desc.variant.fill(), desc.z)
+    } else {
+        outlined(
+            desc.rect,
+            desc.radius,
+            desc.variant.fill(),
+            desc.border,
+            1.0,
+            0.0,
+            desc.z,
+        )
+    };
     if desc.rect.size.y > 0.0 && desc.radius >= desc.rect.size.y * 0.49 {
         bg = bg.with_corner_exempt();
     }
@@ -311,7 +361,8 @@ pub fn emit_chip(
 
     let mut primitives = Vec::with_capacity(3 + chip_glyphs.len());
     let mut payloads = Vec::with_capacity(chip_glyphs.len());
-    primitives.push(outlined(desc.rect, radius, fill, border, 1.0, 0.0, desc.z).with_corner_exempt());
+    primitives
+        .push(outlined(desc.rect, radius, fill, border, 1.0, 0.0, desc.z).with_corner_exempt());
     if let Some(close) = desc.close_rect() {
         let inset = 3.2;
         let x0 = close.origin.x + inset;
@@ -344,8 +395,8 @@ pub fn emit_chip(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     let mut a11y = A11yNode::new(Role::Button, desc.text.clone(), desc.rect).clickable();
     a11y.selected = desc.selected;
@@ -361,7 +412,10 @@ pub fn emit_chip(
         payloads,
         hit: Some(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.body_rect())
-                .with_shape(Shape::Rounded { radii: [radius; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [radius; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(if disabled {
                     CursorKind::NotAllowed
                 } else {
@@ -423,6 +477,68 @@ mod tests {
         assert_eq!(output.a11y.expect("label").role, Role::Label);
         assert_eq!(output.primitives.len(), 1);
         assert!(output.hit.is_none());
+    }
+
+    #[test]
+    fn tag_and_subtle_rect_use_4px_radius_neutral_fill_and_subtle_border() {
+        let tag = BadgeDesc::tag("Beta");
+        assert_eq!(tag.variant, BadgeVariant::Neutral);
+        assert_eq!(tag.radius, BADGE_SUBTLE_RECT_RADIUS);
+        assert_eq!(tag.border, Token::CONTROL_STROKE_SUBTLE);
+
+        let rect_badge = BadgeDesc::new(Rect::new(0.0, 0.0, 48.0, 16.0), "Tag").subtle_rect();
+        assert_eq!(rect_badge.variant, BadgeVariant::Neutral);
+        assert_eq!(rect_badge.radius, 4.0);
+        assert_eq!(rect_badge.border, Token::CONTROL_STROKE_SUBTLE);
+
+        let output = emit_badge(&rect_badge, &[]);
+        assert_eq!(output.primitives.len(), 1);
+        let bg = output.primitives[0];
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::SURFACE_SUNKEN.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE_SUBTLE.raw())
+        );
+        assert_eq!(bg.border_width, unbound_math::f16::f32_to_f16(1.0));
+        assert!(!bg.is_corner_exempt());
+    }
+
+    #[test]
+    fn declarative_badge_intrinsic_size_aligns_with_winui_16px_compact_spec() {
+        use crate::UiWidget;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = crate::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let compact = BadgeDesc::label("3");
+        let compact_size = compact.intrinsic_size(&mut text_ctx);
+        assert_eq!(compact_size.y, BADGE_MAX_HEIGHT);
+        assert!(compact_size.x >= BADGE_MAX_HEIGHT);
+
+        // 克制短标签在声明式布局中保持 16px 紧凑高度与 4px 圆角。
+        let tag = BadgeDesc::tag("Beta");
+        let tag_size = tag.intrinsic_size(&mut text_ctx);
+        assert_eq!(tag_size.y, BADGE_MAX_HEIGHT);
+        let laid_out = tag.emit_laid_out(
+            7,
+            Rect::new(0.0, 0.0, tag_size.x, tag_size.y),
+            ControlState::default(),
+            &(),
+            &mut text_ctx,
+        );
+        assert!(!laid_out.primitives.is_empty());
+        assert_eq!(
+            laid_out.primitives[0].border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE_SUBTLE.raw())
+        );
+        assert!(!laid_out.primitives[0].is_corner_exempt());
     }
 
     #[test]
