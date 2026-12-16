@@ -12758,7 +12758,8 @@ impl<'a> ViewBuilder<'a> {
                 .padding(unbound_abi::Edges::all(18.0))
                 .gap(12.0)
                 .radius(8.0)
-                .flags(NodeFlags::CLIP);
+                .flags(NodeFlags::CLIP)
+                .stop_pointer_bubble();
             overlay.focus_scope(
                 FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
                 |vb| {

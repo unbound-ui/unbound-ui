@@ -1963,7 +1963,7 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 .router()
                 .regions()
                 .iter()
-                .find(|r| r.node == SCRIM_KEY)
+                .find(|r| r.node == SCRIM_KEY || r.node == scrim_key)
                 .expect("scrim must emit HitRegion");
             assert_eq!(scrim_hit.z, 50_000);
 

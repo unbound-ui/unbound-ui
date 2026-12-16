@@ -4808,10 +4808,16 @@ impl SceneCollector {
 
         if is_canvas {
             let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
-            self.canvas_node_spans.insert(span_key, (start, end));
+            // 仅当本次提交包含图元，或该键尚未登记区间时更新，避免同键无图元命中区覆盖既有底板区间。
+            if end > start || !self.canvas_node_spans.contains_key(&span_key) {
+                self.canvas_node_spans.insert(span_key, (start, end));
+            }
         } else {
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            self.node_spans.insert(span_key, (start, end));
+            // 仅当本次提交包含图元，或该键尚未登记区间时更新，避免同键无图元命中区覆盖既有底板区间。
+            if end > start || !self.node_spans.contains_key(&span_key) {
+                self.node_spans.insert(span_key, (start, end));
+            }
         }
 
         // 仅当控件可聚焦或携带焦点装饰时记录 `focus_adorner_contexts`，避免大量静态装饰控件污染哈希表。
