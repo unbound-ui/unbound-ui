@@ -7,7 +7,8 @@
 //! - `CAPTURE_ARROWS`：方向键（不含 `Ctrl`/`Alt`/`Meta`）；
 //! - `CAPTURE_SPACE`：裸 `Space`；
 //! - `TYPE_TO_FILTER`：严格门控于 `TextInputMode::None`、`!ime_preedit_active`
-//!   且无 `Ctrl`/`Alt`/`Meta` 的可打印字符。
+//!   且无 `Ctrl`/`Alt`/`Meta` 的可打印字符；
+//! - `CAPTURE_PAGE_KEYS`：`Home` / `End` / `PageUp` / `PageDown`（受非文本输入与非 IME 门控）。
 
 use unbound_input::{FocusId, FocusTree, KeyCapturePolicy, ScopeId};
 
@@ -25,6 +26,8 @@ pub enum KeyCaptureMatch {
     Space,
     /// 命中 `KeyCapturePolicy::TYPE_TO_FILTER`。
     TypeToFilter,
+    /// 命中 `KeyCapturePolicy::CAPTURE_PAGE_KEYS`。
+    PageKeys,
 }
 
 /// Step 3.5 作用域按键让渡命中目标。
@@ -84,6 +87,14 @@ pub const fn matches_key_capture_policy(
         )
     {
         return Some(KeyCaptureMatch::TypeToFilter);
+    }
+
+    if policy.contains(KeyCapturePolicy::CAPTURE_PAGE_KEYS)
+        && !text_input_active
+        && !ime_preedit_active
+        && InputArbiter::is_page_capture_key(key, modifiers)
+    {
+        return Some(KeyCaptureMatch::PageKeys);
     }
 
     None
@@ -430,6 +441,126 @@ mod tests {
         );
         assert_eq!(
             matches_key_capture_policy(all_capture, AppKey::Left, bare, false, true),
+            None
+        );
+    }
+
+    #[test]
+    fn capture_page_keys_respects_modifiers_and_text_input_gates() {
+        let bare = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+
+        for key in [AppKey::Home, AppKey::End, AppKey::PageUp, AppKey::PageDown] {
+            assert_eq!(
+                matches_key_capture_policy(
+                    KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                    key,
+                    bare,
+                    false,
+                    false
+                ),
+                Some(KeyCaptureMatch::PageKeys)
+            );
+            assert_eq!(
+                matches_key_capture_policy(
+                    KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                    key,
+                    shift,
+                    false,
+                    false
+                ),
+                Some(KeyCaptureMatch::PageKeys)
+            );
+            assert_eq!(
+                matches_key_capture_policy(
+                    KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                    key,
+                    bare,
+                    true,
+                    false
+                ),
+                None
+            );
+            assert_eq!(
+                matches_key_capture_policy(
+                    KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                    key,
+                    bare,
+                    false,
+                    true
+                ),
+                None
+            );
+            assert_eq!(
+                matches_key_capture_policy(
+                    KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                    key,
+                    alt,
+                    false,
+                    false
+                ),
+                None
+            );
+        }
+
+        assert_eq!(
+            matches_key_capture_policy(
+                KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                AppKey::End,
+                ctrl,
+                false,
+                false
+            ),
+            Some(KeyCaptureMatch::PageKeys)
+        );
+        assert_eq!(
+            matches_key_capture_policy(
+                KeyCapturePolicy::CAPTURE_PAGE_KEYS,
+                AppKey::PageDown,
+                ctrl,
+                false,
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_step35_captures_page_keys_on_root_scope_without_logical_focus() {
+        let mut tree = FocusTree::new();
+        tree.begin_scope(
+            FocusScope::new(ScopeId::ROOT).with_key_capture(KeyCapturePolicy::CAPTURE_PAGE_KEYS),
+        );
+        tree.end_scope();
+
+        let bare = Modifiers::default();
+        assert_eq!(
+            resolve_step35_key_capture(&tree, None, None, AppKey::End, bare, false, false),
+            Some(KeyCaptureTarget {
+                scope_id: ScopeId::ROOT,
+                matched: KeyCaptureMatch::PageKeys,
+            })
+        );
+        assert_eq!(
+            resolve_step35_key_capture(&tree, None, None, AppKey::PageDown, bare, false, false),
+            Some(KeyCaptureTarget {
+                scope_id: ScopeId::ROOT,
+                matched: KeyCaptureMatch::PageKeys,
+            })
+        );
+        assert_eq!(
+            resolve_step35_key_capture(&tree, None, None, AppKey::End, bare, true, false),
             None
         );
     }
