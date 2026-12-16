@@ -161,14 +161,6 @@ impl DurationToken {
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下的生效时长（秒）。
-    ///
-    /// 当动画总开关关闭或 `policy.reduced_motion == true` 时强制坍缩为 `0.0` 秒。
-    #[must_use]
-    pub fn effective_secs(self, policy: MotionPolicy) -> f32 {
-        policy.effective_duration(self)
-    }
-
     /// 在给定 [`MotionPolicy`] 与指定 [`MotionCategory`] 下的生效时长（秒）。
     #[must_use]
     pub fn effective_secs_for(self, policy: MotionPolicy, category: MotionCategory) -> f32 {
@@ -365,12 +357,6 @@ pub struct MotionPolicy {
     pub categories: [CategoryMotionPolicy; 5],
 }
 
-impl Default for MotionPolicy {
-    fn default() -> Self {
-        Self::normal()
-    }
-}
-
 impl MotionPolicy {
     /// 默认常速策略（总开关开启、未开启减弱动画、全部五分类 `enabled = true, speed_scale = 1.0`）。
     #[must_use]
@@ -531,46 +517,6 @@ impl MotionPolicy {
         }
         duration.secs() / self.category(category).clamped_speed_scale()
     }
-
-    /// 计算基础时长令牌在当前全局策略下的生效时长（秒）。
-    ///
-    /// - 总开关关闭或 `reduced_motion == true` 时始终返回 `0.0`；
-    /// - 否则返回 `duration.secs() / self.clamped_speed_scale()`。
-    #[must_use]
-    pub fn effective_duration(self, duration: DurationToken) -> f32 {
-        self.effective_duration_with_essential(duration, false)
-    }
-
-    /// 计算时长令牌的生效时长，允许显式声明为必要非空间淡变（`essential == true`）时在减弱动画下保留过渡。
-    #[must_use]
-    pub fn effective_duration_with_essential(
-        self,
-        duration: DurationToken,
-        essential: bool,
-    ) -> f32 {
-        if self.should_snap(essential) {
-            return 0.0;
-        }
-        duration.secs() / self.clamped_speed_scale()
-    }
-
-    /// 按全局默认速率倍率折算单步时间增量 `dt`（秒）；总开关关闭或非法 `dt` 返回 `0.0`。
-    #[must_use]
-    pub fn effective_dt(self, dt: f32) -> f32 {
-        if !self.enabled || !dt.is_finite() || dt <= 0.0 {
-            return 0.0;
-        }
-        dt * self.clamped_speed_scale()
-    }
-
-    /// 判断在当前全局策略下动画是否应直接瞬切至终态。
-    #[must_use]
-    pub const fn should_snap(self, essential: bool) -> bool {
-        if !self.enabled {
-            return true;
-        }
-        self.reduced_motion && !essential
-    }
 }
 
 /// 基于单调 `dt` 采样的时间轴缓动状态机。
@@ -599,13 +545,18 @@ impl Tween {
     /// 使用语义 [`MotionToken`] 创建从 `from` 到 `to` 的缓动状态机（自动继承令牌所属 [`MotionCategory`]）。
     #[must_use]
     pub fn new(from: f32, to: f32, token: MotionToken) -> Self {
-        Self::with_duration(from, to, token.duration(), token.easing())
-            .with_category(token.category())
+        Self::with_duration(from, to, token.duration(), token.easing(), token.category())
     }
 
-    /// 使用基础 [`DurationToken`] 与 [`EasingToken`] 创建缓动状态机（默认归属 [`MotionCategory::Movement`]）。
+    /// 使用基础 [`DurationToken`]、[`EasingToken`] 与显式 [`MotionCategory`] 创建缓动状态机。
     #[must_use]
-    pub fn with_duration(from: f32, to: f32, duration: DurationToken, easing: EasingToken) -> Self {
+    pub fn with_duration(
+        from: f32,
+        to: f32,
+        duration: DurationToken,
+        easing: EasingToken,
+        category: MotionCategory,
+    ) -> Self {
         let secs = duration.secs();
         let settled = !from.is_finite() || !to.is_finite() || secs <= 0.0 || from == to;
         let clean_to = if to.is_finite() { to } else { 0.0 };
@@ -616,7 +567,7 @@ impl Tween {
             elapsed: if settled { secs } else { 0.0 },
             duration: secs,
             easing,
-            category: MotionCategory::Movement,
+            category,
             essential: false,
         }
     }
@@ -992,14 +943,52 @@ mod tests {
     }
 
     #[test]
+    fn tween_with_duration_uses_explicit_category() {
+        let no_decorative = MotionPolicy::normal().with_category(
+            MotionCategory::Decorative,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        let mut dec_tween = Tween::with_duration(
+            0.0,
+            1.0,
+            DurationToken::Short,
+            EasingToken::Linear,
+            MotionCategory::Decorative,
+        );
+        assert_eq!(dec_tween.category, MotionCategory::Decorative);
+        assert!(!dec_tween.step(0.016, no_decorative));
+        assert_eq!(dec_tween.value(), 1.0);
+
+        let mut move_tween = Tween::with_duration(
+            0.0,
+            1.0,
+            DurationToken::Short,
+            EasingToken::Linear,
+            MotionCategory::Movement,
+        );
+        assert_eq!(move_tween.category, MotionCategory::Movement);
+        assert!(move_tween.step(0.016, no_decorative));
+        assert!(move_tween.value() > 0.0 && move_tween.value() < 1.0);
+    }
+
+    #[test]
     fn motion_policy_clamps_speed_scale_and_scales_durations() {
         let too_slow = MotionPolicy::new(false, 0.001);
         assert!((too_slow.clamped_speed_scale() - MIN_SPEED_SCALE).abs() < 1e-6);
-        assert!((DurationToken::Short.effective_secs(too_slow) - 0.12 / 0.05).abs() < 1e-4);
+        assert!(
+            (DurationToken::Short.effective_secs_for(too_slow, MotionCategory::Movement)
+                - 0.12 / 0.05)
+                .abs()
+                < 1e-4
+        );
 
         let too_fast = MotionPolicy::new(false, 9.0);
         assert!((too_fast.clamped_speed_scale() - MAX_SPEED_SCALE).abs() < 1e-6);
-        assert!((DurationToken::Short.effective_secs(too_fast) - 0.06).abs() < 1e-6);
+        assert!(
+            (DurationToken::Short.effective_secs_for(too_fast, MotionCategory::Movement) - 0.06)
+                .abs()
+                < 1e-6
+        );
 
         let nan_policy = MotionPolicy::new(false, f32::NAN);
         assert!((nan_policy.clamped_speed_scale() - 1.0).abs() < 1e-6);
@@ -1016,7 +1005,9 @@ mod tests {
             DurationToken::Medium,
             DurationToken::Slow,
         ] {
-            assert_eq!(token.effective_secs(reduced), 0.0);
+            for category in MotionCategory::ALL {
+                assert_eq!(token.effective_secs_for(reduced, category), 0.0);
+            }
         }
 
         let mut tween = Tween::new(0.0, 1.0, MotionToken::OverlayPreview);

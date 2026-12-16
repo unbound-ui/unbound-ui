@@ -149,8 +149,8 @@ impl Spring {
             && self.velocity.abs() <= self.rest_velocity
     }
 
-    /// 推进 `dt` 秒。若仍在运动则返回 `true`。
-    pub fn step(&mut self, dt: f32) -> bool {
+    /// 内部裸积分原语：推进 `dt` 秒。若仍在运动则返回 `true`。
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
         // 非有限目标（如布局输出的 NaN 或调用方除零）会永久污染状态：
         // `is_settled` 中的比较对 NaN 均为 false，导致弹簧永不收敛、
         // 动画器永不移除它、帧调度器无限空转。此处直接将异常弹簧归零静止。
@@ -200,11 +200,6 @@ impl Spring {
         } else {
             true
         }
-    }
-
-    /// 在全局 [`MotionPolicy`] 约束下按默认 [`MotionCategory::Movement`] 推进 `dt` 秒。
-    pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
-        self.step_with_category(dt, policy, MotionCategory::Movement)
     }
 
     /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进 `dt` 秒。
@@ -279,16 +274,12 @@ impl Spring2 {
         Vec2::new(self.x.velocity, self.y.velocity)
     }
 
-    /// 推进双轴；任一轴仍在运动则返回 `true`。
-    pub fn step(&mut self, dt: f32) -> bool {
+    /// 内部裸积分原语：推进双轴；任一轴仍在运动则返回 `true`。
+    #[cfg(test)]
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
         let a = self.x.step(dt);
         let b = self.y.step(dt);
         a || b
-    }
-
-    /// 在全局 [`MotionPolicy`] 约束下按默认 [`MotionCategory::Movement`] 推进双轴；任一轴仍在运动则返回 `true`。
-    pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
-        self.step_with_category(dt, policy, MotionCategory::Movement)
     }
 
     /// 在四分类 [`MotionPolicy`] 约束下按指定 [`MotionCategory`] 推进双轴；任一轴仍在运动则返回 `true`。
@@ -377,19 +368,6 @@ pub enum Channel {
     Opacity,
 }
 
-impl Channel {
-    /// 返回该属性通道默认归属的四分类动效类别。
-    #[must_use]
-    pub const fn category(self) -> MotionCategory {
-        match self {
-            Self::TranslateX | Self::TranslateY | Self::Scale | Self::Rotate => {
-                MotionCategory::Movement
-            }
-            Self::Opacity => MotionCategory::SurfaceFade,
-        }
-    }
-}
-
 /// 单个运行中的动画实例。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Animation {
@@ -404,7 +382,7 @@ pub struct Animation {
 }
 
 /// 动画器：原地压缩的扁平弹簧数组。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Animator {
     animations: Vec<Animation>,
     /// 上一步仍在运动的弹簧数量（用于驱动帧调度）。
@@ -417,10 +395,22 @@ pub struct Animator {
     pub idle_frames: u64,
 }
 
+impl Default for Animator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Animator {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            animations: Vec::new(),
+            active_count: 0,
+            policy: MotionPolicy::normal(),
+            moving_frames: 0,
+            idle_frames: 0,
+        }
     }
 
     /// 返回当前生效的全局动效策略。
@@ -473,15 +463,10 @@ impl Animator {
             .count() as u32
     }
 
-    /// 启动或重设 `(node, channel)` 的动画目标（默认归类遵循 [`Channel::category`]）。
+    /// 以显式指定的 [`MotionCategory`] 启动或重设 `(node, channel)` 的动画目标。
     ///
     /// 重设现有动画目标时会保留其当前速度，使打断弹簧运动时手感自然而非生硬跳变。
-    pub fn animate(&mut self, node: u64, channel: Channel, preset: SpringPreset, target: f32) {
-        self.animate_with_category(node, channel, channel.category(), preset, target);
-    }
-
-    /// 以显式指定的 [`MotionCategory`] 启动或重设 `(node, channel)` 的动画目标。
-    pub fn animate_with_category(
+    pub fn animate(
         &mut self,
         node: u64,
         channel: Channel,
@@ -528,20 +513,8 @@ impl Animator {
         });
     }
 
-    /// 启动一个从 `from` 运动到 `to` 的动画（默认归类遵循 [`Channel::category`]）。
-    pub fn animate_from(
-        &mut self,
-        node: u64,
-        channel: Channel,
-        preset: SpringPreset,
-        from: f32,
-        to: f32,
-    ) {
-        self.animate_from_with_category(node, channel, channel.category(), preset, from, to);
-    }
-
     /// 以显式指定的 [`MotionCategory`] 启动从 `from` 运动到 `to` 的动画。
-    pub fn animate_from_with_category(
+    pub fn animate_from(
         &mut self,
         node: u64,
         channel: Channel,
@@ -550,7 +523,7 @@ impl Animator {
         from: f32,
         to: f32,
     ) {
-        self.animate_with_category(node, channel, category, preset, to);
+        self.animate(node, channel, category, preset, to);
         if let Some(a) = self
             .animations
             .iter_mut()
@@ -770,13 +743,25 @@ mod tests {
     #[test]
     fn retargeting_keeps_velocity() {
         let mut a = Animator::new();
-        a.animate(1, Channel::TranslateX, SpringPreset::Snappy, 100.0);
+        a.animate(
+            1,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Snappy,
+            100.0,
+        );
         for _ in 0..10 {
             a.step(1.0 / 120.0);
         }
         let velocity_before = a.snapshot()[0].spring.velocity;
         assert!(velocity_before.abs() > 1.0);
-        a.animate(1, Channel::TranslateX, SpringPreset::Snappy, -100.0);
+        a.animate(
+            1,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Snappy,
+            -100.0,
+        );
         let velocity_after = a.snapshot()[0].spring.velocity;
         assert_eq!(
             velocity_before, velocity_after,
@@ -788,7 +773,13 @@ mod tests {
     #[test]
     fn settled_animations_are_removed() {
         let mut a = Animator::new();
-        a.animate(1, Channel::Opacity, SpringPreset::Precise, 1.0);
+        a.animate(
+            1,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Precise,
+            1.0,
+        );
         for _ in 0..600 {
             a.step(1.0 / 120.0);
         }
@@ -804,6 +795,7 @@ mod tests {
             a.animate(
                 i,
                 Channel::TranslateY,
+                MotionCategory::Movement,
                 SpringPreset::Gentle,
                 10.0 + i as f32,
             );
@@ -857,7 +849,13 @@ mod tests {
         assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
         assert!(scheduler.should_sleep());
 
-        animator.animate(1, Channel::Scale, SpringPreset::Gentle, 1.2);
+        animator.animate(
+            1,
+            Channel::Scale,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            1.2,
+        );
         assert_eq!(scheduler.poll(&animator), WakeReason::Animating);
         assert!(!scheduler.should_sleep());
 
@@ -879,7 +877,14 @@ mod tests {
     #[test]
     fn animation_values_are_queryable_per_channel() {
         let mut a = Animator::new();
-        a.animate_from(7, Channel::Opacity, SpringPreset::Precise, 0.0, 1.0);
+        a.animate_from(
+            7,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Precise,
+            0.0,
+            1.0,
+        );
         assert_eq!(a.value(7, Channel::Opacity), Some(0.0));
         assert_eq!(a.value(7, Channel::Scale), None);
         a.step(1.0 / 120.0);
@@ -927,7 +932,13 @@ mod tests {
     fn a_nan_target_does_not_wake_the_scheduler_forever() {
         let mut animator = Animator::new();
         // 布局输出了一个 NaN。
-        animator.animate(1, Channel::Scale, SpringPreset::Gentle, f32::NAN);
+        animator.animate(
+            1,
+            Channel::Scale,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            f32::NAN,
+        );
         for _ in 0..600 {
             animator.step(1.0 / 60.0);
         }
@@ -967,10 +978,24 @@ mod tests {
     #[test]
     fn retargeting_updates_spring_preset_and_animate_from_resets_velocity() {
         let mut animator = Animator::new();
-        animator.animate_from(9, Channel::TranslateX, SpringPreset::Gentle, 0.0, 100.0);
+        animator.animate_from(
+            9,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            0.0,
+            100.0,
+        );
         animator.step(1.0 / 60.0);
         // 切换为 Heavy 预设并调用 animate_from 重置起点，必须清零残留速度并更新刚度。
-        animator.animate_from(9, Channel::TranslateX, SpringPreset::Heavy, 50.0, 50.0);
+        animator.animate_from(
+            9,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Heavy,
+            50.0,
+            50.0,
+        );
         animator.step(1.0 / 60.0);
         assert_eq!(animator.active_animations(), 0);
     }
@@ -979,7 +1004,14 @@ mod tests {
     fn animator_reduced_motion_snaps_springs_immediately() {
         let mut animator = Animator::new();
         animator.set_policy(MotionPolicy::reduced());
-        animator.animate_from(42, Channel::TranslateX, SpringPreset::Gentle, 0.0, 240.0);
+        animator.animate_from(
+            42,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            0.0,
+            240.0,
+        );
         assert_eq!(animator.value(42, Channel::TranslateX), Some(240.0));
         assert_eq!(animator.active_animations(), 0);
 
@@ -991,7 +1023,14 @@ mod tests {
     #[test]
     fn animator_toggling_reduced_motion_mid_flight_snaps_existing_springs() {
         let mut animator = Animator::new();
-        animator.animate_from(7, Channel::Opacity, SpringPreset::Gentle, 0.0, 1.0);
+        animator.animate_from(
+            7,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Gentle,
+            0.0,
+            1.0,
+        );
         animator.step(1.0 / 120.0);
         assert_eq!(animator.active_animations(), 1);
 
@@ -1006,11 +1045,25 @@ mod tests {
     #[test]
     fn animator_speed_scale_accelerates_spring_convergence() {
         let mut normal = Animator::new();
-        normal.animate_from(1, Channel::TranslateY, SpringPreset::Gentle, 0.0, 100.0);
+        normal.animate_from(
+            1,
+            Channel::TranslateY,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            0.0,
+            100.0,
+        );
 
         let mut fast = Animator::new();
         fast.set_policy(MotionPolicy::new(false, 2.0));
-        fast.animate_from(1, Channel::TranslateY, SpringPreset::Gentle, 0.0, 100.0);
+        fast.animate_from(
+            1,
+            Channel::TranslateY,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            0.0,
+            100.0,
+        );
 
         for _ in 0..8 {
             normal.step(1.0 / 120.0);
@@ -1084,8 +1137,22 @@ mod tests {
         // Animator：TranslateX（Movement）瞬切，Opacity（SurfaceFade）正常步进。
         let mut animator = Animator::new();
         animator.set_policy(policy);
-        animator.animate_from(1, Channel::TranslateX, SpringPreset::Gentle, 0.0, 200.0);
-        animator.animate_from(1, Channel::Opacity, SpringPreset::Gentle, 0.0, 1.0);
+        animator.animate_from(
+            1,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            0.0,
+            200.0,
+        );
+        animator.animate_from(
+            1,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Gentle,
+            0.0,
+            1.0,
+        );
         assert_eq!(animator.value(1, Channel::TranslateX), Some(200.0));
         assert_eq!(animator.value(1, Channel::Opacity), Some(0.0));
         assert_eq!(animator.active_animations(), 1);

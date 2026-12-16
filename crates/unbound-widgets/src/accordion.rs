@@ -320,11 +320,6 @@ impl AccordionState {
         }
     }
 
-    /// 步进所有弹簧。返回是否仍有内容区在运动。
-    pub fn advance(&mut self, dt: f32) -> bool {
-        self.advance_with_policy(dt, MotionPolicy::normal())
-    }
-
     /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 步进所有弹簧；返回是否仍有内容区在运动。
     pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let mut moving = false;
@@ -583,7 +578,7 @@ mod tests {
         assert!(state.is_collapsed(0));
         state.open(&desc, 0);
         for _ in 0..120 {
-            state.advance(1.0 / 60.0);
+            state.advance_with_policy(1.0 / 60.0, MotionPolicy::normal());
         }
         assert!(!state.is_collapsed(0));
         assert!((state.body_height(0) - 100.0).abs() < 0.5);

@@ -14,7 +14,7 @@ use unbound_widgets::{
     SplitPaneDesc, SplitPaneState, SplitPaneTokens, TableDesc, TableRow, TableState, TagInputDesc,
     TagInputState, TagLayout, TextCtx, WidgetOutput, WrapDesc, emit_data_grid,
     emit_headered_content, emit_image_cropper, emit_masonry, emit_radial_gauge,
-    emit_range_selector, emit_skeleton, emit_split_pane, emit_table, emit_tag_input,
+    emit_range_selector, emit_split_pane, emit_table, emit_tag_input,
 };
 
 pub use unbound_widgets::slot_fixture::*;
@@ -535,7 +535,7 @@ pub fn emit_wct_shimmer_fixture(
     let mut desc = SkeletonDesc::new(skel_rect).with_radius(4.0);
     desc.z = z;
     let state = SkeletonState::new();
-    let mut out = emit_skeleton(&desc, &state);
+    let mut out = desc.render_with_policy(&state, unbound_anim::MotionPolicy::normal());
     if control.focus_visible && !control.disabled {
         out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(skel_rect, 4.0));
     }

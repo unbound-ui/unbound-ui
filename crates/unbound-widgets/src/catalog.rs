@@ -2188,14 +2188,15 @@ where
                 12.0,
             ))
             .animated();
-            let mut out = crate::skeleton::emit_skeleton(&avatar_s, &sk_state);
+            let mut out =
+                avatar_s.render_with_policy(&sk_state, unbound_anim::MotionPolicy::normal());
             merge_output(
                 &mut out,
-                crate::skeleton::emit_skeleton(&line1_s, &sk_state),
+                line1_s.render_with_policy(&sk_state, unbound_anim::MotionPolicy::normal()),
             );
             merge_output(
                 &mut out,
-                crate::skeleton::emit_skeleton(&line2_s, &sk_state),
+                line2_s.render_with_policy(&sk_state, unbound_anim::MotionPolicy::normal()),
             );
             out
         }

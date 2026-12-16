@@ -204,11 +204,6 @@ impl SkeletonState {
         };
     }
 
-    /// 以默认 [`MotionPolicy::normal`] 推进相位；返回是否发生了移动。
-    pub fn tick(&mut self, dt: f32, animated: bool) -> bool {
-        self.tick_with_policy(dt, animated, MotionPolicy::normal())
-    }
-
     /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Decorative` 推进扫光相位；禁用装饰动画或减弱动效时返回 `false` 停止 Tier 2 连续保活。
     pub fn tick_with_policy(&mut self, dt: f32, animated: bool, policy: MotionPolicy) -> bool {
         if !animated || policy.should_snap_for(MotionCategory::Decorative, false) {
@@ -221,12 +216,6 @@ impl SkeletonState {
         self.phase = (self.phase + scaled_dt / SKELETON_PERIOD).rem_euclid(1.0);
         true
     }
-}
-
-/// 输出骨架块。
-#[must_use]
-pub fn emit_skeleton(desc: &SkeletonDesc, state: &SkeletonState) -> WidgetOutput {
-    desc.render_with_policy(state, MotionPolicy::normal())
 }
 
 /// 单个自定义骨架块规范（坐标相对于外围容器左上角原点）。
@@ -1224,7 +1213,14 @@ impl LoadingGateState {
     #[must_use]
     pub fn loading(config: LoadingGateConfig) -> Self {
         let mut state = Self::with_config(config);
-        state.set_loading(true);
+        state.loading = true;
+        state.reveal_tween = Tween::settled(0.0, state.config.reveal_mode.motion_token());
+        if state.config.delay_ms == 0 {
+            state.phase = LoadingGatePhase::Visible;
+            state.update_escalation();
+        } else {
+            state.phase = LoadingGatePhase::PendingDelay;
+        }
         state
     }
 
@@ -1254,8 +1250,8 @@ impl LoadingGateState {
         }
     }
 
-    /// 更新底层数据是否仍在加载中的信号。
-    pub fn set_loading(&mut self, loading: bool) {
+    /// 更新加载信号并在 [`MotionPolicy`] 下立即处理揭示过渡瞬切。
+    pub fn set_loading_with_policy(&mut self, loading: bool, policy: MotionPolicy) {
         if self.loading == loading {
             return;
         }
@@ -1285,24 +1281,10 @@ impl LoadingGateState {
             }
             LoadingGatePhase::Visible => {
                 if self.visible_elapsed >= self.config.min_visible_secs() {
-                    self.begin_reveal(MotionPolicy::normal());
+                    self.begin_reveal(policy);
                 }
             }
             LoadingGatePhase::Revealing | LoadingGatePhase::Ready => {}
-        }
-    }
-
-    /// 更新加载信号并在 [`MotionPolicy`] 下立即处理揭示过渡瞬切。
-    pub fn set_loading_with_policy(&mut self, loading: bool, policy: MotionPolicy) {
-        let was_visible = self.phase == LoadingGatePhase::Visible;
-        self.set_loading(loading);
-        let reveal_cat = self.config.reveal_mode.motion_token().category();
-        if !loading
-            && was_visible
-            && self.phase == LoadingGatePhase::Revealing
-            && policy.should_snap_for(reveal_cat, false)
-        {
-            self.finish_ready();
         }
     }
 
@@ -1794,7 +1776,7 @@ mod tests {
         DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LoadingGateConfig,
         LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode, LoadingTier,
         LoadingTierPolicy, LoadingVisualStrategy, SKELETON_PERIOD, SkeletonBlockSpec, SkeletonDesc,
-        SkeletonPreset, SkeletonState, emit_skeleton,
+        SkeletonPreset, SkeletonState,
     };
     use crate::spinner::SpinnerState;
 
@@ -1804,7 +1786,7 @@ mod tests {
 
     #[test]
     fn a_static_block_paints_one_surface() {
-        let output = emit_skeleton(&desc(), &SkeletonState::new());
+        let output = desc().render_with_policy(&SkeletonState::new(), MotionPolicy::normal());
         assert_eq!(output.primitives.len(), 1);
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
@@ -1817,7 +1799,9 @@ mod tests {
     #[test]
     fn an_animated_block_uses_mirrored_linear_gradient_with_constant_prim_and_payload_count() {
         let mut state = SkeletonState::new();
-        let output0 = emit_skeleton(&desc().animated(), &state);
+        let output0 = desc()
+            .animated()
+            .render_with_policy(&state, MotionPolicy::normal());
         assert_eq!(output0.primitives.len(), 1);
         assert_eq!(output0.payloads.len(), 1);
         let (_, _, flags) =
@@ -1833,17 +1817,24 @@ mod tests {
         );
 
         // 推进相位后图元与载荷数量保持恒定（兼容 Tier 2），仅扫光坐标平移。
-        assert!(state.tick(SKELETON_PERIOD * 0.4, true));
-        let output1 = emit_skeleton(&desc().animated(), &state);
+        assert!(state.tick_with_policy(SKELETON_PERIOD * 0.4, true, MotionPolicy::normal()));
+        let output1 = desc()
+            .animated()
+            .render_with_policy(&state, MotionPolicy::normal());
         assert_eq!(output1.primitives.len(), 1);
         assert_eq!(output1.payloads.len(), 1);
         assert!(output1.payloads[0].p0[0] > output0.payloads[0].p0[0]);
 
         // 外部注入 shared_phase 应覆盖内部 SkeletonState::phase。
-        let shared = emit_skeleton(&desc().animated().with_shared_phase(Some(0.75)), &SkeletonState::new());
+        let shared = desc()
+            .animated()
+            .with_shared_phase(Some(0.75))
+            .render_with_policy(&SkeletonState::new(), MotionPolicy::normal());
         let mut ref_state = SkeletonState::new();
         ref_state.set_phase(0.75);
-        let expected = emit_skeleton(&desc().animated(), &ref_state);
+        let expected = desc()
+            .animated()
+            .render_with_policy(&ref_state, MotionPolicy::normal());
         assert_eq!(shared.payloads[0].p0, expected.payloads[0].p0);
         assert_eq!(shared.payloads[0].p1, expected.payloads[0].p1);
     }
@@ -1890,9 +1881,9 @@ mod tests {
     #[test]
     fn only_an_animated_block_advances_its_clock() {
         let mut state = SkeletonState::new();
-        assert!(!state.tick(0.5, false));
+        assert!(!state.tick_with_policy(0.5, false, MotionPolicy::normal()));
         assert_eq!(state.phase(), 0.0);
-        assert!(state.tick(SKELETON_PERIOD * 0.5, true));
+        assert!(state.tick_with_policy(SKELETON_PERIOD * 0.5, true, MotionPolicy::normal()));
         assert!((state.phase() - 0.5).abs() < 0.001);
     }
 
@@ -1930,7 +1921,7 @@ mod tests {
                     bounds
                 );
                 // 单个装饰矩形不暴露独立无障碍节点。
-                let single = emit_skeleton(block, &sk_state);
+                let single = block.render_with_policy(&sk_state, MotionPolicy::normal());
                 assert!(single.a11y.is_none());
             }
 
@@ -2001,7 +1992,7 @@ mod tests {
         assert!(gate.content_ready());
         assert!(!gate.tick(0.016, MotionPolicy::normal()));
 
-        gate.set_loading(true);
+        gate.set_loading_with_policy(true, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
         assert!(!gate.show_placeholder());
         assert!(!gate.content_ready());
@@ -2013,7 +2004,7 @@ mod tests {
         assert!(!gate.show_placeholder());
 
         // 在延迟期内完成加载：直接回到 Ready，绝不闪现占位符，且停止请求连续帧。
-        gate.set_loading(false);
+        gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Ready);
         assert!(!gate.show_placeholder());
         assert!(gate.content_ready());
@@ -2051,7 +2042,7 @@ mod tests {
 
         // 仅展示 50ms 时数据就绪，必须受 200ms 最短停留保护继续停留在 Visible。
         assert!(gate.tick(0.05, policy));
-        gate.set_loading(false);
+        gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Visible);
         assert!(!gate.content_ready());
 
@@ -2154,7 +2145,7 @@ mod tests {
         ));
 
         // 由于 T1 已累计满足 400ms 共享 min_visible_ms 预算，T2 刚升级后数据就绪可直接 Revealing，不再二次罚等。
-        gate.set_loading(false);
+        gate.set_loading_with_policy(false, MotionPolicy::normal());
         assert_eq!(gate.phase(), LoadingGatePhase::Revealing);
         assert!(gate.content_ready());
         assert!(gate.needs_continuous_animation(policy));

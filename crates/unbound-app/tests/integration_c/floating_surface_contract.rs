@@ -410,7 +410,7 @@ fn floating_surface_applies_idle_opacity_during_fade_out() {
     rt.frame(1.0 / 60.0);
 
     // 进入 FadingOut 中间帧（0.0 < opacity < 1.0）
-    let policy = unbound_anim::MotionPolicy::default();
+    let policy = unbound_anim::MotionPolicy::normal();
     let _ = rt.state_mut().idle.tick(0.15, policy);
     let _ = rt.state_mut().idle.tick(0.10, policy);
     assert_eq!(rt.state().idle.phase(), IdleAutoHidePhase::FadingOut);

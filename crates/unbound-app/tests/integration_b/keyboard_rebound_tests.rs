@@ -444,10 +444,7 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
         app_keys: Vec::new(),
     };
     let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
-    rt.set_motion_policy(MotionPolicy {
-        reduced_motion: true,
-        ..Default::default()
-    });
+    rt.set_motion_policy(MotionPolicy::reduced());
     let _ = rt.frame(0.016);
 
     let press = |rt: &mut AppRuntime<ReboundTestApp>, key: AppKey, mods: Modifiers| {

@@ -5461,7 +5461,7 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
     assert!(
         !rt.state_mut()
             .1
-            .tick_page_transition_with_policy(0.016, MotionPolicy::default())
+            .tick_page_transition_with_policy(0.016, MotionPolicy::normal())
     );
     rt.invalidate();
     let _ = rt.frame(0.0);

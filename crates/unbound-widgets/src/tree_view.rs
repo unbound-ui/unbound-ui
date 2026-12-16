@@ -1656,12 +1656,6 @@ impl TreeViewState {
         self.scroll.is_animating()
     }
 
-    /// 推进滚动弹簧步进，返回是否仍在运动。
-    pub fn advance(&mut self, desc: &TreeViewDesc, dt: f32) -> bool {
-        let scroll_desc = self.effective_scroll_desc(desc);
-        self.scroll.step(&scroll_desc, dt)
-    }
-
     /// 在 [`MotionPolicy`] 约束下同时推进滚动弹簧与展开/折叠箭头旋转过渡。
     ///
     /// 任一通道仍需重绘（含箭头精确收敛帧）时返回 `true`，静息态返回 `false`。

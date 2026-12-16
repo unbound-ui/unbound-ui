@@ -1468,7 +1468,7 @@ pub use skeleton::{
     DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode,
     LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, SKELETON_PERIOD, SKELETON_SHIMMER,
-    SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState, emit_skeleton,
+    SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState,
 };
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
 pub use soft_wrap::{

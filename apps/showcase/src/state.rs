@@ -1990,8 +1990,13 @@ impl GalleryState {
         } else {
             (self.demo.elapsed * 0.18).rem_euclid(1.0)
         };
-        self.demo.progress_bar.tick(dt, Some(target), !paused);
-        self.demo.progress_ring.tick(dt, Some(target), !paused);
+        let demo_policy = unbound_anim::MotionPolicy::normal();
+        self.demo
+            .progress_bar
+            .tick_with_policy(dt, Some(target), !paused, demo_policy);
+        self.demo
+            .progress_ring
+            .tick_with_policy(dt, Some(target), !paused, demo_policy);
         let mut moving = false;
         if self.search.focused || self.demo.text.focused || self.fps_input.focused {
             self.search.tick(dt);
@@ -1999,11 +2004,19 @@ impl GalleryState {
             self.fps_input.tick(dt);
             moving = true;
         }
-        self.demo.spring.step(dt);
+        self.demo.spring.step_with_category(
+            dt,
+            demo_policy,
+            unbound_anim::MotionCategory::Movement,
+        );
         if !self.demo.spring.is_settled() {
             moving = true;
         }
-        self.demo.pill_spring.step(dt);
+        self.demo.pill_spring.step_with_category(
+            dt,
+            demo_policy,
+            unbound_anim::MotionCategory::Movement,
+        );
         if !self.demo.pill_spring.is_settled() {
             moving = true;
         }

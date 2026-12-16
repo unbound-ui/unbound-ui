@@ -1,7 +1,8 @@
 //! Win11 页面转场与展开器动效令牌（`MotionToken` / `MotionPolicy`）的契约与边界测试。
 
 use unbound_anim::{
-    DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken,
+    DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionCategory, MotionPolicy,
+    MotionToken,
 };
 
 /// 全部新增的 Win11 页面与展开器语义动效令牌及其规范期望（毫秒、秒、缓动档位）。
@@ -74,8 +75,8 @@ fn reduced_motion_snaps_page_and_expander_tokens_to_zero_duration() {
     let reduced_slow = MotionPolicy::new(true, 0.5);
 
     assert!(reduced.reduced_motion);
-    assert!(reduced.should_snap(false));
-    assert!(!reduced.should_snap(true));
+    assert!(reduced.should_snap_for(MotionCategory::Movement, false));
+    assert!(!reduced.should_snap_for(MotionCategory::SurfaceFade, true));
 
     for (token, duration, _, expected_secs, _) in WIN11_MOTION_CASES {
         assert!(
@@ -88,7 +89,9 @@ fn reduced_motion_snaps_page_and_expander_tokens_to_zero_duration() {
         );
         // 显式声明 essential 时仍允许保留非空间淡变时长。
         assert!(
-            (reduced.effective_duration_with_essential(duration, true) - expected_secs).abs()
+            (reduced.effective_duration_for_with_essential(token.category(), duration, true)
+                - expected_secs)
+                .abs()
                 < 1e-6,
             "{token:?} essential duration must be preserved under reduced_motion"
         );
@@ -163,13 +166,15 @@ fn speed_scale_scales_durations_and_clamps_boundaries_and_non_finite_inputs() {
         );
     }
 
-    // 异常 dt（零、负值、非有限）在 effective_dt 下必须安全归零。
+    // 异常 dt（零、负值、非有限）在 effective_dt_for 下必须安全归零。
     let normal = MotionPolicy::normal();
     for bad_dt in [0.0_f32, -0.016, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(
-            normal.effective_dt(bad_dt).abs() < f32::EPSILON,
-            "effective_dt({bad_dt:?}) must return 0.0"
-        );
+        for category in MotionCategory::ALL {
+            assert!(
+                normal.effective_dt_for(category, bad_dt).abs() < f32::EPSILON,
+                "effective_dt_for({category:?}, {bad_dt:?}) must return 0.0"
+            );
+        }
     }
 }
 

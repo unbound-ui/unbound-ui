@@ -389,7 +389,7 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
         default_changed,
         "default scrollbar must page when blank track is clicked"
     );
-    state_default.step(&desc_default, 1.0);
+    state_default.step_with_policy(&desc_default, 1.0, unbound_anim::MotionPolicy::normal());
     assert!(
         state_default.offset().y > 0.0,
         "default scrollbar offset must advance after blank track click"
@@ -404,7 +404,7 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
         "intercept_track_click = true must not trigger internal paging on blank track click"
     );
     assert_eq!(state_intercept.dragging(), None);
-    state_intercept.step(&desc_intercept, 1.0);
+    state_intercept.step_with_policy(&desc_intercept, 1.0, unbound_anim::MotionPolicy::normal());
     assert_eq!(
         state_intercept.offset().y,
         0.0,

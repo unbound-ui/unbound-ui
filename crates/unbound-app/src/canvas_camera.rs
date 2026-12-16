@@ -664,7 +664,12 @@ impl ViewportCamera2D {
     }
 
     /// 在视口过渡进行中时平滑重定向目标 `(pos, zoom)`（保留剩余时长，防止 Resize 瞬移）。
-    pub fn redirect_transition(&mut self, target_pos: Vec2, target_zoom: f32) {
+    pub fn redirect_transition(
+        &mut self,
+        target_pos: Vec2,
+        target_zoom: f32,
+        policy: MotionPolicy,
+    ) {
         let Some(active) = self.viewport_transition else {
             return;
         };
@@ -673,7 +678,7 @@ impl ViewportCamera2D {
             target_pos,
             target_zoom,
             remaining,
-            MotionPolicy::normal(),
+            policy,
             self.transition_mode,
         );
     }

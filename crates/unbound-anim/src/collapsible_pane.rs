@@ -188,10 +188,11 @@ impl CollapsiblePaneAnimator {
             return false;
         }
 
-        let category = self.active_transition.map_or(
-            MotionCategory::Movement,
-            CollapsiblePaneTransition::category,
-        );
+        let Some(transition) = self.active_transition else {
+            self.animating = false;
+            return false;
+        };
+        let category = transition.category();
 
         if policy.should_snap_for(category, false)
             || !self.duration.is_finite()

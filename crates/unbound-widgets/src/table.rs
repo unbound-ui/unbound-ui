@@ -462,12 +462,18 @@ impl TableState {
         self.scroll.target() != before
     }
 
-    /// 推进滚动动画。
-    pub fn step(&mut self, desc: &TableDesc, row_count: usize, dt: f32) -> bool {
+    /// 在给定 [`MotionPolicy`] 下推进滚动动画。
+    pub fn step(
+        &mut self,
+        desc: &TableDesc,
+        row_count: usize,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> bool {
         self.total_rows = row_count;
         let content = row_count as f32 * desc.row_height;
         let view = ScrollViewDesc::new(desc.body_rect(), Vec2::new(0.0, content));
-        self.scroll.step(&view, dt)
+        self.scroll.step_with_policy(&view, dt, policy)
     }
 
     /// 当前处于视口内的行范围。
