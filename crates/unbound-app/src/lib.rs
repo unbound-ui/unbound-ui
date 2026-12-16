@@ -14216,7 +14216,7 @@ impl<'a> ViewBuilder<'a> {
     /// 声明 Win11 设置页标准可点击钻入卡片（`SettingsCard` 质感）。
     ///
     /// - 外观采用 `Token::CARD_BG` + `1px Token::CARD_BORDER` + `4px` 圆角 + `16px/12px` 内边距；
-    ///   悬停切换为 `Token::HOVER`，按下切换为 `Token::PRESSED`；
+    ///   悬停切换为 `Token::CARD_BG_HOVER`，按下切换为 `Token::CARD_BG_PRESSED`，交互态边框切换为 `Token::CARD_BORDER_HOVER`；
     /// - 左侧可选 16px 图标，中间 14px 主标题与 12px `TEXT_SECONDARY` 副标题均支持单行自动省略不溢出，
     ///   右侧承载可选次要提示文本与 12px `FluentIcon::ChevronRight` 矢量箭头；
     /// - 点击通过 `AppEvent::Click { node, .. }` 精准命中 `key`。
@@ -14234,7 +14234,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             raw_key
         };
-        let is_hovered = self.ctx.hovered == Some(effective_key);
+        let is_hovered = self.ctx.is_hovered(effective_key);
         let is_pressed = self.ctx.pressed == Some(effective_key);
 
         let mut card_actions = A11yActions::single(A11yAction::Click);
@@ -14247,11 +14247,16 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let bg_token = if is_pressed {
-            unbound_theme::Token::PRESSED
+            unbound_theme::Token::CARD_BG_PRESSED
         } else if is_hovered {
-            unbound_theme::Token::HOVER
+            unbound_theme::Token::CARD_BG_HOVER
         } else {
             unbound_theme::Token::CARD_BG
+        };
+        let border_token = if is_hovered || is_pressed {
+            unbound_theme::Token::CARD_BORDER_HOVER
+        } else {
+            unbound_theme::Token::CARD_BORDER
         };
 
         let mut card_desc = RawNodeDesc::container()
@@ -14262,8 +14267,9 @@ impl<'a> ViewBuilder<'a> {
             .gap(16.0)
             .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(bg_token.raw()))
-            .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
-            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
+            .border(u32::from(border_token.raw()), 1.0)
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP)
+            .receive_ancestor_hover();
         card_desc.min_width = Dim::px(0.0);
         card_desc.min_height = Dim::px(48.0);
         card_desc.flex_shrink = 0.0;

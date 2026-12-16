@@ -1306,9 +1306,9 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         let is_hovered = self.view.ctx.is_hovered(effective_key);
 
         let bg_token = if is_pressed {
-            unbound_theme::Token::PRESSED
+            unbound_theme::Token::CARD_BG_PRESSED
         } else if is_hovered {
-            unbound_theme::Token::HOVER
+            unbound_theme::Token::CARD_BG_HOVER
         } else {
             unbound_theme::Token::CARD_BG
         };
@@ -3083,9 +3083,9 @@ impl<'a> ViewBuilder<'a> {
                 [inner_radius; 4]
             };
             let header_bg_token = if is_pressed {
-                unbound_theme::Token::PRESSED
+                unbound_theme::Token::CARD_BG_PRESSED
             } else if is_hovered {
-                unbound_theme::Token::HOVER
+                unbound_theme::Token::CARD_BG_HOVER
             } else {
                 unbound_theme::Token::CARD_BG
             };
@@ -3444,8 +3444,8 @@ impl<'a> ViewBuilder<'a> {
                             } else {
                                 ButtonTokens {
                                     fill: unbound_theme::Token::NONE,
-                                    fill_hover: unbound_theme::Token::CONTROL_HOVER,
-                                    fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
+                                    fill_hover: unbound_theme::Token::HOVER,
+                                    fill_pressed: unbound_theme::Token::PRESSED,
                                     fill_disabled: unbound_theme::Token::NONE,
                                     border: unbound_theme::Token::NONE,
                                     label: unbound_theme::Token::TEXT_PRIMARY,
@@ -4344,7 +4344,7 @@ mod tests {
         assert!((idle_body_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
 
         // 2. 展开态悬停在头部卡片：物理尺寸严格 0x0px 零扩缩，外框锁定静息 CARD_BORDER，
-        //    折叠头切换 HOVER 底色，折叠头底部分隔线加深为 CARD_BORDER_HOVER_BOTTOM，
+        //    折叠头切换 CARD_BG_HOVER 底色，折叠头底部分隔线加深为 CARD_BORDER_HOVER_BOTTOM，
         //    展开体底色保持 EXPANDER_CONTENT_BG 且子行分隔线保持 SETTINGS_CARD_DIVIDER。
         let _ = rt.pointer_move(idle_header_rect.center());
         let _ = rt.frame(0.016);
@@ -4363,7 +4363,7 @@ mod tests {
         let header_hover = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
         assert_eq!(
             header_hover.desc.fill,
-            u32::from(unbound_theme::Token::HOVER.raw())
+            u32::from(unbound_theme::Token::CARD_BG_HOVER.raw())
         );
         let body_hover = rt
             .world
@@ -4420,9 +4420,13 @@ mod tests {
             "expanded body inner row divider must remain resting SETTINGS_CARD_DIVIDER"
         );
 
-        // 3. 展开态按下折叠头：外框仍锁定 CARD_BORDER，折叠头切换 PRESSED 底色，展开体零变化。
+        // 3. 展开态按下折叠头：物理尺寸严格 0x0px，外框仍锁定 CARD_BORDER，折叠头切换 CARD_BG_PRESSED 底色，展开体零变化。
         let _ = rt.pointer_down(idle_header_rect.center(), crate::PointerButton::Left);
         let _ = rt.frame(0.032);
+        let pressed_outer_rect = rt.widget_rect(outer_key).expect("pressed outer rect");
+        let pressed_header_rect = rt.widget_rect(EXP_KEY).expect("pressed header rect");
+        assert_eq!(idle_outer_rect.size, pressed_outer_rect.size);
+        assert_eq!(idle_header_rect.size, pressed_header_rect.size);
         let outer_pressed = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
         assert_eq!(
             outer_pressed.desc.border_color,
@@ -4431,7 +4435,15 @@ mod tests {
         let header_pressed = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
         assert_eq!(
             header_pressed.desc.fill,
-            u32::from(unbound_theme::Token::PRESSED.raw())
+            u32::from(unbound_theme::Token::CARD_BG_PRESSED.raw())
+        );
+        assert!(
+            rt.host_primitives().iter().any(|p| {
+                p.fill_token_or_uv == u32::from(unbound_theme::Token::CARD_BG_PRESSED.raw())
+                    && (p.size[0] - pressed_header_rect.size.x).abs() < 0.5
+                    && (p.size[1] - pressed_header_rect.size.y).abs() < 0.5
+            }),
+            "expanded pressed header must emit CARD_BG_PRESSED fill primitive"
         );
 
         // 4. 松开并移离折叠头：底色与底部分隔线完整恢复静息态，无残留高亮。
@@ -4499,6 +4511,119 @@ mod tests {
             collapsed_stroke.border_token_or_tex,
             u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
         );
+        let collapsed_header_hover = rt_collapsed
+            .world
+            .get(rt_collapsed.world.find_key(EXP_KEY).unwrap())
+            .unwrap();
+        assert_eq!(
+            collapsed_header_hover.desc.fill,
+            u32::from(unbound_theme::Token::CARD_BG_HOVER.raw())
+        );
+
+        let _ =
+            rt_collapsed.pointer_down(collapsed_header_rect.center(), crate::PointerButton::Left);
+        let _ = rt_collapsed.frame(0.032);
+        assert_eq!(
+            collapsed_header_rect.size,
+            rt_collapsed
+                .widget_rect(EXP_KEY)
+                .expect("collapsed pressed header rect")
+                .size
+        );
+        let collapsed_header_pressed = rt_collapsed
+            .world
+            .get(rt_collapsed.world.find_key(EXP_KEY).unwrap())
+            .unwrap();
+        assert_eq!(
+            collapsed_header_pressed.desc.fill,
+            u32::from(unbound_theme::Token::CARD_BG_PRESSED.raw())
+        );
+    }
+
+    #[test]
+    fn drill_in_cards_use_card_bg_hover_and_pressed_tokens() {
+        const PAGE_KEY: u64 = 0x9021_0001;
+        const SEC_KEY: u64 = 0x9021_0002;
+        const DRILL_KEY: u64 = 0x9021_0010;
+        const WIN11_DRILL_KEY: u64 = 0x9021_0020;
+
+        struct DrillInCardsApp;
+        impl Application for DrillInCardsApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_page(PAGE_KEY, |page| {
+                    page.section(SEC_KEY, "Navigation", |sec| {
+                        sec.drill_in_card(
+                            DRILL_KEY,
+                            SettingsIconSlot::fluent(FluentIcon::Settings),
+                            "System",
+                            "Display and power",
+                            |_, _| {},
+                        );
+                    });
+                    page.view.win11_drill_in_card(
+                        WIN11_DRILL_KEY,
+                        Some(FluentIcon::Settings),
+                        "Personalization",
+                        "Colors and themes",
+                        Some("Light"),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(DrillInCardsApp, Vec2::new(640.0, 400.0));
+        let _ = rt.frame(0.0);
+
+        for card_key in [DRILL_KEY, WIN11_DRILL_KEY] {
+            let rect = rt.widget_rect(card_key).expect("drill-in card rect");
+            let rest = rt.world.get(rt.world.find_key(card_key).unwrap()).unwrap();
+            assert_eq!(
+                rest.desc.fill,
+                u32::from(unbound_theme::Token::CARD_BG.raw())
+            );
+            assert_eq!(
+                rest.desc.border_color,
+                u32::from(unbound_theme::Token::CARD_BORDER.raw())
+            );
+
+            let _ = rt.pointer_move(rect.center());
+            let _ = rt.frame(0.016);
+            let hovered = rt.world.get(rt.world.find_key(card_key).unwrap()).unwrap();
+            assert_eq!(
+                hovered.desc.fill,
+                u32::from(unbound_theme::Token::CARD_BG_HOVER.raw())
+            );
+            assert_eq!(
+                hovered.desc.border_color,
+                u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
+            );
+
+            let _ = rt.pointer_down(rect.center(), crate::PointerButton::Left);
+            let _ = rt.frame(0.032);
+            let pressed = rt.world.get(rt.world.find_key(card_key).unwrap()).unwrap();
+            assert_eq!(
+                pressed.desc.fill,
+                u32::from(unbound_theme::Token::CARD_BG_PRESSED.raw())
+            );
+            assert_eq!(
+                pressed.desc.border_color,
+                u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
+            );
+
+            let _ = rt.pointer_up(rect.center(), crate::PointerButton::Left);
+            let _ = rt.pointer_move(Vec2::new(630.0, 390.0));
+            let _ = rt.frame(0.048);
+        }
     }
 
     #[test]
