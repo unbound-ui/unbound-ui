@@ -1333,14 +1333,19 @@ pub fn emit_column_header_bar_chrome(
             primitives.push(surface(cell.cell_rect, 4.0, cell_bg, z));
         }
 
-        // 2. 独立排序双箭头槽位（所有可排序列恒定发射 `FluentIcon::Sort` 守住 Stable Shape）
+        // 2. 独立排序箭头槽位（未排序 `Sort`、升序 `SortAsc`、降序 `SortDesc`，三态同为单图元守住 Stable Shape 且静息方向明确）
         if let Some(arrow_rect) = cell.sort_arrow_rect {
             let col_key = column_header_sub_node(node, ColumnHeaderHitKind::Column(cell.index));
             let col_sort_dir = desc
                 .sort
                 .and_then(|(sort_idx, dir)| (sort_idx == cell.index).then_some(dir));
-            let (arrow_color, arrow_opacity, sort_spec, sort_target) = match col_sort_dir {
+            let (sort_icon, arrow_color, arrow_opacity, sort_spec, sort_target) = match col_sort_dir
+            {
                 Some(dir) => (
+                    match dir {
+                        SortDir::Ascending => FluentIcon::SortAsc,
+                        SortDir::Descending => FluentIcon::SortDesc,
+                    },
                     if control.disabled {
                         Token::TEXT_DISABLED
                     } else {
@@ -1363,6 +1368,7 @@ pub fn emit_column_header_bar_chrome(
                 None => {
                     let hover_visible = !control.disabled && (cell_hovered || cell_pressed);
                     (
+                        FluentIcon::Sort,
                         if control.disabled {
                             Token::TEXT_DISABLED
                         } else {
@@ -1395,7 +1401,7 @@ pub fn emit_column_header_bar_chrome(
             }
             icons.push(
                 IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Sort),
+                    IconSource::fluent(sort_icon),
                     arrow_rect,
                     12.0,
                     IconRenderOptions::new(arrow_color)
@@ -1913,9 +1919,9 @@ mod tests {
             == column_header_sub_node(10, ColumnHeaderHitKind::FilterButton(1))
             && h.cursor == Some(CursorKind::Pointer)));
 
-        // 3 个可排序列恒定发射 `FluentIcon::Sort` 双箭头 + 悬停列 1 过滤 `⌄` = 4 条延迟图标指令
+        // 列 0 升序发射 `FluentIcon::SortAsc`、未排序列发射 `FluentIcon::Sort` + 悬停列 1 过滤 `⌄` = 4 条延迟图标指令
         assert_eq!(out.icons.len(), 4);
-        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Sort));
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::SortAsc));
         assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::Sort));
         assert_eq!(
             out.icons[2].source,
@@ -2262,13 +2268,24 @@ mod tests {
         let filter_binding = filter_icon.motion_slot.expect("filter M1 binding");
         assert_eq!(filter_binding.max_tier(), IconMotionTier::M1);
 
-        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，点击切换升降序走 Movement StateMorph (Medium 180ms)
+        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，升序 SortAsc 与降序 SortDesc 稳态明确区分，点击切换走 Movement StateMorph (Medium 180ms)
         let out_asc =
             emit_column_header_bar(node, &asc_desc, &idle_state, ControlState::default(), &[]);
         let out_desc =
             emit_column_header_bar(node, &desc_desc, &idle_state, ControlState::default(), &[]);
+        assert_eq!(
+            out_asc.icons[0].source,
+            IconSource::fluent(FluentIcon::SortAsc)
+        );
+        assert_eq!(
+            out_desc.icons[0].source,
+            IconSource::fluent(FluentIcon::SortDesc)
+        );
+        assert_ne!(out_asc.icons[0].source, out_desc.icons[0].source);
         assert_eq!(out_asc.icons[0].options.opacity, 1.0);
         assert_eq!(out_asc.icons[0].options.color, Token::TEXT_PRIMARY);
+        assert_eq!(out_desc.icons[0].options.opacity, 1.0);
+        assert_eq!(out_desc.icons[0].options.color, Token::TEXT_PRIMARY);
         let asc_binding = out_asc.icons[0].motion_slot.expect("asc binding");
         let desc_binding = out_desc.icons[0].motion_slot.expect("desc binding");
         assert_eq!(asc_binding.state_target, Some(0.0));

@@ -25205,7 +25205,20 @@ impl<A: Application> AppRuntime<A> {
                 // 图标微动效帧严格走 CPU Tier 1 ZeroLayout（Tier A/B）或 Tier 2 DirectPatch（Tier C），
                 // 等待期 `PendingDelay`/`PendingDwell` 保持 `repaint == false` 零重绘，
                 // 收敛末帧仅标 `DirtyFlags::PAINT` 输出 `transform_idx == 0` 后即刻休眠。
-                self.mark(DirtyFlags::PAINT);
+                let all_icon_motions_retained = !self.retained_anim_slots.is_empty()
+                    && self.icon_motions.all_step_dirty_owners_in(|owner| {
+                        self.retained_anim_slots.iter().any(|s| s.key == owner)
+                    });
+                let can_keep_tier2 = all_icon_motions_retained
+                    && !self.force_rebuild
+                    && (self.dirty == DirtyFlags::NONE
+                        || (self.dirty == DirtyFlags::PAINT && self.only_builtin_anim_dirty));
+                if can_keep_tier2 {
+                    self.dirty = DirtyFlags::PAINT;
+                    self.only_builtin_anim_dirty = true;
+                } else {
+                    self.mark(DirtyFlags::PAINT);
+                }
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
         } else {
@@ -32567,10 +32580,11 @@ impl<A: Application> AppRuntime<A> {
                 target: Some(target_key),
                 button,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if self
+                let target_released = self
                     .icon_motions
-                    .on_node_release(*target_key, self.ctx.motion_policy)
-                {
+                    .on_node_release(*target_key, self.ctx.motion_policy);
+                let others_released = self.icon_motions.on_release_all(self.ctx.motion_policy);
+                if target_released || others_released {
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {

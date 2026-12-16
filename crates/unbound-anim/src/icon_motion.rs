@@ -1909,7 +1909,11 @@ impl IconHoverBudgetManager {
     }
 
     /// 注册或更新指定槽位（若已存在且 `spec` 相同则复用运行态并刷新当前帧纪元）。
-    pub fn ensure_slot(&mut self, key: IconMotionSlotKey, spec: IconMotionSpec) {
+    fn ensure_slot_mut(
+        &mut self,
+        key: IconMotionSlotKey,
+        spec: IconMotionSpec,
+    ) -> &mut ManagedSlot {
         let seq = self.bump_seq();
         let frame = self.current_frame;
         self.slots
@@ -1925,7 +1929,11 @@ impl IconHoverBudgetManager {
                 state: IconMotionState::new(spec),
                 last_touched_seq: seq,
                 seen_frame: frame,
-            });
+            })
+    }
+
+    pub fn ensure_slot(&mut self, key: IconMotionSlotKey, spec: IconMotionSpec) {
+        let _ = self.ensure_slot_mut(key, spec);
     }
 
     /// 查询指定槽位的当前状态引用。
@@ -1944,14 +1952,10 @@ impl IconHoverBudgetManager {
         policy: MotionPolicy,
         category: MotionCategory,
     ) -> IconMotionStepOutcome {
-        self.ensure_slot(key, spec);
         let seq = self.bump_seq();
         let frame = self.current_frame;
         let outcome = {
-            let entry = self
-                .slots
-                .get_mut(&key)
-                .expect("slot inserted by ensure_slot");
+            let entry = self.ensure_slot_mut(key, spec);
             entry.seen_frame = frame;
             let was_counted = is_counted_hover_active(&entry.state);
             let out = entry.state.handle_event(event, now, policy, category);

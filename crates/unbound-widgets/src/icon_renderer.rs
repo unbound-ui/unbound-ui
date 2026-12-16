@@ -55,7 +55,9 @@ pub struct IconMotionBinding {
     pub slot: IconMotionSlot,
     /// 默认三族互斥动效声明（`OneShot` / `StateMorph` / `AmbientLoop`）。
     pub spec: IconMotionSpec,
-    /// `StateMorph` 目标状态值（如 `Some(0.0)` / `Some(1.0)`；非状态形变为 `None`）。
+    /// 可选次级状态形变声明（用于双通道复合图标，如密码框眼睛的眨眼 `OneShot` + 斜杠 `StateMorph`）。
+    pub secondary_spec: Option<IconMotionSpec>,
+    /// `StateMorph` 或 `ActiveStateLoop` 目标状态值（如 `Some(0.0)` / `Some(1.0)`；无状态目标为 `None`）。
     pub state_target: Option<f32>,
     /// 业务侧收窄动效覆写模式（`Default` / `Disabled` / `Preset(..)`）。
     pub override_mode: IconMotionOverride,
@@ -70,9 +72,17 @@ impl IconMotionBinding {
             trigger_node: None,
             slot,
             spec,
+            secondary_spec: None,
             state_target: None,
             override_mode: IconMotionOverride::Default,
         }
+    }
+
+    /// 附加可选次级状态形变通道（如密码框眼睛的 180ms `StateMorph` 斜杠绘制，P3 自动抢占 P1 主通道）。
+    #[must_use]
+    pub const fn with_secondary_spec(mut self, spec: IconMotionSpec) -> Self {
+        self.secondary_spec = Some(spec);
+        self
     }
 
     /// 显式指定触发节点键（用于复合控件内部独立子热区）。
@@ -1505,7 +1515,9 @@ fn emit_layered_icon_source(
             if transforms.is_empty() {
                 transforms.push(GpuTransform::IDENTITY);
             }
-            let idx_val = (transforms.len() as u32) | TRANSFORM_ANIMATED_BIT;
+            let idx_val = (u32::try_from(transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK)
+                & TRANSFORM_INDEX_MASK)
+                | TRANSFORM_ANIMATED_BIT;
             transforms.push(GpuTransform::from_affine(composed));
             idx_val
         };

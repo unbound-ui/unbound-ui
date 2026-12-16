@@ -21,8 +21,12 @@ use unbound_anim::{
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
-    AnimatedIconSource, IconLayerTransform, IconMotionRig, IconSource, LayeredIconSource,
+    AnimatedIconPreset, AnimatedIconSource, IconLayerTransform, IconMotionRig, IconSource,
+    LayeredIconSource,
 };
+
+/// 次级状态形变通道（双通道复合图标，如密码框眼睛斜杠）使用的稳定槽位高位掩码。
+const SECONDARY_SLOT_BIT: u16 = 0x8000;
 use unbound_math::{Affine2, Vec2};
 use unbound_widgets::IconDrawCommand;
 
@@ -44,6 +48,7 @@ struct SlotMeta {
     last_state_target: Option<f32>,
     last_disabled: bool,
     was_animating: bool,
+    step_dirty: bool,
 }
 
 /// 窗口级稀疏托管图标微动效控制器（挂载于 `AppRuntime`）。
@@ -302,6 +307,10 @@ impl IconMotionController {
             .map(|(&k, meta)| (k, meta.spec.category()))
             .collect();
 
+        for meta in self.slot_meta.values_mut() {
+            meta.step_dirty = false;
+        }
+
         let mut repaint = false;
         let mut converged_this_frame = false;
 
@@ -317,14 +326,18 @@ impl IconMotionController {
                 let prev_animating = meta.was_animating;
                 let progress_changed =
                     before.is_some_and(|b| (b.progress - after.progress).abs() > 1e-4);
+                let mut slot_dirty = false;
                 if after.is_animating || progress_changed {
                     repaint = true;
+                    slot_dirty = true;
                 }
                 if prev_animating && !after.is_animating {
                     repaint = true;
                     converged_this_frame = true;
+                    slot_dirty = true;
                 }
                 meta.was_animating = after.is_animating;
+                meta.step_dirty = slot_dirty;
             }
         }
 
@@ -333,6 +346,14 @@ impl IconMotionController {
             converged_this_frame,
             has_continuous: self.budget.has_continuous_animations(),
         }
+    }
+
+    /// 返回本步进中所有触发重绘或收敛末帧的槽位归属节点是否均满足给定谓词。
+    #[must_use]
+    pub fn all_step_dirty_owners_in(&self, mut pred: impl FnMut(u64) -> bool) -> bool {
+        self.slot_meta
+            .iter()
+            .all(|(key, meta)| !meta.step_dirty || pred(key.owner_node_key))
     }
 
     /// 渲染期单趟求值并原地改写一组 [`IconDrawCommand`]。
@@ -404,6 +425,43 @@ impl IconMotionController {
                 }
             }
 
+            // 可选次级 `StateMorph` 通道（如密码框眼睛：主通道 `OneShot` 眨眼 + 次级通道 180ms `StateMorph` 斜杠）。
+            let eff_sec_spec = binding
+                .secondary_spec
+                .and_then(|sec| match binding.override_mode {
+                    IconMotionOverride::Disabled => None,
+                    IconMotionOverride::Default | IconMotionOverride::Preset(_) => {
+                        binding.slot.clamp_spec(sec)
+                    }
+                });
+            let sec_key =
+                IconMotionSlotKey::new(owner_node_key, binding.slot_id ^ SECONDARY_SLOT_BIT);
+            if let Some(sec_spec) = eff_sec_spec {
+                let sec_category = sec_spec.category();
+                let sec_is_new = !self.slot_meta.contains_key(&sec_key);
+                self.budget.ensure_slot(sec_key, sec_spec);
+                self.upsert_slot_meta(sec_key, trigger_node, sec_spec);
+
+                if sec_is_new
+                    && matches!(sec_spec, IconMotionSpec::StateMorph { .. })
+                    && let Some(initial_target) = binding.state_target
+                {
+                    let _ = self.budget.handle_event(
+                        sec_key,
+                        sec_spec,
+                        IconMotionEvent::StateChange {
+                            target: initial_target,
+                        },
+                        now,
+                        MotionPolicy::disabled(),
+                        sec_category,
+                    );
+                    if let Some(meta) = self.slot_meta.get_mut(&sec_key) {
+                        meta.last_state_target = Some(initial_target);
+                    }
+                }
+            }
+
             // 同步禁用态边沿（`disabled == true` 最高优先级 P4 强制归零）。
             let disabled = cmd.options.disabled;
             let prev_disabled = self
@@ -423,42 +481,109 @@ impl IconMotionController {
                 }
                 if let Some(meta) = self.slot_meta.get_mut(&key) {
                     meta.last_disabled = disabled;
+                    if disabled
+                        && matches!(
+                            eff_spec,
+                            IconMotionSpec::AmbientLoop {
+                                kind: unbound_anim::AmbientLoopKind::ActiveStateLoop,
+                                ..
+                            }
+                        )
+                    {
+                        meta.last_state_target = None;
+                    }
+                }
+            }
+            if let Some(sec_spec) = eff_sec_spec {
+                let sec_prev_disabled = self
+                    .slot_meta
+                    .get(&sec_key)
+                    .is_some_and(|meta| meta.last_disabled);
+                if disabled != sec_prev_disabled {
+                    if disabled {
+                        let _ = self.budget.handle_event(
+                            sec_key,
+                            sec_spec,
+                            IconMotionEvent::HardSuppress,
+                            now,
+                            policy,
+                            sec_spec.category(),
+                        );
+                    }
+                    if let Some(meta) = self.slot_meta.get_mut(&sec_key) {
+                        meta.last_disabled = disabled;
+                    }
                 }
             }
 
-            // 同步 `StateMorph` 或 `ActiveStateLoop` 目标值边沿。
+            // 同步 `StateMorph`、`ActiveStateLoop` 或双通道（P3 抢占 P1 + 次级 `StateMorph`）目标值边沿。
             if !disabled && let Some(target) = binding.state_target {
-                let prev_target = self.slot_meta.get(&key).and_then(|m| m.last_state_target);
-                let target_changed = prev_target.is_none_or(|prev| (prev - target).abs() > 1e-4);
-                if target_changed {
-                    match eff_spec {
-                        IconMotionSpec::StateMorph { .. } => {
-                            let _ = self.budget.handle_event(
-                                key,
-                                eff_spec,
-                                IconMotionEvent::StateChange { target },
-                                now,
-                                policy,
-                                category,
-                            );
+                if let Some(sec_spec) = eff_sec_spec {
+                    let prev_target = self
+                        .slot_meta
+                        .get(&sec_key)
+                        .and_then(|m| m.last_state_target);
+                    let target_changed =
+                        prev_target.is_none_or(|prev| (prev - target).abs() > 1e-4);
+                    if target_changed {
+                        // P3 StateChange 立即抢占正在播放或等待中的 P1 主通道（如眨眼）。
+                        let _ = self.budget.handle_event(
+                            key,
+                            eff_spec,
+                            IconMotionEvent::StateChange { target },
+                            now,
+                            policy,
+                            category,
+                        );
+                        let _ = self.budget.handle_event(
+                            sec_key,
+                            sec_spec,
+                            IconMotionEvent::StateChange { target },
+                            now,
+                            policy,
+                            sec_spec.category(),
+                        );
+                        if let Some(meta) = self.slot_meta.get_mut(&key) {
+                            meta.last_state_target = Some(target);
                         }
-                        IconMotionSpec::AmbientLoop {
-                            kind: unbound_anim::AmbientLoopKind::ActiveStateLoop,
-                            ..
-                        } => {
-                            let evt = if target > 0.5 {
-                                IconMotionEvent::ActiveStarted
-                            } else {
-                                IconMotionEvent::ActiveEnded
-                            };
-                            let _ = self
-                                .budget
-                                .handle_event(key, eff_spec, evt, now, policy, category);
+                        if let Some(meta) = self.slot_meta.get_mut(&sec_key) {
+                            meta.last_state_target = Some(target);
                         }
-                        _ => {}
                     }
-                    if let Some(meta) = self.slot_meta.get_mut(&key) {
-                        meta.last_state_target = Some(target);
+                } else {
+                    let prev_target = self.slot_meta.get(&key).and_then(|m| m.last_state_target);
+                    let target_changed =
+                        prev_target.is_none_or(|prev| (prev - target).abs() > 1e-4);
+                    if target_changed {
+                        match eff_spec {
+                            IconMotionSpec::StateMorph { .. } => {
+                                let _ = self.budget.handle_event(
+                                    key,
+                                    eff_spec,
+                                    IconMotionEvent::StateChange { target },
+                                    now,
+                                    policy,
+                                    category,
+                                );
+                            }
+                            IconMotionSpec::AmbientLoop {
+                                kind: unbound_anim::AmbientLoopKind::ActiveStateLoop,
+                                ..
+                            } => {
+                                let evt = if target > 0.5 {
+                                    IconMotionEvent::ActiveStarted
+                                } else {
+                                    IconMotionEvent::ActiveEnded
+                                };
+                                let _ = self
+                                    .budget
+                                    .handle_event(key, eff_spec, evt, now, policy, category);
+                            }
+                            _ => {}
+                        }
+                        if let Some(meta) = self.slot_meta.get_mut(&key) {
+                            meta.last_state_target = Some(target);
+                        }
                     }
                 }
             }
@@ -483,15 +608,45 @@ impl IconMotionController {
                 meta.was_animating = outcome.is_animating;
             }
 
+            let sec_outcome = eff_sec_spec.map(|sec_spec| {
+                let sec_cat = sec_spec.category();
+                let out = self
+                    .budget
+                    .slot_state(sec_key)
+                    .map(|st| st.resolve(now, effective_policy, sec_cat))
+                    .unwrap_or(unbound_anim::IconMotionStepOutcome {
+                        progress: 0.0,
+                        is_animating: false,
+                        wake_after: None,
+                    });
+                if let Some(meta) = self.slot_meta.get_mut(&sec_key) {
+                    meta.was_animating = out.is_animating;
+                }
+                (sec_spec, out)
+            });
+
+            let any_animating =
+                outcome.is_animating || sec_outcome.is_some_and(|(_, o)| o.is_animating);
             let has_static_morph = matches!(eff_spec, IconMotionSpec::StateMorph { .. })
                 && outcome.progress.abs() > 1e-4;
 
             // 静止/抑制态 O(1) 短路：不压入任何 GpuTransform，强制 transform_idx == 0 恢复 1:1 像素对齐。
-            if !outcome.is_animating && !has_static_morph {
+            if !any_animating && !has_static_morph {
                 cmd.transform_idx = 0;
                 if let IconSource::Animated(ref mut anim) = cmd.source {
                     anim.progress = outcome.progress;
-                    anim.reduced_motion = reduced_motion;
+                    if let Some((sec_spec, sec_out)) = sec_outcome {
+                        if let AnimatedIconPreset::EyeBlink {
+                            ref mut slash_progress,
+                        } = anim.preset
+                        {
+                            *slash_progress = sec_out.progress;
+                        }
+                        anim.reduced_motion = disabled
+                            || effective_policy.should_snap_for(sec_spec.category(), false);
+                    } else {
+                        anim.reduced_motion = reduced_motion;
+                    }
                 }
                 continue;
             }
@@ -499,7 +654,18 @@ impl IconMotionController {
             // Tier C（原生 `IconSource::Animated`）：就地写 progress 与 reduced_motion，不新增 GpuTransform。
             if let IconSource::Animated(ref mut anim) = cmd.source {
                 anim.progress = outcome.progress;
-                anim.reduced_motion = reduced_motion;
+                if let Some((sec_spec, sec_out)) = sec_outcome {
+                    if let AnimatedIconPreset::EyeBlink {
+                        ref mut slash_progress,
+                    } = anim.preset
+                    {
+                        *slash_progress = sec_out.progress;
+                    }
+                    anim.reduced_motion =
+                        disabled || effective_policy.should_snap_for(sec_spec.category(), false);
+                } else {
+                    anim.reduced_motion = reduced_motion;
+                }
                 cmd.transform_idx = 0;
                 continue;
             }
@@ -530,6 +696,22 @@ impl IconMotionController {
                         );
                         cmd.source = IconSource::Layered(layered);
                         // 若父容器有变换，为子层合成提供父变换索引；否则保持 0，由 IconEmitContext 按需仅给动层压入变换。
+                        if let Some(parent) = parent_transform {
+                            if transforms.is_empty() {
+                                transforms.push(GpuTransform::IDENTITY);
+                            }
+                            let idx = u32::try_from(transforms.len())
+                                .unwrap_or(TRANSFORM_INDEX_MASK)
+                                & TRANSFORM_INDEX_MASK;
+                            transforms.push(GpuTransform::from_affine(parent));
+                            cmd.transform_idx = if any_animating {
+                                idx | TRANSFORM_ANIMATED_BIT
+                            } else {
+                                idx
+                            };
+                        } else {
+                            cmd.transform_idx = 0;
+                        }
                         continue;
                     }
                 }
@@ -600,6 +782,7 @@ impl IconMotionController {
                 last_state_target: None,
                 last_disabled: false,
                 was_animating: false,
+                step_dirty: false,
             },
         );
         let list = self.trigger_index.entry(trigger_node).or_default();
@@ -813,7 +996,11 @@ mod tests {
 
         ctrl.begin_frame(1);
         ctrl.apply_to_commands(100, &mut cmds, &mut transforms, None, policy);
-        assert_eq!(transforms.len(), 1, "静止帧不得压入任何 GpuTransform");
+        assert_eq!(
+            transforms.len(),
+            1,
+            "idle frame must not push any GpuTransform"
+        );
         assert_eq!(cmds[0].transform_idx, 0);
 
         // 指针移入子热区 200：进入 PendingDelay(40ms)，不触发连续动画也不触发重绘。
@@ -972,12 +1159,176 @@ mod tests {
         assert_eq!(
             transforms.len(),
             1,
-            "Tier B/C 在求值阶段不压入父级 GpuTransform"
+            "Tier B/C must not push a parent GpuTransform during evaluation"
         );
 
         // 广播 HardSuppress 立即归零并清空连续动画。
         assert!(ctrl.on_hard_suppress_all(policy));
         assert!(!ctrl.has_continuous_animations());
         assert_eq!(ctrl.next_discrete_wake_in(), None);
+    }
+
+    #[test]
+    fn password_eye_dual_channel_runtime_blink_and_p3_slash_preemption() {
+        use unbound_widgets::password_box::{password_eye_blink_spec, password_eye_slash_spec};
+
+        let mut ctrl = IconMotionController::new();
+        let policy = MotionPolicy::normal();
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        let owner = 77_u64;
+        let eye_trigger = 7701_u64;
+
+        let make_eye_cmd = |reveal: bool| {
+            let target = if reveal { 1.0 } else { 0.0 };
+            let binding = IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M3),
+                password_eye_blink_spec(),
+            )
+            .with_secondary_spec(password_eye_slash_spec())
+            .with_trigger_node(eye_trigger)
+            .with_state_target(target);
+            IconDrawCommand::new(
+                IconSource::Animated(AnimatedIconSource::new(
+                    AnimatedIconPreset::EyeBlink {
+                        slash_progress: target,
+                    },
+                    0.0,
+                )),
+                Rect::new(0.0, 0.0, 20.0, 20.0),
+                IconRenderOptions::default(),
+            )
+            .with_motion_slot(binding)
+        };
+
+        // Frame 1: initial hidden state (slash = 0.0, blink = 0.0)
+        ctrl.begin_frame(1);
+        let mut cmds = vec![make_eye_cmd(false)];
+        ctrl.apply_to_commands(owner, &mut cmds, &mut transforms, None, policy);
+        assert!(!ctrl.has_continuous_animations());
+
+        // Hover eye sub-hotspot: Micro(24ms) delay then blink plays (P1)
+        let _ = ctrl.on_node_pointer_enter(eye_trigger, policy);
+        let _ = ctrl.step(0.025, 0.025, policy);
+        let _ = ctrl.step(0.030, 0.055, policy);
+        ctrl.begin_frame(2);
+        let mut cmds = vec![make_eye_cmd(false)];
+        ctrl.apply_to_commands(owner, &mut cmds, &mut transforms, None, policy);
+        if let IconSource::Animated(anim) = cmds[0].source {
+            assert!(anim.progress > 0.0, "hover blink must advance progress");
+            assert_eq!(
+                anim.preset,
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 0.0
+                }
+            );
+        } else {
+            panic!("expected Animated EyeBlink source");
+        }
+
+        // Toggle reveal -> true: StateChange (P3) preempts blink (P1) and starts 180ms slash draw
+        ctrl.begin_frame(3);
+        let mut cmds = vec![make_eye_cmd(true)];
+        ctrl.apply_to_commands(owner, &mut cmds, &mut transforms, None, policy);
+        assert!(ctrl.has_continuous_animations());
+        if let IconSource::Animated(anim) = cmds[0].source {
+            assert!(
+                anim.progress.abs() < 1e-4,
+                "P3 StateChange must preempt P1 blink back to 0.0, got {}",
+                anim.progress
+            );
+        } else {
+            panic!("expected Animated EyeBlink source");
+        }
+
+        // Mid-transition at +90ms: slash_progress strictly between 0 and 1
+        let _ = ctrl.step(0.090, 0.145, policy);
+        ctrl.begin_frame(4);
+        let mut cmds = vec![make_eye_cmd(true)];
+        ctrl.apply_to_commands(owner, &mut cmds, &mut transforms, None, policy);
+        if let IconSource::Animated(anim) = cmds[0].source {
+            assert!(anim.progress.abs() < 1e-4);
+            match anim.preset {
+                AnimatedIconPreset::EyeBlink { slash_progress } => {
+                    assert!(
+                        slash_progress > 0.05 && slash_progress < 0.95,
+                        "expected mid-flight slash_progress in (0.05, 0.95), got {slash_progress}"
+                    );
+                }
+                other => panic!("unexpected preset: {other:?}"),
+            }
+        } else {
+            panic!("expected Animated EyeBlink source");
+        }
+
+        // Converge critically-damped StateMorph spring to 1.0 and 0-FPS sleep
+        let mut clock = 0.145;
+        for _ in 0..30 {
+            clock += 0.016;
+            let _ = ctrl.step(0.016, clock, policy);
+            if !ctrl.has_continuous_animations() {
+                break;
+            }
+        }
+        assert!(!ctrl.has_continuous_animations());
+        ctrl.begin_frame(5);
+        let mut cmds = vec![make_eye_cmd(true)];
+        ctrl.apply_to_commands(owner, &mut cmds, &mut transforms, None, policy);
+        if let IconSource::Animated(anim) = cmds[0].source {
+            assert_eq!(
+                anim.preset,
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 1.0
+                }
+            );
+        } else {
+            panic!("expected Animated EyeBlink source");
+        }
+    }
+
+    #[test]
+    fn column_header_sort_asc_and_desc_remain_distinct_at_rest() {
+        let mut ctrl = IconMotionController::new();
+        let policy = MotionPolicy::normal();
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        let spec = IconMotionSpec::StateMorph {
+            category: MotionCategory::Movement,
+            trigger: unbound_anim::MorphTrigger::StateChange,
+            enter_duration: DurationToken::Medium,
+            exit_duration: DurationToken::Medium,
+            easing: EasingToken::FastOutSlowIn,
+            interrupt: unbound_anim::InterruptPolicy::ReverseSmooth,
+        };
+
+        let make_cmd = |icon: FluentIcon, target: f32| {
+            IconDrawCommand::new(
+                IconSource::fluent(icon),
+                Rect::new(0.0, 0.0, 12.0, 12.0),
+                IconRenderOptions::default(),
+            )
+            .with_motion_slot(
+                IconMotionBinding::new(0, IconMotionSlot::new(IconMotionTier::M3), spec)
+                    .with_state_target(target),
+            )
+        };
+
+        ctrl.begin_frame(1);
+        let mut asc_cmds = vec![make_cmd(FluentIcon::SortAsc, 0.0)];
+        ctrl.apply_to_commands(88, &mut asc_cmds, &mut transforms, None, policy);
+        let asc_resting = asc_cmds[0].source.clone();
+
+        ctrl.begin_frame(2);
+        let mut desc_cmds = vec![make_cmd(FluentIcon::SortDesc, 1.0)];
+        ctrl.apply_to_commands(88, &mut desc_cmds, &mut transforms, None, policy);
+        let _ = ctrl.step(0.250, 0.250, policy);
+        ctrl.begin_frame(3);
+        let mut desc_final = vec![make_cmd(FluentIcon::SortDesc, 1.0)];
+        ctrl.apply_to_commands(88, &mut desc_final, &mut transforms, None, policy);
+        let desc_resting = desc_final[0].source.clone();
+
+        assert_ne!(
+            asc_resting, desc_resting,
+            "sorted ascending and descending states must remain visually distinct at rest"
+        );
     }
 }

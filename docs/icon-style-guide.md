@@ -1,6 +1,6 @@
 # 图标色彩与分层风格指导（Icon Style Guide）
 
-> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；图标交互微动效分级克制体系（M0–M4）、三层渲染梯队与局部重绘契约见 `ADR-0132`（`docs/adr/0132-icon-hover-motion-system-and-restraint-architecture.md`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/win11-settings-design/references/iconography.md`。本文档定义跨场景通用的色彩决策原则、动效克制矩阵与 API 选型约束，供框架控件与下游桌面应用共同遵循。
+> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；图标交互微动效分级克制体系（M0–M4）、三层渲染梯队与局部重绘契约见 `ADR-0134`（`docs/adr/0134-icon-hover-motion-system-and-restraint-architecture.md`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/win11-settings-design/references/iconography.md`。本文档定义跨场景通用的色彩决策原则、动效克制矩阵与 API 选型约束，供框架控件与下游桌面应用共同遵循。
 
 ## 1. 核心原则：默认单色，彩色克制分层
 
@@ -35,9 +35,9 @@
   - **3D 视口 HUD、媒体播放器控制栏、右键菜单与普通设置卡**严格锁定在 T0（单色）或 T1（主题双色）。
 - **工程与调试工具（如渲染调试器、环境管理 GUI）**：默认全界面收敛在 T0（单色）+ T2（语义状态色），仅在应用品牌与空状态使用 T4 彩色。
 
-## 5. 图标交互微动效克制矩阵（M0–M4，ADR-0132）
+## 5. 图标交互微动效克制矩阵（M0–M4，ADR-0134）
 
-与上文 T0–T4 色彩分层严格同构，图标交互微动效同样按「**图标槽位语义角色**」独立定级，并遵守全局优先级链：**禁用/只读抑制 > 静态信息/警报保护 > 高密度重复降阶 > 交互入口赋能**（完整架构、三族 ADT、Tier A/B/C 渲染梯队与 0-FPS 休眠契约见 `ADR-0132`）。
+与上文 T0–T4 色彩分层严格同构，图标交互微动效同样按「**图标槽位语义角色**」独立定级，并遵守全局优先级链：**禁用/只读抑制 > 静态信息/警报保护 > 高密度重复降阶 > 交互入口赋能**（完整架构、三族 ADT、Tier A/B/C 渲染梯队与 0-FPS 休眠契约见 `ADR-0134`）。
 
 | 档位 | 语义角色 | 幅度 / 时长硬上限（运行期自动钳制） | 允许位置 | 禁止 / 反模式 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -56,4 +56,4 @@
 2. 若使用了 `FluentColorIcon` 或 `SvgColorMode::Multicolor`，其位置是否明确属于 T3（文件/对象实体）或 T4（顶层设置导航轨 / Hero / 品牌）？
 3. 是否避免了在业务代码中硬编码 RGB 颜色覆盖单色图标，而是绑定 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT` / `status.*` 语义令牌？
 4. 设置页卡片是否显式声明了图标槽位（遵守 `win11-settings-design/references/iconography.md` 的 `17px` / `59px` 对齐契约）？
-5. 新增或修改交互图标槽位是否遵循 `ADR-0132` M0–M4 分级（M0 实体/状态/窗口控制保持静默、高密度行操作封顶 M1、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？
+5. 新增或修改交互图标槽位是否遵循 `ADR-0134` M0–M4 分级（M0 实体/状态/窗口控制保持静默、高密度行操作封顶 M1、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？

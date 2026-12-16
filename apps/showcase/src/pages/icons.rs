@@ -20,7 +20,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::{AppBarButtonDesc, IconMotionBinding, emit_app_bar_button};
 
-/// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0132）。
+/// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0134）。
 pub const ICON_MOTION_SECTION: usize = 10;
 
 /// Icon Motion 专题区交互部件 ID（供 `ShowcaseShell::click_demo` 与 `icons.rs` 共享）。
@@ -289,7 +289,7 @@ canvas.control_output(node, &out);"#,
     // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A/B/C 梯队墙、50 行防扫过压测与 F12 脏区）
     ExampleDef::new(
         "11. Icon Motion (M0-M4 Restraint, Tier A/B/C Rigs & 50-Row Stress)",
-        "End-to-end showcase of ADR-0132 icon micro-interactions: M0-M4 restraint matrix, Tier A/B/C rendering wall with 8 core built-in rigs (1.0x / 0.25x / 0.05x slow-motion), 50-row virtual table anti-sweep stress test (active hover cap <= 4), live reduced_motion / Decorative / Movement switches, and F12 GPU Damage overlay.",
+        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A/B/C rendering wall with 8 core built-in rigs (1.0x / 0.25x / 0.05x slow-motion), 50-row virtual table anti-sweep stress test (active hover cap <= 4), live reduced_motion / Decorative / Movement switches, and F12 GPU Damage overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
         r#"let binding = IconMotionBinding::new(
     0,
@@ -2427,7 +2427,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     } else if !movement_on {
         "Effective: Decorative ON (hover micro-motion active), Movement OFF (StateMorph snaps immediately)."
     } else {
-        "Effective: Full ADR-0132 motion active (Decorative hover + Movement StateMorph) at selected playback speed."
+        "Effective: Full ADR-0134 motion active (Decorative hover + Movement StateMorph) at selected playback speed."
     };
     ctx.canvas.text(
         policy_summary,

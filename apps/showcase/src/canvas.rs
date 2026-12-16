@@ -104,7 +104,7 @@ pub struct Canvas<'a> {
     pub labels: &'a mut Labels,
     /// 运行时注入的单窗口共享图标图集（ADR-0078）；为空时回退到 `labels.icon_atlas`（仅供独立单测）。
     shared_icon_atlas: Option<&'a mut unbound_icons::IconAtlas>,
-    /// 运行时稀疏托管的图标交互微动效控制器（ADR-0132）；为空时静态零开销解析。
+    /// 运行时稀疏托管的图标交互微动效控制器（ADR-0134）；为空时静态零开销解析。
     icon_motions: Option<&'a mut unbound_app::IconMotionController>,
     /// 当前帧生效的图标动效策略（由 `ShowcaseShell` 或专题区旋钮显式注入）。
     icon_motion_policy: unbound_anim::MotionPolicy,
@@ -214,7 +214,7 @@ impl<'a> Canvas<'a> {
         self
     }
 
-    /// 绑定稀疏图标交互微动效控制器与显式 `MotionPolicy`（ADR-0132）。
+    /// 绑定稀疏图标交互微动效控制器与显式 `MotionPolicy`（ADR-0134）。
     #[must_use]
     pub fn with_icon_motion(
         mut self,
@@ -1467,7 +1467,7 @@ impl<'a> Canvas<'a> {
         self.control_output(0, &out);
     }
 
-    /// 使用统一图标管线与 `IconMotionController`（ADR-0132）绘制带交互微动效槽位绑定的图标。
+    /// 使用统一图标管线与 `IconMotionController`（ADR-0134）绘制带交互微动效槽位绑定的图标。
     pub fn icon_with_motion(
         &mut self,
         owner_node: u64,

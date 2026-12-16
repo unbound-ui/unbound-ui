@@ -12,7 +12,7 @@ use unbound_anim::{
     IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
 };
 use unbound_gpu::data::{PrimType, SubElement};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -478,24 +478,30 @@ pub fn emit_password_box(
         },
     ));
 
-    // 眼睛按钮底板占位 + 统一 IconDrawCommand 管线（FluentIcon::Eye / EyeOff + 独立子热区 M3 绑定）。
+    // 眼睛按钮底板占位 + 统一 IconDrawCommand 管线（恒定 4 图元/3 载荷 `EyeBlink` + 双通道 M3 绑定）。
     primitives.push(surface(eye, 4.0, Token::NONE, z + 1));
-    let eye_icon = if state.reveal {
-        FluentIcon::EyeOff
-    } else {
-        FluentIcon::Eye
-    };
+    let slash_target = if state.reveal { 1.0 } else { 0.0 };
+    let eye_source = IconSource::Animated(
+        AnimatedIconSource::new(
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: slash_target,
+            },
+            0.0,
+        )
+        .with_reduced_motion(disabled),
+    );
     let eye_slot = if disabled {
         IconMotionSlot::new(IconMotionTier::M0)
     } else {
         IconMotionSlot::new(IconMotionTier::M3)
     };
     let eye_binding = IconMotionBinding::new(0, eye_slot, password_eye_blink_spec())
+        .with_secondary_spec(password_eye_slash_spec())
         .with_trigger_node(eye_key)
-        .with_state_target(if state.reveal { 1.0 } else { 0.0 });
+        .with_state_target(slash_target);
     icons.push(
         IconDrawCommand::centered(
-            IconSource::fluent(eye_icon),
+            eye_source,
             eye,
             14.0,
             IconRenderOptions::new(eye_ink)
@@ -764,10 +770,26 @@ mod tests {
         assert_ne!(eye_key, node);
         assert_eq!(out_hidden.primitives[4], out_box_hover.primitives[4]);
 
-        // 已清除手绘圆环/瞳孔，迁入统一 IconDrawCommand（FluentIcon::Eye / EyeOff）。
+        // 已清除手绘圆环/瞳孔，迁入统一 IconDrawCommand（恒定 4 图元/3 载荷 EyeBlink + 双通道绑定）。
         assert_eq!(out_hidden.icons.len(), 1);
-        assert_eq!(out_hidden.icons[0].source, IconSource::fluent(FluentIcon::Eye));
-        assert_eq!(out_revealed.icons[0].source, IconSource::fluent(FluentIcon::EyeOff));
+        assert_eq!(
+            out_hidden.icons[0].source,
+            IconSource::Animated(AnimatedIconSource::new(
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 0.0,
+                },
+                0.0,
+            ))
+        );
+        assert_eq!(
+            out_revealed.icons[0].source,
+            IconSource::Animated(AnimatedIconSource::new(
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 1.0,
+                },
+                0.0,
+            ))
+        );
 
         let binding_hidden = out_hidden.icons[0]
             .motion_slot
@@ -776,6 +798,10 @@ mod tests {
         assert_ne!(binding_hidden.trigger_node, Some(node));
         assert_eq!(binding_hidden.max_tier(), IconMotionTier::M3);
         assert_eq!(binding_hidden.spec, password_eye_blink_spec());
+        assert_eq!(
+            binding_hidden.secondary_spec,
+            Some(password_eye_slash_spec())
+        );
         assert_eq!(binding_hidden.state_target, Some(0.0));
 
         let binding_revealed = out_revealed.icons[0]

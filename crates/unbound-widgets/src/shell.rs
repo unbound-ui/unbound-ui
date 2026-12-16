@@ -347,7 +347,8 @@ pub const fn icon_motion_active_loop(
         slot_id,
         IconMotionSlot::new(IconMotionTier::M4),
         SemanticIconMotion::ActiveSpin.default_spec(),
-    );
+    )
+    .with_state_target(1.0);
     match trigger_node {
         Some(node) => binding.with_trigger_node(node),
         None => binding,
@@ -380,7 +381,7 @@ pub fn push_widget_icon_command_with_opacity(
 }
 
 /// Convert a [`WidgetIcon`] into a deferred icon draw command with optional [`IconMotionBinding`].
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_motion(
     icon: &WidgetIcon,
     container_rect: Rect,
@@ -405,7 +406,7 @@ pub fn push_widget_icon_command_with_motion(
 }
 
 /// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity and optional [`IconMotionBinding`].
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_motion_and_opacity(
     icon: &WidgetIcon,
     container_rect: Rect,
@@ -1921,6 +1922,7 @@ mod tests {
         // 5. M4 真实进行态严禁悬停，disabled 时强制 M0
         let m4 = icon_motion_active_loop(20, None, false);
         assert_eq!(m4.max_tier(), IconMotionTier::M4);
+        assert_eq!(m4.state_target, Some(1.0));
         assert!(matches!(
             m4.spec,
             IconMotionSpec::AmbientLoop {
@@ -2009,14 +2011,20 @@ mod tests {
         assert_eq!(pp_binding.max_tier(), IconMotionTier::M0);
         assert_eq!(pp_binding.override_mode, IconMotionOverride::Disabled);
 
-        // R9: Alert 严重级别图标硬锁 M0
+        // R9: Alert 严重级别图标硬锁 M0（内置复制按钮独立走 M3）
         let alert_desc = crate::alert::AlertDesc::new(
             Rect::new(0.0, 0.0, 320.0, 48.0),
             crate::alert::Severity::Warning,
             "Warning",
-        );
+        )
+        .with_icon(FluentIcon::Warning);
         let alert_out = crate::alert::emit_alert(13, &alert_desc, &[], ControlState::default());
-        assert!(alert_out.icons.iter().all(|cmd| cmd.motion_slot.is_none()));
+        assert_eq!(alert_out.icons.len(), 2);
+        assert!(alert_out.icons[0].motion_slot.is_none());
+        assert_eq!(
+            alert_out.icons[1].motion_slot.unwrap().max_tier(),
+            IconMotionTier::M3
+        );
 
         // R10: AnimatedIcon Spinner 走 M4 ActiveStateLoop，非循环预设默认 M0
         let mut spin_desc =

@@ -99,7 +99,7 @@ tree.step_chevron_animations(dt, motion_policy);"#,
     .with_height(340.0),
     ExampleDef::new(
         "Icon Motion (M0-M4 Interactive Micro-Animations)",
-        "Dedicated ADR-0132 Icon Motion showcase on the Icons page: M0-M4 restraint matrix, Tier A/B/C 8 core rigs with 1.0x/0.25x/0.05x slow-motion, 50-row virtual table concurrency cap <= 4, reduced_motion switches, and F12 GPU Damage overlay.",
+        "Dedicated ADR-0134 Icon Motion showcase on the Icons page: M0-M4 restraint matrix, Tier A/B/C 8 core rigs with 1.0x/0.25x/0.05x slow-motion, 50-row virtual table concurrency cap <= 4, reduced_motion switches, and F12 GPU Damage overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
         r#"// Jump to PageId::Icons -> Section 11 (Icon Motion)
 // Or launch directly: cargo run -p showcase -- --page Icons --section icon-motion"#,
@@ -107,7 +107,7 @@ tree.step_chevron_animations(dt, motion_policy);"#,
         &[],
         DemoKind::IconMotionLink,
     )
-    .with_height(150.0),
+    .with_height(200.0),
 ];
 
 pub const A11Y_EXAMPLES: &[ExampleDef] = &[
@@ -1383,7 +1383,7 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-/// `Motion`（`PageId::Springs`）页直达 `PageId::Icons`「Icon Motion」专题区的跳转入口卡片（ADR-0132）。
+/// `Motion`（`PageId::Springs`）页直达 `PageId::Icons`「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
 pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     let pal = ctx.canvas.palette;
     let rect = ctx.rect.inset(12.0);

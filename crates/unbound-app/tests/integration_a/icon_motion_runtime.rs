@@ -358,3 +358,103 @@ fn motion_policy_decorative_and_reduced_motion_take_effect_immediately() {
     assert!(!rt.has_active_animations());
     assert_eq!(rt.next_wake_in(), None);
 }
+
+#[test]
+fn animated_icon_active_loop_advances_and_pauses_on_minimize_and_disabled() {
+    use unbound_icons::AnimatedIconPreset;
+    use unbound_widgets::{AnimatedIconDesc, ControlState, emit_animated_icon};
+
+    const SPINNER_NODE: u64 = 0x1922_00A0;
+
+    #[derive(Clone, Debug)]
+    struct SpinnerState {
+        disabled: bool,
+    }
+
+    struct SpinnerApp {
+        disabled: bool,
+    }
+
+    impl Application for SpinnerApp {
+        type State = SpinnerState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SpinnerState {
+                disabled: self.disabled,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let desc = AnimatedIconDesc::new(Rect::new(24.0, 24.0, 24.0, 24.0))
+                .with_preset(AnimatedIconPreset::Spinner)
+                .with_z(10.0);
+            let control = ControlState {
+                disabled: state.disabled,
+                ..ControlState::default()
+            };
+            view.push(
+                SPINNER_NODE,
+                emit_animated_icon(SPINNER_NODE, &desc, control),
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(SpinnerApp { disabled: false }, Vec2::new(400.0, 300.0));
+    let _first = rt.frame(0.0);
+    assert!(
+        rt.has_active_animations(),
+        "M4 ActiveStateLoop Spinner must start animating on first frame"
+    );
+    assert!(rt.icon_motions().has_continuous_animations());
+
+    // Advance multiple frames: progress must advance continuously (not overwritten to 0.0).
+    let payloads_0 = rt.scene().payloads.clone();
+    let f1 = rt.frame(0.05);
+    let payloads_1 = rt.scene().payloads.clone();
+    assert_ne!(
+        payloads_1, payloads_0,
+        "ActiveStateLoop Spinner must advance arc payload across frames"
+    );
+    assert!(
+        f1.damage_rect
+            .is_some_and(|d| d.width() > 0 && d.height() > 0),
+        "ActiveStateLoop Spinner must produce non-empty local damage rect"
+    );
+    let f2 = rt.frame(0.05);
+    let payloads_2 = rt.scene().payloads.clone();
+    assert_ne!(
+        payloads_2, payloads_1,
+        "ActiveStateLoop Spinner must keep advancing continuously"
+    );
+    assert!(
+        f2.damage_rect
+            .is_some_and(|d| d.width() > 0 && d.height() > 0),
+        "ActiveStateLoop Spinner must continue producing local damage rect"
+    );
+    assert!(rt.has_active_animations());
+
+    // WindowMinimized(true) must pause the active loop cleanly.
+    let _ = rt.set_window_minimized(true);
+    assert!(
+        !rt.has_active_animations(),
+        "WindowMinimized(true) must pause M4 ActiveStateLoop"
+    );
+    assert!(!rt.icon_motions().has_continuous_animations());
+
+    // Disabled AnimatedIcon must stay at M0 silent without continuous animations.
+    let mut rt_disabled = AppRuntime::new(SpinnerApp { disabled: true }, Vec2::new(400.0, 300.0));
+    let _ = rt_disabled.frame(0.0);
+    assert!(
+        !rt_disabled.has_active_animations(),
+        "disabled AnimatedIcon must stay paused at M0"
+    );
+}

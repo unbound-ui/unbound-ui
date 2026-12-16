@@ -77,6 +77,9 @@ fn all_knob_specs_and_example_headers_translate_to_chinese() {
 
     // 保留不翻译的数字、代码标识、字形样本或拼音检索词选项。
     let untranslatable_options: &[&str] = &[
+        "0.05x",
+        "0.25x",
+        "1.0x",
         "1 k",
         "10 k",
         "100 k",

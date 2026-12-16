@@ -659,7 +659,7 @@ impl Default for ResizablePopupDemoState {
     }
 }
 
-/// `PageId::Icons`「Icon Motion」专题区的交互状态与实时遥测快照（ADR-0132）。
+/// `PageId::Icons`「Icon Motion」专题区的交互状态与实时遥测快照（ADR-0134）。
 #[derive(Debug, Clone)]
 pub struct IconMotionDemoState {
     /// 标杆 `PasswordBox` 明/密文显隐态（驱动 Tier C `Eye`/`EyeOff` 斜杠 `StateMorph`）。
@@ -754,7 +754,7 @@ pub struct DemoState {
     pub collapsible_tree: unbound_widgets::TreeViewState,
     /// 可折叠分栏目标展开比例。
     pub collapsible_ratio: f32,
-    /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0132）。
+    /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0134）。
     pub icon_motion: IconMotionDemoState,
     pub a11y_focus: usize,
     pub frame_ms: f32,

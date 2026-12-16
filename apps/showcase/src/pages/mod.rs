@@ -935,6 +935,7 @@ impl KnobSpec {
             "Grid step" => "网格步长",
             "Hairline border" => "细线描边",
             "Hex labels" => "十六进制色值",
+            "HoverPreview" => "悬停预览",
             "High contrast" | "High Contrast" => "高对比度",
             "Highlight Stage" => "高亮阶段",
             "Initials" => "首字母",
@@ -947,6 +948,7 @@ impl KnobSpec {
             "Metric" => "遥测指标",
             "Mode" => "模式",
             "Motion" => "动效偏好",
+            "Movement" => "位移动效",
             "Namespace" => "命名空间",
             "Options" => "选项数",
             "Overscan" => "预取缓冲",
@@ -997,6 +999,7 @@ impl KnobSpec {
             "Smart guides" => "智能对齐线",
             "Snap threshold" => "吸附阈值",
             "Specimen" => "字形样本",
+            "Speed" => "慢放倍速",
             "Step Focus" => "当前步骤",
             "Stiffness" => "刚度",
             "Streaming" => "流式加载",
@@ -1074,6 +1077,7 @@ impl KnobSpec {
             "Corner Radius" => "圆角半径",
             "Cursor Line" => "光标行",
             "Day Offset" => "日期偏移",
+            "Decorative" => "装饰性微动效",
             "Depth Z" => "Z 轴深度",
             "Desired Width" => "期望宽度",
             "Device" => "设备",
@@ -1769,7 +1773,7 @@ pub enum DemoKind {
         easing: bool,
     },
     CollapsiblePane,
-    /// `Motion` 页直达 `Icons` 页「Icon Motion」专题区的跳转入口卡片（ADR-0132）。
+    /// `Motion` 页直达 `Icons` 页「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
     IconMotionLink,
     A11y {
         focus_rings: bool,
@@ -1946,7 +1950,7 @@ impl ExampleDef {
                 "46 个双层 R8 语义双色预设（含真实 AppBarButton 命令栏交互预览），支持强调色、高对比度与禁用态实时切换。",
             ),
             DemoKind::Icons { .. } => (
-                "11. 图标交互微动效专题区 (Icon Motion · ADR-0132)",
+                "11. 图标交互微动效专题区 (Icon Motion · ADR-0134)",
                 "端到端展示 M0–M4 五级克制矩阵、Tier A/B/C 8 个核心专属 Rig（支持 1.0x/0.25x/0.05x 慢放）、50 行防扫过压测（并发 <= 4）、无障碍开关与 F12 GPU 局部脏区核验。",
             ),
             DemoKind::CornerSuperellipseLab => (
@@ -2074,7 +2078,7 @@ impl ExampleDef {
                 "演练入场、展开、折叠、中途反相推挤过渡与树节点箭头 0°↔90° 平滑旋转，支持倍速与减弱动画切换。",
             ),
             DemoKind::IconMotionLink => (
-                "图标交互微动效专题区入口 (Icon Motion · ADR-0132)",
+                "图标交互微动效专题区入口 (Icon Motion · ADR-0134)",
                 "一键跳转至 Icons 页「Icon Motion」专题区，交互验收 M0–M4 克制矩阵、Tier A/B/C 慢放墙、50 行防扫过压测与 F12 局部脏区。",
             ),
             DemoKind::A11y { focus_rings: false } => (

@@ -334,7 +334,7 @@ pub struct GalleryApp {
     pending_devtools_toggle: bool,
     /// 待交由运行时同步的主内容区滚动目标（用于跨页跳转至指定专题卡片）。
     pending_content_scroll: Option<f32>,
-    /// 展厅自持的稀疏图标交互微动效托管控制器（ADR-0132）。
+    /// 展厅自持的稀疏图标交互微动效托管控制器（ADR-0134）。
     pub icon_motions: unbound_app::IconMotionController,
     /// 图标动效虚拟时钟（秒）。
     icon_motion_clock_secs: f64,
