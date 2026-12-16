@@ -24,6 +24,7 @@ mod menu_submenu;
 mod modal_focus_trap;
 mod multi_hit_and_widgets;
 mod navigation_view;
+mod notice_geometry_and_glyphs;
 mod overlay_channel_invariants;
 mod overlay_placement;
 mod pilot_geometry;

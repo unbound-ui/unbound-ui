@@ -532,16 +532,16 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 72;
+pub const COMMUNITY_COUNT: usize = 71;
 
 /// Unbound 自有独有控件总数。
-pub const EXCLUSIVE_COUNT: usize = 54;
+pub const EXCLUSIVE_COUNT: usize = 52;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
 pub const REFERENCE_BACKED_COUNT: usize = 139;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
-pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 30;
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 29;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
@@ -550,7 +550,7 @@ pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
-pub const EXCLUSIVE_NATIVE_COUNT: usize = 54;
+pub const EXCLUSIVE_NATIVE_COUNT: usize = 52;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -722,16 +722,13 @@ impl WidgetCatalogId {
             | Self::HoverCard
             | Self::ToolTip
             | Self::TeachingTip
-            | Self::Callout
             | Self::Popconfirm
             | Self::Toast
             | Self::Tour
-            | Self::NotificationCenter
             | Self::Overlay
             | Self::Popup
             | Self::StackedNotificationsBehavior
             | Self::TransitionHelper
-            | Self::Growl
             | Self::SplashScreen => ControlCategory::DialogsAndOverlays,
             Self::ProgressBar
             | Self::ProgressRing
@@ -862,7 +859,6 @@ impl WidgetCatalogId {
             | Self::ItemsView
             | Self::TreeTable
             | Self::PropertyGrid
-            | Self::NotificationCenter
             | Self::Timeline => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::ExternalScrollView).elidable()
             }
@@ -876,7 +872,6 @@ impl WidgetCatalogId {
             // 7. 无内部滚动容器：带贴边翻转与文本截断的弹出层/下拉触发器。
             Self::AutoSuggestBox
             | Self::CalendarDatePicker
-            | Self::Callout
             | Self::Cascader
             | Self::ComboBox
             | Self::ComboBoxEditable
@@ -1065,7 +1060,6 @@ impl WidgetCatalogId {
             | Self::TokenView
             | Self::ImageEx
             | Self::TileControl
-            | Self::Growl
             | Self::Shield
             | Self::StepBarWizard
             | Self::CheckBoxWithDescription
@@ -1156,7 +1150,6 @@ impl WidgetCatalogId {
             | Self::TokenView
             | Self::ImageEx
             | Self::TileControl
-            | Self::Growl
             | Self::Shield
             | Self::StepBarWizard
             | Self::CheckBoxWithDescription
@@ -1207,14 +1200,12 @@ impl WidgetCatalogId {
             | Self::Divider
             | Self::EmptyState
             | Self::FileDrop
-            | Self::NotificationCenter
             | Self::Watermark
             | Self::AspectRatioBox
             | Self::NinePatch
             | Self::Overlay
             | Self::AvatarGroup
             | Self::Banner
-            | Self::Callout
             | Self::Popconfirm
             | Self::Tour
             | Self::HexView
@@ -1344,8 +1335,7 @@ impl WidgetCatalogId {
     #[deny(unreachable_patterns)]
     pub const fn origin(self) -> ControlOrigin {
         match self {
-            Self::Growl
-            | Self::Shield
+            Self::Shield
             | Self::StepBarWizard
             | Self::CheckBoxWithDescription
             | Self::FlipSide
@@ -1401,7 +1391,6 @@ impl WidgetCatalogId {
             | Self::TokenView
             | Self::ImageEx
             | Self::TileControl
-            | Self::Growl
             | Self::Shield
             | Self::StepBarWizard
             | Self::CheckBoxWithDescription
@@ -1459,14 +1448,12 @@ impl WidgetCatalogId {
             | Self::Divider
             | Self::EmptyState
             | Self::FileDrop
-            | Self::NotificationCenter
             | Self::Watermark
             | Self::AspectRatioBox
             | Self::NinePatch
             | Self::Overlay
             | Self::AvatarGroup
             | Self::Banner
-            | Self::Callout
             | Self::Popconfirm
             | Self::Tour
             | Self::HexView
@@ -1694,7 +1681,6 @@ impl WidgetCatalogId {
             Self::AspectRatioBox => "AspectRatioBox",
             Self::AvatarGroup => "AvatarGroup",
             Self::Banner => "Banner",
-            Self::Callout => "Callout",
             Self::CanvasToolbar => "CanvasToolbar",
             Self::Cascader => "Cascader",
             Self::Chart => "Chart",
@@ -1714,7 +1700,6 @@ impl WidgetCatalogId {
             Self::Minimap => "Minimap",
             Self::NinePatch => "NinePatch",
             Self::NodeGraph => "NodeGraph",
-            Self::NotificationCenter => "NotificationCenter",
             Self::Overlay => "Overlay",
             Self::PinInput => "PinInput",
             Self::PipelineView => "PipelineView",
@@ -1845,7 +1830,6 @@ impl WidgetCatalogId {
             Self::TokenView => "TokenView",
             Self::ImageEx => "ImageEx",
             Self::TileControl => "TileControl",
-            Self::Growl => "Growl",
             Self::Shield => "Shield",
             Self::StepBarWizard => "StepBar / MorphingWizard",
             Self::CheckBoxWithDescription => "CheckBoxWithDescription",
@@ -2173,7 +2157,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 236);
+        assert_eq!(WidgetCatalogId::COUNT, 233);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

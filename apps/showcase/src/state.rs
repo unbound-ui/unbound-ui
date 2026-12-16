@@ -3203,23 +3203,6 @@ pub fn reduce_showcase_component(
             sandbox.selected_indices.insert(key, next);
             true
         }
-        // `NotificationCenter`：点击在默认未读 -> 全部已读 -> 清空 -> 恢复示例通知间循环切换。
-        WidgetCatalogId::NotificationCenter => {
-            let cur = sandbox.get_selected(id) % 3;
-            let next = match part {
-                10 => 1,
-                11 => {
-                    if cur == 2 {
-                        0
-                    } else {
-                        2
-                    }
-                }
-                _ => (cur + 1) % 3,
-            };
-            sandbox.selected_indices.insert(key, next);
-            true
-        }
         // 纯展示、容器、排版与只读类控件：点击舞台不暗改假内容，全部由右侧可调参数或自身子控件驱动。
         WidgetCatalogId::Descriptions
         | WidgetCatalogId::InfoBar
@@ -3309,7 +3292,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::TokenView
         | WidgetCatalogId::ImageEx
         | WidgetCatalogId::TileControl
-        | WidgetCatalogId::Growl
         | WidgetCatalogId::Shield
         | WidgetCatalogId::AnalogClock
         | WidgetCatalogId::Magnifier
@@ -3328,7 +3310,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::ToggleSwitch
         | WidgetCatalogId::ToggleButton
         | WidgetCatalogId::ToggleSplitButton
-        | WidgetCatalogId::Callout
         | WidgetCatalogId::Expander
         | WidgetCatalogId::SettingsCard
         | WidgetCatalogId::SettingsExpander

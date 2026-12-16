@@ -1127,7 +1127,7 @@ mod tests {
         assert!(ac_ctrl.reconcile(&ac2.layout_transition_snapshot(28.0), 0, false, policy));
 
         // 8. ToastStack 显式排除 FLIP
-        assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION);
+        const { assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION) };
         assert!(!ToastStack::uses_layout_transition());
     }
 

@@ -9,8 +9,7 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    AlertDesc, BannerDesc, CalloutDesc, GrowlDesc, GrowlSeverity, SelectableTextDesc, Severity,
-    ToastEntry, ToastStack,
+    AlertDesc, BannerDesc, NoticeEntry, SelectableTextDesc, Severity, ToastEntry, ToastStack,
 };
 
 const ROOT_KEY: u64 = 0x9930_0001;
@@ -18,8 +17,8 @@ const SELECTABLE_KEY: u64 = 0x9930_0002;
 const ALERT_KEY: u64 = 0x9930_0003;
 const TOAST_KEY: u64 = 0x9930_0004;
 const BANNER_KEY: u64 = 0x9930_0005;
-const CALLOUT_KEY: u64 = 0x9930_0006;
-const GROWL_KEY: u64 = 0x9930_0007;
+const STANDARD_NOTICE_KEY: u64 = 0x9930_0006;
+const SYSTEM_BANNER_KEY: u64 = 0x9930_0007;
 
 struct SelectableNoticeApp;
 
@@ -77,23 +76,15 @@ impl Application for SelectableNoticeApp {
                         Severity::Info,
                     ),
                 );
-                root.callout(
-                    CALLOUT_KEY,
-                    CalloutDesc::new(
-                        Rect::new(0.0, 0.0, 480.0, 68.0),
-                        "Heads up",
-                        Severity::Warning,
-                    )
-                    .message("Check diagnostic logs."),
+                root.add(
+                    STANDARD_NOTICE_KEY,
+                    NoticeEntry::standard_card(201, "Heads up", "Check diagnostic logs.")
+                        .with_severity(Severity::Warning),
                 );
-                root.growl(
-                    GROWL_KEY,
-                    GrowlDesc::new(
-                        Rect::new(0.0, 0.0, 480.0, 68.0),
-                        GrowlSeverity::Success,
-                        "Build succeeded",
-                        "Zero warnings reported",
-                    ),
+                root.add(
+                    SYSTEM_BANNER_KEY,
+                    NoticeEntry::system_banner(202, "Build succeeded", "Zero warnings reported")
+                        .with_severity(Severity::Success),
                 );
             },
         );
@@ -210,7 +201,7 @@ fn selectable_text_supports_drag_double_triple_click_ctrl_c_and_context_menu() {
 }
 
 #[test]
-fn all_five_notice_widgets_support_selection_ctrl_c_context_menu_and_preserve_buttons() {
+fn unified_notice_family_supports_selection_ctrl_c_context_menu_and_preserves_buttons() {
     let mut rt = AppRuntime::new(SelectableNoticeApp, Vec2::new(640.0, 680.0));
     let _ = rt.frame(0.016);
 
@@ -221,8 +212,8 @@ fn all_five_notice_widgets_support_selection_ctrl_c_context_menu_and_preserve_bu
         ),
         (TOAST_KEY, "Export complete\nSaved archive cleanly."),
         (BANNER_KEY, "Hot reload finished"),
-        (CALLOUT_KEY, "Heads up\nCheck diagnostic logs."),
-        (GROWL_KEY, "Build succeeded\nZero warnings reported"),
+        (STANDARD_NOTICE_KEY, "Heads up\nCheck diagnostic logs."),
+        (SYSTEM_BANNER_KEY, "Build succeeded\nZero warnings reported"),
     ];
 
     for (key, expected_full) in cases {
@@ -262,7 +253,7 @@ fn all_five_notice_widgets_support_selection_ctrl_c_context_menu_and_preserve_bu
         assert_eq!(rt.context().clipboard_get().as_deref(), Some(expected_full));
     }
 
-    // 回归校验：Alert 一键复制按钮与 Callout 关闭按钮命中仍正常，未被文本选区劫持。
+    // 回归校验：Alert 与 NoticeEntry 一键复制按钮命中仍正常，未被文本选区劫持。
     rt.context_mut().clipboard_set("");
     let alert_rect = rt.widget_rect(ALERT_KEY).expect("alert rect");
     let alert_copy_rect = AlertDesc::new(alert_rect, Severity::Error, "Network timeout")
@@ -276,23 +267,19 @@ fn all_five_notice_widgets_support_selection_ctrl_c_context_menu_and_preserve_bu
         Some("Network timeout\nFailed to reach upstream endpoint.")
     );
 
-    let callout_rect = rt.widget_rect(CALLOUT_KEY).expect("callout rect");
-    let callout_close_rect = CalloutDesc::new(callout_rect, "Heads up", Severity::Warning)
-        .message("Check diagnostic logs.")
-        .close_rect()
-        .expect("callout close button rect");
-    click_at(&mut rt, callout_close_rect.center(), PointerButton::Left);
-    // 关闭后 Callout 不再响应划词选区或复制。
     rt.context_mut().clipboard_set("");
-    let callout_copy_rect = CalloutDesc::new(callout_rect, "Heads up", Severity::Warning)
-        .message("Check diagnostic logs.")
-        .copy_rect()
-        .expect("callout copy button rect");
-    click_at(&mut rt, callout_copy_rect.center(), PointerButton::Left);
+    let notice_rect = rt
+        .widget_rect(STANDARD_NOTICE_KEY)
+        .expect("standard notice rect");
+    let notice_probe = NoticeEntry::standard_card(201, "Heads up", "Check diagnostic logs.")
+        .with_severity(Severity::Warning);
+    let notice_copy_rect = unbound_widgets::layout_notice_card(&notice_probe, notice_rect, false)
+        .copy_rect
+        .expect("standard notice copy button rect");
+    click_at(&mut rt, notice_copy_rect.center(), PointerButton::Left);
     assert_eq!(
         rt.context().clipboard_get().as_deref(),
-        Some(""),
-        "callout should be dismissed and ignore copy clicks after close button is clicked"
+        Some("Heads up\nCheck diagnostic logs.")
     );
 }
 

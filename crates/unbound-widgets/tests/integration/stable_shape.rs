@@ -70,7 +70,6 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::AvatarGroup,
     WidgetCatalogId::InfoBadge,
     WidgetCatalogId::BreadcrumbBar,
-    WidgetCatalogId::Callout,
     WidgetCatalogId::Chart,
     WidgetCatalogId::ColorPicker,
     WidgetCatalogId::ColorSwatch,
@@ -192,7 +191,6 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::TokenView,
     WidgetCatalogId::ImageEx,
     WidgetCatalogId::TileControl,
-    WidgetCatalogId::Growl,
     WidgetCatalogId::Shield,
     WidgetCatalogId::StepBarWizard,
     WidgetCatalogId::CheckBoxWithDescription,
@@ -282,7 +280,6 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Cascader => "cascader",
         WidgetCatalogId::DateRangePicker => "date_range_picker",
         WidgetCatalogId::HotkeyInput => "hotkey_input",
-        WidgetCatalogId::NotificationCenter => "notification_center",
         WidgetCatalogId::PinInput => "pin_input",
         WidgetCatalogId::Popconfirm => "popconfirm",
         WidgetCatalogId::RatingControl => "rating",
@@ -312,7 +309,6 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TreeTable => "tree_table",
         WidgetCatalogId::MultiSplit => "multi_split",
         WidgetCatalogId::Descriptions => "descriptions",
-        WidgetCatalogId::Callout => "callout",
         WidgetCatalogId::VirtualMasonry => "virtual_masonry",
         WidgetCatalogId::TerminalView => "terminal_view",
         WidgetCatalogId::AddressBar => "address_bar",
@@ -434,7 +430,6 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TokenView => "token_view",
         WidgetCatalogId::ImageEx => "image_ex",
         WidgetCatalogId::TileControl => "tile_control",
-        WidgetCatalogId::Growl => "growl",
         WidgetCatalogId::Shield => "shield",
         WidgetCatalogId::StepBarWizard => "step_bar_wizard",
         WidgetCatalogId::CheckBoxWithDescription => "checkbox_with_description",
@@ -529,7 +524,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 236);
+    assert_eq!(WidgetCatalogId::COUNT, 233);
 }
 
 #[test]
@@ -604,8 +599,7 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
     use unbound_math::Rect;
     use unbound_widgets::alert::{AlertDesc, Severity, emit_alert};
     use unbound_widgets::banner::{BannerDesc, emit_banner};
-    use unbound_widgets::callout::{CalloutDesc, CalloutState, emit_callout};
-    use unbound_widgets::growl::{GrowlDesc, GrowlSeverity, emit_growl};
+    use unbound_widgets::notice::{NoticeEntry, NoticeGlyphSet, NoticeRenderOptions, emit_notice};
     use unbound_widgets::toast::{ToastEntry, emit_toast};
     use unbound_widgets::{IconEmitContext, WidgetOutput};
 
@@ -632,19 +626,43 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
             }),
         ),
         (
-            "Callout",
+            "NoticeStandardCard",
             Box::new(move |copied, state| {
-                let mut desc = CalloutDesc::new(rect, "Notice", Severity::Info);
-                desc.copied = copied;
-                emit_callout(3, &desc, &CalloutState::new(), state)
+                let entry = NoticeEntry::standard_card(3, "Notice", "Detail")
+                    .with_severity(Severity::Info)
+                    .with_copyable(true);
+                emit_notice(
+                    3,
+                    &entry,
+                    rect,
+                    &NoticeGlyphSet::default(),
+                    state,
+                    NoticeRenderOptions {
+                        copied,
+                        ..NoticeRenderOptions::default()
+                    },
+                )
+                .output
             }),
         ),
         (
-            "Growl",
+            "NoticeSystemBanner",
             Box::new(move |copied, state| {
-                let mut desc = GrowlDesc::new(rect, GrowlSeverity::Success, "Notice", "Detail");
-                desc.copied = copied;
-                emit_growl(4, &desc, state)
+                let entry = NoticeEntry::system_banner(4, "Notice", "Detail")
+                    .with_severity(Severity::Success)
+                    .with_copyable(true);
+                emit_notice(
+                    4,
+                    &entry,
+                    rect,
+                    &NoticeGlyphSet::default(),
+                    state,
+                    NoticeRenderOptions {
+                        copied,
+                        ..NoticeRenderOptions::default()
+                    },
+                )
+                .output
             }),
         ),
         (

@@ -432,7 +432,7 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
 
 #[test]
 fn toast_stack_is_explicitly_excluded_from_flip_and_keeps_independent_animator() {
-    assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION);
+    const { assert!(TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION) };
     assert!(!ToastStack::uses_layout_transition());
 
     // 即使关闭 MotionCategory::LayoutTransition，ToastStack 自身独立弹簧动画仍独立运行

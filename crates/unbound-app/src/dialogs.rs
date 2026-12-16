@@ -2616,15 +2616,28 @@ impl ViewBuilder<'_> {
         stack: &unbound_widgets::ToastStack,
         desc: ToastHostDesc,
     ) -> Option<NodeId> {
-        let visible = stack.visible_entries();
-        if visible.is_empty() {
+        let mut owned_entries: Vec<unbound_widgets::ToastEntry> =
+            stack.visible_entries().into_iter().cloned().collect();
+        let mut any_dismissing = false;
+        for entry in stack.entries() {
+            if entry.is_dismissing() {
+                any_dismissing = true;
+                if !self.ctx.motion_policy.reduced_motion
+                    && !owned_entries.iter().any(|e| e.id == entry.id)
+                {
+                    owned_entries.push(entry.clone());
+                }
+            }
+        }
+        if owned_entries.is_empty() {
             return None;
+        }
+        if any_dismissing && !self.ctx.motion_policy.reduced_motion {
+            self.request_animation_demand(crate::AnimationDemand::Continuous);
         }
 
         let viewport = self.viewport_rect();
         let layout = desc.layout_for(viewport);
-        let owned_entries: Vec<unbound_widgets::ToastEntry> =
-            visible.into_iter().cloned().collect();
         let slots = layout.slots_for_entries_clamped(&owned_entries);
         if slots.is_empty() {
             return None;

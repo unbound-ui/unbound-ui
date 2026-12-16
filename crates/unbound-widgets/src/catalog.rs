@@ -2842,37 +2842,6 @@ where
             );
             crate::hotkey_input::emit_hotkey_input(node, &desc, state, &glyphs)
         }
-        WidgetCatalogId::NotificationCenter => {
-            let nc_r = Rect::new(o.x, o.y, rect.size.x, 110.0);
-            let desc = crate::notification_center::NotificationCenterDesc::new(
-                nc_r,
-                vec![
-                    crate::notification_center::NotificationItem {
-                        id: 1,
-                        title: "Build finished".to_owned(),
-                        severity: Severity::Success,
-                        read: false,
-                    },
-                    crate::notification_center::NotificationItem {
-                        id: 2,
-                        title: "Shader cache warmed".to_owned(),
-                        severity: Severity::Info,
-                        read: true,
-                    },
-                ],
-            );
-            let mut glyphs = shape(
-                "Build finished",
-                Vec2::new(nc_r.origin.x + 14.0, nc_r.origin.y + 10.0),
-                12.0,
-            );
-            glyphs.extend(shape(
-                "Shader cache warmed",
-                Vec2::new(nc_r.origin.x + 14.0, nc_r.origin.y + 36.0),
-                12.0,
-            ));
-            crate::notification_center::emit_notification_center(node, &desc, state, &glyphs)
-        }
         WidgetCatalogId::PinInput => {
             let pin_r = Rect::new(o.x, o.y, rect.size.x.min(220.0), rect.size.y.min(40.0));
             let desc = crate::pin_input::PinInputDesc::new(pin_r, 4, (variant_idx % 4) + 1);
@@ -3557,28 +3526,6 @@ where
                 12.5,
             ));
             crate::descriptions::emit_descriptions_with_glyphs(node, &desc, &s, state, &glyphs)
-        }
-        WidgetCatalogId::Callout => {
-            let sev = match variant_idx % 4 {
-                0 => Severity::Info,
-                1 => Severity::Success,
-                2 => Severity::Warning,
-                _ => Severity::Error,
-            };
-            let co_r = Rect::new(o.x, o.y, rect.size.x, 68.0);
-            let desc = crate::callout::CalloutDesc::new(co_r, "Tip", sev);
-            let s = crate::callout::CalloutState::new();
-            let mut glyphs = shape(
-                "Tip",
-                Vec2::new(co_r.origin.x + 16.0, co_r.origin.y + 12.0),
-                13.0,
-            );
-            glyphs.extend(shape(
-                "GPU memory usage is within the 64 MiB frame budget.",
-                Vec2::new(co_r.origin.x + 16.0, co_r.origin.y + 34.0),
-                12.0,
-            ));
-            crate::callout::emit_callout_with_glyphs(node, &desc, &s, state, &glyphs)
         }
         WidgetCatalogId::VirtualMasonry => {
             let desc = crate::virtual_masonry::VirtualMasonryDesc::new(rect, 3);
@@ -5087,10 +5034,6 @@ where
         WidgetCatalogId::TileControl => {
             let desc = crate::tile_control::TileControlDesc::default_parity(rect);
             crate::tile_control::emit_tile_control_with_shaper(node, &desc, state, &mut shape)
-        }
-        WidgetCatalogId::Growl => {
-            let desc = crate::growl::GrowlDesc::default_parity(rect);
-            crate::growl::emit_growl_with_shaper(node, &desc, state, &mut shape)
         }
         WidgetCatalogId::Shield => {
             let desc = crate::shield::ShieldDesc::default_parity(rect);

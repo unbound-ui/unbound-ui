@@ -939,23 +939,15 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Eyedropper), 1);
 
-    // 21. NotificationCenter: 标记已读 / 清空 / 恢复示例通知。
+    // 21. Toast (Unified Notice System): 触发新通知与关闭状态迁移。
     assert!(reduce_showcase_component(
-        WidgetCatalogId::NotificationCenter,
+        WidgetCatalogId::Toast,
         &mut sandbox,
         Some(stage.center()),
         Some(stage),
-        1,
+        86,
     ));
-    assert_eq!(sandbox.get_selected(WidgetCatalogId::NotificationCenter), 1);
-    assert!(reduce_showcase_component(
-        WidgetCatalogId::NotificationCenter,
-        &mut sandbox,
-        Some(stage.center()),
-        Some(stage),
-        1,
-    ));
-    assert_eq!(sandbox.get_selected(WidgetCatalogId::NotificationCenter), 2);
+    assert!(sandbox.toast_visible);
 }
 
 #[test]

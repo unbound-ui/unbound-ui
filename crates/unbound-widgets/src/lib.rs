@@ -31,6 +31,7 @@ pub mod input_dropdown;
 pub mod inventory;
 pub mod layout_transition;
 pub mod marquee;
+pub mod notice;
 pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
@@ -356,7 +357,6 @@ define_widget_catalog! {
         breadcrumb,
         button,
         calendar_date_picker,
-        callout,
         canvas_toolbar,
         carousel,
         cascader,
@@ -399,7 +399,6 @@ define_widget_catalog! {
         multi_split,
         navigation_view,
         node_graph,
-        notification_center,
         number_input,
         overlay,
         pagination,
@@ -525,7 +524,6 @@ define_widget_catalog! {
         token_view,
         image_ex,
         tile_control,
-        growl,
         shield,
         step_bar_wizard,
         checkbox_with_description,
@@ -594,7 +592,6 @@ define_widget_catalog! {
         BreadcrumbBar => breadcrumb,
         Button => button,
         CalendarDatePicker => calendar_date_picker,
-        Callout => callout,
         CanvasToolbar => canvas_toolbar,
         FlipView => carousel,
         Cascader => cascader,
@@ -640,7 +637,6 @@ define_widget_catalog! {
         MultiSplit => multi_split,
         NinePatch => image,
         NodeGraph => node_graph,
-        NotificationCenter => notification_center,
         NumberBox => number_input,
         Overlay => overlay,
         PipsPager => pagination,
@@ -800,7 +796,6 @@ define_widget_catalog! {
         TokenView => token_view,
         ImageEx => image_ex,
         TileControl => tile_control,
-        Growl => growl,
         Shield => shield,
         StepBarWizard => step_bar_wizard,
         CheckBoxWithDescription => checkbox_with_description,
@@ -1029,9 +1024,6 @@ pub use expression_number_box::{
     eval_simple_expression,
 };
 pub use flip_side::{FlipSideDesc, emit_flip_side, emit_flip_side_with_shaper};
-pub use growl::{
-    GrowlDesc, GrowlSeverity, emit_growl, emit_growl_with_shaper, growl_close_node, growl_copy_node,
-};
 pub use livecharts_suite::{
     LiveChartKind, LiveChartsSuiteDesc, emit_livecharts_suite, emit_livecharts_suite_with_shaper,
 };
@@ -1156,10 +1148,6 @@ pub use breadcrumb::{
     emit_crumb_ellipsis, emit_crumb_separator,
 };
 pub use button::{ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ButtonWidget};
-pub use callout::{
-    CALLOUT_ICON_SIZE, CalloutDesc, CalloutState, callout_close_node, callout_copy_node,
-    emit_callout, emit_callout_with_glyphs,
-};
 pub use canvas_toolbar::{
     CanvasTool, CanvasToolbarDesc, CanvasToolbarOutput, CanvasToolbarState, TOOL_BUTTON, TOOL_GAP,
     TOOLBAR_BLUR, TOOLBAR_HEIGHT, ZOOM_RANGE, ZOOM_WIDTH, emit_canvas_toolbar,
@@ -1363,8 +1351,36 @@ pub use node_graph::{
     ActiveWire, GraphNodeDesc, GraphWire, NODE_HEADER, NodeGraphOutput, NodeGraphState, PIN_RADIUS,
     PIN_SNAP, PIN_SPACING, PinHit, PinKind, PinSpec, WIRE_WIDTH, emit_node_graph, nearest_input,
 };
-pub use notification_center::{
-    NotificationCenterDesc, NotificationCenterState, NotificationItem, emit_notification_center,
+pub use notice::{
+    CustomContentSlot, DEFAULT_COMPACT_PILL_DURATION, DEFAULT_HISTORY_CAPACITY,
+    DEFAULT_NOTICE_EXIT_DURATION, DEFAULT_NOTICE_MAX_VISIBLE, DEFAULT_PILL_ANCHOR,
+    DEFAULT_STANDARD_CARD_DURATION, DEFAULT_STORM_MAX_PER_WINDOW, DEFAULT_STORM_WINDOW,
+    DEFAULT_SYSTEM_STACK_ANCHOR, DEFAULT_TRANSIENT_ANCHOR, DEFAULT_WARNING_DURATION, DedupPolicy,
+    NOTICE_ACCENT_BAR_WIDTH, NOTICE_ACTION_GAP, NOTICE_ACTION_HEIGHT, NOTICE_ACTION_MIN_WIDTH,
+    NOTICE_ACTION_PAD_X, NOTICE_BODY_LINE_HEIGHT, NOTICE_BODY_SIZE, NOTICE_BUTTON_FONT_SIZE,
+    NOTICE_CARD_MIN_HEIGHT, NOTICE_CLOSE_ICON_SIZE, NOTICE_CLOSE_SIZE, NOTICE_COMPACT_PILL_HEIGHT,
+    NOTICE_COMPACT_PILL_MAX_WIDTH, NOTICE_COMPACT_PILL_MIN_WIDTH, NOTICE_CONTROL_RADIUS,
+    NOTICE_DETAILS_DEFAULT_LABEL, NOTICE_DETAILS_HEIGHT, NOTICE_DETAILS_MIN_WIDTH,
+    NOTICE_EXPAND_ROW_HEIGHT, NOTICE_ICON_GAP, NOTICE_ICON_SIZE, NOTICE_MORE_ROW_HEIGHT,
+    NOTICE_PAD_X, NOTICE_PAD_Y, NOTICE_RADIUS, NOTICE_SECTION_GAP, NOTICE_STACK_GAP,
+    NOTICE_STANDARD_CARD_WIDTH, NOTICE_SYSTEM_BANNER_DEFAULT_WIDTH, NOTICE_SYSTEM_BANNER_MAX_WIDTH,
+    NOTICE_SYSTEM_BANNER_MIN_WIDTH, NOTICE_TITLE_BODY_GAP, NOTICE_TITLE_LINE_HEIGHT,
+    NOTICE_TITLE_SIZE, NOTICE_VIEWPORT_MARGIN, NoticeAction, NoticeActionEmphasis,
+    NoticeActionLayout, NoticeAnchor, NoticeCardLayout, NoticeChannel, NoticeControlStates,
+    NoticeCustomSlot, NoticeEntry, NoticeGlyphSet, NoticeHitTarget, NoticeLifecycle, NoticeManager,
+    NoticePriority, NoticePushOutcome, NoticeRenderOptions, NoticeRenderOutput, NoticeSeverity,
+    NoticeStackLayout, NoticeStormPolicy, NoticeTick, NoticeVariant, NoticeWidgetState,
+    NotificationHistoryEntry, NotificationHistoryFilter, NotificationHistoryStore,
+    default_archive_to_history, default_notice_duration, default_notice_severity_icon,
+    effective_action_emphasis, emit_notice, emit_notice_with_layout, estimate_notice_text_width,
+    is_notice_details_only, is_notice_expandable, is_notice_expandable_with,
+    is_primary_notice_anchor, layout_notice_actions, layout_notice_card, layout_notice_card_with,
+    measure_notice_action_width, measure_notice_height_with, measure_notice_size,
+    measure_notice_size_with, measure_notice_width, measure_notice_width_with,
+    normalize_notice_actions, notice_action_node, notice_anchor_from_toast_anchor,
+    notice_close_node, notice_copy_node, notice_copy_text, notice_custom_slot_node,
+    notice_details_node, notice_entry_selectable_lines, notice_expand_label, notice_expand_node,
+    notice_max_body_scroll, notice_max_height, wrap_notice_text_ranges,
 };
 pub use number_input::{
     NUMBER_PADDING, NUMBER_RADIUS, NumberInputDesc, NumberInputState, NumberMode, SPIN_WIDTH,
@@ -1532,8 +1548,8 @@ pub use toast::{
     TOAST_EXPANDED_MAX_HEIGHT, TOAST_ICON_SIZE, TOAST_MIN_MULTI_HEIGHT, TOAST_MORE_ROW_HEIGHT,
     TOAST_RADIUS, TOAST_SCROLLBAR_WIDTH, TOAST_SLIDE_IN, TOAST_SLIDE_OUT, TOAST_WIDTH, ToastAnchor,
     ToastControlStates, ToastEntry, ToastLayout, ToastLifecycle, ToastOutput, ToastSpring,
-    ToastStack, ToastTick, emit_toast, severity_duration_ms, toast_action_node, toast_close_node,
-    toast_copy_node, toast_details_node, toast_expand_node,
+    ToastStack, ToastTick, emit_toast, render_toast_with_button_glyphs, severity_duration_ms,
+    toast_action_node, toast_close_node, toast_copy_node, toast_details_node, toast_expand_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,

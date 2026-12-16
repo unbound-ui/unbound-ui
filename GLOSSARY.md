@@ -1536,14 +1536,18 @@ CPU 侧两级零布局快路径体系：Tier 1（`Tier1ZeroLayout`）在纯 `Dir
 GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状态的多缓冲局部重绘机制（`SwapchainDamageRing` + `DamageRect`）。合并且通过 `PartialRedrawGuards` 全部守卫校验后的物理像素脏区 `render_damage` 经 `PushConstants::scratch_bda5`（4×`u16` 小端编码，不突破 128B 上限）传入 `cull.comp` 剔除静态图元，并配合 `LOAD_OP_LOAD` + `cmd_set_scissor` + Pass 内 `cmd_clear_attachments` 消除半透明残影，最终由 `render_into_swapchain_ring` 透传给 `present_outcome_with_damage`（可选启用 `VK_KHR_incremental_present`）；命中任一守卫（首帧、缩放、毛玻璃、3D 视口、>40% 面积等）即确定性回退全帧 `LOAD_OP_CLEAR`。
 *避免使用*：常驻额外全屏离屏颜色表面加 Blit 拷贝、扩容 `PushConstants` 超过 128B、在未渲染过的交换链图像上直接执行 `LOAD_OP_LOAD`
 
-## 通知家族与顶层 Toast 浮层（ADR-0060 / ADR-0069 / ADR-0085）
+## 统一 Fluent 2 通知引擎与顶层浮层（ADR-0060 / ADR-0069 / ADR-0085 / ADR-0131）
+
+**统一通知调度器与托管宿主（`NoticeManager` / `ViewBuilder::notice_host`）**：
+基于 `unbound_math::RectAnchor` 九宫格托管瞬态轻胶囊（`CompactPill`）、标准通知卡（`StandardCard`）、顶部系统状态卡栈（`SystemBannerCard`）与右侧历史抽屉（`NotificationHistoryStore` + `StandardModal::drawer_right`）的单一通知架构，内置优先级保护、去重合并/原地替换、同源滑动窗口防风暴、悬停/划词/失焦自动暂停 TTL、每帧 `ExclusionZone` 避让注册与可选 `PromptDecisions` 抑制联动；历史双轨组件 `Growl`、`Callout` 与旧 `NotificationCenter` 已零兼容层彻底移除（`Callout` 收口至带多动作槽位的页内 `InfoBar`/`AlertDesc`，`NotificationCenter` 由历史抽屉接管）。
+*避免使用*：另起炉灶手写临时浮层、手动累加角落偏移、重新引入 `Growl`/`Callout`/旧 `NotificationCenter`
 
 **顶层 Toast 浮层通道（`OverlayKind::Toast`）**：
-`Toast` 卡片经 `OverlaySurface::toast(...)` 直接发射至 `ZBand::TopMost`、底板交由 `SurfaceChrome::overlay` 解析（含 `.with_opacity(entry.opacity())` 渐隐调制），且同一堆栈内多张不重叠卡片共享单一 `toast_split_z` 的零兼容层顶层浮层通道。
-*避免使用*：在常规流 `ZBand::Flow` 硬编码 `z = 560` 实色矩形模拟 Toast、把划词选区高亮留在底层流导致被毛玻璃遮挡
+通知卡片经 `OverlaySurface::toast(...)` 直接发射至 `ZBand::TopMost`、底板统一交由 `SurfaceChrome::overlay` 解析（`8.0dp` 圆角、零 `BadgeDesc`、零 `999.0` 药丸底），非阻断不抢焦、不抑制 Tooltip 与兄弟滚轮。
+*避免使用*：在常规流 `ZBand::Flow` 硬编码 `z = 560` 实色矩形模拟通知、把划词选区高亮留在底层流导致被毛玻璃遮挡
 
-**Toast 独立子控件交互态（`ToastControlStates`）**：
-将单张 Toast 卡片的交互状态解耦为 `card`、`close`、`copy`、`action` 四个正交 `ControlState` 的状态聚合结构，确保关闭按钮、复制按钮与动作按钮各自拥有独立的悬停/按下 `Subtle` 底板反馈，互不串扰。
+**独立子控件交互态（`NoticeControlStates` / `ToastControlStates`）**：
+将单张通知卡片的交互状态解耦为 `card`、`close`、`copy`、`details`、`expand` 及每个动作按钮各自正交的 `ControlState`，确保每个子按钮拥有独立的悬停/按下底板反馈且按钮字形严格绘制在正文滚动裁剪区之外。
 *避免使用*：整卡复用单一 `ControlState` 导致悬停关闭按钮时整张卡片或复制按钮同时变色
 
 ## 统一键盘语义、浮层会话与无障碍同源投影（ADR-0108 / ADR-0109）
@@ -1729,8 +1733,8 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 统一浮层架构与常驻悬浮面（ADR-0126 / Spec #1732）
 
 **五类官方浮层（Five-Category Official Overlays）**：
-框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`Toast`/`ToastHost`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；常规流页内横幅 `Callout` 不属于浮层，`Popup` 与 `Growl` 为已弃用历史组件。
-*避免使用*：裸 `.portal_root()` 野生浮层、把 `Callout` 当作浮层弹窗
+框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`NoticeManager`/`NoticeHost`、`Toast`/`ToastHost`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；页内状态横幅统一使用增强版 `InfoBar`（`AlertDesc`）与 `BannerDesc`，历史 `Growl`、`Callout` 与旧 `NotificationCenter` 已零兼容层移除，`Popup` 为已弃用历史组件。
+*避免使用*：裸 `.portal_root()` 野生浮层、把页内 `InfoBar` 当作浮层弹窗
 
 **非阻断悬浮面（`FloatingSurface` / `OverlayKind::FloatingChrome`）**：
 面向常驻或半常驻悬浮工具条、画布浮岛、播控条与常驻 HUD 的声明式非阻断浮层原语（`ViewBuilder::floating_surface` / `FloatingSurfaceDesc`，落入 `ZBand::WindowOverlay`）；其 `OverlayKind::is_non_blocking()` 恒为 `true`，保证绝不抑制宿主窗口及自身内部控件的托管 `ToolTip`、不抢占键盘焦点、不触发外部点击轻关闭、不拦截底层兄弟滚动区滚轮，并原生支持组合 `SurfaceChrome::overlay`、`AvoidanceSession` 分层避让与 `IdleAutoHideController` 空闲自动隐藏（完全隐藏态零命中穿透），彻底取代已移除的遗留非 Portal Z 序常量 `FLOATING_ACRYLIC_Z_BASE`。

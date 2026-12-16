@@ -49,6 +49,7 @@ CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/command_palette.rs",
     "crates/unbound-widgets/src/tour.rs",
     "crates/unbound-widgets/src/toast.rs",
+    "crates/unbound-widgets/src/notice/render.rs",
     "crates/unbound-widgets/src/popover.rs",
     "crates/unbound-widgets/src/hover_card.rs",
     "crates/unbound-widgets/src/popconfirm.rs",
@@ -56,6 +57,7 @@ CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/drag_hud.rs",
     "crates/unbound-widgets/src/docking_overlay.rs",
     "crates/unbound-app/src/floating_surface.rs",
+    "crates/unbound-app/src/notice_host.rs",
 )
 
 # Drawer panel surface converged to `SurfaceChrome::overlay` (modal viewport scrim
