@@ -869,11 +869,15 @@ impl<A: Application> AppRuntime<A> {
                         .is_some()
                 });
                 let overlay_above_focus = match escape_peek {
-                    crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => self
-                        .overlays
-                        .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
-                            self.is_node_descendant_of_overlay(focused, top_overlay)
-                        }),
+                    crate::overlay_manager::OverlayEscapeResult::Dismissed(top_node) => {
+                        !self.overlays.is_non_modal_popover(top_node)
+                            && self.overlays.has_escape_dismissible_above_focus(
+                                focused_raw,
+                                |focused, top_overlay| {
+                                    self.is_node_descendant_of_overlay(focused, top_overlay)
+                                },
+                            )
+                    }
                     crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(
                         modal_key,
                     ) => !focused_raw
@@ -922,6 +926,8 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => {
+                        // 若上方非模态 Popover 让权给聚焦输入控件后仍未被消费，则在此直接关闭顶层浮层，
+                        // 防止未消费的 Escape 继续穿透到 app.reduce。
                         let overlay_above_focus = self.overlays.has_escape_dismissible_above_focus(
                             focused_raw,
                             |focused, top_overlay| {

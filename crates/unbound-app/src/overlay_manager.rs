@@ -532,6 +532,20 @@ impl OverlayManager {
         }
     }
 
+    /// 判断给定节点在当前浮层栈中是否为非模态轻关闭 [`OverlayKind::Popover`]。
+    ///
+    /// 非模态 `Popover`（含输入框附着候选浮层）不抢占聚焦输入框的 `Escape` 阶段 2 语义
+    /// （如清空 `SearchBox` 文本或退出 `AddressBar` 编辑态），仅在输入框未消费时于阶段 3 退栈。
+    #[must_use]
+    pub fn is_non_modal_popover(&self, node: u64) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.node == node)
+            .is_some_and(|entry| entry.kind == OverlayKind::Popover)
+    }
+
     /// 判断顶层是否存在可按 `Escape` 关闭的浮层，且当前聚焦节点不在该顶层浮层子树内。
     ///
     /// 返回 `true` 表示运行时应在焦点链冒泡之前直接由 `OverlayManager` 拦截并退栈，
