@@ -663,7 +663,7 @@ pub fn emit_select_with_glyphs(
         .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let inset = desc.radius.min(rect.size.x * 0.5);
-    primitives.push(instance(
+    let mut bottom_accent = instance(
         Rect::new(
             rect.origin.x + inset,
             rect.max().y - 1.0,
@@ -678,7 +678,12 @@ pub fn emit_select_with_glyphs(
         PrimType::RoundedRect,
         SubElement::Border,
         desc.z,
-    ));
+    );
+    // 残差 alpha 系数（0.67）抵消四边基描边与底边叠画的双层过黑（ADR-0128 / #1984）。
+    if accent != Token::NONE {
+        bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, 0.67);
+    }
+    primitives.push(bottom_accent);
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, SELECT_LAYER, u32::from(desc.z), rect)

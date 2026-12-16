@@ -1529,6 +1529,10 @@ pub fn emit_text_input(
         SubElement::Border,
         z,
     );
+    // 残差 alpha 系数（0.92）抵消四边基描边（CONTROL_STROKE）与底边强描边叠画产生的深炭黑线（ADR-0128 / #1984）。
+    if underline != Token::NONE {
+        bottom_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 0.92);
+    }
     bottom_stroke.clip_idx = corner_clip_idx;
     primitives.push(bottom_stroke);
 
