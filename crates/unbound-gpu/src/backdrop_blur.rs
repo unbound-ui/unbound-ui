@@ -2336,7 +2336,6 @@ pub(crate) struct BackdropScratchInfo {
 ///
 /// `src_stage` 对齐队列提交信号量等待的 `TRANSFER` 阶段，确保 `UNDEFINED -> TRANSFER_DST_OPTIMAL`
 /// 布局转换严格发生在 `image_available` 就绪之后，消除 `SYNC-HAZARD-WRITE-AFTER-PRESENT`。
-#[must_use]
 pub(crate) fn external_scratch_copy_init_barrier(
     ext_image: vk::Image,
 ) -> vk::ImageMemoryBarrier2<'static> {
@@ -2356,7 +2355,6 @@ pub(crate) fn external_scratch_copy_init_barrier(
 ///
 /// `src_stage` 对齐队列提交信号量等待的 `COLOR_ATTACHMENT_OUTPUT` 阶段，确保
 /// `UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL` 布局转换严格发生在 `image_available` 就绪之后。
-#[must_use]
 pub(crate) fn external_srgb_premul_resolve_init_barrier(
     ext_image: vk::Image,
 ) -> vk::ImageMemoryBarrier2<'static> {

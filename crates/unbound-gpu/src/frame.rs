@@ -1002,7 +1002,6 @@ pub(crate) fn external_ready_wait_info(
 ///   转至 `COLOR_ATTACHMENT_OPTIMAL`，`src_stage` 对齐信号量等待的 `COLOR_ATTACHMENT_OUTPUT`，
 ///   防止布局转换提前于 `image_available` 就绪；
 /// - 内部离屏目标：沿用 `target_layout` 与 `TOP_OF_PIPE`。
-#[must_use]
 pub(crate) fn begin_rendering_clear_color_barrier(
     target_color: vk::Image,
     target_layout: vk::ImageLayout,
