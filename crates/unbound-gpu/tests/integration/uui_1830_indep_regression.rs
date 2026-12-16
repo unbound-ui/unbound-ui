@@ -290,17 +290,22 @@ fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn resolve_predicate_covers_all_composite_alpha_modes_and_boundary_clear_alphas() {
-    // 透明 + PreMultiplied：任意严格小于 1.0 的有效 alpha 均启用 Resolve。
+    // 透明 + PreMultiplied + independentBlend：任意严格小于 1.0 的有效 alpha 均启用 Resolve。
     for alpha in [0.0, 0.001, 0.5, 0.999] {
         assert!(
-            should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied),
-            "PreMultiplied with clear_alpha={alpha} must enable resolve"
+            should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, true),
+            "PreMultiplied with clear_alpha={alpha} and independent_blend=true must enable resolve"
+        );
+        // 缺少 independentBlend 硬件特性时即使透明 PreMultiplied 也必须安全降级绕过。
+        assert!(
+            !should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, false),
+            "PreMultiplied with clear_alpha={alpha} and independent_blend=false must bypass resolve"
         );
     }
     // 不透明边界与异常值（1.0、>1.0、NaN）均绕过 Resolve。
     for alpha in [1.0, 1.5, f32::INFINITY, f32::NAN] {
         assert!(
-            !should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied),
+            !should_enable_srgb_premul_resolve(alpha, CompositeAlphaMode::PreMultiplied, true),
             "PreMultiplied with clear_alpha={alpha} must bypass resolve"
         );
     }
@@ -314,7 +319,7 @@ fn resolve_predicate_covers_all_composite_alpha_modes_and_boundary_clear_alphas(
     for mode in [CompositeAlphaMode::Opaque, fallback] {
         for alpha in [0.0, 0.5, 0.999, 1.0] {
             assert!(
-                !should_enable_srgb_premul_resolve(alpha, mode),
+                !should_enable_srgb_premul_resolve(alpha, mode, true),
                 "mode={mode:?} with clear_alpha={alpha} must bypass resolve"
             );
         }
