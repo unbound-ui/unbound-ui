@@ -635,6 +635,9 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::InstallArtifactApplyBatch { .. }
         | SettingsEvent::InstallArtifactDiscardPending
         | SettingsEvent::ModuleNavigated { .. } => {}
+        SettingsEvent::FramePacingChanged(_) => {
+            ctx.set_frame_pacing_config(state.settings_state.display.sanitized_frame_pacing());
+        }
     }
     state.bump();
 }
