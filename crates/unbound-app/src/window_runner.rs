@@ -2343,6 +2343,51 @@ impl<A: Application> WindowedRunner<A> {
     fn recover_gpu(&mut self, window: &NativeWindow) -> Result<(), (String, String)> {
         let _heartbeat_guard =
             unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
+        if detect_rtss_vulkan_layer_loaded() {
+            // RTSS 注入态下严禁对已丢失设备调用任何 Vulkan 销毁或等待接口，
+            // 仅失效 CPU 侧状态并放弃句柄，防止驱动层在内核态不可中断死锁。
+            self.devtools_window_pending = false;
+            if let Some(devtools_surface) = self.devtools_window.take() {
+                let wid = devtools_surface.window_id();
+                #[cfg(feature = "control-plane")]
+                if let Some(gw) = self.control_gateway.as_ref() {
+                    gw.unbind_undocked_devtools_host(wid.0);
+                }
+                std::mem::forget(devtools_surface);
+                self.pending_devtools_close = Some(wid);
+            }
+            self.runtime.clear_bound_frame_preview_slots();
+            if let Some(tray_surface) = self.tray_menu_surface.take() {
+                std::mem::forget(tray_surface);
+            }
+            if let Some(prewarmed_win) = self.tray_menu_host.prewarmed_window_id() {
+                self.pending_tray_menu_close = Some(prewarmed_win);
+                let _ = self.tray_menu_host.unbind_prewarmed_window(prewarmed_win);
+            } else {
+                self.tray_menu_host.dismiss();
+            }
+            self.pending_tray_menu_sync = None;
+            self.tray_menu_shown = false;
+            self.tray_menu_last_rect = None;
+            self.tray_menu_dirty = false;
+            self.invalidate_gpu_state_for_device_lost();
+            if let Some(renderer) = self.renderer.take() {
+                renderer.gpu.abandon_after_device_lost();
+                std::mem::forget(renderer);
+            }
+            if let Some(swapchain) = self.swapchain.take() {
+                std::mem::forget(swapchain);
+            }
+            let _ = self.surface.take();
+            if let Some(atlases) = self.atlases.take() {
+                std::mem::forget(atlases);
+            }
+            let frame = self.runtime.frame_count();
+            let (summary, detail) = crate::multi_window::rtss_recovery_abort_messages(None);
+            log::error!("[unbound-app] {summary} ({detail})");
+            crate::crash::record_breadcrumb(frame, "gpu_recovery", "abort_rtss_layer_conflict");
+            return Err((summary, detail));
+        }
         self.devtools_window_pending = false;
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
@@ -2386,14 +2431,6 @@ impl<A: Application> WindowedRunner<A> {
                 surface.destroy(&renderer.gpu);
             }
             renderer.destroy();
-        }
-
-        if detect_rtss_vulkan_layer_loaded() {
-            let frame = self.runtime.frame_count();
-            let (summary, detail) = crate::multi_window::rtss_recovery_abort_messages(None);
-            log::error!("[unbound-app] {summary} ({detail})");
-            crate::crash::record_breadcrumb(frame, "gpu_recovery", "abort_rtss_layer_conflict");
-            return Err((summary, detail));
         }
 
         let instance_extensions = match window_instance_extensions(window) {
