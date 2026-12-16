@@ -17,6 +17,7 @@ members = [
     "crates/unbound-widgets",
     "crates/unbound-devtools",
     "crates/unbound-settings",
+    "crates/unbound-installer-bridge",
     "crates/unbound-welcome",
     "crates/unbound-ui",
     "crates/unbound-platform",
@@ -73,6 +74,7 @@ unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
 unbound-devtools = { path = "crates/unbound-devtools" }
 unbound-settings = { path = "crates/unbound-settings" }
+unbound-installer-bridge = { path = "crates/unbound-installer-bridge" }
 unbound-welcome = { path = "crates/unbound-welcome" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }

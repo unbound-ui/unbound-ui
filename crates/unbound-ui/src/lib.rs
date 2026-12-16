@@ -89,7 +89,23 @@ pub use settings::{
     render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
     resolve_effective_backdrop_preference, sanitize_backdrop_strength,
     settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
-    window_close_prompt_descriptor,
+    ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,
+    ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus, ArtifactsQueryResponse,
+    BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS,
+    BUILTIN_ARTIFACT_KEY_PATH_ENTRY, BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT,
+    DEFAULT_LINUX_READONLY_COMMAND_HINT, DefaultInstallArtifactsBackend,
+    INSTALLER_RECEIPT_FILE_NAME, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactAction,
+    InstallArtifactCategory, InstallArtifactDescriptor, InstallArtifactKind,
+    InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsBackend,
+    InstallArtifactsBridgeOutcome, InstallArtifactsConfig, InstallArtifactsError,
+    InstallArtifactsPhase, InstallArtifactsRuntime, InstallArtifactsSettingsBridge,
+    InstallArtifactsState, InstallArtifactsStrings, InstallScope, MAINTENANCE_STUB_FILE_NAME,
+    ProtocolArtifactDescriptor, ProtocolError, SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+    SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY, SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
+    WakeCallback, bind_install_artifacts_wake, create_default_install_artifacts_bridge,
+    decode_apply_result, decode_query_response, encode_apply_plan, resolve_builtin_artifact_i18n,
+    route_settings_event_with_install_artifacts, settings_install_artifact_repair_key,
+    settings_install_artifact_toggle_key, window_close_prompt_descriptor,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
@@ -262,6 +278,8 @@ pub use unbound_widgets::{
     subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
 };
 pub use unbound_world::NodeDebugMeta;
+
+pub use unbound_installer_bridge;
 
 #[cfg(feature = "updater")]
 pub use unbound_updater_ui as unbound_updater;
