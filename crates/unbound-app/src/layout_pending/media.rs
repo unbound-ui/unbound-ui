@@ -112,6 +112,8 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: &self.asset_hub,
             icon_atlas: &mut self.icon_atlas,
             text_ctx: &mut text_ctx,
+            icon_motions: &mut self.icon_motions,
+            motion_policy: self.ctx.motion_policy,
             texture_blurs: &mut self.last_texture_blurs,
             blur_targets: &mut self.last_blur_primitive_targets,
             raster_scale,
@@ -309,6 +311,8 @@ impl<A: Application> AppRuntime<A> {
             out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -403,6 +407,8 @@ impl<A: Application> AppRuntime<A> {
             output,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             ctx.raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -620,6 +626,8 @@ impl<A: Application> AppRuntime<A> {
             out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -735,6 +743,8 @@ impl<A: Application> AppRuntime<A> {
                 out,
                 &mut self.icon_atlas,
                 &mut text_ctx,
+                &mut self.icon_motions,
+                self.ctx.motion_policy,
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
@@ -831,6 +841,8 @@ impl<A: Application> AppRuntime<A> {
             out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );

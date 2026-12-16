@@ -142,6 +142,7 @@ pub mod gesture_session;
 pub mod guest_bridge;
 pub mod i18n;
 pub mod icon;
+pub mod icon_motion;
 pub mod idle_auto_hide;
 pub mod input_arbiter;
 pub mod inspector;
@@ -250,11 +251,12 @@ pub use content_transition::{
     ContentTransitionSyncResult, LoadingOverlayWidget, LoadingScopeState, SkeletonBoxWidget,
     SkeletonPresetWidget, SpinnerWidget,
 };
+pub use icon_motion::{IconMotionController, IconMotionTickOutcome};
 pub use state_store::{
     MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, ScopedFreeze,
     WINDOW_OCCLUSION_FREEZE_SCOPE_ID,
 };
-pub use unbound_anim::MotionPolicy;
+pub use unbound_anim::{IconMotionOverride, IconMotionTier, MotionPolicy, SemanticIconMotion};
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{
@@ -6211,6 +6213,8 @@ struct ImageEmitCtx<'a, 't> {
     asset_hub: &'a AssetHub,
     icon_atlas: &'a mut unbound_icons::IconAtlas,
     text_ctx: &'a mut unbound_widgets::TextCtx<'t>,
+    icon_motions: &'a mut crate::icon_motion::IconMotionController,
+    motion_policy: unbound_anim::MotionPolicy,
     texture_blurs: &'a mut Vec<TextureBlurRequest>,
     blur_targets: &'a mut Vec<BlurPrimitiveTarget>,
     raster_scale: f32,
@@ -6241,6 +6245,8 @@ fn emit_non_tiled_image_widget(
         out,
         ctx.icon_atlas,
         ctx.text_ctx,
+        ctx.icon_motions,
+        ctx.motion_policy,
         ctx.raster_scale,
         ctx.high_contrast,
     );
@@ -7241,6 +7247,8 @@ pub struct ViewBuilder<'a> {
     glyph_cache: &'a mut unbound_text::GlyphCache,
     /// 框架共享每窗图标图集（遵循 ADR-0078 零私有图集不变式）。
     icon_atlas: &'a mut unbound_icons::IconAtlas,
+    /// 窗口级稀疏托管图标微动效控制器（Spec `#1918` / `#1922`）。
+    icon_motions: &'a mut crate::icon_motion::IconMotionController,
     /// 当前帧图集淘汰时钟。
     atlas_clock: u64,
     canvas_camera_override: Option<Option<CanvasCamera2D>>,
@@ -7532,7 +7540,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用当前帧共享图标图集与系统符号字体塑形器解析 `WidgetOutput` 及其浮层的延迟图标指令。
-    fn resolve_output_icons(&mut self, output: &mut WidgetOutput) {
+    fn resolve_output_icons(&mut self, owner_key: u64, output: &mut WidgetOutput) {
         if output.icons.is_empty() && output.overlays.iter().all(|ov| ov.icons.is_empty()) {
             return;
         }
@@ -7544,10 +7552,19 @@ impl<'a> ViewBuilder<'a> {
             raster_scale: scale,
             caret_blink_visible: true,
         };
+        let parent_transform = (self.collector.active_transform_index() != 0)
+            .then(|| self.collector.active_transform());
         resolve_widget_output_icons(
             output,
             self.icon_atlas,
             &mut text_ctx,
+            &mut self.collector.transforms,
+            Some((
+                owner_key,
+                self.icon_motions,
+                parent_transform,
+                self.ctx.motion_policy,
+            )),
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );
@@ -7561,7 +7578,7 @@ impl<'a> ViewBuilder<'a> {
             output.sub_hits.clear();
             output.focusable = false;
         }
-        self.resolve_output_icons(&mut output);
+        self.resolve_output_icons(key, &mut output);
         if self.pending.is_empty() && !self.memo_cache.is_capturing() {
             self.collector
                 .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
@@ -7718,7 +7735,7 @@ impl<'a> ViewBuilder<'a> {
         output.sub_hits.clear();
         output.focusable = false;
         output.a11y = None;
-        self.resolve_output_icons(&mut output);
+        self.resolve_output_icons(effective_key, &mut output);
         if !output.primitives.is_empty() {
             self.collector.push(effective_key, output);
         }
@@ -7897,7 +7914,7 @@ impl<'a> ViewBuilder<'a> {
         mut output: WidgetOutput,
         reserved_slots: usize,
     ) {
-        self.resolve_output_icons(&mut output);
+        self.resolve_output_icons(key, &mut output);
         self.collector
             .push_with_capacity(key, output, reserved_slots);
     }
@@ -17746,6 +17763,8 @@ pub struct AppRuntime<A: Application> {
     /// 运行时 FLIP 集合布局过渡与只读 Ghost 退场管理器。
     layout_transitions: crate::layout_transition::LayoutTransitionRuntime,
     overlay_motion: crate::overlay_motion::OverlayMotionRuntime,
+    /// 窗口级稀疏托管图标微动效控制器（Spec `#1918` / `#1922`）。
+    icon_motions: crate::icon_motion::IconMotionController,
     /// 窗口级统一骨架扫光相位 `[0.0, 1.0)`。
     shimmer_phase: f32,
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
@@ -18136,6 +18155,7 @@ impl<A: Application> AppRuntime<A> {
             active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
             layout_transitions: crate::layout_transition::LayoutTransitionRuntime::new(),
             overlay_motion: crate::overlay_motion::OverlayMotionRuntime::new(),
+            icon_motions: crate::icon_motion::IconMotionController::new(),
             shimmer_phase: 0.0,
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
@@ -19988,6 +20008,7 @@ impl<A: Application> AppRuntime<A> {
             .active_content_animations
             .borrow()
             .loading_discrete_wake;
+        let icon_motion_discrete_wake = self.icon_motions.next_discrete_wake_in();
         [
             timer_wake,
             auto_scroll_wake,
@@ -19998,6 +20019,7 @@ impl<A: Application> AppRuntime<A> {
             render_capture_wake,
             discrete_anim_wake,
             loading_discrete_wake,
+            icon_motion_discrete_wake,
         ]
         .into_iter()
         .flatten()
@@ -20039,12 +20061,19 @@ impl<A: Application> AppRuntime<A> {
             || self.exploded_view.is_animating()
             || self.layout_transitions.has_active_animations()
             || self.overlay_motion.has_active_animations()
+            || self.icon_motions.has_continuous_animations()
     }
 
     /// 返回当前是否存在活跃的弹层/下拉菜单滑出入场动画。
     #[must_use]
     pub fn has_active_overlay_motions(&self) -> bool {
         self.overlay_motion.has_active_animations()
+    }
+
+    /// 只读访问窗口级稀疏托管图标微动效控制器（用于观测托管槽位数、LRU 配额与休眠状态）。
+    #[must_use]
+    pub const fn icon_motions(&self) -> &crate::icon_motion::IconMotionController {
+        &self.icon_motions
     }
 
     /// 返回上一帧是否实际执行了 Taffy 布局求解（用于 Tier 1 ZeroLayout 契约验证与性能观测）。
@@ -25169,6 +25198,18 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(DirtyFlags::PAINT);
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
+            let icon_step = self
+                .icon_motions
+                .step(step, self.time, self.ctx.motion_policy);
+            if icon_step.repaint || icon_step.converged_this_frame {
+                // 图标微动效帧严格走 CPU Tier 1 ZeroLayout（Tier A/B）或 Tier 2 DirectPatch（Tier C），
+                // 等待期 `PendingDelay`/`PendingDwell` 保持 `repaint == false` 零重绘，
+                // 收敛末帧仅标 `DirtyFlags::PAINT` 输出 `transform_idx == 0` 后即刻休眠。
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
+        } else {
+            self.icon_motions.sync_clock(self.time);
         }
         content_anim_dirty
     }
@@ -25317,6 +25358,7 @@ impl<A: Application> AppRuntime<A> {
         self.frame_count = self.frame_count.wrapping_add(1);
         self.overlays.set_frame_id(self.frame_count);
         self.icon_atlas.begin_frame(self.frame_count);
+        self.icon_motions.begin_frame(self.frame_count);
         self.advance(dt);
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
         // 这里在视图构建前同步给文本引擎，并强制整帧重排——否则旧字形会留在缓存里。
@@ -25693,6 +25735,7 @@ impl<A: Application> AppRuntime<A> {
                 text_engine: &mut self.text_engine,
                 glyph_cache: &mut self.glyph_cache,
                 icon_atlas: &mut self.icon_atlas,
+                icon_motions: &mut self.icon_motions,
                 atlas_clock: self.frame_count,
                 canvas_camera_override: None,
                 devtools_top_inset_hint: None,
@@ -25882,6 +25925,8 @@ impl<A: Application> AppRuntime<A> {
                 out,
                 &mut self.icon_atlas,
                 &mut text_ctx,
+                &mut self.icon_motions,
+                self.ctx.motion_policy,
                 scale,
                 self.ctx.theme == ThemeKind::HighContrast,
             );
@@ -25927,6 +25972,8 @@ impl<A: Application> AppRuntime<A> {
                     out,
                     &mut self.icon_atlas,
                     &mut text_ctx,
+                    &mut self.icon_motions,
+                    self.ctx.motion_policy,
                     scale,
                     self.ctx.theme == ThemeKind::HighContrast,
                 );
@@ -25934,6 +25981,8 @@ impl<A: Application> AppRuntime<A> {
         }
         self.apply_semantic_regions();
         self.sync_a11y_projection();
+        // 帧末纪元 GC：精准回收本帧未发射（卸载/离屏）的图标微动效槽位与 LRU 占位。
+        self.icon_motions.gc_unseen(self.frame_count);
         // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区、模态根投影）齐备后清扫本帧消失节点。
         self.collector.end_semantic_frame();
         self.dispatch_lifecycle();
@@ -26626,6 +26675,8 @@ impl<A: Application> AppRuntime<A> {
                         &mut panel_out.output,
                         &mut self.icon_atlas,
                         &mut text_ctx,
+                        &mut self.collector.transforms,
+                        None,
                         scale,
                         self.ctx.theme == ThemeKind::HighContrast,
                     );
@@ -26847,12 +26898,16 @@ impl<A: Application> AppRuntime<A> {
                 slot.prim_range.1 = slot.prim_range.1.saturating_add(canvas_count);
             }
         }
-        let structure_changed = self.collector.transforms != self.previous_transforms
-            || self.collector.clips != self.previous_clips;
+        let transforms_changed = self.collector.transforms != self.previous_transforms;
+        let clips_changed = self.collector.clips != self.previous_clips;
+        // 仅 `clips_changed` 触发整帧结构重建；`transforms_changed` 解耦为 `aux_changed`，
+        // 由双表 `diff_primitives_with_damage` 精准求交局部脏矩形（Tier A/B 命中局部重绘，不退化全屏）。
+        let structure_changed = clips_changed;
         let inspector_params_changed =
             self.collector.inspector_params != self.previous_inspector_params;
-        let aux_changed =
-            self.collector.payloads != self.previous_payloads || inspector_params_changed;
+        let aux_changed = self.collector.payloads != self.previous_payloads
+            || transforms_changed
+            || inspector_params_changed;
         let phys_vp = self.ctx.physical_viewport();
         let phys_w = phys_vp.x.max(1.0).round() as u32;
         let phys_h = phys_vp.y.max(1.0).round() as u32;
@@ -26861,6 +26916,7 @@ impl<A: Application> AppRuntime<A> {
             &self.collector.primitives,
             &self.previous_payloads,
             &self.collector.payloads,
+            &self.previous_transforms,
             &self.collector.transforms,
             &self.collector.clips,
             structure_changed || self.force_rebuild,
@@ -27030,23 +27086,34 @@ impl<A: Application> AppRuntime<A> {
                     &mut text_ctx,
                 );
                 let mut output = layout_pending::apply_z_base(raw_output, slot.z_base);
+                let transforms_len_before = self.collector.transforms.len();
                 resolve_widget_output_icons(
                     &mut output,
                     &mut self.icon_atlas,
                     &mut text_ctx,
+                    &mut self.collector.transforms,
+                    Some((
+                        slot.key,
+                        &mut self.icon_motions,
+                        None,
+                        self.ctx.motion_policy,
+                    )),
                     scale,
                     high_contrast,
                 );
-                if !self.collector.patch_retained_slot(
-                    slot.key,
-                    slot.prim_range,
-                    slot.payload_range,
-                    slot.clip_idx,
-                    slot.transform_idx,
-                    slot.active_opacity,
-                    slot.z_guard,
-                    output,
-                ) {
+                if self.collector.transforms.len() != transforms_len_before
+                    || !self.collector.patch_retained_slot(
+                        slot.key,
+                        slot.prim_range,
+                        slot.payload_range,
+                        slot.clip_idx,
+                        slot.transform_idx,
+                        slot.active_opacity,
+                        slot.z_guard,
+                        output,
+                    )
+                {
+                    self.collector.transforms.truncate(transforms_len_before);
                     patched_ok = false;
                     break;
                 }
@@ -27065,7 +27132,8 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
 
-        let aux_changed = self.collector.payloads != self.previous_payloads;
+        let aux_changed = self.collector.payloads != self.previous_payloads
+            || self.collector.transforms != self.previous_transforms;
         let phys_vp = self.ctx.physical_viewport();
         let phys_w = phys_vp.x.max(1.0).round() as u32;
         let phys_h = phys_vp.y.max(1.0).round() as u32;
@@ -27074,6 +27142,7 @@ impl<A: Application> AppRuntime<A> {
             &self.collector.primitives,
             &self.previous_payloads,
             &self.collector.payloads,
+            &self.previous_transforms,
             &self.collector.transforms,
             &self.collector.clips,
             false,
@@ -28625,7 +28694,21 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         self.ctx.window_minimized = minimized;
-        self.dispatch(AppEvent::WindowMinimized(minimized))
+        let mut extra = DirtyFlags::NONE;
+        if minimized
+            && self
+                .icon_motions
+                .on_hard_suppress_all(self.ctx.motion_policy)
+        {
+            extra = extra.merge(DirtyFlags::PAINT);
+        }
+        let flags = self
+            .dispatch(AppEvent::WindowMinimized(minimized))
+            .merge(extra);
+        if extra != DirtyFlags::NONE {
+            self.mark(extra);
+        }
+        flags
     }
 
     /// 同步窗口可见性并在状态变化时向应用派发 [`AppEvent::WindowVisibilityChanged`]。
@@ -28784,6 +28867,12 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if !self.outbound_drag_active {
                     extra_flags = extra_flags.merge(self.cancel_pointer());
+                }
+                if self
+                    .icon_motions
+                    .on_hard_suppress_all(self.ctx.motion_policy)
+                {
+                    extra_flags = extra_flags.merge(DirtyFlags::PAINT);
                 }
             }
             self.sync_focus_context();
@@ -32080,6 +32169,22 @@ impl<A: Application> AppRuntime<A> {
         let mut pending_widget_intent: Option<(u64, Option<u64>, unbound_widgets::WidgetIntent)> =
             None;
         match &event {
+            AppEvent::NodePointerEnter { node, .. } => {
+                if self
+                    .icon_motions
+                    .on_node_pointer_enter(*node, self.ctx.motion_policy)
+                {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
+            }
+            AppEvent::NodePointerLeave { node } => {
+                if self
+                    .icon_motions
+                    .on_node_pointer_leave(*node, self.ctx.motion_policy)
+                {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
+            }
             AppEvent::PointerMove { pos, hovered } => {
                 // `TabsDesc` 在发射阶段已通过 `ctx.hovered` 与子热区键独立驱动悬停反馈，
                 // 此处跳过以避免重复触发或干扰既有标签页悬停语义。
@@ -32226,6 +32331,12 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 click_count,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
+                if self
+                    .icon_motions
+                    .on_node_press(*target_key, self.ctx.motion_policy)
+                {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
                 if self.clear_pressed_key_session() {
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
@@ -32443,10 +32554,25 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::PointerUp {
+                target: None,
+                button,
+                ..
+            } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
+                if self.icon_motions.on_release_all(self.ctx.motion_policy) {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
+            }
+            AppEvent::PointerUp {
                 pos,
                 target: Some(target_key),
                 button,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
+                if self
+                    .icon_motions
+                    .on_node_release(*target_key, self.ctx.motion_policy)
+                {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
                         && widget.accepts_pointer_button_erased(*button)
@@ -33360,6 +33486,14 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.focused_scope_ancestors.extend(tree.ancestors(fid));
         }
         self.ctx.focused_text_input_mode = self.focus.text_input_mode(tree);
+        if self.icon_motions.on_focus_changed(
+            prev_focused.map(FocusId::raw),
+            focused.map(FocusId::raw),
+            self.ctx.focus_visual_active,
+            self.ctx.motion_policy,
+        ) {
+            self.mark(DirtyFlags::PAINT);
+        }
         self.collector
             .semantics
             .sync_focus(focused.map(FocusId::raw), self.focus.window_active());
@@ -33677,11 +33811,36 @@ fn resolve_widget_output_icons(
     output: &mut WidgetOutput,
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    transforms: &mut Vec<unbound_gpu::GpuTransform>,
+    icon_motion: Option<(
+        u64,
+        &mut crate::icon_motion::IconMotionController,
+        Option<unbound_math::Affine2>,
+        unbound_anim::MotionPolicy,
+    )>,
     scale: f32,
     high_contrast: bool,
 ) {
     if output.icons.is_empty() && output.overlays.iter().all(|ov| ov.icons.is_empty()) {
         return;
+    }
+    if let Some((owner_key, controller, parent_transform, motion_policy)) = icon_motion {
+        controller.apply_to_commands(
+            owner_key,
+            &mut output.icons,
+            transforms,
+            parent_transform,
+            motion_policy,
+        );
+        for ov in &mut output.overlays {
+            controller.apply_to_commands(
+                owner_key,
+                &mut ov.icons,
+                transforms,
+                parent_transform,
+                motion_policy,
+            );
+        }
     }
     let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
         unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
@@ -33692,20 +33851,33 @@ fn resolve_widget_output_icons(
         .with_high_contrast(high_contrast)
         .with_system_extractor(&extractor)
         .with_symbol_shaper(&mut shaper);
-    icon_ctx.resolve_widget_output(output);
+    icon_ctx.resolve_widget_output(output, transforms);
 }
 
 /// 解析延迟图标指令后将 [`WidgetOutput`] 推入 [`SceneCollector`]。
+#[expect(clippy::too_many_arguments)]
 fn push_resolved_widget_output(
     collector: &mut SceneCollector,
     key: u64,
     mut output: WidgetOutput,
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    icon_motions: &mut crate::icon_motion::IconMotionController,
+    motion_policy: unbound_anim::MotionPolicy,
     scale: f32,
     high_contrast: bool,
 ) {
-    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale, high_contrast);
+    let parent_transform =
+        (collector.active_transform_index() != 0).then(|| collector.active_transform());
+    resolve_widget_output_icons(
+        &mut output,
+        icon_atlas,
+        text_ctx,
+        &mut collector.transforms,
+        Some((key, icon_motions, parent_transform, motion_policy)),
+        scale,
+        high_contrast,
+    );
     collector.push(key, output);
 }
 
@@ -33718,10 +33890,22 @@ fn push_resolved_widget_output_with_owner(
     mut output: WidgetOutput,
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    icon_motions: &mut crate::icon_motion::IconMotionController,
+    motion_policy: unbound_anim::MotionPolicy,
     scale: f32,
     high_contrast: bool,
 ) {
-    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale, high_contrast);
+    let parent_transform =
+        (collector.active_transform_index() != 0).then(|| collector.active_transform());
+    resolve_widget_output_icons(
+        &mut output,
+        icon_atlas,
+        text_ctx,
+        &mut collector.transforms,
+        Some((owner_key, icon_motions, parent_transform, motion_policy)),
+        scale,
+        high_contrast,
+    );
     collector.push_with_owner(span_key, owner_key, output);
 }
 
@@ -44204,7 +44388,16 @@ mod tests {
         let mut light_out =
             color_slot.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
         assert_eq!(light_out.icons.len(), 1);
-        resolve_widget_output_icons(&mut light_out, &mut icon_atlas, &mut text_ctx, 1.0, false);
+        let mut transforms = vec![unbound_gpu::GpuTransform::IDENTITY];
+        resolve_widget_output_icons(
+            &mut light_out,
+            &mut icon_atlas,
+            &mut text_ctx,
+            &mut transforms,
+            None,
+            1.0,
+            false,
+        );
         assert!(
             light_out
                 .primitives
@@ -44215,7 +44408,15 @@ mod tests {
 
         let mut hc_out =
             color_slot.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
-        resolve_widget_output_icons(&mut hc_out, &mut icon_atlas, &mut text_ctx, 1.0, true);
+        resolve_widget_output_icons(
+            &mut hc_out,
+            &mut icon_atlas,
+            &mut text_ctx,
+            &mut transforms,
+            None,
+            1.0,
+            true,
+        );
         assert!(
             hc_out
                 .primitives
@@ -44239,7 +44440,15 @@ mod tests {
         };
         let mut duo_out =
             duotone_slot.emit_laid_out(2, rect, ControlState::default(), &(), &mut text_ctx);
-        resolve_widget_output_icons(&mut duo_out, &mut icon_atlas, &mut text_ctx, 1.0, false);
+        resolve_widget_output_icons(
+            &mut duo_out,
+            &mut icon_atlas,
+            &mut text_ctx,
+            &mut transforms,
+            None,
+            1.0,
+            false,
+        );
         assert!(
             duo_out.primitives.len() >= 2,
             "DuotonePreset sidebar icon must emit multi-layer R8 glyphs"

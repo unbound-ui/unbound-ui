@@ -998,10 +998,13 @@ impl TrayCustomMenuHost {
 
         // 推进独立 `IconAtlas` 帧时钟并解析菜单项前导图标、勾选/单选与子菜单指示器延迟图标流。
         icon_atlas.begin_frame(atlas_clock);
+        let mut tray_transforms = vec![unbound_gpu::GpuTransform::IDENTITY];
         crate::resolve_widget_output_icons(
             &mut output,
             icon_atlas,
             &mut text_ctx,
+            &mut tray_transforms,
+            None,
             scale_factor,
             high_contrast,
         );

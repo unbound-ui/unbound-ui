@@ -120,29 +120,31 @@ pub use unbound_app::{
     ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
     ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode,
-    LaunchOptions, LayoutDirection, LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform,
-    LayoutTransitionAxis, LayoutTransitionConfig, LayoutTransitionKind, LayoutTransitionOptions,
-    LayoutTransitionState, LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY,
-    MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, MotionCategory, MotionPolicy,
-    OFFSCREEN_SLIDE_DISTANCE_DP, OperationSilenceGuard, PathPickerDialogOptions,
-    PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
-    PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
-    ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
-    RovingPolicy, ScopeId, SemanticIntent, SemanticRegion, SemanticRegionSpace,
-    StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode, TextOverflow, Toggled,
-    WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
-    evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
-    path_picker_labels, strip_framework_args,
+    FocusVisualPolicy, FocusVisualState, IconMotionOverride, IconMotionTier, IdleReclaimCallback,
+    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, LayoutEnterHint,
+    LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionConfig,
+    LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
+    LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MAX_ANIMATED_ITEMS,
+    MAX_STAGGER_SECS, MotionCategory, MotionPolicy, OFFSCREEN_SLIDE_DISTANCE_DP,
+    OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
+    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetsHandle,
+    PathPickerOverlayLayer, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
+    ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIconMotion,
+    SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
+    TabNavigationMode, TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
+    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
+    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
+    strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
-    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, FillRule,
-    FluentGlyphSpec, FluentIcon, FluentIconCategory, FontIconFamily, FontIconLayer, FontIconSource,
-    IconAtlas, IconAtlasFormat, IconAtlasSlot, IconAtlasStats, IconAtlasUpload, IconCacheKey,
-    IconImageData, IconLayer, IconLayerColor, IconLayerSource, IconObjectFit, IconRasterMode,
-    IconRenderOptions, IconSource, IconVariant, ImageIconSource, LayeredIconSource, LineCap,
-    LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
+    DuotonePreset, FillRule, FluentGlyphSpec, FluentIcon, FluentIconCategory, FontIconFamily,
+    FontIconLayer, FontIconSource, IconAtlas, IconAtlasFormat, IconAtlasSlot, IconAtlasStats,
+    IconAtlasUpload, IconCacheKey, IconImageData, IconLayer, IconLayerColor, IconLayerSource,
+    IconLayerTransform, IconObjectFit, IconRasterMode, IconRenderOptions, IconSource, IconVariant,
+    ImageIconSource, LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint,
+    RigLayerMotion, RigWaveform, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
     SymbolIconSource, SystemIconKind, SystemIconSource,
 };
 pub use unbound_math::{Rect, RectAnchor, Vec2};
@@ -628,5 +630,35 @@ mod a11y_facade_tests {
         let hidden_desc = super::FloatingSurfaceDesc::row(super::Vec2::new(24.0, 24.0))
             .with_idle_auto_hide(&idle);
         assert!(!hidden_desc.is_visible());
+    }
+
+    #[test]
+    fn facade_reexports_restricted_declarative_icon_motion_api() {
+        let override_default = super::IconMotionOverride::Default;
+        let override_disabled = super::IconMotionOverride::Disabled;
+        let override_preset =
+            super::IconMotionOverride::Preset(super::SemanticIconMotion::ButtonLift);
+        assert_ne!(override_default, override_disabled);
+        assert_ne!(override_preset, override_default);
+        let _tier = super::IconMotionTier::M2;
+        let layer_tx = super::IconLayerTransform::IDENTITY;
+        assert_eq!(layer_tx, super::IconLayerTransform::default());
+        let rig = super::CustomIconRig::new(vec![super::CustomIconRigLayer::new(
+            super::IconLayerSource::Fluent {
+                icon: super::FluentIcon::Settings,
+                variant: super::IconVariant::Regular,
+            },
+            super::IconLayerColor::Foreground,
+            super::RigLayerMotion {
+                waveform: super::RigWaveform::PingPong,
+                pivot: super::Vec2::new(0.5, 0.5),
+                translate_peak: super::Vec2::ZERO,
+                rotation_peak_rad: 0.2,
+                scale_delta_peak: super::Vec2::ZERO,
+                phase_offset: 0.0,
+            },
+        )]);
+        let layered = rig.evaluate(0.5);
+        assert_eq!(layered.layers.len(), 1);
     }
 }

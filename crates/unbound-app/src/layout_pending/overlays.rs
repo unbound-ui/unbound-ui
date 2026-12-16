@@ -62,6 +62,8 @@ impl<A: Application> AppRuntime<A> {
             out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -292,6 +294,8 @@ impl<A: Application> AppRuntime<A> {
                         out,
                         &mut self.icon_atlas,
                         &mut text_ctx,
+                        &mut self.icon_motions,
+                        self.ctx.motion_policy,
                         raster_scale,
                         high_contrast,
                     );
@@ -304,6 +308,8 @@ impl<A: Application> AppRuntime<A> {
                 out,
                 &mut self.icon_atlas,
                 &mut text_ctx,
+                &mut self.icon_motions,
+                self.ctx.motion_policy,
                 raster_scale,
                 high_contrast,
             );
@@ -468,6 +474,8 @@ impl<A: Application> AppRuntime<A> {
                         sub_out,
                         &mut self.icon_atlas,
                         &mut text_ctx,
+                        &mut self.icon_motions,
+                        self.ctx.motion_policy,
                         raster_scale,
                         sub_high_contrast,
                     );
@@ -597,6 +605,8 @@ impl<A: Application> AppRuntime<A> {
             tip_out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -644,6 +654,8 @@ impl<A: Application> AppRuntime<A> {
             out,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.icon_motions,
+            self.ctx.motion_policy,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
@@ -706,6 +718,8 @@ impl<A: Application> AppRuntime<A> {
                     row_out,
                     &mut self.icon_atlas,
                     &mut text_ctx,
+                    &mut self.icon_motions,
+                    self.ctx.motion_policy,
                     raster_scale,
                     self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );

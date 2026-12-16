@@ -7966,3 +7966,34 @@ fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_mot
         LoadingFeedbackPolicy::default()
     );
 }
+
+#[test]
+fn settings_search_icon_motion_keywords_hit_decorative_category() {
+    let reg = SettingsRegistry::with_default_modules();
+    for query in ["图标动效", "悬停微动效", "icon motion"] {
+        let hits = SettingsSearchIndex::search(&reg, query, Locale::ZhCn, 10);
+        assert!(
+            hits.iter()
+                .any(|h| h.item_id == "appearance.animations.decorative"),
+            "query `{query}` should match `appearance.animations.decorative`, got: {:?}",
+            hits.iter().map(|h| &h.item_id).collect::<Vec<_>>()
+        );
+    }
+    let en_hits = SettingsSearchIndex::search(&reg, "icon motion", Locale::EnUs, 10);
+    assert!(
+        en_hits
+            .iter()
+            .any(|h| h.item_id == "appearance.animations.decorative"),
+        "English query `icon motion` should match `appearance.animations.decorative`"
+    );
+    for locale in [
+        Locale::EnUs,
+        Locale::ZhCn,
+        Locale::ZhTw,
+        Locale::JaJp,
+        Locale::KoKr,
+    ] {
+        let strings = SettingsStrings::for_locale(locale);
+        assert!(!strings.motion_cat_decorative_subtitle.is_empty());
+    }
+}

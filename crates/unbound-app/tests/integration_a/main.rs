@@ -19,6 +19,7 @@ mod form_validation;
 mod gesture_session;
 #[cfg(feature = "control-plane")]
 mod headless_launch;
+mod icon_motion_runtime;
 mod modal_resize;
 mod outline_system;
 mod overlay_focus_trap;
