@@ -1034,9 +1034,13 @@ impl<'a> UiCanvas<'a> {
         let mut state = unbound_widgets::ProgressState::new();
         if let Some(value) = desc.value {
             state.jump_to(value);
-        } else if !self.reduced_motion {
+        } else if !self
+            .motion_policy
+            .should_snap_for(crate::MotionCategory::Decorative, false)
+        {
             self.animation_requested = true;
-            let _ = state.tick(self.elapsed_secs as f32, None, true);
+            let _ =
+                state.tick_with_policy(self.elapsed_secs as f32, None, true, self.motion_policy);
         }
         self.widget(unbound_widgets::emit_progress(desc, &state));
     }

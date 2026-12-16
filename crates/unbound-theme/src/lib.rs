@@ -50,8 +50,10 @@ pub use presets::{
 pub use settings_model::{
     BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
     DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+    DEFAULT_LOADING_FEEDBACK_DELAY_MS, DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS,
     DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
-    MAX_ANIMATION_SPEED, MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_RECENT_PICTURES,
+    LoadingFeedbackPolicy, LoadingFeedbackSettings, MAX_ANIMATION_SPEED,
+    MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_LOADING_FEEDBACK_MS, MAX_RECENT_PICTURES,
     MIN_FONT_SCALE, MotionCategorySettings, MotionCategorySettingsMap, MotionSettings,
     ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
     background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,

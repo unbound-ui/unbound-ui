@@ -24,10 +24,11 @@ pub use unbound_settings::{
     DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
     DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
     DEFAULT_SETTINGS_SIDEBAR_WIDTH, DevToolsPolicy, DisplaySettings, FONT_SCALE_PRESETS,
-    FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, LanguageSettings, LocaleOption, LocalizedText,
-    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
-    MONO_FONT_PRESETS, MirrorPresetCategory, MirrorProbeStatus, MirrorRewriteMode,
-    MirrorRoutingMode, MirrorRuleValidationCode, MirrorRuleValidationError,
+    FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, LOADING_DELAY_UI_STEP_MS, LanguageSettings,
+    LoadingFeedbackPolicy, LoadingFeedbackSettings, LocaleOption, LocalizedText,
+    MAX_LOADING_DELAY_UI_MS, MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS,
+    MIN_NETWORK_TIMEOUT_SECS, MONO_FONT_PRESETS, MirrorPresetCategory, MirrorProbeStatus,
+    MirrorRewriteMode, MirrorRoutingMode, MirrorRuleValidationCode, MirrorRuleValidationError,
     MirrorRuleValidationField, MirrorRuleView, MirrorSourcePreset, NARROW_SETTINGS_SIDEBAR_WIDTH,
     NAV_SCROLL_PERSIST_KEY, NETWORK_TIMEOUT_PRESETS, NetworkProfileMode, NetworkSettingsState,
     NoopSettingsHooks, OutlineFocusSettings, PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -52,24 +53,25 @@ pub use unbound_settings::{
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY,
     SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS,
     SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
-    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
-    SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
-    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
-    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
-    SLIDESHOW_INTERVAL_PRESETS, SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS, SettingsActionDecoder,
-    SettingsBadge, SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsKeyOutcome,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
-    SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex,
-    SettingsSearchResultMode, SettingsSidebarSurface, SettingsSidebarZone, SettingsState,
-    SettingsStrings, SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, SidebarEntry,
-    SidebarFooterItem, SidebarProjection, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks,
-    UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
-    apply_event, apply_settings_to_context, backdrop_preference_to_window_backdrop,
-    decode_action_key, encode_action_key, expand_path_template, format_hex_rgb,
-    mirror_rule_key_hash, mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card,
-    render_settings_view, render_theme_preview_card_selector, sanitize_backdrop_strength,
-    sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_SLIDER_LOADING_DELAY_KEY,
+    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+    SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
+    SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+    SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS,
+    SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS, SettingsActionDecoder, SettingsBadge, SettingsEvent,
+    SettingsExtensionSlot, SettingsItemMeta, SettingsKeyOutcome, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsSearchResultMode,
+    SettingsSidebarSurface, SettingsSidebarZone, SettingsState, SettingsStrings,
+    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, SidebarEntry, SidebarFooterItem,
+    SidebarProjection, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, UpdateChannel,
+    UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
+    UpdateSettingsState, UpdateVerificationLevel, apply_event, apply_settings_to_context,
+    backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key,
+    expand_path_template, format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key,
+    parse_hex_rgb, render_settings_preview_card, render_settings_view,
+    render_theme_preview_card_selector, sanitize_backdrop_strength, sanitize_release_notes_groups,
+    sanitize_release_notes_line, sanitize_release_notes_markdown,
     settings_mirror_rule_expander_key, settings_mirror_rule_expander_key_for_id,
     settings_mirror_rule_hosts_input_key, settings_mirror_rule_mode_select_key,
     settings_mirror_rule_mode_select_key_for_id, settings_mirror_rule_name_input_key,
@@ -178,6 +180,8 @@ pub fn apply_settings_to_facade_context(
     )));
     ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
+    ctx.apply_motion_settings(&state.motion);
+    ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
 
     let app_locale = Locale::resolve_tag_or_system(&state.language.locale_tag);
     let system_snapshot = unbound_app::probe_system_date_time_format();
@@ -267,6 +271,60 @@ mod tests {
             BackdropPreference::Acrylic
         );
         assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_settings_to_facade_context_syncs_motion_and_loading_feedback() {
+        use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings, ReducedMotionMode};
+
+        let mut state = SettingsState::default();
+        state.motion.enabled = false;
+        state.motion.reduced_motion = ReducedMotionMode::AlwaysOn;
+        state.prompts_and_behavior.loading_feedback = LoadingFeedbackSettings {
+            delay_ms: 550,
+            min_visible_ms: 260,
+        };
+
+        struct MotionAndLoadingSyncApp {
+            state: SettingsState,
+            synced: bool,
+        }
+        impl UnboundApp for MotionAndLoadingSyncApp {
+            fn title(&self) -> &str {
+                "MotionAndLoadingSync"
+            }
+            fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+                if !self.synced {
+                    self.synced = true;
+                    apply_settings_to_facade_context(&self.state, ctx, true);
+                }
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let adapter = FacadeAppAdapter::new(
+            AppConfig::default(),
+            MotionAndLoadingSyncApp {
+                state,
+                synced: false,
+            },
+        );
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+
+        let expected_loading = LoadingFeedbackPolicy::new(550, 260);
+        assert!(!rt.motion_policy().enabled);
+        assert!(rt.motion_policy().reduced_motion);
+        assert_eq!(rt.loading_feedback_policy(), expected_loading);
+        assert!(!rt.app().ui_context().motion_policy().enabled);
+        assert!(rt.app().ui_context().motion_policy().reduced_motion);
+        assert_eq!(
+            rt.app().ui_context().loading_feedback_policy(),
+            expected_loading
+        );
     }
 
     #[test]

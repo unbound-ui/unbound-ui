@@ -614,7 +614,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let mut progress_state = ProgressState::new();
             if indeterminate {
-                progress_state.tick(value_norm * 1.5, None, true);
+                progress_state.tick_with_policy(
+                    value_norm * 1.5,
+                    None,
+                    true,
+                    MotionPolicy::normal(),
+                );
             } else {
                 progress_state.jump_to(value_norm);
             }

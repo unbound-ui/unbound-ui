@@ -16,6 +16,40 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
 
+/// 计算并塑形树形行标签文本（供常规可见行与折叠快照行共享，消除重复截断与排版逻辑）。
+fn shape_tree_row_label(
+    desc: &unbound_widgets::TreeViewDesc,
+    row: &unbound_widgets::TreeViewRow,
+    raw_label: &str,
+    has_icon: bool,
+    has_trailing_icon: bool,
+    font_size: f32,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+) -> Vec<unbound_text::GlyphQuad> {
+    let label_x = unbound_widgets::tree_row_label_x(desc, row.row.depth, has_icon);
+    let avail_width =
+        unbound_widgets::tree_row_label_max_width(desc, row.row.depth, has_icon, has_trailing_icon);
+    let elided = unbound_widgets::elide_text_with_measure(
+        raw_label,
+        avail_width,
+        unbound_widgets::ElideMode::End,
+        |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
+    );
+    let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
+    if avail_width > 0.0 && !elided.display.is_empty() {
+        text_ctx.shape_line(
+            &elided.display,
+            label_rect,
+            font_size,
+            400,
+            unbound_widgets::AlignX::Left,
+            unbound_widgets::AlignY::Middle,
+        )
+    } else {
+        Vec::new()
+    }
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 发射虚拟树形视图及其可见行与内置滚动条。
     #[inline(never)]
@@ -29,6 +63,8 @@ impl<A: Application> AppRuntime<A> {
             content_height,
             hovered_row,
             rows,
+            collapsing_rows,
+            skeleton_rows,
         } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
@@ -161,32 +197,15 @@ impl<A: Application> AppRuntime<A> {
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("Node {}", row.row.id));
-            let label_x = unbound_widgets::tree_row_label_x(&desc, row.row.depth, has_icon);
-            let avail_width = unbound_widgets::tree_row_label_max_width(
+            let label = shape_tree_row_label(
                 &desc,
-                row.row.depth,
+                &row,
+                &raw_label,
                 has_icon,
                 snap.options.trailing_icon.is_some(),
+                font_size,
+                &mut text_ctx,
             );
-            let elided = unbound_widgets::elide_text_with_measure(
-                &raw_label,
-                avail_width,
-                unbound_widgets::ElideMode::End,
-                |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
-            );
-            let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
-            let label = if avail_width > 0.0 && !elided.display.is_empty() {
-                text_ctx.shape_line(
-                    &elided.display,
-                    label_rect,
-                    font_size,
-                    400,
-                    unbound_widgets::AlignX::Left,
-                    unbound_widgets::AlignY::Middle,
-                )
-            } else {
-                Vec::new()
-            };
             let toggle_key = unbound_widgets::tree_toggle_node(row.row.id);
             // 单行悬停与按压态：将展开箭头子热区 `tree_toggle_node(row.row.id)` 归属到所属行，
             // 避免鼠标移入展开箭头时整行高亮闪烁消失，同时兼容业务层手动设置的 `hovered_row`。
@@ -213,13 +232,22 @@ impl<A: Application> AppRuntime<A> {
                 disabled: state.disabled,
                 selected: snap.selected,
             };
+            let row_clip = snap.clip_content_y_range.map(|(min_y, max_y)| {
+                Rect::new(
+                    desc.rect.origin.x,
+                    desc.rect.origin.y + min_y - effective_scroll_y,
+                    desc.rect.size.x,
+                    (max_y - min_y).max(0.0),
+                )
+            });
             let mut row_out = unbound_widgets::emit_tree_row_with_options(
                 &desc,
                 &row,
                 resolved_icon,
                 snap.options
                     .clone()
-                    .with_context_target(snap.context_target),
+                    .with_context_target(snap.context_target)
+                    .with_clip_rect(row_clip),
                 snap.selected,
                 row_state,
                 &label,
@@ -286,6 +314,94 @@ impl<A: Application> AppRuntime<A> {
             tree_scope_origin,
             &mut self.collector,
         );
+
+        // 发射折叠过渡期的视口封顶快照行（非交互纯视觉收敛）。
+        for snap in collapsing_rows {
+            let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
+            let row_rect = Rect::new(desc.rect.origin.x, row_y, desc.rect.size.x, desc.row_height);
+            if row_rect.max().y < desc.rect.origin.y || row_rect.origin.y > desc.rect.max().y {
+                continue;
+            }
+            let row = unbound_widgets::TreeViewRow {
+                row: snap.row,
+                item: 0,
+                rect: row_rect,
+            };
+            let resolved_icon = resolve_widget_icon(&self.asset_hub, snap.icon.clone());
+            let has_icon = !matches!(resolved_icon, unbound_widgets::TreeRowIcon::None);
+            let raw_label = snap
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("Node {}", row.row.id));
+            let label = shape_tree_row_label(
+                &desc,
+                &row,
+                &raw_label,
+                has_icon,
+                snap.options.trailing_icon.is_some(),
+                font_size,
+                &mut text_ctx,
+            );
+            let clip_rect = Rect::new(
+                desc.rect.origin.x,
+                desc.rect.origin.y + snap.clip_content_y_range.0 - effective_scroll_y,
+                desc.rect.size.x,
+                (snap.clip_content_y_range.1 - snap.clip_content_y_range.0).max(0.0),
+            );
+            let mut row_out = unbound_widgets::emit_tree_row_with_options(
+                &desc,
+                &row,
+                resolved_icon,
+                snap.options.clone().with_clip_rect(Some(clip_rect)),
+                false,
+                ControlState::default(),
+                &label,
+                tokens,
+            );
+            row_out.hit = None;
+            row_out.sub_hits.clear();
+            row_out.a11y = None;
+            push_resolved_widget_output(
+                &mut self.collector,
+                row.row.id ^ 0x5452_4545_0003,
+                row_out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
+        }
+
+        // 发射慢加载节点虚拟注入的 3 行等高骨架行（复用全局同相 shimmer_phase 与三层正交 MotionPolicy）。
+        let motion_policy = self.ctx.motion_policy;
+        let shared_shimmer = Some(self.shimmer_phase);
+        for sk in skeleton_rows {
+            let row_y = desc.rect.origin.y + sk.y_offset - effective_scroll_y;
+            let row_rect = Rect::new(desc.rect.origin.x, row_y, desc.rect.size.x, desc.row_height);
+            if row_rect.max().y < desc.rect.origin.y || row_rect.origin.y > desc.rect.max().y {
+                continue;
+            }
+            let sk_out = unbound_widgets::emit_tree_skeleton_row(
+                &desc,
+                row_rect,
+                sk.depth,
+                sk.width_ratio,
+                sk.opacity,
+                shared_shimmer,
+                &sk.skeleton_state,
+                motion_policy,
+            );
+            let sk_key = sk.parent_id ^ (0x5452_4545_1000u64 + sk.index as u64);
+            push_resolved_widget_output(
+                &mut self.collector,
+                sk_key,
+                sk_out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
+        }
         self.collector.pop_clip();
 
         // 内容高度超过视口时注册滚轮区域并复用持久化 `ScrollState` 按需显隐右侧细滚动条。

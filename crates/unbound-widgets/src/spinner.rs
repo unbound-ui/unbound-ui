@@ -379,11 +379,11 @@ mod tests {
         let mut state = desc.initial_state();
         assert_eq!(state.phase(), 0.0);
 
-        let probe = desc.tick(&mut state, 0.0, MotionPolicy::default());
+        let probe = desc.tick(&mut state, 0.0, MotionPolicy::normal());
         assert!(probe.keep_animating);
         assert!(!probe.repaint);
 
-        let step = desc.tick(&mut state, 0.3, MotionPolicy::default());
+        let step = desc.tick(&mut state, 0.3, MotionPolicy::normal());
         assert!(step.repaint);
         assert!(!step.relayout);
         assert!(step.keep_animating);
@@ -405,7 +405,7 @@ mod tests {
         assert!((desc.phase - 0.25).abs() < 1e-6);
 
         let mut state = desc.initial_state();
-        let outcome = desc.tick(&mut state, 0.2, MotionPolicy::default());
+        let outcome = desc.tick(&mut state, 0.2, MotionPolicy::normal());
         assert_eq!(outcome, WidgetTickOutcome::IDLE);
         assert_eq!(state.phase(), 0.0);
     }

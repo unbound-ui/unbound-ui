@@ -1804,3 +1804,17 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **统一日期时间格式器与已解析格式（`DateTimeFormatter` / `ResolvedDateTimeFormat`）**：
 结合 `DateTimeFormatSettings`、当前应用 `Locale` 与 `SystemDateTimeFormat` 解析出的生效格式状态及其零依赖统一格式器，穷尽覆盖 `Locale` 全部 7 个变体的月名、星期名、AM/PM 本地化文案与 `SecondsOverride` 场景级秒数覆写；`ResolvedDateTimeFormat` 预计算确定性 64 位 FNV-1a 指纹并经 `ViewContext::date_time_format_fingerprint` 纳入 `MemoContextStamp`，在设置变更或系统区域热刷新时于下一帧 O(1) 自动击穿 `ViewBuilder::memo` 缓存，同时联动内置日期时间控件、更新器时间戳与运行时本地时区格式化门面。
 *避免使用*：在各控件与业务页面重复引入外部时间库或手工维护 memo 版本号、破坏 `NaiveDate::to_iso()` 稳定序列化契约
+
+## 强制显式动效分层、全局加载延迟与 TreeView 过渡（ADR-0024 / ADR-0115 / ADR-0123 / Spec #1885）
+
+**编译期显式动效边界（Compile-Time Explicit Motion Boundary）**：
+通过移除 `MotionPolicy: Default`、移除无分类策略方法、将 `Spring::step` / `Spring2::step` 收窄为 `pub(crate)` 并清理隐式回退 `MotionPolicy::normal()` 的控件/主题步进包装，在 Rust 类型系统层面强制所有动效调用显式声明 `MotionCategory` 与 `MotionPolicy`（零兼容层），彻底杜绝绕过五分类治理与减弱动效契约的隐式逃生口。
+*避免使用*：为向后兼容保留隐式 `MotionPolicy::normal()` 包装函数，或绕过 `step_with_category` 直接手写裸弹簧积分
+
+**全局加载延迟策略（`LoadingFeedbackSettings` / `LoadingFeedbackPolicy`）**：
+由 `unbound-theme::LoadingFeedbackPolicy`（`Copy` 纯值，`delay_ms` / `min_visible_ms` 钳制于 `0..=2000ms`，默认 `250ms` / `200ms`）、`unbound-theme::LoadingFeedbackSettings`（持久化配置）与 `AppContext::apply_loading_feedback_settings` 构成的框架级单一加载延迟闭环；设置中心「提示与行为（`PromptsAndBehavior`）」仅暴露 1 个用户可见的「加载延迟（`0..=1000ms`，步长 `50ms`）」滑块，内部统一驱动 `LoadingGateConfig::from_policy` 与内置控件的延迟占位行为。
+*避免使用*：在业务页散落硬编码 `250ms` 延迟常量，或在设置页同时暴露 `min_visible_ms` 等内部防闪烁参数
+
+**稀疏子树过渡与原生延迟骨架行（Sparse `SubtreeTransition` & Virtual Tree Skeleton Rows）**：
+`TreeViewState` 仅针对活跃展开/折叠父节点维护稀疏 `subtree_transitions`（`ExpanderExpand` 180ms + `OverlayEnter` 120ms / `PanelCollapse` 160ms，按 `capped_height` 与 `<= visible_capacity + 2` 视口快照预算截断，支持中途比例折返与 `Movement`/`SurfaceFade`/`Decorative` 三层正交降级）以及稀疏节点级 `loading_gates`（在 `expanded && !is_loaded && is_loading` 越过全局 `delay_ms` 后虚拟投影 3 条等高 `emit_tree_skeleton_row` 骨架行，绝不污染 `order`，配合 `step_tree_view_animations_dirty` 与 `next_discrete_wake_ms()` 守卫 0-FPS 静默期与零等待折叠取消）。
+*避免使用*：为整棵虚拟树预分配每行动画对象、对大子树施加逐行交错延迟、或把骨架占位写进真实节点列表 `order`

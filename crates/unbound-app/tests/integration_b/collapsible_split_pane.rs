@@ -18,7 +18,7 @@ use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, CollapsiblePaneMode, CollapsiblePaneOptions,
     DirtyFlags, EventOutcome, ViewBuilder, collapsible_side_pane_inner_key,
     collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
-    collapsible_split_second_key, collapsible_split_spacer_key, step_tree_view_chevron_dirty,
+    collapsible_split_second_key, collapsible_split_spacer_key, step_tree_view_animations_dirty,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -442,7 +442,7 @@ fn collapsible_split_pane_reduced_motion_and_movement_disabled_snap_immediately(
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 
     // 仅关闭 Movement 分类同样 0ms 瞬切。
-    let no_movement = MotionPolicy::default().with_category(
+    let no_movement = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         unbound_anim::CategoryMotionPolicy::new(false, 1.0),
     );
@@ -651,7 +651,8 @@ impl Application for TreeChevronApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         if let AppEvent::Tick { dt } = event {
-            let dirty = step_tree_view_chevron_dirty(state.tree.get_mut(), dt, ctx.motion_policy());
+            let dirty =
+                step_tree_view_animations_dirty(state.tree.get_mut(), dt, ctx.motion_policy());
             state.last_tick_dirty = dirty;
             return EventOutcome::new(dirty);
         }
@@ -716,5 +717,72 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     assert!((rt.state().tree.borrow().chevron_angle_deg(1) - 0.0).abs() < 1e-4);
 
     let _ = step_frame(&mut rt, 1.0 / 60.0);
+    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+}
+
+#[test]
+fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
+    use unbound_app::LoadingFeedbackPolicy;
+
+    let mut rt = AppRuntime::new(TreeChevronApp, Vec2::new(400.0, 400.0));
+    rt.set_loading_feedback_policy(LoadingFeedbackPolicy::new(400, 200));
+    rt.frame(0.0);
+
+    // 确认 TreeViewState 自动继承运行时全局 LoadingFeedbackPolicy。
+    assert_eq!(
+        rt.state().tree.borrow().loading_feedback_policy(),
+        LoadingFeedbackPolicy::new(400, 200)
+    );
+
+    // 展开未加载且正在异步加载的节点 1：进入 PendingDelay，400ms 内保持 0-FPS 离散唤醒。
+    let loading_roots = vec![
+        TreeRow::new(1, 0, true)
+            .with_loaded(false)
+            .with_loading(true),
+        TreeRow::new(4, 0, false),
+    ];
+    {
+        let tree = rt.state_mut().tree.get_mut();
+        tree.rebuild(&loading_roots, |_| Vec::new());
+        assert!(tree.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        tree.snap_chevron_animations();
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(rt.state().tree.borrow().next_discrete_wake_ms(), Some(400));
+    assert!(!rt.has_active_animations());
+    assert!(rt.next_wake_in().is_some());
+
+    // 推进 100ms（仍在 PendingDelay 内）：不触发无谓重绘。
+    step_frame(&mut rt, 0.10);
+    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+    assert_eq!(rt.state().tree.borrow().next_discrete_wake_ms(), Some(300));
+
+    // 推进至 400ms 跨过延迟阈值：显现 3 行骨架并返回 DirtyFlags::PAINT。
+    step_frame(&mut rt, 0.30);
+    assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
+    let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 300.0, 400.0));
+    assert_eq!(
+        rt.state().tree.borrow().active_skeleton_rows(&desc).len(),
+        3
+    );
+
+    // 加载中折叠节点 1：立即销毁门控并零等待取消占位。
+    assert!(
+        rt.state_mut()
+            .tree
+            .get_mut()
+            .set_expanded(1, false, &loading_roots, |_| Vec::new())
+    );
+    rt.state_mut().tree.get_mut().snap_all_animations();
+    assert_eq!(rt.state().tree.borrow().active_loading_gate_count(), 0);
+    assert!(
+        rt.state()
+            .tree
+            .borrow()
+            .active_skeleton_rows(&desc)
+            .is_empty()
+    );
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }

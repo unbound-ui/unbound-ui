@@ -86,7 +86,7 @@ pub use collapsible_split_pane::{
     collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
     collapsible_split_second_key, collapsible_split_spacer_key,
     compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
-    step_tree_view_chevron_dirty,
+    step_tree_view_animations_dirty,
 };
 pub use unbound_anim::{
     CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, MotionCategory,
@@ -254,6 +254,7 @@ pub use state_store::{
 };
 pub use unbound_anim::MotionPolicy;
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
+pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{
     DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
@@ -2353,6 +2354,8 @@ pub struct AppContext {
     pub follow_system_accent: bool,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
+    /// 全局加载占位防闪烁策略（默认 `250ms` 延迟 + `200ms` 最短停留，支持宿主与无头测试覆写）。
+    pub loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
     /// 框架级主题过渡配置（默认 240ms ease-out，设为 `0` 关闭过渡）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒，由运行器逐帧同步，供自绘后景叠化继承）。
@@ -2660,6 +2663,7 @@ impl AppContext {
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
             ),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             theme_transition: unbound_theme::ThemeTransitionConfig::default(),
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
@@ -3836,6 +3840,25 @@ impl AppContext {
             policy.speed_scale,
             policy.categories,
         );
+    }
+
+    /// 返回当前统一治理的全局 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> unbound_theme::LoadingFeedbackPolicy {
+        self.loading_feedback_policy
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并注入 [`Self::loading_feedback_policy`]（单一注入闭环）。
+    pub fn apply_loading_feedback_settings(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        self.loading_feedback_policy = settings.resolve_policy();
+    }
+
+    /// 覆写全局 [`unbound_theme::LoadingFeedbackPolicy`]（自动钳制至 `0..=2000ms`）。
+    pub fn set_loading_feedback_policy(&mut self, policy: unbound_theme::LoadingFeedbackPolicy) {
+        self.loading_feedback_policy = policy.normalized();
     }
 
     /// 返回当前是否开启减弱动画。
@@ -5462,6 +5485,8 @@ pub struct ViewContext {
     pub theme: ThemeKind,
     /// 全局动效治理策略（与 [`AppContext::motion_policy`] 同步）。
     pub motion_policy: unbound_anim::MotionPolicy,
+    /// 全局加载占位防闪烁策略（与 [`AppContext::loading_feedback_policy`] 同步）。
+    pub loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
     /// 框架级主题过渡配置（与 [`AppContext::theme_transition`] 同步）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒），供自绘后景叠化继承。
@@ -5623,6 +5648,44 @@ pub struct TreeViewRowSnapshot {
     divider_before: bool,
     /// 节点级扩展展示选项（右侧尾缀图标与展开箭头显隐覆盖）。
     options: unbound_widgets::TreeRowOptions,
+    /// 可选内容空间纵向裁剪区间 `(min_y, max_y)`（子树展开过渡期生效）。
+    clip_content_y_range: Option<(f32, f32)>,
+}
+
+/// 虚拟树形视图折叠过渡期的快照行渲染数据。
+#[derive(Clone, Debug)]
+pub struct TreeViewCollapsingRowSnapshot {
+    /// 快照内的行元数据。
+    row: unbound_world::TreeRow,
+    /// 该行在内容空间中的纵向起始偏移。
+    y_offset: f32,
+    /// 内容空间下的裁剪纵向区间 `(min_y, max_y)`。
+    clip_content_y_range: (f32, f32),
+    /// 行前置图标槽配置。
+    icon: unbound_widgets::TreeRowIcon,
+    /// 可选节点显示标签。
+    label: Option<String>,
+    /// 节点级扩展展示选项。
+    options: unbound_widgets::TreeRowOptions,
+}
+
+/// 虚拟树形视图慢加载节点注入的单行等高骨架渲染快照。
+#[derive(Clone, Copy, Debug)]
+pub struct TreeViewSkeletonRowSnapshot {
+    /// 所属慢加载父节点出现键。
+    parent_id: u64,
+    /// 骨架行序号（`0..3`）。
+    index: usize,
+    /// 骨架行缩进深度（`parent.depth + 1`）。
+    depth: u16,
+    /// 该骨架行在内容空间中的纵向起始偏移。
+    y_offset: f32,
+    /// 标签占位块宽度占比（`0.62 / 0.46 / 0.54`）。
+    width_ratio: f32,
+    /// 骨架行不透明度（`Visible` 为 `1.0`，`Revealing` 交叉淡变期间 `1.0 -> 0.0`）。
+    opacity: f32,
+    /// 内部骨架扫光动画状态快照。
+    skeleton_state: unbound_widgets::SkeletonState,
 }
 
 /// 树形视图滚轮同步水位记录。
@@ -6536,6 +6599,10 @@ pub struct TreeViewSpec {
     pub hovered_row: Option<u64>,
     /// 本帧可见行快照列表（发射阶段将基于最终布局矩形重算每行世界坐标）。
     pub rows: Vec<TreeViewRowSnapshot>,
+    /// 折叠过渡期间的视口封顶快照行（静息态为空，零堆分配）。
+    pub collapsing_rows: Vec<TreeViewCollapsingRowSnapshot>,
+    /// 慢加载节点虚拟注入的 3 行等高骨架快照（静息态为空，零堆分配）。
+    pub skeleton_rows: Vec<TreeViewSkeletonRowSnapshot>,
 }
 
 /// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
@@ -10901,6 +10968,18 @@ impl<'a> ViewBuilder<'a> {
                 }
             }
         }
+        state.sync_inherited_policies(self.ctx.motion_policy, self.ctx.loading_feedback_policy);
+        let needs_continuous = state.has_active_animations(self.ctx.motion_policy);
+        let next_wake_ms = state.next_discrete_wake_ms();
+        if needs_continuous || next_wake_ms.is_some() {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if needs_continuous {
+                anims.has_continuous = true;
+            }
+            if let Some(ms) = next_wake_ms {
+                anims.record_discrete_wake_ms(ms);
+            }
+        }
         let scroll_y = state.scroll_offset();
         let content_height = state.content_height_with_row_height(desc.row_height);
         let hovered_row = state.hovered_row();
@@ -10909,17 +10988,52 @@ impl<'a> ViewBuilder<'a> {
             .into_iter()
             .map(|row| {
                 let id = row.row.id;
+                let effect = state.row_render_effect(&query_desc, row.item);
+                let mut options = state.row_options(id);
+                options.opacity = (options.opacity * effect.opacity).clamp(0.0, 1.0);
                 TreeViewRowSnapshot {
                     row: row.row,
                     item: row.item,
-                    y_offset: state.item_y_with_row_height(row.item, desc.row_height),
+                    y_offset: state.item_y_with_row_height(row.item, desc.row_height)
+                        + effect.y_offset,
                     selected: state.selected.contains(&id),
                     context_target: state.context_target() == Some(id),
                     icon: state.row_icon(id),
                     label: state.row_label(id).map(str::to_owned),
                     divider_before: state.has_row_divider_before(id),
-                    options: state.row_options(id),
+                    options,
+                    clip_content_y_range: effect.clip_content_y_range,
                 }
+            })
+            .collect();
+        let collapsing_rows = state
+            .active_collapsing_rows(&query_desc)
+            .into_iter()
+            .map(|c| {
+                let id = c.row.id;
+                let mut options = state.row_options(id);
+                options.opacity = (options.opacity * c.opacity).clamp(0.0, 1.0);
+                TreeViewCollapsingRowSnapshot {
+                    row: c.row,
+                    y_offset: c.content_y,
+                    clip_content_y_range: c.clip_content_y_range,
+                    icon: state.row_icon(id),
+                    label: state.row_label(id).map(str::to_owned),
+                    options,
+                }
+            })
+            .collect();
+        let skeleton_rows = state
+            .active_skeleton_rows(&query_desc)
+            .into_iter()
+            .map(|sk| TreeViewSkeletonRowSnapshot {
+                parent_id: sk.parent_id,
+                index: sk.index,
+                depth: sk.depth,
+                y_offset: sk.content_y,
+                width_ratio: sk.width_ratio,
+                opacity: sk.opacity,
+                skeleton_state: sk.skeleton_state,
             })
             .collect();
         let mut node_desc = RawNodeDesc::container();
@@ -10942,6 +11056,8 @@ impl<'a> ViewBuilder<'a> {
                 content_height,
                 hovered_row,
                 rows,
+                collapsing_rows,
+                skeleton_rows,
             })),
         )
     }
@@ -13056,7 +13172,12 @@ impl<'a> ViewBuilder<'a> {
                 .unwrap_or_else(|| {
                     ContentTransitionHostState::new(desc.active_page_id, desc.default_mount_policy)
                 });
-            let result = host_state.sync(&desc, policy, &mut store);
+            let result = host_state.sync_with_loading_policy(
+                &desc,
+                policy,
+                self.ctx.loading_feedback_policy,
+                &mut store,
+            );
             let mut gates = FxHashMap::default();
             for &scope_id in &result.mount_outcome.render_scopes {
                 if let Some(gate) = host_state.loading_gate(scope_id) {
@@ -13321,6 +13442,26 @@ impl<'a> ViewBuilder<'a> {
                 );
             },
         )
+    }
+
+    /// 声明默认继承 `ctx.loading_feedback_policy()` 的独立加载作用域。
+    ///
+    /// 当 `preset` 为 `Some(preset)` 时展示结构化骨架屏，为 `None` 时展示解析矢量 `Spinner`；
+    /// 延迟显现阈值与最短停留时长自动跟随运行时全局加载反馈策略。
+    #[track_caller]
+    pub fn loading_scope_default(
+        &mut self,
+        key: impl KeyDiscriminator,
+        loading: bool,
+        preset: Option<unbound_widgets::SkeletonPreset>,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let default_policy = self.ctx.loading_feedback_policy;
+        let tier_policy = match preset {
+            Some(p) => unbound_widgets::LoadingTierPolicy::from_policy_skeleton(default_policy, p),
+            None => unbound_widgets::LoadingTierPolicy::from_policy_spinner(default_policy),
+        };
+        self.loading_scope(key, loading, tier_policy, content)
     }
 
     /// 声明独立容器/组件级分级加载作用域（脱离 `ContentTransitionHost` 独立使用 `LoadingTierPolicy` 与内置骨架）。
@@ -20652,6 +20793,7 @@ impl<A: Application> AppRuntime<A> {
             viewport: safe_vp,
             theme: self.ctx.theme,
             motion_policy: self.ctx.motion_policy,
+            loading_feedback_policy: self.ctx.loading_feedback_policy,
             theme_transition: self.ctx.theme_transition,
             theme_transition_remaining_secs: 0.0,
             hovered: None,
@@ -21282,6 +21424,30 @@ impl<A: Application> AppRuntime<A> {
         let mut policy = self.ctx.motion_policy;
         policy.reduced_motion = reduced_motion;
         self.set_motion_policy(policy);
+    }
+
+    /// 返回运行时当前生效的全局 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> unbound_theme::LoadingFeedbackPolicy {
+        self.ctx.loading_feedback_policy
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并更新运行时全局加载延迟策略。
+    pub fn apply_loading_feedback_settings(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        self.set_loading_feedback_policy(settings.resolve_policy());
+    }
+
+    /// 覆写运行时全局 [`unbound_theme::LoadingFeedbackPolicy`] 并在变化时标记场景重建。
+    pub fn set_loading_feedback_policy(&mut self, policy: unbound_theme::LoadingFeedbackPolicy) {
+        let normalized = policy.normalized();
+        if self.ctx.loading_feedback_policy != normalized {
+            self.ctx.loading_feedback_policy = normalized;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+        }
     }
 
     /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
@@ -25662,6 +25828,7 @@ impl<A: Application> AppRuntime<A> {
                 viewport: self.ctx.viewport,
                 theme: self.ctx.theme,
                 motion_policy: self.ctx.motion_policy,
+                loading_feedback_policy: self.ctx.loading_feedback_policy,
                 theme_transition: self.ctx.theme_transition,
                 theme_transition_remaining_secs: self.ctx.theme_transition_remaining_secs,
                 hovered: self.router.hover(),

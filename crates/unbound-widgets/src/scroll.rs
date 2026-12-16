@@ -1982,14 +1982,6 @@ impl ScrollState {
 
     /// 推进滚动条淡出动画。
     ///
-    /// 当指针位于视图上方、正在拖拽或弹簧仍在运动时，滚动条保持完全不透明。
-    /// 之后保持 [`SCROLLBAR_HOLD`] 时长并在 [`SCROLLBAR_FADE`] 内淡出。
-    ///
-    /// 返回不透明度是否发生变化。
-    pub fn tick_scrollbar(&mut self, dt: f32, hovering: bool) -> bool {
-        self.tick_scrollbar_with_policy(dt, hovering, MotionPolicy::normal())
-    }
-
     /// 在给定 [`MotionPolicy`] 下推进滚动条淡出动画（按 `MotionCategory::Scrolling` 控制不透明度淡出）。
     pub fn tick_scrollbar_with_policy(
         &mut self,
@@ -2013,14 +2005,6 @@ impl ScrollState {
             }
         }
         (self.bar_opacity - before).abs() > f32::EPSILON
-    }
-
-    /// 推进弹簧物理步进。仍在运动时返回 `true`。
-    ///
-    /// 每步都会夹紧视觉偏移：猛烈甩动时弹簧可能过冲一两像素，
-    /// 而内容绝不应在首行上方露出一道空隙。
-    pub fn step(&mut self, desc: &ScrollViewDesc, dt: f32) -> bool {
-        self.step_with_policy(desc, dt, MotionPolicy::normal())
     }
 
     /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Scrolling` 推进弹簧物理步进；仍在运动时返回 `true`。
@@ -2725,22 +2709,6 @@ impl SmoothWheelHandler {
             || self.velocity.abs() >= DEFAULT_SMOOTH_WHEEL_EPSILON
     }
 
-    /// 推进单帧阻尼弹簧步进（返回是否仍在运动）。
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.tick_with_config(dt, SmoothWheelConfig::default())
-    }
-
-    /// 推进单帧步进并尊重 `reduced_motion`（为 `true` 时直接吸附至目标并返回 `false`）。
-    pub fn tick_with_motion(&mut self, dt: f32, reduced_motion: bool) -> bool {
-        self.tick_with_config(
-            dt,
-            SmoothWheelConfig {
-                reduced_motion,
-                ..SmoothWheelConfig::default()
-            },
-        )
-    }
-
     /// 按 [`MotionPolicy`] 的 `Scrolling` 分类推进单帧步进。
     pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         self.tick_with_config(dt, SmoothWheelConfig::default().with_motion_policy(policy))
@@ -3428,13 +3396,14 @@ mod tests {
         let desc = desc();
         let mut state = ScrollState::new();
         state.scroll_by(&desc, Vec2::new(0.0, 120.0));
-        state.step(&desc, 1.0 / 60.0);
+        let policy = MotionPolicy::normal();
+        state.step_with_policy(&desc, 1.0 / 60.0, policy);
         assert!(state.offset().y > 0.0);
 
         state.scroll_by(&desc, Vec2::new(0.0, 1_000_000.0));
         assert_eq!(state.target().y, 2700.0);
         for _ in 0..240 {
-            if !state.step(&desc, 1.0 / 60.0) {
+            if !state.step_with_policy(&desc, 1.0 / 60.0, policy) {
                 break;
             }
         }
@@ -3446,7 +3415,7 @@ mod tests {
 
         state.scroll_by(&desc, Vec2::new(0.0, -1_000_000.0));
         for _ in 0..240 {
-            if !state.step(&desc, 1.0 / 60.0) {
+            if !state.step_with_policy(&desc, 1.0 / 60.0, policy) {
                 break;
             }
         }
@@ -3458,7 +3427,7 @@ mod tests {
         let desc = ScrollViewDesc::new(Rect::new(0.0, 0.0, 400.0, 300.0), Vec2::new(800.0, 3000.0));
         let mut state = ScrollState::new();
         state.scroll_by(&desc, Vec2::new(200.0, 100.0));
-        state.step(&desc, 1.0 / 60.0);
+        state.step_with_policy(&desc, 1.0 / 60.0, MotionPolicy::normal());
         assert_eq!(state.offset().x, 0.0);
         assert!(state.offset().y > 0.0);
     }
@@ -3534,15 +3503,15 @@ mod tests {
         assert_eq!(state.scrollbar_opacity(), 1.0);
 
         // 弹簧仍在运动，因此滚动条保持可见。
-        state.tick_scrollbar(0.016, false);
+        state.tick_scrollbar_with_policy(0.016, false, MotionPolicy::normal());
         assert_eq!(state.scrollbar_opacity(), 1.0);
 
         // 立即跳转稳定，随后保持一秒。
         state.jump_to(&desc, Vec2::new(0.0, 120.0));
         assert_eq!(state.scrollbar_opacity(), 1.0);
-        state.tick_scrollbar(SCROLLBAR_HOLD + 0.01, false);
+        state.tick_scrollbar_with_policy(SCROLLBAR_HOLD + 0.01, false, MotionPolicy::normal());
         assert!(state.scrollbar_opacity() < 1.0);
-        state.tick_scrollbar(SCROLLBAR_FADE, false);
+        state.tick_scrollbar_with_policy(SCROLLBAR_FADE, false, MotionPolicy::normal());
         assert_eq!(state.scrollbar_opacity(), 0.0);
     }
 
@@ -3550,7 +3519,7 @@ mod tests {
     fn hovering_reveals_the_scrollbar_without_scrolling() {
         let mut state = ScrollState::new();
         assert_eq!(state.scrollbar_opacity(), 0.0);
-        assert!(state.tick_scrollbar(0.016, true));
+        assert!(state.tick_scrollbar_with_policy(0.016, true, MotionPolicy::normal()));
         assert_eq!(state.scrollbar_opacity(), 1.0);
     }
 
@@ -3991,7 +3960,7 @@ mod tests {
         single.push_wheel_delta_with_motion(240.0, 0.0, 1000.0, true);
         assert_eq!(single.current, 240.0);
         assert_eq!(single.velocity, 0.0);
-        assert!(!single.tick_with_motion(1.0 / 60.0, true));
+        assert!(!single.tick_with_policy(1.0 / 60.0, MotionPolicy::reduced()));
 
         let mut dual = SmoothWheel2D::with_config(Vec2::ZERO, SmoothWheelConfig::reduced_motion());
         dual.push_wheel_delta(Vec2::new(150.0, 280.0), Vec2::ZERO, Vec2::new(500.0, 500.0));
@@ -4094,7 +4063,7 @@ mod tests {
         let mut h = SmoothWheelHandler::new(0.0);
         h.target = 500.0;
         for _ in 0..40 {
-            let _ = h.tick(0.05);
+            let _ = h.tick_with_policy(0.05, MotionPolicy::normal());
             assert!(h.current.is_finite() && h.velocity.is_finite());
             assert!(
                 h.current >= -1e-3 && h.current <= 500.5,

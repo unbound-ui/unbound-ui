@@ -167,8 +167,8 @@ pub struct ContentTransitionHostDesc {
     pub default_mount_policy: MountPolicy,
     /// 宿主级加载状态标志（与当前激活页的 `page.loading` 取逻辑或）。
     pub loading: bool,
-    /// 宿主级默认加载门控配置（默认 250ms 延迟显现 + 200ms 最短停留）。
-    pub loading_config: LoadingGateConfig,
+    /// 可选宿主级加载门控配置覆写；为 `None` 时自动继承运行时 `AppContext::loading_feedback_policy()`。
+    pub loading_config: Option<LoadingGateConfig>,
     /// 宿主级默认分级加载策略（可选；与既有 `loading_config` / `loading_placeholder` 完全兼容）。
     pub loading_tier_policy: Option<LoadingTierPolicy>,
     /// 宿主级默认骨架屏预设；为 `None` 时自动回退为解析矢量 `Spinner`。
@@ -191,7 +191,7 @@ impl ContentTransitionHostDesc {
             transition_override: None,
             default_mount_policy: MountPolicy::default(),
             loading: false,
-            loading_config: LoadingGateConfig::default(),
+            loading_config: None,
             loading_tier_policy: None,
             loading_placeholder: None,
             loading_label: "Loading".to_owned(),
@@ -266,17 +266,17 @@ impl ContentTransitionHostDesc {
         self
     }
 
-    /// 设置宿主级默认防闪烁加载门控配置。
+    /// 显式覆写宿主级防闪烁加载门控配置（优先于运行时全局加载延迟策略）。
     #[must_use]
     pub const fn with_loading_config(mut self, config: LoadingGateConfig) -> Self {
-        self.loading_config = config;
+        self.loading_config = Some(config);
         self
     }
 
-    /// 设置宿主级默认分级加载策略（支持 T1 → T2 分级升级，同步自动推导门控配置）。
+    /// 显式覆写宿主级分级加载策略（支持 T1 → T2 分级升级，同步自动推导门控配置）。
     #[must_use]
     pub fn with_loading_tier_policy(mut self, policy: LoadingTierPolicy) -> Self {
-        self.loading_config = policy.gate_config();
+        self.loading_config = Some(policy.gate_config());
         self.loading_tier_policy = Some(policy);
         self
     }
@@ -335,16 +335,37 @@ impl ContentTransitionHostDesc {
             .or(self.loading_tier_policy.as_ref())
     }
 
-    /// 解析指定页面生效的加载门控配置（显式 `loading_config` 优先，其次分级策略推导配置，最后回退宿主默认）。
+    /// 解析指定页面生效的加载门控配置（页面显式覆写 → 宿主显式覆写 → 运行时全局 [`unbound_theme::LoadingFeedbackPolicy`]）。
     #[must_use]
-    pub fn effective_loading_config(&self, page_id: u64) -> LoadingGateConfig {
-        if let Some(cfg) = self.find_page(page_id).and_then(|page| page.loading_config) {
+    pub fn effective_loading_config_with_default(
+        &self,
+        page_id: u64,
+        default_policy: unbound_theme::LoadingFeedbackPolicy,
+    ) -> LoadingGateConfig {
+        if let Some(page) = self.find_page(page_id) {
+            if let Some(cfg) = page.loading_config {
+                return cfg;
+            }
+            if let Some(policy) = page.loading_tier_policy.as_ref() {
+                return policy.gate_config();
+            }
+        }
+        if let Some(cfg) = self.loading_config {
             return cfg;
         }
-        if let Some(policy) = self.effective_loading_tier_policy(page_id) {
+        if let Some(policy) = self.loading_tier_policy.as_ref() {
             return policy.gate_config();
         }
-        self.loading_config
+        LoadingGateConfig::from_policy(default_policy)
+    }
+
+    /// 解析指定页面生效的加载门控配置（未指定覆写时回退默认 `250ms / 200ms` 策略）。
+    #[must_use]
+    pub fn effective_loading_config(&self, page_id: u64) -> LoadingGateConfig {
+        self.effective_loading_config_with_default(
+            page_id,
+            unbound_theme::LoadingFeedbackPolicy::default(),
+        )
     }
 
     /// 解析指定页面生效的骨架屏预设（`None` 表示回退为解析矢量 `Spinner`）。
@@ -425,11 +446,29 @@ impl ContentTransitionHostState {
         }
     }
 
-    /// 同步本帧描述符、全局 [`MotionPolicy`] 与 [`WidgetStateStore`] 作用域冻结状态。
+    /// 同步本帧描述符、全局 [`MotionPolicy`] 与 [`WidgetStateStore`] 作用域冻结状态
+    /// （未显式覆写延迟配置时回退默认加载延迟策略）。
     pub fn sync(
         &mut self,
         desc: &ContentTransitionHostDesc,
         policy: MotionPolicy,
+        store: &mut WidgetStateStore,
+    ) -> ContentTransitionSyncResult {
+        self.sync_with_loading_policy(
+            desc,
+            policy,
+            unbound_theme::LoadingFeedbackPolicy::default(),
+            store,
+        )
+    }
+
+    /// 同步本帧描述符、全局 [`MotionPolicy`]、全局 [`unbound_theme::LoadingFeedbackPolicy`]
+    /// 与 [`WidgetStateStore`] 作用域冻结状态。
+    pub fn sync_with_loading_policy(
+        &mut self,
+        desc: &ContentTransitionHostDesc,
+        policy: MotionPolicy,
+        loading_policy: unbound_theme::LoadingFeedbackPolicy,
         store: &mut WidgetStateStore,
     ) -> ContentTransitionSyncResult {
         self.transition.set_policy(policy);
@@ -528,7 +567,8 @@ impl ContentTransitionHostState {
             } else {
                 page.loading
             };
-            let effective_config = desc.effective_loading_config(scope_id);
+            let effective_config =
+                desc.effective_loading_config_with_default(scope_id, loading_policy);
             let gate = self
                 .loading_gates
                 .entry(scope_id)
@@ -705,7 +745,30 @@ impl LoadingScopeState {
         tier_policy: &LoadingTierPolicy,
         motion: MotionPolicy,
     ) -> LoadingGateState {
-        self.gate.set_config(tier_policy.gate_config());
+        self.sync_with_loading_policy(
+            loading,
+            Some(tier_policy),
+            unbound_theme::LoadingFeedbackPolicy::default(),
+            motion,
+        )
+    }
+
+    /// 同步本帧加载标志、可选显式 [`LoadingTierPolicy`]、运行时全局
+    /// [`unbound_theme::LoadingFeedbackPolicy`] 与 [`MotionPolicy`]，返回当前门控快照。
+    ///
+    /// 当 `tier_policy` 为 `None` 时自动继承 `default_policy`；显式传入 `Some(policy)` 时优先使用覆写值。
+    pub fn sync_with_loading_policy(
+        &mut self,
+        loading: bool,
+        tier_policy: Option<&LoadingTierPolicy>,
+        default_policy: unbound_theme::LoadingFeedbackPolicy,
+        motion: MotionPolicy,
+    ) -> LoadingGateState {
+        let cfg = tier_policy.map_or_else(
+            || LoadingGateConfig::from_policy(default_policy),
+            LoadingTierPolicy::gate_config,
+        );
+        self.gate.set_config(cfg);
         self.gate.set_loading_with_policy(loading, motion);
         self.gate
     }

@@ -458,12 +458,18 @@ impl TextAreaState {
         (self.scroll.target().y - before).abs() > f32::EPSILON
     }
 
-    /// 推进滚动弹簧动画。
-    pub fn step(&mut self, desc: &TextAreaDesc, dt: f32, content_height: f32) -> bool {
+    /// 在给定 [`MotionPolicy`] 下推进滚动弹簧动画。
+    pub fn step(
+        &mut self,
+        desc: &TextAreaDesc,
+        dt: f32,
+        content_height: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> bool {
         self.content_height = Some(content_height.max(0.0));
         let viewport = desc.text_rect();
         let scroll_desc = ScrollViewDesc::new(viewport, Vec2::new(viewport.size.x, content_height));
-        self.scroll.step(&scroll_desc, dt)
+        self.scroll.step_with_policy(&scroll_desc, dt, policy)
     }
 }
 
@@ -740,7 +746,7 @@ mod tests {
         assert!(state.scroll.target().y > 0.0);
         assert!(state.scroll.target().y <= content);
         for _ in 0..120 {
-            state.step(&desc, 1.0 / 60.0, content);
+            state.step(&desc, 1.0 / 60.0, content, unbound_anim::MotionPolicy::normal());
         }
         assert!(state.scroll.offset().y <= content);
         assert!(state.scroll_by(&desc, -5000.0, content));

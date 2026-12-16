@@ -392,7 +392,7 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(fast_gate.is_busy());
     assert!(fast_gate.tick(0.12, MotionPolicy::normal()));
     assert_eq!(fast_gate.phase(), LoadingGatePhase::PendingDelay);
-    fast_gate.set_loading(false);
+    fast_gate.set_loading_with_policy(false, MotionPolicy::normal());
     assert_eq!(fast_gate.phase(), LoadingGatePhase::Ready);
     assert!(!fast_gate.show_placeholder());
     assert!(fast_gate.content_ready());
@@ -408,7 +408,7 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(!slow_gate.content_ready());
 
     // 仅显现 10ms 时数据就绪，必须继续保持 Visible 直到满足 200ms 最短停留。
-    slow_gate.set_loading(false);
+    slow_gate.set_loading_with_policy(false, MotionPolicy::normal());
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Visible);
     assert!(slow_gate.tick(0.10, MotionPolicy::normal()));
     assert_eq!(slow_gate.phase(), LoadingGatePhase::Visible);

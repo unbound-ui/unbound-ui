@@ -6,7 +6,7 @@ use unbound_app::AssetResidency;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::image::{ImageDesc, ObjectFit, emit_image_with_assets};
 use unbound_widgets::progress::{ProgressDesc, ProgressState, emit_progress};
-use unbound_widgets::skeleton::{SKELETON_PERIOD, SkeletonDesc, SkeletonState, emit_skeleton};
+use unbound_widgets::skeleton::{SKELETON_PERIOD, SkeletonDesc, SkeletonState};
 use unbound_widgets::{ControlState, WidgetCatalogId};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
@@ -475,7 +475,8 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
                 (ctx.state.demo.elapsed / SKELETON_PERIOD + index as f32 * 0.21).rem_euclid(1.0),
             );
             let skel_desc = SkeletonDesc::new(thumb_rect).with_radius(0.0).animated();
-            let output = emit_skeleton(&skel_desc, &skel_state);
+            let output =
+                skel_desc.render_with_policy(&skel_state, unbound_anim::MotionPolicy::normal());
             ctx.canvas
                 .widget_output(WidgetCatalogId::Skeleton, ctx.part(index as u16), &output);
         }
@@ -501,7 +502,12 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
         );
         let bar_desc = ProgressDesc::new(bar).value(progress);
         let mut bar_state = ProgressState::new();
-        bar_state.tick(1.0, Some(progress), false);
+        bar_state.tick_with_policy(
+            1.0,
+            Some(progress),
+            false,
+            unbound_anim::MotionPolicy::normal(),
+        );
         let bar_output = emit_progress(&bar_desc, &bar_state);
         ctx.canvas.widget_output(
             WidgetCatalogId::ProgressBar,

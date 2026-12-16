@@ -9,14 +9,14 @@
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_anim::{MotionPolicy, MotionToken, Tween};
+use unbound_anim::{MotionCategory, MotionPolicy, MotionToken, Tween};
 use unbound_gpu::GpuPrimitiveInstance;
-use unbound_gpu::data::{PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{LoadingFeedbackPolicy, Token};
 use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 
 use crate::ergonomics::TextCtx;
@@ -31,6 +31,10 @@ use crate::scroll::{
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shortcut_hint::{
     OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint, emit_shortcut_hint_with_shaper,
+};
+use crate::skeleton::{
+    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingRevealMode, SkeletonDesc,
+    SkeletonState,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
@@ -81,6 +85,21 @@ pub const TREE_CHEVRON_COLLAPSED_ANGLE_DEG: f32 = 0.0;
 pub const TREE_CHEVRON_EXPANDED_ANGLE_DEG: f32 = 90.0;
 /// 树节点展开/折叠箭头旋转采用的 Fluent 语义动效令牌（180 ms / FastOutSlowIn）。
 pub const TREE_CHEVRON_MOTION: MotionToken = MotionToken::ExpanderExpand;
+/// 子树展开高度裁剪与兄弟让位采用的语义动效令牌（180 ms / FastOutSlowIn / `Movement`）。
+pub const TREE_SUBTREE_EXPAND_MOTION: MotionToken = MotionToken::ExpanderExpand;
+/// 子树折叠高度收敛与淡出采用的语义动效令牌（160 ms / FastOutSlowIn / `Movement`）。
+pub const TREE_SUBTREE_COLLAPSE_MOTION: MotionToken = MotionToken::PanelCollapse;
+/// 子节点展开淡入与骨架交叉淡变采用的语义动效令牌（120 ms / Decelerate / `SurfaceFade`）。
+pub const TREE_SUBTREE_FADE_MOTION: MotionToken = MotionToken::OverlayEnter;
+/// 子树展开入场的微妙纵向位移起点（`-6px -> 0`）。
+pub const TREE_SUBTREE_SLIDE_OFFSET_Y: f32 = -6.0;
+/// 视口高度未就绪或过小时，子树过渡裁剪高度的最小行高倍数下限（`row_height * 6.0`）。
+const TREE_SUBTREE_MIN_CAP_ROWS: f32 = 6.0;
+/// 慢加载节点在父节点下方虚拟注入的等高树骨架行数。
+pub const TREE_LOADING_SKELETON_ROWS: usize = 3;
+/// 3 行树骨架标签占位块递减宽度占比（`62% / 46% / 54%`）。
+pub const TREE_LOADING_SKELETON_WIDTH_RATIOS: [f32; TREE_LOADING_SKELETON_ROWS] =
+    [0.62, 0.46, 0.54];
 
 /// Per-row visual and interaction options for [`TreeViewState`].
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +128,8 @@ pub struct TreeRowOptions {
     pub label: Option<String>,
     /// 展开/折叠箭头旋转角度覆盖（度，`0.0` 朝右折叠，`90.0` 朝下展开；`None` 时沿用 `row.expanded` 静态角度）。
     pub chevron_angle_deg: Option<f32>,
+    /// 行级局部 GPU 裁剪矩形（用于子树展开/折叠裁剪窗口；`None` 表示不附加行级裁剪节点）。
+    pub clip_rect: Option<Rect>,
 }
 
 impl Default for TreeRowOptions {
@@ -134,6 +155,7 @@ impl TreeRowOptions {
             tint_fill: None,
             label: None,
             chevron_angle_deg: None,
+            clip_rect: None,
         }
     }
 
@@ -220,6 +242,13 @@ impl TreeRowOptions {
         self.chevron_angle_deg = angle_deg
             .filter(|a| a.is_finite())
             .map(|a| a.clamp(TREE_CHEVRON_COLLAPSED_ANGLE_DEG, TREE_CHEVRON_EXPANDED_ANGLE_DEG));
+        self
+    }
+
+    /// 配置行级局部 GPU 裁剪矩形（用于子树展开/折叠过渡窗）。
+    #[must_use]
+    pub const fn with_clip_rect(mut self, clip_rect: Option<Rect>) -> Self {
+        self.clip_rect = clip_rect;
         self
     }
 }
@@ -438,6 +467,113 @@ impl TreeViewDesc {
     }
 }
 
+/// 单个父节点子树的稀疏展开/折叠过渡状态（静息态从哈希表移除，零内存常驻）。
+#[derive(Clone, Debug)]
+pub struct SubtreeTransition {
+    /// `true` 表示正在展开，`false` 表示正在折叠。
+    pub expanding: bool,
+    /// 高度裁剪与兄弟让位补间（`0.0..=1.0`，归属 `Movement`）。
+    height_tween: Tween,
+    /// 子节点淡入补间（`0.0..=1.0`，归属 `SurfaceFade`）。
+    fade_tween: Tween,
+    /// 子树在展平列表中的完整内容高度（逻辑像素）。
+    pub full_height: f32,
+    /// 经视口封顶后的有效动画裁剪高度（`min(full_height, max(viewport_height, row_height * 6.0))`）。
+    pub capped_height: f32,
+    /// 折叠态专用轻量快照（最多截取 `visible_capacity + 2` 行，杜绝大子树全量克隆）。
+    pub collapsing_snapshot: Vec<TreeRow>,
+}
+
+impl SubtreeTransition {
+    /// 当前高度裁剪归一化进度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn height_progress(&self) -> f32 {
+        self.height_tween.value().clamp(0.0, 1.0)
+    }
+
+    /// 当前淡入/淡出归一化不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn fade_progress(&self) -> f32 {
+        self.fade_tween.value().clamp(0.0, 1.0)
+    }
+
+    /// 高度裁剪补间是否已收敛。
+    #[must_use]
+    pub fn is_height_settled(&self) -> bool {
+        self.height_tween.is_settled()
+    }
+
+    /// 高度与淡变两个通道是否均已收敛。
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.height_tween.is_settled() && self.fade_tween.is_settled()
+    }
+}
+
+/// 单行树节点在活跃子树过渡与加载门控下的瞬时视觉变换效果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TreeRowRenderEffect {
+    /// 相对固定行高基线的临时纵向偏移（含下方兄弟让位与展开 `-6px -> 0` 微妙位移）。
+    pub y_offset: f32,
+    /// 叠加到行级的过渡不透明度乘子（`0.0..=1.0`）。
+    pub opacity: f32,
+    /// 视口坐标系下的局部裁剪矩形（`None` 表示无需子树裁剪）。
+    pub clip_rect: Option<Rect>,
+    /// 内容空间下的纵向裁剪区间 `(min_y, max_y)`，供延迟布局管线在最终视口坐标下重算裁剪矩形。
+    pub clip_content_y_range: Option<(f32, f32)>,
+}
+
+impl Default for TreeRowRenderEffect {
+    fn default() -> Self {
+        Self {
+            y_offset: 0.0,
+            opacity: 1.0,
+            clip_rect: None,
+            clip_content_y_range: None,
+        }
+    }
+}
+
+/// 折叠过渡期间用于临时渲染的视口封顶快照行几何描述。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TreeCollapsingRowLayout {
+    /// 所属父节点出现键。
+    pub parent_id: u64,
+    /// 快照内的行元数据。
+    pub row: TreeRow,
+    /// 内容空间中的纵向起始偏移（相对视口内容原点）。
+    pub content_y: f32,
+    /// 视口坐标系下的行矩形。
+    pub rect: Rect,
+    /// 折叠淡出不透明度（`0.0..=1.0`）。
+    pub opacity: f32,
+    /// 内容空间下的裁剪纵向区间 `(min_y, max_y)`。
+    pub clip_content_y_range: (f32, f32),
+    /// 视口坐标系下的裁剪矩形。
+    pub clip_rect: Rect,
+}
+
+/// 慢加载节点虚拟注入的单行等高树骨架几何描述（不污染业务 `order` / `TreeRow`）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TreeSkeletonRowLayout {
+    /// 所属慢加载父节点出现键。
+    pub parent_id: u64,
+    /// 骨架行序号（`0..TREE_LOADING_SKELETON_ROWS`）。
+    pub index: usize,
+    /// 骨架行缩进深度（`parent.depth + 1`）。
+    pub depth: u16,
+    /// 内容空间中的纵向起始偏移。
+    pub content_y: f32,
+    /// 视口坐标系下的等高骨架行矩形。
+    pub rect: Rect,
+    /// 标签占位块宽度占比（`0.62 / 0.46 / 0.54`）。
+    pub width_ratio: f32,
+    /// 骨架行当前不透明度（`Visible` 为 `1.0`，`Revealing` 交叉淡变期间 `1.0 -> 0.0`）。
+    pub opacity: f32,
+    /// 该节点对应的内部骨架扫光动画状态快照。
+    pub skeleton_state: SkeletonState,
+}
+
 /// 树形视图的实时状态。
 #[derive(Debug)]
 pub struct TreeViewState {
@@ -501,6 +637,18 @@ pub struct TreeViewState {
     search_filter: TreeSearchFilter,
     /// 活跃展开/折叠箭头旋转过渡表（按 `occurrence_key` 索引，收敛后立即移除，保持静息零内存膨胀）。
     chevron_animations: FxHashMap<u64, Tween>,
+    /// 活跃子树展开/折叠裁剪过渡表（按父节点 `occurrence_key` 索引，收敛帧立即清除）。
+    subtree_transitions: FxHashMap<u64, SubtreeTransition>,
+    /// 待在下一次 `rebuild` 时触发子树展开过渡的父节点集合。
+    pending_expand_transitions: FxHashSet<u64>,
+    /// 慢加载节点级防闪烁门控表（按父节点 `occurrence_key` 索引，就绪或折叠后立即移除）。
+    loading_gates: FxHashMap<u64, LoadingGateState>,
+    /// 最近一次同步或步进使用的动效治理策略（用于控制快照分配与正交降级）。
+    motion_policy: MotionPolicy,
+    /// 当前生效的加载占位防闪烁策略（默认继承运行时 `ctx.loading_feedback_policy()`）。
+    loading_feedback_policy: LoadingFeedbackPolicy,
+    /// 显式覆写的加载占位防闪烁策略（`None` 时自动继承运行时全局策略）。
+    loading_feedback_policy_override: Option<LoadingFeedbackPolicy>,
 }
 
 impl TreeViewState {
@@ -538,6 +686,12 @@ impl TreeViewState {
             scrollbar_drag: None,
             search_filter: TreeSearchFilter::new(),
             chevron_animations: FxHashMap::default(),
+            subtree_transitions: FxHashMap::default(),
+            pending_expand_transitions: FxHashSet::default(),
+            loading_gates: FxHashMap::default(),
+            motion_policy: MotionPolicy::normal(),
+            loading_feedback_policy: LoadingFeedbackPolicy::default(),
+            loading_feedback_policy_override: None,
         }
     }
 
@@ -762,6 +916,7 @@ impl TreeViewState {
             tint_fill: self.row_tint_fill(occurrence_key),
             label: None,
             chevron_angle_deg: self.chevron_animations.get(&occurrence_key).map(Tween::value),
+            clip_rect: None,
         }
     }
 
@@ -908,12 +1063,16 @@ impl TreeViewState {
             for id in all_ids {
                 self.tree.set_expanded(id, restored.contains(&id));
                 self.chevron_animations.remove(&id);
+                self.subtree_transitions.remove(&id);
+                self.pending_expand_transitions.remove(&id);
             }
             self.rebuild(roots, children_of);
         } else if snapshot.active {
             for &id in &snapshot.auto_expanded {
                 self.tree.set_expanded(id, true);
                 self.chevron_animations.remove(&id);
+                self.subtree_transitions.remove(&id);
+                self.pending_expand_transitions.remove(&id);
             }
             match snapshot.mode {
                 TreeFilterMode::PruneWithAncestors => {
@@ -1018,6 +1177,7 @@ impl TreeViewState {
             }
         }
         self.tree.rebuild(roots, children_of);
+        self.reconcile_transitions_and_loading_gates_after_rebuild();
     }
 
     /// 扁平化后的总行数。
@@ -1115,13 +1275,19 @@ impl TreeViewState {
                     return true;
                 }
             }
+            if target_row.is_some() {
+                self.pending_expand_transitions.insert(id);
+            }
         } else {
             self.requested_loads.remove(&id);
+            self.pending_expand_transitions.remove(&id);
+            self.loading_gates.remove(&id);
             if let Some(row) = target_row {
                 self.pending_events.push(TreeViewEvent::Collapsed {
                     occurrence_key: id,
                     logical_id: row.logical_id,
                 });
+                self.prepare_subtree_collapse_transition(id);
             }
         }
         self.tree.set_expanded(id, expanded);
@@ -1141,6 +1307,15 @@ impl TreeViewState {
             return false;
         }
         let existed = self.row(occurrence_key).is_some();
+        if !expanded {
+            self.pending_expand_transitions.remove(&occurrence_key);
+            self.loading_gates.remove(&occurrence_key);
+            if existed {
+                self.prepare_subtree_collapse_transition(occurrence_key);
+            }
+        } else if existed {
+            self.pending_expand_transitions.insert(occurrence_key);
+        }
         self.tree.set_expanded(occurrence_key, expanded);
         if existed {
             self.start_chevron_animation(occurrence_key, expanded);
@@ -1237,6 +1412,734 @@ impl TreeViewState {
         }
         true
     }
+    /// 显式设置树形视图使用的动效治理策略（用于控制折叠快照分配与三层正交降级）。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = policy;
+        if policy.should_snap_for(MotionCategory::Movement, false) {
+            for transition in self.subtree_transitions.values_mut() {
+                transition.height_tween.snap_to(if transition.expanding { 1.0 } else { 0.0 });
+                transition.collapsing_snapshot.clear();
+                transition.collapsing_snapshot.shrink_to_fit();
+            }
+            self.subtree_transitions.retain(|_, t| !t.is_settled());
+        }
+    }
+
+    /// 返回最近一次同步或步进使用的动效治理策略。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 显式覆写本树实例的加载占位防闪烁策略（传 `Some` 覆写，传 `None` 恢复自动继承运行时策略）。
+    pub fn set_loading_feedback_policy_override(
+        &mut self,
+        policy: Option<LoadingFeedbackPolicy>,
+    ) {
+        self.loading_feedback_policy_override = policy.map(LoadingFeedbackPolicy::normalized);
+        if let Some(p) = self.loading_feedback_policy_override {
+            self.apply_loading_feedback_policy_inner(p);
+        }
+    }
+
+    /// 直接设置本树实例的加载占位防闪烁策略（同时作为显式覆写，不被运行时默认值覆盖）。
+    pub fn set_loading_feedback_policy(&mut self, policy: LoadingFeedbackPolicy) {
+        let normalized = policy.normalized();
+        self.loading_feedback_policy_override = Some(normalized);
+        self.apply_loading_feedback_policy_inner(normalized);
+    }
+
+    /// 从运行时上下文同步继承的动效与加载占位策略（若调用方已显式覆写加载策略则保留覆写值）。
+    pub fn sync_inherited_policies(
+        &mut self,
+        motion_policy: MotionPolicy,
+        loading_feedback_policy: LoadingFeedbackPolicy,
+    ) {
+        self.set_motion_policy(motion_policy);
+        let effective = self
+            .loading_feedback_policy_override
+            .unwrap_or_else(|| loading_feedback_policy.normalized());
+        self.apply_loading_feedback_policy_inner(effective);
+    }
+
+    /// 返回当前生效的加载占位防闪烁策略。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> LoadingFeedbackPolicy {
+        self.loading_feedback_policy
+    }
+
+    fn apply_loading_feedback_policy_inner(&mut self, policy: LoadingFeedbackPolicy) {
+        let normalized = policy.normalized();
+        if self.loading_feedback_policy == normalized {
+            return;
+        }
+        self.loading_feedback_policy = normalized;
+        let cfg = Self::tree_loading_gate_config(normalized);
+        for gate in self.loading_gates.values_mut() {
+            gate.set_config(cfg);
+        }
+    }
+
+    const fn tree_loading_gate_config(policy: LoadingFeedbackPolicy) -> LoadingGateConfig {
+        LoadingGateConfig::from_policy(policy).with_reveal_mode(LoadingRevealMode::CrossFade)
+    }
+
+    fn effective_visible_capacity(&self, row_height: f32) -> usize {
+        let rh = if row_height.is_finite() && row_height > 0.0 {
+            row_height
+        } else {
+            TREE_ROW
+        };
+        if self.viewport_height > 0.0 {
+            (self.viewport_height / rh).ceil().max(1.0) as usize
+        } else {
+            TREE_SUBTREE_MIN_CAP_ROWS as usize
+        }
+    }
+
+    fn subtree_range_in_order(&self, parent_idx: usize) -> std::ops::Range<usize> {
+        let parent_depth = self.order[parent_idx].depth;
+        let mut end = parent_idx + 1;
+        while end < self.order.len() && self.order[end].depth > parent_depth {
+            end += 1;
+        }
+        (parent_idx + 1)..end
+    }
+
+    fn subtree_height_for_range(&self, range: &std::ops::Range<usize>, row_height: f32) -> f32 {
+        if range.is_empty() {
+            return 0.0;
+        }
+        let count = range.len() as f32;
+        let dividers = if self.divider_prefix_sums.is_empty() {
+            0
+        } else {
+            let end_div = self.divider_count_up_to(range.end - 1);
+            let before_div = if range.start > 0 {
+                self.divider_count_up_to(range.start - 1)
+            } else {
+                0
+            };
+            end_div.saturating_sub(before_div)
+        };
+        count * row_height + dividers as f32 * TREE_DIVIDER_HEIGHT
+    }
+
+    fn capped_transition_height(&self, full_height: f32, row_height: f32) -> f32 {
+        let cap = self
+            .viewport_height
+            .max(row_height * TREE_SUBTREE_MIN_CAP_ROWS);
+        full_height.max(0.0).min(cap)
+    }
+
+    /// 折叠节点前在 `order` 尚未移除子节点时截取视口封顶快照并启动折叠过渡。
+    ///
+    /// 当 `Movement` 关闭或减弱动态生效时严格 0ms 瞬切且**零分配折叠快照**。
+    fn prepare_subtree_collapse_transition(&mut self, parent_id: u64) {
+        if self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false)
+        {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        }
+        let Some(parent_idx) = self.order.iter().position(|r| r.id == parent_id) else {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        };
+        let range = self.subtree_range_in_order(parent_idx);
+        if range.is_empty() {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        }
+        let rh = self.row_height();
+        let full_height = self.subtree_height_for_range(&range, rh);
+        let capped_height = self.capped_transition_height(full_height, rh);
+        if capped_height <= f32::EPSILON {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        }
+
+        let prev = self.subtree_transitions.remove(&parent_id);
+        let start_progress = prev.as_ref().map_or(1.0, SubtreeTransition::height_progress);
+        let start_fade = prev.as_ref().map_or(1.0, SubtreeTransition::fade_progress);
+        if start_progress <= f32::EPSILON {
+            return;
+        }
+
+        let max_snapshot = self.effective_visible_capacity(rh) + 2;
+        let snapshot_len = range.len().min(max_snapshot);
+        let collapsing_snapshot = self.order[range.start..range.start + snapshot_len].to_vec();
+
+        let mut height_tween = Tween::new(start_progress, 0.0, TREE_SUBTREE_COLLAPSE_MOTION);
+        if start_progress < 1.0 {
+            height_tween.duration =
+                TREE_SUBTREE_COLLAPSE_MOTION.duration().secs() * start_progress;
+        }
+        let mut fade_tween = if self
+            .motion_policy
+            .should_snap_for(MotionCategory::SurfaceFade, false)
+        {
+            Tween::settled(1.0, TREE_SUBTREE_FADE_MOTION)
+        } else {
+            let mut t = Tween::new(start_fade, 0.0, TREE_SUBTREE_COLLAPSE_MOTION);
+            if start_fade < 1.0 {
+                t.duration = TREE_SUBTREE_COLLAPSE_MOTION.duration().secs() * start_fade;
+            }
+            t
+        };
+        if self
+            .motion_policy
+            .should_snap_for(MotionCategory::SurfaceFade, false)
+        {
+            fade_tween.snap_to(1.0);
+        }
+
+        self.subtree_transitions.insert(
+            parent_id,
+            SubtreeTransition {
+                expanding: false,
+                height_tween,
+                fade_tween,
+                full_height,
+                capped_height,
+                collapsing_snapshot,
+            },
+        );
+    }
+
+    fn start_subtree_expand_transition(&mut self, parent_id: u64) {
+        let Some(parent_idx) = self.order.iter().position(|r| r.id == parent_id) else {
+            return;
+        };
+        let range = self.subtree_range_in_order(parent_idx);
+        if range.is_empty() {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        }
+        let rh = self.row_height();
+        let full_height = self.subtree_height_for_range(&range, rh);
+        let capped_height = self.capped_transition_height(full_height, rh);
+        if capped_height <= f32::EPSILON {
+            self.subtree_transitions.remove(&parent_id);
+            return;
+        }
+
+        let prev = self.subtree_transitions.remove(&parent_id);
+        let start_progress = prev.as_ref().map_or(0.0, SubtreeTransition::height_progress);
+        let start_fade = prev.as_ref().map_or(0.0, SubtreeTransition::fade_progress);
+
+        let movement_snap = self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false);
+        let fade_snap = self
+            .motion_policy
+            .should_snap_for(MotionCategory::SurfaceFade, false);
+        if movement_snap && fade_snap {
+            return;
+        }
+
+        let height_tween = if movement_snap || (1.0 - start_progress) <= f32::EPSILON {
+            Tween::settled(1.0, TREE_SUBTREE_EXPAND_MOTION)
+        } else {
+            let mut t = Tween::new(start_progress, 1.0, TREE_SUBTREE_EXPAND_MOTION);
+            let remaining = (1.0 - start_progress).clamp(0.0, 1.0);
+            if remaining < 1.0 {
+                t.duration = TREE_SUBTREE_EXPAND_MOTION.duration().secs() * remaining;
+            }
+            t
+        };
+
+        let fade_tween = if fade_snap || (1.0 - start_fade) <= f32::EPSILON {
+            Tween::settled(1.0, TREE_SUBTREE_FADE_MOTION)
+        } else {
+            let mut t = Tween::new(start_fade, 1.0, TREE_SUBTREE_FADE_MOTION);
+            let remaining = (1.0 - start_fade).clamp(0.0, 1.0);
+            if remaining < 1.0 {
+                t.duration = TREE_SUBTREE_FADE_MOTION.duration().secs() * remaining;
+            }
+            t
+        };
+
+        let transition = SubtreeTransition {
+            expanding: true,
+            height_tween,
+            fade_tween,
+            full_height,
+            capped_height,
+            collapsing_snapshot: Vec::new(),
+        };
+        if !transition.is_settled() {
+            self.subtree_transitions.insert(parent_id, transition);
+        }
+    }
+
+    fn reconcile_transitions_and_loading_gates_after_rebuild(&mut self) {
+        let mut present_ids: FxHashSet<u64> = FxHashSet::default();
+        let mut fast_loaded_nodes: Vec<u64> = Vec::new();
+        let gate_cfg = Self::tree_loading_gate_config(self.loading_feedback_policy);
+
+        for &row in &self.order {
+            present_ids.insert(row.id);
+            if row.expanded && !row.is_loaded && row.is_loading {
+                if let Some(gate) = self.loading_gates.get_mut(&row.id) {
+                    gate.set_config(gate_cfg);
+                    gate.set_loading_with_policy(true, self.motion_policy);
+                } else {
+                    self.loading_gates
+                        .insert(row.id, LoadingGateState::loading(gate_cfg));
+                }
+            } else if let Some(gate) = self.loading_gates.get_mut(&row.id) {
+                if !row.expanded {
+                    self.loading_gates.remove(&row.id);
+                } else {
+                    let was_pending = gate.phase() == LoadingGatePhase::PendingDelay;
+                    gate.set_loading_with_policy(false, self.motion_policy);
+                    if gate.phase() == LoadingGatePhase::Ready {
+                        self.loading_gates.remove(&row.id);
+                        if was_pending && row.is_loaded {
+                            fast_loaded_nodes.push(row.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 清理因祖先折叠或模型变更而已不可见的门控与子树过渡。
+        self.loading_gates.retain(|id, _| present_ids.contains(id));
+        self.subtree_transitions
+            .retain(|id, _| present_ids.contains(id));
+
+        let pending: Vec<u64> = self.pending_expand_transitions.drain().collect();
+        for id in pending {
+            if present_ids.contains(&id)
+                && self.tree.is_expanded(id)
+                && !self.loading_gates.contains_key(&id)
+            {
+                self.start_subtree_expand_transition(id);
+            }
+        }
+        for id in fast_loaded_nodes {
+            if present_ids.contains(&id) && self.tree.is_expanded(id) {
+                self.start_subtree_expand_transition(id);
+            }
+        }
+    }
+
+    /// 查询当前处于展开/折叠裁剪过渡中的活跃子树数量（静息态恒为 `0`）。
+    #[must_use]
+    pub fn active_subtree_transition_count(&self) -> usize {
+        self.subtree_transitions.len()
+    }
+
+    /// 查询指定父节点当前的子树过渡状态。
+    #[must_use]
+    pub fn subtree_transition(&self, occurrence_key: u64) -> Option<&SubtreeTransition> {
+        self.subtree_transitions.get(&occurrence_key)
+    }
+
+    /// 查询当前活跃的节点级加载门控数量（含 `PendingDelay`、`Visible` 与 `Revealing`）。
+    #[must_use]
+    pub fn active_loading_gate_count(&self) -> usize {
+        self.loading_gates.len()
+    }
+
+    /// 查询指定父节点当前的加载门控状态。
+    #[must_use]
+    pub fn loading_gate(&self, occurrence_key: u64) -> Option<&LoadingGateState> {
+        self.loading_gates.get(&occurrence_key)
+    }
+
+    /// 立即清空全部活跃的箭头旋转与子树展开/折叠过渡，直达静息终态。
+    pub fn snap_all_animations(&mut self) {
+        self.chevron_animations.clear();
+        self.subtree_transitions.clear();
+        self.pending_expand_transitions.clear();
+    }
+
+    /// 返回下一次离散加载门控阈值（`PendingDelay -> Visible` 或 `min_visible_ms` 满期）的精确剩余毫秒数。
+    ///
+    /// 供运行时对接 `AnimationDemand::After` 维持静默等待期 0-FPS 零空转。
+    #[must_use]
+    pub fn next_discrete_wake_ms(&self) -> Option<u32> {
+        self.loading_gates
+            .values()
+            .filter_map(LoadingGateState::next_discrete_wake_ms)
+            .min()
+    }
+
+    /// 判断当前是否存在需要连续帧循环推进的树动画（箭头旋转、子树过渡、扫光或交叉淡变）。
+    ///
+    /// `PendingDelay` 静默期与 `Decorative` 关闭下的静态骨架行恒返回 `false`，绝不空转。
+    #[must_use]
+    pub fn has_active_animations(&self, policy: MotionPolicy) -> bool {
+        !self.chevron_animations.is_empty()
+            || !self.subtree_transitions.is_empty()
+            || self
+                .loading_gates
+                .values()
+                .any(|g| g.needs_continuous_animation(policy))
+    }
+
+    /// 在 [`MotionPolicy`] 约束下统一推进箭头旋转、子树展开/折叠过渡与节点级加载门控。
+    ///
+    /// * 返回值表示本帧是否需要执行纯视觉重绘（`DirtyFlags::PAINT`）：
+    ///   - 静息态与 `PendingDelay` 静默等待期返回 `false`（0-FPS 零空转）；
+    ///   - 过渡活跃帧与精确收敛帧返回 `true`，收敛条目立即从稀疏表移除，下一帧严格返回 `false`。
+    pub fn step_animations(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        self.motion_policy = policy;
+        let chevron_dirty = self.step_chevron_animations(dt, policy);
+
+        let mut subtree_dirty = false;
+        if !self.subtree_transitions.is_empty() {
+            subtree_dirty = true;
+            let snap_movement = policy.should_snap_for(MotionCategory::Movement, false);
+            let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
+            let mut settled = Vec::new();
+            for (&key, transition) in &mut self.subtree_transitions {
+                if snap_movement {
+                    transition
+                        .height_tween
+                        .snap_to(if transition.expanding { 1.0 } else { 0.0 });
+                    if !transition.collapsing_snapshot.is_empty() {
+                        transition.collapsing_snapshot.clear();
+                        transition.collapsing_snapshot.shrink_to_fit();
+                    }
+                } else {
+                    let _ = transition.height_tween.step(dt, policy);
+                }
+
+                if snap_fade {
+                    transition.fade_tween.snap_to(1.0);
+                } else if transition.expanding {
+                    let _ = transition.fade_tween.step(dt, policy);
+                } else {
+                    // 折叠淡出跟随 PanelCollapse 收敛进度。
+                    transition
+                        .fade_tween
+                        .snap_to(transition.height_tween.value().clamp(0.0, 1.0));
+                }
+
+                if transition.is_settled() {
+                    settled.push(key);
+                }
+            }
+            for key in settled {
+                self.subtree_transitions.remove(&key);
+            }
+        }
+
+        let mut loading_dirty = false;
+        if !self.loading_gates.is_empty() {
+            let mut ready_keys = Vec::new();
+            let decorative_enabled = !policy.should_snap_for(MotionCategory::Decorative, false);
+            for (&key, gate) in &mut self.loading_gates {
+                let prev_phase = gate.phase();
+                let prev_opacity = gate.placeholder_opacity();
+                let _ = gate.tick(dt, policy);
+                let next_phase = gate.phase();
+                let phase_changed = next_phase != prev_phase;
+                let shimmer_running =
+                    next_phase == LoadingGatePhase::Visible && decorative_enabled;
+                let crossfade_active = prev_phase == LoadingGatePhase::Revealing
+                    || next_phase == LoadingGatePhase::Revealing
+                    || (gate.placeholder_opacity() - prev_opacity).abs() > 1e-5;
+                if phase_changed || shimmer_running || crossfade_active {
+                    loading_dirty = true;
+                }
+                if next_phase == LoadingGatePhase::Ready {
+                    ready_keys.push(key);
+                }
+            }
+            for key in ready_keys {
+                self.loading_gates.remove(&key);
+            }
+        }
+
+        chevron_dirty || subtree_dirty || loading_dirty
+    }
+
+    /// 计算第 `item` 行在当前活跃子树过渡与加载门控下的偏移、透明度与裁剪窗口。
+    ///
+    /// 静息态（无活跃过渡与可见骨架门控）直接 O(1) 返回默认恒等变换。
+    #[must_use]
+    pub fn row_render_effect(&self, desc: &TreeViewDesc, item: usize) -> TreeRowRenderEffect {
+        if (self.subtree_transitions.is_empty() && self.loading_gates.is_empty())
+            || item >= self.order.len()
+        {
+            return TreeRowRenderEffect::default();
+        }
+        let rh = desc.row_height;
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
+        self.row_render_effect_internal(desc, item, rh, clamped_scroll_y)
+    }
+
+    /// 按父节点在 `self.order` 中的索引升序缓存当前所有活跃子树过渡与加载门控的父节点下标。
+    fn active_effect_parent_indices(&self) -> Vec<usize> {
+        let mut active_parents: Vec<usize> = self
+            .subtree_transitions
+            .keys()
+            .chain(self.loading_gates.keys())
+            .filter_map(|&pid| self.order.iter().position(|r| r.id == pid))
+            .collect();
+        active_parents.sort_unstable();
+        active_parents.dedup();
+        active_parents
+    }
+
+    /// 计算当前活跃展开过渡可能引发的最大向上让位幅度（天然受各过渡 `capped_height` 之和封顶，严格 O(V)）。
+    fn max_upward_effect_shift(&self, active_parents: &[usize]) -> f32 {
+        let mut max_shift = 0.0f32;
+        for &parent_idx in active_parents {
+            let parent_id = self.order[parent_idx].id;
+            if let Some(transition) = self.subtree_transitions.get(&parent_id)
+                && transition.expanding
+            {
+                let hp = transition.height_progress();
+                let h = transition.capped_height * hp;
+                max_shift += (transition.capped_height - h).max(0.0)
+                    + ((1.0 - hp) * TREE_SUBTREE_SLIDE_OFFSET_Y.abs()).max(0.0);
+            }
+        }
+        max_shift
+    }
+
+    fn row_render_effect_internal(
+        &self,
+        desc: &TreeViewDesc,
+        item: usize,
+        row_height: f32,
+        clamped_scroll_y: f32,
+    ) -> TreeRowRenderEffect {
+        if self.subtree_transitions.is_empty() && self.loading_gates.is_empty() {
+            return TreeRowRenderEffect::default();
+        }
+        let active_parents = self.active_effect_parent_indices();
+        self.row_render_effect_with_parents(desc, item, row_height, clamped_scroll_y, &active_parents)
+    }
+
+    fn row_render_effect_with_parents(
+        &self,
+        desc: &TreeViewDesc,
+        item: usize,
+        row_height: f32,
+        clamped_scroll_y: f32,
+        active_parents: &[usize],
+    ) -> TreeRowRenderEffect {
+        if active_parents.is_empty() {
+            return TreeRowRenderEffect::default();
+        }
+        let mut disp_y = 0.0f32;
+        let mut slide_dy = 0.0f32;
+        let mut opacity = 1.0f32;
+        let mut clip_range: Option<(f32, f32)> = None;
+
+        // 记录每个活跃父节点在应用其之前祖先让位后的累计偏移，供裁剪窗顶部对齐。
+        let mut cumulative_disp_before_parent = 0.0f32;
+        let movement_enabled = !self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false);
+
+        for &parent_idx in active_parents {
+            let parent_id = self.order[parent_idx].id;
+            let range = self.subtree_range_in_order(parent_idx);
+            let parent_bottom_content = self.item_y_with_row_height(parent_idx, row_height)
+                + row_height
+                + cumulative_disp_before_parent;
+
+            if let Some(transition) = self.subtree_transitions.get(&parent_id) {
+                let hp = transition.height_progress();
+                let h = transition.capped_height * hp;
+                if transition.expanding {
+                    if item >= range.start && item < range.end {
+                        if !transition.is_height_settled() {
+                            slide_dy += (1.0 - hp) * TREE_SUBTREE_SLIDE_OFFSET_Y;
+                            let band = (parent_bottom_content, parent_bottom_content + h);
+                            clip_range = Some(match clip_range {
+                                Some((a, b)) => (a.max(band.0), b.min(band.1)),
+                                None => band,
+                            });
+                        }
+                        opacity *= transition.fade_progress();
+                    } else if item >= range.end {
+                        let shift = -(transition.capped_height - h);
+                        disp_y += shift;
+                    }
+                    if item > parent_idx && range.end <= item {
+                        cumulative_disp_before_parent += -(transition.capped_height - h);
+                    }
+                } else {
+                    if item > parent_idx {
+                        disp_y += h;
+                        cumulative_disp_before_parent += h;
+                    }
+                }
+            }
+
+            if let Some(gate) = self.loading_gates.get(&parent_id)
+                && gate.show_placeholder()
+            {
+                let skeleton_h = TREE_LOADING_SKELETON_ROWS as f32 * row_height;
+                let subtree_h = self.subtree_height_for_range(&range, row_height);
+                match gate.phase() {
+                    LoadingGatePhase::Visible => {
+                        if item >= range.start && item < range.end {
+                            // 最短停留保护期内隐藏已到达的真实子节点，待 min_visible_ms 满期后交叉淡变。
+                            opacity = 0.0;
+                        } else if item >= range.end {
+                            let shift = skeleton_h - subtree_h;
+                            disp_y += shift;
+                            cumulative_disp_before_parent += shift;
+                        }
+                    }
+                    LoadingGatePhase::Revealing => {
+                        let t = gate.content_opacity();
+                        if item >= range.start && item < range.end {
+                            opacity *= t;
+                        } else if item >= range.end {
+                            let shift = if movement_enabled {
+                                let current_h = skeleton_h + (subtree_h - skeleton_h) * t;
+                                current_h - subtree_h
+                            } else {
+                                0.0
+                            };
+                            disp_y += shift;
+                            cumulative_disp_before_parent += shift;
+                        }
+                    }
+                    LoadingGatePhase::PendingDelay | LoadingGatePhase::Ready => {}
+                }
+            }
+        }
+
+        let clip_rect = clip_range.map(|(min_y, max_y)| {
+            let screen_y = desc.rect.origin.y + min_y - clamped_scroll_y;
+            let height = (max_y - min_y).max(0.0);
+            Rect::new(desc.rect.origin.x, screen_y, desc.rect.size.x, height)
+        });
+
+        TreeRowRenderEffect {
+            y_offset: disp_y + slide_dy,
+            opacity: opacity.clamp(0.0, 1.0),
+            clip_rect,
+            clip_content_y_range: clip_range,
+        }
+    }
+
+    /// 返回当前所有活跃折叠过渡需要临时绘制的视口封顶快照行列表（静息态返回空切片）。
+    #[must_use]
+    pub fn active_collapsing_rows(&self, desc: &TreeViewDesc) -> Vec<TreeCollapsingRowLayout> {
+        if self.subtree_transitions.is_empty() {
+            return Vec::new();
+        }
+        let rh = desc.row_height;
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
+        let active_parents = self.active_effect_parent_indices();
+        let mut out = Vec::new();
+
+        for (&parent_id, transition) in &self.subtree_transitions {
+            if transition.expanding || transition.collapsing_snapshot.is_empty() {
+                continue;
+            }
+            let Some(parent_idx) = self.order.iter().position(|r| r.id == parent_id) else {
+                continue;
+            };
+            let parent_effect = self.row_render_effect_with_parents(
+                desc,
+                parent_idx,
+                rh,
+                clamped_scroll_y,
+                &active_parents,
+            );
+            let parent_bottom_content =
+                self.item_y_with_row_height(parent_idx, rh) + rh + parent_effect.y_offset;
+            let h = transition.capped_height * transition.height_progress();
+            let clip_range = (parent_bottom_content, parent_bottom_content + h);
+            let clip_rect = Rect::new(
+                desc.rect.origin.x,
+                desc.rect.origin.y + clip_range.0 - clamped_scroll_y,
+                desc.rect.size.x,
+                h.max(0.0),
+            );
+            let opacity = transition.fade_progress();
+            for (idx, &row) in transition.collapsing_snapshot.iter().enumerate() {
+                let content_y = parent_bottom_content + idx as f32 * rh;
+                let y = desc.rect.origin.y + content_y - clamped_scroll_y;
+                let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, rh);
+                if rect.origin.y > desc.rect.max().y || rect.max().y < desc.rect.origin.y {
+                    continue;
+                }
+                out.push(TreeCollapsingRowLayout {
+                    parent_id,
+                    row,
+                    content_y,
+                    rect,
+                    opacity,
+                    clip_content_y_range: clip_range,
+                    clip_rect,
+                });
+            }
+        }
+        out
+    }
+
+    /// 返回当前所有已过延迟阈值的慢加载节点应虚拟注入的 3 行等高树骨架几何列表（不污染 `order`）。
+    #[must_use]
+    pub fn active_skeleton_rows(&self, desc: &TreeViewDesc) -> Vec<TreeSkeletonRowLayout> {
+        if self.loading_gates.is_empty() {
+            return Vec::new();
+        }
+        let rh = desc.row_height;
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
+        let active_parents = self.active_effect_parent_indices();
+        let mut out = Vec::new();
+
+        for (&parent_id, gate) in &self.loading_gates {
+            if !gate.show_placeholder() {
+                continue;
+            }
+            let Some(parent_idx) = self.order.iter().position(|r| r.id == parent_id) else {
+                continue;
+            };
+            let parent_row = self.order[parent_idx];
+            let parent_effect = self.row_render_effect_with_parents(
+                desc,
+                parent_idx,
+                rh,
+                clamped_scroll_y,
+                &active_parents,
+            );
+            let parent_bottom_content =
+                self.item_y_with_row_height(parent_idx, rh) + rh + parent_effect.y_offset;
+            let opacity = gate.placeholder_opacity();
+            let depth = parent_row.depth.saturating_add(1);
+            let skeleton_state = *gate.skeleton_state();
+
+            for (index, &width_ratio) in TREE_LOADING_SKELETON_WIDTH_RATIOS.iter().enumerate() {
+                let content_y = parent_bottom_content + index as f32 * rh;
+                let y = desc.rect.origin.y + content_y - clamped_scroll_y;
+                let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, rh);
+                if rect.origin.y > desc.rect.max().y || rect.max().y < desc.rect.origin.y {
+                    continue;
+                }
+                out.push(TreeSkeletonRowLayout {
+                    parent_id,
+                    index,
+                    depth,
+                    content_y,
+                    rect,
+                    width_ratio,
+                    opacity,
+                    skeleton_state,
+                });
+            }
+        }
+        out
+    }
+
 
     /// 切换指定行的展开状态，随后重建扁平化列表。
     pub fn toggle_expanded<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> bool
@@ -1584,7 +2487,21 @@ impl TreeViewState {
         }
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
-        self.last_window = self.tree.update(clamped_scroll_y, desc.rect.size.y);
+        let has_effects = !self.subtree_transitions.is_empty() || !self.loading_gates.is_empty();
+        // 仅在活跃过渡/加载门控存在时一次性缓存父节点索引与最大向上让位幅度，
+        // 避免每行重复线性扫描 `self.order` 并确保双分支均严格维持 O(V) 视口裁剪。
+        let active_parents = if has_effects {
+            self.active_effect_parent_indices()
+        } else {
+            Vec::new()
+        };
+        let max_upward_shift = if has_effects {
+            self.max_upward_effect_shift(&active_parents)
+        } else {
+            0.0
+        };
+        let query_height = desc.rect.size.y + max_upward_shift;
+        self.last_window = self.tree.update(clamped_scroll_y, query_height);
         if self.row_dividers_before.is_empty() || self.divider_prefix_sums.is_empty() {
             let mut out = Vec::with_capacity(self.tree.slot_count());
             for slot in 0..self.tree.slot_count() {
@@ -1592,7 +2509,19 @@ impl TreeViewState {
                 else {
                     continue;
                 };
-                let y = desc.rect.origin.y + self.tree.item_y(item) - clamped_scroll_y;
+                let effect_dy = if has_effects {
+                    self.row_render_effect_with_parents(
+                        desc,
+                        item,
+                        desc.row_height,
+                        clamped_scroll_y,
+                        &active_parents,
+                    )
+                    .y_offset
+                } else {
+                    0.0
+                };
+                let y = desc.rect.origin.y + self.tree.item_y(item) + effect_dy - clamped_scroll_y;
                 let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, desc.row_height);
                 if rect.max().y < desc.rect.origin.y || rect.origin.y > desc.rect.max().y {
                     continue;
@@ -1625,13 +2554,26 @@ impl TreeViewState {
         for item in lo..self.order.len() {
             let row_top = item as f32 * row_height
                 + self.divider_prefix_sums[item] as f32 * TREE_DIVIDER_HEIGHT;
-            let y = origin_y + row_top - clamped_scroll_y;
-            let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, row_height);
-            if rect.max().y < origin_y {
-                continue;
-            }
-            if rect.origin.y > max_y {
+            let unshifted_y = origin_y + row_top - clamped_scroll_y;
+            if unshifted_y > max_y + max_upward_shift {
                 break;
+            }
+            let effect_dy = if has_effects {
+                self.row_render_effect_with_parents(
+                    desc,
+                    item,
+                    row_height,
+                    clamped_scroll_y,
+                    &active_parents,
+                )
+                .y_offset
+            } else {
+                0.0
+            };
+            let y = unshifted_y + effect_dy;
+            let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, row_height);
+            if rect.max().y < origin_y || rect.origin.y > max_y {
+                continue;
             }
             out.push(TreeViewRow {
                 row: self.order[item],
@@ -1656,15 +2598,9 @@ impl TreeViewState {
         self.scroll.is_animating()
     }
 
-    /// 推进滚动弹簧步进，返回是否仍在运动。
-    pub fn advance(&mut self, desc: &TreeViewDesc, dt: f32) -> bool {
-        let scroll_desc = self.effective_scroll_desc(desc);
-        self.scroll.step(&scroll_desc, dt)
-    }
-
-    /// 在 [`MotionPolicy`] 约束下同时推进滚动弹簧与展开/折叠箭头旋转过渡。
+    /// 在 [`MotionPolicy`] 约束下同时推进滚动弹簧、箭头旋转、子树展开/折叠过渡与节点级加载门控。
     ///
-    /// 任一通道仍需重绘（含箭头精确收敛帧）时返回 `true`，静息态返回 `false`。
+    /// 任一通道仍需重绘（含精确收敛帧）时返回 `true`，静息态与静默等待期返回 `false`。
     pub fn advance_with_policy(
         &mut self,
         desc: &TreeViewDesc,
@@ -1673,8 +2609,8 @@ impl TreeViewState {
     ) -> bool {
         let scroll_desc = self.effective_scroll_desc(desc);
         let scroll_moving = self.scroll.step_with_policy(&scroll_desc, dt, policy);
-        let chevron_needs_paint = self.step_chevron_animations(dt, policy);
-        scroll_moving || chevron_needs_paint
+        let anim_needs_paint = self.step_animations(dt, policy);
+        scroll_moving || anim_needs_paint
     }
 
     /// 更新垂直叠加滚动条热区悬停状态。
@@ -2071,6 +3007,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     // 行内容统一位于 `row_z = desc.z + 1`，与 `emit_tree_background`（`desc.z`）严格分离，
     // 消除文件树底板与行 Hover/选中胶囊同 `(z, SubElement::Background)` 互盖闪烁。
     let row_z = desc.z.saturating_add(1);
+    let row_opacity = options.opacity.clamp(0.0, 1.0);
 
     // TreeViewItemPresenterMargin = 4,2：行背景在列表内左右各内缩 4、上下各 2。
     let background = Rect::new(
@@ -2079,19 +3016,21 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         (rect.size.x - 8.0).max(0.0),
         (rect.size.y - 4.0).max(0.0),
     );
-    primitives.push(surface(
+    let mut bg_inst = surface(
         background,
         4.0, // ControlCornerRadius = 4
         fill,
         row_z,
-    ));
+    );
+    bg_inst.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, row_opacity);
+    primitives.push(bg_inst);
     if drop_target {
         let mut tint = surface(background, 4.0, tokens.drop_target_fill, row_z);
-        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.14);
+        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.14 * row_opacity);
         primitives.push(tint);
     } else if let Some(tint_token) = options.tint_fill {
         let mut tint = surface(background, 4.0, tint_token, row_z);
-        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.10);
+        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.10 * row_opacity);
         primitives.push(tint);
     }
 
@@ -2116,10 +3055,9 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             SubElement::Border,
             row_z,
         );
-        if !selected {
-            indicator_inst.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(indicator_inst.depth_u16(), 0.0);
-        }
+        let indicator_alpha = if selected { row_opacity } else { 0.0 };
+        indicator_inst.z_and_opacity =
+            GpuPrimitiveInstance::pack_z_opacity(indicator_inst.depth_u16(), indicator_alpha);
         primitives.push(indicator_inst);
     }
 
@@ -2131,7 +3069,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         outline_token,
         outline_width,
         0.0,
-        outline_opacity,
+        outline_opacity * row_opacity,
         row_z,
     ));
     let outset_outlines = vec![crate::OutsetOutlineSpec::uniform(
@@ -2147,7 +3085,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         for level in 0..row.row.depth as usize {
             let x = rect.origin.x + level as f32 * indent + indent * 0.5;
             let guide = Rect::new(x, rect.origin.y, 1.0, rect.size.y);
-            primitives.push(instance(
+            let mut guide_inst = instance(
                 guide,
                 [0.0; 4],
                 tokens.guide,
@@ -2157,7 +3095,9 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 PrimType::Line,
                 SubElement::Content,
                 row_z,
-            ));
+            );
+            guide_inst.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, row_opacity);
+            primitives.push(guide_inst);
         }
     }
 
@@ -2178,6 +3118,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             TREE_CHEVRON_COLLAPSED_ANGLE_DEG
         });
         let (a, b, c) = tree_chevron_points(centre, angle_deg);
+        let chevron_start = primitives.len();
         curve_stroke(
             a,
             b,
@@ -2196,6 +3137,10 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             &mut primitives,
             &mut payloads,
         );
+        for prim in &mut primitives[chevron_start..] {
+            prim.z_and_opacity =
+                GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), row_opacity);
+        }
     }
 
     // 16×16 前置行图标槽（位于箭头热区之后、标签文本之前）
@@ -2214,7 +3159,6 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     };
     let mut icons = Vec::new();
     let has_icon = icon != TreeRowIcon::None;
-    let row_opacity = options.opacity.clamp(0.0, 1.0);
     push_widget_icon_command_with_opacity(
         &icon,
         icon_rect,
@@ -2248,6 +3192,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             trailing_rect,
             TREE_TRAILING_ICON_SIZE,
             IconRenderOptions::new(trailing_color)
+                .with_opacity(row_opacity)
                 .with_disabled(disabled)
                 .with_z(row_z),
         ));
@@ -2286,11 +3231,18 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 ..ControlState::default()
             };
             let hint_node = row.row.id ^ 0x5452_4545_0002;
-            let hint_out = if let Some(shape_fn) = shaper {
+            let mut hint_out = if let Some(shape_fn) = shaper {
                 emit_shortcut_hint_with_shaper(hint_node, &hint_desc, hint_state, shape_fn)
             } else {
                 emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx)
             };
+            if row_opacity < 1.0 {
+                for prim in &mut hint_out.primitives {
+                    let next_alpha = prim.opacity() * row_opacity;
+                    prim.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), next_alpha);
+                }
+            }
             WidgetOutput::extend_primitives_and_payloads(
                 &mut primitives,
                 &mut payloads,
@@ -2384,7 +3336,105 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             false,
         );
     }
+    if let Some(clip_rect) = options.clip_rect {
+        let clip_idx = out.push_clip(GpuClipNode::from_aabb(clip_rect.to_min_max_array()));
+        for prim in &mut out.primitives {
+            prim.clip_idx = clip_idx;
+        }
+        for icon_cmd in &mut out.icons {
+            icon_cmd.clip_idx = clip_idx;
+        }
+    }
     out
+}
+
+/// 输出单行树形延迟加载占位骨架行（严格等高、`depth` 缩进对齐、图标占位块 + 递减标签块）。
+///
+/// 复用 [`SkeletonDesc::render_with_policy`] 与全局同相 `shimmer_phase`（`MotionCategory::Decorative`）；
+/// 当关闭 `Decorative` 或减弱动态生效时退化为静态单图元纯底色块，零连续保活。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_tree_skeleton_row(
+    desc: &TreeViewDesc,
+    row_rect: Rect,
+    depth: u16,
+    width_ratio: f32,
+    opacity: f32,
+    shimmer_phase: Option<f32>,
+    skeleton_state: &SkeletonState,
+    policy: MotionPolicy,
+) -> WidgetOutput {
+    let row_z = desc.z.saturating_add(1);
+    let alpha = opacity.clamp(0.0, 1.0);
+    let arrow_x = row_rect.origin.x + f32::from(depth) * desc.indent + 14.0;
+    let icon_rect = Rect::new(
+        arrow_x + 16.0,
+        row_rect.origin.y + (row_rect.size.y - TREE_ICON_SIZE) * 0.5,
+        TREE_ICON_SIZE,
+        TREE_ICON_SIZE,
+    );
+    let label_x = tree_row_label_x(desc, depth, true);
+    let max_label_w = tree_row_label_max_width(desc, depth, true, false);
+    let ratio = if width_ratio.is_finite() {
+        width_ratio.clamp(0.1, 1.0)
+    } else {
+        0.54
+    };
+    let label_w = (max_label_w * ratio).max(0.0);
+    let label_h = (row_rect.size.y * 0.42).clamp(10.0, 14.0);
+    let label_rect = Rect::new(
+        label_x,
+        row_rect.origin.y + (row_rect.size.y - label_h) * 0.5,
+        label_w,
+        label_h,
+    );
+
+    let mut primitives = Vec::with_capacity(2);
+    let mut payloads = Vec::with_capacity(2);
+
+    if icon_rect.size.x > 0.0 && icon_rect.size.y > 0.0 {
+        let icon_out = SkeletonDesc::new(icon_rect)
+            .animated()
+            .with_shared_phase(shimmer_phase)
+            .with_radius(4.0)
+            .with_z(row_z)
+            .render_with_policy(skeleton_state, policy);
+        WidgetOutput::extend_primitives_and_payloads(
+            &mut primitives,
+            &mut payloads,
+            icon_out.primitives,
+            icon_out.payloads,
+        );
+    }
+    if label_rect.size.x > 0.0 && label_rect.size.y > 0.0 {
+        let label_out = SkeletonDesc::new(label_rect)
+            .animated()
+            .with_shared_phase(shimmer_phase)
+            .with_radius(4.0)
+            .with_z(row_z)
+            .render_with_policy(skeleton_state, policy);
+        WidgetOutput::extend_primitives_and_payloads(
+            &mut primitives,
+            &mut payloads,
+            label_out.primitives,
+            label_out.payloads,
+        );
+    }
+
+    if alpha < 1.0 {
+        for prim in &mut primitives {
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), alpha);
+        }
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: None,
+        a11y: None,
+        focusable: false,
+        ..Default::default()
+    }
 }
 
 /// 计算以 `centre` 为中心、顺时针旋转 `angle_deg` 度后的展开/折叠矢量箭头三顶点 `(a, b, c)`。
@@ -4764,5 +5814,358 @@ mod tests {
         assert_eq!(st.active_chevron_animation_count(), 0);
         assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
         assert!(!st.step_chevron_animations(0.016, normal));
+    }
+    #[test]
+    fn tree_row_opacity_modulates_all_row_primitives() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0))
+            .with_indent_guides(true)
+            .with_selection_indicator(true);
+        let row = TreeViewRow {
+            row: TreeRow::new(7, 2, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW),
+        };
+        let label = [GlyphQuad {
+            rect: Rect::new(70.0, 8.0, 12.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            msdf: false,
+            color: false,
+            phase: 0,
+        }];
+        let opts = TreeRowOptions::new()
+            .with_opacity(0.4)
+            .with_tint_fill(Some(Token::PRIMARY))
+            .with_border_highlight(Some(Token::ACCENT))
+            .with_trailing_icon(Some(FluentIcon::Pin));
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::fluent(FluentIcon::Folder),
+            opts,
+            true,
+            ControlState::default(),
+            &label,
+            TreeViewTokens::standard(),
+        );
+        // 背景胶囊、微底色(0.10*0.4)、选中指示条、外扩描边、2 条缩进参考线、2 条箭头折线、1 个字形
+        assert!(out.primitives.len() >= 9);
+        assert!((out.primitives[0].opacity() - 0.4).abs() < 0.02);
+        assert!((out.primitives[1].opacity() - 0.04).abs() < 0.02);
+        assert!((out.primitives[2].opacity() - 0.4).abs() < 0.02);
+        assert!((out.primitives[3].opacity() - 0.4).abs() < 0.02);
+        for guide in out.primitives.iter().filter(|p| p.prim_type() == PrimType::Line) {
+            assert!((guide.opacity() - 0.4).abs() < 0.02);
+        }
+        for curve in out.primitives.iter().filter(|p| p.prim_type() == PrimType::Curve) {
+            assert!((curve.opacity() - 0.4).abs() < 0.02);
+        }
+        for glyph in out.primitives.iter().filter(|p| p.prim_type() == PrimType::Glyph) {
+            assert!((glyph.opacity() - 0.4).abs() < 0.02);
+        }
+        // 前置图标与尾缀图标均受整行 opacity 调制。
+        assert_eq!(out.icons.len(), 2);
+        assert!((out.icons[0].options.opacity - 0.4).abs() < 0.001);
+        assert!((out.icons[1].options.opacity - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn subtree_expand_collapse_clip_slide_displacement_and_reversal() {
+        let mut st = state();
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 240.0));
+        let normal = MotionPolicy::normal();
+        let _ = st.rows(&desc);
+
+        // 展开父节点 1（2 个子节点 11、12），下方兄弟节点 2 位于索引 3。
+        assert!(st.set_expanded(1, true, &[root(1), root(2)], children));
+        assert_eq!(st.active_subtree_transition_count(), 1);
+        assert!(st.step_animations(0.06, normal));
+
+        let child_effect = st.row_render_effect(&desc, 1);
+        assert!(
+            child_effect.y_offset < 0.0 && child_effect.y_offset > TREE_SUBTREE_SLIDE_OFFSET_Y,
+            "expanding child must have subtle -6px..0 slide, got {}",
+            child_effect.y_offset
+        );
+        assert!(
+            child_effect.opacity > 0.0 && child_effect.opacity < 1.0,
+            "expanding child must fade in, got {}",
+            child_effect.opacity
+        );
+        let clip = child_effect.clip_rect.expect("expanding child must have clip rect");
+        assert!(clip.height() > 0.0 && clip.height() < 2.0 * TREE_ROW);
+
+        let sibling_effect = st.row_render_effect(&desc, 3);
+        assert!(
+            sibling_effect.y_offset < 0.0,
+            "sibling below expanding subtree must be displaced upward, got {}",
+            sibling_effect.y_offset
+        );
+
+        // 发射带裁剪矩形的行输出，验证 GpuClipNode 已绑定至图元。
+        let rows = st.rows(&desc);
+        let child_row = rows.iter().find(|r| r.row.id == 11).expect("child 11");
+        let row_out = emit_tree_row_with_options(
+            &desc,
+            child_row,
+            TreeRowIcon::None,
+            TreeRowOptions::new()
+                .with_opacity(child_effect.opacity)
+                .with_clip_rect(child_effect.clip_rect),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        assert_eq!(row_out.clips.len(), 1);
+        assert_eq!(row_out.primitives[0].clip_idx, 0);
+
+        // 中途等比反相折叠：截取快照并从当前进度收敛至 0。
+        let mid_progress = st.subtree_transition(1).expect("active").height_progress();
+        assert!(st.set_expanded(1, false, &[root(1), root(2)], children));
+        let collapse = st.subtree_transition(1).expect("collapsing transition");
+        assert!(!collapse.expanding);
+        assert_eq!(collapse.collapsing_snapshot.len(), 2);
+        assert!((collapse.height_progress() - mid_progress).abs() < 1e-4);
+        assert_eq!(st.active_collapsing_rows(&desc).len(), 2);
+
+        // 收敛后清空稀疏表，下一帧返回 false。
+        assert!(st.step_animations(0.20, normal));
+        assert_eq!(st.active_subtree_transition_count(), 0);
+        assert!(st.active_collapsing_rows(&desc).is_empty());
+        assert!(!st.step_animations(0.016, normal));
+    }
+
+    #[test]
+    fn subtree_collapse_snapshot_and_clip_height_respect_viewport_cap() {
+        let mut st = TreeViewState::new(TREE_ROW);
+        let roots = [root(1), root(2)];
+        let kids = |id: u64| {
+            if id == 1 {
+                (100..2_100).map(|k| leaf(k, 1)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        st.rebuild(&roots, kids);
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 180.0));
+        let _ = st.rows(&desc);
+        let visible_cap = desc.visible_capacity(); // ceil(180 / 36) = 5
+
+        assert!(st.set_expanded(1, true, &roots, kids));
+        let expand = st.subtree_transition(1).expect("expand transition");
+        let expected_cap = 180.0_f32.max(TREE_ROW * 6.0);
+        assert!((expand.capped_height - expected_cap).abs() < 1e-3);
+        assert!(expand.capped_height < expand.full_height);
+
+        // 收敛后再折叠：快照严格封顶于 visible_capacity + 2。
+        assert!(st.step_animations(0.25, MotionPolicy::normal()));
+        assert_eq!(st.active_subtree_transition_count(), 0);
+        assert!(st.set_expanded(1, false, &roots, kids));
+        let collapse = st.subtree_transition(1).expect("collapse transition");
+        assert!(
+            collapse.collapsing_snapshot.len() <= visible_cap + 2,
+            "snapshot {} exceeded visible_capacity + 2 ({})",
+            collapse.collapsing_snapshot.len(),
+            visible_cap + 2
+        );
+    }
+
+    #[test]
+    fn lazy_loading_delay_hysteresis_skeleton_injection_crossfade_and_cancel() {
+        let normal = MotionPolicy::normal();
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 240.0));
+
+        // 1. 快加载（< 250ms）：不闪现骨架，PendingDelay 保持 0-FPS 离散唤醒。
+        let mut fast = TreeViewState::new(TREE_ROW);
+        let loading_roots = [
+            TreeRow::new(1, 0, true).with_loaded(false).with_loading(true),
+            root(2),
+        ];
+        let loaded_roots = [
+            TreeRow::new(1, 0, true).with_loaded(true).with_loading(false),
+            root(2),
+        ];
+        fast.rebuild(&loading_roots, |_| Vec::new());
+        assert!(fast.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        fast.snap_chevron_animations();
+        assert_eq!(fast.active_loading_gate_count(), 1);
+        assert_eq!(fast.next_discrete_wake_ms(), Some(250));
+        assert!(!fast.has_active_animations(normal));
+        assert!(!fast.step_animations(0.10, normal));
+        assert!(fast.active_skeleton_rows(&desc).is_empty());
+
+        // 100ms 时数据就绪：门控立即销毁，从未展示骨架。
+        fast.rebuild(&loaded_roots, children);
+        assert_eq!(fast.active_loading_gate_count(), 0);
+        assert!(fast.active_skeleton_rows(&desc).is_empty());
+
+        // 2. 慢加载（> 250ms）：注入 3 行等高骨架且不污染业务 order，遵守 min_visible_ms + 120ms CrossFade。
+        let mut slow = TreeViewState::new(TREE_ROW);
+        slow.rebuild(&loading_roots, |_| Vec::new());
+        assert!(slow.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        slow.snap_chevron_animations();
+        assert!(slow.step_animations(0.25, normal));
+
+        let skeletons = slow.active_skeleton_rows(&desc);
+        assert_eq!(skeletons.len(), TREE_LOADING_SKELETON_ROWS);
+        assert_eq!(slow.row_count(), 2, "skeleton rows must not pollute business order");
+        for (i, sk) in skeletons.iter().enumerate() {
+            assert_eq!(sk.depth, 1);
+            assert!((sk.rect.size.y - TREE_ROW).abs() < f32::EPSILON);
+            assert!((sk.width_ratio - TREE_LOADING_SKELETON_WIDTH_RATIOS[i]).abs() < 1e-5);
+            assert!((sk.opacity - 1.0).abs() < 1e-5);
+        }
+        // 下方兄弟行 2（索引 1）应下移 3 * TREE_ROW。
+        let sib_eff = slow.row_render_effect(&desc, 1);
+        assert!((sib_eff.y_offset - 3.0 * TREE_ROW).abs() < 1e-3);
+
+        // 显现 50ms 后数据到达：因未满 min_visible_ms=200ms，继续保持 Visible，真实子节点暂隐。
+        assert!(slow.step_animations(0.05, normal));
+        slow.rebuild(&loaded_roots, children);
+        assert_eq!(slow.loading_gate(1).expect("gate").phase(), LoadingGatePhase::Visible);
+        assert!((slow.row_render_effect(&desc, 1).opacity - 0.0).abs() < 1e-5);
+
+        // 再过 150ms 满 min_visible_ms，进入 120ms SurfaceFade CrossFade。
+        assert!(slow.step_animations(0.15, normal));
+        assert_eq!(slow.loading_gate(1).expect("gate").phase(), LoadingGatePhase::Revealing);
+        assert!(slow.step_animations(0.06, normal));
+        let mid_child_op = slow.row_render_effect(&desc, 1).opacity;
+        let mid_sk_op = slow.active_skeleton_rows(&desc)[0].opacity;
+        assert!(mid_child_op > 0.0 && mid_child_op < 1.0);
+        assert!(mid_sk_op > 0.0 && mid_sk_op < 1.0);
+
+        // 再过 0.08s 收敛清除门控，下一帧返回 false。
+        assert!(slow.step_animations(0.08, normal));
+        assert_eq!(slow.active_loading_gate_count(), 0);
+        assert!(slow.active_skeleton_rows(&desc).is_empty());
+        assert!(!slow.step_animations(0.016, normal));
+
+        // 3. 加载中折叠（PendingDelay 与 Visible 期间）均立即零等待销毁门控。
+        let mut cancel_pending = TreeViewState::new(TREE_ROW);
+        cancel_pending.rebuild(&loading_roots, |_| Vec::new());
+        assert!(cancel_pending.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        assert_eq!(cancel_pending.active_loading_gate_count(), 1);
+        assert!(cancel_pending.set_expanded(1, false, &loading_roots, |_| Vec::new()));
+        assert_eq!(cancel_pending.active_loading_gate_count(), 0);
+        assert_eq!(cancel_pending.next_discrete_wake_ms(), None);
+
+        let mut cancel_visible = TreeViewState::new(TREE_ROW);
+        cancel_visible.rebuild(&loading_roots, |_| Vec::new());
+        assert!(cancel_visible.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        assert!(cancel_visible.step_animations(0.30, normal));
+        assert_eq!(cancel_visible.active_skeleton_rows(&desc).len(), 3);
+        assert!(cancel_visible.set_expanded(1, false, &loading_roots, |_| Vec::new()));
+        assert_eq!(cancel_visible.active_loading_gate_count(), 0);
+        assert!(cancel_visible.active_skeleton_rows(&desc).is_empty());
+    }
+
+    #[test]
+    fn tree_three_layer_orthogonal_motion_degradation() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 240.0));
+
+        // 1. Movement 关闭（SurfaceFade 保持开启）：折叠 0ms 瞬切且不分配快照；展开无高度裁剪但保留淡入。
+        let mut no_movement = MotionPolicy::normal();
+        no_movement.categories[MotionCategory::Movement.index()].enabled = false;
+        let mut st = state();
+        st.set_motion_policy(no_movement);
+        assert!(st.set_expanded(1, true, &[root(1), root(2)], children));
+        let tr = st.subtree_transition(1).expect("fade-only transition");
+        assert!(tr.is_height_settled());
+        assert!(st.row_render_effect(&desc, 1).clip_rect.is_none());
+        assert!((st.row_render_effect(&desc, 1).y_offset).abs() < f32::EPSILON);
+        assert!(st.step_animations(0.15, no_movement));
+        assert_eq!(st.active_subtree_transition_count(), 0);
+        assert!(st.set_expanded(1, false, &[root(1), root(2)], children));
+        assert_eq!(
+            st.active_subtree_transition_count(),
+            0,
+            "Movement disabled collapse must not allocate snapshot"
+        );
+
+        // 2. Decorative 关闭：骨架行退化为静态单图元纯底色块（0 渐变载荷），且无连续保活。
+        let mut no_deco = MotionPolicy::normal();
+        no_deco.categories[MotionCategory::Decorative.index()].enabled = false;
+        let loading_roots = [
+            TreeRow::new(1, 0, true).with_loaded(false).with_loading(true),
+            root(2),
+        ];
+        let mut sk_st = TreeViewState::new(TREE_ROW);
+        sk_st.set_motion_policy(no_deco);
+        sk_st.rebuild(&loading_roots, |_| Vec::new());
+        assert!(sk_st.set_expanded(1, true, &loading_roots, |_| Vec::new()));
+        sk_st.snap_chevron_animations();
+        assert!(sk_st.step_animations(0.25, no_deco));
+        assert!(!sk_st.has_active_animations(no_deco));
+        assert!(!sk_st.step_animations(0.016, no_deco));
+        let sk_rows = sk_st.active_skeleton_rows(&desc);
+        assert_eq!(sk_rows.len(), 3);
+        let sk_out = emit_tree_skeleton_row(
+            &desc,
+            sk_rows[0].rect,
+            sk_rows[0].depth,
+            sk_rows[0].width_ratio,
+            sk_rows[0].opacity,
+            Some(0.35),
+            &sk_rows[0].skeleton_state,
+            no_deco,
+        );
+        assert_eq!(sk_out.primitives.len(), 2);
+        assert!(
+            sk_out.payloads.is_empty(),
+            "Decorative disabled skeleton must emit static solid blocks with zero shimmer payloads"
+        );
+    }
+
+    #[test]
+    fn tree_view_rows_preserves_upward_shifted_siblings_and_ov_clipping() {
+        let normal = MotionPolicy::normal();
+        let viewport_h = TREE_ROW * 6.0;
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, viewport_h));
+
+        // 1. 无分隔线分支：展开大子树（8 行 > 视口 6 行）前半段，下方兄弟行因向上让位进入视口底部时不得缺席。
+        let mut no_div = TreeViewState::new(TREE_ROW);
+        let roots = [root(1), root(2), root(3)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            if id == 1 {
+                (100..108).map(|cid| TreeRow::new(cid, 1, false)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        no_div.rebuild(&roots, children);
+        no_div.set_viewport_height(viewport_h);
+        assert!(no_div.set_expanded(1, true, &roots, children));
+        // 刚展开时 height_progress ≈ 0，兄弟行 2 与 3 向上让位进入视口内。
+        let visible_no_div = no_div.rows(&desc);
+        assert!(
+            visible_no_div.iter().any(|r| r.row.id == 2),
+            "upward-shifted sibling row 2 must remain visible in viewport during early expand"
+        );
+        assert!(
+            visible_no_div.iter().any(|r| r.row.id == 3),
+            "upward-shifted sibling row 3 must remain visible in viewport during early expand"
+        );
+
+        // 2. 含分隔线分支：大树（2000 行）在活跃展开过渡期严格 O(V) 裁剪且不漏绘让位兄弟行。
+        let mut with_div = TreeViewState::new(TREE_ROW);
+        let big_roots: Vec<TreeRow> = (1..=2000u64)
+            .map(|id| TreeRow::new(id, 0, id == 1))
+            .collect();
+        with_div.set_row_divider_before(2, true);
+        with_div.rebuild(&big_roots, children);
+        with_div.set_viewport_height(viewport_h);
+        assert!(with_div.set_expanded(1, true, &big_roots, children));
+        let _ = with_div.step_animations(0.016, normal);
+        let visible_with_div = with_div.rows(&desc);
+        assert!(
+            visible_with_div.len() <= desc.visible_capacity() + 12,
+            "divider branch with active transition must stay O(V), got {} rows",
+            visible_with_div.len()
+        );
+        assert!(
+            visible_with_div.iter().any(|r| r.row.id == 2),
+            "divider branch must preserve upward-shifted sibling row 2"
+        );
     }
 }

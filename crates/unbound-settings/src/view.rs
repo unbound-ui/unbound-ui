@@ -208,6 +208,12 @@ pub const SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY: u64 = encode_action_key(KIND_INPU
 pub const SETTINGS_SLIDER_OUTLINE_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 18);
 /// 外框与焦点外扩贴合间距连续步进滑块（`0.0..=4.0px`）确定性节点键。
 pub const SETTINGS_SLIDER_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 19);
+/// 全局加载占位延迟滑块（`0..=1000ms`，步进 `50ms`）确定性节点键。
+pub const SETTINGS_SLIDER_LOADING_DELAY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 20);
+/// 内置设置中心「加载占位延迟」控件 UI 上限（毫秒）。
+pub const MAX_LOADING_DELAY_UI_MS: u32 = 1000;
+/// 内置设置中心「加载占位延迟」控件 UI 步进（毫秒）。
+pub const LOADING_DELAY_UI_STEP_MS: u32 = 50;
 /// 标准 Win11 面包屑页头（`ViewBuilder::win11_breadcrumb_header`）确定性节点键。
 pub const SETTINGS_BREADCRUMB_HEADER_KEY: u64 = encode_action_key(KIND_NAV_BACK, 1);
 /// 设置内容区页面转场容器确定性节点键（兼容保留，内容区现由 `content_transition_host` 托管）。
@@ -1065,6 +1071,7 @@ impl SettingsActionDecoder {
                 | SETTINGS_SLIDER_OUTLINE_WIDTH_KEY
                 | SETTINGS_SLIDER_OUTLINE_GAP_KEY
                 | SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
+                | SETTINGS_SLIDER_LOADING_DELAY_KEY
                 | SETTINGS_ACCENT_COLOR_PICKER_KEY
         )
     }
@@ -1096,6 +1103,10 @@ impl SettingsActionDecoder {
             .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Network);
         let has_updates = registry
             .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Updates);
+        let has_prompts_and_behavior = registry.module_contains_builtin(
+            &view_state.active_module,
+            BuiltinSettingsModule::PromptsAndBehavior,
+        );
 
         if has_appearance {
             let mut accent_hex_changed = false;
@@ -1188,6 +1199,19 @@ impl SettingsActionDecoder {
                 if view_state.local_package_sha256_input != sha256 {
                     view_state.local_package_sha256_input = sha256;
                 }
+            }
+        }
+        if has_prompts_and_behavior {
+            if let Some(delay_f32) = ctx.slider_value(SETTINGS_SLIDER_LOADING_DELAY_KEY) {
+                let snapped = if delay_f32.is_finite() {
+                    let step = LOADING_DELAY_UI_STEP_MS as f32;
+                    let steps = (delay_f32.clamp(0.0, MAX_LOADING_DELAY_UI_MS as f32) / step)
+                        .round() as u32;
+                    (steps * LOADING_DELAY_UI_STEP_MS).min(MAX_LOADING_DELAY_UI_MS)
+                } else {
+                    unbound_theme::DEFAULT_LOADING_FEEDBACK_DELAY_MS
+                };
+                view_state.loading_delay_ms_input = snapped;
             }
         }
         let default_cfg = SettingsViewConfig::default();
@@ -1970,6 +1994,13 @@ impl SettingsActionDecoder {
             return Some(SettingsEvent::BackdropStrengthChanged(
                 sanitize_backdrop_strength(view_state.backdrop_strength_input),
             ));
+        }
+        if action_key == SETTINGS_SLIDER_LOADING_DELAY_KEY {
+            let mut next = state.prompts_and_behavior.loading_feedback.clone();
+            next.delay_ms = view_state
+                .loading_delay_ms_input
+                .min(MAX_LOADING_DELAY_UI_MS);
+            return Some(SettingsEvent::LoadingFeedbackChanged(next.normalized()));
         }
         if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
             let rgb = parse_hex_rgb(&view_state.hex_input)?;
@@ -9093,6 +9124,40 @@ fn render_prompts_and_behavior_module(
                                     SettingsEvent::DevToolsOpenRequested,
                                 );
                             }
+                        });
+                    });
+                },
+            );
+
+            // 2.3 全局加载占位延迟（单一控件 0..=1000ms，步进 50ms，默认 250ms；不受动画总开关锁死）。
+            let effective_delay_ms = state
+                .prompts_and_behavior
+                .loading_feedback
+                .clamped_delay_ms();
+            let slider_delay_ms = effective_delay_ms.min(MAX_LOADING_DELAY_UI_MS) as f32;
+            section.card_highlighted(
+                mix_key(mod_key, 0x24),
+                SettingsIconSlot::fluent(FluentIcon::Clock),
+                strings.prompts_loading_delay_label,
+                strings.prompts_loading_delay_description,
+                hl("prompts_and_behavior.loading_delay"),
+                |right, _| {
+                    right.row_start(mix_key(mod_key, 0x25), 8.0, |ctrls| {
+                        ctrls.text_muted(
+                            mix_key(mod_key, 0x26),
+                            format!("{effective_delay_ms} ms"),
+                            typography::font_size::BODY,
+                        );
+                        ctrls.unscoped(|u| {
+                            let slider = SliderDesc::new(
+                                Rect::new(0.0, 0.0, 180.0, 32.0),
+                                "",
+                                slider_delay_ms,
+                                0.0,
+                                MAX_LOADING_DELAY_UI_MS as f32,
+                            )
+                            .with_step(LOADING_DELAY_UI_STEP_MS as f32);
+                            u.slider(SETTINGS_SLIDER_LOADING_DELAY_KEY, slider);
                         });
                     });
                 },

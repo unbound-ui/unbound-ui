@@ -573,6 +573,9 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::MotionChanged(motion) => {
             apply_motion_to_context(motion, ctx);
         }
+        SettingsEvent::LoadingFeedbackChanged(loading_feedback) => {
+            ctx.apply_loading_feedback_settings(loading_feedback);
+        }
         SettingsEvent::DevToolsPolicyChanged(policy) => {
             ctx.set_devtools_policy(*policy);
         }

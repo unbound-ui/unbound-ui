@@ -177,11 +177,6 @@ impl DrawerState {
         self.velocity = 0.0;
     }
 
-    /// 按默认 [`MotionPolicy`] 步进弹簧；返回展开度是否发生变化。
-    pub fn step(&mut self, dt: f32) -> bool {
-        self.step_with_policy(dt, MotionPolicy::default())
-    }
-
     /// 在给定 [`MotionPolicy`]（[`MotionCategory::Movement`]）下步进弹簧。
     ///
     /// - `reduced_motion == true`、全局关闭或 `Movement` 分类关闭时 0ms 瞬切至终态，
@@ -367,7 +362,7 @@ mod tests {
         state.open();
         let mut previous = state.openness();
         for _ in 0..240 {
-            state.step(1.0 / 60.0);
+            state.step_with_policy(1.0 / 60.0, MotionPolicy::normal());
             assert!(state.openness() + 1e-5 >= previous);
             previous = state.openness();
         }
@@ -380,7 +375,7 @@ mod tests {
         let mut state = DrawerState::new(true);
         state.close();
         for _ in 0..240 {
-            state.step(1.0 / 60.0);
+            state.step_with_policy(1.0 / 60.0, MotionPolicy::normal());
         }
         assert!(state.is_closed());
     }
@@ -499,7 +494,7 @@ mod tests {
         assert!(!reduced.step_with_policy(1.0 / 60.0, MotionPolicy::reduced()));
 
         // 2. 单独关闭 Movement 分类同样 0ms 瞬切。
-        let no_movement = MotionPolicy::default().with_category(
+        let no_movement = MotionPolicy::normal().with_category(
             MotionCategory::Movement,
             unbound_anim::CategoryMotionPolicy::new(false, 1.0),
         );
@@ -517,7 +512,7 @@ mod tests {
         fast.open();
         let fast_policy = MotionPolicy::new(false, 2.0);
         for _ in 0..4 {
-            normal.step_with_policy(1.0 / 60.0, MotionPolicy::default());
+            normal.step_with_policy(1.0 / 60.0, MotionPolicy::normal());
             fast.step_with_policy(1.0 / 60.0, fast_policy);
         }
         assert!(

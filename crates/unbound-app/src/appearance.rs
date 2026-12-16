@@ -561,7 +561,7 @@ mod tests {
         assert!(tr.begin(dark, 0.0, 0.24));
 
         // 修订后 ADR 0034：t = 0 起跑立即下发一次 DWM 深色标记，与系统 Mica 渐变同步起跑。
-        assert!(tr.advance(0.01));
+        assert!(tr.advance_with_policy(0.01, unbound_anim::MotionPolicy::normal()));
         let start = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(start.dark_mode, Some(true));
 
         // 后续中间帧与终态帧继续去重，不再重复下发。
-        assert!(tr.advance(0.12));
+        assert!(tr.advance_with_policy(0.12, unbound_anim::MotionPolicy::normal()));
         let mid = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,
@@ -578,7 +578,7 @@ mod tests {
         );
         assert_eq!(mid.dark_mode, None);
 
-        assert!(!tr.advance(0.24));
+        assert!(!tr.advance_with_policy(0.24, unbound_anim::MotionPolicy::normal()));
         let done = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Mica)),
             caps,

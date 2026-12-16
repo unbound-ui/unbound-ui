@@ -75,11 +75,6 @@ impl CollapsibleState {
         }
     }
 
-    /// 朝目标状态 `open` 步进动画。
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.tick_with_policy(dt, MotionPolicy::normal())
-    }
-
     /// 在给定 [`MotionPolicy`] 下按 `MotionCategory::Movement` 朝目标状态 `open` 步进动画。
     pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let target = if self.open { 1.0 } else { 0.0 };

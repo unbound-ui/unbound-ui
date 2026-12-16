@@ -218,11 +218,6 @@ impl ProgressState {
         self.phase = 0.0;
     }
 
-    /// 推进展示值向 `target` 靠拢及扫描动画；返回是否需要重绘。
-    pub fn tick(&mut self, dt: f32, target: Option<f32>, animated: bool) -> bool {
-        self.tick_with_policy(dt, target, animated, MotionPolicy::normal())
-    }
-
     /// 在给定 [`MotionPolicy`] 下分别按 `Decorative`（不确定态扫光）与 `Movement`（确定态进度条填充）推进状态。
     pub fn tick_with_policy(
         &mut self,
@@ -403,10 +398,10 @@ mod tests {
     #[test]
     fn the_display_eases_toward_the_target() {
         let mut state = ProgressState::new();
-        assert!(state.tick(1.0 / 60.0, Some(0.5), false));
+        assert!(state.tick_with_policy(1.0 / 60.0, Some(0.5), false, MotionPolicy::normal()));
         assert!(state.shown() > 0.0);
         assert!(state.shown() < 0.5);
-        state.tick(1.0, Some(0.5), false);
+        state.tick_with_policy(1.0, Some(0.5), false, MotionPolicy::normal());
         assert_eq!(state.shown(), 0.5);
     }
 
@@ -422,9 +417,9 @@ mod tests {
     #[test]
     fn the_indeterminate_phase_advances_only_when_animated() {
         let mut state = ProgressState::new();
-        assert!(!state.tick(0.5, None, false));
+        assert!(!state.tick_with_policy(0.5, None, false, MotionPolicy::normal()));
         assert_eq!(state.phase(), 0.0);
-        assert!(state.tick(0.5, None, true));
+        assert!(state.tick_with_policy(0.5, None, true, MotionPolicy::normal()));
         assert!(state.phase() > 0.0);
     }
 
@@ -500,11 +495,11 @@ mod tick_protocol_tests {
         let mut state = desc.initial_state();
         assert_eq!(state.phase(), 0.0);
 
-        let probe = desc.tick(&mut state, 0.0, MotionPolicy::default());
+        let probe = desc.tick(&mut state, 0.0, MotionPolicy::normal());
         assert!(probe.keep_animating);
         assert!(!probe.repaint);
 
-        let outcome = desc.tick(&mut state, 0.25, MotionPolicy::default());
+        let outcome = desc.tick(&mut state, 0.25, MotionPolicy::normal());
         assert!(outcome.repaint);
         assert!(!outcome.relayout);
         assert!(outcome.keep_animating);

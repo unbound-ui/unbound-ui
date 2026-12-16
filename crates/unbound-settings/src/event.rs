@@ -11,9 +11,10 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::Rect;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
-    BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_OUTLINE_OUTSET_GAP,
-    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, MAX_APP_ZOOM,
-    MIN_APP_ZOOM, MotionSettings, SurfaceStyle, ThemePreference,
+    BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
+    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings,
+    FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
+    SurfaceStyle, ThemePreference,
 };
 use unbound_widgets::{
     PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
@@ -100,6 +101,8 @@ pub enum SettingsEvent {
     DateTimeFormatChanged(DateTimeFormatSettings),
     /// 变更动效速度、减弱动态效果与平滑滚动配置。
     MotionChanged(MotionSettings),
+    /// 变更全局加载占位防闪烁延迟策略配置（规范化钳制至 `0..=2000ms`）。
+    LoadingFeedbackChanged(LoadingFeedbackSettings),
 
     // ── 更新模块：纯内存归约变体 ──
     /// 变更更新偏好配置（发布通道、自动检查开关、退出时自动应用）。
@@ -298,6 +301,8 @@ pub struct SettingsViewState {
     pub outline_outset_gap_input: f32,
     /// 窗口后景效果强度滑块的最新瞬态值缓冲。
     pub backdrop_strength_input: f32,
+    /// 全局加载占位延迟滑块的最新瞬态值缓冲（毫秒，`0..=1000`）。
+    pub loading_delay_ms_input: u32,
     /// URL 镜像重写规则列表的正交可重排控制器（ADR-0122）。
     pub mirror_reorder: ReorderableListController,
     /// 各镜像规则匹配域名输入框的原始文本缓冲（按 `rule.id` 索引，避免输入逗号时被提前标准化覆盖）。
@@ -368,6 +373,7 @@ impl Default for SettingsViewState {
             outline_primary_width_input: DEFAULT_OUTLINE_PRIMARY_WIDTH,
             outline_outset_gap_input: DEFAULT_OUTLINE_OUTSET_GAP,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
+            loading_delay_ms_input: DEFAULT_LOADING_FEEDBACK_DELAY_MS,
             mirror_reorder: ReorderableListController::new(),
             mirror_hosts_inputs: BTreeMap::new(),
             last_deleted_mirror_rule: None,
@@ -634,6 +640,9 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         SettingsEvent::MotionChanged(motion) => {
             state.motion = motion.clone();
         }
+        SettingsEvent::LoadingFeedbackChanged(loading_feedback) => {
+            state.prompts_and_behavior.loading_feedback = loading_feedback.normalized();
+        }
         SettingsEvent::UpdateSettingsChanged {
             channel,
             auto_check,
@@ -725,6 +734,7 @@ pub fn apply_settings_to_context(
     ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
     ctx.apply_motion_settings(&state.motion);
+    ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
     ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
     let _ = ctx.set_date_time_format_settings(state.language.date_time);
 }

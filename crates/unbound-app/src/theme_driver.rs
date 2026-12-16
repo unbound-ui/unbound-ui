@@ -343,7 +343,7 @@ impl ThemeTransitionDriver {
         }
 
         let was_active = self.transition.is_active();
-        let still_active = self.transition.advance(now_secs);
+        let still_active = self.transition.advance_with_policy(now_secs, policy);
         self.uploaded_preset = Some(key);
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
         self.state_preset = Some(key);
@@ -408,7 +408,7 @@ impl ThemeTransitionDriver {
             }
         }
 
-        let still_active = self.transition.advance(now_secs);
+        let still_active = self.transition.advance_with_policy(now_secs, policy);
         self.uploaded_custom_id = Some(id);
         ThemeSyncOutcome {
             lut_updated: still_active || id_changed,

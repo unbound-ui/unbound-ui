@@ -271,7 +271,7 @@ impl ThemeTransition {
 
         // 若当前已有进行中的过渡，先推进到 `now_secs` 冻结当前视觉调色板作为新起点。
         let (from_kind, scaled_duration) = if self.active.is_some() {
-            let _ = self.advance(now_secs);
+            let _ = self.advance_inner(now_secs);
             if let Some(prev) = &self.active {
                 let is_reversal = colors_approx_eq(&next_colors, &prev.origin_colors)
                     || (next_kind == prev.from_kind && next_kind != self.target_kind);
@@ -342,11 +342,8 @@ impl ThemeTransition {
         true
     }
 
-    /// 将过渡状态推进至 `now_secs` 并更新当前 4 KiB LUT。
-    ///
-    /// 返回 `true` 表示过渡仍在进行中（需要继续请求下一帧）；
-    /// 返回 `false` 表示已收敛到达终态（调度器可回落 0% 占用）。
-    pub fn advance(&mut self, now_secs: f64) -> bool {
+    /// 内部时间轴步进：按既定时长推进至 `now_secs` 并更新当前 4 KiB LUT。
+    fn advance_inner(&mut self, now_secs: f64) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
@@ -388,7 +385,7 @@ impl ThemeTransition {
             self.lut = pack_lut(&self.current_colors);
             return false;
         }
-        self.advance(now_secs)
+        self.advance_inner(now_secs)
     }
 
     /// 是否正在执行主题过渡。
@@ -508,7 +505,7 @@ mod tests {
 
         // 按修订后的 ADR 0034：t = 0 起跑即刻返回目标主题 Dark，与 DWM 原生渐变同步起跑。
         assert_eq!(tr.effective_backdrop_theme(), ThemeKind::Dark);
-        assert!(tr.advance(1.06));
+        assert!(tr.advance_with_policy(1.06, MotionPolicy::normal()));
         assert_eq!(tr.effective_backdrop_theme(), ThemeKind::Dark);
         assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
         let mid_surface = tr.lut().color(Token::SURFACE);
@@ -517,11 +514,11 @@ mod tests {
         assert!(mid_surface.r < light_surface.r && mid_surface.r > dark_surface.r);
 
         // t = 0.50：后景翻转至 Dark。
-        assert!(tr.advance(1.12));
+        assert!(tr.advance_with_policy(1.12, MotionPolicy::normal()));
         assert_eq!(tr.effective_backdrop_theme(), ThemeKind::Dark);
 
         // t = 1.00：收敛静止，色值精确到达目标。
-        assert!(!tr.advance(1.24));
+        assert!(!tr.advance_with_policy(1.24, MotionPolicy::normal()));
         assert!(!tr.is_active());
         assert_eq!(tr.progress(), 1.0);
         let end_surface = tr.lut().color(Token::SURFACE);
@@ -537,7 +534,7 @@ mod tests {
         let mut tr = ThemeTransition::new(light);
         assert!(tr.begin(dark, 10.0, 0.24));
         // 推进 40%（0.096s）。
-        assert!(tr.advance(10.096));
+        assert!(tr.advance_with_policy(10.096, MotionPolicy::normal()));
         let visual_at_reversal = tr.lut().color(Token::SURFACE);
 
         // 中途反向切回 Light：应从当前视觉色平滑折返，且时长按 0.4 比例缩短至约 0.096s。
@@ -548,11 +545,11 @@ mod tests {
             "reversed duration should scale with elapsed progress, got {rem}"
         );
         // 折返瞬间（dt = 0）颜色不得跳变。
-        assert!(tr.advance(10.096));
+        assert!(tr.advance_with_policy(10.096, MotionPolicy::normal()));
         let visual_after_reversal = tr.lut().color(Token::SURFACE);
         assert!((visual_after_reversal.r - visual_at_reversal.r).abs() < 1e-2);
         // 经过缩减后的时长应收敛回 Light。
-        assert!(!tr.advance(10.096 + rem as f64 + 0.005));
+        assert!(!tr.advance_with_policy(10.096 + rem as f64 + 0.005, MotionPolicy::normal()));
         assert!(!tr.is_active());
     }
 
@@ -600,7 +597,7 @@ mod tests {
         // 启动 Light -> Dark 过渡并推进至中点（t = 0.50）。
         assert!(tr.begin(dark, 2.0, 0.24));
         assert!(tr.is_active());
-        assert!(tr.advance(2.12));
+        assert!(tr.advance_with_policy(2.12, MotionPolicy::normal()));
         assert!(tr.is_active());
         assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
 
@@ -631,7 +628,7 @@ mod tests {
         assert!((orig_still_mid.b - mid_surface.b).abs() < 1e-5);
 
         // 原实例推进至终点收敛到 Dark，同时克隆体仍保持 Light。
-        assert!(!tr.advance(2.24));
+        assert!(!tr.advance_with_policy(2.24, MotionPolicy::normal()));
         assert!(!tr.is_active());
         assert!((tr.progress() - 1.0).abs() < 1e-6);
         let end_surface = tr.lut().color(Token::SURFACE);
@@ -644,7 +641,7 @@ mod tests {
 
         // 从进行中的过渡态执行 snap_to，应立即清空过渡态并精确收敛到目标色板。
         assert!(tr.begin(light, 5.0, 0.24));
-        assert!(tr.advance(5.06));
+        assert!(tr.advance_with_policy(5.06, MotionPolicy::normal()));
         assert!(tr.is_active());
         tr.snap_to(dark);
         assert!(!tr.is_active());
@@ -671,7 +668,7 @@ mod tests {
 
         // 启动 HighContrast -> Dark（未校准）240ms 过渡，推进 0.08s。
         assert!(tr.begin(dark_opaque, 5.0, 0.24));
-        assert!(tr.advance(5.08));
+        assert!(tr.advance_with_policy(5.08, MotionPolicy::normal()));
         let progress_before = tr.progress();
         let rem_before = tr.remaining_secs(5.08);
         assert!(
@@ -693,7 +690,7 @@ mod tests {
         assert!((tr.remaining_secs(5.08) - rem_before).abs() < 1e-6);
 
         // 在原定结束时刻（5.24s）准时收敛，且终态为校准后的 CARD_BG 而非未校准色值。
-        assert!(!tr.advance(5.24));
+        assert!(!tr.advance_with_policy(5.24, MotionPolicy::normal()));
         assert!(!tr.is_active());
         let end_card = tr.lut().color(Token::CARD_BG);
         let expected_card = dark_calibrated.color(Token::CARD_BG);
@@ -721,7 +718,7 @@ mod tests {
 
         let mut tr = ThemeTransition::new(high_contrast);
         assert!(tr.begin(light_opaque, 2.0, 0.24));
-        assert!(tr.advance(2.06));
+        assert!(tr.advance_with_policy(2.06, MotionPolicy::normal()));
         let progress_before = tr.progress();
 
         // Light 不受深色 mica_veil 校准影响，色板近似相等时应短路返回 false。
@@ -753,10 +750,10 @@ mod tests {
             assert_eq!(tr.effective_backdrop_theme(), expected_kind);
 
             // 中间帧（60ms 与 120ms）必须保持活跃、Token::NONE 恒为透明，且 SURFACE 严格介于起止值之间。
-            assert!(tr.advance(1.06));
+            assert!(tr.advance_with_policy(1.06, MotionPolicy::normal()));
             assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
             let early_surface = tr.lut().color(Token::SURFACE);
-            assert!(tr.advance(1.12));
+            assert!(tr.advance_with_policy(1.12, MotionPolicy::normal()));
             let mid_surface = tr.lut().color(Token::SURFACE);
 
             let from_surface = from.color(Token::SURFACE);
@@ -772,7 +769,7 @@ mod tests {
             }
 
             // 240ms 终态收敛静止，SURFACE 与 TEXT_PRIMARY 精确到达目标调色板。
-            assert!(!tr.advance(1.24));
+            assert!(!tr.advance_with_policy(1.24, MotionPolicy::normal()));
             assert!(!tr.is_active());
             assert_eq!(tr.progress(), 1.0);
             let end_surface = tr.lut().color(Token::SURFACE);
@@ -794,7 +791,7 @@ mod tests {
             let mut tr = ThemeTransition::new(start);
             assert!(tr.begin(hc, 20.0, DEFAULT_THEME_TRANSITION_DURATION_SECS));
             // 推进 40%（0.096s）后反向切回原主题。
-            assert!(tr.advance(20.096));
+            assert!(tr.advance_with_policy(20.096, MotionPolicy::normal()));
             let visual_at_reversal = tr.lut().color(Token::SURFACE);
 
             assert!(tr.begin(start, 20.096, DEFAULT_THEME_TRANSITION_DURATION_SECS));
@@ -805,12 +802,12 @@ mod tests {
             );
 
             // 折返瞬间颜色连续不跳变。
-            assert!(tr.advance(20.096));
+            assert!(tr.advance_with_policy(20.096, MotionPolicy::normal()));
             let visual_after_reversal = tr.lut().color(Token::SURFACE);
             assert!((visual_after_reversal.r - visual_at_reversal.r).abs() < 1e-2);
 
             // 经过缩短后的时长应平滑收敛回起点主题。
-            assert!(!tr.advance(20.096 + rem as f64 + 0.005));
+            assert!(!tr.advance_with_policy(20.096 + rem as f64 + 0.005, MotionPolicy::normal()));
             assert!(!tr.is_active());
             assert_eq!(tr.target_kind(), start.kind());
             let end_surface = tr.lut().color(Token::SURFACE);

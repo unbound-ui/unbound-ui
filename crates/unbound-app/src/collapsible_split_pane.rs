@@ -6,7 +6,8 @@
 //! - 运行态 [`CollapsiblePaneRuntimeState`] 由 [`crate::WidgetStateStore`] 与 [`crate::AppRuntime`]
 //!   自动托管：按 [`MotionPolicy`]（[`MotionCategory::Movement`]）每帧步进、遵循 ADR-0107 精确收敛帧停表、
 //!   配合 [`crate::ScopedFreeze`] 在后台切页时自动吸附终态、并在指针拖拽分隔条时由运行时内聚抢占；
-//! - 同步提供非分栏通用侧栏几何 [`compute_collapsible_side_pane_geometry`]（支持 `Push | Overlay`）。
+//! - 同步提供非分栏通用侧栏几何 [`compute_collapsible_side_pane_geometry`]（支持 `Push | Overlay`）与
+//!   [`step_tree_view_animations_dirty`] 树形动画与加载门控统一驱动入口。
 
 use std::fmt;
 use std::sync::Arc;
@@ -710,17 +711,19 @@ impl CollapsiblePaneRuntimeState {
     }
 }
 
-/// 在 `AppEvent::FrameTick` 中推进 [`TreeViewState`] 的箭头旋转过渡并按 ADR-0107 返回精确脏标。
+/// 在 `AppEvent::FrameTick` 中统一推进 [`TreeViewState`] 的箭头旋转、子树展开/折叠过渡与节点级加载门控，
+/// 并按 ADR-0107 / ADR-0115 返回精确脏标。
 ///
-/// - 箭头旋转为纯视觉原语变换，活跃期及精确收敛帧仅返回 `DirtyFlags::PAINT`（绝不触发布局重算）；
-/// - 收敛帧之后的静息帧严格返回 `DirtyFlags::NONE`，保障零唤醒。
+/// - 活跃期及精确收敛帧仅返回 `DirtyFlags::PAINT`（绝不触发布局重算）；
+/// - `PendingDelay` 静默等待期与收敛帧之后的静息帧严格返回 `DirtyFlags::NONE`，
+///   离散唤醒时间由 [`TreeViewState::next_discrete_wake_ms`] 暴露，保障 0-FPS 零空转。
 #[must_use]
-pub fn step_tree_view_chevron_dirty(
+pub fn step_tree_view_animations_dirty(
     state: &mut TreeViewState,
     dt: f32,
     policy: MotionPolicy,
 ) -> DirtyFlags {
-    if state.step_chevron_animations(dt, policy) {
+    if state.step_animations(dt, policy) {
         DirtyFlags::PAINT
     } else {
         DirtyFlags::NONE
@@ -773,7 +776,7 @@ mod tests {
         // 2. 过渡中途：Second 内层定宽、inner_axial_offset 恒为 0.0，分隔条紧贴 Second 左缘。
         let mut mid = CollapsiblePaneAnimator::settled(0.0);
         mid.expand();
-        let _ = mid.step(0.09, MotionPolicy::default());
+        let _ = mid.step(0.09, MotionPolicy::normal());
         let gm = compute_collapsible_split_geometry(&desc, ratio, &mid, cfg);
         assert!(gm.mount_collapsible && gm.mount_first && gm.mount_second);
         assert!(gm.transitioning);
@@ -821,7 +824,7 @@ mod tests {
         let first_cfg = CollapsibleSplitConfig::new(SplitSide::First).with_collapsed_extent(48.0);
         let mut anim = CollapsiblePaneAnimator::settled(0.0);
         anim.expand();
-        let _ = anim.step(0.09, MotionPolicy::default());
+        let _ = anim.step(0.09, MotionPolicy::normal());
         let gm = compute_collapsible_split_geometry(&desc, 0.35, &anim, first_cfg);
         assert!(gm.transitioning);
         assert!(gm.slot_extent > 48.0 && gm.slot_extent < gm.target_extent);
@@ -832,7 +835,7 @@ mod tests {
     #[test]
     fn runtime_state_handles_appear_toggle_snap_and_preempt() {
         let mut rt_state = CollapsiblePaneRuntimeState::default();
-        let policy = MotionPolicy::default();
+        let policy = MotionPolicy::normal();
 
         // 首次挂载 appear_on_mount = true 触发 Appear。
         let opts = CollapsiblePaneOptions::new().with_appear_on_mount(true);

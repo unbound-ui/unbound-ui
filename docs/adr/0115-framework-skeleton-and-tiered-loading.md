@@ -1,8 +1,8 @@
 # ADR-0115：框架级柔和流光骨架屏、分级加载门控（`LoadingTierPolicy`）与解析旋转加载按钮
 
-- **状态**：已采纳（2026-12-14）
-- **关联工单**：`unbound-ui/unbound-ui#1618`、`#1619`、`#1620`
-- **关联 ADR**：ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）、ADR-0107（声明式动画保活与局部重绘）、ADR-0110（内容切换宿主与 `LoadingGateState`）
+- **状态**：已采纳（2026-12-14；2026-12-16 演进补充全局加载延迟策略与 `TreeView` 原生骨架行）
+- **关联工单**：`unbound-ui/unbound-ui#1618`、`#1619`、`#1620`、`#1885`、`#1887`、`#1888`
+- **关联 ADR**：ADR-0024（虚拟化导航 `TreeView` 契约）、ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）、ADR-0107（声明式动画保活与局部重绘）、ADR-0110（内容切换宿主与 `LoadingGateState`）、ADR-0123（五分类动效策略与强制显式传入）
 
 ## 背景
 
@@ -51,15 +51,33 @@ ADR-0110 已在 `unbound-widgets` 与 `unbound-app` 中建立了通用骨架预�
   - `policy.reduced_motion == true` 时相位归零绘制静态弧并立即回落 `WidgetTickOutcome::IDLE`；
   - 非加载态恒返回 `WidgetTickOutcome::IDLE` 且零额外开销。
 
+### 5. 全局加载延迟策略与设置中心单一注入闭环（Spec #1885 / #1887）
+
+- **纯值运行时策略与持久化设置**：
+  - `unbound-theme` 提供 `LoadingFeedbackPolicy { delay_ms: u32, min_visible_ms: u32 }`（`Copy` 纯值，默认 `250ms` / `200ms`，构造与解析统一钳制至 `0..=2000ms`，与 `LoadingGateConfig::from_policy` 无损映射）以及 `LoadingFeedbackSettings`（支持 `serde(default)` 持久化与 `resolve_policy()`）；
+  - `unbound-app` 以 `AppContext::apply_loading_feedback_settings`（及 `AppRuntime` / `MultiWindowCoordinator` 代理）作为唯一运行时注入入口，同时通过 `AppContext::loading_feedback_policy()` 向所有加载宿主与内置控件广播当前全局策略。
+- **设置中心单一用户控件（`PromptsAndBehavior`）**：
+  - 在内置「提示与行为（`PromptsAndBehavior`）」模块内仅暴露 1 个用户可见控件——**加载延迟（`Loading Delay`）** `Slider`（`0..=1000ms`、步长 `50ms`、默认 `250ms`，数值标签按 `"{effective_delay_ms} ms"` 渲染，`0 ms` 即零延迟立即显示占位，覆盖 5 语种文案并接入 `SettingsSearchIndex`），将防闪烁 `min_visible_ms` 保留为框架内部参数，避免向用户暴露冗余技术旋钮。
+
+### 6. `TreeView` 原生延迟骨架行与零等待取消契约（Spec #1885 / #1888）
+
+- **`TreeViewState` 稀疏节点级 `loading_gates`**：
+  - 节点处于 `expanded && !is_loaded && is_loading` 时自动挂载稀疏 `LoadingGateState`，默认无感继承 `ctx.loading_feedback_policy()`（同时保留显式 `set_loading_feedback_policy_override(Option<LoadingFeedbackPolicy>)` 局部覆写能力）；
+  - 静默等待期（`< delay_ms`）不渲染骨架且 `has_active_animations()` 恒为 `false`，仅通过 `TreeViewState::next_discrete_wake_ms()` 向运行时注册单次离散唤醒（`AnimationDemand::After`），实现 0-FPS 零空转；
+  - 越过 `delay_ms` 后，在目标父节点下方**虚拟注入 3 条等高树形骨架行**（`depth = parent.depth + 1`，由 `16×16` 圆角图标块 + 宽度比例 `[0.62, 0.46, 0.54]` 的标签条组成，经 `emit_tree_skeleton_row` 复用 `SkeletonDesc::render_with_policy` 与全局同步 `ShimmerClock` 相位），绝不污染 `TreeViewState::order` 数据集；
+  - 懒加载完成后严格遵守 `min_visible_ms` 最短停留防闪烁，随后以 `120ms` `SurfaceFade` 交叉淡变（`CrossFade`）切换为真实子节点；若在 `PendingDelay` 或骨架 `Visible` 期间用户折叠该父节点，立即零等待销毁门控与骨架行。
+
 ## 不变量与验证
 
 1. **图元与载荷恒定性不变量**：动画态 `SkeletonDesc` 恒定 1 图元 + 1 `GRADIENT_MIRRORED` 载荷；加载态 `ButtonDesc` 恒定增加 2 `PrimType::Arc` + 2 载荷；跨帧推进相位绝不增减图元/载荷数量，兼容 Tier 2。
-2. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `reduced_motion == true` 时恒为 `false`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
+2. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `reduced_motion == true`（或 `Decorative` 关闭）时恒为 `false`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
 3. **共享最短停留预算不变量**：T1 与 T2 共享自 T1 显现起算的单次 `min_visible_ms`，T2 升级不重置停留计时。
-4. **着色器与单测门禁**：`uber.frag.spv` / `exploded_uber.frag.spv` 经 `glslc` 编译并通过 `spirv-val` 校验；`unbound-gpu` 与 `unbound-widgets` 单元测试及集成测试全覆盖上述所有不变量。
+4. **虚拟骨架零污染不变量**：`TreeView` 懒加载骨架行仅在视觉投影与渲染层虚拟注入，绝不写入 `TreeViewState::order`，折叠取消后零残留。
+5. **着色器与单测门禁**：`uber.frag.spv` / `exploded_uber.frag.spv` 经 `glslc` 编译并通过 `spirv-val` 校验；`unbound-gpu`、`unbound-widgets` 与 `unbound-app` 单元测试及集成测试全覆盖上述所有不变量。
 
 ## 淘汰方案与权衡
 
 - **在 CPU 侧用多段矩形或透明度渐变条拼装扫光**：图元数暴涨、无法沿圆角精确裁切且难以抗锯齿；片元着色器内 1 bit 对称钟形包络仅增加数条标量 ALU 指令即可实现像素级平滑羽化。
 - **在 `LoadingGateConfig` 内直接内嵌带 `Vec` 的 `SkeletonPreset`**：会破坏 `LoadingGateConfig: Copy` 与现有 `const fn` 配置入口；拆分为 `LoadingTierPolicy`（视觉 + 策略）与 `LoadingGateConfig`（`Copy` 纯时间窗配置）兼顾表达力与零破坏兼容。
 - **在按钮加载态直接手写多段直线近似圆弧**：违反无点阵/折线拼弧门禁；复用 `primitive::arc_stroke`（`PrimType::Arc`）在 12px 小尺寸下仍保持解析抗锯齿与圆头端帽。
+- **把 `TreeView` 骨架占位塞进真实节点列表 `order`**：会破坏键盘导航、选区索引与增量补丁映射；保持 `order` 纯净并在布局/渲染层按父节点 `loading_gates` 虚拟投影 3 条骨架行，兼顾零侵入与自动继承全局延迟策略。

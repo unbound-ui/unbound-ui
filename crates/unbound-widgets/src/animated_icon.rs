@@ -364,7 +364,7 @@ mod tick_protocol_tests {
         assert!(desc.is_continuous_animation());
 
         let mut state = desc.initial_state();
-        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::default());
+        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::normal());
         assert!(outcome.repaint);
         assert!(outcome.keep_animating);
         assert!(state.phase() > 0.2);
@@ -382,7 +382,7 @@ mod tick_protocol_tests {
         assert!(!desc.is_continuous_animation());
 
         let mut state = desc.initial_state();
-        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::default());
+        let outcome = desc.tick(&mut state, 0.3, MotionPolicy::normal());
         assert_eq!(outcome, WidgetTickOutcome::IDLE);
     }
 }

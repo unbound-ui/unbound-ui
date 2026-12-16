@@ -727,11 +727,6 @@ impl AvoidanceRectAnimator {
         animating
     }
 
-    /// 立即将全部活跃节点瞬切至本次求解结果（无过渡动画）。
-    pub fn snap_all(&mut self, solution: &AvoidanceSolution) {
-        let _ = self.step(solution, 0.0, MotionPolicy::normal(), true);
-    }
-
     /// 查询指定节点当前平滑后的渲染矩形。
     #[must_use]
     pub fn rect_of(&self, id: u64) -> Option<Rect> {

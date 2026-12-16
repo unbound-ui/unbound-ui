@@ -792,7 +792,12 @@ impl Application for RealTreeViewApp {
 #[test]
 fn real_tree_view_view_builder_collapse_triggers_flip_and_ghost() {
     let mut rt = AppRuntime::new(RealTreeViewApp, Vec2::new(400.0, 320.0));
-    rt.set_motion_policy(MotionPolicy::normal());
+    // 关闭 Movement 令原生 SubtreeTransition 瞬切，验证独立 LayoutTransition 分类仍驱动 TreeView FLIP 与 Ghost。
+    let layout_only = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+    );
+    rt.set_motion_policy(layout_only);
 
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());

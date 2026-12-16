@@ -10,9 +10,9 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
-    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, MAX_APP_ZOOM,
-    MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle, ThemeKind,
-    ThemePreference,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings,
+    MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle,
+    ThemeKind, ThemePreference,
 };
 
 use super::module::BuiltinSettingsModule;
@@ -1837,6 +1837,9 @@ pub struct PromptsAndBehaviorSettings {
     /// UI 调试工具（DevTools）启用策略。
     #[serde(with = "devtools_policy_serde")]
     pub devtools_policy: DevToolsPolicy,
+    /// 全局加载占位防闪烁延迟策略配置（纯内存零磁盘 I/O，ADR-0115）。
+    #[serde(default)]
+    pub loading_feedback: LoadingFeedbackSettings,
 }
 
 /// 设置系统顶层可序列化总状态（零磁盘 I/O）。

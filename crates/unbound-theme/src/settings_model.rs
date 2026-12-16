@@ -670,6 +670,127 @@ impl MotionSettings {
     }
 }
 
+/// 全局加载占位防闪烁默认延迟显现阈值（毫秒，ADR-0115）。
+pub const DEFAULT_LOADING_FEEDBACK_DELAY_MS: u32 = 250;
+
+/// 全局加载占位防闪烁默认最短停留保护时长（毫秒，ADR-0115）。
+pub const DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS: u32 = 200;
+
+/// 全局加载占位延迟与最短停留时长的合法上限（毫秒，`0..=2000`）。
+pub const MAX_LOADING_FEEDBACK_MS: u32 = 2000;
+
+const fn clamp_loading_feedback_ms(ms: u32) -> u32 {
+    if ms > MAX_LOADING_FEEDBACK_MS {
+        MAX_LOADING_FEEDBACK_MS
+    } else {
+        ms
+    }
+}
+
+/// 运行时全局加载占位防闪烁策略（`Copy` 零堆分配值类型，ADR-0115）。
+///
+/// 由 [`LoadingFeedbackSettings::resolve_policy`] 解析并经 `AppContext` / `AppRuntime` /
+/// `MultiWindowCoordinator` 注入运行时，供 `ContentTransitionHost`、`LoadingScopeState`
+/// 与 `TreeView` 在未显式覆写延迟时默认继承。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LoadingFeedbackPolicy {
+    /// 延迟显现阈值（毫秒，规范化范围 `0..=2000`，默认 `250`）。
+    pub delay_ms: u32,
+    /// 占位显现后的最短停留保护时长（毫秒，规范化范围 `0..=2000`，默认 `200`）。
+    pub min_visible_ms: u32,
+}
+
+impl Default for LoadingFeedbackPolicy {
+    fn default() -> Self {
+        Self {
+            delay_ms: DEFAULT_LOADING_FEEDBACK_DELAY_MS,
+            min_visible_ms: DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS,
+        }
+    }
+}
+
+impl LoadingFeedbackPolicy {
+    /// 构造规范化后的运行时加载反馈策略（自动钳制至 `0..=2000ms`）。
+    #[must_use]
+    pub const fn new(delay_ms: u32, min_visible_ms: u32) -> Self {
+        Self {
+            delay_ms: clamp_loading_feedback_ms(delay_ms),
+            min_visible_ms: clamp_loading_feedback_ms(min_visible_ms),
+        }
+    }
+
+    /// 返回规范化钳制至 `0..=2000ms` 的策略副本。
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        Self::new(self.delay_ms, self.min_visible_ms)
+    }
+
+    /// 覆写延迟显现阈值并自动钳制至 `0..=2000ms`。
+    #[must_use]
+    pub const fn with_delay_ms(mut self, delay_ms: u32) -> Self {
+        self.delay_ms = clamp_loading_feedback_ms(delay_ms);
+        self
+    }
+
+    /// 覆写最短停留保护时长并自动钳制至 `0..=2000ms`。
+    #[must_use]
+    pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
+        self.min_visible_ms = clamp_loading_feedback_ms(min_visible_ms);
+        self
+    }
+}
+
+/// 全局加载占位防闪烁持久化配置（纯内存零磁盘 I/O，ADR-0062 / ADR-0115）。
+///
+/// 缺省字段反序列化时自动回退默认值（`delay_ms = 250`、`min_visible_ms = 200`）；
+/// 所有运行时解析均自动将数值规范化钳制至 `0..=2000ms`。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadingFeedbackSettings {
+    /// 延迟显现阈值（毫秒，默认 `250`，规范化范围 `0..=2000`）。
+    pub delay_ms: u32,
+    /// 占位显现后的最短停留保护时长（毫秒，默认 `200`，规范化范围 `0..=2000`）。
+    pub min_visible_ms: u32,
+}
+
+impl Default for LoadingFeedbackSettings {
+    fn default() -> Self {
+        Self {
+            delay_ms: DEFAULT_LOADING_FEEDBACK_DELAY_MS,
+            min_visible_ms: DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS,
+        }
+    }
+}
+
+impl LoadingFeedbackSettings {
+    /// 返回规范化钳制至 `0..=2000ms` 的延迟显现阈值。
+    #[must_use]
+    pub const fn clamped_delay_ms(&self) -> u32 {
+        clamp_loading_feedback_ms(self.delay_ms)
+    }
+
+    /// 返回规范化钳制至 `0..=2000ms` 的最短停留保护时长。
+    #[must_use]
+    pub const fn clamped_min_visible_ms(&self) -> u32 {
+        clamp_loading_feedback_ms(self.min_visible_ms)
+    }
+
+    /// 返回各字段均已规范化钳制至 `0..=2000ms` 的配置副本。
+    #[must_use]
+    pub const fn normalized(&self) -> Self {
+        Self {
+            delay_ms: self.clamped_delay_ms(),
+            min_visible_ms: self.clamped_min_visible_ms(),
+        }
+    }
+
+    /// 解析为定长 `Copy` 的运行时 [`LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn resolve_policy(&self) -> LoadingFeedbackPolicy {
+        LoadingFeedbackPolicy::new(self.delay_ms, self.min_visible_ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::settings_model::{
@@ -1324,5 +1445,56 @@ mod tests {
             assert!(master_off.should_snap_for(cat, true));
             assert_eq!(master_off.effective_speed_for(cat), 0.0);
         }
+    }
+
+    #[test]
+    fn loading_feedback_settings_defaults_clamping_and_serde_fallback() {
+        use crate::settings_model::{
+            DEFAULT_LOADING_FEEDBACK_DELAY_MS, DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS,
+            LoadingFeedbackPolicy, LoadingFeedbackSettings, MAX_LOADING_FEEDBACK_MS,
+        };
+
+        let defaults = LoadingFeedbackSettings::default();
+        assert_eq!(defaults.delay_ms, DEFAULT_LOADING_FEEDBACK_DELAY_MS);
+        assert_eq!(
+            defaults.min_visible_ms,
+            DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS
+        );
+        assert_eq!(
+            defaults.resolve_policy(),
+            LoadingFeedbackPolicy {
+                delay_ms: 250,
+                min_visible_ms: 200,
+            }
+        );
+
+        let oversized = LoadingFeedbackSettings {
+            delay_ms: 5000,
+            min_visible_ms: 9999,
+        };
+        assert_eq!(oversized.clamped_delay_ms(), MAX_LOADING_FEEDBACK_MS);
+        assert_eq!(oversized.clamped_min_visible_ms(), MAX_LOADING_FEEDBACK_MS);
+        assert_eq!(
+            oversized.resolve_policy(),
+            LoadingFeedbackPolicy {
+                delay_ms: MAX_LOADING_FEEDBACK_MS,
+                min_visible_ms: MAX_LOADING_FEEDBACK_MS,
+            }
+        );
+
+        let empty: LoadingFeedbackSettings = serde_json::from_str("{}").expect("empty json");
+        assert_eq!(empty, defaults);
+
+        let partial: LoadingFeedbackSettings =
+            serde_json::from_str(r#"{"delay_ms":450}"#).expect("partial json");
+        assert_eq!(partial.delay_ms, 450);
+        assert_eq!(
+            partial.min_visible_ms,
+            DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS
+        );
+
+        let encoded = serde_json::to_string(&partial).expect("encode");
+        let decoded: LoadingFeedbackSettings = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, partial);
     }
 }
