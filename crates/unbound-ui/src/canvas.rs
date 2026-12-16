@@ -259,8 +259,8 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// `GpuClipNode` 圆角槽位无操作哨兵矩形（与片元着色器 `half_size >= 1.0e8` 短路约定一致）。
-    const NOOP_ROUNDED_CLIP: [f32; 4] = [0.0, 0.0, 1.0e9, 1.0e9];
+    /// `GpuClipNode` 圆角槽位无操作哨兵矩形（复用 `unbound_gpu::NOOP_ROUNDED_CLIP`）。
+    const NOOP_ROUNDED_CLIP: [f32; 4] = unbound_gpu::NOOP_ROUNDED_CLIP;
 
     fn apply_corner_to_clip_node(&self, clip: &mut GpuClipNode) {
         if clip.is_corner_exempt() {
@@ -270,16 +270,16 @@ impl<'a> UiCanvas<'a> {
         if clip.radii_0 != [0; 4] {
             let r0 = f16::unpack_radii(clip.radii_0);
             clip.radii_0 = f16::pack_radii(self.corner_context.apply_to_radii(r0, false));
-            if clip.radii_0 == [0; 4] {
-                clip.rounded_clip_0 = Self::NOOP_ROUNDED_CLIP;
-            }
+        }
+        if clip.radii_0 == [0; 4] {
+            clip.rounded_clip_0 = Self::NOOP_ROUNDED_CLIP;
         }
         if clip.radii_1 != [0; 4] {
             let r1 = f16::unpack_radii(clip.radii_1);
             clip.radii_1 = f16::pack_radii(self.corner_context.apply_to_radii(r1, false));
-            if clip.radii_1 == [0; 4] {
-                clip.rounded_clip_1 = Self::NOOP_ROUNDED_CLIP;
-            }
+        }
+        if clip.radii_1 == [0; 4] {
+            clip.rounded_clip_1 = Self::NOOP_ROUNDED_CLIP;
         }
         clip.set_corner_n_pair(effective_n, effective_n);
     }
@@ -1620,5 +1620,37 @@ mod animation_keepalive_tests {
         round_canvas.push_rounded_clip(rect, 8.0);
         assert_eq!(round_canvas.clips[0].radii_0, f16::pack_radii([8.0; 4]));
         assert_eq!(round_canvas.clips[0].rounded_clip_0, rect.to_center_half());
+    }
+
+    #[test]
+    fn canvas_apply_corner_to_clip_node_normalizes_zero_radii_finite_slots() {
+        use super::{CornerContext, GpuClipNode};
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let finite_0 = [100.0, 60.0, 80.0, 40.0];
+        let finite_1 = [110.0, 70.0, 60.0, 30.0];
+
+        let canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::CssRound,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            }),
+        );
+        let mut clip = GpuClipNode::from_aabb([20.0, 20.0, 180.0, 100.0]);
+        clip.rounded_clip_0 = finite_0;
+        clip.rounded_clip_1 = finite_1;
+        canvas.apply_corner_to_clip_node(&mut clip);
+        assert_eq!(clip.rounded_clip_0, UiCanvas::NOOP_ROUNDED_CLIP);
+        assert_eq!(clip.rounded_clip_1, UiCanvas::NOOP_ROUNDED_CLIP);
+
+        let mut exempt = GpuClipNode::from_aabb([20.0, 20.0, 180.0, 100.0]).with_corner_exempt();
+        exempt.rounded_clip_0 = finite_0;
+        exempt.rounded_clip_1 = finite_1;
+        canvas.apply_corner_to_clip_node(&mut exempt);
+        assert_eq!(exempt.rounded_clip_0, finite_0);
+        assert_eq!(exempt.rounded_clip_1, finite_1);
     }
 }

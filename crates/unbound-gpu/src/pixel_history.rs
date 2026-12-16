@@ -407,15 +407,7 @@ mod tests {
                 ..GpuPrimitiveInstance::default()
             },
         ];
-        let clips = vec![GpuClipNode {
-            aabb_clip: [10.0, 10.0, 20.0, 20.0],
-            rounded_clip_0: [0.0; 4],
-            rounded_clip_1: [0.0; 4],
-            radii_0: [0; 4],
-            radii_1: [0; 4],
-            corner_n: [2.0, 2.0],
-            _pad: [0; 2],
-        }];
+        let clips = vec![GpuClipNode::from_aabb([10.0, 10.0, 20.0, 20.0])];
         let spans = vec![
             NodePrimitiveSpan {
                 node_id: 101,

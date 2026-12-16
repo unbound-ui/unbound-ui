@@ -1643,8 +1643,11 @@ fn set_opacity(primitive: &mut GpuPrimitiveInstance, opacity: f32) {
 /// 左下/右下圆角自然裁切，既不提前断开也不溢出圆角轮廓。
 pub(crate) fn rounded_clip_node(rect: Rect, radius: f32) -> GpuClipNode {
     let mut node = GpuClipNode::from_aabb(rect.to_min_max_array());
-    node.rounded_clip_0 = rect.to_center_half();
-    node.radii_0 = [f16::f32_to_f16(radius.max(0.0)); 4];
+    let packed = [f16::f32_to_f16(radius.max(0.0)); 4];
+    if packed != [0; 4] {
+        node.rounded_clip_0 = rect.to_center_half();
+        node.radii_0 = packed;
+    }
     node
 }
 
@@ -2351,5 +2354,18 @@ mod tests {
         assert!(!ro_submit.submitted);
         assert!(!edit.has_pending_submit());
         assert_eq!(edit.text(), "hello world");
+    }
+
+    #[test]
+    fn rounded_clip_node_keeps_noop_sentinel_for_zero_negative_and_f16_underflow() {
+        let rect = Rect::new(10.0, 20.0, 180.0, 32.0);
+        for zero_like in [0.0_f32, -4.0, 1.0e-9] {
+            let clip = rounded_clip_node(rect, zero_like);
+            assert_eq!(clip.radii_0, [0; 4]);
+            assert_eq!(clip.rounded_clip_0, unbound_gpu::NOOP_ROUNDED_CLIP);
+        }
+        let rounded = rounded_clip_node(rect, 4.0);
+        assert_ne!(rounded.radii_0, [0; 4]);
+        assert_eq!(rounded.rounded_clip_0, rect.to_center_half());
     }
 }

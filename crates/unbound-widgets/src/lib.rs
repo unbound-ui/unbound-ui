@@ -2965,14 +2965,7 @@ fn relocate_and_append_icons(
 /// `rounded_clip_0` / `rounded_clip_1`，若外层已占满 2 槽则保留外层圆角槽并叠加精确 AABB 交集。
 /// 将布局/世界坐标系下的 [`GpuClipNode`] 通过当前活跃的二维仿射变换（如滚动平移）
 /// 映射至视口/屏幕裁剪空间，使之与外层裁剪栈及着色器变换后图元坐标严格同源。
-/// `GpuClipNode` 圆角槽位无操作哨兵矩形（与片元着色器 `half_size >= 1.0e8` 短路约定一致）。
-const NOOP_ROUNDED_CLIP: [f32; 4] = [0.0, 0.0, 1.0e9, 1.0e9];
-
-/// 判定 `GpuClipNode` 圆角槽位是否为有限裁剪矩形（非 `1.0e9` 无操作哨兵）。
-#[inline]
-const fn is_finite_rounded_clip(rect: [f32; 4]) -> bool {
-    rect[2] < 1.0e8 && rect[3] < 1.0e8
-}
+use unbound_gpu::{NOOP_ROUNDED_CLIP, is_finite_rounded_clip};
 
 #[must_use]
 pub fn transform_clip_node(mut node: GpuClipNode, affine: &unbound_math::Affine2) -> GpuClipNode {
@@ -3434,16 +3427,16 @@ fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
     if clip.radii_0 != [0; 4] {
         let r0 = f16::unpack_radii(clip.radii_0);
         clip.radii_0 = f16::pack_radii(corner.apply_to_radii(r0, false));
-        if clip.radii_0 == [0; 4] {
-            clip.rounded_clip_0 = NOOP_ROUNDED_CLIP;
-        }
+    }
+    if clip.radii_0 == [0; 4] {
+        clip.rounded_clip_0 = NOOP_ROUNDED_CLIP;
     }
     if clip.radii_1 != [0; 4] {
         let r1 = f16::unpack_radii(clip.radii_1);
         clip.radii_1 = f16::pack_radii(corner.apply_to_radii(r1, false));
-        if clip.radii_1 == [0; 4] {
-            clip.rounded_clip_1 = NOOP_ROUNDED_CLIP;
-        }
+    }
+    if clip.radii_1 == [0; 4] {
+        clip.rounded_clip_1 = NOOP_ROUNDED_CLIP;
     }
     clip.set_corner_n_pair(effective_n, effective_n);
 }
@@ -6929,5 +6922,42 @@ mod tests {
             collector.pop_transform();
             collector.pop_clip();
         }
+    }
+
+    #[test]
+    fn apply_corner_to_clip_normalizes_preexisting_zero_radii_finite_slots() {
+        let finite_0 = [100.0, 120.0, 80.0, 40.0];
+        let finite_1 = [110.0, 130.0, 60.0, 30.0];
+
+        // 常规（非豁免）节点即使原本 radii_0/radii_1 就为 0，有限槽位也必须归一为哨兵。
+        for preset in [CornerPreset::CssRound, CornerPreset::Sharp] {
+            let corner = CornerContext::new(CornerSettings {
+                preset,
+                radius_scale: CornerRadiusScale::Standard,
+                ..CornerSettings::default()
+            });
+            let mut clip = GpuClipNode::from_aabb([20.0, 80.0, 180.0, 160.0]);
+            clip.rounded_clip_0 = finite_0;
+            clip.rounded_clip_1 = finite_1;
+            clip.radii_0 = [0; 4];
+            clip.radii_1 = [0; 4];
+            apply_corner_to_clip(&mut clip, corner);
+            assert_eq!(clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+            assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+        }
+
+        // 显式豁免节点保持原样不被归一化。
+        let mut exempt = GpuClipNode::from_aabb([20.0, 80.0, 180.0, 160.0]).with_corner_exempt();
+        exempt.rounded_clip_0 = finite_0;
+        exempt.rounded_clip_1 = finite_1;
+        apply_corner_to_clip(
+            &mut exempt,
+            CornerContext::new(CornerSettings {
+                preset: CornerPreset::Sharp,
+                ..CornerSettings::default()
+            }),
+        );
+        assert_eq!(exempt.rounded_clip_0, finite_0);
+        assert_eq!(exempt.rounded_clip_1, finite_1);
     }
 }

@@ -25183,11 +25183,11 @@ impl<A: Application> AppRuntime<A> {
                 clip.aabb_clip[1] += host_offset.y;
                 clip.aabb_clip[2] += host_offset.x;
                 clip.aabb_clip[3] += host_offset.y;
-                if clip.rounded_clip_0[2] > 0.0 || clip.rounded_clip_0[3] > 0.0 {
+                if unbound_gpu::is_finite_rounded_clip(clip.rounded_clip_0) {
                     clip.rounded_clip_0[0] += host_offset.x;
                     clip.rounded_clip_0[1] += host_offset.y;
                 }
-                if clip.rounded_clip_1[2] > 0.0 || clip.rounded_clip_1[3] > 0.0 {
+                if unbound_gpu::is_finite_rounded_clip(clip.rounded_clip_1) {
                     clip.rounded_clip_1[0] += host_offset.x;
                     clip.rounded_clip_1[1] += host_offset.y;
                 }

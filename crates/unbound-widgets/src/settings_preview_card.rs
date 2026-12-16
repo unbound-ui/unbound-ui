@@ -675,8 +675,10 @@ fn tri_split_clip_nodes(rect: Rect, card_radius: f32) -> [GpuClipNode; 3] {
     let radii = [f16::f32_to_f16(card_radius.max(0.0)); 4];
     let make_slice = |min_x: f32, max_x: f32| {
         let mut node = GpuClipNode::from_aabb([min_x, y0, max_x, y1]);
-        node.rounded_clip_0 = rounded_rect;
-        node.radii_0 = radii;
+        if radii != [0; 4] {
+            node.rounded_clip_0 = rounded_rect;
+            node.radii_0 = radii;
+        }
         node
     };
     [make_slice(x0, x1), make_slice(x1, x2), make_slice(x2, x3)]
@@ -2113,5 +2115,22 @@ mod tests {
             .collect();
         assert_eq!(video_images.len(), 1);
         assert_eq!(video_images[0].border_token_or_tex, 51);
+    }
+
+    #[test]
+    fn tri_split_clip_nodes_keep_noop_sentinel_for_zero_and_f16_underflow() {
+        let rect = Rect::new(12.0, 24.0, 240.0, 120.0);
+        for zero_like in [0.0_f32, -2.0, 1.0e-9] {
+            let slices = super::tri_split_clip_nodes(rect, zero_like);
+            for slice in slices {
+                assert_eq!(slice.radii_0, [0; 4]);
+                assert_eq!(slice.rounded_clip_0, unbound_gpu::NOOP_ROUNDED_CLIP);
+            }
+        }
+        let rounded_slices = super::tri_split_clip_nodes(rect, 8.0);
+        for slice in rounded_slices {
+            assert_ne!(slice.radii_0, [0; 4]);
+            assert_eq!(slice.rounded_clip_0, rect.to_center_half());
+        }
     }
 }

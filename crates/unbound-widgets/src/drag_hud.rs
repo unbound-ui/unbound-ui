@@ -1689,11 +1689,11 @@ fn shift_gpu_clip(mut clip: GpuClipNode, offset: Vec2) -> GpuClipNode {
     clip.aabb_clip[2] += offset.x;
     clip.aabb_clip[1] += offset.y;
     clip.aabb_clip[3] += offset.y;
-    if clip.rounded_clip_0[2] < 1.0e8 && clip.rounded_clip_0[3] < 1.0e8 {
+    if unbound_gpu::is_finite_rounded_clip(clip.rounded_clip_0) {
         clip.rounded_clip_0[0] += offset.x;
         clip.rounded_clip_0[1] += offset.y;
     }
-    if clip.rounded_clip_1[2] < 1.0e8 && clip.rounded_clip_1[3] < 1.0e8 {
+    if unbound_gpu::is_finite_rounded_clip(clip.rounded_clip_1) {
         clip.rounded_clip_1[0] += offset.x;
         clip.rounded_clip_1[1] += offset.y;
     }

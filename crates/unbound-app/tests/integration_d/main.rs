@@ -20,6 +20,7 @@ mod perf_monitor_f9_focus;
 mod reorder_persistence;
 mod reorderable_list;
 mod semantics_incremental;
+mod sharp_corner_scroll_clip_1864;
 mod shortcut_command_system;
 mod shortcut_manager_l3;
 mod skeleton_tiered_loading;
