@@ -7764,63 +7764,31 @@ fn draw_page(
                         1.0,
                         0.0,
                     );
-                    let (b_fg, b_bg) = pages::home::origin_badge_colors_for_origin(palette, origin);
-                    let origin_badge = widgets::badge_sized(
-                        canvas,
-                        Rect::new(
-                            card_rect.origin.x + 6.0,
-                            card_rect.origin.y + 4.0,
-                            0.0,
-                            20.0,
-                        ),
-                        origin.label(),
-                        b_fg,
-                        b_bg,
-                        10.5,
-                    );
-                    let class_badge = widgets::badge_sized(
-                        canvas,
-                        Rect::new(
-                            origin_badge.max().x + 6.0,
-                            card_rect.origin.y + 4.0,
-                            0.0,
-                            20.0,
-                        ),
-                        pages::control_class_badge(class),
-                        palette.text,
-                        palette.surface,
-                        10.5,
-                    );
+                    // 将四连胶囊收敛为单行管道元信息文本，降低详情顶栏视觉噪声。
                     let parity_label = if class.participates_in_parity() {
                         "Parity: 1:1 Reference Diff"
                     } else {
                         "Parity: Fluent Rule Audit"
                     };
-                    let parity_badge = widgets::badge_sized(
-                        canvas,
-                        Rect::new(
-                            class_badge.max().x + 6.0,
-                            card_rect.origin.y + 4.0,
-                            0.0,
-                            20.0,
-                        ),
+                    let meta_line = format!(
+                        "{}  |  {}  |  {}  |  {}",
+                        origin.label(),
+                        pages::control_class_badge(class),
                         parity_label,
-                        palette.primary,
-                        palette.primary_soft,
-                        10.0,
-                    );
-                    widgets::badge_sized(
-                        canvas,
-                        Rect::new(
-                            parity_badge.max().x + 6.0,
-                            card_rect.origin.y + 4.0,
-                            0.0,
-                            20.0,
-                        ),
                         comp_id.module_name(),
+                    );
+                    canvas.text_elided(
+                        &meta_line,
+                        Rect::new(
+                            card_rect.origin.x + 10.0,
+                            card_rect.origin.y,
+                            (card_rect.size.x - 20.0).max(40.0),
+                            card_rect.size.y,
+                        ),
+                        11.0,
                         palette.text_muted,
-                        palette.surface,
-                        10.0,
+                        AlignX::Start,
+                        AlignY::Center,
                     );
                     let starred = state.is_favorite(comp_id);
                     let fav_label = if starred {

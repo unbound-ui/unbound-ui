@@ -1968,7 +1968,7 @@ fn emit_vram_controls_bar(
             .with_variant(ButtonVariant::Subtle)
             .with_shell_icon(FluentIcon::Close)
             .with_icon_size(10.0)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -2084,7 +2084,7 @@ fn emit_vram_controls_bar(
             .with_variant(ButtonVariant::Subtle)
             .with_shell_icon(FluentIcon::Close)
             .with_icon_size(10.0)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -2732,7 +2732,7 @@ fn emit_vram_list_pane(
                 let toggle_key = devtools_vram_row_toggle_key(vis_idx);
                 let btn_desc = ButtonDesc::new(btn_rect, strings.vram_show_all)
                     .with_variant(ButtonVariant::Secondary)
-                    .with_radius(3.0);
+                    .with_radius(4.0);
                 let mut tokens = soft_primary_button_tokens();
                 tokens.border = Token::PRIMARY;
                 emit_native_button_with_tokens(
@@ -3723,7 +3723,7 @@ fn emit_vram_properties_card(
         let copy_key = devtools_vram_props_copy_key();
         let copy_desc = ButtonDesc::new(copy_rect, strings.vram_props_copy_summary)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,

@@ -21,11 +21,11 @@ fn production_source(source: &str) -> &str {
     source.split("#[cfg(test)]").next().unwrap_or(source)
 }
 
-/// 提取形如 `radius: 12.0` 与 `.with_radius(6.0)` 的字面量。
+/// 提取形如 `radius: 12.0`、`.with_radius(6.0)` 与 `.radius(6.0)` 的字面量。
 fn radius_literals(source: &str) -> Vec<&str> {
     let mut literals = Vec::new();
     for line in source.lines() {
-        for needle in ["radius:", ".with_radius("] {
+        for needle in ["radius:", ".with_radius(", ".radius("] {
             let Some(start) = line.find(needle) else {
                 continue;
             };
@@ -114,6 +114,86 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
     assert!(
         failures.is_empty(),
         "Fluent conformance failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// 递归收集目录下所有非测试 `.rs` 源码文件（跳过 `tests.rs` 与 `tests/` 目录）。
+fn collect_non_test_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()));
+    for entry in entries {
+        let entry =
+            entry.unwrap_or_else(|error| panic!("failed to iterate {}: {error}", dir.display()));
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|name| name.to_str()) == Some("tests") {
+                continue;
+            }
+            collect_non_test_rs_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+            && path.file_name().and_then(|name| name.to_str()) != Some("tests.rs")
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// 跨模块静态防回退门禁：禁止 `unbound-settings` 与 `unbound-devtools` 非测试源码出现
+/// 已弃用的 `ButtonDesc::pill_filter(` 调用及越阶圆角字面量（`3.0` / `11.0` / `13.0`）。
+#[test]
+fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
+    let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates parent directory must exist")
+        .to_path_buf();
+    let scan_dirs = [
+        crates_root.join("unbound-settings").join("src"),
+        crates_root.join("unbound-devtools").join("src"),
+    ];
+    let forbidden_radii = ["3", "11", "13"];
+
+    let mut failures = Vec::new();
+    for dir in &scan_dirs {
+        assert!(
+            dir.is_dir(),
+            "expected crate src directory to exist: {}",
+            dir.display()
+        );
+        let mut files = Vec::new();
+        collect_non_test_rs_files(dir, &mut files);
+        files.sort();
+        assert!(
+            !files.is_empty(),
+            "expected at least one non-test .rs file under {}",
+            dir.display()
+        );
+
+        for path in files {
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let prod = production_source(&source);
+            if prod.contains("ButtonDesc::pill_filter(") {
+                failures.push(format!(
+                    "{}: forbidden ButtonDesc::pill_filter( call",
+                    path.display()
+                ));
+            }
+            for literal in radius_literals(prod) {
+                let normalized = literal.trim_end_matches(".0");
+                if forbidden_radii.contains(&normalized) {
+                    failures.push(format!(
+                        "{}: forbidden off-ladder radius literal {literal}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Cross-crate Fluent restraint gate failures:\n{}",
         failures.join("\n")
     );
 }

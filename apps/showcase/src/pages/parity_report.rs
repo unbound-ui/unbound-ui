@@ -1216,29 +1216,33 @@ fn draw_toolbar(
     }
 }
 
+/// 绘制克制筛选按钮（`4px` 圆角柔底 + 激活态底部 `2px` 强调指示条，替代 `13px` 实心大药丸）。
 fn draw_filter_pill(canvas: &mut Canvas<'_>, rect: Rect, node: u64, label: &str, active: bool) {
     let palette = *canvas.palette;
     let visual = canvas.visual(node, active);
-    let fill = if active {
-        palette.primary
-    } else if visual.is_hovered() {
+    let fill = if active || visual.is_hovered() {
         palette.primary_soft
     } else {
         palette.surface
     };
     let fg = if active {
-        palette.on_primary
+        palette.primary
     } else {
         palette.text
     };
-    canvas.rect(
-        rect,
-        13.0,
-        fill,
-        palette.card_border,
-        if active { 0.0 } else { 1.0 },
-        0.0,
-    );
+    canvas.rect(rect, 4.0, fill, palette.card_border, 1.0, 0.0);
+    if active {
+        let bar_w = (rect.size.x - 12.0).max(8.0);
+        let bar_x = rect.origin.x + (rect.size.x - bar_w) * 0.5;
+        canvas.rect(
+            Rect::new(bar_x, rect.max().y - 2.0, bar_w, 2.0),
+            1.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+    }
     canvas.text(label, rect, 10.5, fg, AlignX::Center, AlignY::Center);
     canvas.control(
         node,

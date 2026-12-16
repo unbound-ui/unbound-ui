@@ -3235,7 +3235,7 @@ fn draw_dashed_border(canvas: &mut crate::canvas::Canvas<'_>, rect: Rect, color:
     }
 }
 
-/// 绘制单张未实现规划占位卡片（虚线边框 + `Planned` 徽章 + 具体来历徽章）。
+/// 绘制单张未实现规划占位卡片（虚线边框 + 右上角克制管道元信息文本）。
 pub fn draw_planned_tile(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
@@ -3280,35 +3280,26 @@ pub fn draw_planned_tile(
         accent_bg,
     );
 
-    // 右上角依次排列：具体来历徽章 + 未实现状态徽章
-    let origin_badge = crate::widgets::badge_right_aligned(
-        canvas,
-        rect.max().x - 10.0,
-        rect.origin.y + 11.0,
-        18.0,
-        entry.origin.badge_label(),
-        super::home::origin_badge_colors_for_origin(palette, entry.origin).0,
-        super::home::origin_badge_colors_for_origin(palette, entry.origin).1,
-        9.5,
-    );
+    // 右上角克制纯文本元信息（去除双彩色胶囊，改以管道次级文本展示状态与来历）
     let status_label = if zh {
-        "未实现" // lang-ok: zh-CN localized planned badge
+        "未实现" // lang-ok: zh-CN localized planned label
     } else {
         "Planned"
     };
-    let status_badge = crate::widgets::badge_right_aligned(
-        canvas,
-        origin_badge.origin.x - 6.0,
-        rect.origin.y + 11.0,
-        18.0,
-        status_label,
-        palette.warning,
-        palette.warning_soft,
+    let meta_label = format!("{status_label} | {}", entry.origin.badge_label());
+    let meta_w = (canvas.labels.measure(&meta_label, 9.5).x + 4.0).min(rect.size.x * 0.45);
+    let meta_x = rect.max().x - 10.0 - meta_w;
+    canvas.text_elided(
+        &meta_label,
+        Rect::new(meta_x, rect.origin.y + 11.0, meta_w, 18.0),
         9.5,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
 
     let title_x = icon_box.max().x + 10.0;
-    let title_w = (status_badge.origin.x - title_x - 8.0).max(24.0);
+    let title_w = (meta_x - title_x - 8.0).max(24.0);
     canvas.text_elided(
         entry.canonical_name,
         Rect::new(title_x, rect.origin.y + 11.0, title_w, 18.0),

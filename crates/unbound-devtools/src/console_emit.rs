@@ -257,12 +257,13 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(cur_x, row1_y, chip_w, btn_h);
         let chip_desc = ButtonDesc::new(rect, &label)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
+        // 激活态采用克制柔底 + 中性微描边，去除高饱和彩色外框以降低工具条视觉噪声。
         let tokens = if active {
             match level {
                 ConsoleLevel::Error => {
                     let mut t = soft_danger_button_tokens();
-                    t.border = Token::ERROR;
+                    t.border = Token::CONTROL_STROKE_SUBTLE;
                     t
                 }
                 ConsoleLevel::Warn => ButtonTokens {
@@ -270,14 +271,14 @@ pub(super) fn emit_console_sub_toolbar(
                     fill_hover: Token::WARNING_SOFT,
                     fill_pressed: Token::WARNING_SOFT,
                     fill_disabled: Token::DISABLED,
-                    border: Token::WARNING,
+                    border: Token::CONTROL_STROKE_SUBTLE,
                     label: Token::WARNING,
                     label_disabled: Token::ON_DISABLED,
                     focus_ring: Token::FOCUS_RING,
                 },
                 _ => {
                     let mut t = soft_primary_button_tokens();
-                    t.border = Token::PRIMARY;
+                    t.border = Token::CONTROL_STROKE_SUBTLE;
                     t
                 }
             }
@@ -488,7 +489,7 @@ pub(super) fn emit_console_sub_toolbar(
                 .with_variant(ButtonVariant::Subtle)
                 .with_shell_icon(FluentIcon::Close)
                 .with_icon_size(11.0)
-                .with_radius(3.0);
+                .with_radius(4.0);
             emit_native_button(
                 out,
                 emitter,
@@ -1115,10 +1116,10 @@ fn emit_small_icon_btn(
         .with_variant(ButtonVariant::Secondary)
         .with_shell_icon(icon)
         .with_icon_size(13.0)
-        .with_radius(3.0);
+        .with_radius(4.0);
     let tokens = if active {
         let mut t = soft_primary_button_tokens();
-        t.border = Token::PRIMARY;
+        t.border = Token::CONTROL_STROKE_SUBTLE;
         t
     } else {
         ButtonTokens {
@@ -1276,7 +1277,7 @@ where
         .with_variant(ButtonVariant::Subtle)
         .with_shell_icon(FluentIcon::Close)
         .with_icon_size(12.0)
-        .with_radius(3.0);
+        .with_radius(4.0);
     emit_native_button(
         &mut out,
         &mut emitter,
