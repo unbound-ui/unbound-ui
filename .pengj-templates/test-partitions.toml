@@ -100,19 +100,14 @@ apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 
 [partition.env]
 UNBOUND_L3_REQUIRED = "1"
-# 实测证据（run 49469482457 与 scheduled-full-sweep run 49555806632）：
-# 16 GiB ubuntu-24.04 Runner 在冷缓存下以 4 路或 2 路并发编译/链接 unbound-app 多集成测试二进制时，
-# 4 分钟内仍会耗尽内存与 swap 触发 OOM 强杀（exit 143 / runner shutdown signal），故收紧为单路串行编译；
-# 对应超时由 ci.yml（partition_timeouts: app=50）与 scheduled-full-sweep.yml（partition_timeout_minutes: 60）兜底。
+# 实测证据（devbox ubuntu-24.04 16 GiB + 10 GiB swap 与 scheduled-full-sweep run 49662408071）：
+# 1. unbound-app 5 个测试二进制单进程峰值分别为 --lib 14.2 GiB、integration_{a..d} 8.0~9.2 GiB，
+#    故必须保留 CARGO_BUILD_JOBS=1 防止多进程并发叠加触发 OOM，并由 pengj-templates#385 自动配置的 8~12 GiB swap 兜底尖峰；
+# 2. 严禁单独覆写 RUSTFLAGS / CARGO_PROFILE_TEST_CODEGEN_UNITS=256 / MALLOC_ARENA_MAX=2，
+#    否则会击穿与其他 5 个分区共享的 sccache 依赖缓存并以单核从零重编 400+ 依赖导致 60 分钟超时（run 49662408071）；
+#    保持默认编译参数与 sccache 复用后，devbox 实测全量 1397 测试 + doctest 仅需 ~7m22s（Max RSS 12.29 GiB）。
 CARGO_BUILD_JOBS = "1"
 CARGO_PROFILE_TEST_DEBUG = "0"
-# CARGO_INCREMENTAL=0 时 rustc 默认 codegen-units=16（设为 4 更会把 7.7MB 的 unbound-app 划成 4 个巨型 LLVM 模块致单进程冲到 14.4 GiB OOM）；
-# 拆为 256 个小 CGU 并配合 CARGO_BUILD_JOBS=1 + `-Z threads=1` 逐个串行后端生成，压低单进程 LLVM 峰值内存
-CARGO_PROFILE_TEST_CODEGEN_UNITS = "256"
-RUSTFLAGS = "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--threads=1 -Z threads=1"
-# 限制 glibc malloc arena 数量，抑制多 CGU 编译期内存碎片导致的 RSS 虚高
-MALLOC_ARENA_MAX = "2"
-CARGO_TERM_QUIET = "false"
 NEXTEST_TEST_THREADS = "2"
 
 [[partition]]
