@@ -909,6 +909,15 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// 返回本帧声明式 FLIP 布局过渡快照（非集合/表格/树/搜索控件默认返回 `None`）。
+    fn layout_transition_snapshot(
+        &self,
+        _rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        None
+    }
+
     /// 将已布局的图元、载荷、命中区域与无障碍节点发射到 `rect` 中。
     fn emit_laid_out(
         &self,
@@ -2978,6 +2987,17 @@ impl UiWidget for CardDesc {
 
 impl UiWidget for DataGridDesc {
     type State = DataGridState;
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let snap = desc.layout_transition_snapshot(0.0);
+        (!snap.items.is_empty()).then_some(snap)
+    }
 
     fn initial_state(&self) -> Self::State {
         DataGridState {
@@ -5060,6 +5080,16 @@ impl UiWidget for ToggleButtonDesc {
 impl UiWidget for TreeTableDesc {
     type State = TreeTableState;
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(180.0))
     }
@@ -6781,6 +6811,16 @@ impl UiWidget for SchemaFormDesc {
 impl UiWidget for GenericDataTableDesc {
     type State = GenericDataTableState;
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = 36.0
             + self.visible_row_slots as f32 * self.row_height
@@ -7861,6 +7901,24 @@ impl crate::autocomplete::AutoCompleteDesc {
 
 impl UiWidget for crate::autocomplete::AutoCompleteDesc {
     type State = crate::autocomplete::AutoCompleteState;
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.open = state.open;
+        desc.suggestions = state
+            .filter(&self.suggestions)
+            .into_iter()
+            .take(6)
+            .map(str::to_owned)
+            .collect();
+        desc.suggestion_count = desc.suggestions.len();
+        Some(desc.layout_transition_snapshot(26.0))
+    }
 
     fn initial_state(&self) -> Self::State {
         crate::autocomplete::AutoCompleteState {
@@ -9265,6 +9323,39 @@ fn search_box_pointer_byte_offset(
 impl UiWidget for crate::search_box::SearchBoxDesc {
     type State = crate::search_box::SearchBoxState;
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if !state.open {
+            let dd = Rect::new(
+                rect.origin.x,
+                rect.max().y + 4.0,
+                rect.width().max(240.0),
+                0.0,
+            );
+            return Some(
+                crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
+                    dd,
+                    unbound_anim::LayoutTransitionAxis::Vertical,
+                ),
+            );
+        }
+        let mut cloned_state = state.clone();
+        let resolved = cloned_state.resolve_items(&desc);
+        let row_h = 32.0_f32;
+        let dd = Rect::new(
+            rect.origin.x,
+            rect.max().y + 4.0,
+            rect.width().max(240.0),
+            resolved.len() as f32 * row_h,
+        );
+        Some(desc.layout_transition_snapshot(&resolved, dd, row_h, 0.0))
+    }
+
     fn initial_state(&self) -> Self::State {
         crate::search_box::SearchBoxState::new()
     }
@@ -10113,6 +10204,285 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
             ));
         }
         out
+    }
+}
+
+impl UiWidget for crate::list_box::ListBoxDesc {
+    type State = crate::list_box::ListBoxState;
+
+    fn initial_state(&self) -> Self::State {
+        let mut st = crate::list_box::ListBoxState::new();
+        st.selected = self.selected;
+        st.scroll_y = self.scroll_y;
+        st
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let row_h = if self.row_height > 0.0 {
+            self.row_height
+        } else {
+            crate::list_box::LIST_BOX_ROW_HEIGHT
+        };
+        let natural_h = (self.items.len() as f32 * row_h).max(row_h);
+        Vec2::new(
+            self.rect.width().max(220.0),
+            self.rect.height().max(natural_h),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let consumed = match event {
+            WidgetInputEvent::PointerDown {
+                pos,
+                button,
+                click_count,
+                ..
+            } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Down {
+                    target: None,
+                    position: *pos,
+                    button: *button,
+                    click_count: *click_count,
+                },
+            ),
+            WidgetInputEvent::PointerMove { pos } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Move {
+                    target: None,
+                    position: *pos,
+                    delta: Vec2::ZERO,
+                },
+            ),
+            WidgetInputEvent::PointerUp { pos, button } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Up {
+                    target: None,
+                    position: *pos,
+                    button: *button,
+                },
+            ),
+            // shortcut-gate: allow: 转发至 ListBoxState 内部列表项键盘导航与选中状态机
+            WidgetInputEvent::KeyDown(chord) => state.handle_key_event(&desc, chord),
+            _ => false,
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(Some(state)))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.scroll_y = state.scroll_y;
+        let order = state.projected_item_indices(&desc);
+        let projected_items: Vec<String> = order
+            .iter()
+            .filter_map(|&idx| desc.items.get(idx).cloned())
+            .collect();
+        if !desc.item_ids.is_empty() {
+            desc.item_ids = order
+                .iter()
+                .map(|&idx| desc.item_ids.get(idx).cloned().flatten())
+                .collect();
+        }
+        if !desc.item_shortcuts.is_empty() {
+            desc.item_shortcuts = order
+                .iter()
+                .map(|&idx| desc.item_shortcuts.get(idx).cloned().flatten())
+                .collect();
+        }
+        desc.selected = state
+            .selected
+            .and_then(|src_idx| order.iter().position(|&idx| idx == src_idx));
+        desc.items = projected_items;
+        let row_h = if desc.row_height > 0.0 {
+            desc.row_height
+        } else {
+            crate::list_box::LIST_BOX_ROW_HEIGHT
+        };
+        let mut glyphs = Vec::new();
+        for (i, item) in desc.items.iter().enumerate() {
+            let row_rect = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + i as f32 * row_h - desc.scroll_y,
+                (rect.width() - 24.0).max(0.0),
+                row_h,
+            );
+            glyphs.extend(text_ctx.shape_line(
+                item.as_str(),
+                row_rect,
+                14.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+        crate::list_box::emit_list_box_with_text_ctx(
+            node,
+            &desc,
+            control,
+            &mut glyphs,
+            Some(text_ctx),
+        )
+    }
+}
+
+impl UiWidget for crate::items_repeater::ItemsRepeaterDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::items_repeater::emit_items_repeater_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, rect.width().max(80.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
+    }
+}
+
+impl UiWidget for crate::adaptive_grid_view::AdaptiveGridViewDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::adaptive_grid_view::emit_adaptive_grid_view_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, self.desired_width.max(64.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
+    }
+}
+
+impl UiWidget for crate::excel_column_filter_table::ExcelColumnFilterTableDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(280.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::excel_column_filter_table::emit_excel_column_filter_table_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, rect.width().max(120.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
     }
 }
 

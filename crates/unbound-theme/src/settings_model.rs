@@ -469,7 +469,7 @@ impl Default for MotionCategorySettings {
     }
 }
 
-/// 四分类动效偏好映射表（持久化结构，键名稳定且支持 `#[serde(default)]` 无损演进）。
+/// 五分类动效偏好映射表（持久化结构，键名稳定且支持 `#[serde(default)]` 无损演进）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MotionCategorySettingsMap {
@@ -481,6 +481,8 @@ pub struct MotionCategorySettingsMap {
     pub scrolling: MotionCategorySettings,
     /// 装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态图标等）。
     pub decorative: MotionCategorySettings,
+    /// 集合布局过渡（列表/网格/表格/树在排序、过滤、搜索与增删时的重排过渡）。
+    pub layout_transition: MotionCategorySettings,
 }
 
 impl MotionCategorySettingsMap {
@@ -492,6 +494,7 @@ impl MotionCategorySettingsMap {
             MotionCategory::SurfaceFade => self.surface_fade,
             MotionCategory::Scrolling => self.scrolling,
             MotionCategory::Decorative => self.decorative,
+            MotionCategory::LayoutTransition => self.layout_transition,
         }
     }
 
@@ -502,6 +505,7 @@ impl MotionCategorySettingsMap {
             MotionCategory::SurfaceFade => &mut self.surface_fade,
             MotionCategory::Scrolling => &mut self.scrolling,
             MotionCategory::Decorative => &mut self.decorative,
+            MotionCategory::LayoutTransition => &mut self.layout_transition,
         }
     }
 
@@ -511,7 +515,7 @@ impl MotionCategorySettingsMap {
     }
 }
 
-/// 反序列化桥接结构：用于四分类映射表识别单分类显式配置与旧字段迁移优先级。
+/// 反序列化桥接结构：用于五分类映射表识别单分类显式配置与旧字段迁移优先级。
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct MotionCategorySettingsMapWire {
@@ -519,6 +523,7 @@ struct MotionCategorySettingsMapWire {
     surface_fade: Option<MotionCategorySettings>,
     scrolling: Option<MotionCategorySettings>,
     decorative: Option<MotionCategorySettings>,
+    layout_transition: Option<MotionCategorySettings>,
 }
 
 /// [`MotionSettings`] 的兼容反序列化桥接结构。
@@ -549,7 +554,7 @@ impl Default for MotionSettingsWire {
     }
 }
 
-/// 动效与滚动偏好配置（ADR-0123 四分类模型）。
+/// 动效与滚动偏好配置（ADR-0123 五分类模型）。
 ///
 /// 保持顶级 `motion` 键名与旧版 JSON 向后兼容反序列化，新序列化不再重复写出顶级 `smooth_scrolling`。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -561,7 +566,7 @@ pub struct MotionSettings {
     pub animation_speed: f32,
     /// 减弱动态效果策略。
     pub reduced_motion: ReducedMotionMode,
-    /// 四分类独立开关与速度覆写配置。
+    /// 五分类独立开关与速度覆写配置。
     pub categories: MotionCategorySettingsMap,
 }
 
@@ -593,6 +598,9 @@ impl From<MotionSettingsWire> for MotionSettings {
             }
             if let Some(v) = cats_wire.decorative {
                 categories.decorative = v;
+            }
+            if let Some(v) = cats_wire.layout_transition {
+                categories.layout_transition = v;
             }
         }
         if !scrolling_explicit && let Some(legacy_smooth) = wire.smooth_scrolling {
@@ -650,7 +658,7 @@ impl MotionSettings {
     pub fn resolve_policy(&self, os_reduced_motion: bool) -> MotionPolicy {
         let reduced_motion = self.effective_reduced_motion(os_reduced_motion);
         let global_speed = sanitize_animation_speed(self.animation_speed);
-        let mut categories = [CategoryMotionPolicy::normal(); 4];
+        let mut categories = [CategoryMotionPolicy::normal(); 5];
         for cat in MotionCategory::ALL {
             let cfg = self.categories.get(cat);
             let cat_speed = cfg
@@ -1175,6 +1183,8 @@ mod tests {
         assert!(parsed.categories.movement.enabled);
         assert!(parsed.categories.surface_fade.enabled);
         assert!(parsed.categories.decorative.enabled);
+        assert!(parsed.categories.layout_transition.enabled);
+        assert!(parsed.categories.layout_transition.speed_scale.is_none());
 
         // 新序列化不得重复写出顶级 smooth_scrolling，且可无损往返。
         let reserialized =
@@ -1209,6 +1219,42 @@ mod tests {
         let empty_parsed: MotionSettings =
             serde_json::from_str("{}").expect("deserialize empty motion JSON");
         assert_eq!(empty_parsed, MotionSettings::default());
+
+        // 5. 旧版四分类 JSON（缺失 layout_transition）：无损反序列化并默认开启 layout_transition。
+        let legacy_four_cat = r#"{
+            "enabled": true,
+            "animation_speed": 1.25,
+            "reduced_motion": "AlwaysOff",
+            "categories": {
+                "movement": { "enabled": false, "speed_scale": null },
+                "surface_fade": { "enabled": true, "speed_scale": 0.75 },
+                "scrolling": { "enabled": true, "speed_scale": null },
+                "decorative": { "enabled": false, "speed_scale": 1.5 }
+            }
+        }"#;
+        let parsed_four_cat: MotionSettings = serde_json::from_str(legacy_four_cat)
+            .expect("deserialize legacy 4-category motion JSON");
+        assert!(!parsed_four_cat.categories.movement.enabled);
+        assert_eq!(
+            parsed_four_cat.categories.surface_fade.speed_scale,
+            Some(0.75)
+        );
+        assert!(!parsed_four_cat.categories.decorative.enabled);
+        assert!(parsed_four_cat.categories.layout_transition.enabled);
+        assert!(
+            parsed_four_cat
+                .categories
+                .layout_transition
+                .speed_scale
+                .is_none()
+        );
+        let policy = parsed_four_cat.resolve_policy(false);
+        assert!(policy.effective_enabled(unbound_anim::MotionCategory::LayoutTransition));
+        assert!(
+            (policy.effective_speed_for(unbound_anim::MotionCategory::LayoutTransition) - 1.25)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]
@@ -1225,6 +1271,7 @@ mod tests {
         motion.categories.surface_fade.speed_scale = Some(0.5);
         motion.categories.scrolling.speed_scale = Some(2.0);
         motion.categories.decorative.speed_scale = Some(9.0); // 超出上界应钳制至 MAX_SPEED_SCALE
+        motion.categories.layout_transition.speed_scale = Some(1.25);
 
         let policy = motion.resolve_policy(false);
         assert!(policy.enabled);
@@ -1246,6 +1293,10 @@ mod tests {
         assert!(
             (policy.effective_speed_for(MotionCategory::Decorative) - MAX_SPEED_SCALE).abs() < 1e-6
         );
+
+        // LayoutTransition 显式覆写 1.25x：非乘法覆写。
+        assert!(policy.effective_enabled(MotionCategory::LayoutTransition));
+        assert!((policy.effective_speed_for(MotionCategory::LayoutTransition) - 1.25).abs() < 1e-6);
 
         // 改为 None 时跟随全局默认 1.5x；非有限值与下界安全钳制。
         motion.categories.decorative.speed_scale = None;

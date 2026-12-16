@@ -210,7 +210,221 @@ fn solve_pending_layout(
     stats
 }
 
+/// 发射期正在进行的单个 FLIP 布局过渡条目栈帧。
+struct ActiveLayoutTransitionItemEmit {
+    scope_key: u64,
+    scope_origin: Vec2,
+    item_key: u64,
+    item_world_rect: Rect,
+    pushed_transform: bool,
+    pushed_opacity: bool,
+    opacity_value: f32,
+    prims_start: usize,
+    canvas_start: usize,
+}
+
+/// 布局后采样阶段用于追踪嵌套 `LayoutTransitionScope` 的栈帧。
+struct PendingLayoutTransitionScopeSample {
+    scope_key: u64,
+    config: crate::LayoutTransitionConfig,
+    scope_world_rect: Rect,
+    outer_viewport_size: Option<Vec2>,
+    main_axis_auto: bool,
+    scroll_offset: Vec2,
+    scroll_ratio: Option<f64>,
+    viewport_local_rect: Rect,
+    items: Vec<unbound_anim::LayoutItemSnapshot>,
+}
+
 impl<A: Application> AppRuntime<A> {
+    /// 在 Taffy 布局求解完成后、图元发射前，按扣除滚动偏移后的容器局部坐标对账全部 FLIP 作用域。
+    #[inline(never)]
+    fn reconcile_layout_transitions_after_layout(&mut self) {
+        let mut has_any_scope = false;
+        for entry in &self.pending {
+            if matches!(entry.spec, WidgetSpec::LayoutTransitionScopeBegin { .. }) {
+                has_any_scope = true;
+                break;
+            }
+        }
+        self.layout_transitions.begin_reconcile_frame();
+        if !has_any_scope {
+            return;
+        }
+
+        let policy = self.ctx.motion_policy;
+        let window_viewport_size = self.ctx.viewport;
+        let mut scroll_offset_stack: Vec<(Vec2, Rect)> = Vec::new();
+        let mut scroll_ratio_stack: Vec<(f64, Rect)> = Vec::new();
+        let mut scope_stack: Vec<PendingLayoutTransitionScopeSample> = Vec::new();
+
+        for entry in &self.pending {
+            match &entry.spec {
+                WidgetSpec::ScrollScopeBegin(spec) => {
+                    let vp_rect = self
+                        .world
+                        .get(entry.node)
+                        .map(|n| n.world_rect)
+                        .unwrap_or(Rect::ZERO);
+                    let offset = {
+                        let store = self.widget_state.borrow();
+                        store
+                            .get::<unbound_widgets::ScrollState>(spec.scroll_key)
+                            .map_or(Vec2::ZERO, |st| st.offset())
+                    };
+                    scroll_offset_stack.push((offset, vp_rect));
+                }
+                WidgetSpec::ScrollScopeEnd => {
+                    scroll_offset_stack.pop();
+                }
+                WidgetSpec::VirtualViewportScopeBegin { config, .. } => {
+                    let vp_rect = self
+                        .world
+                        .get(entry.node)
+                        .map(|n| n.world_rect)
+                        .unwrap_or(Rect::ZERO);
+                    scroll_ratio_stack.push((config.scroll_ratio, vp_rect));
+                }
+                WidgetSpec::VirtualViewportScopeEnd => {
+                    scroll_ratio_stack.pop();
+                }
+                WidgetSpec::LayoutTransitionScopeBegin { scope_key, config } => {
+                    let scope_world_rect = self
+                        .world
+                        .get(entry.node)
+                        .map(|n| n.world_rect)
+                        .unwrap_or(Rect::ZERO);
+                    let inherited_scroll = scroll_offset_stack
+                        .last()
+                        .map_or(Vec2::ZERO, |&(off, _)| off);
+                    let effective_scroll =
+                        config.scroll_offset_override.unwrap_or(inherited_scroll);
+                    let scroll_ratio = scroll_ratio_stack.last().map(|&(r, _)| r);
+
+                    // 计算容器局部可视视口矩形与外层视口尺寸（用于超 96 项可见优先截断、
+                    // 视口外滑入判定以及区分外部视口 Resize 与 `height: auto` 内容区自撑开）。
+                    let (viewport_local_rect, outer_viewport_size) =
+                        if let Some(explicit) = config.viewport_local_rect {
+                            (explicit, Some(explicit.size))
+                        } else if let Some(&(off, vp_rect)) = scroll_offset_stack.last() {
+                            (
+                                Rect {
+                                    origin: (vp_rect.origin - scope_world_rect.origin) + off,
+                                    size: vp_rect.size,
+                                },
+                                Some(vp_rect.size),
+                            )
+                        } else if let Some(&(_, vp_rect)) = scroll_ratio_stack.last() {
+                            (
+                                Rect {
+                                    origin: (vp_rect.origin - scope_world_rect.origin)
+                                        + effective_scroll,
+                                    size: vp_rect.size,
+                                },
+                                Some(vp_rect.size),
+                            )
+                        } else {
+                            (
+                                Rect {
+                                    origin: effective_scroll,
+                                    size: scope_world_rect.size,
+                                },
+                                None,
+                            )
+                        };
+                    let main_axis_auto = self.world.get(entry.node).is_some_and(|n| {
+                        let auto_u8 = unbound_abi::DimUnit::Auto as u8;
+                        match config.options.axis {
+                            unbound_anim::LayoutTransitionAxis::Horizontal => {
+                                n.desc.width.unit == auto_u8
+                            }
+                            unbound_anim::LayoutTransitionAxis::Vertical => {
+                                n.desc.height.unit == auto_u8
+                            }
+                        }
+                    });
+
+                    scope_stack.push(PendingLayoutTransitionScopeSample {
+                        scope_key: *scope_key,
+                        config: *config,
+                        scope_world_rect,
+                        outer_viewport_size,
+                        main_axis_auto,
+                        scroll_offset: effective_scroll,
+                        scroll_ratio,
+                        viewport_local_rect,
+                        items: Vec::new(),
+                    });
+                }
+                WidgetSpec::LayoutTransitionItemBegin {
+                    item_key,
+                    enter_hint,
+                } => {
+                    if let Some(active_scope) = scope_stack.last_mut() {
+                        let item_world_rect = self
+                            .world
+                            .get(entry.node)
+                            .map(|n| n.world_rect)
+                            .unwrap_or(Rect::ZERO);
+                        let local_origin = (item_world_rect.origin
+                            - active_scope.scope_world_rect.origin)
+                            + active_scope.scroll_offset;
+                        let local_rect = Rect {
+                            origin: local_origin,
+                            size: item_world_rect.size,
+                        };
+                        let visible = if active_scope.viewport_local_rect.is_empty() {
+                            true
+                        } else {
+                            local_rect.intersects(&active_scope.viewport_local_rect)
+                        };
+                        active_scope.items.push(
+                            unbound_anim::LayoutItemSnapshot::new(*item_key, local_rect, visible)
+                                .with_enter_hint(*enter_hint),
+                        );
+                    }
+                }
+                WidgetSpec::LayoutTransitionScopeEnd { scope_key } => {
+                    if let Some(pos) = scope_stack.iter().rposition(|s| s.scope_key == *scope_key) {
+                        let sample = scope_stack.remove(pos);
+                        self.layout_transitions.reconcile_scope(
+                            sample.scope_key,
+                            sample.config,
+                            sample.scope_world_rect,
+                            window_viewport_size,
+                            sample.outer_viewport_size,
+                            sample.main_axis_auto,
+                            sample.scroll_offset,
+                            sample.scroll_ratio,
+                            unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+                            &sample.items,
+                            policy,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 兜底收口异常未闭合的作用域栈（`end_reconcile_frame` 延后至发射循环尾部统一回收，
+        // 以涵盖发射期对账的内置控件 FLIP 作用域）。
+        while let Some(sample) = scope_stack.pop() {
+            self.layout_transitions.reconcile_scope(
+                sample.scope_key,
+                sample.config,
+                sample.scope_world_rect,
+                window_viewport_size,
+                sample.outer_viewport_size,
+                sample.main_axis_auto,
+                sample.scroll_offset,
+                sample.scroll_ratio,
+                unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+                &sample.items,
+                policy,
+            );
+        }
+    }
+
     /// 求解延迟控件布局并按控件族分派图元发射。
     pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
         self.last_frame_ran_layout = false;
@@ -303,6 +517,8 @@ impl<A: Application> AppRuntime<A> {
         let suspended_flyout_nodes =
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
         self.reconcile_active_popup_resize_after_layout();
+        // FLIP 集合布局过渡后布局采样（位于 Taffy 求解后、图元发射前，扣除滚动偏移）。
+        self.reconcile_layout_transitions_after_layout();
 
         self.mounted_widgets.clear();
         self.active_tick_widgets.clear();
@@ -332,6 +548,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
+        let mut active_lt_scopes: Vec<(u64, Vec2)> = Vec::new();
+        let mut active_lt_items: Vec<ActiveLayoutTransitionItemEmit> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
@@ -352,6 +570,10 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::VirtualViewportScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
+                    | WidgetSpec::LayoutTransitionScopeBegin { .. }
+                    | WidgetSpec::LayoutTransitionScopeEnd { .. }
+                    | WidgetSpec::LayoutTransitionItemBegin { .. }
+                    | WidgetSpec::LayoutTransitionItemEnd { .. }
             );
             if !is_scope_entry
                 && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
@@ -392,6 +614,10 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::VirtualViewportScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
+                    | WidgetSpec::LayoutTransitionScopeBegin { .. }
+                    | WidgetSpec::LayoutTransitionScopeEnd { .. }
+                    | WidgetSpec::LayoutTransitionItemBegin { .. }
+                    | WidgetSpec::LayoutTransitionItemEnd { .. }
             );
             let node_transform_pushed =
                 if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
@@ -448,6 +674,89 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::OpacityScopeEnd => {
                     self.collector.pop_opacity();
+                }
+                WidgetSpec::LayoutTransitionScopeBegin { scope_key, .. } => {
+                    active_lt_scopes.push((*scope_key, rect.origin));
+                }
+                WidgetSpec::LayoutTransitionScopeEnd { scope_key } => {
+                    let scope_origin = active_lt_scopes
+                        .iter()
+                        .rposition(|&(k, _)| k == *scope_key)
+                        .map(|idx| active_lt_scopes.remove(idx).1)
+                        .unwrap_or(rect.origin);
+                    // 在作用域尾重放退场只读 Ghost 图元快照（纯视觉、零命中区域、零 UiWorld 节点）。
+                    self.layout_transitions.emit_exiting_ghosts(
+                        *scope_key,
+                        scope_origin,
+                        &mut self.collector,
+                    );
+                }
+                WidgetSpec::LayoutTransitionItemBegin { item_key, .. } => {
+                    if let Some(&(scope_key, scope_origin)) = active_lt_scopes.last() {
+                        let prims_start = self.collector.primitives.len();
+                        let canvas_start = self.collector.canvas_primitives.len();
+                        let mut pushed_transform = false;
+                        let mut pushed_opacity = false;
+                        let mut opacity_value = 1.0_f32;
+                        if let Some(tr) =
+                            self.layout_transitions.item_transform(scope_key, *item_key)
+                        {
+                            if !tr.is_spatial_identity() {
+                                let affine = tr.to_affine_around_rect(rect);
+                                self.collector
+                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                                pushed_transform = true;
+                            }
+                            if (tr.opacity - 1.0).abs() > 1e-4 {
+                                self.collector.push_opacity(tr.opacity);
+                                pushed_opacity = true;
+                                opacity_value = tr.opacity;
+                            }
+                        }
+                        active_lt_items.push(ActiveLayoutTransitionItemEmit {
+                            scope_key,
+                            scope_origin,
+                            item_key: *item_key,
+                            item_world_rect: rect,
+                            pushed_transform,
+                            pushed_opacity,
+                            opacity_value,
+                            prims_start,
+                            canvas_start,
+                        });
+                    }
+                }
+                WidgetSpec::LayoutTransitionItemEnd { item_key } => {
+                    if let Some(pos) = active_lt_items
+                        .iter()
+                        .rposition(|it| it.item_key == *item_key)
+                    {
+                        let item = active_lt_items.remove(pos);
+                        if item.pushed_opacity {
+                            self.collector.pop_opacity();
+                        }
+                        if item.pushed_transform {
+                            self.collector.pop_transform();
+                        }
+                        // 仅在启用退场、策略开启且非抑制态时采集只读 Ghost 图元快照，热路径直接短路零冗余克隆。
+                        if self
+                            .layout_transitions
+                            .should_capture_ghosts(item.scope_key)
+                        {
+                            let prim_slice = &self.collector.primitives[item.prims_start..];
+                            let canvas_slice =
+                                &self.collector.canvas_primitives[item.canvas_start..];
+                            self.layout_transitions.capture_item_snapshot(
+                                item.scope_key,
+                                item.item_key,
+                                item.scope_origin,
+                                item.item_world_rect,
+                                prim_slice,
+                                canvas_slice,
+                                item.opacity_value,
+                            );
+                        }
+                    }
                 }
                 WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
                 WidgetSpec::SettingsPreviewCard(..) => self.emit_settings_preview_card(entry, ctx),
@@ -543,6 +852,12 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.collector.set_active_z_guard(None);
+        self.layout_transitions.end_reconcile_frame();
+        if self.layout_transitions.has_active_animations() {
+            self.animation_demand
+                .borrow_mut()
+                .request(crate::AnimationDemand::Continuous);
+        }
         let post_menu_prims_before = self.collector.primitives.len();
         let post_menu_regions_before = self.collector.regions.len();
         self.emit_builtin_text_context_menu(raster_scale);

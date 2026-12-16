@@ -617,9 +617,44 @@ impl<A: Application> AppRuntime<A> {
         if rt_scroll_y > 0.0 {
             effective_state.set_scroll_y(&desc, rt_scroll_y);
         }
+        let cp_lt_snapshot = desc.layout_transition_snapshot(&effective_state);
+        self.layout_transitions.reconcile_widget_snapshot(
+            entry.key,
+            &cp_lt_snapshot,
+            self.ctx.viewport,
+            self.ctx.motion_policy,
+        );
+        let cp_capture_ghosts = self.layout_transitions.should_capture_ghosts(entry.key);
+        let cp_scope_origin = desc.list_rect().origin;
+
         let visible = effective_state.visible_results(&desc);
         for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
             if let Some(cmd) = effective_state.commands.get(cmd_idx) {
+                let row_rect = desc.row_rect(vis_idx);
+                let row_lt_key = unbound_widgets::layout_transition::stable_layout_item_key_u64(
+                    "command_palette",
+                    cmd.id,
+                );
+                let mut row_pushed_tx = false;
+                let mut row_pushed_op = false;
+                let mut row_op_val = 1.0_f32;
+                if let Some(tr) = self
+                    .layout_transitions
+                    .item_transform(entry.key, row_lt_key)
+                {
+                    if !tr.is_spatial_identity() {
+                        let affine = tr.to_affine_around_rect(row_rect);
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                        row_pushed_tx = true;
+                    }
+                    if (tr.opacity - 1.0).abs() > 1e-4 {
+                        self.collector.push_opacity(tr.opacity);
+                        row_pushed_op = true;
+                        row_op_val = tr.opacity;
+                    }
+                }
+                let row_prims_start = self.collector.primitives.len();
                 let row_out = unbound_widgets::command_palette::emit_command_row_with_text_ctx(
                     &desc,
                     &effective_state,
@@ -639,7 +674,30 @@ impl<A: Application> AppRuntime<A> {
                     raster_scale,
                     self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
+                if row_pushed_op {
+                    self.collector.pop_opacity();
+                }
+                if row_pushed_tx {
+                    self.collector.pop_transform();
+                }
+                if cp_capture_ghosts && self.collector.primitives.len() > row_prims_start {
+                    let prim_slice = &self.collector.primitives[row_prims_start..];
+                    self.layout_transitions.capture_item_snapshot(
+                        entry.key,
+                        row_lt_key,
+                        cp_scope_origin,
+                        row_rect,
+                        prim_slice,
+                        &[],
+                        row_op_val,
+                    );
+                }
             }
         }
+        self.layout_transitions.emit_exiting_ghosts(
+            entry.key,
+            cp_scope_origin,
+            &mut self.collector,
+        );
     }
 }

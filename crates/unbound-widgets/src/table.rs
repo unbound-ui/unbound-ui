@@ -152,6 +152,43 @@ pub struct TableDesc {
 }
 
 impl TableDesc {
+    /// 使用显式稳定行业务键生成虚拟化表格的声明式 FLIP 布局过渡快照
+    /// （仅采样可见 [`RowWindow`]，自动携带滚动偏移防止滚动误触 FLIP）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        state: &TableState,
+        row_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let body = self.body_rect();
+        let scroll_y = state.offset();
+        let scroll_offset = unbound_math::Vec2::new(0.0, scroll_y);
+        let row_count = state.row_count().max(row_keys.len());
+        let window = state.window(self, row_count);
+        let mut items = Vec::with_capacity(window.len());
+        for row_idx in window.iter() {
+            let screen_rect = self.row_rect(row_idx, scroll_y);
+            let visible = screen_rect.max().y > body.origin.y && screen_rect.origin.y < body.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                body.origin,
+                scroll_offset,
+            );
+            // 严禁回退行视觉下标作为 FLIP 键：缺少稳定业务键的行显式跳过不参与 FLIP。
+            let Some(&key) = row_keys.get(row_idx) else {
+                continue;
+            };
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: body,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 创建带 32 px 表头与 32 px 行高的表格。
     #[must_use]
     pub fn new(rect: Rect, columns: Vec<ColumnSpec>) -> Self {

@@ -128,6 +128,61 @@ pub struct AutoCompleteDesc {
 }
 
 impl AutoCompleteDesc {
+    /// 使用显式稳定业务键生成自动补全下拉建议列表的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        suggestion_keys: &[u64],
+        row_height: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let row_h = row_height.max(1.0);
+        let dropdown_rect = Rect::new(
+            self.rect.origin.x,
+            self.rect.max().y + 4.0,
+            self.rect.width(),
+            row_h * self.suggestions.len() as f32,
+        );
+        if !self.open {
+            return crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
+                dropdown_rect,
+                unbound_anim::LayoutTransitionAxis::Vertical,
+            );
+        }
+        let fallback_keys = if suggestion_keys.len() < self.suggestions.len() {
+            crate::layout_transition::stable_layout_item_keys_from_labels(
+                "autocomplete",
+                &self.suggestions,
+            )
+        } else {
+            Vec::new()
+        };
+        let mut items = Vec::with_capacity(self.suggestions.len());
+        for (idx, _) in self.suggestions.iter().enumerate() {
+            let local_rect = Rect::new(0.0, idx as f32 * row_h, dropdown_rect.width(), row_h);
+            let key = suggestion_keys
+                .get(idx)
+                .copied()
+                .unwrap_or_else(|| fallback_keys[idx]);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: dropdown_rect,
+            scroll_offset: unbound_math::Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 基于稳定建议文本键生成自动补全下拉建议列表的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        row_height: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&[], row_height)
+    }
+
     /// 创建自动补全描述符。
     #[must_use]
     pub fn new(rect: Rect, value: impl Into<String>, suggestion_count: usize) -> Self {

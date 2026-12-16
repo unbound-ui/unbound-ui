@@ -96,6 +96,37 @@ impl<A: Application> AppRuntime<A> {
         ]);
         self.collector.push_scroll_clip(clip_node, desc.rect);
 
+        // 接入声明式 FLIP 布局过渡：以稳定节点键 `row.row.id` 对账树行位置并自动抑制滚动帧。
+        let tree_scope_origin = desc.rect.origin - Vec2::new(0.0, effective_scroll_y);
+        let tree_lt_items: Vec<unbound_anim::LayoutItemSnapshot> = rows
+            .iter()
+            .map(|snap| {
+                let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
+                let visible =
+                    row_y + desc.row_height >= desc.rect.origin.y && row_y <= desc.rect.max().y;
+                let local_rect = Rect::new(0.0, snap.y_offset, desc.rect.size.x, desc.row_height);
+                let key = unbound_widgets::layout_transition::stable_layout_item_key_u64(
+                    "tree_view",
+                    snap.row.id,
+                );
+                unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible)
+            })
+            .collect();
+        let tree_lt_snapshot = unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: desc.rect,
+            scroll_offset: Vec2::new(0.0, effective_scroll_y),
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items: tree_lt_items,
+            suppression: unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+        };
+        self.layout_transitions.reconcile_widget_snapshot(
+            entry.key,
+            &tree_lt_snapshot,
+            self.ctx.viewport,
+            self.ctx.motion_policy,
+        );
+        let tree_capture_ghosts = self.layout_transitions.should_capture_ghosts(entry.key);
+
         let font_size = unbound_widgets::TREE_FONT_SIZE;
         let mut any_row_hovered = false;
         for snap in rows {
@@ -197,6 +228,30 @@ impl<A: Application> AppRuntime<A> {
             if let Some(a11y) = row_out.a11y.as_mut() {
                 a11y.label = raw_label;
             }
+            let row_lt_key = unbound_widgets::layout_transition::stable_layout_item_key_u64(
+                "tree_view",
+                row.row.id,
+            );
+            let mut row_pushed_tx = false;
+            let mut row_pushed_op = false;
+            let mut row_op_val = 1.0_f32;
+            if let Some(tr) = self
+                .layout_transitions
+                .item_transform(entry.key, row_lt_key)
+            {
+                if !tr.is_spatial_identity() {
+                    let affine = tr.to_affine_around_rect(row.rect);
+                    self.collector
+                        .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    row_pushed_tx = true;
+                }
+                if (tr.opacity - 1.0).abs() > 1e-4 {
+                    self.collector.push_opacity(tr.opacity);
+                    row_pushed_op = true;
+                    row_op_val = tr.opacity;
+                }
+            }
+            let row_prims_start = self.collector.primitives.len();
             push_resolved_widget_output_with_owner(
                 &mut self.collector,
                 row.row.id,
@@ -207,7 +262,30 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
+            if row_pushed_op {
+                self.collector.pop_opacity();
+            }
+            if row_pushed_tx {
+                self.collector.pop_transform();
+            }
+            if tree_capture_ghosts && self.collector.primitives.len() > row_prims_start {
+                let prim_slice = &self.collector.primitives[row_prims_start..];
+                self.layout_transitions.capture_item_snapshot(
+                    entry.key,
+                    row_lt_key,
+                    tree_scope_origin,
+                    row.rect,
+                    prim_slice,
+                    &[],
+                    row_op_val,
+                );
+            }
         }
+        self.layout_transitions.emit_exiting_ghosts(
+            entry.key,
+            tree_scope_origin,
+            &mut self.collector,
+        );
         self.collector.pop_clip();
 
         // 内容高度超过视口时注册滚轮区域并复用持久化 `ScrollState` 按需显隐右侧细滚动条。
@@ -346,7 +424,16 @@ impl<A: Application> AppRuntime<A> {
             desc.rect.max().x,
             desc.rect.max().y,
         ]);
+        let chb_lt_snapshot = desc.layout_transition_snapshot(Some(&effective_state));
+        self.layout_transitions.reconcile_widget_snapshot(
+            entry.key,
+            &chb_lt_snapshot,
+            self.ctx.viewport,
+            self.ctx.motion_policy,
+        );
         self.collector.push_clip(bar_clip, desc.rect);
+        let chb_prims_start = self.collector.primitives.len();
+        let chb_base_tx = self.collector.active_transform_index();
 
         let chrome_out = unbound_widgets::emit_column_header_bar_chrome(
             entry.key,
@@ -414,6 +501,14 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
+        self.layout_transitions
+            .apply_widget_snapshot_transforms_and_ghosts(
+                entry.key,
+                &chb_lt_snapshot,
+                chb_prims_start,
+                chb_base_tx,
+                &mut self.collector,
+            );
         self.collector.pop_clip();
     }
 }

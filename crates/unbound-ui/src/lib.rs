@@ -109,21 +109,25 @@ pub use welcome::{
 
 pub use unbound_app::{
     A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy,
-    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
-    Edges, ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
+    DeferredExternalDropValidation, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
+    EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS, Edges, ExitingLayoutItem,
+    ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
     ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
     FocusVisualPolicy, FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode,
-    LaunchOptions, LayoutDirection, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MotionCategory,
-    MotionPolicy, OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
-    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetsHandle,
-    PathPickerOverlayLayer, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
-    ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent,
-    SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode,
-    TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
-    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
-    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
-    strip_framework_args,
+    LaunchOptions, LayoutDirection, LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform,
+    LayoutTransitionAxis, LayoutTransitionConfig, LayoutTransitionKind, LayoutTransitionOptions,
+    LayoutTransitionState, LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY,
+    MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, MotionCategory, MotionPolicy,
+    OFFSCREEN_SLIDE_DISTANCE_DP, OperationSilenceGuard, PathPickerDialogOptions,
+    PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
+    PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
+    ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
+    RovingPolicy, ScopeId, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+    StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode, TextOverflow, Toggled,
+    WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
+    evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
+    path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -280,11 +284,13 @@ pub use unbound_app::{
     clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use unbound_app::{
-    CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
+    CollapsiblePaneAnimator, CollapsiblePaneMode, CollapsiblePaneOptions,
+    CollapsiblePaneRuntimeState, CollapsiblePaneSettledCallback, CollapsiblePaneStepOutcome,
+    CollapsiblePaneTransition, CollapsibleSidePaneGeometry, CollapsibleSplitConfig,
+    CollapsibleSplitGeometry, collapsible_side_pane_inner_key, collapsible_side_pane_slot_key,
     collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
-    collapsible_split_spacer_key, compute_collapsible_split_geometry,
-    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
-    step_tree_view_chevron_dirty,
+    collapsible_split_spacer_key, compute_collapsible_side_pane_geometry,
+    compute_collapsible_split_geometry, step_tree_view_chevron_dirty,
 };
 pub use unbound_app::{
     ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
@@ -466,7 +472,12 @@ mod reexport_tests {
         assert!(animator.should_mount_content());
         let desc =
             unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(0.0, 0.0, 1000.0, 600.0));
-        let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
+        let geom = super::compute_collapsible_split_geometry(
+            &desc,
+            0.3,
+            &animator,
+            super::CollapsibleSplitConfig::default(),
+        );
         assert!(geom.mount_first);
         assert!(geom.transitioning);
     }

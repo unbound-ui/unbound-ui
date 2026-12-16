@@ -619,12 +619,19 @@ impl WidgetStateStore {
             .entry(scope_id)
             .or_insert_with(|| ScopedFreeze::new(scope_id, true));
         freeze.active = true;
+        let mut newly_frozen = Vec::new();
         for key in candidate_keys {
-            if self.mounted_last_frame.contains(&key) || self.visited.contains(&key) {
-                freeze.frozen_keys.insert(key);
+            if (self.mounted_last_frame.contains(&key) || self.visited.contains(&key))
+                && freeze.frozen_keys.insert(key)
+            {
+                newly_frozen.push(key);
             }
         }
-        freeze.len()
+        let frozen_count = freeze.len();
+        for key in newly_frozen {
+            self.snap_frozen_pane_animations(key);
+        }
+        frozen_count
     }
 
     /// 显式将一组节点键冻结到指定作用域中，返回该作用域当前冻结保护的键数量。
@@ -638,13 +645,34 @@ impl WidgetStateStore {
             .entry(scope_id)
             .or_insert_with(|| ScopedFreeze::new(scope_id, true));
         freeze.active = true;
+        let mut newly_frozen = Vec::new();
         for key in keys {
             scope_entry.insert(key);
-            if self.mounted_last_frame.contains(&key) || self.visited.contains(&key) {
-                freeze.frozen_keys.insert(key);
+            if (self.mounted_last_frame.contains(&key) || self.visited.contains(&key))
+                && freeze.frozen_keys.insert(key)
+            {
+                newly_frozen.push(key);
             }
         }
-        freeze.len()
+        let frozen_count = freeze.len();
+        for key in newly_frozen {
+            self.snap_frozen_pane_animations(key);
+        }
+        frozen_count
+    }
+
+    /// 将刚切入后台冻结态的面板/抽屉动画立即吸附至终态，防止后台页空转（ADR-0107 / ADR-0110）。
+    fn snap_frozen_pane_animations(&mut self, key: u64) {
+        if let Some(st) =
+            self.get_mut::<crate::collapsible_split_pane::CollapsiblePaneRuntimeState>(key)
+        {
+            st.snap_to_target();
+        }
+        if let Some(drawer) = self.get_mut::<unbound_widgets::DrawerState>(key) {
+            if drawer.is_animating() {
+                drawer.snap_to(drawer.target() >= 0.5);
+            }
+        }
     }
 
     /// 解除指定作用域的冻结保护（保留其归属键快照以便恢复渲染）。

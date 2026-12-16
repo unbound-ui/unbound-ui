@@ -19,9 +19,16 @@
 use unbound_math::Vec2;
 
 pub mod collapsible_pane;
+pub mod layout_transition;
 pub mod tokens;
 
 pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
+pub use layout_transition::{
+    ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE, ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot,
+    LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions,
+    LayoutTransitionState, LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS,
+    OFFSCREEN_SLIDE_DISTANCE_DP,
+};
 pub use tokens::{
     CategoryMotionPolicy, DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE,
     MotionCategory, MotionPolicy, MotionToken, Tween,

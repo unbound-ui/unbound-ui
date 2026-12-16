@@ -263,6 +263,59 @@ impl VirtualGridDesc {
         }
     }
 
+    /// 生成虚拟化二维网格的声明式 FLIP 布局过渡快照（仅采样可见窗 + overscan，使用稳定业务键，
+    /// 绝不使用环形槽位下标，并自动携带 `scroll_y` 防止滚动误触 FLIP）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        state: &VirtualGridState,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let win = self.window(state.scroll_y);
+        let scroll_offset = unbound_math::Vec2::new(0.0, state.scroll_y);
+        let mut items = Vec::with_capacity(win.visible_count());
+        for idx in win.item_range {
+            let Some(screen_rect) = self.cell_rect(idx, state.scroll_y) else {
+                continue;
+            };
+            let visible = screen_rect.max().y > self.rect.origin.y
+                && screen_rect.origin.y < self.rect.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                self.rect.origin,
+                scroll_offset,
+            );
+            // 严禁回退虚拟化槽位或视觉下标作为 FLIP 键：无显式键且无标签时跳过不参与 FLIP。
+            let key = if let Some(&k) = item_keys.get(idx) {
+                k
+            } else if let Some(label) = self.item_labels.get(idx) {
+                crate::layout_transition::stable_layout_item_key("virtual_grid", label)
+            } else {
+                continue;
+            };
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::new(
+                state.scrollbar_drag.is_some(),
+                0,
+            ),
+        }
+    }
+
+    /// 生成虚拟化二维网格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &VirtualGridState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(state, &[])
+    }
+
     /// 计算第 `index` 个单元格在视口坐标系中的绘制矩形（已扣除 `scroll_y`）。
     #[must_use]
     pub fn cell_rect(&self, index: usize, scroll_y: f32) -> Option<Rect> {

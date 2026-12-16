@@ -181,6 +181,58 @@ impl VirtualMasonryDesc {
         self
     }
 
+    /// 生成虚拟瀑布流的声明式 FLIP 布局过渡快照（自动携带 `scroll_y` 抑制滚动误触，
+    /// 并在橡皮筋框选期间自动抑制以保护框选冻结）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        state: &VirtualMasonryState,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let col_count = self.columns.clamp(1, 4);
+        let pad = 8.0;
+        let inner_w = (self.rect.width() - pad * 2.0).max(20.0);
+        let col_w = ((inner_w - self.gap * (col_count as f32 - 1.0)) / col_count as f32).max(12.0);
+        let count = self.item_count.min(6);
+        let rows = count.max(1).div_ceil(col_count);
+        let max_cell_h = ((self.rect.height()
+            - pad * 2.0
+            - self.gap * (rows.saturating_sub(1)) as f32)
+            / rows.max(1) as f32)
+            .max(8.0);
+        let heights = [0.78_f32, 1.0, 0.85, 0.96, 0.72, 0.90];
+        let mut col_y = [pad; 4];
+        let scroll_offset = Vec2::new(0.0, state.scroll_y);
+
+        let mut items = Vec::with_capacity(count);
+        for i in 0..count {
+            let col = i % col_count;
+            let x = pad + col as f32 * (col_w + self.gap);
+            let y = col_y[col];
+            let h = (max_cell_h * heights[i % heights.len()]).max(4.0);
+            col_y[col] = y + h + self.gap;
+            let local_rect = Rect::new(x, y, col_w, h);
+            let screen_y = self.rect.origin.y + y - state.scroll_y;
+            let visible = screen_y + h > self.rect.origin.y && screen_y < self.rect.max().y;
+            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的卡片显式跳过不参与 FLIP。
+            let Some(&key) = item_keys.get(i) else {
+                continue;
+            };
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::new(
+                state.marquee.content_rect().is_some() || self.marquee_rect.is_some(),
+                0,
+            ),
+        }
+    }
+
     /// 绑定当前活跃的橡皮筋选区矩形（视口坐标系）。
     #[must_use]
     pub fn with_marquee_rect(mut self, marquee_rect: Option<Rect>) -> Self {

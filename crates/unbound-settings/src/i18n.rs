@@ -446,6 +446,8 @@ pub struct SettingsStrings {
     pub motion_cat_scrolling_label: &'static str,
     /// 分类：装饰与循环动效。
     pub motion_cat_decorative_label: &'static str,
+    /// 分类：布局与列表过渡。
+    pub motion_cat_layout_transition_label: &'static str,
 
     // ── 网络模块选项标签 ──
     /// 未保存修改提示条文案。
@@ -926,6 +928,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "Fades & surface transitions",
         motion_cat_scrolling_label: "Smooth scrolling & inertia",
         motion_cat_decorative_label: "Decorative & ambient",
+        motion_cat_layout_transition_label: "Layout & list transitions",
 
         network_unsaved_banner: "You have unsaved network changes",
         network_btn_save: "Save & apply",
@@ -1238,6 +1241,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "显隐与材质过渡",
         motion_cat_scrolling_label: "平滑滚动与惯性",
         motion_cat_decorative_label: "装饰与循环动效",
+        motion_cat_layout_transition_label: "布局与列表过渡",
 
         network_unsaved_banner: "当前网络配置有未保存的更改",
         network_btn_save: "保存并生效",
@@ -1546,6 +1550,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "顯隱與材質過渡",
         motion_cat_scrolling_label: "平滑捲動與慣性",
         motion_cat_decorative_label: "裝飾與循環動效",
+        motion_cat_layout_transition_label: "佈局與清單過渡",
         reduced_motion_label: "減少動態效果",
         reduced_motion_system: "跟隨系統",
         reduced_motion_on: "一律開啟",
@@ -1858,6 +1863,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "表示・マテリアル遷移",
         motion_cat_scrolling_label: "スムーズスクロールと慣性",
         motion_cat_decorative_label: "装飾・ループモーション",
+        motion_cat_layout_transition_label: "レイアウト・リスト遷移",
         reduced_motion_label: "視差効果を減らす",
         reduced_motion_system: "システムに従う",
         reduced_motion_on: "常にオン",
@@ -2170,6 +2176,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "표시 및 재질 전환",
         motion_cat_scrolling_label: "부드러운 스크롤 및 관성",
         motion_cat_decorative_label: "장식 및 반복 모션",
+        motion_cat_layout_transition_label: "레이아웃 및 목록 전환",
         reduced_motion_label: "동작 줄이기",
         reduced_motion_system: "시스템 따르기",
         reduced_motion_on: "항상 켬",

@@ -186,6 +186,43 @@ pub struct CommandPaletteDesc {
 }
 
 impl CommandPaletteDesc {
+    /// 生成命令面板结果列表的声明式 FLIP 布局过渡快照（基于 [`Command::id`] 稳定业务键，
+    /// 在实时模糊搜索与权重重排时开箱即用）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &CommandPaletteState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let list_rect = self.list_rect();
+        let visible_indices = state.visible_results(self);
+        let mut items = Vec::with_capacity(visible_indices.len());
+        for (visual_idx, &cmd_idx) in visible_indices.iter().enumerate() {
+            let Some(cmd) = state.commands.get(cmd_idx) else {
+                continue;
+            };
+            let screen_rect = self.row_rect(visual_idx);
+            let visible = screen_rect.max().y > list_rect.origin.y
+                && screen_rect.origin.y < list_rect.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                list_rect.origin,
+                unbound_math::Vec2::ZERO,
+            );
+            let key = crate::layout_transition::stable_layout_item_key_u64(
+                "command_palette",
+                cmd.id,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: list_rect,
+            scroll_offset: unbound_math::Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 创建指定尺寸的命令面板。
     #[must_use]
     pub fn new(rect: Rect) -> Self {

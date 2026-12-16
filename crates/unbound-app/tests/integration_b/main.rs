@@ -16,6 +16,7 @@ mod key_scope_action;
 mod keyboard_p1_28_controls;
 mod keyboard_rebound_tests;
 mod layout_runtime;
+mod layout_transition_runtime;
 mod marquee;
 mod offscreen_harness;
 mod overlay_escape_system;

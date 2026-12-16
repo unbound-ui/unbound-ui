@@ -242,6 +242,52 @@ impl ColumnHeaderBarDesc {
         self
     }
 
+    /// 生成横向列头栏声明式 FLIP 布局过渡快照（自动绑定 ADR-0125 列拖拽与调宽抑制）。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: Option<&ColumnHeaderBarState>,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let keys = self.resolved_column_keys();
+        let scroll_x = state.map_or(self.scroll_x, |s| s.scroll_x);
+        let scroll_offset = Vec2::new(scroll_x, 0.0);
+        let order: Vec<usize> = match state {
+            Some(s) => s.projected_column_indices(self),
+            None => (0..self.columns.len()).collect(),
+        };
+        let mut items = Vec::with_capacity(order.len());
+        let mut cursor_x = self.rect.origin.x + self.leading_inset - scroll_x;
+        for &src_idx in &order {
+            let w = self.columns[src_idx].width.max(0.0);
+            let screen_rect = Rect::new(cursor_x, self.rect.origin.y, w, self.rect.height());
+            cursor_x += w;
+            let visible = screen_rect.max().x > self.rect.origin.x
+                && screen_rect.origin.x < self.rect.max().x;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                self.rect.origin,
+                scroll_offset,
+            );
+            let key = crate::layout_transition::stable_layout_item_key(
+                "column_header_bar",
+                &keys[src_idx],
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Horizontal,
+            items,
+            suppression: state.map_or(
+                crate::layout_transition::ReorderSuppressionSignal::none(),
+                ColumnHeaderBarState::layout_transition_suppression,
+            ),
+        }
+    }
+
     /// 按确定性规则派生全部列的稳定键（优先 `persist_id`，否则按列标题与 `#2`/`#3` 消歧）。
     #[must_use]
     pub fn resolved_column_keys(&self) -> Vec<String> {
@@ -529,6 +575,8 @@ pub struct ColumnHeaderBarState {
     persisted_reorder_dirty: bool,
     /// 持久化列序提交修订号（水合与 `Esc` 取消不递增）。
     persisted_reorder_revision: u64,
+    /// 手动列拖拽或键盘列重排提交修订号（供 FLIP 同帧 0ms 瞬切）。
+    reorder_commit_revision: u64,
     /// 待业务层消费的离散交互事件队列。
     events: Vec<ColumnHeaderEvent>,
 }
@@ -545,6 +593,7 @@ impl Default for ColumnHeaderBarState {
             reorder_drag: ReorderDragSession::new(ReorderAxis::Horizontal),
             persisted_reorder_dirty: false,
             persisted_reorder_revision: 0,
+            reorder_commit_revision: 0,
             events: Vec::new(),
         }
     }
@@ -631,8 +680,11 @@ impl ColumnHeaderBarState {
     pub fn reset_reorder_layout(&mut self, desc: &ColumnHeaderBarDesc) -> bool {
         self.reorder_drag.cancel();
         let changed = self.reorder_overlay.take().is_some();
-        if changed && desc.persist_key.is_some() {
-            self.mark_persisted_reorder_dirty();
+        if changed {
+            self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
+            if desc.persist_key.is_some() {
+                self.mark_persisted_reorder_dirty();
+            }
         }
         changed
     }
@@ -652,6 +704,32 @@ impl ColumnHeaderBarState {
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.persisted_reorder_revision
+    }
+
+    /// 返回手动列拖拽或键盘列重排提交的单调递增修订号。
+    #[must_use]
+    pub const fn reorder_commit_revision(&self) -> u64 {
+        self.reorder_commit_revision
+    }
+
+    /// 导出供声明式 FLIP 布局过渡消费的 ADR-0125 列拖拽/调宽抑制信号。
+    #[must_use]
+    pub const fn layout_transition_suppression(
+        &self,
+    ) -> crate::layout_transition::ReorderSuppressionSignal {
+        let rev = if self.reorder_commit_revision > self.persisted_reorder_revision {
+            self.reorder_commit_revision
+        } else {
+            self.persisted_reorder_revision
+        };
+        let mut sig = crate::layout_transition::ReorderSuppressionSignal::from_drag_session(
+            &self.reorder_drag,
+            rev,
+        );
+        if self.active_resize.is_some() {
+            sig.active_drag = true;
+        }
+        sig
     }
 
     /// 中止并回滚当前列头拖拽预览态（如按下 `Esc`），绝不置持久化脏标。
@@ -1102,6 +1180,7 @@ impl ColumnHeaderBarState {
         };
         self.reorder_overlay = Some(after_reconciled.export_overlay);
         self.focused_column = Some(column_index);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
         if desc.persist_key.is_some() {
             self.mark_persisted_reorder_dirty();
         }
@@ -1157,6 +1236,7 @@ impl ColumnHeaderBarState {
         };
         self.reorder_overlay = Some(after_reconciled.export_overlay);
         self.focused_column = Some(column_index);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
         if desc.persist_key.is_some() {
             self.mark_persisted_reorder_dirty();
         }

@@ -30,6 +30,7 @@ mod subtree_memo;
 mod telemetry_contract;
 mod tray;
 mod viewport_clip_and_hover_subtree;
+mod widgets_layout_transition;
 mod win11_settings_conformance;
 mod window_region_contract;
 mod workspace_live_drag;

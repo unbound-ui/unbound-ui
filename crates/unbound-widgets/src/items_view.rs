@@ -101,6 +101,37 @@ impl ItemsViewDesc {
         self.items.div_ceil(columns)
     }
 
+    /// 使用显式稳定业务键生成集合视图的声明式 FLIP 布局过渡快照（支持 `List`/`Grid` 切换与列数变化）。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let mut items = Vec::with_capacity(self.items);
+        for i in 0..self.items {
+            let Some(rect) = self.item_rect(i) else {
+                continue;
+            };
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                rect,
+                self.rect.origin,
+                unbound_math::Vec2::ZERO,
+            );
+            // 严禁回退视觉下标作为 FLIP 键：缺少稳定业务键的条目显式跳过不参与 FLIP。
+            let Some(&key) = item_keys.get(i) else {
+                continue;
+            };
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset: unbound_math::Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
     /// 第 `index` 个条目的矩形。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Option<Rect> {

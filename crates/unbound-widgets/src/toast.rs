@@ -973,7 +973,17 @@ impl Default for ToastStack {
     }
 }
 
+/// 显式契约：`ToastStack` 自带独立 [`ToastSpring`] 堆叠与入/退场动画器，
+/// 严禁接入声明式 FLIP 布局过渡作用域，防止双重动画冲突。
+pub const TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION: bool = true;
+
 impl ToastStack {
+    /// 显式返回 `false`：通知堆栈不参与声明式 FLIP 布局过渡作用域（由独立 [`ToastSpring`] 驱动）。
+    #[must_use]
+    pub const fn uses_layout_transition() -> bool {
+        !TOAST_STACK_EXCLUDES_LAYOUT_TRANSITION
+    }
+
     /// 创建默认通知堆栈（`max_visible = 5`）。
     #[must_use]
     pub fn new() -> Self {

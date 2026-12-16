@@ -55,6 +55,53 @@ impl ItemsRepeaterDesc {
         self
     }
 
+    /// 使用显式稳定业务键生成条目重复器的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_with_keys(
+        &self,
+        item_keys: &[u64],
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let item_count = self.items.len();
+        let fallback_keys = if item_keys.len() < item_count {
+            crate::layout_transition::stable_layout_item_keys_from_labels(
+                "items_repeater",
+                &self.items,
+            )
+        } else {
+            Vec::new()
+        };
+        let gap = self.spacing.max(0.0);
+        let total_gap = gap * item_count.saturating_sub(1) as f32;
+        let usable_h = (self.rect.height() - total_gap).max(0.0);
+        let card_h = if item_count > 0 && usable_h > 0.0 {
+            (usable_h / item_count as f32).min(DEFAULT_CARD_HEIGHT)
+        } else {
+            DEFAULT_CARD_HEIGHT
+        };
+        let mut items = Vec::with_capacity(item_count);
+        for (i, &fallback_key) in fallback_keys.iter().enumerate().take(item_count) {
+            let y = i as f32 * (card_h + gap);
+            let local_rect = Rect::new(0.0, y, self.rect.width(), card_h);
+            let key = item_keys.get(i).copied().unwrap_or(fallback_key);
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: self.rect,
+            scroll_offset: Vec2::ZERO,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 基于稳定条目文本标签生成条目重复器的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&[])
+    }
+
     /// 设置基础绘制顺序键。
     #[must_use]
     pub fn with_z(mut self, z: f32) -> Self {

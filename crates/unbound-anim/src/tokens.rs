@@ -1,9 +1,9 @@
-//! 两级动效令牌、四分类动效策略（[`MotionCategory`] / [`MotionPolicy`]）与时间轴缓动状态机（[`Tween`]）。
+//! 两级动效令牌、五分类动效策略（[`MotionCategory`] / [`MotionPolicy`]）与时间轴缓动状态机（[`Tween`]）。
 //!
 //! 遵循 ADR 0037 与 ADR 0123：
 //! - 基础层定义 [`DurationToken`] 与 [`EasingToken`]，提供单一事实源的时长档位与 Fluent 缓动曲线；
 //! - 语义层定义 [`MotionToken`]，将业务动效意图映射为基础令牌组合与所属 [`MotionCategory`]；
-//! - [`MotionPolicy`] 以定长 `Copy` 纯值统一治理总开关、减弱动画瞬切与四分类独立开关/速率倍率，
+//! - [`MotionPolicy`] 以定长 `Copy` 纯值统一治理总开关、减弱动画瞬切与五分类独立开关/速率倍率，
 //!   使 `unbound-anim` 保持零操作系统句柄依赖与零堆分配。
 
 use crate::CubicBezier;
@@ -24,7 +24,7 @@ fn clamp_speed_scale(speed_scale: f32) -> f32 {
     }
 }
 
-/// 四分类正交动效类别（ADR-0123）。
+/// 五分类正交动效类别（ADR-0123）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MotionCategory {
     /// 空间位移与转场：页面滑动/下钻/入场转场、面板展开/折叠、导航轨与标签页指示条弹簧、
@@ -37,18 +37,21 @@ pub enum MotionCategory {
     Scrolling,
     /// 装饰与循环动效：骨架屏扫光、加载环与不确定态进度条连续动画、矢量动态图标等。
     Decorative,
+    /// 集合布局过渡：列表、网格、表格与树在排序、过滤、搜索及条目增删时的重排位移/尺寸插值与进退场淡变。
+    LayoutTransition,
 }
 
 impl MotionCategory {
-    /// 全部四分类的稳定顺序数组（与 [`Self::index`] 一一对应）。
-    pub const ALL: [Self; 4] = [
+    /// 全部五分类的稳定顺序数组（与 [`Self::index`] 一一对应）。
+    pub const ALL: [Self; 5] = [
         Self::Movement,
         Self::SurfaceFade,
         Self::Scrolling,
         Self::Decorative,
+        Self::LayoutTransition,
     ];
 
-    /// 返回该分类在固定长度数组中的索引（`0..4`）。
+    /// 返回该分类在固定长度数组中的索引（`0..5`）。
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -56,6 +59,7 @@ impl MotionCategory {
             Self::SurfaceFade => 1,
             Self::Scrolling => 2,
             Self::Decorative => 3,
+            Self::LayoutTransition => 4,
         }
     }
 }
@@ -259,6 +263,12 @@ pub enum MotionToken {
     PageEntrance,
     /// Win11 展开器（Expander）内容区展开/收起（180 ms / FastOutSlowIn / Movement）。
     ExpanderExpand,
+    /// 集合布局重排 FLIP 位移/尺寸插值（180 ms / FastOutSlowIn / LayoutTransition）。
+    LayoutReorder,
+    /// 集合布局新增/视口外滑入入场过渡（180 ms / Decelerate / LayoutTransition）。
+    LayoutEnter,
+    /// 集合布局只读 Ghost 退场淡出缩放过渡（120 ms / Accelerate / LayoutTransition）。
+    LayoutExit,
 }
 
 impl MotionToken {
@@ -267,9 +277,11 @@ impl MotionToken {
     pub const fn duration(self) -> DurationToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
-            Self::OverlayPreview | Self::OverlayEnter => DurationToken::Short,
+            Self::OverlayPreview | Self::OverlayEnter | Self::LayoutExit => DurationToken::Short,
             Self::PanelCollapse => DurationToken::PanelCollapse,
-            Self::PanelResize | Self::ExpanderExpand => DurationToken::Medium,
+            Self::PanelResize | Self::ExpanderExpand | Self::LayoutReorder | Self::LayoutEnter => {
+                DurationToken::Medium
+            }
             Self::PageSlide => DurationToken::PageSlide,
             Self::PageEntrance => DurationToken::PageEntrance,
             Self::PageDrillIn => DurationToken::PageDrillIn,
@@ -290,18 +302,20 @@ impl MotionToken {
             Self::MicroInteraction
             | Self::PanelResize
             | Self::PanelCollapse
-            | Self::ExpanderExpand => EasingToken::FastOutSlowIn,
+            | Self::ExpanderExpand
+            | Self::LayoutReorder => EasingToken::FastOutSlowIn,
             Self::OverlayPreview
             | Self::OverlayEnter
             | Self::ThemeTransition
             | Self::PageSlide
             | Self::PageDrillIn
-            | Self::PageEntrance => EasingToken::Decelerate,
-            Self::OverlayExit => EasingToken::Accelerate,
+            | Self::PageEntrance
+            | Self::LayoutEnter => EasingToken::Decelerate,
+            Self::OverlayExit | Self::LayoutExit => EasingToken::Accelerate,
         }
     }
 
-    /// 该语义令牌归属的四分类动效类别。
+    /// 该语义令牌归属的五分类动效类别。
     #[must_use]
     pub const fn category(self) -> MotionCategory {
         match self {
@@ -316,6 +330,9 @@ impl MotionToken {
             | Self::OverlayEnter
             | Self::OverlayExit
             | Self::ThemeTransition => MotionCategory::SurfaceFade,
+            Self::LayoutReorder | Self::LayoutEnter | Self::LayoutExit => {
+                MotionCategory::LayoutTransition
+            }
         }
     }
 
@@ -332,10 +349,10 @@ impl MotionToken {
     }
 }
 
-/// 无平台依赖的全局四分类动效治理策略（定长 `Copy`、零堆分配）。
+/// 无平台依赖的全局五分类动效治理策略（定长 `Copy`、零堆分配）。
 ///
 /// 由应用运行时或宿主在每帧注入，统一控制 [`Tween`]、[`crate::Spring`]、[`crate::Animator`]
-/// 及全部控件/主题状态机的总开关、减弱动画瞬切与四分类独立速率倍率。
+/// 及全部控件/主题状态机的总开关、减弱动画瞬切与五分类独立速率倍率。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MotionPolicy {
     /// 动画总开关；为 `false` 时所有分类恒瞬切（不豁免 `essential`）。
@@ -344,8 +361,8 @@ pub struct MotionPolicy {
     pub reduced_motion: bool,
     /// 全局默认动画速率倍率，合法区间为 `[0.05, 2.0]`（`1.0` 为常速，`2.0` 为 2 倍速，`0.5` 为半速）。
     pub speed_scale: f32,
-    /// 四分类独立策略数组，按 [`MotionCategory::index`] 索引。
-    pub categories: [CategoryMotionPolicy; 4],
+    /// 五分类独立策略数组，按 [`MotionCategory::index`] 索引。
+    pub categories: [CategoryMotionPolicy; 5],
 }
 
 impl Default for MotionPolicy {
@@ -355,14 +372,14 @@ impl Default for MotionPolicy {
 }
 
 impl MotionPolicy {
-    /// 默认常速策略（总开关开启、未开启减弱动画、全部四分类 `enabled = true, speed_scale = 1.0`）。
+    /// 默认常速策略（总开关开启、未开启减弱动画、全部五分类 `enabled = true, speed_scale = 1.0`）。
     #[must_use]
     pub const fn normal() -> Self {
         Self {
             enabled: true,
             reduced_motion: false,
             speed_scale: 1.0,
-            categories: [CategoryMotionPolicy::normal(); 4],
+            categories: [CategoryMotionPolicy::normal(); 5],
         }
     }
 
@@ -373,24 +390,24 @@ impl MotionPolicy {
             enabled: true,
             reduced_motion: true,
             speed_scale: 1.0,
-            categories: [CategoryMotionPolicy::normal(); 4],
+            categories: [CategoryMotionPolicy::normal(); 5],
         }
     }
 
-    /// 关闭动画总开关的策略（全部四分类 100% 瞬切，不豁免 `essential`）。
+    /// 关闭动画总开关的策略（全部五分类 100% 瞬切，不豁免 `essential`）。
     #[must_use]
     pub const fn disabled() -> Self {
         Self {
             enabled: false,
             reduced_motion: false,
             speed_scale: 1.0,
-            categories: [CategoryMotionPolicy::normal(); 4],
+            categories: [CategoryMotionPolicy::normal(); 5],
         }
     }
 
     /// 构造并钳制速率倍率至 `[MIN_SPEED_SCALE, MAX_SPEED_SCALE]`；非有限值回退为 `1.0`。
     ///
-    /// 总开关默认开启，四个分类均继承钳制后的 `speed_scale` 且处于开启态。
+    /// 总开关默认开启，五个分类均继承钳制后的 `speed_scale` 且处于开启态。
     #[must_use]
     pub fn new(reduced_motion: bool, speed_scale: f32) -> Self {
         let clamped = clamp_speed_scale(speed_scale);
@@ -402,17 +419,17 @@ impl MotionPolicy {
             enabled: true,
             reduced_motion,
             speed_scale: clamped,
-            categories: [cat; 4],
+            categories: [cat; 5],
         }
     }
 
-    /// 使用完整四分类配置构造策略，自动钳制全局与各分类的 `speed_scale`。
+    /// 使用完整五分类配置构造策略，自动钳制全局与各分类的 `speed_scale`。
     #[must_use]
     pub fn with_categories(
         enabled: bool,
         reduced_motion: bool,
         speed_scale: f32,
-        mut categories: [CategoryMotionPolicy; 4],
+        mut categories: [CategoryMotionPolicy; 5],
     ) -> Self {
         for cat in &mut categories {
             cat.speed_scale = clamp_speed_scale(cat.speed_scale);
@@ -572,7 +589,7 @@ pub struct Tween {
     pub duration: f32,
     /// 缓动曲线令牌。
     pub easing: EasingToken,
-    /// 归属的四分类动效类别。
+    /// 归属的五分类动效类别。
     pub category: MotionCategory,
     /// 是否为必要非空间淡变（`true` 时在总开关与分类开关均开启的前提下，即使 `reduced_motion == true` 仍执行过渡）。
     pub essential: bool,
@@ -783,13 +800,71 @@ mod tests {
 
     #[test]
     fn motion_category_all_and_index_are_bijective_and_policy_is_compact_copy() {
+        assert_eq!(MotionCategory::ALL.len(), 5);
+        assert_eq!(MotionCategory::LayoutTransition.index(), 4);
         for (i, cat) in MotionCategory::ALL.iter().enumerate() {
             assert_eq!(cat.index(), i);
         }
         assert!(
             std::mem::size_of::<MotionPolicy>() <= 48,
-            "MotionPolicy must remain compact Copy without heap allocation"
+            "MotionPolicy must remain compact Copy without heap allocation, got {} bytes",
+            std::mem::size_of::<MotionPolicy>()
         );
+    }
+
+    #[test]
+    fn layout_transition_category_defaults_enabled_and_snaps_on_disable_or_reduced_motion() {
+        let normal = MotionPolicy::normal();
+        assert!(normal.category(MotionCategory::LayoutTransition).enabled);
+        assert!(normal.effective_enabled(MotionCategory::LayoutTransition));
+        assert!(!normal.should_snap_for(MotionCategory::LayoutTransition, false));
+        assert!((normal.effective_speed_for(MotionCategory::LayoutTransition) - 1.0).abs() < 1e-6);
+
+        // 仅关闭 LayoutTransition：该分类强制 0ms 瞬切，不影响 Movement/SurfaceFade 等其他分类。
+        let cat_off = normal.with_category(
+            MotionCategory::LayoutTransition,
+            CategoryMotionPolicy::new(false, 1.5),
+        );
+        assert!(!cat_off.effective_enabled(MotionCategory::LayoutTransition));
+        assert!(cat_off.should_snap_for(MotionCategory::LayoutTransition, false));
+        assert!(cat_off.should_snap_for(MotionCategory::LayoutTransition, true));
+        assert_eq!(
+            cat_off.effective_duration_for(MotionCategory::LayoutTransition, DurationToken::Medium),
+            0.0
+        );
+        assert!(cat_off.effective_enabled(MotionCategory::Movement));
+        assert!(cat_off.effective_enabled(MotionCategory::SurfaceFade));
+
+        // 总开关关闭或 reduced_motion 开启时，LayoutTransition 强制 0ms 瞬切。
+        let master_off = MotionPolicy::disabled();
+        assert!(!master_off.effective_enabled(MotionCategory::LayoutTransition));
+        assert!(master_off.should_snap_for(MotionCategory::LayoutTransition, false));
+        assert_eq!(
+            master_off
+                .effective_duration_for(MotionCategory::LayoutTransition, DurationToken::Medium),
+            0.0
+        );
+
+        let reduced = MotionPolicy::reduced();
+        assert!(!reduced.effective_enabled(MotionCategory::LayoutTransition));
+        assert!(reduced.should_snap_for(MotionCategory::LayoutTransition, false));
+        assert_eq!(
+            reduced.effective_duration_for(MotionCategory::LayoutTransition, DurationToken::Medium),
+            0.0
+        );
+
+        // Tween 绑定 LayoutTransition 分类时遵循独立开关与速率倍率。
+        let fast = normal.with_category(
+            MotionCategory::LayoutTransition,
+            CategoryMotionPolicy::new(true, 2.0),
+        );
+        let mut tween =
+            Tween::with_duration(0.0, 100.0, DurationToken::Short, EasingToken::FastOutSlowIn)
+                .with_category(MotionCategory::LayoutTransition);
+        assert!(tween.step(0.03, fast));
+        assert!(tween.value() > 0.0 && tween.value() < 100.0);
+        assert!(!tween.step(0.03, fast));
+        assert_eq!(tween.value(), 100.0);
     }
 
     #[test]
@@ -816,6 +891,28 @@ mod tests {
         for token in fade_tokens {
             assert_eq!(token.category(), MotionCategory::SurfaceFade, "{token:?}");
         }
+
+        let layout_tokens = [
+            MotionToken::LayoutReorder,
+            MotionToken::LayoutEnter,
+            MotionToken::LayoutExit,
+        ];
+        for token in layout_tokens {
+            assert_eq!(
+                token.category(),
+                MotionCategory::LayoutTransition,
+                "{token:?}"
+            );
+        }
+        assert_eq!(MotionToken::LayoutReorder.duration_ms(), 180);
+        assert_eq!(
+            MotionToken::LayoutReorder.easing(),
+            EasingToken::FastOutSlowIn
+        );
+        assert_eq!(MotionToken::LayoutEnter.duration_ms(), 180);
+        assert_eq!(MotionToken::LayoutEnter.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::LayoutExit.duration_ms(), 120);
+        assert_eq!(MotionToken::LayoutExit.easing(), EasingToken::Accelerate);
     }
 
     #[test]
