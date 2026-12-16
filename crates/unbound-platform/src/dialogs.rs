@@ -571,37 +571,85 @@ fn encode_utf16_nul_sanitized(text: &str) -> Vec<u16> {
     wide
 }
 
+/// 原生崩溃对话框的模态心跳 RAII 守卫。
+///
+/// 进入时记录进入前的 [`crate::heartbeat::MainLoopPhase`] 并持有
+/// [`crate::heartbeat::MainLoopHeartbeat::enter_modal_guard`] 切入 `ModalLoop`，
+/// 防止 `MessageBoxW` 等系统原生模态阻塞期间触发外部看门狗假阳性卡死转储；
+/// 退出或 panic unwind 时先释放内层模态守卫，并在最外层模态退出时精确还原先前阶段。
+struct NativeCrashDialogModalGuard<'a> {
+    heartbeat: &'a crate::heartbeat::MainLoopHeartbeat,
+    previous_phase: crate::heartbeat::MainLoopPhase,
+    modal_guard: Option<crate::heartbeat::MainLoopModalGuard<'a>>,
+}
+
+impl<'a> NativeCrashDialogModalGuard<'a> {
+    fn enter(heartbeat: &'a crate::heartbeat::MainLoopHeartbeat) -> Self {
+        let previous_phase = heartbeat.snapshot().phase;
+        let modal_guard = Some(heartbeat.enter_modal_guard());
+        Self {
+            heartbeat,
+            previous_phase,
+            modal_guard,
+        }
+    }
+}
+
+impl Drop for NativeCrashDialogModalGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.modal_guard.take());
+        if self.heartbeat.modal_depth() == 0
+            && self.previous_phase != crate::heartbeat::MainLoopPhase::ModalLoop
+        {
+            self.heartbeat.set_phase(self.previous_phase);
+        }
+    }
+}
+
+/// 在持有模态心跳 RAII 守卫的作用域内执行原生崩溃对话框逻辑，退出后精确还原原阶段。
+fn with_native_crash_dialog_modal_guard<R>(
+    heartbeat: &crate::heartbeat::MainLoopHeartbeat,
+    f: impl FnOnce() -> R,
+) -> R {
+    let _modal_guard = NativeCrashDialogModalGuard::enter(heartbeat);
+    f()
+}
+
 /// 弹出操作系统原生崩溃对话框，询问用户是否复制完整诊断报告（ADR-0068）。
+///
+/// 入口通过 RAII 模态心跳守卫将主循环标记为 `ModalLoop`，避免弹窗阻塞期间被看门狗误判卡死。
 ///
 /// * **Windows**：调用 Win32 原生 `MessageBoxW`（不依赖可能已损坏的 Vulkan/UI 管线），
 ///   用户点击「是」时返回 `true`。
 /// * **其他平台**：不强依赖外部对话框二进制，直接返回 `false`。
 #[must_use]
 pub fn show_native_crash_dialog(title: &str, summary: &str) -> bool {
-    #[cfg(windows)]
-    {
-        use ::windows::Win32::UI::WindowsAndMessaging::{
-            IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-        };
-        use ::windows::core::PCWSTR;
-        let title_w = encode_utf16_nul_sanitized(title);
-        let body_w = encode_utf16_nul_sanitized(summary);
-        // SAFETY: `body_w` 与 `title_w` 均以 NUL 结尾且在调用期间保持存活；`hwnd = None` 为合法顶层对话框调用。
-        let choice = unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(body_w.as_ptr()),
-                PCWSTR(title_w.as_ptr()),
-                MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
-            )
-        };
-        choice == IDYES
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (title, summary);
-        false
-    }
+    with_native_crash_dialog_modal_guard(crate::heartbeat::MainLoopHeartbeat::global(), || {
+        #[cfg(windows)]
+        {
+            use ::windows::Win32::UI::WindowsAndMessaging::{
+                IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+            };
+            use ::windows::core::PCWSTR;
+            let title_w = encode_utf16_nul_sanitized(title);
+            let body_w = encode_utf16_nul_sanitized(summary);
+            // SAFETY: `body_w` 与 `title_w` 均以 NUL 结尾且在调用期间保持存活；`hwnd = None` 为合法顶层对话框调用。
+            let choice = unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(body_w.as_ptr()),
+                    PCWSTR(title_w.as_ptr()),
+                    MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+                )
+            };
+            choice == IDYES
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, summary);
+            false
+        }
+    })
 }
 
 #[cfg(test)]
@@ -691,5 +739,48 @@ mod tests {
     fn utf16_sanitized_encoding_strips_embedded_nul_and_terminates() {
         let encoded = encode_utf16_nul_sanitized("a\0b");
         assert_eq!(encoded, vec![u16::from(b'a'), u16::from(b'b'), 0]);
+    }
+
+    #[test]
+    fn native_crash_dialog_modal_guard_switches_to_modal_loop_and_restores_previous_phase() {
+        use crate::heartbeat::{MainLoopHeartbeat, MainLoopPhase};
+
+        let heartbeat = MainLoopHeartbeat::new();
+
+        // 1. Rendering 原阶段进入弹窗期间切为 ModalLoop，退出后精确还原为 Rendering。
+        heartbeat.set_phase(MainLoopPhase::Rendering);
+        let result = with_native_crash_dialog_modal_guard(&heartbeat, || {
+            let snap = heartbeat.snapshot();
+            assert_eq!(snap.phase, MainLoopPhase::ModalLoop);
+            assert_eq!(heartbeat.modal_depth(), 1);
+            assert!(!heartbeat.is_stalled_at(snap.entered_at_ms.saturating_add(60_000), 5_000));
+            true
+        });
+        assert!(result);
+        assert_eq!(heartbeat.modal_depth(), 0);
+        assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::Rendering);
+
+        // 2. EventDispatch 原阶段进入弹窗期间切为 ModalLoop，退出后精确还原为 EventDispatch。
+        heartbeat.set_phase(MainLoopPhase::EventDispatch);
+        let result = with_native_crash_dialog_modal_guard(&heartbeat, || {
+            assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::ModalLoop);
+            assert_eq!(heartbeat.modal_depth(), 1);
+            false
+        });
+        assert!(!result);
+        assert_eq!(heartbeat.modal_depth(), 0);
+        assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::EventDispatch);
+
+        // 3. 异常 unwind 路径下 RAII 守卫同样必须精确还原先前阶段且不残留 ModalLoop。
+        heartbeat.set_phase(MainLoopPhase::Rendering);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_native_crash_dialog_modal_guard(&heartbeat, || {
+                assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::ModalLoop);
+                panic!("simulated crash dialog panic");
+            });
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(heartbeat.modal_depth(), 0);
+        assert_eq!(heartbeat.snapshot().phase, MainLoopPhase::Rendering);
     }
 }

@@ -12,7 +12,10 @@ use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{
+    Gpu, GpuConfig, RTSS_VULKAN_LAYER_MODULE, detect_rtss_vulkan_layer_loaded,
+    last_init_diagnostics,
+};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer};
@@ -6394,9 +6397,6 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
     }
 }
 
-/// Windows 上已知会与 NVIDIA 驱动在二次 `vkCreateDevice` 时产生死锁的隐式层模块名。
-pub(crate) const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
-
 /// 多窗帧循环中最初捕获到 `VK_ERROR_DEVICE_LOST` 的渲染阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceLostStage {
@@ -6481,8 +6481,10 @@ pub(crate) fn record_gpu_runtime_metadata(
 ) {
     let adapter = adapter_name.into();
     if rtss_layer_loaded {
+        let optional_present_extensions_stripped = last_init_diagnostics()
+            .is_some_and(|diag| diag.rtss_optional_present_extensions_stripped);
         log::warn!(
-            "[unbound-app] Detected RivaTuner Statistics Server (RTSS) Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}) during GPU initialization (adapter={adapter}); hot recovery after VK_ERROR_DEVICE_LOST is disabled to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None)."
+            "[unbound-app] Detected RivaTuner Statistics Server (RTSS) Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}) during GPU initialization (adapter={adapter}, optional_present_extensions_stripped={optional_present_extensions_stripped}); hot recovery after VK_ERROR_DEVICE_LOST is disabled to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None)."
         );
     }
     crate::crash::set_runtime_metadata(crate::crash::build_gpu_runtime_metadata(
@@ -6580,49 +6582,6 @@ pub(crate) fn conservative_recovery_gpu_config(
         ..Default::default()
     }
     .without_optional_present_extensions()
-}
-
-/// Windows 下通过 `GetModuleHandleW("RTSSVkLayer64.dll")` 探测进程是否被注入 RTSS Vulkan 隐式层。
-#[cfg(windows)]
-#[must_use]
-pub(crate) fn detect_rtss_vulkan_layer_loaded() -> bool {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
-    }
-
-    const RTSS_MODULE_UTF16: &[u16] = &[
-        b'R' as u16,
-        b'T' as u16,
-        b'S' as u16,
-        b'S' as u16,
-        b'V' as u16,
-        b'k' as u16,
-        b'L' as u16,
-        b'a' as u16,
-        b'y' as u16,
-        b'e' as u16,
-        b'r' as u16,
-        b'6' as u16,
-        b'4' as u16,
-        b'.' as u16,
-        b'd' as u16,
-        b'l' as u16,
-        b'l' as u16,
-        0,
-    ];
-
-    // SAFETY: `RTSS_MODULE_UTF16` 为以 NUL 结尾的静态 UTF-16 字符串；
-    // `GetModuleHandleW` 只读查询当前进程已加载模块表，不改变模块引用计数。
-    let handle = unsafe { GetModuleHandleW(RTSS_MODULE_UTF16.as_ptr()) };
-    !handle.is_null()
-}
-
-/// 非 Windows 平台不存在 `RTSSVkLayer64.dll`，恒返回 `false`。
-#[cfg(not(windows))]
-#[must_use]
-pub(crate) const fn detect_rtss_vulkan_layer_loaded() -> bool {
-    false
 }
 
 /// 执行共享 GPU 恢复准入与旧设备唯一释放门控。
