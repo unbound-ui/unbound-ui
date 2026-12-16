@@ -3249,7 +3249,7 @@ fn emit_toolbar(
         right_cursor = box_rect.origin.x - gap;
     }
 
-    // 5. 瞬态 Copied 提示胶囊（紧凑柔和主色，有足够弹性空间时显示）。
+    // 5. 瞬态 Copied 提示标签（4px 圆角中性柔底 + 微描边，有足够弹性空间时显示）。
     if let Some((msg, ttl)) = state.copy_feedback.as_ref()
         && *ttl > 0
         && !msg.is_empty()
@@ -3260,8 +3260,8 @@ fn emit_toolbar(
             let pill_h = (icon_btn_h - 4.0).max(16.0);
             let pill_y = toolbar_rect.origin.y + (toolbar_rect.size.y - pill_h) * 0.5;
             let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
-            let badge_desc = BadgeDesc::new(pill_rect, msg).variant(BadgeVariant::Primary);
-            emit_native_badge(out, emitter, &badge_desc, msg, 10.5, 600, z_bg + 2);
+            let badge_desc = BadgeDesc::new(pill_rect, msg).subtle_rect();
+            emit_native_badge(out, emitter, &badge_desc, msg, 10.5, 500, z_bg + 2);
             right_cursor = pill_rect.origin.x - gap;
         }
     }

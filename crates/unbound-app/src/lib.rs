@@ -11750,7 +11750,11 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
-    /// 声明式 Showcase 风格章节卡片容器（`radius = 12.0`, 标题 + 右侧胶囊徽章组 + 副标题 + 内容区）。
+    /// 声明式 Showcase 风格章节卡片容器（`radius = 12.0`, 标题 + 右侧徽标位 + 副标题 + 内容区）。
+    ///
+    /// # Fluent 2 视觉克制约束
+    /// * 建议 `badges` 切片长度控制在 **`<= 1` 枚中性/柔底徽标**（优先 `BadgeVariant::Neutral`）；
+    /// * 多项只读元信息请直接收敛至 `subtitle` 管道文本（`字段A | 字段B`），避免堆叠多枚高饱和彩色胶囊或 `BadgeVariant::Primary` 实心色块。
     #[track_caller]
     pub fn showcase_card(
         &mut self,
@@ -11794,7 +11798,11 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式 Showcase 风格页面大标题头部（22px 粗体标题 + 副标题 + 顶部胶囊组 + 右侧动作栏）。
+    /// 声明式 Showcase 风格页面大标题头部（22px 粗体标题 + 副标题 + 顶部徽标位 + 右侧动作栏）。
+    ///
+    /// # Fluent 2 视觉克制约束
+    /// * 建议 `pills` 切片长度控制在 **`<= 1` 枚中性/柔底徽标**（优先 `BadgeVariant::Neutral`）；
+    /// * 多项页面元信息请收敛进 `subtitle` 管道文本，避免在标题下方堆砌一排彩色大药丸与页面主 CTA 抢夺焦点。
     pub fn page_header(
         &mut self,
         key: u64,
