@@ -3187,8 +3187,8 @@ pub struct SceneCollector {
     focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
     /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
     focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
-    /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
-    transform_stack: Vec<(u32, unbound_math::Affine2)>,
+    /// 当前激活的变换作用域栈（分别维护视觉累积仿射与命中测试累积仿射，支持纯视觉动画不偏移命中热区）。
+    transform_stack: Vec<TransformStackEntry>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
     opacity_stack: Vec<f32>,
     /// 可选视口逻辑矩形（供浮层边界参考）。
@@ -3211,12 +3211,21 @@ pub struct SceneCollector {
     z_band_overflows: Vec<ZBandOverflowRecord>,
 }
 
-/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效边界及裁剪语义类别。
+/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效视觉边界、命中测试有效裁剪边界及裁剪语义类别。
 #[derive(Copy, Clone, Debug)]
 struct ClipStackEntry {
     index: u32,
     bounds: Rect,
+    hit_bounds: Option<Rect>,
     kind: ClipKind,
+}
+
+/// 变换作用域栈条目：记录变换表索引、视觉累积仿射与命中测试累积仿射（纯视觉变换不污染 `hit_affine`）。
+#[derive(Copy, Clone, Debug)]
+struct TransformStackEntry {
+    index: u32,
+    visual_affine: unbound_math::Affine2,
+    hit_affine: Option<unbound_math::Affine2>,
 }
 
 /// 单个控件收集时的 Focus Adorner 与局部增量更新上下文。
@@ -3646,8 +3655,8 @@ impl SceneCollector {
     /// 自动应用当前变换作用域偏移/仿射、与当前裁剪栈有效视口区域求交（裁空则跳过提交）、
     /// 乘算当前作用域不透明度，并在存在激活 `ZBand` 上界守卫时执行钳制。
     fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
-        if let Some(&(_, affine)) = self.transform_stack.last() {
-            request.rect = affine.transform_rect_bounds(&request.rect);
+        if let Some(entry) = self.transform_stack.last().copied() {
+            request.rect = entry.visual_affine.transform_rect_bounds(&request.rect);
         }
         if let Some(entry) = self.clip_stack.last().copied() {
             request.rect = request.rect.intersect(&entry.bounds);
@@ -4029,19 +4038,52 @@ impl SceneCollector {
         self.push_clip_with_kind(node, world_bounds, ClipKind::ScrollViewport)
     }
 
+    /// 开启纯视觉裁剪作用域（仅作用于图元、毛玻璃背板与焦点装饰，绝不裁切 `HitRegion`），
+    /// 适用于弹层滑出等纯视觉入场动画，配合 [`Self::pop_clip`] 平衡出栈。
+    pub fn push_visual_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
+        self.push_clip_internal(node, world_bounds, ClipKind::Layout, false)
+    }
+
     /// 按显式 [`ClipKind`] 开启裁剪作用域，直至调用 [`Self::pop_clip`]。
     pub fn push_clip_with_kind(
+        &mut self,
+        node: GpuClipNode,
+        world_bounds: Rect,
+        kind: ClipKind,
+    ) -> u32 {
+        self.push_clip_internal(node, world_bounds, kind, true)
+    }
+
+    fn push_clip_internal(
         &mut self,
         mut node: GpuClipNode,
         world_bounds: Rect,
         kind: ClipKind,
+        affects_hit: bool,
     ) -> u32 {
         apply_corner_to_clip(&mut node, self.corner_context);
         let mut bounds = world_bounds;
-        if let Some(&(_, affine)) = self.transform_stack.last() {
-            node = transform_clip_node(node, &affine);
-            bounds = affine.transform_rect_bounds(&bounds);
+        if let Some(entry) = self.transform_stack.last().copied() {
+            node = transform_clip_node(node, &entry.visual_affine);
+            bounds = entry.visual_affine.transform_rect_bounds(&bounds);
         }
+        let parent_hit_bounds = self.clip_stack.last().and_then(|entry| entry.hit_bounds);
+        let hit_bounds = if affects_hit {
+            let own_hit = match self
+                .transform_stack
+                .last()
+                .and_then(|entry| entry.hit_affine)
+            {
+                Some(affine) => affine.transform_rect_bounds(&world_bounds),
+                None => world_bounds,
+            };
+            Some(match parent_hit_bounds {
+                Some(parent) => own_hit.intersect(&parent),
+                None => own_hit,
+            })
+        } else {
+            parent_hit_bounds
+        };
         if let Some(&parent_entry) = self.clip_stack.last() {
             let parent_idx = parent_entry.index;
             let parent_bounds = parent_entry.bounds;
@@ -4081,6 +4123,7 @@ impl SceneCollector {
         self.clip_stack.push(ClipStackEntry {
             index,
             bounds,
+            hit_bounds,
             kind,
         });
         if kind == ClipKind::ScrollViewport {
@@ -4115,20 +4158,45 @@ impl SceneCollector {
     /// 作用域平移量为所有激活作用域之和，因此子节点只需引用最内层变换索引。
     /// 表的槽位 `0` 始终为单位变换。
     pub fn push_transform(&mut self, transform: GpuTransform) -> u32 {
+        self.push_transform_internal(transform, true)
+    }
+
+    /// 开启纯视觉变换作用域（仅平移/变换图元、毛玻璃背板与嵌套视觉裁剪，绝不偏移 `HitRegion`），
+    /// 适用于弹层滑出等纯视觉过渡动画，配合 [`Self::pop_transform`] 平衡出栈。
+    pub fn push_visual_transform(&mut self, transform: GpuTransform) -> u32 {
+        self.push_transform_internal(transform, false)
+    }
+
+    fn push_transform_internal(&mut self, transform: GpuTransform, affects_hit: bool) -> u32 {
         if self.transforms.is_empty() {
             self.transforms.push(GpuTransform::IDENTITY);
         }
         let flags = transform.flags;
-        let composed = if let Some(&(_, parent_affine)) = self.transform_stack.last() {
-            parent_affine.then(&transform.to_affine())
+        let local_affine = transform.to_affine();
+        let parent = self.transform_stack.last().copied();
+        let visual_affine = if let Some(parent_entry) = parent {
+            parent_entry.visual_affine.then(&local_affine)
         } else {
-            transform.to_affine()
+            local_affine
         };
-        let mut gpu = GpuTransform::from_affine(composed);
+        let parent_hit = parent.and_then(|entry| entry.hit_affine);
+        let hit_affine = if affects_hit {
+            Some(match parent_hit {
+                Some(parent_affine) => parent_affine.then(&local_affine),
+                None => local_affine,
+            })
+        } else {
+            parent_hit
+        };
+        let mut gpu = GpuTransform::from_affine(visual_affine);
         gpu.flags = flags;
         let index = u32::try_from(self.transforms.len()).unwrap_or(CLIP_NONE - 1);
         self.transforms.push(gpu);
-        self.transform_stack.push((index, composed));
+        self.transform_stack.push(TransformStackEntry {
+            index,
+            visual_affine,
+            hit_affine,
+        });
         index
     }
 
@@ -4164,7 +4232,8 @@ impl SceneCollector {
     pub fn active_offset(&self) -> Vec2 {
         self.transform_stack
             .last()
-            .map_or(Vec2::ZERO, |&(_, affine)| Vec2::new(affine.tx, affine.ty))
+            .and_then(|entry| entry.hit_affine)
+            .map_or(Vec2::ZERO, |affine| Vec2::new(affine.tx, affine.ty))
     }
 
     /// Return the composed 2D affine transform of the active transform scope.
@@ -4172,7 +4241,7 @@ impl SceneCollector {
     pub fn active_transform(&self) -> unbound_math::Affine2 {
         self.transform_stack
             .last()
-            .map_or(unbound_math::Affine2::IDENTITY, |&(_, affine)| affine)
+            .map_or(unbound_math::Affine2::IDENTITY, |entry| entry.visual_affine)
     }
 
     /// 追加单个控件的输出，并预留固定数量的图元槽位，使动态字形串不会导致后续控件的区间偏移。
@@ -4199,7 +4268,11 @@ impl SceneCollector {
     /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前变换与裁剪上下文）。
     pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
         if desc.layer != unbound_input::PORTAL_LAYER {
-            if let Some((_, affine)) = self.transform_stack.last().copied() {
+            if let Some(affine) = self
+                .transform_stack
+                .last()
+                .and_then(|entry| entry.hit_affine)
+            {
                 desc.viewport = affine.transform_rect_bounds(&desc.viewport);
                 if let Some(host) = desc.scrollbar_host_rect {
                     desc.scrollbar_host_rect = Some(affine.transform_rect_bounds(&host));
@@ -4346,7 +4419,7 @@ impl SceneCollector {
     /// 当前激活变换栈顶的变换表索引（无变换时返回 `0`，即单位变换）。
     #[must_use]
     pub fn active_transform_index(&self) -> u32 {
-        self.transform_stack.last().map_or(0, |&(idx, _)| idx)
+        self.transform_stack.last().map_or(0, |entry| entry.index)
     }
 
     /// 当前激活不透明度栈的累乘不透明度。
@@ -4556,7 +4629,10 @@ impl SceneCollector {
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         let scale_opacity = active_opacity < 0.9999;
-        let active_transform = self.transform_stack.last().copied();
+        let active_transform = self
+            .transform_stack
+            .last()
+            .map(|entry| (entry.index, entry.visual_affine));
         let active_transform_idx = active_transform.map(|(idx, _)| idx);
 
         let local_transform_base = if output.transforms.is_empty() {
@@ -5265,14 +5341,17 @@ impl SceneCollector {
 
     /// 将当前激活的变换与裁剪作用域折叠进命中区域边界。
     fn scope_hit(&self, hit: &mut HitRegion) {
-        if let Some(&(_, affine)) = self.transform_stack.last() {
+        if let Some(affine) = self
+            .transform_stack
+            .last()
+            .and_then(|entry| entry.hit_affine)
+        {
             hit.bounds = affine.transform_rect_bounds(&hit.bounds);
             if let Some(clip) = hit.clip.as_mut() {
                 clip.rect = affine.transform_rect_bounds(&clip.rect);
             }
         }
-        if let Some(entry) = self.clip_stack.last().copied() {
-            let clip_rect = entry.bounds;
+        if let Some(clip_rect) = self.clip_stack.last().and_then(|entry| entry.hit_bounds) {
             hit.bounds = hit.bounds.intersect(&clip_rect);
             hit.clip = Some(match hit.clip.take() {
                 Some(existing) => ClipRect {
@@ -7243,5 +7322,50 @@ mod tests {
         collector.pop_opacity();
         collector.pop_transform();
         collector.pop_clip();
+    }
+
+    #[test]
+    fn visual_clip_and_transform_sync_backdrop_without_drifting_hit_region() {
+        let mut collector = SceneCollector::new(1);
+        let panel_rect = Rect::new(80.0, 120.0, 200.0, 160.0);
+        let shadow_clip = Rect::new(48.0, 120.0, 264.0, 192.0);
+        collector.push_visual_clip(
+            GpuClipNode::from_aabb(shadow_clip.to_min_max_array()),
+            shadow_clip,
+        );
+        collector.push_visual_transform(GpuTransform::from_affine(
+            unbound_math::Affine2::translation(Vec2::new(0.0, -12.0)),
+        ));
+        collector.push_opacity(0.5);
+
+        // 内部嵌套常规容器裁剪（模拟 Select / 溢出菜单的 `NodeFlags::CLIP`）：
+        // 视觉裁剪随平移与锚点边求交，而命中裁剪保持终态落位矩形不变。
+        collector.push_clip(
+            GpuClipNode::from_aabb(panel_rect.to_min_max_array()),
+            panel_rect,
+        );
+        let item_rect = Rect::new(80.0, 240.0, 200.0, 40.0);
+        let out = WidgetOutput {
+            hit: Some(HitRegion::new(501, 2, 100, item_rect)),
+            ..Default::default()
+        };
+        collector.push(501, out);
+        let backdrop = BackdropRequest::new(500, panel_rect, 24.0).expect("valid backdrop");
+        collector.push_backdrop(backdrop);
+
+        collector.pop_clip();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+
+        assert_eq!(collector.regions.len(), 1);
+        assert_eq!(collector.regions[0].bounds, item_rect);
+        assert_eq!(collector.backdrops.len(), 1);
+        // 背板向上平移 12dp 并与顶边 y=120 求交，高度收缩 12dp 且透明度减半。
+        assert_eq!(
+            collector.backdrops[0].rect,
+            Rect::new(80.0, 120.0, 200.0, 148.0)
+        );
+        assert!((collector.backdrops[0].opacity - 0.5).abs() < 1e-5);
     }
 }

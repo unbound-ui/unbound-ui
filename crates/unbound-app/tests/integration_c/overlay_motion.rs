@@ -1,126 +1,316 @@
-//! 统一浮层滑出动效（`OverlayMotionRuntime` + `PopupSlide`）端到端集成测试。
+//! 统一浮层滑出动效（`OverlayMotionRuntime` + `PopupSlide`）全链路无头集成与边界回归测试。
 //!
-//! 覆盖：
-//! 1. 一级右键菜单默认 `OverlayMotionKind::None` 0ms 瞬显，悬停展开二级子菜单启动 `PopupSlide`；
-//! 2. 动效步进严格属于 Tier 1 ZeroLayout（仅标 `DirtyFlags::PAINT`、不触发布局重建），收敛后 `has_active_animations() == false`；
-//! 3. 显式配置 `.with_motion(OverlayMotionKind::PopupSlide)` 的一级左键菜单正常播放入场滑出；
-//! 4. `Flyout` 严格仅在 `OverlayMotionKind::PopupSlide` 时接入滑出，`None`/`Fade` 与 `reduced_motion` 均零动画；
-//! 5. `Select` 下拉弹层接入滑出并在关闭时 0ms 瞬切清理。
+//! 严格面向公开契约与用户可观测行为（基于 `HeadlessTestHarness` + `TestClock` + `SceneCollector`）：
+//! 1. 一级右键菜单（`depth == 0` 默认配置）首帧 0ms 瞬显，零变换、零裁剪、`!has_active_animations()`；
+//! 2. 右键二级及三级级联子菜单首帧触发 `SlideFromTop`、中帧仅 `DirtyFlags::PAINT` + `Tier1ZeroLayout`（零额外布局）、
+//!    `>= 150ms` 精确收敛归 `DirtyFlags::NONE`；同级快速切换不同二级子菜单新键从 `t = 0` 重播且旧键即刻清理；
+//! 3. 左键 `MenuDesc::with_motion(OverlayMotionKind::PopupSlide)` 开启根级滑出；
+//! 4. 全量 6 条下拉管线：`Select`、`Combobox` / `InputDropdown` / `SearchBox`、`Flyout(PopupSlide)`、
+//!    `AddressBar` 下拉、`settings::overflow_menu` 与 `WorkspaceShell` 浮层；
+//! 5. 贴底自适应翻转 `Placement::Top*` 镜像为 `SlideFromBottom`；`Flyout(Fade / None)` 不误触发位移裁剪；
+//! 6. 实时过滤与懒加载子菜单高度变化（同 `panel_key` 连续帧）绝不重播动画；
+//! 7. 动画中帧命中终态落位矩形不漂移；点击 / Escape / 外部轻关闭 0ms 瞬切并立即停表；
+//! 8. `MotionPolicy` 策略矩阵：`reduced_motion`、`Movement` 分类关闭、总开关关闭时 0ms 瞬切，
+//!    `SurfaceFade` 关闭但 `Movement` 开启时仍正常滑出。
 
-use unbound_anim::MotionPolicy;
+use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
 use unbound_app::prelude::*;
 use unbound_app::{
-    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
-    Modifiers,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, CpuRedrawTier, DirtyFlags, EventOutcome,
+    FlyoutDesc, HeadlessTestHarness, Modifiers, overflow_menu_item_key, overflow_menu_popup_key,
+    select_option_key,
 };
 use unbound_input::PointerButton;
-use unbound_math::Vec2;
-use unbound_widgets::{ButtonDesc, MenuItem, OverlayMotionKind, Placement, SelectDesc};
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::{
+    AddressBarDesc, AddressBarState, ButtonDesc, ComboItem, ComboboxDesc, ContextMenuDismissReason,
+    ControlState, InputDropdownDesc, InputDropdownItem, InputDropdownState, MenuItem, MenuItemId,
+    OpenTabFlyoutEntry, OverlayMotionKind, Placement, SearchBoxDesc, SearchItem, SelectDesc,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TextCtx, UiWidget, WidgetOutput,
+    emit_input_dropdown,
+};
 
 const ANCHOR_KEY: u64 = 0xE001;
 const MENU_KEY: u64 = 0xE010;
 const FLYOUT_KEY: u64 = 0xE020;
 const SELECT_KEY: u64 = 0xE030;
+const COMBO_KEY: u64 = 0xE040;
+const SEARCH_KEY: u64 = 0xE050;
+const INPUT_DD_KEY: u64 = 0xE060;
+const ADDR_KEY: u64 = 0xE070;
+const OVERFLOW_TRIGGER_KEY: u64 = 0xE080;
+const WORKSPACE_FLYOUT_KEY: u64 = 0xE090;
+
+/// 从当前场景的变换表中提取所有非零垂直平移量 `ty`（用于验证 `SlideFromTop` 负偏移与 `SlideFromBottom` 正偏移）。
+fn non_zero_slide_tys<A: Application>(rt: &AppRuntime<A>) -> Vec<f32> {
+    rt.scene()
+        .transforms
+        .iter()
+        .skip(1)
+        .map(|tf| tf.translation[1])
+        .filter(|ty| ty.abs() > 1e-3)
+        .collect()
+}
+
+/// 按公开 API `context_menu_level_rects` 计算指定层级与行索引的命中中心点。
+fn context_menu_row_center<A: Application>(
+    rt: &AppRuntime<A>,
+    menu_key: u64,
+    level: usize,
+    row_idx: usize,
+) -> Vec2 {
+    let levels = rt.context_menu_level_rects(menu_key);
+    let panel = levels
+        .get(level)
+        .copied()
+        .unwrap_or_else(|| panic!("上下文菜单第 {level} 层面板矩形应存在"));
+    Vec2::new(
+        panel.center().x,
+        panel.origin.y
+            + unbound_widgets::MENU_PANEL_PADDING
+            + unbound_widgets::CONTEXT_MENU_ITEM_HEIGHT * (row_idx as f32 + 0.5),
+    )
+}
+
+#[derive(Default)]
+struct ContextMenuMotionState {
+    service: ContextMenuService,
+    clicked_paths: Vec<Vec<usize>>,
+}
 
 struct ContextMenuMotionApp {
-    service: ContextMenuService,
+    initial_items: Vec<MenuItem>,
     root_motion: OverlayMotionKind,
 }
 
 impl ContextMenuMotionApp {
-    fn new(root_motion: OverlayMotionKind) -> Self {
-        let mut service = ContextMenuService::new();
-        let items = vec![
-            MenuItem::action("More")
-                .with_submenu(vec![MenuItem::action("Sub A"), MenuItem::action("Sub B")]),
-            MenuItem::action("Copy"),
-        ];
-        let _ = service.open(Vec2::new(40.0, 40.0), ANCHOR_KEY, None, items);
+    fn new(root_motion: OverlayMotionKind, items: Vec<MenuItem>) -> Self {
         Self {
-            service,
+            initial_items: items,
             root_motion,
         }
+    }
+
+    fn nested_three_level(root_motion: OverlayMotionKind) -> Self {
+        let items = vec![
+            MenuItem::action("Branch A").with_submenu(vec![
+                MenuItem::action("Deep Sub").with_submenu(vec![
+                    MenuItem::action("Leaf One").with_id("leaf_one"),
+                    MenuItem::action("Leaf Two").with_id("leaf_two"),
+                ]),
+                MenuItem::action("Sub A2").with_id("sub_a2"),
+            ]),
+            MenuItem::action("Branch B").with_submenu(vec![
+                MenuItem::action("Sub B1").with_id("sub_b1"),
+                MenuItem::action("Sub B2").with_id("sub_b2"),
+            ]),
+            MenuItem::action("Copy").with_id("copy"),
+        ];
+        Self::new(root_motion, items)
     }
 }
 
 impl Application for ContextMenuMotionApp {
-    type State = ();
+    type State = ContextMenuMotionState;
 
-    fn init(&mut self, _ctx: &mut AppContext) {}
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        ContextMenuMotionState::default()
+    }
 
-    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.button(ANCHOR_KEY, ButtonDesc::label("Anchor"));
         let viewport = view.viewport_rect();
-        if let Some(desc) = self.service.current_desc(180.0, 260.0, viewport) {
+        if let Some(desc) = state.service.current_desc(180.0, 260.0, viewport) {
             let desc = desc.with_motion(self.root_motion);
-            view.context_menu(MENU_KEY, desc, self.service.state());
+            view.context_menu(MENU_KEY, desc, state.service.state());
         }
     }
 
     fn reduce(
         &mut self,
-        _state: &mut Self::State,
-        _event: AppEvent,
+        state: &mut Self::State,
+        event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
+        if let AppEvent::ContextMenuAction { menu, path } = event {
+            if menu == MENU_KEY {
+                state.clicked_paths.push(path);
+                let _ = state.service.dismiss(ContextMenuDismissReason::Activated);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+        }
         EventOutcome::new(DirtyFlags::NONE)
     }
 }
 
-#[test]
-fn context_menu_root_is_instant_and_submenu_slides_with_paint_only_tier1() {
-    let mut rt = AppRuntime::new(
-        ContextMenuMotionApp::new(OverlayMotionKind::None),
-        Vec2::new(800.0, 600.0),
+/// 初始化并打开测试用上下文菜单状态，返回活跃会话令牌。
+fn open_context_menu_harness(
+    harness: &mut HeadlessTestHarness<ContextMenuMotionApp>,
+) -> unbound_widgets::SessionToken {
+    let items = harness.runtime().app().initial_items.clone();
+    let token = harness.runtime_mut().state_mut().service.open(
+        Vec2::new(40.0, 40.0),
+        ANCHOR_KEY,
+        None,
+        items,
     );
-    let _ = rt.frame(0.0);
+    harness.runtime_mut().invalidate();
+    token.expect("context menu open should yield session token")
+}
 
-    // 默认一级右键菜单 0ms 瞬显：不激活任何浮层滑出动画。
-    assert!(!rt.has_active_overlay_motions());
+#[test]
+fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout() {
+    let mut harness = HeadlessTestHarness::new(
+        ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
+        800,
+        600,
+    );
+    let _ = open_context_menu_harness(&mut harness);
+    let _ = harness.step_frame(0.0);
 
-    // 悬停一级菜单第一行（子菜单触发项）-> 立即展开二级子菜单并触发 PopupSlide。
-    let _ = rt.pointer_move(Vec2::new(100.0, 58.0));
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
-    assert!(rt.has_active_animations());
+    // 1. 默认一级右键菜单（depth == 0）首帧 0ms 瞬显：零滑出动画、零活跃动画、零垂直位移变换。
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert!(!harness.runtime().has_active_animations());
+    assert!(
+        non_zero_slide_tys(harness.runtime()).is_empty(),
+        "一级右键菜单默认配置不得注入滑出位移变换"
+    );
 
-    // 中帧步进：仅标记 PAINT（严禁标记 LAYOUT），保持 Tier 1 ZeroLayout。
-    let dirty_mid = rt.tick(0.05);
+    // 2. 悬停一级菜单第 0 行（Branch A）-> 0ms 即时展开二级子菜单并启动 SlideFromTop。
+    let _ = harness.runtime_mut().pointer_move(Vec2::new(100.0, 58.0));
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    assert!(harness.runtime().has_active_animations());
+    let frame0_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        frame0_tys.iter().any(|&ty| ty < -1.0),
+        "二级子菜单首帧应施加负向 Y 偏移（SlideFromTop），实际变换: {frame0_tys:?}"
+    );
+
+    // 3. 中帧步进：严格仅标 DirtyFlags::PAINT（零 LAYOUT）且命中 Tier1ZeroLayout，毛玻璃透明度在 (0, 1)。
+    let dirty_mid = harness.runtime_mut().tick(0.05);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
     assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
+    let report_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(report_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let mid_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        mid_tys.iter().any(|&ty| ty > -12.0 && ty < 0.0),
+        "二级子菜单中帧位移应平滑衰减至 (-12, 0)，实际: {mid_tys:?}"
+    );
+    assert!(
+        report_mid
+            .backdrops
+            .iter()
+            .any(|b| b.opacity > 0.0 && b.opacity < 1.0),
+        "二级子菜单中帧毛玻璃背板应同步调制透明度"
+    );
 
-    // 收敛帧（累计 170ms > 150ms）：停表且不再有活跃浮层滑出动画。
-    let dirty_end = rt.tick(0.12);
-    assert!(dirty_end.contains(DirtyFlags::PAINT));
-    assert!(!dirty_end.contains(DirtyFlags::LAYOUT));
-    let _ = rt.frame(0.0);
-    assert!(!rt.has_active_overlay_motions());
+    // 4. 悬停二级子菜单第 0 行（Deep Sub）-> 展开三级级联子菜单并从 t = 0 启动 SlideFromTop。
+    assert_eq!(
+        harness.runtime().context_menu_level_rects(MENU_KEY).len(),
+        2,
+        "二级子菜单应已展开"
+    );
+    let sub2_row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 1, 0);
+    let _ = harness.runtime_mut().pointer_move(sub2_row0_center);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    assert_eq!(
+        harness.runtime().context_menu_level_rects(MENU_KEY).len(),
+        3,
+        "三级级联子菜单应成功展开"
+    );
+    let sub3_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        sub3_tys.iter().any(|&ty| ty <= -11.5),
+        "三级级联子菜单首帧应以满额负偏移起播，实际: {sub3_tys:?}"
+    );
 
-    // 静止后继续 tick 返回 DirtyFlags::NONE，彻底零空转。
-    assert_eq!(rt.tick(0.016), DirtyFlags::NONE);
+    // 5. 通过 TestClock 确定性推进 >= 150ms -> 全部子菜单精确收敛停表，继续 tick 归 DirtyFlags::NONE。
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert!(!harness.runtime().has_active_animations());
+    assert!(non_zero_slide_tys(harness.runtime()).is_empty());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
+}
+
+#[test]
+fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
+    let mut harness = HeadlessTestHarness::new(
+        ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
+        800,
+        600,
+    );
+    let _ = open_context_menu_harness(&mut harness);
+    let _ = harness.step_frame(0.0);
+
+    // 打开二级子菜单 A（第 0 行），推进 80ms 至动画中段。
+    let row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 0);
+    let row1_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 1);
+
+    let _ = harness.runtime_mut().pointer_move(row0_center);
+    let _ = harness.step_frame(0.0);
+    let _ = harness.advance_ms(80);
+    assert!(harness.runtime().has_active_overlay_motions());
+
+    // 快速切换悬停至同级二级子菜单 B（第 1 行）：
+    // 新键 B 必须从 t = 0 重播（满额位移），且旧键 A 当帧即刻清理。
+    let _ = harness.runtime_mut().pointer_move(row1_center);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let switch_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        switch_tys.iter().any(|&ty| ty <= -11.5),
+        "同级切换至新二级子菜单 B 应从 t = 0 满额位移起播，实际: {switch_tys:?}"
+    );
+
+    // 推进 100ms（距 A 起播已 180ms > 150ms，但距 B 起播仅 100ms < 150ms）-> B 必须仍处于活跃态。
+    let _ = harness.advance_ms(100);
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "子菜单 B 仅推进 100ms 时应仍未收敛"
+    );
+
+    // 再推进 60ms（累计 160ms > 150ms）-> 精确收敛且停表归 NONE。
+    let _ = harness.advance_ms(60);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
 
 #[test]
 fn context_menu_root_with_explicit_popup_slide_animates_and_converges() {
-    let mut rt = AppRuntime::new(
-        ContextMenuMotionApp::new(OverlayMotionKind::PopupSlide),
-        Vec2::new(800.0, 600.0),
+    let mut harness = HeadlessTestHarness::new(
+        ContextMenuMotionApp::nested_three_level(OverlayMotionKind::PopupSlide),
+        800,
+        600,
     );
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
+    let _ = open_context_menu_harness(&mut harness);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    assert!(
+        non_zero_slide_tys(harness.runtime())
+            .iter()
+            .any(|&ty| ty < -1.0),
+        "显式启用 PopupSlide 的左键根菜单应从顶边向下滑出"
+    );
 
-    let dirty = rt.tick(0.16);
-    assert!(dirty.contains(DirtyFlags::PAINT));
-    assert!(!dirty.contains(DirtyFlags::LAYOUT));
-    let _ = rt.frame(0.0);
-    assert!(!rt.has_active_overlay_motions());
+    let dirty_mid = harness.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let report_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(report_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
 
 struct FlyoutMotionApp {
     open: bool,
     motion: OverlayMotionKind,
+    anchor_y: f32,
 }
 
 impl Application for FlyoutMotionApp {
@@ -129,10 +319,23 @@ impl Application for FlyoutMotionApp {
     fn init(&mut self, _ctx: &mut AppContext) {}
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
-        view.button(ANCHOR_KEY, ButtonDesc::label("Trigger"));
+        view.container(
+            0xE200,
+            RawNodeDesc::container().size(800.0, 320.0),
+            |root| {
+                root.add_with_layout(
+                    ANCHOR_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(40.0, self.anchor_y, 120.0, 32.0),
+                    ButtonDesc::label("Trigger"),
+                );
+            },
+        );
         if self.open {
-            let desc =
-                FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart).with_motion(self.motion);
+            let desc = FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                .with_sizing(FlyoutSizing::fixed(200.0, 120.0))
+                .with_motion(self.motion);
             view.flyout_simple(FLYOUT_KEY, desc, |body| {
                 body.text_primary(0xE110, "Flyout Item", 13.0, 400);
             });
@@ -150,63 +353,284 @@ impl Application for FlyoutMotionApp {
 }
 
 #[test]
-fn flyout_only_slides_when_popup_slide_and_respects_reduced_motion() {
-    let mut rt = AppRuntime::new(
+fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
+    // 1. 常规向下展开（anchor_y = 20）：SlideFromTop（负偏移），Tier 1 ZeroLayout，>= 150ms 收敛。
+    let mut harness = HeadlessTestHarness::new(
         FlyoutMotionApp {
             open: true,
             motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
         },
-        Vec2::new(800.0, 600.0),
+        800,
+        320,
     );
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
-
-    let dirty_mid = rt.tick(0.06);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let top_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        top_tys.iter().any(|&ty| ty < -1.0),
+        "常规向下展开的 Flyout 应为 SlideFromTop（负偏移），实际: {top_tys:?}"
+    );
+    let dirty_mid = harness.runtime_mut().tick(0.06);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
     assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
+    let report_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(report_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
 
-    let _ = rt.tick(0.12);
-    let _ = rt.frame(0.0);
-    assert!(!rt.has_active_overlay_motions());
+    let _ = harness.advance_ms(110);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // `None` 与 `Fade` 绝不激活滑出动画。
+    // 2. 贴底自适应翻转（anchor_y = 270 / 320）：翻转至 Placement::Top* -> SlideFromBottom（正偏移）。
+    let mut flipped = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 270.0,
+        },
+        800,
+        320,
+    );
+    let _ = flipped.step_frame(0.0);
+    assert!(flipped.runtime().has_active_overlay_motions());
+    let bottom_tys = non_zero_slide_tys(flipped.runtime());
+    assert!(
+        bottom_tys.iter().any(|&ty| ty > 1.0),
+        "贴底翻转至 Placement::Top* 的 Flyout 应镜像为 SlideFromBottom（正偏移），实际: {bottom_tys:?}"
+    );
+
+    // 3. Flyout(None / Fade) 严禁误触发滑出位移与裁剪。
     for exempt in [OverlayMotionKind::None, OverlayMotionKind::Fade] {
-        let mut rt_exempt = AppRuntime::new(
+        let mut h_exempt = HeadlessTestHarness::new(
             FlyoutMotionApp {
                 open: true,
                 motion: exempt,
+                anchor_y: 20.0,
             },
-            Vec2::new(800.0, 600.0),
+            800,
+            320,
         );
-        let _ = rt_exempt.frame(0.0);
-        assert!(!rt_exempt.has_active_overlay_motions());
+        let _ = h_exempt.step_frame(0.0);
+        assert!(!h_exempt.runtime().has_active_overlay_motions());
+        assert!(non_zero_slide_tys(h_exempt.runtime()).is_empty());
     }
-
-    // `reduced_motion` 策略下首帧瞬切到位，无活跃动画。
-    let mut rt_reduced = AppRuntime::new(
-        FlyoutMotionApp {
-            open: true,
-            motion: OverlayMotionKind::PopupSlide,
-        },
-        Vec2::new(800.0, 600.0),
-    );
-    rt_reduced.set_motion_policy(MotionPolicy::reduced());
-    let _ = rt_reduced.frame(0.0);
-    assert!(!rt_reduced.has_active_overlay_motions());
 }
 
-struct SelectMotionApp;
+struct SelectPositionedApp {
+    anchor_y: f32,
+    last_selected_node: Option<u64>,
+}
 
-impl Application for SelectMotionApp {
+impl Application for SelectPositionedApp {
     type State = ();
 
     fn init(&mut self, _ctx: &mut AppContext) {}
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
-        let desc = SelectDesc::options(["Alpha", "Beta", "Gamma"]);
-        view.select(SELECT_KEY, desc);
+        view.container(
+            0xE300,
+            RawNodeDesc::container().size(800.0, 260.0),
+            |root| {
+                root.container(
+                    0xE301,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(40.0, self.anchor_y, 200.0, 32.0),
+                    |slot| {
+                        let desc = SelectDesc::options(["Alpha", "Beta", "Gamma", "Delta"]);
+                        slot.select(SELECT_KEY, desc);
+                    },
+                );
+            },
+        );
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event {
+            self.last_selected_node = Some(node);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn select_popup_slides_down_and_flips_from_bottom_near_viewport_bottom() {
+    // 1. 常规顶置 Select -> 向下展开（SlideFromTop，负偏移）。
+    let mut top_h = HeadlessTestHarness::new(
+        SelectPositionedApp {
+            anchor_y: 20.0,
+            last_selected_node: None,
+        },
+        800,
+        260,
+    );
+    let _ = top_h.step_frame(0.0);
+    let rect = top_h
+        .runtime()
+        .widget_rect(SELECT_KEY)
+        .expect("select rect");
+    let _ = top_h
+        .runtime_mut()
+        .pointer_down(rect.center(), PointerButton::Left);
+    let _ = top_h
+        .runtime_mut()
+        .pointer_up(rect.center(), PointerButton::Left);
+    let _ = top_h.step_frame(0.0);
+    assert!(top_h.runtime().has_active_overlay_motions());
+    assert!(
+        non_zero_slide_tys(top_h.runtime())
+            .iter()
+            .any(|&ty| ty < -1.0),
+        "常规 Select 应触发 SlideFromTop（负偏移）"
+    );
+    let dirty_mid = top_h.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let rep_mid = top_h.runtime_mut().frame(0.0);
+    assert_eq!(rep_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+
+    // 2. 贴底 Select（anchor_y = 216 / 260）-> 自适应翻转至 Placement::TopStart -> SlideFromBottom（正偏移）。
+    let mut bottom_h = HeadlessTestHarness::new(
+        SelectPositionedApp {
+            anchor_y: 216.0,
+            last_selected_node: None,
+        },
+        800,
+        260,
+    );
+    let _ = bottom_h.step_frame(0.0);
+    let b_rect = bottom_h
+        .runtime()
+        .widget_rect(SELECT_KEY)
+        .expect("bottom select rect");
+    let _ = bottom_h
+        .runtime_mut()
+        .pointer_down(b_rect.center(), PointerButton::Left);
+    let _ = bottom_h
+        .runtime_mut()
+        .pointer_up(b_rect.center(), PointerButton::Left);
+    let _ = bottom_h.step_frame(0.0);
+    assert!(bottom_h.runtime().has_active_overlay_motions());
+    let bottom_tys = non_zero_slide_tys(bottom_h.runtime());
+    assert!(
+        bottom_tys.iter().any(|&ty| ty > 1.0),
+        "贴底翻转的 Select 应镜像为 SlideFromBottom（正偏移），实际: {bottom_tys:?}"
+    );
+}
+
+struct ComboboxAndSearchApp {
+    combo_items: Vec<ComboItem>,
+    search_items: Vec<SearchItem>,
+}
+
+impl Application for ComboboxAndSearchApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        view.container(
+            0xE400,
+            RawNodeDesc::container()
+                .column()
+                .size(800.0, 480.0)
+                .gap(16.0),
+            |col| {
+                col.combobox(
+                    COMBO_KEY,
+                    ComboboxDesc::new(Rect::new(0.0, 0.0, 260.0, 32.0), self.combo_items.clone()),
+                );
+                col.search_box(
+                    SEARCH_KEY,
+                    SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 32.0))
+                        .with_placeholder("Search")
+                        .with_items(self.search_items.clone()),
+                );
+            },
+        );
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+/// 包装 `InputDropdown` 供无头管线验证（涵盖常规向下与贴底翻转向上镜像）。
+#[derive(Clone, Debug)]
+struct InputDropdownWidget {
+    anchor: Rect,
+    viewport: Rect,
+    items: Vec<InputDropdownItem>,
+    open: bool,
+}
+
+impl UiWidget for InputDropdownWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
+        self.anchor.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        key: u64,
+        _rect: Rect,
+        _state: ControlState,
+        _widget_state: &Self::State,
+        _text: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut dd_state = InputDropdownState::new();
+        dd_state.open = self.open;
+        let desc =
+            InputDropdownDesc::new(self.anchor, self.viewport).with_items(self.items.clone());
+        emit_input_dropdown(key, &desc, &mut dd_state)
+    }
+}
+
+struct InputDropdownApp {
+    anchor_y: f32,
+    open: bool,
+}
+
+impl Application for InputDropdownApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let viewport = view.viewport_rect();
+        let anchor = Rect::new(40.0, self.anchor_y, 240.0, 32.0);
+        let items = vec![
+            InputDropdownItem::new("item_1", "Item One"),
+            InputDropdownItem::new("item_2", "Item Two"),
+            InputDropdownItem::new("item_3", "Item Three"),
+            InputDropdownItem::new("item_4", "Item Four"),
+        ];
+        view.add_with_layout(
+            INPUT_DD_KEY,
+            RawNodeDesc::container().absolute().bounds(
+                anchor.origin.x,
+                anchor.origin.y,
+                anchor.width(),
+                anchor.height(),
+            ),
+            InputDropdownWidget {
+                anchor,
+                viewport,
+                items,
+                open: self.open,
+            },
+        );
     }
 
     fn reduce(
@@ -220,28 +644,635 @@ impl Application for SelectMotionApp {
 }
 
 #[test]
-fn select_popup_slides_on_open_and_clears_instantly_on_close() {
-    let mut rt = AppRuntime::new(SelectMotionApp, Vec2::new(800.0, 600.0));
-    let _ = rt.frame(0.0);
-    assert!(!rt.has_active_overlay_motions());
+fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
+    // 1. Combobox 与 SearchBox 下拉管线滑出、Tier 1 ZeroLayout 与 Escape 瞬切关闭。
+    let mut harness = HeadlessTestHarness::new(
+        ComboboxAndSearchApp {
+            combo_items: vec![
+                ComboItem::new("a", "Alpha"),
+                ComboItem::new("b", "Beta"),
+                ComboItem::new("c", "Gamma"),
+            ],
+            search_items: vec![
+                SearchItem::new("s1", "Rust"),
+                SearchItem::new("s2", "Renderer"),
+                SearchItem::new("s3", "Runtime"),
+            ],
+        },
+        800,
+        480,
+    );
+    let _ = harness.step_frame(0.0);
+    assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 点击 Select 触发器展开下拉弹层。
-    let rect = rt.widget_rect(SELECT_KEY).expect("select rect");
-    let center = rect.center();
-    let _ = rt.pointer_down(center, PointerButton::Left);
-    let _ = rt.pointer_up(center, PointerButton::Left);
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
-
-    // 中帧步进仅标 PAINT。
-    let dirty_mid = rt.tick(0.05);
+    // 点击 Combobox 展开下拉 -> 激活滑出、中帧 Tier1ZeroLayout、>=150ms 收敛、Escape 瞬切。
+    let combo_rect = harness
+        .runtime()
+        .widget_rect(COMBO_KEY)
+        .expect("combobox rect");
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(combo_rect.center(), PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(combo_rect.center(), PointerButton::Left);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let dirty_mid = harness.runtime_mut().tick(0.05);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
     assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
-    let _ = rt.frame(0.0);
-    assert!(rt.has_active_overlay_motions());
+    let rep_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(rep_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    let _ = harness
+        .runtime_mut()
+        .key(AppKey::Escape, true, Modifiers::default());
+    let _ = harness.step_frame(0.0);
+    assert!(!harness.runtime().has_active_overlay_motions());
 
-    // 按 Escape 关闭下拉弹层 -> 帧尾立即清理旧键，0ms 瞬切且停表。
-    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
-    let _ = rt.frame(0.0);
-    assert!(!rt.has_active_overlay_motions());
+    // 点击 SearchBox 并键入触发建议下拉 -> 激活滑出、收敛、Escape 瞬切。
+    let search_rect = harness
+        .runtime()
+        .widget_rect(SEARCH_KEY)
+        .expect("search box rect");
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(search_rect.center(), PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(search_rect.center(), PointerButton::Left);
+    let _ = harness.runtime_mut().text("R");
+    let _ = harness.step_frame(0.0);
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "SearchBox 建议下拉展开应激活 PopupSlide"
+    );
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    let _ = harness
+        .runtime_mut()
+        .key(AppKey::Escape, true, Modifiers::default());
+    let _ = harness.step_frame(0.0);
+    assert!(!harness.runtime().has_active_overlay_motions());
+
+    // 2. InputDropdown 常规向下与贴底翻转向上镜像（OverlaySurface 路径验证背板与滑出收敛）。
+    let mut dd_down = HeadlessTestHarness::new(
+        InputDropdownApp {
+            anchor_y: 20.0,
+            open: true,
+        },
+        800,
+        260,
+    );
+    let _ = dd_down.step_frame(0.0);
+    assert!(dd_down.runtime().has_active_overlay_motions());
+    let _ = dd_down.advance_ms(170);
+    assert!(!dd_down.runtime().has_active_overlay_motions());
+    assert_eq!(dd_down.runtime_mut().tick(0.016), DirtyFlags::NONE);
+
+    let mut dd_up = HeadlessTestHarness::new(
+        InputDropdownApp {
+            anchor_y: 216.0,
+            open: true,
+        },
+        800,
+        260,
+    );
+    let _ = dd_up.step_frame(0.0);
+    assert!(dd_up.runtime().has_active_overlay_motions());
+    let rep_up_mid = {
+        let _ = dd_up.runtime_mut().tick(0.05);
+        dd_up.runtime_mut().frame(0.0)
+    };
+    assert_eq!(rep_up_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+    assert!(
+        rep_up_mid
+            .backdrops
+            .iter()
+            .any(|b| b.opacity > 0.0 && b.opacity < 1.0),
+        "贴底翻转的 InputDropdown 中帧毛玻璃背板应同步调制透明度"
+    );
+    let _ = dd_up.advance_ms(120);
+    assert!(!dd_up.runtime().has_active_overlay_motions());
+}
+
+struct AddressBarMotionApp;
+
+impl Application for AddressBarMotionApp {
+    type State = AddressBarState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        AddressBarState::default()
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+        let desc = AddressBarDesc::new(
+            Rect::new(20.0, 20.0, 480.0, 32.0),
+            vec!["Workspace".to_owned(), "Docs".to_owned()],
+        )
+        .with_history_paths(vec![
+            "/workspace/docs".to_owned(),
+            "/workspace/src".to_owned(),
+            "/workspace/tests".to_owned(),
+        ]);
+        view.address_bar(ADDR_KEY, desc, state);
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn address_bar_dropdown_slides_and_converges_without_layout() {
+    let mut harness = HeadlessTestHarness::new(AddressBarMotionApp, 800, 480);
+    harness.runtime_mut().state_mut().dropdown_open = true;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(0.0);
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "AddressBar 历史下拉展开应激活 PopupSlide"
+    );
+
+    let dirty_mid = harness.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let report_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(report_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
+
+    // 关闭下拉 -> 0ms 瞬切清理。
+    harness.runtime_mut().state_mut().dropdown_open = false;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(0.0);
+    assert!(!harness.runtime().has_active_overlay_motions());
+}
+
+struct OverflowAndWorkspaceApp {
+    overflow_open: bool,
+    overflow_anchor_y: f32,
+    workspace_flyout_open: bool,
+}
+
+impl Application for OverflowAndWorkspaceApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let viewport = view.viewport_rect();
+        view.overflow_menu_trigger(OVERFLOW_TRIGGER_KEY, "More actions");
+        if self.overflow_open {
+            let anchor = Rect::new(680.0, self.overflow_anchor_y, 32.0, 32.0);
+            let items = vec![
+                MenuItem::action("Rename"),
+                MenuItem::action("Duplicate"),
+                MenuItem::action("Delete"),
+            ];
+            let _ = view.overflow_menu_popup(OVERFLOW_TRIGGER_KEY, anchor, viewport.size, &items);
+        }
+        if self.workspace_flyout_open {
+            let state = TabActionsFlyoutState {
+                open: true,
+                ..Default::default()
+            };
+            let widget = TabActionsFlyoutWidget {
+                base_key: WORKSPACE_FLYOUT_KEY,
+                anchor_rect: Rect::new(12.0, 12.0, 28.0, 28.0),
+                viewport,
+                vertical_tabs: false,
+                can_organize_tabs: false,
+                state,
+                open_tabs: vec![OpenTabFlyoutEntry {
+                    group_id: 1,
+                    slot_id: 1,
+                    content_id: 1,
+                    title: "Main Tab".to_owned(),
+                    active: true,
+                    pinned: false,
+                    color_group: None,
+                }],
+                recently_closed: Vec::new(),
+                external_space_tabs: Vec::new(),
+            };
+            view.add_with_layout(
+                WORKSPACE_FLYOUT_KEY,
+                RawNodeDesc::container().absolute().bounds(
+                    0.0,
+                    0.0,
+                    viewport.width(),
+                    viewport.height(),
+                ),
+                widget,
+            );
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
+    // 1. settings::overflow_menu 常规向下滑出 + 收敛停表 + 关闭瞬切。
+    let mut harness = HeadlessTestHarness::new(
+        OverflowAndWorkspaceApp {
+            overflow_open: true,
+            overflow_anchor_y: 20.0,
+            workspace_flyout_open: false,
+        },
+        800,
+        260,
+    );
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    assert!(
+        non_zero_slide_tys(harness.runtime())
+            .iter()
+            .any(|&ty| ty < -1.0),
+        "settings::overflow_menu 常规展开应为 SlideFromTop"
+    );
+    assert!(
+        harness
+            .runtime()
+            .widget_rect(overflow_menu_item_key(OVERFLOW_TRIGGER_KEY, 0))
+            .is_some()
+    );
+    let _ = overflow_menu_popup_key(OVERFLOW_TRIGGER_KEY);
+    let dirty_mid = harness.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let rep_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(rep_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+
+    // 2. settings::overflow_menu 贴底翻转 -> SlideFromBottom（正偏移）。
+    let mut flipped = HeadlessTestHarness::new(
+        OverflowAndWorkspaceApp {
+            overflow_open: true,
+            overflow_anchor_y: 220.0,
+            workspace_flyout_open: false,
+        },
+        800,
+        260,
+    );
+    let _ = flipped.step_frame(0.0);
+    assert!(flipped.runtime().has_active_overlay_motions());
+    assert!(
+        non_zero_slide_tys(flipped.runtime())
+            .iter()
+            .any(|&ty| ty > 1.0),
+        "贴底翻转的 settings::overflow_menu 应镜像为 SlideFromBottom（正偏移）"
+    );
+
+    // 3. WorkspaceShell 标签操作浮层（TabActionsFlyoutWidget）接入 PopupSlide 并收敛。
+    let mut ws = HeadlessTestHarness::new(
+        OverflowAndWorkspaceApp {
+            overflow_open: false,
+            overflow_anchor_y: 20.0,
+            workspace_flyout_open: true,
+        },
+        800,
+        480,
+    );
+    let _ = ws.step_frame(0.0);
+    assert!(
+        ws.runtime().has_active_overlay_motions(),
+        "WorkspaceShell TabActionsFlyout 展开应激活 PopupSlide"
+    );
+    let _ = ws.advance_ms(170);
+    assert!(!ws.runtime().has_active_overlay_motions());
+    assert_eq!(ws.runtime_mut().tick(0.016), DirtyFlags::NONE);
+}
+
+#[test]
+fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
+    // Part A：SearchBox 实时过滤导致列表高度变化（同 panel_key 连续帧）绝不重播动画。
+    let mut harness = HeadlessTestHarness::new(
+        ComboboxAndSearchApp {
+            combo_items: vec![ComboItem::new("a", "Alpha")],
+            search_items: vec![
+                SearchItem::new("1", "Rust Core"),
+                SearchItem::new("2", "Rust GPU"),
+                SearchItem::new("3", "Rust Anim"),
+                SearchItem::new("4", "Rust Widgets"),
+                SearchItem::new("5", "Rust App"),
+            ],
+        },
+        800,
+        480,
+    );
+    let _ = harness.step_frame(0.0);
+    let search_rect = harness
+        .runtime()
+        .widget_rect(SEARCH_KEY)
+        .expect("search rect");
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(search_rect.center(), PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(search_rect.center(), PointerButton::Left);
+    let _ = harness.runtime_mut().text("Rust");
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+
+    // 收敛后，继续键入过滤关键字导致条目数从 5 骤减至 1（高度大幅变化）-> 严禁重播动画。
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    let _ = harness.runtime_mut().text(" GPU");
+    let _ = harness.step_frame(0.0);
+    assert!(
+        !harness.runtime().has_active_overlay_motions(),
+        "实时过滤改变面板高度时绝不得重播入场动画"
+    );
+
+    // Part B：懒加载右键二级子菜单从 `Loading...` 占位回填真实多行条目（同 panel_key）绝不重播动画。
+    let lazy_items = vec![
+        MenuItem::action("Lazy Folder")
+            .with_id("lazy_folder")
+            .with_lazy_submenu(true),
+        MenuItem::action("Other"),
+    ];
+    let mut lazy_h = HeadlessTestHarness::new(
+        ContextMenuMotionApp::new(OverlayMotionKind::None, lazy_items),
+        800,
+        600,
+    );
+    let lazy_token = open_context_menu_harness(&mut lazy_h);
+    let _ = lazy_h.step_frame(0.0);
+    let row0_center = context_menu_row_center(lazy_h.runtime(), MENU_KEY, 0, 0);
+    let _ = lazy_h.runtime_mut().pointer_move(row0_center);
+    let _ = lazy_h.step_frame(0.0);
+    assert!(lazy_h.runtime().has_active_overlay_motions());
+
+    // 收敛后回填真实 4 条子菜单项（高度从 1 行增至 4 行）-> 严禁重播动画。
+    let _ = lazy_h.advance_ms(170);
+    assert!(!lazy_h.runtime().has_active_overlay_motions());
+    let patched = lazy_h.runtime_mut().state_mut().service.patch_submenu(
+        lazy_token,
+        &MenuItemId::from("lazy_folder"),
+        vec![
+            MenuItem::action("Loaded 1"),
+            MenuItem::action("Loaded 2"),
+            MenuItem::action("Loaded 3"),
+            MenuItem::action("Loaded 4"),
+        ],
+    );
+    assert!(patched, "patch_submenu 应成功回填懒加载子菜单项");
+    lazy_h.runtime_mut().invalidate();
+    let _ = lazy_h.step_frame(0.0);
+    assert!(
+        !lazy_h.runtime().has_active_overlay_motions(),
+        "懒加载子菜单从 Loading 回填真实项时绝不得重播入场动画"
+    );
+}
+
+#[test]
+fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
+    // 1. Select 下拉在首帧（视觉 offset.y == -12dp）时，最后一个选项的命中矩形必须恒定等于终态落位矩形，
+    //    点击其底边内侧 3px（若发生 -12dp 命中漂移必将落空）必须精确命中并完成选择。
+    let mut harness = HeadlessTestHarness::new(
+        SelectPositionedApp {
+            anchor_y: 20.0,
+            last_selected_node: None,
+        },
+        800,
+        260,
+    );
+    let _ = harness.step_frame(0.0);
+    let trigger_rect = harness
+        .runtime()
+        .widget_rect(SELECT_KEY)
+        .expect("select trigger rect");
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+
+    let last_opt_key = select_option_key(SELECT_KEY, 3);
+    let frame0_opt_bounds = harness
+        .runtime()
+        .widget_rect(last_opt_key)
+        .expect("首帧最后一项 Select 选项矩形应存在");
+    assert!(
+        non_zero_slide_tys(harness.runtime())
+            .iter()
+            .any(|&ty| ty <= -11.5),
+        "首帧应处于满额 -12dp 视觉偏移"
+    );
+    // 推进至中帧（视觉仍处于显著负向偏移），对比终态矩形恒定且真实点击底边内侧 3px 精准命中。
+    let _ = harness.runtime_mut().tick(0.02);
+    let _ = harness.runtime_mut().frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let mid_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        mid_tys.iter().any(|&ty| ty < -3.5),
+        "中帧视觉变换仍应处于 >3.5px 负偏移（大于底边 3px 点击余量），实际: {mid_tys:?}"
+    );
+    let mid_opt_bounds = harness
+        .runtime()
+        .widget_rect(last_opt_key)
+        .expect("中帧最后一项 Select 选项矩形应存在");
+    assert_eq!(
+        frame0_opt_bounds, mid_opt_bounds,
+        "动画过渡期间选项落位矩形必须恒定无漂移"
+    );
+
+    // 点击最后一项终态矩形底部内侧 3px 处：必须精准命中并 0ms 瞬切关闭弹层。
+    let bottom_edge_click = Vec2::new(mid_opt_bounds.center().x, mid_opt_bounds.max().y - 3.0);
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(bottom_edge_click, PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(bottom_edge_click, PointerButton::Left);
+    let _ = harness.step_frame(0.0);
+    assert_eq!(
+        harness.runtime().app().last_selected_node,
+        Some(last_opt_key),
+        "中帧点击终态落位矩形底边 3px 处必须命中目标选项"
+    );
+    assert!(
+        !harness.runtime().has_active_overlay_motions(),
+        "选中关闭后应 0ms 瞬切停表"
+    );
+}
+
+#[test]
+fn dismiss_by_click_escape_and_light_dismiss_clears_instantly() {
+    // 1. Escape 瞬切停表。
+    let mut h_esc = HeadlessTestHarness::new(
+        SelectPositionedApp {
+            anchor_y: 20.0,
+            last_selected_node: None,
+        },
+        800,
+        260,
+    );
+    let _ = h_esc.step_frame(0.0);
+    let r = h_esc.runtime().widget_rect(SELECT_KEY).expect("rect");
+    let _ = h_esc
+        .runtime_mut()
+        .pointer_down(r.center(), PointerButton::Left);
+    let _ = h_esc
+        .runtime_mut()
+        .pointer_up(r.center(), PointerButton::Left);
+    let _ = h_esc.step_frame(0.0);
+    let _ = h_esc.advance_ms(50);
+    assert!(h_esc.runtime().has_active_overlay_motions());
+
+    let _ = h_esc
+        .runtime_mut()
+        .key(AppKey::Escape, true, Modifiers::default());
+    let _ = h_esc.step_frame(0.0);
+    assert!(!h_esc.runtime().has_active_overlay_motions());
+    assert_eq!(h_esc.runtime_mut().tick(0.016), DirtyFlags::NONE);
+
+    // 2. 外部轻关闭（Light-Dismiss）瞬切停表。
+    let mut h_light = HeadlessTestHarness::new(
+        SelectPositionedApp {
+            anchor_y: 20.0,
+            last_selected_node: None,
+        },
+        800,
+        260,
+    );
+    let _ = h_light.step_frame(0.0);
+    let r2 = h_light.runtime().widget_rect(SELECT_KEY).expect("rect");
+    let _ = h_light
+        .runtime_mut()
+        .pointer_down(r2.center(), PointerButton::Left);
+    let _ = h_light
+        .runtime_mut()
+        .pointer_up(r2.center(), PointerButton::Left);
+    let _ = h_light.step_frame(0.0);
+    let _ = h_light.advance_ms(50);
+    assert!(h_light.runtime().has_active_overlay_motions());
+
+    let outside = Vec2::new(760.0, 240.0);
+    let _ = h_light
+        .runtime_mut()
+        .pointer_down(outside, PointerButton::Left);
+    let _ = h_light
+        .runtime_mut()
+        .pointer_up(outside, PointerButton::Left);
+    let _ = h_light.step_frame(0.0);
+    assert!(!h_light.runtime().has_active_overlay_motions());
+    assert_eq!(h_light.runtime_mut().tick(0.016), DirtyFlags::NONE);
+
+    // 3. 点击右键二级子菜单项 0ms 瞬切并停表。
+    let mut h_menu = HeadlessTestHarness::new(
+        ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
+        800,
+        600,
+    );
+    let _ = open_context_menu_harness(&mut h_menu);
+    let _ = h_menu.step_frame(0.0);
+    let row0_center = context_menu_row_center(h_menu.runtime(), MENU_KEY, 0, 0);
+    let _ = h_menu.runtime_mut().pointer_move(row0_center);
+    let _ = h_menu.step_frame(0.0);
+    let _ = h_menu.advance_ms(40);
+    assert!(h_menu.runtime().has_active_overlay_motions());
+
+    let target = context_menu_row_center(h_menu.runtime(), MENU_KEY, 1, 1);
+    let _ = h_menu
+        .runtime_mut()
+        .pointer_down(target, PointerButton::Left);
+    let _ = h_menu.runtime_mut().pointer_up(target, PointerButton::Left);
+    let _ = h_menu.step_frame(0.0);
+    assert_eq!(h_menu.runtime().state().clicked_paths, vec![vec![0, 1]]);
+    assert!(!h_menu.runtime().has_active_overlay_motions());
+    assert_eq!(h_menu.runtime_mut().tick(0.016), DirtyFlags::NONE);
+}
+
+#[test]
+fn motion_policy_snap_and_category_isolation_matrix() {
+    let snap_policies = [
+        ("reduced_motion", MotionPolicy::reduced()),
+        ("master_disabled", MotionPolicy::disabled()),
+        (
+            "movement_disabled",
+            MotionPolicy::normal().with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            ),
+        ),
+    ];
+
+    for (label, policy) in snap_policies {
+        let mut harness = HeadlessTestHarness::new(
+            FlyoutMotionApp {
+                open: true,
+                motion: OverlayMotionKind::PopupSlide,
+                anchor_y: 20.0,
+            },
+            800,
+            320,
+        );
+        harness.runtime_mut().set_motion_policy(policy);
+        let _ = harness.step_frame(0.0);
+        assert!(
+            !harness.runtime().has_active_overlay_motions(),
+            "策略 {label} 下应 0ms 瞬切且零活跃浮层动画"
+        );
+        assert!(
+            !harness.runtime().has_active_animations(),
+            "策略 {label} 下不得保持动画唤醒"
+        );
+        assert!(
+            non_zero_slide_tys(harness.runtime()).is_empty(),
+            "策略 {label} 下不得注入滑出位移变换"
+        );
+    }
+
+    // SurfaceFade 关闭但 Movement 开启时，PopupSlide 属于 Movement 分类，仍应正常滑出并收敛。
+    let fade_off_move_on = MotionPolicy::normal().with_category(
+        MotionCategory::SurfaceFade,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let mut harness = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
+        },
+        800,
+        320,
+    );
+    harness.runtime_mut().set_motion_policy(fade_off_move_on);
+    let _ = harness.step_frame(0.0);
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "仅关闭 SurfaceFade 时 Movement 分类的 PopupSlide 仍应正常滑出"
+    );
+    assert!(
+        non_zero_slide_tys(harness.runtime())
+            .iter()
+            .any(|&ty| ty < -1.0)
+    );
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }

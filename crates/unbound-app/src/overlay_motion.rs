@@ -191,14 +191,14 @@ pub(crate) fn push_popup_slide_scope(
 ) -> PopupSlideScopeGuard {
     let mut guard = PopupSlideScopeGuard::default();
     if let Some(clip_rect) = sample.clip_rect {
-        collector.push_clip(
+        collector.push_visual_clip(
             GpuClipNode::from_aabb(clip_rect.to_min_max_array()),
             clip_rect,
         );
         guard.pushed_clip = true;
     }
     if sample.offset.x.abs() > 1e-4 || sample.offset.y.abs() > 1e-4 {
-        collector.push_transform(GpuTransform::from_affine(Affine2::translation(
+        collector.push_visual_transform(GpuTransform::from_affine(Affine2::translation(
             sample.offset,
         )));
         guard.pushed_transform = true;
