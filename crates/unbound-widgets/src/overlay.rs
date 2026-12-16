@@ -921,7 +921,10 @@ impl AnchoredFlyoutFrame {
             .with_radius(self.style.corner_radius)
             .with_shadow(self.style.shadow_blur)
             .with_override_opt(effective_override);
-        crate::OverlaySurface::popover(overlay_key, popup_rect).with_surface_chrome(chrome)
+        crate::OverlaySurface::popover(overlay_key, popup_rect)
+            .with_surface_chrome(chrome)
+            .with_motion(OverlayMotionKind::PopupSlide)
+            .with_placement(self.placed.chosen_placement)
     }
 }
 

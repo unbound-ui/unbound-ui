@@ -502,6 +502,8 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.active_z_guard(),
             )
         });
+        self.overlay_motion
+            .apply_to_widget_overlays(&mut output, self.ctx.motion_policy);
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,

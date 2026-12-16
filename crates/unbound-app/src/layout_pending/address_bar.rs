@@ -183,13 +183,15 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
-        let chrome_out = Self::emit_address_bar_chrome_shaped(
+        let mut chrome_out = Self::emit_address_bar_chrome_shaped(
             entry.key,
             &desc,
             &effective_state,
             state,
             &mut text_ctx,
         );
+        self.overlay_motion
+            .apply_to_widget_overlays(&mut chrome_out, self.ctx.motion_policy);
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -394,12 +396,16 @@ impl<A: Application> AppRuntime<A> {
                 .iter()
                 .map(|(quads, opacity)| (quads.as_slice(), *opacity))
                 .collect();
-            let bdd_text_out = unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
-                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key),
-                bdd.popup_rect,
-                &bdd_run_slices,
-                state.disabled,
-            );
+            let mut bdd_text_out =
+                unbound_widgets::emit_address_bar_dropdown_text_overlay_runs_with_placement(
+                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key),
+                    bdd.popup_rect,
+                    bdd.chosen_placement,
+                    &bdd_run_slices,
+                    state.disabled,
+                );
+            self.overlay_motion
+                .apply_to_widget_overlays(&mut bdd_text_out, self.ctx.motion_policy);
             push_resolved_widget_output(
                 &mut self.collector,
                 entry.key ^ 0x4142_5458_0004,
@@ -482,12 +488,16 @@ impl<A: Application> AppRuntime<A> {
                         .iter()
                         .map(|(quads, opacity)| (quads.as_slice(), *opacity))
                         .collect();
-                    let dd_text_out = unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
-                        unbound_widgets::address_bar_dropdown_overlay_key(entry.key),
-                        dd.popup_rect,
-                        &dd_run_slices,
-                        state.disabled,
-                    );
+                    let mut dd_text_out =
+                        unbound_widgets::emit_address_bar_dropdown_text_overlay_runs_with_placement(
+                            unbound_widgets::address_bar_dropdown_overlay_key(entry.key),
+                            dd.popup_rect,
+                            dd.chosen_placement,
+                            &dd_run_slices,
+                            state.disabled,
+                        );
+                    self.overlay_motion
+                        .apply_to_widget_overlays(&mut dd_text_out, self.ctx.motion_policy);
                     push_resolved_widget_output(
                         &mut self.collector,
                         entry.key ^ 0x4142_5458_0003,

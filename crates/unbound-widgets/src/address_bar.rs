@@ -591,6 +591,8 @@ pub struct AddressBarDropdownLayout {
     pub mode: AddressBarDropdownMode,
     /// 浮层整体容器矩形（锚定于 `address_rect` 正下方）。
     pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
+    pub chosen_placement: crate::overlay::Placement,
     /// 每个可见条目的行矩形列表（索引与源列表前缀一一对应）。
     pub item_rects: Vec<Rect>,
 }
@@ -602,6 +604,8 @@ pub struct BreadcrumbDropdownLayout {
     pub anchor: BreadcrumbDropdownAnchor,
     /// 浮层整体容器矩形（锚定于对应箭头正下方）。
     pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
+    pub chosen_placement: crate::overlay::Placement,
     /// 当前可见窗口在当前列表中的起始偏移。
     pub scroll_offset: usize,
     /// 可见行列表：`(原始条目索引, 行矩形)`。
@@ -685,22 +689,25 @@ impl AddressBarLayout {
         let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
         let natural_h = item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
         let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
-        let popup_rect = if let Some(viewport) = desc.viewport {
-            crate::overlay::place_adaptive_popup(
+        let (popup_rect, chosen_placement) = if let Some(viewport) = desc.viewport {
+            let placed = crate::overlay::place_adaptive_popup(
                 self.address_rect,
                 Vec2::new(self.address_rect.width(), natural_h),
                 Vec2::new(self.address_rect.width(), min_h),
                 viewport,
                 crate::overlay::Placement::BottomStart,
                 crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
-            )
-            .rect
+            );
+            (placed.rect, placed.chosen_placement)
         } else {
-            Rect::new(
-                self.address_rect.origin.x,
-                self.address_rect.max().y + DROPDOWN_GAP,
-                self.address_rect.width(),
-                natural_h,
+            (
+                Rect::new(
+                    self.address_rect.origin.x,
+                    self.address_rect.max().y + DROPDOWN_GAP,
+                    self.address_rect.width(),
+                    natural_h,
+                ),
+                crate::overlay::Placement::BottomStart,
             )
         };
         let visible_count = (((popup_rect.height() - DROPDOWN_PADDING * 2.0 - footer_h)
@@ -721,6 +728,7 @@ impl AddressBarLayout {
         Some(AddressBarDropdownLayout {
             mode,
             popup_rect,
+            chosen_placement,
             item_rects,
         })
     }
@@ -811,7 +819,7 @@ impl AddressBarLayout {
         let footer_h =
             compute_input_dropdown_footer_height(desc.breadcrumb_dropdown_footer.as_ref());
 
-        let place_bdd_rect = |natural_h: f32| -> Rect {
+        let place_bdd_rect = |natural_h: f32| -> (Rect, crate::overlay::Placement) {
             if let Some(viewport) = desc.viewport {
                 let anchor_box = Rect::new(
                     anchor_rect.origin.x,
@@ -824,17 +832,20 @@ impl AddressBarLayout {
                     + search_header_h
                     + footer_h)
                     .min(natural_h);
-                crate::overlay::place_adaptive_popup(
+                let placed = crate::overlay::place_adaptive_popup(
                     anchor_box,
                     Vec2::new(popup_w, natural_h),
                     Vec2::new(popup_w, min_h),
                     viewport,
                     crate::overlay::Placement::BottomStart,
                     crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
-                )
-                .rect
+                );
+                (placed.rect, placed.chosen_placement)
             } else {
-                Rect::new(popup_x, popup_y, popup_w, natural_h)
+                (
+                    Rect::new(popup_x, popup_y, popup_w, natural_h),
+                    crate::overlay::Placement::BottomStart,
+                )
             }
         };
 
@@ -857,7 +868,7 @@ impl AddressBarLayout {
         let row_w = (popup_w - DROPDOWN_PADDING * 2.0).max(16.0);
         if total == 0 {
             let popup_h = DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + search_header_h + footer_h;
-            let popup_rect = place_bdd_rect(popup_h);
+            let (popup_rect, chosen_placement) = place_bdd_rect(popup_h);
             let search_box_rect = search_open.then(|| {
                 Rect::new(
                     popup_rect.origin.x + DROPDOWN_PADDING,
@@ -875,6 +886,7 @@ impl AddressBarLayout {
             return Some(BreadcrumbDropdownLayout {
                 anchor,
                 popup_rect,
+                chosen_placement,
                 scroll_offset: 0,
                 visible_items: Vec::new(),
                 empty_rect: Some(empty_rect),
@@ -885,7 +897,7 @@ impl AddressBarLayout {
 
         let natural_h =
             total as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + search_header_h + footer_h;
-        let popup_rect = place_bdd_rect(natural_h);
+        let (popup_rect, chosen_placement) = place_bdd_rect(natural_h);
         let search_box_rect = search_open.then(|| {
             Rect::new(
                 popup_rect.origin.x + DROPDOWN_PADDING,
@@ -918,6 +930,7 @@ impl AddressBarLayout {
         Some(BreadcrumbDropdownLayout {
             anchor,
             popup_rect,
+            chosen_placement,
             scroll_offset: clamped_scroll,
             visible_items,
             empty_rect: None,
@@ -4330,11 +4343,31 @@ pub fn emit_address_bar_dropdown_text_overlay_runs(
     runs: &[(&[GlyphQuad], f32)],
     disabled: bool,
 ) -> WidgetOutput {
+    emit_address_bar_dropdown_text_overlay_runs_with_placement(
+        overlay_key,
+        popup_rect,
+        crate::overlay::Placement::BottomStart,
+        runs,
+        disabled,
+    )
+}
+
+/// 携带自适应落位方向发射地址栏下拉浮层条目文本层，与底板浮层按同键同步滑出动效。
+#[must_use]
+pub fn emit_address_bar_dropdown_text_overlay_runs_with_placement(
+    overlay_key: u64,
+    popup_rect: Rect,
+    placement: crate::overlay::Placement,
+    runs: &[(&[GlyphQuad], f32)],
+    disabled: bool,
+) -> WidgetOutput {
     let total_glyphs: usize = runs.iter().map(|(quads, _)| quads.len()).sum();
     if total_glyphs == 0 {
         return WidgetOutput::default();
     }
-    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup_rect);
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup_rect)
+        .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+        .with_placement(placement);
     let color = if disabled {
         Token::TEXT_DISABLED
     } else {
@@ -5361,7 +5394,9 @@ where
                         .with_radius(ACRYLIC_OVERLAY_RADIUS)
                         .with_shadow(ACRYLIC_OVERLAY_SHADOW)
                         .with_override_opt(desc.surface_override),
-                );
+                )
+                .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+                .with_placement(bdd.chosen_placement);
             // 浮层底板命中遮挡：防止点击条目间隙或内边距时事件穿透到底层常规流控件。
             overlay.hits.push(
                 HitRegion::new(overlay_key, LAYER, 0, bdd.popup_rect)
@@ -5774,7 +5809,9 @@ where
                             .with_radius(ACRYLIC_OVERLAY_RADIUS)
                             .with_shadow(ACRYLIC_OVERLAY_SHADOW)
                             .with_override_opt(desc.surface_override),
-                    );
+                    )
+                    .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+                    .with_placement(dd.chosen_placement);
                 overlay.hits.push(
                     HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
                         .with_cursor(CursorKind::Default),

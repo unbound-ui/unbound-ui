@@ -873,9 +873,10 @@ pub use address_bar::{
     compute_text_edit_visual_with_blink, emit_address_bar, emit_address_bar_chrome,
     emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
     emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
-    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
-    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
-    emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    emit_address_bar_dropdown_text_overlay_runs_with_placement, emit_address_bar_text_layer,
+    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
+    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
+    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_BUTTON_GUTTER_WIDTH, COPY_BUTTON_HIT_SIZE, COPY_BUTTON_ICON_SIZE, COPY_BUTTON_LABEL_GAP,
@@ -1209,7 +1210,7 @@ pub use color_swatch::{
 };
 pub use combobox::{
     ComboItem, ComboboxDesc, ComboboxKey, ComboboxOutcome, ComboboxState, emit_combobox_popup,
-    emit_combobox_trigger,
+    emit_combobox_popup_with_placement, emit_combobox_trigger,
 };
 pub use command_palette::{
     Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, MatchKind,
@@ -2254,6 +2255,12 @@ pub struct OverlaySurface {
     pub nested_level: u8,
     /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `ZBand` 切片顶槽）。
     pub focus_visual: Option<FocusVisualSpec>,
+    /// 浮层入场动效语义（默认 [`crate::overlay::OverlayMotionKind::None`]；仅 [`crate::overlay::OverlayMotionKind::PopupSlide`] 由运行时驱动滑出）。
+    pub motion: crate::overlay::OverlayMotionKind,
+    /// 浮层经自适应定位后的最终落位方向（供 `Placement::Top*` 自动镜像为从底边向上滑出）。
+    pub placement: Option<crate::overlay::Placement>,
+    /// 由应用运行时注入的当帧滑出入场采样（默认 `None`，表示无活跃滑出过渡）。
+    pub slide_sample: Option<unbound_anim::PopupSlideSample>,
 }
 
 impl Default for OverlaySurface {
@@ -2274,6 +2281,9 @@ impl Default for OverlaySurface {
             clip_to_bounds: true,
             nested_level: 0,
             focus_visual: None,
+            motion: crate::overlay::OverlayMotionKind::None,
+            placement: None,
+            slide_sample: None,
         }
     }
 }
@@ -2307,6 +2317,27 @@ impl OverlaySurface {
     #[must_use]
     pub fn menu(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Menu, bounds)
+    }
+
+    /// 设置浮层入场动效语义。
+    #[must_use]
+    pub const fn with_motion(mut self, motion: crate::overlay::OverlayMotionKind) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// 记录浮层经自适应定位后的最终落位方向（供滑出动效推导接入锚点边）。
+    #[must_use]
+    pub const fn with_placement(mut self, placement: crate::overlay::Placement) -> Self {
+        self.placement = Some(placement);
+        self
+    }
+
+    /// 注入当帧滑出入场采样（仅影响视觉图元、裁剪与毛玻璃背板，绝不偏移命中热区）。
+    #[must_use]
+    pub const fn with_slide_sample(mut self, sample: unbound_anim::PopupSlideSample) -> Self {
+        self.slide_sample = Some(sample);
+        self
     }
 
     /// 创建锚定弹板类浮层表面（落入 [`ZBand::Popup`]）。
@@ -2513,6 +2544,9 @@ impl OverlaySurface {
             clip_to_bounds: true,
             nested_level: 0,
             focus_visual: output.focus_visual,
+            motion: OverlayMotionKind::None,
+            placement: None,
+            slide_sample: None,
         }
     }
 
@@ -4945,6 +4979,17 @@ impl SceneCollector {
         if has_delta {
             overlay.bounds = overlay.bounds.translate(delta);
         }
+        let slide_sample = overlay.slide_sample;
+        let slide_offset = slide_sample.map_or(Vec2::ZERO, |s| s.offset);
+        let visual_delta = delta + slide_offset;
+        let has_visual_delta = visual_delta.x.abs() > 1e-4 || visual_delta.y.abs() > 1e-4;
+        let visual_opacity = slide_sample.map_or(active_opacity, |s| {
+            (active_opacity * s.opacity).clamp(0.0, 1.0)
+        });
+        let slide_clip_rect = slide_sample
+            .and_then(|s| s.clip_rect)
+            .map(|r| if has_delta { r.translate(delta) } else { r });
+        let slide_clip_node = slide_clip_rect.map(|r| GpuClipNode::from_aabb(r.to_min_max_array()));
 
         let overlay_z = self.allocate_overlay_z(
             overlay.key,
@@ -4974,28 +5019,32 @@ impl SceneCollector {
             }
         }
 
-        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
+        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪、可选 `bounds` 自裁剪与滑出阴影保护裁剪。
         let local_clip_base = if overlay.clips.is_empty() {
             None
         } else {
             let base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
             for mut clip in overlay.clips {
                 apply_corner_to_clip(&mut clip, self.corner_context);
-                if has_delta {
-                    clip.aabb_clip[0] += delta.x;
-                    clip.aabb_clip[1] += delta.y;
-                    clip.aabb_clip[2] += delta.x;
-                    clip.aabb_clip[3] += delta.y;
+                if has_visual_delta {
+                    clip.aabb_clip[0] += visual_delta.x;
+                    clip.aabb_clip[1] += visual_delta.y;
+                    clip.aabb_clip[2] += visual_delta.x;
+                    clip.aabb_clip[3] += visual_delta.y;
                     if is_finite_rounded_clip(clip.rounded_clip_0) {
-                        clip.rounded_clip_0[0] += delta.x;
-                        clip.rounded_clip_0[1] += delta.y;
+                        clip.rounded_clip_0[0] += visual_delta.x;
+                        clip.rounded_clip_0[1] += visual_delta.y;
                     }
                     if is_finite_rounded_clip(clip.rounded_clip_1) {
-                        clip.rounded_clip_1[0] += delta.x;
-                        clip.rounded_clip_1[1] += delta.y;
+                        clip.rounded_clip_1[0] += visual_delta.x;
+                        clip.rounded_clip_1[1] += visual_delta.y;
                     }
                 }
-                self.clips.push(clip);
+                let final_clip = match slide_clip_node {
+                    Some(ref sc) => intersect_clip_nodes(sc, &clip),
+                    None => clip,
+                };
+                self.clips.push(final_clip);
             }
             Some(base)
         };
@@ -5003,24 +5052,37 @@ impl SceneCollector {
             && overlay.bounds.width() > 0.0
             && overlay.bounds.height() > 0.0
         {
+            let moving_bounds = if slide_sample.is_some() {
+                overlay.bounds.translate(slide_offset)
+            } else {
+                overlay.bounds
+            };
+            let clipped_bounds = match slide_clip_rect {
+                Some(sc) => moving_bounds.intersect(&sc),
+                None => moving_bounds,
+            };
             let idx = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
             self.clips.push(GpuClipNode::from_aabb([
-                overlay.bounds.min().x,
-                overlay.bounds.min().y,
-                overlay.bounds.max().x,
-                overlay.bounds.max().y,
+                clipped_bounds.min().x,
+                clipped_bounds.min().y,
+                clipped_bounds.max().x,
+                clipped_bounds.max().y,
             ]));
+            Some(idx)
+        } else if let Some(sc) = slide_clip_node {
+            let idx = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+            self.clips.push(sc);
             Some(idx)
         } else {
             None
         };
 
-        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `active_opacity`，清除祖先变换索引并重定位 payload。
+        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `visual_opacity`，清除祖先变换索引并重定位 payload。
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         for primitive in &mut overlay.primitives {
-            if has_delta {
-                primitive.local_pos[0] += delta.x;
-                primitive.local_pos[1] += delta.y;
+            if has_visual_delta {
+                primitive.local_pos[0] += visual_delta.x;
+                primitive.local_pos[1] += visual_delta.y;
             }
             primitive.transform_idx = 0;
             if primitive.clip_idx == CLIP_NONE {
@@ -5032,8 +5094,8 @@ impl SceneCollector {
             }
             let raw_abs_z = overlay_z.saturating_add(primitive.depth_u16());
             let abs_z = self.clamp_z_for_base(overlay.key, overlay_z, raw_abs_z);
-            let scaled_opacity = if active_opacity < 0.9999 {
-                (primitive.opacity() * active_opacity).clamp(0.0, 1.0)
+            let scaled_opacity = if visual_opacity < 0.9999 {
+                (primitive.opacity() * visual_opacity).clamp(0.0, 1.0)
             } else {
                 primitive.opacity()
             };
@@ -5055,14 +5117,14 @@ impl SceneCollector {
                     scroll_clip: self_clip_idx.map(|idx| (idx, overlay.bounds)),
                     active_clip_idx: self_clip_idx,
                     active_transform_idx: None,
-                    active_transform: if has_delta {
-                        Some(unbound_math::Affine2::translation(delta))
+                    active_transform: if has_visual_delta {
+                        Some(unbound_math::Affine2::translation(visual_delta))
                     } else {
                         None
                     },
                     z_inner: slice_max.saturating_sub(1),
                     z_outer: slice_max,
-                    opacity: active_opacity,
+                    opacity: visual_opacity,
                 };
                 let adorner_prims = build_focus_adorner_primitives_in_context(
                     focus_spec,
@@ -5121,24 +5183,32 @@ impl SceneCollector {
             self.regions.push(hit);
         }
 
-        // 5. 毛玻璃背板同步：遵循 ADR-0060 逃逸祖先裁剪栈，仅应用活跃偏移平移、可选 `overlay.bounds`
-        // 自裁剪求交（裁空则跳过提交）与透明度乘算，并将 `backdrop.z` 覆写为 `overlay_z` 以精准对齐切分点。
+        // 5. 毛玻璃背板同步：遵循 ADR-0060 逃逸祖先裁剪栈，应用活跃偏移与滑出位移、可选 `overlay.bounds`
+        // 与滑出阴影保护裁剪求交（裁空则跳过提交）及透明度乘算，并将 `backdrop.z` 覆写为 `overlay_z` 以精准对齐切分点。
         if let Some(mut backdrop) = overlay.backdrop {
             if had_explicit_backdrop {
                 apply_corner_to_backdrop(&mut backdrop, self.corner_context);
             }
-            if has_delta {
-                backdrop.rect = backdrop.rect.translate(delta);
+            if has_visual_delta {
+                backdrop.rect = backdrop.rect.translate(visual_delta);
             }
             if overlay.clip_to_bounds
                 && overlay.bounds.width() > 0.0
                 && overlay.bounds.height() > 0.0
             {
-                backdrop.rect = backdrop.rect.intersect(&overlay.bounds);
+                let moving_bounds = if slide_sample.is_some() {
+                    overlay.bounds.translate(slide_offset)
+                } else {
+                    overlay.bounds
+                };
+                backdrop.rect = backdrop.rect.intersect(&moving_bounds);
+            }
+            if let Some(sc) = slide_clip_rect {
+                backdrop.rect = backdrop.rect.intersect(&sc);
             }
             if !backdrop.rect.is_empty() {
-                if active_opacity < 0.9999 {
-                    backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
+                if visual_opacity < 0.9999 {
+                    backdrop.opacity = (backdrop.opacity * visual_opacity).clamp(0.0, 1.0);
                 }
                 backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
                 self.backdrops.push(backdrop);

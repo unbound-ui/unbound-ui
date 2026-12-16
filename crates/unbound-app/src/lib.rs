@@ -155,6 +155,7 @@ pub mod local_hover;
 #[cfg(feature = "control-plane")]
 pub mod mcp_settings;
 pub mod memo;
+pub(crate) mod overlay_motion;
 pub use memo::{MemoContextStamp, MemoEntry, MemoInteractionStamp, MemoStats, ViewMemoCache};
 pub mod external_drag_probe;
 pub mod multi_window;
@@ -6863,6 +6864,14 @@ pub enum WidgetSpec {
     },
     /// 结束最内层不透明度作用域。
     OpacityScopeEnd,
+    /// 弹层滑出动效作用域起始（由 [`crate::overlay_motion::OverlayMotionRuntime`] 统一采样并注入裁剪/平移/淡入）。
+    PopupSlideScopeBegin {
+        panel_key: u64,
+        panel_rect: Rect,
+        edge: unbound_anim::SlideEdge,
+    },
+    /// 弹层滑出动效作用域结束（逆序弹出透明度/平移/裁剪）。
+    PopupSlideScopeEnd,
     /// 开启声明式 FLIP 布局过渡作用域。
     LayoutTransitionScopeBegin {
         scope_key: u64,
@@ -8988,6 +8997,36 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 统一弹层滑出入场作用域（供 `Select`、`settings::overflow_menu`、`WorkspaceShell` 溢出菜单等托管容器弹层复用）。
+    pub(crate) fn popup_slide_scope<R>(
+        &mut self,
+        panel_key: u64,
+        panel_rect: Rect,
+        edge: unbound_anim::SlideEdge,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let host_node = self.parent;
+        let z_base = self.z_base;
+        self.pending.push(PendingWidget {
+            key: mix_key(panel_key, 0x5053_4C42),
+            node: host_node,
+            spec: WidgetSpec::PopupSlideScopeBegin {
+                panel_key,
+                panel_rect,
+                edge,
+            },
+            z_base,
+        });
+        let result = build(self);
+        self.pending.push(PendingWidget {
+            key: mix_key(panel_key, 0x5053_4C45),
+            node: host_node,
+            spec: WidgetSpec::PopupSlideScopeEnd,
+            z_base,
+        });
+        result
+    }
+
     /// 声明式 FLIP 集合布局过渡作用域：对内部经 [`Self::layout_transition_item`] 标记的稳定业务键条目
     /// 自动执行容器局部坐标 `First / Last / Invert` 采样、纯视觉 `GpuTransform` + `Opacity` 注入与
     /// 只读 Ghost 退场动画；后续过渡帧严格走 Tier 1 `DirtyFlags::PAINT`（ZeroLayout），100% 兼容 [`Self::memo`]。
@@ -9211,6 +9250,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
             | WidgetSpec::OpacityScopeEnd
+            | WidgetSpec::PopupSlideScopeBegin { .. }
+            | WidgetSpec::PopupSlideScopeEnd
             | WidgetSpec::LayoutTransitionScopeBegin { .. }
             | WidgetSpec::LayoutTransitionScopeEnd { .. }
             | WidgetSpec::LayoutTransitionItemBegin { .. }
@@ -15771,15 +15812,18 @@ impl<'a> ViewBuilder<'a> {
                 desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
             let min_height =
                 (unbound_widgets::select::SELECT_ROW_HEIGHT * 3.0).min(total_content_height);
-            let placed = unbound_widgets::place_adaptive_popup(
+            let placed_popup = unbound_widgets::place_adaptive_popup(
                 anchor,
                 Vec2::new(width, total_content_height),
                 Vec2::new(width, min_height),
                 Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
                 unbound_widgets::Placement::BottomStart,
                 unbound_widgets::select::SELECT_POPUP_MARGIN,
-            )
-            .rect;
+            );
+            let placed = placed_popup.rect;
+            let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
+                placed_popup.chosen_placement,
+            ));
             let stack_overlay_z = self
                 .overlays
                 .stack()
@@ -15836,6 +15880,17 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 "Select options".to_owned()
             };
+            let slide_begin_host = self.parent;
+            self.pending.push(PendingWidget {
+                key: mix_key(popup_key, 0x5053_4C42),
+                node: slide_begin_host,
+                spec: WidgetSpec::PopupSlideScopeBegin {
+                    panel_key: popup_key,
+                    panel_rect: placed,
+                    edge: slide_edge,
+                },
+                z_base: popup_z_u16,
+            });
             let chrome_insert_idx = self.pending.len();
             let popup_node = self.container_semantic(
                 popup_key,
@@ -15993,6 +16048,12 @@ impl<'a> ViewBuilder<'a> {
                     z_base: popup_z_u16,
                 },
             );
+            self.pending.push(PendingWidget {
+                key: mix_key(popup_key, 0x5053_4C45),
+                node: slide_begin_host,
+                spec: WidgetSpec::PopupSlideScopeEnd,
+                z_base: popup_z_u16,
+            });
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
             let _ = self.overlays.register_hub_overlay_with_escape(
@@ -17678,6 +17739,7 @@ pub struct AppRuntime<A: Application> {
     active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
     /// 运行时 FLIP 集合布局过渡与只读 Ghost 退场管理器。
     layout_transitions: crate::layout_transition::LayoutTransitionRuntime,
+    overlay_motion: crate::overlay_motion::OverlayMotionRuntime,
     /// 窗口级统一骨架扫光相位 `[0.0, 1.0)`。
     shimmer_phase: f32,
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
@@ -18067,6 +18129,7 @@ impl<A: Application> AppRuntime<A> {
             animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
             active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
             layout_transitions: crate::layout_transition::LayoutTransitionRuntime::new(),
+            overlay_motion: crate::overlay_motion::OverlayMotionRuntime::new(),
             shimmer_phase: 0.0,
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
@@ -19969,6 +20032,13 @@ impl<A: Application> AppRuntime<A> {
             || self.is_edge_autoscroll_moving()
             || self.exploded_view.is_animating()
             || self.layout_transitions.has_active_animations()
+            || self.overlay_motion.has_active_animations()
+    }
+
+    /// 返回当前是否存在活跃的弹层/下拉菜单滑出入场动画。
+    #[must_use]
+    pub fn has_active_overlay_motions(&self) -> bool {
+        self.overlay_motion.has_active_animations()
     }
 
     /// 返回上一帧是否实际执行了 Taffy 布局求解（用于 Tier 1 ZeroLayout 契约验证与性能观测）。
@@ -25086,6 +25156,13 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(DirtyFlags::PAINT);
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
+            let om_step = self.overlay_motion.tick(step, self.ctx.motion_policy);
+            if om_step.any_changed || om_step.active || om_step.converged_this_frame {
+                // 弹层滑出过渡帧严格走 CPU Tier 1 ZeroLayout：仅标记 `DirtyFlags::PAINT`，
+                // 绝不置位 `force_rebuild` 或 `DirtyFlags::LAYOUT`，收敛后精确停表。
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
         }
         content_anim_dirty
     }
@@ -29589,6 +29666,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::PopupSlideScopeBegin { .. }
+                    | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::LayoutTransitionScopeBegin { .. }
                     | WidgetSpec::LayoutTransitionScopeEnd { .. }
                     | WidgetSpec::LayoutTransitionItemBegin { .. }

@@ -83,3 +83,8 @@
 - **应用层零样板且契约一致**：桌面应用开发者通过五类官方声明式入口（含新增 `ViewBuilder::floating_surface`、`toast_host`、`command_palette`、`tour` 与统一后的 `drawer_left/right`）即可自动获得统一的 `SurfaceStyle` 材质响应、三档语义内边距、自适应防溢出高度、分层避让、Tooltip/滚轮共存以及完整的键盘与无障碍闭环。
 - **框架层可验证、防回退**：所有核心运行态浮层均由单元测试、集成契约测试以及零编译静态门禁（`check_overlay_hygiene.py`、`check_popup_adaptive_height.py`、`check_design_guide_sync.py`）共同守卫，阻断材质旁路、经验高度上限与遗留 Z 序补丁回流。
 - **严格保持框架中立性**：所有原语、文档、设计技能与门禁脚本均保持纯通用 GUI 框架表述，不耦合任何具体业务应用。
+
+## 后续修订注记（#1896 / #1897 / #1898 / #1899）
+
+- **`OverlayMotionKind::PopupSlide` 运行时驱动闭环**：`PopupSlide` 已由纯语义挂点演进为 `unbound-anim::PopupSlideMotion` 纯数据状态机（`MotionToken::PopupSlideEnter`：150 ms / `Decelerate` / `MotionCategory::Movement`）与 `unbound-app::OverlayMotionRuntime` 唯一运行时联合驱动，全量收敛 6 条下拉与右键二级+子菜单管线（一级右键菜单与系统托盘菜单默认 `OverlayMotionKind::None` 保持 0ms 瞬显；贴底翻转 `Placement::Top*` 自动镜像为 `SlideEdge::FromBottom`；全程走 ADR-0107 Tier 1 ZeroLayout，收敛后精确停表，关闭 0ms 瞬切，动画期命中热区保持终态矩形不变）。
+- **`SceneCollector` 毛玻璃背板变换/裁剪/透明度同步契约**：`SceneCollector::push_resolved_backdrop` 与 `push_overlay_surface` 统一对 `BackdropRequest` 应用当前变换偏移、视口/阴影保护裁剪求交（裁空跳过提交）及透明度累乘，确保 `Acrylic` / `Translucent` 弹层滑出全程背板与阴影（非接入三边 `+32dp` 外扩）零错位、零截断、零末帧跳闪。
