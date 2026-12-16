@@ -14,11 +14,11 @@ use unbound_app::{
     WorkspaceWindowDescriptor, WorkspaceWindowShell,
     workspace_shell::{WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand},
 };
-use unbound_input::PointerButton;
+use unbound_input::{CursorKind, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_workspace::{
-    ActiveDragKind, ContentId, DragPolicy, LayoutNode, LayoutRect, LiveTabDragPhase,
+    ActiveDragKind, ContentId, DockCandidate, DragPolicy, LayoutNode, LayoutRect, LiveTabDragPhase,
     LiveTabDragStartParams, NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics,
     SplitDirection, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
 };
@@ -1532,13 +1532,12 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
                     );
                     for entry in windows {
                         if entry.window_id == WorkspaceWindowId::new(1) {
-                            rt_a.app().shell.borrow_mut().sync_workspace_from_live_drag(
-                                entry.workspace,
-                                None,
-                                false,
-                            );
+                            rt_a.app()
+                                .shell
+                                .borrow_mut()
+                                .sync_workspace_from_live_drag(entry.workspace, false);
                         } else if entry.window_id == WorkspaceWindowId::new(2) {
-                            shell_b.sync_workspace_from_live_drag(entry.workspace, None, false);
+                            shell_b.sync_workspace_from_live_drag(entry.workspace, false);
                         }
                     }
                 }
@@ -1557,4 +1556,96 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
         1
     );
     assert_eq!(shell_b.workspace().total_leaf_tab_count(), 2);
+}
+
+#[test]
+fn live_drag_content_center_splits_without_2px_insert_line_and_keeps_forbid_cursor() {
+    let mut ws_a = Workspace::new(
+        WorkspaceWindowId::new(1),
+        true,
+        ContentId::new(10),
+        WorkspacePolicy::default(),
+    );
+    let ga = ws_a.focused_group_id();
+    let s_a2 = ws_a
+        .add_tab(ga, ContentId::new(20), false)
+        .expect("add tab");
+
+    let ws_b = Workspace::new(
+        WorkspaceWindowId::new(2),
+        false,
+        ContentId::new(30),
+        WorkspacePolicy::default(),
+    );
+
+    let mut shell_a = WorkspaceWindowShell::new(ws_a, WorkspaceShellConfig::default());
+    let mut shell_b = WorkspaceWindowShell::new(ws_b, WorkspaceShellConfig::default());
+
+    let entry_a = shell_a.build_live_window_entry(
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        None,
+    );
+    let entry_b = shell_b.build_live_window_entry(
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        None,
+    );
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![entry_a, entry_b],
+            LiveTabDragStartParams {
+                source_window: WorkspaceWindowId::new(1),
+                slot_id: s_a2,
+                press_cursor: Point2D::new(220.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+            0,
+            1.0,
+        )
+        .expect("begin live drag");
+
+    // 1. 拆出并拖入目标窗 B 内容区正中心（80ms）：触发四向分屏而非中心合入。
+    let _ = coord.update_live_tab_drag_at(
+        Point2D::new(220.0, 140.0),
+        WorkspaceDragModifiers::default(),
+        0,
+    );
+    let _ = coord.update_live_tab_drag_at(
+        Point2D::new(1300.0, 318.0),
+        WorkspaceDragModifiers::default(),
+        100,
+    );
+    let docked = coord
+        .update_live_tab_drag_at(
+            Point2D::new(1300.0, 318.0),
+            WorkspaceDragModifiers::default(),
+            180,
+        )
+        .expect("dock center split");
+    assert!(docked.live_dock_applied);
+    assert!(matches!(
+        coord.live_dock_indicator(),
+        Some(ind) if matches!(ind.candidate, DockCandidate::EdgeSplit { .. })
+    ));
+
+    // 2. 同步至窗口壳层并验证禁止光标态正常传播、无任何 2px 插入线残留。
+    let (_, windows) = coord
+        .commit_live_tab_drag_with_windows()
+        .expect("commit live drag");
+    for entry in windows {
+        if entry.window_id == WorkspaceWindowId::new(1) {
+            shell_a.sync_workspace_from_live_drag(entry.workspace, true);
+        } else if entry.window_id == WorkspaceWindowId::new(2) {
+            shell_b.sync_workspace_from_live_drag(entry.workspace, false);
+        }
+    }
+    assert!(matches!(shell_b.workspace().root(), LayoutNode::Split(_)));
+    assert_eq!(shell_a.dock_cursor_override(), Some(CursorKind::NotAllowed));
+    assert_eq!(shell_b.dock_cursor_override(), None);
 }

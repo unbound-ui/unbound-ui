@@ -59,7 +59,7 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 ## Consequences
 
 - 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、实体拒收窗、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
-- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）、#1818（#1819, #1820, #1821）。
+- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）、#1818（#1819, #1820, #1821）、#1875（#1876, #1877）。
 
 ## 修订说明（Spec #1438）
 
@@ -93,3 +93,15 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 3. **Linux X11 三项拖拽基建补齐与 Wayland 协议边界**：
    - X11 后端同步补齐：① `SetVisibleNoActivate` 写入 `_NET_WM_USER_TIME = 0` 防止拆出窗抢焦；② `ConfigureNotify` 对非 ICCCM 合成事件执行 `translate_coordinates` 换算根窗口绝对坐标；③ 显式 `grab_pointer` / `ungrab_pointer` 鼠标捕获与 `_NET_WM_WINDOW_OPACITY = 0` + 空输入区域保捕获视觉隐身。
    - Wayland 客户端协议不支持全局窗口绝对定位与跨窗指针捕获，维持 `Unsupported` 安全降级与进程内 MRU 回退边界。
+
+## 修订说明（Spec #1875）
+
+基于无预览实时停靠的持续打磨，本 ADR 收敛以下两项交互与渲染契约：
+
+1. **废除内容区中心合入，收口为全域对角线四象限分屏**：
+   - 彻底删除 `DockCandidate::CenterMerge` 与 `DragPolicy::{edge_zone_ratio, edge_zone_min_dp, edge_zone_max_dp}` 死字段，抽取单一公共纯函数 `detect_content_quadrant_edge` / `is_within_content_quadrant_hysteresis` 供基础停靠（`docking.rs`）与实时标签拖拽（`live_tab_drag.rs`）共用。
+   - **仅目标窗口标签栏**（实时会话含 `±8dp` 磁吸带）触发 `TabBarInsert` 并入标签组；目标窗口内容区任意位置（未按 `Alt`）均按四边归一化距离最小者（对角线四象限，等距按 `Left < Right < Top < Bottom` 决胜）触发四向 `EdgeSplit`，按住 `Alt` 保留 `DockCandidate::Nest`。
+   - 滞回机制升级为对角线四象限斜边裕度滞回，且标签栏 `±8dp` 磁吸带判定严格优先于内容区滞回；消除实时拖拽应用路径中 `_ =>` 静默追加合入兜底，改为显式穷举匹配。
+2. **零兼容移除水平与垂直标签栏 `2px` 插入线预览**：
+   - 彻底移除 `LiveTabDragSession::insert_indicator_rect`、`WorkspaceDragCoordinator::live_insert_indicator`、`WorkspaceWindowShell::{live_insert_indicator, vertical_insert_indicator_y}` 与 `VerticalTabStripWidget::insert_indicator_y`，以及 `WorkspaceWindowShell::sync_workspace_from_live_drag` 的 `insert_indicator` 参数。
+   - 标签栏重排与吸回完全依赖真实工作区布局实时让位反馈位置；慢拖 `400ms` 自动成组的 `group_merge_preview`（`2px` 组色环）与不可停靠态系统 `CursorKind::NotAllowed` 光标保持完好。

@@ -960,58 +960,10 @@ impl LiveTabDragSession {
         self.grab_offset_in_window
     }
 
-    /// 返回当前贴附态标签栏内的 `2px` 插入线逻辑矩形（垂直栏返回水平 `2px` 插入线，水平栏返回垂直 `2px` 插入线）。
-    #[must_use]
-    pub fn insert_indicator_rect(&self) -> Option<LayoutRect> {
-        let LiveTabDragPhase::AttachedInTabStrip {
-            window_id,
-            group_id,
-            insert_index,
-            tab_bar_rect,
-            is_vertical,
-            ..
-        } = self.phase.as_ref()?
-        else {
-            return None;
-        };
-        let win = self.window(*window_id)?;
-        let snapshot = capture_window_snapshot(win);
-        let gh = snapshot.groups.iter().find(|g| g.group_id == *group_id)?;
-        if *is_vertical {
-            let y = if let Some(card) = gh.tab_cards.get(*insert_index) {
-                card.rect.y
-            } else if let Some(last) = gh.tab_cards.last() {
-                last.rect.bottom()
-            } else {
-                tab_bar_rect.y + 36.0
-            };
-            Some(LayoutRect::new(
-                tab_bar_rect.x + 6.0,
-                y - 1.0,
-                (tab_bar_rect.width - 12.0).max(1.0),
-                2.0,
-            ))
-        } else {
-            let x = if let Some(card) = gh.tab_cards.get(*insert_index) {
-                card.rect.x
-            } else if let Some(last) = gh.tab_cards.last() {
-                last.rect.right()
-            } else {
-                tab_bar_rect.x
-            };
-            Some(LayoutRect::new(
-                x - 1.0,
-                tab_bar_rect.y + 4.0,
-                2.0,
-                (tab_bar_rect.height - 8.0).max(1.0),
-            ))
-        }
-    }
-
     /// 实时更新指针位置、修饰键、可注入单调毫秒时间戳与外部 OS 顶层窗口命中约束。
     ///
     /// - 标签栏重排与 `±8dp` 吸回保持 `0ms` 即时响应；
-    /// - 内容区四边分屏、中心合入与 `Alt` 嵌套严格遵守 `live_dock_dwell_ms`（默认 `80ms`）防掠过迟滞；
+    /// - 内容区全域四向分屏与 `Alt` 嵌套严格遵守 `live_dock_dwell_ms`（默认 `80ms`）防掠过迟滞；
     /// - 命中 `OsTopmostWindowHint::OccludedOrExternal` 时立即短路退出试停，绝不穿透第三方窗口。
     pub fn update_with_context(
         &mut self,
@@ -3888,7 +3840,7 @@ mod tests {
         )
         .unwrap();
 
-        // 1. 垂直栏内纵向拖动（y = 120.0）完成重排，并显示水平 2px 插入线。
+        // 1. 垂直栏内纵向拖动（y = 120.0）直接通过真实标签顺序重排反馈位置（无 2px 插入线）。
         let reordered = session
             .update(Point2D::new(100.0, 120.0), false, false)
             .unwrap();
@@ -3896,11 +3848,6 @@ mod tests {
             reordered.action,
             LiveTabDragAction::ReorderedInTabStrip { .. }
         ));
-        let line = session
-            .insert_indicator_rect()
-            .expect("vertical strip insert line");
-        assert!((line.height - 2.0).abs() < 1e-6);
-        assert!(line.width > 100.0);
 
         // 2. 横向偏离 20dp（<= 36dp）保持贴附态滞回带。
         let hyster = session

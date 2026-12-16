@@ -744,8 +744,6 @@ pub struct VerticalTabStripWidget {
     pub is_pinned: bool,
     /// 停靠态是否省略全宽 `Token::SURFACE_SUNKEN` 实底以透出底层云母或自绘后景（默认 `false` 保持实底回退）。
     pub transparent_background: bool,
-    /// 拖拽重排/吸回时的水平 `2px` 插入线 Y 坐标（`None` 时不显示）。
-    pub insert_indicator_y: Option<f32>,
     /// 当前指针悬停的普通/固定标签槽位 ID（用于透明未激活行悬停高亮与悬停渐显关闭钮）。
     pub hovered_slot_id: Option<u64>,
     /// 当前指针是否悬停在 `+ New Tab` 按钮上。
@@ -790,7 +788,6 @@ impl VerticalTabStripWidget {
             show_pin_toggle: true,
             is_pinned: true,
             transparent_background: false,
-            insert_indicator_y: None,
             hovered_slot_id: None,
             hovered_add_button: false,
             hovered_workspace_menu_button: false,
@@ -1475,19 +1472,6 @@ impl VerticalTabStripWidget {
             ));
         }
 
-        // 5. 水平 `2px` 插入线（拖拽重排 / `±8dp` 吸回提示）。
-        if let Some(ins_y) = self.insert_indicator_y {
-            let line_r = Rect::new(
-                layout.bounds.origin.x + 6.0,
-                ins_y - 1.0,
-                (layout.bounds.size.x - 12.0).max(1.0),
-                2.0,
-            );
-            let mut line = surface(line_r, 1.0, Token::ACCENT, z + 6);
-            line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 6, opacity);
-            primitives.push(line);
-        }
-
         // 6. 右边缘调宽手柄。
         if let Some(edge_r) = layout.resize_edge_rect {
             if !self.interaction_blocked {
@@ -2143,13 +2127,17 @@ mod tests {
     }
 
     #[test]
-    fn vertical_insert_indicator_line_emits_horizontal_2px_bar() {
-        let mut widget =
-            VerticalTabStripWidget::new(200, vec![WorkspaceTabVisualItem::new(1, "Alpha")]);
-        widget.insert_indicator_y = Some(80.0);
+    fn vertical_tab_strip_does_not_emit_2px_insert_indicator_line() {
+        let widget = VerticalTabStripWidget::new(
+            200,
+            vec![
+                WorkspaceTabVisualItem::new(1, "Alpha"),
+                WorkspaceTabVisualItem::new(2, "Beta"),
+            ],
+        );
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
         assert!(
-            out.primitives
+            !out.primitives
                 .iter()
                 .any(|p| (p.size[1] - 2.0).abs() < 0.01 && p.size[0] > 100.0)
         );
