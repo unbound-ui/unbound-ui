@@ -24,6 +24,7 @@ mod inventory_sync;
 mod menu_submenu;
 mod modal_focus_trap;
 mod multi_hit_and_widgets;
+mod narrow_viewport_clamp_2010;
 mod navigation_view;
 mod notice_geometry_and_glyphs;
 mod overlay_channel_invariants;

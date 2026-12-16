@@ -26,6 +26,10 @@
 use core::mem::ManuallyDrop;
 
 use rustc_hash::FxHashMap;
+
+use crate::directwrite_guard::{
+    BoundedLruCache, MAX_TEXT_FORMAT_CACHE_ENTRIES, checked_glyph_buffer_len,
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_GLYPH_IMAGE_DATA,
@@ -221,6 +225,9 @@ impl DirectWriteRasterizer {
         phase_offset: f32,
         mono: bool,
     ) -> Option<RasterizedGlyph> {
+        if !font_size.is_finite() || font_size <= 0.0 {
+            return None;
+        }
         let face = self.face_for(key)?;
 
         // 彩色字体需要调色板渲染，DirectWrite 的单通道纹理拿不到颜色层。
@@ -274,8 +281,8 @@ impl DirectWriteRasterizer {
         // 子像素配色，所以这里直接请求 8 位灰度覆盖率。
         let texture = DWRITE_TEXTURE_ALIASED_1x1;
         let bounds = unsafe { analysis.GetAlphaTextureBounds(texture) }.ok()?;
-        let width = (bounds.right - bounds.left).max(0) as u32;
-        let height = (bounds.bottom - bounds.top).max(0) as u32;
+        let width = bounds.right.saturating_sub(bounds.left).max(0) as u32;
+        let height = bounds.bottom.saturating_sub(bounds.top).max(0) as u32;
         if width == 0 || height == 0 {
             return Some(RasterizedGlyph {
                 width: 0,
@@ -285,7 +292,8 @@ impl DirectWriteRasterizer {
                 data: Vec::new(),
             });
         }
-        let mut data = vec![0u8; (width * height) as usize];
+        let buf_len = checked_glyph_buffer_len(width, height, 1)?;
+        let mut data = vec![0u8; buf_len];
         unsafe { analysis.CreateAlphaTexture(texture, &bounds, &mut data) }.ok()?;
         Some(RasterizedGlyph {
             width,
@@ -313,6 +321,9 @@ impl DirectWriteRasterizer {
     ) -> ColorClusterOutcome {
         if glyphs.is_empty() {
             return ColorClusterOutcome::NotColor;
+        }
+        if !font_size.is_finite() || font_size <= 0.0 {
+            return ColorClusterOutcome::Unsupported("non-finite or non-positive font size");
         }
         if !self.is_color_face(key) {
             return ColorClusterOutcome::NotColor;
@@ -429,6 +440,12 @@ impl DirectWriteRasterizer {
                         );
                     }
                     let size = image.pixelSize;
+                    if checked_glyph_buffer_len(size.width, size.height, 4).is_none() {
+                        unsafe { face4.ReleaseGlyphImageData(context) };
+                        return ColorClusterOutcome::Unsupported(
+                            "bitmap color layer exceeds maximum glyph raster dimension",
+                        );
+                    }
                     let bytes = unsafe {
                         core::slice::from_raw_parts(
                             image.imageData.cast::<u8>(),
@@ -496,12 +513,17 @@ impl DirectWriteRasterizer {
             else {
                 return ColorClusterOutcome::Unsupported("layer coverage bounds unavailable");
             };
-            let width = (bounds.right - bounds.left).max(0) as u32;
-            let height = (bounds.bottom - bounds.top).max(0) as u32;
+            let width = bounds.right.saturating_sub(bounds.left).max(0) as u32;
+            let height = bounds.bottom.saturating_sub(bounds.top).max(0) as u32;
             if width == 0 || height == 0 {
                 continue;
             }
-            let mut data = vec![0u8; (width * height) as usize];
+            let Some(buf_len) = checked_glyph_buffer_len(width, height, 1) else {
+                return ColorClusterOutcome::Unsupported(
+                    "color layer exceeds maximum glyph raster dimension",
+                );
+            };
+            let mut data = vec![0u8; buf_len];
             if unsafe {
                 analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut data)
             }
@@ -696,10 +718,14 @@ fn with_text_layout<R>(
     use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout};
     use windows::core::HSTRING;
 
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return None;
+    }
+
     struct MeasureCache {
         factory: IDWriteFactory2,
         collection: IDWriteFontCollection,
-        formats: FxHashMap<(String, u16, bool, u32), IDWriteTextFormat>,
+        formats: BoundedLruCache<(String, u16, bool, u32), IDWriteTextFormat>,
     }
 
     static CACHE: OnceLock<Mutex<Option<MeasureCache>>> = OnceLock::new();
@@ -708,7 +734,7 @@ fn with_text_layout<R>(
             shared_dwrite_factory_and_collection().map(|(factory, collection)| MeasureCache {
                 factory,
                 collection,
-                formats: FxHashMap::default(),
+                formats: BoundedLruCache::new(MAX_TEXT_FORMAT_CACHE_ENTRIES),
             });
         Mutex::new(state)
     });
@@ -769,7 +795,7 @@ fn with_text_layout<R>(
         let format = format?;
         cache.formats.insert(key.clone(), format);
     }
-    let format = cache.formats.get(&key)?;
+    let format = cache.formats.get_touch(&key)?;
 
     let units: Vec<u16> = text.encode_utf16().collect();
     let layout: IDWriteTextLayout = unsafe {

@@ -24,7 +24,7 @@
 
 use accesskit::Role;
 use unbound_input::{KeyDisplayDialect, ShortcutDisplaySpec, ShortcutParseError};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, Vec2, clamp_safe};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -772,7 +772,7 @@ impl TooltipDesc {
                 .wrap(&out.label, &style, max_content_w * scale);
             let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
             let line_count = wrapped.lines.len().max(1) as f32;
-            let content_w = (wrapped.width / scale).ceil().clamp(16.0, max_content_w);
+            let content_w = clamp_safe((wrapped.width / scale).ceil(), 16.0, max_content_w);
             let content_h = (wrapped.height / scale).max(line_count * line_h);
             out.size = out.outer_size_for_content(Vec2::new(content_w, content_h));
             return out;
@@ -801,14 +801,14 @@ impl TooltipDesc {
             let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
             let line_count = wrapped.lines.len().max(1) as f32;
             Vec2::new(
-                (wrapped.width / scale).ceil().clamp(16.0, max_content_w),
+                clamp_safe((wrapped.width / scale).ceil(), 16.0, max_content_w),
                 (wrapped.height / scale).max(line_count * line_h),
             )
         } else if !out.label.contains('\n')
             && single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
         {
             Vec2::new(
-                (single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                clamp_safe(single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w, 16.0, max_content_w),
                 TOOLTIP_LINE_HEIGHT.max(hint_h),
             )
         } else {
@@ -820,7 +820,7 @@ impl TooltipDesc {
             let text_w = (wrapped.width / scale).ceil().min(max_content_w);
             let text_h = (wrapped.height / scale).max(line_count * line_h);
             Vec2::new(
-                text_w.max(hint_w).clamp(16.0, max_content_w),
+                clamp_safe(text_w.max(hint_w), 16.0, max_content_w),
                 text_h + TOOLTIP_SHORTCUT_ROW_GAP + hint_h,
             )
         };
@@ -878,7 +878,7 @@ impl TooltipDesc {
             && single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
         {
             Vec2::new(
-                (single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                clamp_safe(single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w, 16.0, max_content_w),
                 TOOLTIP_LINE_HEIGHT.max(hint_h),
             )
         } else {
@@ -890,7 +890,7 @@ impl TooltipDesc {
                 .min(max_content_w);
             let text_h = lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT;
             Vec2::new(
-                widest.max(hint_w).clamp(16.0, max_content_w),
+                clamp_safe(widest.max(hint_w), 16.0, max_content_w),
                 text_h + TOOLTIP_SHORTCUT_ROW_GAP + hint_h,
             )
         };

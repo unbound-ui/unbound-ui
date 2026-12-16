@@ -7,7 +7,7 @@
 //! 3. **[`UiWidget`]** trait，为所有控件描述符与 [`WidgetCatalogId`] 统一实现。
 
 use unbound_input::KeyName;
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, Vec2, clamp_safe_f64};
 use unbound_text::GlyphQuad;
 
 use crate::address_bar::{
@@ -6695,7 +6695,7 @@ impl UiWidget for SchemaFormDesc {
                             ) => {
                                 let ctrl_mid = row.control_rect.center().x;
                                 let delta = if pos.x >= ctrl_mid { *step } else { -*step };
-                                let next = (cur_v + delta).clamp(*min, *max);
+                                let next = clamp_safe_f64(cur_v + delta, *min, *max);
                                 state.set(
                                     field.key.clone(),
                                     crate::schema_form::SchemaValue::Number(next),
