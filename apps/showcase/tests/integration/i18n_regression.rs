@@ -146,6 +146,7 @@ fn all_knob_specs_and_example_headers_translate_to_chinese() {
         "Alt+Enter",
         "Ctrl+K",
         "Ctrl+Shift+P",
+        "D / M / Y",
         "DirectX 12",
         "E",
         "GLSL",
