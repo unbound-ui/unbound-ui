@@ -3608,7 +3608,23 @@ impl SceneCollector {
     }
 
     /// 追加已由 [`SurfaceChrome::resolve`] 应用过圆角上下文的背板模糊请求，避免二次缩放。
+    ///
+    /// 自动应用当前变换作用域偏移/仿射、与当前裁剪栈有效视口区域求交（裁空则跳过提交）、
+    /// 乘算当前作用域不透明度，并在存在激活 `ZBand` 上界守卫时执行钳制。
     fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
+        if let Some(&(_, affine)) = self.transform_stack.last() {
+            request.rect = affine.transform_rect_bounds(&request.rect);
+        }
+        if let Some(entry) = self.clip_stack.last().copied() {
+            request.rect = request.rect.intersect(&entry.bounds);
+        }
+        if request.rect.is_empty() {
+            return;
+        }
+        let active_opacity = self.current_opacity();
+        if active_opacity < 0.9999 {
+            request.opacity = (request.opacity * active_opacity).clamp(0.0, 1.0);
+        }
         if let Some((z_base, band)) = self.active_z_guard {
             request.z = self.clamp_z_for_guard(request.node, z_base, band, request.z);
         }
@@ -4633,10 +4649,7 @@ impl SceneCollector {
                         &mut max_z,
                     );
                 }
-                if let Some(mut backdrop) = resolved.backdrop {
-                    if let Some((_, affine)) = active_transform {
-                        backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
-                    }
+                if let Some(backdrop) = resolved.backdrop {
                     self.push_resolved_backdrop(backdrop);
                 }
             }
@@ -5108,7 +5121,8 @@ impl SceneCollector {
             self.regions.push(hit);
         }
 
-        // 5. 毛玻璃背板同步：自动将 `backdrop.z` 覆写为 `overlay_z`，保证 `backdrop_overlay_split_z` 精准对齐。
+        // 5. 毛玻璃背板同步：遵循 ADR-0060 逃逸祖先裁剪栈，仅应用活跃偏移平移、可选 `overlay.bounds`
+        // 自裁剪求交（裁空则跳过提交）与透明度乘算，并将 `backdrop.z` 覆写为 `overlay_z` 以精准对齐切分点。
         if let Some(mut backdrop) = overlay.backdrop {
             if had_explicit_backdrop {
                 apply_corner_to_backdrop(&mut backdrop, self.corner_context);
@@ -5116,11 +5130,19 @@ impl SceneCollector {
             if has_delta {
                 backdrop.rect = backdrop.rect.translate(delta);
             }
-            if active_opacity < 0.9999 {
-                backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
+            if overlay.clip_to_bounds
+                && overlay.bounds.width() > 0.0
+                && overlay.bounds.height() > 0.0
+            {
+                backdrop.rect = backdrop.rect.intersect(&overlay.bounds);
             }
-            backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
-            self.backdrops.push(backdrop);
+            if !backdrop.rect.is_empty() {
+                if active_opacity < 0.9999 {
+                    backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
+                }
+                backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
+                self.backdrops.push(backdrop);
+            }
         }
 
         // 6. 浮层语义节点与焦点顺序（脱离祖先裁剪）。
@@ -6996,5 +7018,160 @@ mod tests {
         );
         assert_eq!(exempt.rounded_clip_0, finite_0);
         assert_eq!(exempt.rounded_clip_1, finite_1);
+    }
+
+    #[test]
+    fn push_backdrop_applies_transform_clip_intersection_and_opacity() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(50.0, 100.0, 200.0, 150.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [10.0, -20.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.5);
+        collector.push_opacity(0.8);
+
+        let mut req =
+            BackdropRequest::new(101, Rect::new(30.0, 100.0, 180.0, 100.0), 24.0).expect("valid");
+        req.opacity = 0.5;
+        collector.push_backdrop(req);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 平移后为 (40..220, 80..180)，与裁剪区 (50..250, 100..250) 求交得 (50..220, 100..180)。
+        assert_eq!(pushed.rect, Rect::new(50.0, 100.0, 170.0, 80.0));
+        // 原始不透明度 0.5 乘以嵌套累积透明度 (0.5 * 0.8 = 0.4) 得 0.2。
+        assert!((pushed.opacity - 0.2).abs() < 1e-5);
+
+        collector.pop_opacity();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_backdrop_skips_when_clipped_empty_or_touching_edge() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(50.0, 100.0, 200.0, 150.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [0.0, -60.0];
+        collector.push_transform(tf);
+
+        // 平移后 y 为 40..90，与裁剪区 y=100..250 完全分离，应跳过提交。
+        let disjoint =
+            BackdropRequest::new(201, Rect::new(60.0, 100.0, 100.0, 50.0), 20.0).expect("valid");
+        collector.push_backdrop(disjoint);
+
+        // 平移后 y 为 40..100，仅与裁剪区顶边相触（交集高度为 0），应跳过提交。
+        let touching =
+            BackdropRequest::new(202, Rect::new(60.0, 100.0, 100.0, 60.0), 20.0).expect("valid");
+        collector.push_backdrop(touching);
+
+        assert!(collector.backdrops.is_empty());
+
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_surface_chrome_backdrop_avoids_double_transform_and_syncs_clip_opacity() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(100.0, 100.0, 200.0, 120.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [0.0, -12.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.6);
+
+        let mut out = WidgetOutput::default();
+        out.surfaces.push(SurfaceChrome::overlay(
+            Rect::new(100.0, 100.0, 160.0, 100.0),
+            900,
+        ));
+        collector.push(301, out);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 仅平移一次得 (100..260, 88..188)，与裁剪区 (100..300, 100..220) 求交得 (100..260, 100..188)。
+        assert_eq!(pushed.rect, Rect::new(100.0, 100.0, 160.0, 88.0));
+        assert!((pushed.opacity - 0.6).abs() < 1e-5);
+
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_overlay_surface_backdrop_applies_offset_bounds_clip_opacity_and_skips_empty() {
+        let mut collector = SceneCollector::new(1);
+        // 祖先窄裁剪区用于验证 ADR-0060 浮层背板逃逸祖先裁剪，仅受自身 `overlay.bounds` 约束。
+        let tiny_ancestor_clip = Rect::new(0.0, 0.0, 20.0, 20.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(tiny_ancestor_clip.to_min_max_array()),
+            tiny_ancestor_clip,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [15.0, -12.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.25);
+
+        // 1. 部分相交场景：背板超出 `overlay.bounds` 顶边，应用偏移后与平移后的 `overlay.bounds` 求交并乘算透明度。
+        let overlay_bounds = Rect::new(100.0, 100.0, 160.0, 100.0);
+        let oversized_backdrop_rect = Rect::new(100.0, 80.0, 160.0, 100.0);
+        let mut backdrop = BackdropRequest::new(401, oversized_backdrop_rect, 24.0).expect("valid");
+        backdrop.opacity = 0.8;
+        let overlay = OverlaySurface::popover(401, overlay_bounds).with_backdrop(backdrop);
+        let mut host = WidgetOutput::default();
+        host.overlays.push(overlay);
+        collector.push(400, host);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 平移后 overlay.bounds 为 (115..275, 88..188)，backdrop 为 (115..275, 68..168)，求交得 (115..275, 88..168)。
+        assert_eq!(pushed.rect, Rect::new(115.0, 88.0, 160.0, 80.0));
+        // 原始不透明度 0.8 乘以作用域透明度 0.25 得 0.2。
+        assert!((pushed.opacity - 0.2).abs() < 1e-5);
+        assert_eq!(
+            pushed.z,
+            collector
+                .allocated_overlay_z(401)
+                .expect("allocated overlay z")
+        );
+
+        // 2. 裁空边界场景：背板完全落在 `overlay.bounds` 之外且 `clip_to_bounds = true`，应跳过提交。
+        let outside_backdrop =
+            BackdropRequest::new(402, Rect::new(100.0, 20.0, 160.0, 60.0), 24.0).expect("valid");
+        let outside_overlay =
+            OverlaySurface::popover(402, overlay_bounds).with_backdrop(outside_backdrop);
+        let mut host_empty = WidgetOutput::default();
+        host_empty.overlays.push(outside_overlay);
+        collector.push(403, host_empty);
+        assert_eq!(collector.backdrops.len(), 1);
+
+        // 3. 零不透明度边界场景：透明度钳制为 0.0。
+        collector.push_opacity(0.0);
+        let zero_backdrop = BackdropRequest::new(404, overlay_bounds, 24.0).expect("valid");
+        let zero_overlay =
+            OverlaySurface::popover(404, overlay_bounds).with_backdrop(zero_backdrop);
+        let mut host_zero = WidgetOutput::default();
+        host_zero.overlays.push(zero_overlay);
+        collector.push(405, host_zero);
+        assert_eq!(collector.backdrops.len(), 2);
+        assert_eq!(collector.backdrops[1].opacity, 0.0);
+
+        collector.pop_opacity();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
     }
 }
