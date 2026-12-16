@@ -1880,7 +1880,17 @@ fn page_by_name(name: &str) -> Option<showcase::pages::PageId> {
 fn run_gallery(options: GalleryOptions) {
     let hub = DemoSessionHub::new();
 
-    if let Some(slug) = options.demo.as_deref() {
+    let icon_motion_qa_demo = options
+        .demo
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("icon-motion-qa"));
+    let focus_icon_motion = icon_motion_qa_demo
+        || options
+            .section
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("icon-motion"));
+
+    if !icon_motion_qa_demo && let Some(slug) = options.demo.as_deref() {
         let Some(kind) = StandaloneDemoKind::from_slug(slug) else {
             eprintln!(
                 "unknown demo: {slug} (supported: multi-window, workbench, docking, window-chrome)"
@@ -2017,8 +2027,17 @@ fn run_gallery(options: GalleryOptions) {
                 {
                     app.state.text_render = restored;
                 }
-                if let Some(page) = initial_page {
-                    app.state.active_page = page;
+                if icon_motion_qa_demo {
+                    app.navigate_to_icon_motion_section();
+                    app.state.demo.icon_motion.damage_overlay = true;
+                } else if let Some(page) = initial_page {
+                    if page == showcase::pages::PageId::Icons && focus_icon_motion {
+                        app.navigate_to_icon_motion_section();
+                    } else {
+                        app.state.active_page = page;
+                    }
+                } else if focus_icon_motion {
+                    app.navigate_to_icon_motion_section();
                 }
                 app.set_external_diff(true);
                 app.arm_tray_rescue_force_exit(true);

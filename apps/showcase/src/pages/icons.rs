@@ -3,6 +3,12 @@
 
 use std::sync::Arc;
 
+use crate::widgets::{self, ButtonVariant};
+use accesskit::Role;
+use unbound_anim::{
+    CategoryMotionPolicy, IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS,
+    MotionCategory, MotionPolicy, SemanticIconMotion,
+};
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, DuotonePresetCategory,
     FluentColorCategory, FluentColorIcon, FluentIcon, FluentIconCategory, FontIconSource,
@@ -12,7 +18,48 @@ use unbound_icons::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::{AppBarButtonDesc, emit_app_bar_button};
+use unbound_widgets::{AppBarButtonDesc, IconMotionBinding, emit_app_bar_button};
+
+/// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0132）。
+pub const ICON_MOTION_SECTION: usize = 10;
+
+/// Icon Motion 专题区交互部件 ID（供 `ShowcaseShell::click_demo` 与 `icons.rs` 共享）。
+pub const PART_M2_EXPANDER: u16 = 10;
+pub const PART_BENCH_PASSWORD_EYE: u16 = 20;
+pub const PART_BENCH_SORT: u16 = 21;
+pub const PART_BENCH_COPY: u16 = 22;
+pub const PART_BENCH_STAR_BASE: u16 = 23;
+pub const PART_TIER_B_BASE: u16 = 30;
+pub const PART_TIER_A_BASE: u16 = 36;
+pub const PART_TABLE_SORT_BASE: u16 = 40;
+pub const PART_TABLE_PREV: u16 = 45;
+pub const PART_TABLE_NEXT: u16 = 46;
+pub const PART_POLICY_SPEED_BASE: u16 = 50;
+pub const PART_POLICY_REDUCED: u16 = 55;
+pub const PART_POLICY_DECORATIVE: u16 = 56;
+pub const PART_POLICY_MOVEMENT: u16 = 57;
+pub const PART_DAMAGE_TOGGLE: u16 = 60;
+pub const PART_TABLE_ROW_ACTION_BASE: u16 = 100;
+
+/// 根据专题区 4 个旋钮构造实时生效的 `MotionPolicy`（支持 `1.0x / 0.25x / 0.05x` 慢放与分类开关）。
+#[must_use]
+pub fn icon_motion_policy_from_knobs(knobs: &[f32]) -> MotionPolicy {
+    let speed_idx = knobs.first().copied().unwrap_or(0.0).round() as usize;
+    let speed_scale = [1.0_f32, 0.25, 0.05][speed_idx.min(2)];
+    let reduced_motion = knobs.get(1).copied().unwrap_or(0.0) > 0.5;
+    let decorative_on = knobs.get(2).copied().unwrap_or(1.0) > 0.5;
+    let movement_on = knobs.get(3).copied().unwrap_or(1.0) > 0.5;
+    let mut policy = MotionPolicy::new(reduced_motion, speed_scale);
+    policy = policy.with_category(
+        MotionCategory::Decorative,
+        CategoryMotionPolicy::new(decorative_on, speed_scale),
+    );
+    policy = policy.with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(movement_on, speed_scale),
+    );
+    policy
+}
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -239,6 +286,27 @@ canvas.control_output(node, &out);"#,
         DemoKind::Icons { section: 9 },
     )
     .with_height(740.0),
+    // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A/B/C 梯队墙、50 行防扫过压测与 F12 脏区）
+    ExampleDef::new(
+        "11. Icon Motion (M0-M4 Restraint, Tier A/B/C Rigs & 50-Row Stress)",
+        "End-to-end showcase of ADR-0132 icon micro-interactions: M0-M4 restraint matrix, Tier A/B/C rendering wall with 8 core built-in rigs (1.0x / 0.25x / 0.05x slow-motion), 50-row virtual table anti-sweep stress test (active hover cap <= 4), live reduced_motion / Decorative / Movement switches, and F12 GPU Damage overlay.",
+        &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
+        r#"let binding = IconMotionBinding::new(
+    0,
+    IconMotionSlot::new(IconMotionTier::M3),
+    SemanticIconMotion::SemanticRig.default_spec(),
+);
+canvas.icon_with_motion(node, rect, &IconSource::fluent(FluentIcon::Bell), opts, binding);"#,
+        "5 interactive comparison panels covering M0-M4 restraint, Tier A/B/C 8 core rigs with slow-motion, 50-row virtual table concurrency cap <= 4, accessibility policy switches, and F12 GPU Damage overlay.",
+        &[
+            KnobSpec::segmented("Speed", &["1.0x", "0.25x", "0.05x"], 0),
+            KnobSpec::toggle("Reduced Motion", false),
+            KnobSpec::toggle("Decorative", true),
+            KnobSpec::toggle("Movement", true),
+        ],
+        DemoKind::Icons { section: 10 },
+    )
+    .with_height(1060.0),
 ];
 
 const SVG_DEMO_MONO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>"#;
@@ -301,7 +369,8 @@ pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
         6 => draw_section_system(ctx),
         7 => draw_section_animated(ctx),
         8 => draw_section_fluent_color(ctx),
-        _ => draw_section_duotone_catalog(ctx),
+        9 => draw_section_duotone_catalog(ctx),
+        _ => draw_section_icon_motion(ctx),
     }
 }
 
@@ -1292,6 +1361,1166 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
+fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
+    let pal = ctx.canvas.palette;
+    let rect = ctx.rect;
+    let st = ctx.state.demo.icon_motion.clone();
+    let speed_idx = ctx.knob(0).round() as usize;
+    let speed_label = ["1.0x", "0.25x", "0.05x"][speed_idx.min(2)];
+    let reduced_motion = ctx.knob(1) > 0.5;
+    let decorative_on = ctx.knob(2) > 0.5;
+    let movement_on = ctx.knob(3) > 0.5;
+
+    let mut y = rect.origin.y + 8.0;
+    let x = rect.origin.x + 8.0;
+    let w = (rect.size.x - 16.0).max(200.0);
+
+    // -----------------------------------------------------------------------
+    // 1. M0–M4 五级克制并排对照条（含实体图标与禁用态零动效对照）
+    // -----------------------------------------------------------------------
+    let p1 = Rect::new(x, y, w, 134.0);
+    ctx.canvas
+        .rect(p1, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "1. M0-M4 Restraint Matrix (hover or click tiles — entity & disabled stay strictly M0)",
+            "1. M0–M4 五级克制并排对照条（悬停或点击体验；实体图标与禁用态严格 M0 零动效）",
+        ),
+        Rect::new(
+            p1.origin.x + 12.0,
+            p1.origin.y + 8.0,
+            p1.size.x - 24.0,
+            18.0,
+        ),
+        12.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let m_gap = 8.0;
+    let m_w = ((p1.size.x - 24.0 - m_gap * 4.0) / 5.0).max(60.0);
+    let m_y = p1.origin.y + 32.0;
+    let m_h = 90.0;
+
+    type TierTileSpec<'a> = (
+        &'a str,
+        &'a str,
+        FluentIcon,
+        u16,
+        Option<IconMotionBinding>,
+        bool,
+    );
+    let m_specs: [TierTileSpec<'_>; 5] = [
+        (
+            "M0 Silent",
+            "Entity / Disabled (0dp)",
+            FluentIcon::Folder,
+            1,
+            None,
+            true,
+        ),
+        (
+            "M1 Subtle",
+            "Dense Row (40ms, <=1dp)",
+            FluentIcon::Close,
+            2,
+            Some(IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M1),
+                SemanticIconMotion::SubtlePress.default_spec(),
+            )),
+            false,
+        ),
+        (
+            "M2 Standard",
+            "Expander (click 180deg)",
+            FluentIcon::ChevronDown,
+            PART_M2_EXPANDER,
+            Some(
+                IconMotionBinding::new(
+                    0,
+                    IconMotionSlot::new(IconMotionTier::M2),
+                    SemanticIconMotion::ExpandRotate.default_spec(),
+                )
+                .with_state_target(if st.expander_open { 1.0 } else { 0.0 }),
+            ),
+            false,
+        ),
+        (
+            "M3 Semantic Rig",
+            "Bell Tier B (<=8% pop)",
+            FluentIcon::Bell,
+            4,
+            Some(IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M3),
+                SemanticIconMotion::SemanticRig.default_spec(),
+            )),
+            false,
+        ),
+        (
+            "M4 Active Loop",
+            "Loading Only (no hover)",
+            FluentIcon::Refresh,
+            5,
+            Some(IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M4),
+                SemanticIconMotion::ActiveSpin.default_spec(),
+            )),
+            false,
+        ),
+    ];
+
+    for (idx, (title, sub, icon, part, binding, is_disabled_demo)) in m_specs.iter().enumerate() {
+        let tile = Rect::new(
+            p1.origin.x + 12.0 + idx as f32 * (m_w + m_gap),
+            m_y,
+            m_w,
+            m_h,
+        );
+        let node = ctx.control(
+            *part,
+            tile,
+            Role::Button,
+            title,
+            idx == 2 && st.expander_open,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        let bg = if hovered && !is_disabled_demo {
+            pal.primary_soft
+        } else {
+            pal.card_bg
+        };
+        ctx.canvas.rect(tile, 6.0, bg, pal.card_border, 1.0, 0.0);
+
+        let icon_r = Rect::new(
+            tile.origin.x + (tile.size.x - 24.0) * 0.5,
+            tile.origin.y + 12.0,
+            24.0,
+            24.0,
+        );
+        let source = if idx == 4 {
+            IconSource::animated(AnimatedIconPreset::RefreshSpin, 0.0)
+        } else {
+            IconSource::fluent(*icon)
+        };
+        let opts = IconRenderOptions::new(if *is_disabled_demo {
+            Token::TEXT_DISABLED
+        } else if idx >= 3 {
+            Token::ACCENT
+        } else {
+            Token::TEXT_PRIMARY
+        })
+        .with_size(22.0)
+        .with_disabled(*is_disabled_demo)
+        .with_reduced_motion(reduced_motion);
+
+        if let Some(bind) = binding {
+            ctx.canvas
+                .icon_with_motion(node, icon_r, &source, opts, *bind);
+            if st.damage_overlay && hovered {
+                ctx.canvas.stroke(icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+            }
+        } else {
+            ctx.canvas.icon(icon_r, &source, opts);
+        }
+
+        ctx.canvas.text(
+            title,
+            Rect::new(
+                tile.origin.x + 6.0,
+                tile.origin.y + 42.0,
+                tile.size.x - 12.0,
+                16.0,
+            ),
+            11.0,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            sub,
+            Rect::new(
+                tile.origin.x + 4.0,
+                tile.origin.y + 62.0,
+                tile.size.x - 8.0,
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    y += p1.size.y + 10.0;
+
+    // -----------------------------------------------------------------------
+    // 2. Tier A / Tier B / Tier C 渲染梯队墙（8 个核心专属 Rig + 双标杆 + 慢放）
+    // -----------------------------------------------------------------------
+    let p2 = Rect::new(x, y, w, 250.0);
+    ctx.canvas
+        .rect(p2, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        &format!(
+            "{}  [Speed: {speed_label}]",
+            ctx.state.locale.pick(
+                "2. Tier A / B / C Rendering Wall — 8 Core Rigs, Benchmarks & Tier A Fallback",
+                "2. Tier A / B / C 渲染梯队墙 — 首批 8 个核心专属 Rig、标杆控件与 Tier A 降级对照",
+            )
+        ),
+        Rect::new(
+            p2.origin.x + 12.0,
+            p2.origin.y + 8.0,
+            p2.size.x - 24.0,
+            18.0,
+        ),
+        12.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // Row 2A: Tier B (5 multi-part rigid rigs, 0 re-rasterization)
+    ctx.canvas.text(
+        "Tier B (5 Rigid Layered Rigs · 0 Re-rasterization · 0 GLSL):",
+        Rect::new(
+            p2.origin.x + 12.0,
+            p2.origin.y + 30.0,
+            p2.size.x - 24.0,
+            16.0,
+        ),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let tb_icons: [(&str, FluentIcon, u16, bool); 5] = [
+        ("Sort (click)", FluentIcon::Sort, PART_BENCH_SORT, true),
+        ("Bell", FluentIcon::Bell, PART_TIER_B_BASE, false),
+        ("Delete", FluentIcon::Delete, PART_TIER_B_BASE + 1, false),
+        ("Search", FluentIcon::Search, PART_TIER_B_BASE + 2, false),
+        (
+            "Settings",
+            FluentIcon::Settings,
+            PART_TIER_B_BASE + 3,
+            false,
+        ),
+    ];
+    let tb_w = ((p2.size.x - 24.0 - 32.0) / 5.0).max(70.0);
+    for (idx, (label, icon, part, is_sort)) in tb_icons.iter().enumerate() {
+        let cell = Rect::new(
+            p2.origin.x + 12.0 + idx as f32 * (tb_w + 8.0),
+            p2.origin.y + 50.0,
+            tb_w,
+            66.0,
+        );
+        let node = ctx.control(
+            *part,
+            cell,
+            Role::Button,
+            label,
+            *is_sort && st.sort_dir != 0,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        ctx.canvas.rect(
+            cell,
+            6.0,
+            if hovered {
+                pal.primary_soft
+            } else {
+                pal.card_bg
+            },
+            pal.card_border,
+            1.0,
+            0.0,
+        );
+        let icon_r = Rect::new(
+            cell.origin.x + (cell.size.x - 22.0) * 0.5,
+            cell.origin.y + 8.0,
+            22.0,
+            22.0,
+        );
+        let binding = if *is_sort {
+            IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M3),
+                SemanticIconMotion::SortArrows.default_spec(),
+            )
+            .with_state_target(match st.sort_dir {
+                1 => 0.0,
+                2 => 1.0,
+                _ => 0.5,
+            })
+        } else {
+            IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M3),
+                SemanticIconMotion::SemanticRig.default_spec(),
+            )
+        };
+        ctx.canvas.icon_with_motion(
+            node,
+            icon_r,
+            &IconSource::fluent(*icon),
+            IconRenderOptions::new(if *is_sort && st.sort_dir != 0 {
+                Token::ACCENT
+            } else {
+                Token::TEXT_PRIMARY
+            })
+            .with_size(20.0)
+            .with_reduced_motion(reduced_motion),
+            binding,
+        );
+        if st.damage_overlay && hovered {
+            ctx.canvas.stroke(icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+        }
+        let sub_text = if *is_sort {
+            match st.sort_dir {
+                1 => "Sort: Asc",
+                2 => "Sort: Desc",
+                _ => "Sort: None",
+            }
+        } else {
+            *label
+        };
+        ctx.canvas.text(
+            sub_text,
+            Rect::new(
+                cell.origin.x + 4.0,
+                cell.origin.y + 38.0,
+                cell.size.x - 8.0,
+                18.0,
+            ),
+            10.5,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // Row 2B: Tier C (3 Analytic Vector Rigs: PasswordBox Eye, Copy->Check, Rating Star) + Tier A Fallback
+    ctx.canvas.text(
+        "Tier C (3 Analytic Vector Morphs · Stable Shape) & Tier A (Whole-Icon Affine Fallback):",
+        Rect::new(
+            p2.origin.x + 12.0,
+            p2.origin.y + 126.0,
+            p2.size.x - 24.0,
+            16.0,
+        ),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let tc_w = ((p2.size.x - 24.0 - 24.0) / 4.0).max(90.0);
+    let tc_y = p2.origin.y + 146.0;
+    let tc_h = 90.0;
+
+    // 2B-1: PasswordBox Eye/EyeOff benchmark
+    {
+        let card = Rect::new(p2.origin.x + 12.0, tc_y, tc_w, tc_h);
+        ctx.canvas
+            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        ctx.canvas.text(
+            "PasswordBox (Tier C)",
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 6.0,
+                card.size.x - 16.0,
+                16.0,
+            ),
+            10.5,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let box_r = Rect::new(
+            card.origin.x + 8.0,
+            card.origin.y + 28.0,
+            card.size.x - 16.0,
+            32.0,
+        );
+        ctx.canvas
+            .rect(box_r, 4.0, pal.surface, pal.card_border, 1.0, 0.0);
+        ctx.canvas.text(
+            if st.password_revealed {
+                "Unbound!26"
+            } else {
+                "••••••••••"
+            },
+            Rect::new(
+                box_r.origin.x + 8.0,
+                box_r.origin.y,
+                box_r.size.x - 38.0,
+                box_r.size.y,
+            ),
+            11.0,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let eye_btn = Rect::new(box_r.max().x - 28.0, box_r.origin.y + 3.0, 26.0, 26.0);
+        let eye_node = ctx.control(
+            PART_BENCH_PASSWORD_EYE,
+            eye_btn,
+            Role::Button,
+            "Toggle Password Reveal",
+            st.password_revealed,
+        );
+        let eye_hovered = ctx.canvas.hovered(eye_node);
+        if eye_hovered {
+            ctx.canvas
+                .rect(eye_btn, 4.0, pal.primary_soft, pal.border, 0.0, 0.0);
+        }
+        let eye_icon_r = Rect::new(eye_btn.origin.x + 3.0, eye_btn.origin.y + 3.0, 20.0, 20.0);
+        let eye_binding = IconMotionBinding::new(
+            0,
+            IconMotionSlot::new(IconMotionTier::M3),
+            SemanticIconMotion::EyeBlink.default_spec(),
+        )
+        .with_state_target(if st.password_revealed { 1.0 } else { 0.0 });
+        ctx.canvas.icon_with_motion(
+            eye_node,
+            eye_icon_r,
+            &IconSource::fluent(if st.password_revealed {
+                FluentIcon::EyeOff
+            } else {
+                FluentIcon::Eye
+            }),
+            IconRenderOptions::new(Token::TEXT_PRIMARY)
+                .with_size(18.0)
+                .with_reduced_motion(reduced_motion),
+            eye_binding,
+        );
+        if st.damage_overlay && eye_hovered {
+            ctx.canvas
+                .stroke(eye_icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+        }
+        ctx.canvas.text(
+            "Hover eye: blink · Click: slash",
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 66.0,
+                card.size.x - 16.0,
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+    }
+
+    // 2B-2: CopyButton Copy -> Check benchmark
+    {
+        let card = Rect::new(p2.origin.x + 12.0 + (tc_w + 8.0), tc_y, tc_w, tc_h);
+        let node = ctx.control(
+            PART_BENCH_COPY,
+            card,
+            Role::Button,
+            "CopyButton Benchmark",
+            st.copied,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        ctx.canvas.rect(
+            card,
+            6.0,
+            if hovered {
+                pal.primary_soft
+            } else {
+                pal.card_bg
+            },
+            pal.card_border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.text(
+            "Copy -> Check (Tier C)",
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 6.0,
+                card.size.x - 16.0,
+                16.0,
+            ),
+            10.5,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let icon_r = Rect::new(
+            card.origin.x + (card.size.x - 24.0) * 0.5,
+            card.origin.y + 30.0,
+            24.0,
+            24.0,
+        );
+        let copy_binding = IconMotionBinding::new(
+            0,
+            IconMotionSlot::new(IconMotionTier::M3),
+            SemanticIconMotion::CopyCheck.default_spec(),
+        )
+        .with_state_target(if st.copied { 1.0 } else { 0.0 });
+        ctx.canvas.icon_with_motion(
+            node,
+            icon_r,
+            &IconSource::fluent(if st.copied {
+                FluentIcon::Check
+            } else {
+                FluentIcon::Copy
+            }),
+            IconRenderOptions::new(if st.copied {
+                Token::SUCCESS
+            } else {
+                Token::TEXT_PRIMARY
+            })
+            .with_size(20.0)
+            .with_reduced_motion(reduced_motion),
+            copy_binding,
+        );
+        ctx.canvas.text(
+            if st.copied {
+                "Copied! (click reset)"
+            } else {
+                "Click to morph Check"
+            },
+            Rect::new(
+                card.origin.x + 6.0,
+                card.origin.y + 64.0,
+                card.size.x - 12.0,
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // 2B-3: Rating Star benchmark
+    {
+        let card = Rect::new(p2.origin.x + 12.0 + 2.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
+        ctx.canvas
+            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        ctx.canvas.text(
+            &format!("Rating Star ({}/5 · Tier C)", st.rating_stars),
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 6.0,
+                card.size.x - 16.0,
+                16.0,
+            ),
+            10.5,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let star_gap = 4.0;
+        let star_sz = 22.0;
+        let total_star_w = 5.0 * star_sz + 4.0 * star_gap;
+        let sx0 = card.origin.x + (card.size.x - total_star_w) * 0.5;
+        for s_idx in 0..5_u16 {
+            let sr = Rect::new(
+                sx0 + s_idx as f32 * (star_sz + star_gap),
+                card.origin.y + 32.0,
+                star_sz,
+                star_sz,
+            );
+            let filled = (s_idx as u8) < st.rating_stars;
+            let snode = ctx.control(
+                PART_BENCH_STAR_BASE + s_idx,
+                sr,
+                Role::Button,
+                "Rating Star",
+                filled,
+            );
+            let bind = IconMotionBinding::new(
+                s_idx,
+                IconMotionSlot::new(IconMotionTier::M3),
+                SemanticIconMotion::SemanticRig.default_spec(),
+            );
+            ctx.canvas.icon_with_motion(
+                snode,
+                sr,
+                &IconSource::Fluent {
+                    icon: FluentIcon::Star,
+                    variant: if filled {
+                        IconVariant::Filled
+                    } else {
+                        IconVariant::Regular
+                    },
+                },
+                IconRenderOptions::new(if filled {
+                    Token::WARNING
+                } else {
+                    Token::TEXT_SECONDARY
+                })
+                .with_size(18.0)
+                .with_reduced_motion(reduced_motion),
+                bind,
+            );
+        }
+        ctx.canvas.text(
+            "Elastic pop <= 8% overshoot",
+            Rect::new(
+                card.origin.x + 6.0,
+                card.origin.y + 64.0,
+                card.size.x - 12.0,
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // 2B-4: Tier A automatic fallback
+    {
+        let card = Rect::new(p2.origin.x + 12.0 + 3.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
+        ctx.canvas
+            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        ctx.canvas.text(
+            "Tier A Fallback (M2)",
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 6.0,
+                card.size.x - 16.0,
+                16.0,
+            ),
+            10.5,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        for (i, (ico, lbl)) in [(FluentIcon::Pin, "Pin"), (FluentIcon::Refresh, "Refresh")]
+            .iter()
+            .enumerate()
+        {
+            let half_w = (card.size.x - 24.0) * 0.5;
+            let btn = Rect::new(
+                card.origin.x + 8.0 + i as f32 * (half_w + 8.0),
+                card.origin.y + 28.0,
+                half_w,
+                34.0,
+            );
+            let node = ctx.control(PART_TIER_A_BASE + i as u16, btn, Role::Button, lbl, false);
+            let hov = ctx.canvas.hovered(node);
+            ctx.canvas.rect(
+                btn,
+                4.0,
+                if hov { pal.primary_soft } else { pal.surface },
+                pal.card_border,
+                1.0,
+                0.0,
+            );
+            let ir = Rect::new(
+                btn.origin.x + (btn.size.x - 20.0) * 0.5,
+                btn.origin.y + 7.0,
+                20.0,
+                20.0,
+            );
+            ctx.canvas.icon_with_motion(
+                node,
+                ir,
+                &IconSource::fluent(*ico),
+                IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_size(18.0)
+                    .with_reduced_motion(reduced_motion),
+                IconMotionBinding::new(
+                    0,
+                    IconMotionSlot::new(IconMotionTier::M2),
+                    SemanticIconMotion::ButtonLift.default_spec(),
+                ),
+            );
+        }
+        ctx.canvas.text(
+            "Auto whole-icon GpuTransform",
+            Rect::new(
+                card.origin.x + 6.0,
+                card.origin.y + 66.0,
+                card.size.x - 12.0,
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    y += p2.size.y + 10.0;
+
+    // -----------------------------------------------------------------------
+    // 3. 高密度 50 行虚拟列表/表格防扫过压测区（M0 前置 + M1 行尾 + M3 列头 + 并发 <= 4）
+    // -----------------------------------------------------------------------
+    let p3 = Rect::new(x, y, w, 396.0);
+    ctx.canvas
+        .rect(p3, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "3. 50-Row Virtual Table Anti-Sweep Stress Test (Leading M0 + Trailing M1 40ms + Header M3)",
+            "3. 高密度 50 行虚拟表格防扫过压测区（行前置 M0 + 行尾 M1 40ms 防抖 + 列头 M3 排序）",
+        ),
+        Rect::new(p3.origin.x + 12.0, p3.origin.y + 8.0, p3.size.x - 240.0, 18.0),
+        12.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // Live concurrency telemetry badge (verifying <= MAX_CONCURRENT_HOVER_ICONS)
+    let badge_ok = st.active_hover_count <= MAX_CONCURRENT_HOVER_ICONS;
+    let badge_r = Rect::new(p3.max().x - 230.0, p3.origin.y + 6.0, 218.0, 22.0);
+    ctx.canvas.rect(
+        badge_r,
+        4.0,
+        if badge_ok {
+            pal.primary_soft
+        } else {
+            pal.danger
+        },
+        pal.card_border,
+        1.0,
+        0.0,
+    );
+    ctx.canvas.text(
+        &format!(
+            "Active Hover: {} / {} (Cap <= {})",
+            st.active_hover_count, MAX_CONCURRENT_HOVER_ICONS, MAX_CONCURRENT_HOVER_ICONS
+        ),
+        badge_r,
+        10.5,
+        pal.text,
+        AlignX::Center,
+        AlignY::Center,
+    );
+
+    // Sortable Column Header Bar (M3 Sort dual arrows)
+    let hdr_r = Rect::new(
+        p3.origin.x + 12.0,
+        p3.origin.y + 34.0,
+        p3.size.x - 24.0,
+        28.0,
+    );
+    ctx.canvas
+        .rect(hdr_r, 4.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+    let cols = [
+        ("Name (M3 Sort)", 0.48_f32),
+        ("Category", 0.24),
+        ("Updated", 0.16),
+    ];
+    let mut cx = hdr_r.origin.x;
+    for (col_idx, (col_name, frac)) in cols.iter().enumerate() {
+        let cw = hdr_r.size.x * *frac;
+        let cr = Rect::new(cx, hdr_r.origin.y, cw, hdr_r.size.y);
+        let is_sorted = st.sort_col == col_idx && st.sort_dir != 0;
+        let cnode = ctx.control(
+            PART_TABLE_SORT_BASE + col_idx as u16,
+            cr,
+            Role::Button,
+            col_name,
+            is_sorted,
+        );
+        let chov = ctx.canvas.hovered(cnode);
+        if chov {
+            ctx.canvas
+                .rect(cr, 4.0, pal.primary_soft, pal.border, 0.0, 0.0);
+        }
+        ctx.canvas.text(
+            col_name,
+            Rect::new(cr.origin.x + 8.0, cr.origin.y, cr.size.x - 32.0, cr.size.y),
+            11.0,
+            if is_sorted { pal.primary } else { pal.text },
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let sort_icon_r = Rect::new(cr.max().x - 22.0, cr.origin.y + 5.0, 18.0, 18.0);
+        let sort_binding = IconMotionBinding::new(
+            col_idx as u16,
+            IconMotionSlot::new(IconMotionTier::M3),
+            SemanticIconMotion::SortArrows.default_spec(),
+        )
+        .with_state_target(if is_sorted && st.sort_dir == 2 {
+            1.0
+        } else {
+            0.0
+        });
+        ctx.canvas.icon_with_motion(
+            cnode,
+            sort_icon_r,
+            &IconSource::fluent(FluentIcon::Sort),
+            IconRenderOptions::new(if is_sorted {
+                Token::ACCENT
+            } else {
+                Token::TEXT_SECONDARY
+            })
+            .with_size(16.0)
+            .with_opacity(if is_sorted || chov { 1.0 } else { 0.35 })
+            .with_reduced_motion(reduced_motion),
+            sort_binding,
+        );
+        cx += cw;
+    }
+    ctx.canvas.text(
+        "M1 Act",
+        Rect::new(
+            cx,
+            hdr_r.origin.y,
+            (hdr_r.max().x - cx).max(40.0),
+            hdr_r.size.y,
+        ),
+        10.5,
+        pal.text_muted,
+        AlignX::Center,
+        AlignY::Center,
+    );
+
+    // 50 Virtual Rows (10 visible at a time, offset 0..=40)
+    let visible_rows = 10_usize;
+    let total_rows = 50_usize;
+    let offset = st.table_offset.min(total_rows - visible_rows);
+    let row_h = 28.0;
+    let file_icons = [
+        FluentIcon::Folder,
+        FluentIcon::FileCode,
+        FluentIcon::FileText,
+        FluentIcon::Documents,
+        FluentIcon::Image,
+    ];
+    let categories = ["Workspace", "Rust Source", "ADR Doc", "Shader", "Asset"];
+
+    for vis in 0..visible_rows {
+        let row_idx = offset + vis;
+        let rr = Rect::new(
+            p3.origin.x + 12.0,
+            hdr_r.max().y + 4.0 + vis as f32 * row_h,
+            p3.size.x - 24.0,
+            row_h - 2.0,
+        );
+        ctx.canvas.rect(
+            rr,
+            4.0,
+            if vis % 2 == 0 {
+                pal.card_bg
+            } else {
+                pal.surface
+            },
+            pal.border,
+            0.0,
+            0.0,
+        );
+        // Leading entity icon: M0 HARD-LOCKED (no motion binding!)
+        let lead_r = Rect::new(rr.origin.x + 8.0, rr.origin.y + 4.0, 18.0, 18.0);
+        ctx.canvas.icon(
+            lead_r,
+            &IconSource::fluent(file_icons[row_idx % file_icons.len()]),
+            IconRenderOptions::new(Token::TEXT_SECONDARY).with_size(16.0),
+        );
+        ctx.canvas.text(
+            &format!("row_{:02}_asset_item.rs  [M0 leading]", row_idx + 1),
+            Rect::new(rr.origin.x + 32.0, rr.origin.y, rr.size.x * 0.44, rr.size.y),
+            11.0,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            categories[row_idx % categories.len()],
+            Rect::new(
+                rr.origin.x + rr.size.x * 0.48,
+                rr.origin.y,
+                rr.size.x * 0.22,
+                rr.size.y,
+            ),
+            10.5,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            &format!("{:02}:15", (row_idx % 24)),
+            Rect::new(
+                rr.origin.x + rr.size.x * 0.72,
+                rr.origin.y,
+                rr.size.x * 0.14,
+                rr.size.y,
+            ),
+            10.5,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+
+        // Trailing action button: M1 HARD-CAPPED + EnterDelayToken::Intent (40ms)
+        let act_r = Rect::new(rr.max().x - 32.0, rr.origin.y + 2.0, 24.0, 22.0);
+        let act_node = ctx.control(
+            PART_TABLE_ROW_ACTION_BASE + row_idx as u16,
+            act_r,
+            Role::Button,
+            "Row Action M1",
+            false,
+        );
+        let act_hov = ctx.canvas.hovered(act_node);
+        if act_hov {
+            ctx.canvas
+                .rect(act_r, 4.0, pal.primary_soft, pal.border, 0.0, 0.0);
+        }
+        let act_icon_r = Rect::new(act_r.origin.x + 4.0, act_r.origin.y + 3.0, 16.0, 16.0);
+        let m1_binding = IconMotionBinding::new(
+            0,
+            IconMotionSlot::new(IconMotionTier::M1),
+            SemanticIconMotion::SubtlePress.default_spec(),
+        );
+        ctx.canvas.icon_with_motion(
+            act_node,
+            act_icon_r,
+            &IconSource::fluent(FluentIcon::Pin),
+            IconRenderOptions::new(if act_hov {
+                Token::ACCENT
+            } else {
+                Token::TEXT_SECONDARY
+            })
+            .with_size(14.0)
+            .with_reduced_motion(reduced_motion),
+            m1_binding,
+        );
+        if st.damage_overlay && act_hov {
+            ctx.canvas
+                .stroke(act_icon_r.inflate(2.0), 3.0, pal.danger, 1.5);
+        }
+    }
+
+    // Window pagination footer for the 50 virtual rows
+    let foot_y = p3.max().y - 34.0;
+    ctx.canvas.text(
+        &format!(
+            "Showing rows {}-{} of 50 (M0 leading icons never animate; sweep M1 trailing buttons vertically to verify <= 4 LRU cap)",
+            offset + 1,
+            offset + visible_rows
+        ),
+        Rect::new(p3.origin.x + 12.0, foot_y, p3.size.x - 190.0, 26.0),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_TABLE_PREV),
+        Rect::new(p3.max().x - 168.0, foot_y, 74.0, 26.0),
+        "Prev 10",
+        ButtonVariant::Secondary,
+        offset > 0,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_TABLE_NEXT),
+        Rect::new(p3.max().x - 86.0, foot_y, 74.0, 26.0),
+        "Next 10",
+        ButtonVariant::Secondary,
+        offset + visible_rows < total_rows,
+    );
+
+    y += p3.size.y + 10.0;
+
+    // -----------------------------------------------------------------------
+    // 4. reduced_motion & Decorative / Movement 分类开关即时切换条
+    // -----------------------------------------------------------------------
+    let p4 = Rect::new(x, y, w, 108.0);
+    ctx.canvas
+        .rect(p4, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "4. Accessibility & MotionPolicy Live Switches (synced with card knobs & ADR-0123)",
+            "4. 无障碍 reduced_motion 与 Decorative / Movement 分类开关即时切换条",
+        ),
+        Rect::new(
+            p4.origin.x + 12.0,
+            p4.origin.y + 8.0,
+            p4.size.x - 24.0,
+            18.0,
+        ),
+        12.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let strip_y = p4.origin.y + 34.0;
+    let mut bx = p4.origin.x + 12.0;
+    for (i, sp_lbl) in ["1.0x", "0.25x", "0.05x"].iter().enumerate() {
+        let br = Rect::new(bx, strip_y, 64.0, 28.0);
+        widgets::button(
+            ctx.canvas,
+            ctx.part(PART_POLICY_SPEED_BASE + i as u16),
+            br,
+            sp_lbl,
+            if speed_idx == i {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            true,
+        );
+        bx += 70.0;
+    }
+    bx += 8.0;
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_POLICY_REDUCED),
+        Rect::new(bx, strip_y, 146.0, 28.0),
+        if reduced_motion {
+            "Reduced Motion: ON"
+        } else {
+            "Reduced Motion: OFF"
+        },
+        if reduced_motion {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        },
+        true,
+    );
+    bx += 154.0;
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_POLICY_DECORATIVE),
+        Rect::new(bx, strip_y, 134.0, 28.0),
+        if decorative_on {
+            "Decorative: ON"
+        } else {
+            "Decorative: OFF"
+        },
+        if decorative_on {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        },
+        true,
+    );
+    bx += 142.0;
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_POLICY_MOVEMENT),
+        Rect::new(bx, strip_y, 130.0, 28.0),
+        if movement_on {
+            "Movement: ON"
+        } else {
+            "Movement: OFF"
+        },
+        if movement_on {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        },
+        true,
+    );
+
+    let policy_summary = if reduced_motion {
+        "Effective: Reduced Motion ON — all hover OneShot/Dwell silent, StateMorph snaps immediately to final state."
+    } else if !decorative_on && !movement_on {
+        "Effective: Both Decorative & Movement OFF — all icon micro-interactions snap to 0-FPS static state."
+    } else if !decorative_on {
+        "Effective: Decorative OFF (hover silent), Movement ON (Expand/Sort/Copy StateMorph active)."
+    } else if !movement_on {
+        "Effective: Decorative ON (hover micro-motion active), Movement OFF (StateMorph snaps immediately)."
+    } else {
+        "Effective: Full ADR-0132 motion active (Decorative hover + Movement StateMorph) at selected playback speed."
+    };
+    ctx.canvas.text(
+        policy_summary,
+        Rect::new(
+            p4.origin.x + 12.0,
+            p4.origin.y + 72.0,
+            p4.size.x - 24.0,
+            22.0,
+        ),
+        11.0,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    y += p4.size.y + 10.0;
+
+    // -----------------------------------------------------------------------
+    // 5. F12 GPU Damage 脏区可视化开关与 0-FPS 休眠核验
+    // -----------------------------------------------------------------------
+    let p5 = Rect::new(x, y, w, 108.0);
+    ctx.canvas
+        .rect(p5, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "5. F12 GPU Damage Overlay & 0-FPS Sleep Verification",
+            "5. F12 GPU Damage 脏区可视化开关与 0-FPS 休眠核验",
+        ),
+        Rect::new(
+            p5.origin.x + 12.0,
+            p5.origin.y + 8.0,
+            p5.size.x - 24.0,
+            18.0,
+        ),
+        12.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(PART_DAMAGE_TOGGLE),
+        Rect::new(p5.origin.x + 12.0, p5.origin.y + 34.0, 260.0, 30.0),
+        if st.damage_overlay {
+            "F12 GPU Damage Overlay: ON (click toggle)"
+        } else {
+            "Enable F12 GPU Damage Overlay"
+        },
+        if st.damage_overlay {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        },
+        true,
+    );
+    let sleep_status = if st.has_continuous {
+        format!(
+            "Runtime: ANIMATING (local ~24x24px dual-transform damage) · Tracked slots: {}",
+            st.tracked_slot_count
+        )
+    } else {
+        format!(
+            "Runtime: 0-FPS SLEEP (all settled slots at transform_idx == 0) · Tracked slots: {}",
+            st.tracked_slot_count
+        )
+    };
+    ctx.canvas.text(
+        &sleep_status,
+        Rect::new(
+            p5.origin.x + 286.0,
+            p5.origin.y + 34.0,
+            (p5.size.x - 298.0).max(120.0),
+            30.0,
+        ),
+        11.0,
+        if st.has_continuous {
+            pal.primary
+        } else {
+            pal.text
+        },
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        "Press F12 (or click the button above) to open UI DevTools Frame / Damage view and verify ~24x24px local damage rects & 0-FPS convergence.",
+        Rect::new(p5.origin.x + 12.0, p5.origin.y + 74.0, p5.size.x - 24.0, 22.0),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1408,5 +2637,28 @@ mod tests {
         let (_scene_hc_disabled, _images_hc, glyphs_hc_disabled) =
             render_icons_section(9, &[0.0, 0.0, 1.0, 1.0], false);
         assert!(glyphs_hc_disabled >= 46);
+    }
+
+    #[test]
+    fn icon_motion_section_renders_all_five_panels_and_respects_policy_knobs() {
+        let policy_slow = icon_motion_policy_from_knobs(&[2.0, 0.0, 1.0, 1.0]);
+        assert!((policy_slow.clamped_speed_scale() - 0.05).abs() < 1e-6);
+        assert!(!policy_slow.reduced_motion);
+
+        let policy_reduced = icon_motion_policy_from_knobs(&[1.0, 1.0, 0.0, 1.0]);
+        assert!(policy_reduced.reduced_motion);
+        assert!(!policy_reduced.category(MotionCategory::Decorative).enabled);
+        assert!(policy_reduced.category(MotionCategory::Movement).enabled);
+
+        let (scene, _images, glyphs) =
+            render_icons_section(ICON_MOTION_SECTION as u8, &[0.0, 0.0, 1.0, 1.0], false);
+        assert!(
+            !scene.primitives.is_empty(),
+            "Icon Motion showcase section must emit primitives for all 5 interactive panels"
+        );
+        assert!(
+            glyphs >= 15,
+            "Icon Motion showcase section should emit icons across M0-M4, Tier A/B/C wall, and 50-row table"
+        );
     }
 }

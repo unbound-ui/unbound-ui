@@ -136,3 +136,21 @@ media = "webp"
 viewport = "1920x1080"
 overlay = false
 script = "cargo run -p showcase -- --page Settings"
+
+[[scenes]]
+id = "icons-motion-showcase"
+module = "图标交互微动效专题区（静态基线）"
+description = "1080p Icons 页 Icon Motion 区块静态基线：M0-M4 克制矩阵排版与首批 8 个专属 Rig 静止态 1:1 物理像素锐利对齐"
+media = "webp"
+viewport = "1920x1080"
+overlay = false
+script = "cargo run -p showcase -- --page Icons --section icon-motion"
+
+[[scenes]]
+id = "icons-motion-interaction"
+module = "图标交互微动效动态验收（慢放与防扫过压测）"
+description = "1080p <=20s H.264 MP4 实录：PasswordBox 0.25x 眨眼与斜杠切换、ColumnHeaderBar 0.25x 未排序淡入与升降序、Tier B 0.05x 关键帧、50 行高速纵扫（并发<=4/局部脏区/0-FPS归零）与 reduced_motion 瞬切降级"
+media = "mp4"
+viewport = "1920x1080"
+overlay = true
+script = "cargo run -p showcase -- --demo icon-motion-qa"

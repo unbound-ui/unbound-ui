@@ -1854,3 +1854,47 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **弹层滑出运行时（`OverlayMotionRuntime` / `PopupSlideMotion`）**：
 由 `unbound-anim::PopupSlideMotion`（纯数值、定长 `Copy`、显式接收 `MotionCategory::Movement` 与 `MotionPolicy`，对应语义令牌 `MotionToken::PopupSlideEnter` = `150ms` / `EasingToken::Decelerate`）与 `unbound-app::OverlayMotionRuntime` 共同构成的唯一弹层入场动效运行时。按确定性 `panel_key` 追踪 6 条下拉与右键二级+级联子菜单管线，采用「锚点侧单边裁剪揭示（其余三边外扩 `32dp` 阴影保护边距）+ 轻位移（`min(12dp, h * 0.25)`）+ 淡入」模型；贴底翻转 `Placement::Top*` 自动镜像为 `SlideEdge::FromBottom`，一级右键菜单（默认 `OverlayMotionKind::None`）与关闭退场保持 0ms 瞬切，同键高度变化不重播，全程走 Tier 1 ZeroLayout 零重排且命中热区恒定保持终态矩形。
 *避免使用*：在各下拉控件内手写局部 `Tween` 或计时器、动画期间临时降级 `SurfaceStyle::Solid`、关闭时引入延迟卸载 Ghost 状态
+
+## IconMotionTier
+
+按图标槽位语义角色划分的五级交互微动效克制档位（`M0` 静默禁动、`M1` 高密度极微触感、`M2` 标准功能入口、`M3` 专属语义 Rig / 受控驻留循环、`M4` 真实进行态与 Hero，见 `ADR-0132`）。它约束的是单个图标槽位的幅度、时长与过冲硬上限，不是控件级一刀切的布尔开关。
+
+## IconMotionSlot
+
+控件内部为某个具体图标槽位声明的封顶能力描述符（携带 `max_tier: IconMotionTier`），用于在编译期与运行期裁切超档预设（例如 M0 实体槽位与 M1 高密度行尾按钮不可被业务侧强升至 M3/M4）。它仅限框架控件内部构造，不向业务应用层开放构造器。
+
+## IconMotionOverride
+
+可交互控件对外暴露的收窄图标动效覆写枚举（`Default` / `Disabled` / `Preset(SemanticIconMotion)`），允许业务侧按需禁用或选用语义预设，同时始终受槽位 `IconMotionSlot::max_tier` 裁切。它不提供裸布尔开关、自由幅度参数或无界循环配置。
+
+## IconMotionSpec
+
+图标交互微动效的三族互斥代数数据类型（`OneShot` 离散触发、`StateMorph` 双向状态插值、`AmbientLoop` 受控循环），在编译期排除 `Press + Dwell`、`Hover + ActiveLoop` 等非法触发/行为组合。播放时长强制使用 `DurationToken`，与不受 `speed_scale` 缩放的交互意图令牌（`EnterDelayToken`/`DwellToken`/`CooldownToken`/`LoopCapToken`）严格分离。
+
+## HoverDwellLoop
+
+归属 `IconMotionTier::M3`、仅限显式 opt-in 的悬停驻留受控循环模式，必须经 `HoverDwell` 触发、受 `max_cycles <= 3` 或 `max_duration <= 3.0s` 硬停机封顶，并在指针离开、失焦、离屏或禁用时立即归零休眠。它绝不是任何内置控件的默认行为，也不同于无界业务加载循环 `ActiveStateLoop`。
+
+## ActiveStateLoop
+
+归属 `IconMotionTier::M4` 的真实业务进行态持续循环（如加载环 `Spinner`、同步 `SyncSpin`、下载中 `UpdateStatusBadge::Downloading`），支持无界循环但在窗口最小化或节点离屏时暂停保活。它严禁绑定悬停触发（`HoverEnter`/`HoverDwell`），也不同于有界停机的 `HoverDwellLoop`。
+
+## IconLayerTransform
+
+Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（`translate`、`rotation_rad`、`scale_xy`、`pivot`），与静态光栅布局基线 `offset`/`scale` 严格分离，由 `IconEmitContext::resolve_commands` 合成为 `GpuTransform` 以实现运动期 0 重光栅化。它不修改光栅 `sub_rect` 尺寸，也不用于 Tier C 曲线拓扑形变。
+
+## CustomIconRig
+
+经 `crates/unbound-ui` Facade 向业务侧受限开放的声明式多图层刚体图标动效描述符，仅允许通过静态子层与有限波形参数定义 Tier B 刚体轨迹，且无条件接受槽位 `IconMotionTier` 硬钳制与 `MotionPolicy` 短路。它不开放任意回调闭包、无界循环或 Tier C 底层图元直写入口。
+
+## IconMotionController
+
+挂载于 `AppRuntime` 的稀疏图标动效托管状态机，以 `(owner_node_key, slot_id)` 为主键并支持 `trigger_node_key` 复合子热区路由，集中管理每窗口 `MAX_CONCURRENT_HOVER_ICONS = 4` LRU 并发预算、`AnimationDemand::After` 离散唤醒、收敛归零 0-FPS 休眠与帧末纪元 GC。它使全仓控件无需修改自身 `State` 或 `UiWidget::tick` 签名即可接入统一微动效。
+
+## IconMotionBinding
+
+附着于 `IconDrawCommand::motion_slot` 的轻量 `Copy` 绑定描述符（携带 `slot_id`、`trigger_node`、`slot`、`spec`、`state_target` 与 `override_mode`），作为控件发射器与 `IconMotionController` 单趟求值之间的零堆分配契约。无绑定或被抑制的指令在渲染期 O(1) 跳过且保持 `transform_idx == 0`。
+
+## 双表变换脏区比对（Dual-Transform Damage Diff）
+
+将 `transforms_changed` 从整屏 `structure_changed` 解耦后，在 `diff_primitives_with_damage` 中同时传入上一帧 `previous_transforms` 与当前帧 `current_transforms`，对变换发生变化的图元分别按旧/新变换表求外扩 AABB 并集以生成局部 GPU 脏区且杜绝残影的增量比对算法。它区别于全屏重绘降级，也不同于不改动变换表的 CPU Tier 2 DirectPatch。

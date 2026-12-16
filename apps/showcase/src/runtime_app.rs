@@ -500,9 +500,7 @@ impl Application for GalleryApp {
             | AppEvent::ContextMenuSliderChanged { .. }
             | AppEvent::ContextMenuQuickAction { .. }
             | AppEvent::ContextMenuSubmenuOpening { .. }
-            | AppEvent::NodePointerEnter { .. }
             | AppEvent::NodePointerMove { .. }
-            | AppEvent::NodePointerLeave { .. }
             | AppEvent::DragEnd { .. }
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested
@@ -522,7 +520,25 @@ impl Application for GalleryApp {
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }
             | AppEvent::PathPickerDialogCompleted { .. } => {}
+            AppEvent::NodePointerEnter { node, .. } => {
+                let policy = self.effective_icon_motion_policy();
+                if self.icon_motions.on_node_pointer_enter(node, policy) {
+                    self.sync_icon_motion_telemetry();
+                    self.state.bump();
+                }
+            }
+            AppEvent::NodePointerLeave { node, .. } => {
+                let policy = self.effective_icon_motion_policy();
+                if self.icon_motions.on_node_pointer_leave(node, policy) {
+                    self.sync_icon_motion_telemetry();
+                    self.state.bump();
+                }
+            }
             AppEvent::PointerCancel { .. } | AppEvent::WindowFocused(false) => {
+                let policy = self.effective_icon_motion_policy();
+                if self.icon_motions.on_hard_suppress_all(policy) {
+                    self.sync_icon_motion_telemetry();
+                }
                 self.cancel_interactions();
             }
             AppEvent::Tray(tray_event) => {
@@ -594,6 +610,9 @@ impl Application for GalleryApp {
                 search_box_scroll_node(target::id(Target::Search)),
                 Vec2::new(0.0, self.state.search.scroll_offset_y),
             );
+        }
+        if let Some(scroll_y) = self.take_pending_content_scroll() {
+            ctx.set_scroll_offset(CONTENT_SCROLL_AREA_ID, Vec2::new(0.0, scroll_y));
         }
         if self.take_devtools_toggle_request() {
             ctx.request_devtools_toggle();

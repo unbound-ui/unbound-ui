@@ -97,6 +97,17 @@ tree.step_chevron_animations(dt, motion_policy);"#,
         DemoKind::CollapsiblePane,
     )
     .with_height(340.0),
+    ExampleDef::new(
+        "Icon Motion (M0-M4 Interactive Micro-Animations)",
+        "Dedicated ADR-0132 Icon Motion showcase on the Icons page: M0-M4 restraint matrix, Tier A/B/C 8 core rigs with 1.0x/0.25x/0.05x slow-motion, 50-row virtual table concurrency cap <= 4, reduced_motion switches, and F12 GPU Damage overlay.",
+        &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
+        r#"// Jump to PageId::Icons -> Section 11 (Icon Motion)
+// Or launch directly: cargo run -p showcase -- --page Icons --section icon-motion"#,
+        "Direct entry card navigating to the Icons page Icon Motion showcase section.",
+        &[],
+        DemoKind::IconMotionLink,
+    )
+    .with_height(150.0),
 ];
 
 pub const A11Y_EXAMPLES: &[ExampleDef] = &[
@@ -1370,4 +1381,63 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
     }
+}
+
+/// `Motion`（`PageId::Springs`）页直达 `PageId::Icons`「Icon Motion」专题区的跳转入口卡片（ADR-0132）。
+pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
+    let pal = ctx.canvas.palette;
+    let rect = ctx.rect.inset(12.0);
+    ctx.canvas
+        .rect(rect, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+    let icon_r = Rect::new(
+        rect.origin.x + 18.0,
+        rect.origin.y + (rect.size.y - 32.0) * 0.5,
+        32.0,
+        32.0,
+    );
+    ctx.canvas.icon(
+        icon_r,
+        &unbound_icons::IconSource::fluent(FluentIcon::Sparkles),
+        unbound_icons::IconRenderOptions::new(Token::ACCENT).with_size(28.0),
+    );
+    let text_x = icon_r.max().x + 16.0;
+    let text_w = (rect.size.x - 280.0).max(120.0);
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "Icon Motion Showcase (M0-M4 Restraint · Tier A/B/C · 50-Row Stress · F12 Damage)",
+            "图标交互微动效专题区（M0–M4 克制矩阵 · Tier A/B/C 8 专属 Rig · 50 行压测 · F12 脏区）",
+        ),
+        Rect::new(text_x, rect.origin.y + 24.0, text_w, 22.0),
+        13.0,
+        pal.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        ctx.state.locale.pick(
+            "Explore 1.0x/0.25x/0.05x slow-motion, PasswordBox & ColumnHeaderBar benchmarks, and reduced_motion switches on the Icons page.",
+            "前往 Icons 页体验 1.0x/0.25x/0.05x 实时慢放、PasswordBox 与列头排序标杆、及无障碍策略即时切换。",
+        ),
+        Rect::new(text_x, rect.origin.y + 52.0, text_w, 20.0),
+        11.0,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let btn_r = Rect::new(
+        rect.max().x - 216.0,
+        rect.origin.y + (rect.size.y - 34.0) * 0.5,
+        198.0,
+        34.0,
+    );
+    widgets::button(
+        ctx.canvas,
+        ctx.part(1),
+        btn_r,
+        ctx.state
+            .locale
+            .pick("Open Icons -> Icon Motion", "前往 Icons 图标动效区"),
+        ButtonVariant::Primary,
+        true,
+    );
 }
