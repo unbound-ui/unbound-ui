@@ -12,7 +12,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use unbound_anim::EasingToken;
+use unbound_anim::{EasingToken, FlipAxis, IconMotionProfile, NudgeDirection, RotationDirection};
 use unbound_math::{Rect, Vec2};
 
 use crate::duotone::DuotonePreset;
@@ -888,9 +888,9 @@ pub enum IconMotionRig {
     Analytic(AnimatedIconPreset),
 }
 
-// ── 首批 5 个 Tier B 核心专属 Rig 静态定义（共享 20×20 视口，静止态与原生 FluentIcon 100% 对齐） ──
+// ── Tier B 核心与扩编多部件刚体 Rig 静态定义（共享 20×20 视口，光学对齐原生 FluentIcon） ──
 
-/// 1a. `FluentIcon::Sort`：左右双箭头反相错动（原型 #1915 实证参数）。
+/// 1a. `FluentIcon::Sort` / `DuotonePreset::Sort`：左右双箭头反相错位叠加弹性回弹波形。
 pub const RIG_SORT: LayeredRigSpec = LayeredRigSpec {
     id: "sort",
     view_box: RIG_VIEW_BOX_20,
@@ -901,7 +901,8 @@ pub const RIG_SORT: LayeredRigSpec = LayeredRigSpec {
             color: IconLayerColor::Foreground,
             motion: RigLayerMotion::STATIC
                 .with_translate(Vec2::new(0.0, 0.1125))
-                .with_pivot(Vec2::new(0.325, 0.5)),
+                .with_pivot(Vec2::new(0.325, 0.5))
+                .with_waveform(RigWaveform::BackOut),
         },
         RigLayerSpec {
             name: "up_arrow",
@@ -910,12 +911,13 @@ pub const RIG_SORT: LayeredRigSpec = LayeredRigSpec {
             motion: RigLayerMotion::STATIC
                 .with_translate(Vec2::new(0.0, -0.1125))
                 .with_pivot(Vec2::new(0.675, 0.5))
-                .with_phase_offset(0.12),
+                .with_phase_offset(0.12)
+                .with_waveform(RigWaveform::BackOut),
         },
     ],
 };
 
-/// 1b. `FluentIcon::SortAsc`：升序箭头轻抬 + 右侧分级条静止弱化。
+/// 1b. `FluentIcon::SortAsc`：升序箭头弹性轻抬 + 右侧 3 条独立分级横杠错拍重排微动。
 pub const RIG_SORT_ASC: LayeredRigSpec = LayeredRigSpec {
     id: "sort_asc",
     view_box: RIG_VIEW_BOX_20,
@@ -926,18 +928,46 @@ pub const RIG_SORT_ASC: LayeredRigSpec = LayeredRigSpec {
             color: IconLayerColor::Foreground,
             motion: RigLayerMotion::STATIC
                 .with_translate(Vec2::new(0.0, -0.1125))
-                .with_pivot(Vec2::new(0.325, 0.5)),
+                .with_pivot(Vec2::new(0.325, 0.5))
+                .with_waveform(RigWaveform::BackOut),
         },
         RigLayerSpec {
-            name: "bars",
-            path: RigLayerPathSpec::stroke("M11.5 7H16.5M11.5 10.5H15M11.5 14H13.5"),
+            name: "bar_top",
+            path: RigLayerPathSpec::stroke("M11.5 7H16.5"),
             color: IconLayerColor::Secondary,
-            motion: RigLayerMotion::STATIC,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.05))
+                .with_scale_delta(Vec2::new(0.06, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.35))
+                .with_phase_offset(0.08)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "bar_mid",
+            path: RigLayerPathSpec::stroke("M11.5 10.5H15"),
+            color: IconLayerColor::Secondary,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.035))
+                .with_scale_delta(Vec2::new(0.04, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.525))
+                .with_phase_offset(0.16)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "bar_bottom",
+            path: RigLayerPathSpec::stroke("M11.5 14H13.5"),
+            color: IconLayerColor::Secondary,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.025))
+                .with_scale_delta(Vec2::new(0.03, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.70))
+                .with_phase_offset(0.24)
+                .with_waveform(RigWaveform::BackOut),
         },
     ],
 };
 
-/// 1c. `FluentIcon::SortDesc`：降序箭头轻探 + 右侧分级条静止弱化。
+/// 1c. `FluentIcon::SortDesc`：降序箭头弹性轻探 + 右侧 3 条独立分级横杠错拍重排微动。
 pub const RIG_SORT_DESC: LayeredRigSpec = LayeredRigSpec {
     id: "sort_desc",
     view_box: RIG_VIEW_BOX_20,
@@ -948,13 +978,41 @@ pub const RIG_SORT_DESC: LayeredRigSpec = LayeredRigSpec {
             color: IconLayerColor::Foreground,
             motion: RigLayerMotion::STATIC
                 .with_translate(Vec2::new(0.0, 0.1125))
-                .with_pivot(Vec2::new(0.325, 0.5)),
+                .with_pivot(Vec2::new(0.325, 0.5))
+                .with_waveform(RigWaveform::BackOut),
         },
         RigLayerSpec {
-            name: "bars",
-            path: RigLayerPathSpec::stroke("M11.5 7H16.5M11.5 10.5H15M11.5 14H13.5"),
+            name: "bar_top",
+            path: RigLayerPathSpec::stroke("M11.5 7H16.5"),
             color: IconLayerColor::Secondary,
-            motion: RigLayerMotion::STATIC,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.025))
+                .with_scale_delta(Vec2::new(-0.04, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.35))
+                .with_phase_offset(0.24)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "bar_mid",
+            path: RigLayerPathSpec::stroke("M11.5 10.5H15"),
+            color: IconLayerColor::Secondary,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.035))
+                .with_scale_delta(Vec2::new(-0.04, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.525))
+                .with_phase_offset(0.16)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "bar_bottom",
+            path: RigLayerPathSpec::stroke("M11.5 14H13.5"),
+            color: IconLayerColor::Secondary,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.05))
+                .with_scale_delta(Vec2::new(-0.06, 0.0))
+                .with_pivot(Vec2::new(0.575, 0.70))
+                .with_phase_offset(0.08)
+                .with_waveform(RigWaveform::BackOut),
         },
     ],
 };
@@ -1063,16 +1121,649 @@ pub const RIG_SETTINGS: LayeredRigSpec = LayeredRigSpec {
     ],
 };
 
+// ── 首期扩编 19 组 Tier B 多部件 Rig（过滤/分组、锁/安全、缩放/全屏、播控/音量/主题/工具） ──
+
+/// 6. `FluentIcon::Filter` / `DuotonePreset::Filter`：漏斗分级横杠轻摇 + 底部液滴错拍微落。
+pub const RIG_FILTER: LayeredRigSpec = LayeredRigSpec {
+    id: "filter",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "funnel_top",
+            path: RigLayerPathSpec::stroke("M3.5 5H16.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(8.0)
+                .with_pivot(Vec2::new(0.5, 0.25))
+                .with_waveform(RigWaveform::DampedSwing),
+        },
+        RigLayerSpec {
+            name: "funnel_mid",
+            path: RigLayerPathSpec::stroke("M6 10H14"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(-6.0)
+                .with_pivot(Vec2::new(0.5, 0.5))
+                .with_phase_offset(0.08)
+                .with_waveform(RigWaveform::DampedSwing),
+        },
+        RigLayerSpec {
+            name: "droplet",
+            path: RigLayerPathSpec::stroke("M8.5 15H11.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.09))
+                .with_opacity_delta(-0.25)
+                .with_pivot(Vec2::new(0.5, 0.75))
+                .with_phase_offset(0.14)
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 7. `FluentIcon::Sliders` / `DuotonePreset::Properties`：三轨稳固 + 三滑块错相横向滑动。
+pub const RIG_SLIDERS: LayeredRigSpec = LayeredRigSpec {
+    id: "sliders",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "tracks",
+            path: RigLayerPathSpec::stroke("M3.5 6H16.5M3.5 10H16.5M3.5 14H16.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "knob_top",
+            path: RigLayerPathSpec::stroke("M7 4.5V7.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.10, 0.0))
+                .with_pivot(Vec2::new(0.35, 0.30))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "knob_mid",
+            path: RigLayerPathSpec::stroke("M13 8.5V11.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.10, 0.0))
+                .with_pivot(Vec2::new(0.65, 0.50))
+                .with_phase_offset(0.10)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "knob_bottom",
+            path: RigLayerPathSpec::stroke("M8.5 12.5V15.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.09, 0.0))
+                .with_pivot(Vec2::new(0.425, 0.70))
+                .with_phase_offset(0.20)
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 8. `FluentIcon::Group`：四角框线向中心块聚拢微动。
+pub const RIG_GROUP: LayeredRigSpec = LayeredRigSpec {
+    id: "group",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "corner_tl",
+            path: RigLayerPathSpec::stroke("M3.5 3.5H7M3.5 3.5V7"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, 0.06))
+                .with_pivot(Vec2::new(0.26, 0.26))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_tr",
+            path: RigLayerPathSpec::stroke("M16.5 3.5H13M16.5 3.5V7"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, 0.06))
+                .with_pivot(Vec2::new(0.74, 0.26))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_bl",
+            path: RigLayerPathSpec::stroke("M3.5 16.5H7M3.5 16.5V13"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, -0.06))
+                .with_pivot(Vec2::new(0.26, 0.74))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_br",
+            path: RigLayerPathSpec::stroke("M16.5 16.5H13M16.5 16.5V13"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, -0.06))
+                .with_pivot(Vec2::new(0.74, 0.74))
+                .with_phase_offset(0.12)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "center_block",
+            path: RigLayerPathSpec::stroke("M7 7H13V13H7Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+    ],
+};
+
+/// 9. `FluentIcon::Lock`：锁身稳固 + 锁梁弹性轻抬微倾。
+pub const RIG_LOCK: LayeredRigSpec = LayeredRigSpec {
+    id: "lock",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "lock_body",
+            path: RigLayerPathSpec::stroke(
+                "M5.5 9H14.5A1.5 1.5 0 0 1 16 10.5V15A1.5 1.5 0 0 1 14.5 16.5H5.5A1.5 1.5 0 0 1 4 15V10.5A1.5 1.5 0 0 1 5.5 9Z",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "shackle",
+            path: RigLayerPathSpec::stroke("M7 9V6.5A3 3 0 0 1 13 6.5V9"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.08))
+                .with_rotation_deg(-6.0)
+                .with_pivot(Vec2::new(0.35, 0.45))
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 10. `FluentIcon::Unlock`：锁身稳固 + 开口锁梁下压落锁微动。
+pub const RIG_UNLOCK: LayeredRigSpec = LayeredRigSpec {
+    id: "unlock",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "lock_body",
+            path: RigLayerPathSpec::stroke(
+                "M5.5 9H14.5A1.5 1.5 0 0 1 16 10.5V15A1.5 1.5 0 0 1 14.5 16.5H5.5A1.5 1.5 0 0 1 4 15V10.5A1.5 1.5 0 0 1 5.5 9Z",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "shackle",
+            path: RigLayerPathSpec::stroke("M7 9V6.5A3 3 0 0 1 12.8 5.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.07))
+                .with_rotation_deg(8.0)
+                .with_pivot(Vec2::new(0.35, 0.45))
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 11. `FluentIcon::Shield`：盾形外框呼吸微脉冲 + 中心徽章弹性轻弹。
+pub const RIG_SHIELD: LayeredRigSpec = LayeredRigSpec {
+    id: "shield",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "shield_frame",
+            path: RigLayerPathSpec::stroke(
+                "M10 3L4.2 5.4V10.2C4.2 13.8 6.8 16.2 10 17.2C13.2 16.2 15.8 13.8 15.8 10.2V5.4L10 3Z",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_uniform_scale_delta(0.05)
+                .with_pivot(Vec2::new(0.5, 0.5))
+                .with_waveform(RigWaveform::Pulse),
+        },
+        RigLayerSpec {
+            name: "emblem",
+            path: RigLayerPathSpec::stroke("M7.8 10.2L9.4 11.8L12.4 8.6"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.03))
+                .with_uniform_scale_delta(0.10)
+                .with_pivot(Vec2::new(0.5, 0.5))
+                .with_phase_offset(0.10)
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 12. `FluentIcon::Fullscreen` / `FluentIcon::Maximize` / `DuotonePreset::Fullscreen`：四角沿对角线外扩。
+pub const RIG_FULLSCREEN: LayeredRigSpec = LayeredRigSpec {
+    id: "fullscreen",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "corner_tl",
+            path: RigLayerPathSpec::stroke("M3.5 7.5V3.5H7.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, -0.06))
+                .with_pivot(Vec2::new(0.275, 0.275))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_tr",
+            path: RigLayerPathSpec::stroke("M12.5 3.5H16.5V7.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, -0.06))
+                .with_pivot(Vec2::new(0.725, 0.275))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_br",
+            path: RigLayerPathSpec::stroke("M16.5 12.5V16.5H12.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, 0.06))
+                .with_pivot(Vec2::new(0.725, 0.725))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_bl",
+            path: RigLayerPathSpec::stroke("M7.5 16.5H3.5V12.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, 0.06))
+                .with_pivot(Vec2::new(0.275, 0.725))
+                .with_phase_offset(0.12)
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 13. `FluentIcon::FitToScreen` / `FluentIcon::Minimize` / `DuotonePreset::FitToScreen`：四角向内收拢 + 中心画框稳固。
+pub const RIG_FIT_TO_SCREEN: LayeredRigSpec = LayeredRigSpec {
+    id: "fit_to_screen",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "corner_tl",
+            path: RigLayerPathSpec::stroke("M3.5 7V4.5A1 1 0 0 1 4.5 3.5H7"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, 0.06))
+                .with_pivot(Vec2::new(0.26, 0.26))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_tr",
+            path: RigLayerPathSpec::stroke("M13 3.5H15.5A1 1 0 0 1 16.5 4.5V7"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, 0.06))
+                .with_pivot(Vec2::new(0.74, 0.26))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_br",
+            path: RigLayerPathSpec::stroke("M16.5 13V15.5A1 1 0 0 1 15.5 16.5H13"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.06, -0.06))
+                .with_pivot(Vec2::new(0.74, 0.74))
+                .with_phase_offset(0.06)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "corner_bl",
+            path: RigLayerPathSpec::stroke("M7 16.5H4.5A1 1 0 0 1 3.5 15.5V13"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.06, -0.06))
+                .with_pivot(Vec2::new(0.26, 0.74))
+                .with_phase_offset(0.12)
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "center_frame",
+            path: RigLayerPathSpec::stroke("M7.5 7.5H12.5V12.5H7.5Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+    ],
+};
+
+/// 14. `FluentIcon::ZoomIn` / `DuotonePreset::ZoomIn`：镜框与手柄稳固 + 内部加号脉冲放大。
+pub const RIG_ZOOM_IN: LayeredRigSpec = LayeredRigSpec {
+    id: "zoom_in",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "lens_frame",
+            path: RigLayerPathSpec::stroke("M9 3.5A5.5 5.5 0 1 0 9.01 3.5ZM13.2 13.2L17 17"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "plus_sign",
+            path: RigLayerPathSpec::stroke("M9 6.5V11.5M6.5 9H11.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_uniform_scale_delta(0.14)
+                .with_pivot(Vec2::new(0.45, 0.45))
+                .with_waveform(RigWaveform::Pulse),
+        },
+    ],
+};
+
+/// 15. `FluentIcon::ZoomOut` / `DuotonePreset::ZoomOut`：镜框与手柄稳固 + 内部减号脉冲微缩。
+pub const RIG_ZOOM_OUT: LayeredRigSpec = LayeredRigSpec {
+    id: "zoom_out",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "lens_frame",
+            path: RigLayerPathSpec::stroke("M9 3.5A5.5 5.5 0 1 0 9.01 3.5ZM13.2 13.2L17 17"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "minus_sign",
+            path: RigLayerPathSpec::stroke("M6.5 9H11.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_scale_delta(Vec2::new(-0.14, 0.0))
+                .with_pivot(Vec2::new(0.45, 0.45))
+                .with_waveform(RigWaveform::Pulse),
+        },
+    ],
+};
+
+/// 16. `FluentIcon::Volume`：喇叭稳固 + 内外两道声波错拍扩散叠加 `opacity_mul` 呼吸。
+pub const RIG_VOLUME: LayeredRigSpec = LayeredRigSpec {
+    id: "volume",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "speaker",
+            path: RigLayerPathSpec::stroke("M3.5 8H6.5L10.5 4.5V15.5L6.5 12H3.5V8Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "wave_inner",
+            path: RigLayerPathSpec::stroke("M13.5 7.5C14.8 8.7 14.8 11.3 13.5 12.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.04, 0.0))
+                .with_uniform_scale_delta(0.08)
+                .with_opacity_delta(-0.35)
+                .with_pivot(Vec2::new(0.68, 0.5))
+                .with_waveform(RigWaveform::Pulse),
+        },
+        RigLayerSpec {
+            name: "wave_outer",
+            path: RigLayerPathSpec::stroke("M15.8 5.5C18 7.8 18 12.2 15.8 14.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.07, 0.0))
+                .with_uniform_scale_delta(0.10)
+                .with_opacity_delta(-0.45)
+                .with_pivot(Vec2::new(0.80, 0.5))
+                .with_phase_offset(0.16)
+                .with_waveform(RigWaveform::Pulse),
+        },
+    ],
+};
+
+/// 17. `FluentIcon::VolumeMute`：喇叭稳固 + 右侧静音叉号阻尼轻震。
+pub const RIG_VOLUME_MUTE: LayeredRigSpec = LayeredRigSpec {
+    id: "volume_mute",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "speaker",
+            path: RigLayerPathSpec::stroke("M3.5 8H6.5L10.5 4.5V15.5L6.5 12H3.5V8Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "mute_cross",
+            path: RigLayerPathSpec::stroke("M13.5 8L17 12M17 8L13.5 12"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.05, 0.0))
+                .with_rotation_deg(10.0)
+                .with_pivot(Vec2::new(0.76, 0.5))
+                .with_waveform(RigWaveform::DampedSwing),
+        },
+    ],
+};
+
+/// 18. `FluentIcon::Sun`：日核稳固 + 辐射光芒绕中心轻旋并微胀。
+pub const RIG_SUN: LayeredRigSpec = LayeredRigSpec {
+    id: "sun",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "core",
+            path: RigLayerPathSpec::stroke("M10 6.5A3.5 3.5 0 1 0 10.01 6.5Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "rays",
+            path: RigLayerPathSpec::stroke(
+                "M10 2.5V4M10 16V17.5M2.5 10H4M16 10H17.5M4.7 4.7L5.8 5.8M14.2 14.2L15.3 15.3M15.3 4.7L14.2 5.8M5.8 14.2L4.7 15.3",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(24.0)
+                .with_uniform_scale_delta(0.05)
+                .with_pivot(Vec2::new(0.5, 0.5))
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
+/// 19. `FluentIcon::Sparkles`：主星与辅星错拍闪烁并叠加 `opacity_mul` 呼吸。
+pub const RIG_SPARKLES: LayeredRigSpec = LayeredRigSpec {
+    id: "sparkles",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "main_star",
+            path: RigLayerPathSpec::stroke(
+                "M10 2.8L11.5 7.5L16.2 9L11.5 10.5L10 15.2L8.5 10.5L3.8 9L8.5 7.5L10 2.8Z",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(12.0)
+                .with_uniform_scale_delta(0.10)
+                .with_opacity_delta(-0.25)
+                .with_pivot(Vec2::new(0.5, 0.45))
+                .with_waveform(RigWaveform::Pulse),
+        },
+        RigLayerSpec {
+            name: "sub_star",
+            path: RigLayerPathSpec::stroke(
+                "M15.2 13.2L15.9 15.1L17.8 15.8L15.9 16.5L15.2 18.4L14.5 16.5L12.6 15.8L14.5 15.1L15.2 13.2Z",
+            ),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(-16.0)
+                .with_uniform_scale_delta(0.14)
+                .with_opacity_delta(-0.45)
+                .with_pivot(Vec2::new(0.76, 0.79))
+                .with_phase_offset(0.18)
+                .with_waveform(RigWaveform::Pulse),
+        },
+    ],
+};
+
+/// 20. `FluentIcon::Download`：底托稳固 + 下载箭头弹性下沉。
+pub const RIG_DOWNLOAD: LayeredRigSpec = LayeredRigSpec {
+    id: "download",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "arrow",
+            path: RigLayerPathSpec::stroke("M10 3.5V12.5M6.5 9.5L10 13L13.5 9.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.10))
+                .with_pivot(Vec2::new(0.5, 0.42))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "tray",
+            path: RigLayerPathSpec::stroke("M4 16H16"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+    ],
+};
+
+/// 21. `FluentIcon::Upload`：底托稳固 + 上传箭头弹性上冲。
+pub const RIG_UPLOAD: LayeredRigSpec = LayeredRigSpec {
+    id: "upload",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "arrow",
+            path: RigLayerPathSpec::stroke("M10 13.5V4.5M6.5 7.5L10 4L13.5 7.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.10))
+                .with_pivot(Vec2::new(0.5, 0.42))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "tray",
+            path: RigLayerPathSpec::stroke("M4 16H16"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+    ],
+};
+
+/// 22. `FluentIcon::Pin` / `DuotonePreset::Pin`：针尖锚定 + 钉帽斜向轻扎。
+pub const RIG_PIN: LayeredRigSpec = LayeredRigSpec {
+    id: "pin",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "pin_head",
+            path: RigLayerPathSpec::stroke("M7 4H13L12.2 8.5L14.8 11.2V12.5H5.2V11.2L7.8 8.5L7 4Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(-0.04, 0.08))
+                .with_rotation_deg(-12.0)
+                .with_pivot(Vec2::new(0.5, 0.85))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "needle",
+            path: RigLayerPathSpec::stroke("M10 12.5V17"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+    ],
+};
+
+/// 23. `FluentIcon::Cut` / `DuotonePreset::Cut`：剪刀左右刃与指环绕交叉枢轴对称微张合。
+pub const RIG_CUT: LayeredRigSpec = LayeredRigSpec {
+    id: "cut",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "ring_left",
+            path: RigLayerPathSpec::stroke("M6 13A2 2 0 1 0 6.01 13Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(12.0)
+                .with_pivot(Vec2::new(0.5, 0.45))
+                .with_waveform(RigWaveform::PingPong),
+        },
+        RigLayerSpec {
+            name: "ring_right",
+            path: RigLayerPathSpec::stroke("M14 13A2 2 0 1 0 14.01 13Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(-12.0)
+                .with_pivot(Vec2::new(0.5, 0.45))
+                .with_waveform(RigWaveform::PingPong),
+        },
+        RigLayerSpec {
+            name: "blade_right",
+            path: RigLayerPathSpec::stroke("M7.2 13.5L14.5 4"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(12.0)
+                .with_pivot(Vec2::new(0.5, 0.45))
+                .with_waveform(RigWaveform::PingPong),
+        },
+        RigLayerSpec {
+            name: "blade_left",
+            path: RigLayerPathSpec::stroke("M12.8 13.5L5.5 4"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_rotation_deg(-12.0)
+                .with_pivot(Vec2::new(0.5, 0.45))
+                .with_waveform(RigWaveform::PingPong),
+        },
+    ],
+};
+
+/// 24. `FluentIcon::Layers`：中层锚定 + 顶层上浮与底层下探错位微展。
+pub const RIG_LAYERS: LayeredRigSpec = LayeredRigSpec {
+    id: "layers",
+    view_box: RIG_VIEW_BOX_20,
+    layers: &[
+        RigLayerSpec {
+            name: "top_sheet",
+            path: RigLayerPathSpec::stroke("M10 3.5L17 7L10 10.5L3 7L10 3.5Z"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, -0.09))
+                .with_pivot(Vec2::new(0.5, 0.35))
+                .with_waveform(RigWaveform::BackOut),
+        },
+        RigLayerSpec {
+            name: "mid_sheet",
+            path: RigLayerPathSpec::stroke("M3 10.5L10 14L17 10.5"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC,
+        },
+        RigLayerSpec {
+            name: "bottom_sheet",
+            path: RigLayerPathSpec::stroke("M3 13.8L10 17.3L17 13.8"),
+            color: IconLayerColor::Foreground,
+            motion: RigLayerMotion::STATIC
+                .with_translate(Vec2::new(0.0, 0.08))
+                .with_pivot(Vec2::new(0.5, 0.78))
+                .with_phase_offset(0.12)
+                .with_waveform(RigWaveform::BackOut),
+        },
+    ],
+};
+
 impl FluentIcon {
     /// 编译期零堆分配静态查询当前图标是否注册了专属 M3/Tier B/Tier C 动效 Rig。
     ///
-    /// - 返回 `Some(IconMotionRig::Layered(..))`：命中 5 个 Tier B 多部件刚体拆层 Rig；
-    /// - 返回 `Some(IconMotionRig::Analytic(..))`：命中 3 个 Tier C 核心 Rig 或既有解析预设；
-    /// - 返回 `None`：在允许动效的槽位中平滑降级为 Tier A 整体仿射微动效。
+    /// - 返回 `Some(IconMotionRig::Layered(..))`：命中 26 组 Tier B 多部件刚体拆层 Rig；
+    /// - 返回 `Some(IconMotionRig::Analytic(..))`：命中 Tier C 核心解析形变预设；
+    /// - 返回 `None`：在允许动效的槽位中平滑路由至 [`Self::default_motion_profile`] Tier A 语义动效。
     #[must_use]
     pub const fn motion_rig(self) -> Option<IconMotionRig> {
         match self {
-            // ── Tier B（5 个核心多部件刚体拆层）──
+            // ── Tier B（排序强化 + 既有核心 + 19 组扩编多部件刚体拆层）──
             Self::Sort => Some(IconMotionRig::Layered(&RIG_SORT)),
             Self::SortAsc => Some(IconMotionRig::Layered(&RIG_SORT_ASC)),
             Self::SortDesc => Some(IconMotionRig::Layered(&RIG_SORT_DESC)),
@@ -1080,8 +1771,29 @@ impl FluentIcon {
             Self::Delete | Self::Trash => Some(IconMotionRig::Layered(&RIG_DELETE)),
             Self::Search => Some(IconMotionRig::Layered(&RIG_SEARCH)),
             Self::Settings => Some(IconMotionRig::Layered(&RIG_SETTINGS)),
+            Self::Filter => Some(IconMotionRig::Layered(&RIG_FILTER)),
+            Self::Sliders => Some(IconMotionRig::Layered(&RIG_SLIDERS)),
+            Self::Group => Some(IconMotionRig::Layered(&RIG_GROUP)),
+            Self::Lock => Some(IconMotionRig::Layered(&RIG_LOCK)),
+            Self::Unlock => Some(IconMotionRig::Layered(&RIG_UNLOCK)),
+            Self::Shield => Some(IconMotionRig::Layered(&RIG_SHIELD)),
+            Self::Fullscreen | Self::Maximize => Some(IconMotionRig::Layered(&RIG_FULLSCREEN)),
+            Self::Minimize | Self::FitToScreen | Self::FullscreenExit => {
+                Some(IconMotionRig::Layered(&RIG_FIT_TO_SCREEN))
+            }
+            Self::ZoomIn => Some(IconMotionRig::Layered(&RIG_ZOOM_IN)),
+            Self::ZoomOut => Some(IconMotionRig::Layered(&RIG_ZOOM_OUT)),
+            Self::Volume => Some(IconMotionRig::Layered(&RIG_VOLUME)),
+            Self::VolumeMute => Some(IconMotionRig::Layered(&RIG_VOLUME_MUTE)),
+            Self::Sun => Some(IconMotionRig::Layered(&RIG_SUN)),
+            Self::Sparkles => Some(IconMotionRig::Layered(&RIG_SPARKLES)),
+            Self::Download => Some(IconMotionRig::Layered(&RIG_DOWNLOAD)),
+            Self::Upload => Some(IconMotionRig::Layered(&RIG_UPLOAD)),
+            Self::Pin => Some(IconMotionRig::Layered(&RIG_PIN)),
+            Self::Cut => Some(IconMotionRig::Layered(&RIG_CUT)),
+            Self::Layers => Some(IconMotionRig::Layered(&RIG_LAYERS)),
 
-            // ── Tier C（3 个核心解析形变 + 既有预设收编）──
+            // ── Tier C（核心解析形变 + 既有预设收编）──
             Self::Eye => Some(IconMotionRig::Analytic(AnimatedIconPreset::EyeBlink {
                 slash_progress: 0.0,
             })),
@@ -1102,8 +1814,226 @@ impl FluentIcon {
             Self::Sync => Some(IconMotionRig::Analytic(AnimatedIconPreset::SyncSpin)),
             Self::Pulse => Some(IconMotionRig::Analytic(AnimatedIconPreset::Pulse)),
 
-            // ── 其余图标返回 None，自动平滑降级 Tier A ──
+            // ── 其余图标返回 None，交由 default_motion_profile() 语义路由 ──
             _ => None,
+        }
+    }
+
+    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 179 个 `FluentIcon`）。
+    ///
+    /// 两级路由约定：优先命中 [`Self::motion_rig`]（M3 槽位），未命中或降级 M1/M2 时
+    /// 由此函数提供精准贴合图标语义的 [`IconMotionProfile`]，彻底消除“千篇一律上浮”。
+    #[must_use]
+    pub const fn default_motion_profile(self) -> IconMotionProfile {
+        match self {
+            // ── 旋转类（顺/逆时针 Spin / QuarterTurn）──
+            Self::Refresh | Self::RotateCw | Self::Sync | Self::Repeat | Self::Radar => {
+                IconMotionProfile::Spin {
+                    direction: RotationDirection::Clockwise,
+                }
+            }
+            Self::RotateCcw | Self::ResetView | Self::History | Self::Restore => {
+                IconMotionProfile::Spin {
+                    direction: RotationDirection::CounterClockwise,
+                }
+            }
+            Self::Settings
+            | Self::Sun
+            | Self::Clock
+            | Self::Globe
+            | Self::Shuffle
+            | Self::Redo
+            | Self::SelectInvert => IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::Clockwise,
+            },
+            Self::Undo | Self::Moon => IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::CounterClockwise,
+            },
+
+            // ── 翻转类（水平 / 垂直 Flip）──
+            Self::FlipHorizontal
+            | Self::PanelLeft
+            | Self::PanelRight
+            | Self::PreviewPane
+            | Self::DistributeH
+            | Self::AlignCenterH
+            | Self::FitWidth
+            | Self::LayoutRow => IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            },
+            Self::FlipVertical
+            | Self::PanelBottom
+            | Self::DistributeV
+            | Self::AlignCenterV
+            | Self::FitHeight
+            | Self::LayoutColumn => IconMotionProfile::Flip {
+                axis: FlipAxis::Vertical,
+            },
+
+            // ── 方向/箭头/播控轻推（四向 Nudge）──
+            Self::Back
+            | Self::ArrowLeft
+            | Self::ChevronLeft
+            | Self::ChevronsLeft
+            | Self::SkipBack
+            | Self::AlignLeft
+            | Self::SendBackward
+            | Self::SendToBack => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Left,
+            },
+            Self::ArrowRight
+            | Self::ChevronRight
+            | Self::SkipForward
+            | Self::Play
+            | Self::ExternalLink
+            | Self::Link
+            | Self::AlignRight
+            | Self::BringForward
+            | Self::BringToFront => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            },
+            Self::ArrowUp
+            | Self::ChevronUp
+            | Self::Upload
+            | Self::Share
+            | Self::SortAsc
+            | Self::Extract
+            | Self::Rocket
+            | Self::AlignTop
+            | Self::Unpin
+            | Self::FolderOpen => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Up,
+            },
+            Self::ArrowDown
+            | Self::ChevronDown
+            | Self::Download
+            | Self::SortDesc
+            | Self::Pin
+            | Self::Save
+            | Self::SaveAs
+            | Self::AlignBottom
+            | Self::Filter => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Down,
+            },
+
+            // ── 缩放 / 高亮 / 信号脉冲（PulseScale）──
+            Self::ZoomIn
+            | Self::ZoomOut
+            | Self::Fullscreen
+            | Self::FullscreenExit
+            | Self::Maximize
+            | Self::Minimize
+            | Self::FitToScreen
+            | Self::ActualSize
+            | Self::Plus
+            | Self::Minus
+            | Self::AddCircle
+            | Self::Heart
+            | Self::Star
+            | Self::StarFilled
+            | Self::Sparkles
+            | Self::Pulse
+            | Self::Bolt
+            | Self::Shield
+            | Self::Eye
+            | Self::EyeOff
+            | Self::Dot
+            | Self::Wifi
+            | Self::Bluetooth
+            | Self::Search
+            | Self::Inspect
+            | Self::AllApps
+            | Self::Grid
+            | Self::LargeIconsView
+            | Self::DotGrid
+            | Self::Masonry
+            | Self::Minimap
+            | Self::Group
+            | Self::Ungroup
+            | Self::SelectAll
+            | Self::Volume
+            | Self::Accessibility => IconMotionProfile::PulseScale,
+
+            // ── 提示 / 警示 / 剪辑摇摆（Wiggle）──
+            Self::Bell
+            | Self::BellOff
+            | Self::Warning
+            | Self::Error
+            | Self::Help
+            | Self::Info
+            | Self::Lock
+            | Self::Unlock
+            | Self::Delete
+            | Self::Trash
+            | Self::Cut
+            | Self::VolumeMute
+            | Self::Close
+            | Self::Edit
+            | Self::Rename
+            | Self::Palette
+            | Self::Beaker
+            | Self::Tag
+            | Self::Snap
+            | Self::DragHandle => IconMotionProfile::Wiggle,
+
+            // ── 常规操作弹性微弹（Bounce）──
+            Self::Check
+            | Self::Copy
+            | Self::Duplicate
+            | Self::Paste
+            | Self::Sort
+            | Self::Sliders
+            | Self::Layers
+            | Self::FolderAdd
+            | Self::Archive
+            | Self::Package
+            | Self::Bookmark
+            | Self::Calendar
+            | Self::Chart
+            | Self::Dashboard
+            | Self::Pause
+            | Self::Stop
+            | Self::Music
+            | Self::Audio
+            | Self::Video
+            | Self::Videos
+            | Self::Image
+            | Self::Pictures
+            | Self::Subtitles
+            | Self::Checkbox
+            | Self::User
+            | Self::Users
+            | Self::Home => IconMotionProfile::Bounce,
+
+            // ── 常规导航与内容实体轻浮（Lift）──
+            Self::Menu
+            | Self::MoreHorizontal
+            | Self::MoreVertical
+            | Self::Ellipsis
+            | Self::Folder
+            | Self::File
+            | Self::FileCode
+            | Self::FileText
+            | Self::Documents
+            | Self::Drive
+            | Self::Computer
+            | Self::Desktop
+            | Self::Cloud
+            | Self::Bold
+            | Self::Italic
+            | Self::Underline
+            | Self::Terminal
+            | Self::Code
+            | Self::Cpu
+            | Self::GpuChip
+            | Self::EnvVars
+            | Self::Keyboard
+            | Self::Window
+            | Self::Display
+            | Self::List
+            | Self::DetailsView
+            | Self::ViewOptions
+            | Self::Square => IconMotionProfile::Lift,
         }
     }
 }
@@ -1112,14 +2042,103 @@ impl DuotonePreset {
     /// 编译期零堆分配静态查询当前双色预设是否绑定专属 Tier B/C 动效 Rig。
     ///
     /// - 命中 Tier B 刚体拆层时，控制器将在保留 `ICON_PRIMARY` / `ICON_ACCENT` 双色着色的前提下求值；
-    /// - 返回 `None` 时自动走 Tier A 整体仿射微动效，完整保留双色预设原貌。
+    /// - 返回 `None` 时自动走 [`Self::default_motion_profile`] Tier A 语义微动效，完整保留双色预设原貌。
     #[must_use]
     pub const fn motion_rig(self) -> Option<IconMotionRig> {
         match self {
             Self::Sort => Some(IconMotionRig::Layered(&RIG_SORT)),
             Self::Delete | Self::EmptyTrash => Some(IconMotionRig::Layered(&RIG_DELETE)),
             Self::Search | Self::Loupe => Some(IconMotionRig::Layered(&RIG_SEARCH)),
+            Self::Filter => Some(IconMotionRig::Layered(&RIG_FILTER)),
+            Self::Properties => Some(IconMotionRig::Layered(&RIG_SLIDERS)),
+            Self::Fullscreen => Some(IconMotionRig::Layered(&RIG_FULLSCREEN)),
+            Self::FitToScreen => Some(IconMotionRig::Layered(&RIG_FIT_TO_SCREEN)),
+            Self::ZoomIn => Some(IconMotionRig::Layered(&RIG_ZOOM_IN)),
+            Self::ZoomOut => Some(IconMotionRig::Layered(&RIG_ZOOM_OUT)),
+            Self::Pin => Some(IconMotionRig::Layered(&RIG_PIN)),
+            Self::Cut => Some(IconMotionRig::Layered(&RIG_CUT)),
             _ => None,
+        }
+    }
+
+    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 46 个 `DuotonePreset`）。
+    #[must_use]
+    pub const fn default_motion_profile(self) -> IconMotionProfile {
+        match self {
+            // ── 旋转类 ──
+            Self::Refresh => IconMotionProfile::Spin {
+                direction: RotationDirection::Clockwise,
+            },
+            Self::Restore => IconMotionProfile::Spin {
+                direction: RotationDirection::CounterClockwise,
+            },
+            Self::RotateLeft => IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::CounterClockwise,
+            },
+            Self::RotateRight => IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::Clockwise,
+            },
+
+            // ── 翻转 / 分栏切换类 ──
+            Self::FlipHorizontal
+            | Self::NavigationPane
+            | Self::PreviewPane
+            | Self::DetailsPane
+            | Self::InspectorPane
+            | Self::SplitView => IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            },
+            Self::FlipVertical | Self::CompactView => IconMotionProfile::Flip {
+                axis: FlipAxis::Vertical,
+            },
+
+            // ── 方向 / 播控轻推类 ──
+            Self::Share => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Up,
+            },
+            Self::OpenExternal | Self::PlayPause | Self::Slideshow => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            },
+            Self::Filter => IconMotionProfile::Nudge {
+                direction: NudgeDirection::Down,
+            },
+
+            // ── 缩放 / 高亮 / 脉冲类 ──
+            Self::ZoomIn
+            | Self::ZoomOut
+            | Self::FitToScreen
+            | Self::ActualSize
+            | Self::Fullscreen
+            | Self::SelectAll
+            | Self::Search
+            | Self::Loupe
+            | Self::Minimap
+            | Self::HiddenItems
+            | Self::NewAdd
+            | Self::NewFolder => IconMotionProfile::PulseScale,
+
+            // ── 警示 / 剪辑摇摆类 ──
+            Self::Delete
+            | Self::EmptyTrash
+            | Self::Cut
+            | Self::Rename
+            | Self::Tag
+            | Self::Info
+            | Self::Pin => IconMotionProfile::Wiggle,
+
+            // ── 常规操作弹性微弹类 ──
+            Self::Sort
+            | Self::Copy
+            | Self::CopyPath
+            | Self::Paste
+            | Self::Properties
+            | Self::ItemCheckboxes
+            | Self::FolderAccent => IconMotionProfile::Bounce,
+
+            // ── 常规视图轻浮类 ──
+            Self::FileNameExtensions | Self::ViewOptions | Self::MoreActions => {
+                IconMotionProfile::Lift
+            }
         }
     }
 }
@@ -1657,5 +2676,287 @@ mod tests {
         let rig_source = IconSource::rig(rig.clone());
         assert!(matches!(rig_source, IconSource::Rig(_)));
         assert_eq!(IconSource::from(rig), rig_source);
+    }
+
+    #[test]
+    fn expanded_tier_b_rigs_meet_layer_keyframe_identity_and_optical_alignment_contracts() {
+        use crate::rig::{
+            LayeredRigSpec, MAX_KEYFRAMES, RIG_CUT, RIG_DOWNLOAD, RIG_FILTER, RIG_FIT_TO_SCREEN,
+            RIG_FULLSCREEN, RIG_GROUP, RIG_LAYERS, RIG_LOCK, RIG_PIN, RIG_SHIELD, RIG_SLIDERS,
+            RIG_SPARKLES, RIG_SUN, RIG_UNLOCK, RIG_UPLOAD, RIG_VOLUME, RIG_VOLUME_MUTE,
+            RIG_ZOOM_IN, RIG_ZOOM_OUT,
+        };
+
+        // 强化后的 SortAsc / SortDesc 将 3 条分级横杠拆为独立动层（共 4 层）
+        assert_eq!(RIG_SORT_ASC.layers.len(), 4);
+        assert_eq!(RIG_SORT_DESC.layers.len(), 4);
+        assert!(RIG_SORT_ASC.layers.iter().all(|l| !l.motion.is_static()));
+        assert!(RIG_SORT_DESC.layers.iter().all(|l| !l.motion.is_static()));
+
+        // 全部 19 组新增 Tier B Rig 的光学与边界契约
+        let exact_match_rigs: [(FluentIcon, &'static LayeredRigSpec); 18] = [
+            (FluentIcon::Filter, &RIG_FILTER),
+            (FluentIcon::Sliders, &RIG_SLIDERS),
+            (FluentIcon::Group, &RIG_GROUP),
+            (FluentIcon::Lock, &RIG_LOCK),
+            (FluentIcon::Unlock, &RIG_UNLOCK),
+            (FluentIcon::Fullscreen, &RIG_FULLSCREEN),
+            (FluentIcon::FitToScreen, &RIG_FIT_TO_SCREEN),
+            (FluentIcon::ZoomIn, &RIG_ZOOM_IN),
+            (FluentIcon::ZoomOut, &RIG_ZOOM_OUT),
+            (FluentIcon::Volume, &RIG_VOLUME),
+            (FluentIcon::VolumeMute, &RIG_VOLUME_MUTE),
+            (FluentIcon::Sun, &RIG_SUN),
+            (FluentIcon::Sparkles, &RIG_SPARKLES),
+            (FluentIcon::Download, &RIG_DOWNLOAD),
+            (FluentIcon::Upload, &RIG_UPLOAD),
+            (FluentIcon::Pin, &RIG_PIN),
+            (FluentIcon::Cut, &RIG_CUT),
+            (FluentIcon::Layers, &RIG_LAYERS),
+        ];
+
+        for (icon, spec) in exact_match_rigs {
+            assert_eq!(icon.motion_rig(), Some(IconMotionRig::Layered(spec)));
+            let combined: String = spec.layers.iter().map(|layer| layer.path.data).collect();
+            assert_eq!(
+                combined,
+                icon.spec().regular_d,
+                "Tier B rig {} static geometry must match native FluentIcon::{:?}",
+                spec.id,
+                icon
+            );
+        }
+
+        // Shield 外框精确对齐原生 FluentIcon::Shield，内嵌徽章子层叠加轻弹
+        assert_eq!(
+            FluentIcon::Shield.motion_rig(),
+            Some(IconMotionRig::Layered(&RIG_SHIELD))
+        );
+        assert_eq!(
+            RIG_SHIELD.layers[0].path.data,
+            FluentIcon::Shield.spec().regular_d
+        );
+
+        // Maximize / Minimize / FullscreenExit 复用对应四角外扩/内收 Rig
+        assert_eq!(
+            FluentIcon::Maximize.motion_rig(),
+            Some(IconMotionRig::Layered(&RIG_FULLSCREEN))
+        );
+        assert_eq!(
+            FluentIcon::Minimize.motion_rig(),
+            Some(IconMotionRig::Layered(&RIG_FIT_TO_SCREEN))
+        );
+        assert_eq!(
+            FluentIcon::FullscreenExit.motion_rig(),
+            Some(IconMotionRig::Layered(&RIG_FIT_TO_SCREEN))
+        );
+
+        let all_expanded: [&'static LayeredRigSpec; 22] = [
+            &RIG_SORT,
+            &RIG_SORT_ASC,
+            &RIG_SORT_DESC,
+            &RIG_FILTER,
+            &RIG_SLIDERS,
+            &RIG_GROUP,
+            &RIG_LOCK,
+            &RIG_UNLOCK,
+            &RIG_SHIELD,
+            &RIG_FULLSCREEN,
+            &RIG_FIT_TO_SCREEN,
+            &RIG_ZOOM_IN,
+            &RIG_ZOOM_OUT,
+            &RIG_VOLUME,
+            &RIG_VOLUME_MUTE,
+            &RIG_SUN,
+            &RIG_SPARKLES,
+            &RIG_DOWNLOAD,
+            &RIG_UPLOAD,
+            &RIG_PIN,
+            &RIG_CUT,
+            &RIG_LAYERS,
+        ];
+
+        for spec in all_expanded {
+            assert_eq!(spec.view_box, RIG_VIEW_BOX_20);
+            assert!(
+                (2..=CustomIconRig::MAX_LAYERS).contains(&spec.layers.len()),
+                "rig {} layer count {} out of 2..=8",
+                spec.id,
+                spec.layers.len()
+            );
+            for layer_spec in spec.layers {
+                assert!(layer_spec.motion.keyframes().len() <= MAX_KEYFRAMES);
+                let path = layer_spec.path.to_path_source();
+                assert_eq!(path.view_box, RIG_VIEW_BOX_20);
+                for dim in [16_u32, 20_u32] {
+                    let mask = rasterize_path_r8(&path, dim, dim);
+                    assert!(
+                        mask.as_ref().is_some_and(|buf| buf.iter().any(|&a| a > 0)),
+                        "rig {} layer {} failed to rasterize at {dim}px",
+                        spec.id,
+                        layer_spec.name
+                    );
+                }
+            }
+
+            // p = 0.0 / 1.0 严格归零恒等且 opacity 回归 1.0
+            for boundary_p in [0.0_f32, 1.0_f32] {
+                let layered = spec.to_layered_source(boundary_p);
+                for layer in &layered.layers {
+                    assert_eq!(layer.offset, Vec2::ZERO);
+                    assert_eq!(layer.scale, 1.0);
+                    assert!((layer.opacity - 1.0).abs() < 1e-5);
+                    assert!(
+                        layer.transform.is_identity(),
+                        "rig {} must converge to identity at progress={boundary_p}",
+                        spec.id
+                    );
+                }
+            }
+
+            // 运动中至少存在一个非恒等动态层
+            let mid = spec.to_layered_source(0.35);
+            assert!(
+                mid.layers.iter().any(|l| !l.transform.is_identity()),
+                "rig {} must animate at mid progress",
+                spec.id
+            );
+        }
+
+        // Volume 与 Sparkles 在运动中具备 opacity_mul 呼吸衰减并在端点复原
+        let vol_mid = RIG_VOLUME.to_layered_source(0.5);
+        assert!(vol_mid.layers[1].opacity < 0.9);
+        assert!(vol_mid.layers[2].opacity < 0.9);
+        let spark_mid = RIG_SPARKLES.to_layered_source(0.5);
+        assert!(spark_mid.layers[0].opacity < 0.9);
+        assert!(spark_mid.layers[1].opacity < 0.9);
+    }
+
+    #[test]
+    fn all_179_fluent_icons_and_46_duotone_presets_have_const_semantic_default_routing() {
+        use std::collections::HashSet;
+
+        use unbound_anim::{FlipAxis, IconMotionProfile, NudgeDirection, RotationDirection};
+
+        use crate::duotone::DuotonePreset;
+
+        assert_eq!(FluentIcon::ALL.len(), 179);
+        assert_eq!(DuotonePreset::ALL.len(), 46);
+
+        // 验证 default_motion_profile() 为零堆分配 const fn
+        const ROTATE_CCW_PROFILE: IconMotionProfile =
+            FluentIcon::RotateCcw.default_motion_profile();
+        const FLIP_H_PROFILE: IconMotionProfile =
+            FluentIcon::FlipHorizontal.default_motion_profile();
+        const DUOTONE_REFRESH_PROFILE: IconMotionProfile =
+            DuotonePreset::Refresh.default_motion_profile();
+        const DUOTONE_FILTER_RIG: Option<IconMotionRig> = DuotonePreset::Filter.motion_rig();
+
+        assert_eq!(
+            ROTATE_CCW_PROFILE,
+            IconMotionProfile::Spin {
+                direction: RotationDirection::CounterClockwise,
+            }
+        );
+        assert_eq!(
+            FLIP_H_PROFILE,
+            IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            }
+        );
+        assert_eq!(
+            DUOTONE_REFRESH_PROFILE,
+            IconMotionProfile::Spin {
+                direction: RotationDirection::Clockwise,
+            }
+        );
+        assert!(matches!(
+            DUOTONE_FILTER_RIG,
+            Some(IconMotionRig::Layered(_))
+        ));
+
+        // 统计全部 179 个 FluentIcon 的语义差异化覆盖（不得千篇一律为 Lift）
+        let mut fluent_profiles = HashSet::new();
+        let mut fluent_rig_count = 0usize;
+        for &icon in FluentIcon::ALL {
+            if icon.motion_rig().is_some() {
+                fluent_rig_count += 1;
+            }
+            fluent_profiles.insert(icon.default_motion_profile());
+        }
+        assert!(
+            fluent_rig_count >= 35,
+            "expected >= 35 FluentIcons with dedicated Tier B/C rigs, got {fluent_rig_count}"
+        );
+        assert!(
+            fluent_profiles.len() >= 10,
+            "expected rich semantic profile diversity across 179 FluentIcons, got {}",
+            fluent_profiles.len()
+        );
+
+        // 核对代表性语义分类路由
+        assert_eq!(
+            FluentIcon::ArrowLeft.default_motion_profile(),
+            IconMotionProfile::Nudge {
+                direction: NudgeDirection::Left,
+            }
+        );
+        assert_eq!(
+            FluentIcon::ArrowRight.default_motion_profile(),
+            IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            }
+        );
+        assert_eq!(
+            FluentIcon::Undo.default_motion_profile(),
+            IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::CounterClockwise,
+            }
+        );
+        assert_eq!(
+            FluentIcon::Redo.default_motion_profile(),
+            IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::Clockwise,
+            }
+        );
+        assert_eq!(
+            FluentIcon::Warning.default_motion_profile(),
+            IconMotionProfile::Wiggle
+        );
+
+        // 统计全部 46 个 DuotonePreset 的语义差异化与同源 Rig 复用
+        let mut duotone_profiles = HashSet::new();
+        let mut duotone_rig_count = 0usize;
+        for &preset in DuotonePreset::ALL {
+            if preset.motion_rig().is_some() {
+                duotone_rig_count += 1;
+            }
+            duotone_profiles.insert(preset.default_motion_profile());
+        }
+        assert!(
+            duotone_rig_count >= 12,
+            "expected >= 12 DuotonePresets sharing Tier B rigs, got {duotone_rig_count}"
+        );
+        assert!(
+            duotone_profiles.len() >= 8,
+            "expected rich semantic profile diversity across 46 DuotonePresets, got {}",
+            duotone_profiles.len()
+        );
+        for shared in [
+            DuotonePreset::Sort,
+            DuotonePreset::Filter,
+            DuotonePreset::Properties,
+            DuotonePreset::Fullscreen,
+            DuotonePreset::FitToScreen,
+            DuotonePreset::ZoomIn,
+            DuotonePreset::ZoomOut,
+            DuotonePreset::Pin,
+            DuotonePreset::Cut,
+        ] {
+            assert!(
+                matches!(shared.motion_rig(), Some(IconMotionRig::Layered(_))),
+                "DuotonePreset::{shared:?} must share a Tier B LayeredRigSpec"
+            );
+        }
     }
 }
