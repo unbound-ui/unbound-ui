@@ -114,6 +114,8 @@ pub enum DurationToken {
     Quick,
     /// 120 ms：停靠预览叠加层与轻浮层进入。
     Short,
+    /// 150 ms：下拉菜单与右键级联子菜单滑出入场。
+    PopupSlide,
     /// 160 ms：可折叠面板收起过渡。
     PanelCollapse,
     /// 180 ms：面板尺寸调整、展开器展开与中等区域过渡。
@@ -136,6 +138,7 @@ impl DurationToken {
             Self::Instant => 0,
             Self::Quick => 90,
             Self::Short => 120,
+            Self::PopupSlide => 150,
             Self::PanelCollapse => 160,
             Self::Medium => 180,
             Self::PageSlide => 200,
@@ -152,6 +155,7 @@ impl DurationToken {
             Self::Instant => 0.0,
             Self::Quick => 0.09,
             Self::Short => 0.12,
+            Self::PopupSlide => 0.15,
             Self::PanelCollapse => 0.16,
             Self::Medium => 0.18,
             Self::PageSlide => 0.20,
@@ -241,6 +245,8 @@ pub enum MotionToken {
     OverlayEnter,
     /// 浮层、菜单、气泡退场（90 ms / Accelerate / SurfaceFade）。
     OverlayExit,
+    /// 下拉菜单与右键级联子菜单滑出入场（150 ms / Decelerate / Movement）。
+    PopupSlideEnter,
     /// 分割面板或抽屉尺寸调整（180 ms / FastOutSlowIn / Movement）。
     PanelResize,
     /// 可折叠面板收起过渡（160 ms / FastOutSlowIn / Movement）。
@@ -270,6 +276,7 @@ impl MotionToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
             Self::OverlayPreview | Self::OverlayEnter | Self::LayoutExit => DurationToken::Short,
+            Self::PopupSlideEnter => DurationToken::PopupSlide,
             Self::PanelCollapse => DurationToken::PanelCollapse,
             Self::PanelResize | Self::ExpanderExpand | Self::LayoutReorder | Self::LayoutEnter => {
                 DurationToken::Medium
@@ -298,6 +305,7 @@ impl MotionToken {
             | Self::LayoutReorder => EasingToken::FastOutSlowIn,
             Self::OverlayPreview
             | Self::OverlayEnter
+            | Self::PopupSlideEnter
             | Self::ThemeTransition
             | Self::PageSlide
             | Self::PageDrillIn
@@ -312,6 +320,7 @@ impl MotionToken {
     pub const fn category(self) -> MotionCategory {
         match self {
             Self::OverlayPreview
+            | Self::PopupSlideEnter
             | Self::PanelResize
             | Self::PanelCollapse
             | Self::PageSlide
@@ -714,6 +723,7 @@ mod tests {
         assert_eq!(DurationToken::Instant.millis(), 0);
         assert_eq!(DurationToken::Quick.millis(), 90);
         assert_eq!(DurationToken::Short.millis(), 120);
+        assert_eq!(DurationToken::PopupSlide.millis(), 150);
         assert_eq!(DurationToken::PanelCollapse.millis(), 160);
         assert_eq!(DurationToken::Medium.millis(), 180);
         assert_eq!(DurationToken::PageSlide.millis(), 200);
@@ -724,6 +734,7 @@ mod tests {
         assert!((DurationToken::Instant.secs() - 0.0).abs() < 1e-6);
         assert!((DurationToken::Quick.secs() - 0.09).abs() < 1e-6);
         assert!((DurationToken::Short.secs() - 0.12).abs() < 1e-6);
+        assert!((DurationToken::PopupSlide.secs() - 0.15).abs() < 1e-6);
         assert!((DurationToken::PanelCollapse.secs() - 0.16).abs() < 1e-6);
         assert!((DurationToken::Medium.secs() - 0.18).abs() < 1e-6);
         assert!((DurationToken::PageSlide.secs() - 0.20).abs() < 1e-6);
@@ -741,6 +752,15 @@ mod tests {
         assert_eq!(
             MotionToken::PanelCollapse.easing(),
             EasingToken::FastOutSlowIn
+        );
+        assert_eq!(MotionToken::PopupSlideEnter.duration_ms(), 150);
+        assert_eq!(
+            MotionToken::PopupSlideEnter.easing(),
+            EasingToken::Decelerate
+        );
+        assert_eq!(
+            MotionToken::PopupSlideEnter.category(),
+            MotionCategory::Movement
         );
         assert_eq!(MotionToken::ExpanderExpand.duration_ms(), 180);
         assert_eq!(
@@ -826,6 +846,7 @@ mod tests {
     fn all_eleven_motion_tokens_map_to_expected_categories() {
         let movement_tokens = [
             MotionToken::OverlayPreview,
+            MotionToken::PopupSlideEnter,
             MotionToken::PanelResize,
             MotionToken::PanelCollapse,
             MotionToken::PageSlide,
@@ -1005,6 +1026,7 @@ mod tests {
             DurationToken::Instant,
             DurationToken::Quick,
             DurationToken::Short,
+            DurationToken::PopupSlide,
             DurationToken::PanelCollapse,
             DurationToken::Medium,
             DurationToken::Slow,
