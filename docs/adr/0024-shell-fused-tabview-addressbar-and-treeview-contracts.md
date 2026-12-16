@@ -57,8 +57,20 @@
      - 每个可选非分隔线项在 `PORTAL_LAYER` 注册独立子热区 `menu_item_node(node, index)`，悬停填充 `Token::HOVER`（危险项叠加柔和错误底色 `Token::ERROR_SOFT`）、按压填充 `Token::PRESSED`，且固定菜单在不同交互阶段保持图元数恒定；分隔线与禁用项不注册可点击热区；
      - `unbound-app` 在 `WidgetSpec::ContextMenu` 发射阶段自动完成 `text_ctx.shape_line` + `elide_text_with_measure` 排版、`resolve_menu_item_icons` 外部纹理槽解析与逐项 `PointerPhase` 派生；左键点击可选菜单项时写入一次性激活记录，由 `AppContext::take_context_menu_activated(key)` 向宿主回传命中项索引。
 
+6. **`TreeView` 子树展开折叠过渡、整行透明调制与统一动画步进契约（Spec #1885 / #1888）**：
+   - **整行 `TreeRowOptions.opacity` 统一调制**：
+     - `emit_tree_row_with_options_inner` 将 `options.opacity` 统一施加于背景胶囊、着色底色、左侧选中指示条、选中外框、缩进竖线、展开箭头线段、前后置图标、快捷键提示与标签字形（角标 `icon_badge` 维持 `1.0` 既有契约），同时支持 `options.clip_rect: Option<Rect>` 通过 `GpuClipNode` 对子树过渡行施加精确矩形裁剪。
+   - **稀疏 `subtree_transitions` 子树展开/折叠容器动画**：
+     - `TreeViewState` 仅针对活跃过渡父节点维护稀疏 `subtree_transitions`，零每行动画对象分配，也不对大子树叠加逐行交错延迟；
+     - 展开复用 `MotionToken::ExpanderExpand`（`180ms` / `FastOutSlowIn` / `Movement`）驱动高度揭示裁切、`-6px -> 0` 轻滑与下方兄弟行平滑让位，叠加 `MotionToken::OverlayEnter`（`120ms` / `Decelerate` / `SurfaceFade`）驱动 `0 -> 1` 淡入；折叠复用 `MotionToken::PanelCollapse`（`160ms` / `FastOutSlowIn` / `Movement`）收缩，并按 `capped_height = min(subtree_height, max(viewport_height, row_height * 6.0))` 钳制超大子树揭示距离；
+     - 折叠快照严格按视口窗口截断为不超过 `visible_capacity + 2` 行（`Movement` 关闭时直接零分配瞬切）；过渡途中反向点击按当前剩余进度比例无缝折返，绝不跳回起点或产生双重快照。
+   - **三层正交动效降级与唯一步进入口**：
+     - `Movement` 关 + `SurfaceFade` 开时，展开瞬切空间位移并仅保留 `120ms` 淡入、折叠直接瞬切；`SurfaceFade` 关 + `Movement` 开时，保留高度裁切与平滑让位并取消淡入淡出；两者均关或 `reduced_motion == true` 时 `0ms` 瞬切；
+     - 废弃并直接移除 `step_tree_view_chevron_dirty`，统一替换为 `step_tree_view_animations_dirty`（零兼容层），在一处步进箭头旋转、子树展开/折叠过渡与懒加载骨架门控，仅在产生视觉变化时返回 `DirtyFlags::PAINT` 并配合 `next_discrete_wake_ms()` 守卫 0-FPS 静止契约。
+
 ## 后果
 
 - 任何使用 `unbound-ui` 的桌面文件管理器或多标签工作台均可直接通过标准 `ViewBuilder` API 组装出与 Windows 11 资源管理器视觉及交互一致的三层壳层（融合标签标题栏 → 双模地址/搜索栏 → 紧凑 `CommandBar` + 虚拟化导航树）与原生密度上下文菜单，无需在应用层自建绕行控件。
 - `WidgetIcon` 统一抽象使矢量图标与平台原生彩色纹理图标可在 `TreeView`、`AddressBar`、`Button`、`TabView` 与 `ContextMenu` 之间零破坏切换并保证原色保真。
+- `TreeView` 具备与 Fluent 2 / WinUI 3 对齐的子树展开折叠过渡及原生懒加载骨架行，同时在大规模虚拟化树下守住 `O(visible_capacity)` 渲染预算与 0-FPS 静止能耗不变量。
 - `TabView`、`TreeView`、`AddressBar` 与 `MenuFlyout` 的默认构造与图元数恒定门禁保持向后兼容，不影响现有批量像素差分基线。

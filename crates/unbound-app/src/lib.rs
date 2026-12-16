@@ -86,7 +86,7 @@ pub use collapsible_split_pane::{
     collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
     collapsible_split_second_key, collapsible_split_spacer_key,
     compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
-    step_tree_view_chevron_dirty,
+    step_tree_view_animations_dirty,
 };
 pub use unbound_anim::{
     CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, MotionCategory,
@@ -5638,6 +5638,46 @@ pub struct TreeViewRowSnapshot {
     divider_before: bool,
     /// 节点级扩展展示选项（右侧尾缀图标与展开箭头显隐覆盖）。
     options: unbound_widgets::TreeRowOptions,
+    /// 可选内容空间纵向裁剪区间 `(min_y, max_y)`（子树展开过渡期生效）。
+    clip_content_y_range: Option<(f32, f32)>,
+}
+
+/// 虚拟树形视图折叠过渡期的快照行渲染数据。
+#[derive(Clone, Debug)]
+pub struct TreeViewCollapsingRowSnapshot {
+    /// 快照内的行元数据。
+    row: unbound_world::TreeRow,
+    /// 该行在内容空间中的纵向起始偏移。
+    y_offset: f32,
+    /// 折叠淡出不透明度（`0.0..=1.0`）。
+    opacity: f32,
+    /// 内容空间下的裁剪纵向区间 `(min_y, max_y)`。
+    clip_content_y_range: (f32, f32),
+    /// 行前置图标槽配置。
+    icon: unbound_widgets::TreeRowIcon,
+    /// 可选节点显示标签。
+    label: Option<String>,
+    /// 节点级扩展展示选项。
+    options: unbound_widgets::TreeRowOptions,
+}
+
+/// 虚拟树形视图慢加载节点注入的单行等高骨架渲染快照。
+#[derive(Clone, Copy, Debug)]
+pub struct TreeViewSkeletonRowSnapshot {
+    /// 所属慢加载父节点出现键。
+    parent_id: u64,
+    /// 骨架行序号（`0..3`）。
+    index: usize,
+    /// 骨架行缩进深度（`parent.depth + 1`）。
+    depth: u16,
+    /// 该骨架行在内容空间中的纵向起始偏移。
+    y_offset: f32,
+    /// 标签占位块宽度占比（`0.62 / 0.46 / 0.54`）。
+    width_ratio: f32,
+    /// 骨架行不透明度（`Visible` 为 `1.0`，`Revealing` 交叉淡变期间 `1.0 -> 0.0`）。
+    opacity: f32,
+    /// 内部骨架扫光动画状态快照。
+    skeleton_state: unbound_widgets::SkeletonState,
 }
 
 /// 树形视图滚轮同步水位记录。
@@ -6551,6 +6591,10 @@ pub struct TreeViewSpec {
     pub hovered_row: Option<u64>,
     /// 本帧可见行快照列表（发射阶段将基于最终布局矩形重算每行世界坐标）。
     pub rows: Vec<TreeViewRowSnapshot>,
+    /// 折叠过渡期间的视口封顶快照行（静息态为空，零堆分配）。
+    pub collapsing_rows: Vec<TreeViewCollapsingRowSnapshot>,
+    /// 慢加载节点虚拟注入的 3 行等高骨架快照（静息态为空，零堆分配）。
+    pub skeleton_rows: Vec<TreeViewSkeletonRowSnapshot>,
 }
 
 /// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
@@ -10928,6 +10972,18 @@ impl<'a> ViewBuilder<'a> {
                 }
             }
         }
+        state.sync_inherited_policies(self.ctx.motion_policy, self.ctx.loading_feedback_policy);
+        let needs_continuous = state.has_active_animations(self.ctx.motion_policy);
+        let next_wake_ms = state.next_discrete_wake_ms();
+        if needs_continuous || next_wake_ms.is_some() {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if needs_continuous {
+                anims.has_continuous = true;
+            }
+            if let Some(ms) = next_wake_ms {
+                anims.record_discrete_wake_ms(ms);
+            }
+        }
         let scroll_y = state.scroll_offset();
         let content_height = state.content_height_with_row_height(desc.row_height);
         let hovered_row = state.hovered_row();
@@ -10936,17 +10992,53 @@ impl<'a> ViewBuilder<'a> {
             .into_iter()
             .map(|row| {
                 let id = row.row.id;
+                let effect = state.row_render_effect(&query_desc, row.item);
+                let mut options = state.row_options(id);
+                options.opacity = (options.opacity * effect.opacity).clamp(0.0, 1.0);
                 TreeViewRowSnapshot {
                     row: row.row,
                     item: row.item,
-                    y_offset: state.item_y_with_row_height(row.item, desc.row_height),
+                    y_offset: state.item_y_with_row_height(row.item, desc.row_height)
+                        + effect.y_offset,
                     selected: state.selected.contains(&id),
                     context_target: state.context_target() == Some(id),
                     icon: state.row_icon(id),
                     label: state.row_label(id).map(str::to_owned),
                     divider_before: state.has_row_divider_before(id),
-                    options: state.row_options(id),
+                    options,
+                    clip_content_y_range: effect.clip_content_y_range,
                 }
+            })
+            .collect();
+        let collapsing_rows = state
+            .active_collapsing_rows(&query_desc)
+            .into_iter()
+            .map(|c| {
+                let id = c.row.id;
+                let mut options = state.row_options(id);
+                options.opacity = (options.opacity * c.opacity).clamp(0.0, 1.0);
+                TreeViewCollapsingRowSnapshot {
+                    row: c.row,
+                    y_offset: c.content_y,
+                    opacity: c.opacity,
+                    clip_content_y_range: c.clip_content_y_range,
+                    icon: state.row_icon(id),
+                    label: state.row_label(id).map(str::to_owned),
+                    options,
+                }
+            })
+            .collect();
+        let skeleton_rows = state
+            .active_skeleton_rows(&query_desc)
+            .into_iter()
+            .map(|sk| TreeViewSkeletonRowSnapshot {
+                parent_id: sk.parent_id,
+                index: sk.index,
+                depth: sk.depth,
+                y_offset: sk.content_y,
+                width_ratio: sk.width_ratio,
+                opacity: sk.opacity,
+                skeleton_state: sk.skeleton_state,
             })
             .collect();
         let mut node_desc = RawNodeDesc::container();
@@ -10969,6 +11061,8 @@ impl<'a> ViewBuilder<'a> {
                 content_height,
                 hovered_row,
                 rows,
+                collapsing_rows,
+                skeleton_rows,
             })),
         )
     }

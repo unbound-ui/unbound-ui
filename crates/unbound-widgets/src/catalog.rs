@@ -5393,6 +5393,7 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::tree_view::emit_tree_background;
     let _ = crate::tree_view::emit_tree_background_with_state;
     let _ = crate::tree_view::emit_tree_row_with_options_and_text_ctx;
+    let _ = crate::tree_view::emit_tree_skeleton_row;
     let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
     let _ = crate::kbd::emit_kbd_with_text_ctx;
     let _ = crate::shortcut_bar::emit_shortcut_bar_with_state;

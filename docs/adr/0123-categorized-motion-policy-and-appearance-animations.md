@@ -2,7 +2,7 @@
 
 **Status**: accepted (amended by #1825 / #1826 / #1829)
 
-- **关联议题**：#1630（四分类初版）、#1631–#1634；#1825（五分类修订与集合布局过渡主 Spec）、#1826、#1829
+- **关联议题**：#1630（四分类初版）、#1631–#1634；#1825（五分类修订与集合布局过渡主 Spec）、#1826、#1829；2026-12-16 演进收紧：#1885（主 Spec）、#1886、#1888
 - **演进关系**：演进 `ADR-0037`（两级动效令牌与 `MotionPolicy`）、`ADR-0079`（模块化 Win11 设置系统）、`ADR-0107`（Tier 2 装饰动画保活），并与 `ADR-0129`（集合布局过渡 FLIP 与声明式对称可折叠面板托管架构）协同；持久化契约遵循 `ADR-0062`
 
 ## Context
@@ -11,12 +11,13 @@
 2. **开关与速度语义耦合**：速度预设包含 `0.0x Off`，将“开关状态”和“播放倍速”混为一谈；同时部分宿主手动翻译 `MotionSettings` 到 `MotionPolicy` 时易遗漏 `smooth_scrolling` 或每帧无条件覆写 OS 减弱动态效果标志。
 3. **设置导航冗余**：独立 `BuiltinSettingsModule::Motion` 占用侧栏一级入口，与「外观（Appearance）」模块内的主题、强调色与圆角系统割裂，且在同页聚合型设置界面中易产生重复入口。
 4. **集合重排过渡独立治理需求（#1825 修订）**：集合排序、过滤与实时搜索触发的 FLIP 布局过渡同时包含位置/尺寸插值与新进/退场淡变；若将其塞入 `Decorative` 会导致用户关闭列表重排动画时连带停用骨架屏与加载环，若拆跨 `Movement` + `SurfaceFade` 两开关又会造成“只淡不移”视觉割裂，因此需在正交分类中新增独立的第五分类 `LayoutTransition`。
+5. **旧无分类接口与隐式默认策略逃生通道（#1885 收紧）**：分类动效模型落地后，若仍保留无分类的旧版 `MotionPolicy` 方法、`pub Spring::step` / `Spring2::step` 裸步进入口、`MotionPolicy: Default` 以及隐式回退 `MotionPolicy::normal()` 的控件/主题包装方法，新代码仍可能在不知情的情况下绕过五分类治理与减弱动效契约。
 
 ## Decision
 
 1. **五分类正交动效体系（`unbound-anim::MotionCategory`）**
-   - `Movement`：空间位移与转场（页面滑动/入场/下钻、声明式可折叠分栏/侧栏、托管 `Drawer`、`SettingsExpander`、导航轨/标签指示条弹簧、树形箭头旋转、避让位移、跨窗停靠预览、2D 视口过渡）。
-   - `SurfaceFade`：显隐与材质过渡（Toast、缩放 OSD、闲置自动隐藏 HUD、透明图层交叉淡变、启动页淡出、主题 Oklab LUT 颜色过渡、后景材质叠化）。
+   - `Movement`：空间位移与转场（页面滑动/入场/下钻、声明式可折叠分栏/侧栏、托管 `Drawer`、`SettingsExpander`、导航轨/标签指示条弹簧、树形箭头旋转与子树展开折叠、避让位移、跨窗停靠预览、2D 视口过渡）。
+   - `SurfaceFade`：显隐与材质过渡（Toast、缩放 OSD、闲置自动隐藏 HUD、透明图层交叉淡变、树形子树与懒加载骨架淡变、启动页淡出、主题 Oklab LUT 颜色过渡、后景材质叠化）。
    - `Scrolling`：平滑滚动与惯性（`ScrollState` 平滑滚动、惯性甩动、滚动条显隐过渡）。
    - `Decorative`：装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态矢量图标）。关闭时严格遵守 `ADR-0107` 停止 Tier 2 连续保活并降级为静态呈现，不得隐藏控件本身。
    - `LayoutTransition`：集合布局重排过渡（排序、过滤、搜索触发的 FLIP 位置/尺寸逆变换插值及关联新进/退场 Ghost 淡变，详见 `ADR-0129`）。单开关统一治理同一过渡内的位移、尺寸与淡变，默认 `enabled = true`。
@@ -41,8 +42,14 @@
      - **防锁死禁用矩阵**：总开关关禁用 1–7 行；总开关开且减弱动态生效时**第 1 行「减弱动态效果」保持可用**，仅禁用 2–7 行并在副标题说明原因；单分类关仅禁用该行速度 `Select`。
    - `SettingsSearchIndex` 索引全部动效与五分类（含列表/集合重排过渡）中英文关键词，命中后自动路由至 `Appearance` 并展开高亮 `appearance.animations` 与目标子行。
 
+5. **编译期强制显式传入 `MotionCategory` 与 `MotionPolicy`（零兼容层收紧，Spec #1885 / #1886 / #1888）**
+   - **清除无分类 `MotionPolicy` 方法与 `Default` 逃生口**：直接移除 `MotionPolicy::should_snap`、`effective_duration`、`scale_dt` 与 `impl Default for MotionPolicy`，调用方必须显式声明 `MotionCategory`（`should_snap_for` / `effective_duration_for` / `scale_dt_for`）或通过 `MotionPolicy::normal()` / 运行时注入显式构造策略。
+   - **收窄裸弹簧步进入口**：将 `Spring::step` 与 `Spring2::step` 收窄为 `pub(crate)`，对外仅暴露显式接收 `(dt, category, policy)` 的 `step_with_policy` 及其语义化高层原语；全仓零兼容壳。
+   - **移除隐式 `MotionPolicy::normal()` 控件与主题包装**：清理 14 处隐式吞掉策略参数的旧版 `advance` / `tick` / `step` 包装入口（涵盖 `ThemeTransition`、`ToastHostState`、`ScaleOsdState`、`AccordionState`、`CollapsibleState`、`NavigationRailState`、`TabBarState`、`TreeViewState` 等），所有外部步进调用点必须显式传入 `MotionPolicy`。
+   - **多分类正交降级典范（`TreeView`）**：`TreeView` 同时消费 `Movement`（箭头旋转 + 子树高度揭示与兄弟让位）、`SurfaceFade`（子树淡入与懒加载骨架 CrossFade）与 `Decorative`（骨架扫光流光），三类策略严格正交：单独关闭 `Movement` 时保留 `SurfaceFade` 淡入，单独关闭 `SurfaceFade` 时保留 `Movement` 位移，单独关闭 `Decorative` 时骨架静止呈现并停掉 Tier 2 连续保活。
+
 ## Consequences
 
-- 全部动效原语（`Tween`、`Spring`/`Animator`、`ScrollState`、主题过渡、FLIP 集合布局过渡、声明式可折叠面板、托管 `Drawer`、Toast/OSD/Splash/Accordion/Collapsible/SettingsExpander）统一按五分类 `MotionCategory` 消费 `MotionPolicy`，行为与无障碍语义一致。
+- 全部动效原语（`Tween`、`Spring`/`Animator`、`ScrollState`、主题过渡、FLIP 集合布局过渡、声明式可折叠面板、托管 `Drawer`、Toast/OSD/Splash/Accordion/Collapsible/SettingsExpander/`TreeView`）统一按显式五分类 `MotionCategory` 与 `MotionPolicy` 消费策略，任何漏传策略或未分类动效在编译期即被拦截。
 - 宿主应用只需调用 `AppContext::apply_motion_settings` 即可完成全系统（含平滑滚动与五分类策略）同步，不再需要手写策略翻译或维护独立 `smooth_scrolling` 状态。
-- 废弃 `BuiltinSettingsModule::Motion` 与 `MotionSettings::smooth_scrolling()` 过渡辅助接口，避免双套入口与冗余导航。
+- 废弃 `BuiltinSettingsModule::Motion`、`MotionSettings::smooth_scrolling()` 与全部无分类/隐式默认策略包装接口，避免双套入口、冗余导航与策略漂移。

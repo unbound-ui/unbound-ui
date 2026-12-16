@@ -15,7 +15,7 @@ pub use crate::collapsible_split_pane::{
     collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
     collapsible_split_second_key, collapsible_split_spacer_key,
     compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
-    step_tree_view_chevron_dirty,
+    step_tree_view_animations_dirty,
 };
 pub use crate::date_time::{
     CalendarDate, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,

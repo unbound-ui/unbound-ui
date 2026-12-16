@@ -309,7 +309,7 @@ pub use unbound_app::{
     CollapsibleSplitGeometry, collapsible_side_pane_inner_key, collapsible_side_pane_slot_key,
     collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
     collapsible_split_spacer_key, compute_collapsible_side_pane_geometry,
-    compute_collapsible_split_geometry, step_tree_view_chevron_dirty,
+    compute_collapsible_split_geometry, step_tree_view_animations_dirty,
 };
 pub use unbound_app::{
     ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
