@@ -2461,6 +2461,10 @@ pub struct AppContext {
     focus_visual_policy: FocusVisualPolicy,
     /// 应用通过 [`Self::set_focus_visual_policy`] 排队的焦点视觉策略变更。
     pending_focus_visual_policy: Option<FocusVisualPolicy>,
+    /// 框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    single_click_cooldown_ms: u32,
+    /// 应用通过 [`Self::set_single_click_cooldown_ms`] 排队的左键单击误触冷却变更。
+    pending_single_click_cooldown_ms: Option<u32>,
     /// 当前聚焦节点在 [`FocusTree`] 中由内向外的祖先作用域链。
     focused_scope_ancestors: Vec<ScopeId>,
     /// 当前聚焦节点声明的文本编辑与 IME 模式。
@@ -2729,6 +2733,8 @@ impl AppContext {
             focus_visual_active: false,
             focus_visual_policy: FocusVisualPolicy::Auto,
             pending_focus_visual_policy: None,
+            single_click_cooldown_ms: 0,
+            pending_single_click_cooldown_ms: None,
             focused_scope_ancestors: Vec::new(),
             focused_text_input_mode: TextInputMode::None,
             hovered: None,
@@ -4130,6 +4136,23 @@ impl AppContext {
     /// 取出待同步至 [`FocusManager`] 的焦点视觉策略变更。
     pub fn take_pending_focus_visual_policy(&mut self) -> Option<FocusVisualPolicy> {
         self.pending_focus_visual_policy.take()
+    }
+
+    /// 设置框架级左键单击误触冷却时长（毫秒，`0` 表示关闭），并入队热同步至 [`Router`] / [`PointerState`]。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.single_click_cooldown_ms = cooldown_ms;
+        self.pending_single_click_cooldown_ms = Some(cooldown_ms);
+    }
+
+    /// 读取当前框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.single_click_cooldown_ms
+    }
+
+    /// 取出待同步至 [`Router`] 的左键单击误触冷却变更。
+    pub fn take_pending_single_click_cooldown_ms(&mut self) -> Option<u32> {
+        self.pending_single_click_cooldown_ms.take()
     }
 
     /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
@@ -21249,6 +21272,26 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回运行时当前生效的框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.ctx.single_click_cooldown_ms
+    }
+
+    /// 直接覆写运行时框架级左键单击误触冷却时长（毫秒，`0` 表示关闭），并立即热同步至输入路由器。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.ctx.single_click_cooldown_ms = cooldown_ms;
+        let _ = self.ctx.take_pending_single_click_cooldown_ms();
+        self.router.set_single_click_cooldown_ms(cooldown_ms);
+    }
+
+    /// 消费 [`AppContext`] 中排队的左键单击误触冷却更新并同步至 [`Router`]。
+    fn sync_pointer_cooldown_from_context(&mut self) {
+        if let Some(cooldown_ms) = self.ctx.take_pending_single_click_cooldown_ms() {
+            self.router.set_single_click_cooldown_ms(cooldown_ms);
+        }
+    }
+
     /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
     pub fn set_select_open(&mut self, key: u64, open: bool) {
         self.ctx.set_select_open(key, open);
@@ -22048,6 +22091,18 @@ impl<A: Application> AppRuntime<A> {
                     plane,
                 } => (true, window_pos, host_pos, plane),
             };
+        self.sync_pointer_cooldown_from_context();
+        if button == PointerButton::Left && self.router.is_left_click_in_cooldown(self.time) {
+            // 框架级左键单击误触冷却前置统一闸门：在浮层轻关闭与鼠标快捷键之前拦截微动连击，
+            // 并置位成对释放吞噬标记，不刷新双击时间与点击计数。
+            self.ctx.pointer = if exploded_resolved {
+                exploded_host_pos
+            } else {
+                pos
+            };
+            self.suppress_pointer_up_button = Some(PointerButton::Left);
+            return DirtyFlags::NONE;
+        }
         if button == PointerButton::Right {
             self.last_right_click_pos = Some(effective_pos);
             if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
@@ -22733,6 +22788,10 @@ impl<A: Application> AppRuntime<A> {
                 self.active_pointer_down_button = None;
             }
             let _ = self.router.cancel();
+            if button == PointerButton::Left {
+                // 左键鼠标快捷键消费完成后写入单击冷却锚点，防止随后的硬件微动连击二次触发快捷键。
+                self.router.record_left_click_release(self.time);
+            }
             if had_locked_layer {
                 self.exploded_view.clear_capture();
             }
@@ -33080,6 +33139,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_router_context(&mut self) {
+        self.sync_pointer_cooldown_from_context();
         if let Some(session) = self.auto_scroll {
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();

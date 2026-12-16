@@ -182,6 +182,7 @@ pub fn apply_settings_to_facade_context(
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
     ctx.apply_motion_settings(&state.motion);
     ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
+    ctx.set_single_click_cooldown_ms(state.prompts_and_behavior.single_click_cooldown_ms);
 
     let app_locale = Locale::resolve_tag_or_system(&state.language.locale_tag);
     let system_snapshot = unbound_app::probe_system_date_time_format();
@@ -702,5 +703,52 @@ mod tests {
             h.state().1.active_module,
             SettingsModuleId::Builtin(BuiltinSettingsModule::Updates)
         );
+    }
+
+    #[test]
+    fn apply_settings_to_facade_context_syncs_single_click_cooldown_ms() {
+        struct CooldownSyncApp {
+            state: SettingsState,
+            synced: bool,
+            observed_cooldown_ms: u32,
+        }
+
+        impl UnboundApp for CooldownSyncApp {
+            fn title(&self) -> &str {
+                "CooldownSync"
+            }
+
+            fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+                if !self.synced {
+                    self.synced = true;
+                    apply_settings_to_facade_context(&self.state, ctx, true);
+                    self.observed_cooldown_ms = ctx.single_click_cooldown_ms();
+                }
+            }
+
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let mut state = SettingsState::default();
+        assert_eq!(state.prompts_and_behavior.single_click_cooldown_ms, 0);
+        state.prompts_and_behavior.single_click_cooldown_ms = 90;
+
+        let adapter = FacadeAppAdapter::new(
+            AppConfig::default(),
+            CooldownSyncApp {
+                state,
+                synced: false,
+                observed_cooldown_ms: 0,
+            },
+        );
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+
+        assert_eq!(rt.single_click_cooldown_ms(), 90);
+        assert_eq!(rt.context().single_click_cooldown_ms(), 90);
+        assert_eq!(rt.app().ui_context().single_click_cooldown_ms(), 90);
     }
 }

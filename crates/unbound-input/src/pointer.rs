@@ -135,6 +135,11 @@ pub struct PointerConfig {
     pub double_click_window: f64,
     /// 双击两次点击之间的最大允许位移。
     pub double_click_slop: f32,
+    /// 左键单击误触冷却时长（单位：毫秒，`0` 表示关闭）。
+    ///
+    /// 仅覆盖 [`PointerButton::Left`]；在上一次有效非拖拽左键释放后的冷却窗口内，
+    /// 新到达的左键按下会被拦截并与后续释放成对吞噬，防止鼠标微动抖动连击误触。
+    pub single_click_cooldown_ms: u32,
 }
 
 impl Default for PointerConfig {
@@ -143,6 +148,7 @@ impl Default for PointerConfig {
             drag_slop: 3.0,
             double_click_window: 0.5,
             double_click_slop: 4.0,
+            single_click_cooldown_ms: 0,
         }
     }
 }
@@ -166,6 +172,10 @@ pub struct PointerState {
     last_click_time: f64,
     last_click_position: Vec2,
     last_click_target: Option<u64>,
+    /// 最近一次有效非拖拽左键释放的单调时间戳（单位：秒，用于左键单击误触冷却判定）。
+    last_left_click_up_time: f64,
+    /// 当前左键按下是否已被单击误触冷却拦截，需在配对左键释放到达时成对吞噬。
+    suppressed_left_chatter_down: bool,
 }
 
 impl PointerState {
@@ -184,6 +194,51 @@ impl PointerState {
             last_click_time: f64::NEG_INFINITY,
             last_click_position: Vec2::ZERO,
             last_click_target: None,
+            last_left_click_up_time: f64::NEG_INFINITY,
+            suppressed_left_chatter_down: false,
+        }
+    }
+
+    /// 返回当前生效的指针配置。
+    #[must_use]
+    pub const fn config(&self) -> PointerConfig {
+        self.config
+    }
+
+    /// 运行时覆写指针配置。
+    pub fn set_config(&mut self, config: PointerConfig) {
+        self.config = config;
+    }
+
+    /// 返回当前生效的左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.config.single_click_cooldown_ms
+    }
+
+    /// 运行时热更新左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.config.single_click_cooldown_ms = cooldown_ms;
+    }
+
+    /// 判定给定单调时间戳 `now`（秒）是否仍处于上一次有效非拖拽左键释放的冷却窗口内。
+    ///
+    /// 纯确定性判定，不读取任何系统时钟；当冷却关闭（`0ms`）、尚无有效释放锚点
+    /// 或时间戳回退（`dt < 0.0`）时一律返回 `false`。
+    #[must_use]
+    pub fn is_left_click_in_cooldown(&self, now: f64) -> bool {
+        if self.config.single_click_cooldown_ms == 0 || !self.last_left_click_up_time.is_finite() {
+            return false;
+        }
+        let cooldown_s = f64::from(self.config.single_click_cooldown_ms) / 1000.0;
+        let dt = now - self.last_left_click_up_time;
+        dt >= 0.0 && dt < cooldown_s
+    }
+
+    /// 显式记录一次外部已完成的有效非拖拽左键释放锚点（如左键鼠标快捷键消费释放后）。
+    pub fn record_left_click_release(&mut self, now: f64) {
+        if now.is_finite() {
+            self.last_left_click_up_time = now;
         }
     }
 
@@ -228,6 +283,11 @@ impl PointerState {
     ) -> Option<PointerEvent> {
         self.position = position;
         self.buttons.set(button, true);
+        if button == PointerButton::Left && self.is_left_click_in_cooldown(now) {
+            // 冷却期内拦截左键微动按下，不刷新双击时间与点击计数，等待配对释放成对吞噬。
+            self.suppressed_left_chatter_down = true;
+            return None;
+        }
         if matches!(
             button,
             PointerButton::Right | PointerButton::Back | PointerButton::Forward
@@ -341,9 +401,14 @@ impl PointerState {
     ///
     /// 返回 `Up` 事件；若该按压从未演变为拖拽，则紧随其后返回 `Click`
     /// （若为连续第二次点击，则附带 `DoubleClick`）。
-    pub fn on_up(&mut self, position: Vec2, button: PointerButton, _now: f64) -> Vec<PointerEvent> {
+    pub fn on_up(&mut self, position: Vec2, button: PointerButton, now: f64) -> Vec<PointerEvent> {
         self.position = position;
         self.buttons.set(button, false);
+        if button == PointerButton::Left && self.suppressed_left_chatter_down {
+            // 成对吞噬被冷却拦截的左键释放，绝不发射孤儿 Up/Click/DoubleClick，也不刷新冷却锚点。
+            self.suppressed_left_chatter_down = false;
+            return Vec::new();
+        }
         // 只有启动当前交互的按键才能结束它。在主键按住期间释放
         // **次键**绝不能结束拖拽：用户此时仍按住左键在拖拽。
         //
@@ -380,6 +445,10 @@ impl PointerState {
             }
         }
         if button == PointerButton::Left && !dragged {
+            // 仅在有效非拖拽左键释放时写入单击冷却锚点；拖拽结束不写入锚点。
+            if now.is_finite() {
+                self.last_left_click_up_time = now;
+            }
             if let Some(target) = target {
                 events.push(PointerEvent::Click {
                     target,
@@ -410,6 +479,11 @@ impl PointerState {
 
     /// 中止当前交互（窗口失焦、按下 Escape 或目标节点被移除）。
     pub fn cancel(&mut self) -> Option<PointerEvent> {
+        if self.suppressed_left_chatter_down {
+            self.suppressed_left_chatter_down = false;
+            self.buttons.set(PointerButton::Left, false);
+        }
+        self.last_left_click_up_time = f64::NEG_INFINITY;
         let target = self.capture.or(self.pressed)?;
         self.pressed = None;
         self.press_button = None;
@@ -419,7 +493,7 @@ impl PointerState {
         Some(PointerEvent::CaptureLost { target })
     }
 
-    /// 重置待配对的点击计数。
+    /// 重置待配对的点击计数与左键单击误触冷却状态。
     ///
     /// 当释放位置落在原按下目标之外、路由器扣留点击事件时调用：
     /// 既然未派发点击，下一次按下必须从 1 重新计数，而非触发幽灵双击。
@@ -428,6 +502,8 @@ impl PointerState {
         self.click_count = 0;
         self.last_click_time = f64::NEG_INFINITY;
         self.last_click_target = None;
+        self.suppressed_left_chatter_down = false;
+        self.last_left_click_up_time = f64::NEG_INFINITY;
     }
 
     /// 在未发生按下的情况下直接接管捕获（例如滚动条滑块抓取）。
@@ -970,5 +1046,227 @@ mod tests {
         assert_eq!(p.pressed(), None);
         assert!(!p.buttons().left);
         assert!(p.buttons().right);
+    }
+
+    #[test]
+    fn single_click_cooldown_defaults_to_zero_and_allows_zero_dt_clicks() {
+        assert_eq!(PointerConfig::default().single_click_cooldown_ms, 0);
+        let mut p = state();
+        let pos = Vec2::new(12.0, 12.0);
+        assert!(p.on_down(Some(1), pos, PointerButton::Left, 1.0).is_some());
+        let first_up = p.on_up(pos, PointerButton::Left, 1.0);
+        assert!(
+            first_up
+                .iter()
+                .any(|e| matches!(e, PointerEvent::Click { count: 1, .. }))
+        );
+
+        assert!(p.on_down(Some(1), pos, PointerButton::Left, 1.0).is_some());
+        let second_up = p.on_up(pos, PointerButton::Left, 1.0);
+        assert!(
+            second_up
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 1, .. }))
+        );
+    }
+
+    #[test]
+    fn single_click_cooldown_suppresses_chatter_pair_without_polluting_double_click() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 80,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(20.0, 20.0);
+
+        // 1. 首次有效单击：Down=1.000, Up=1.020（冷却锚点=1.020，双击基准=1.000）。
+        let d1 = p.on_down(Some(9), pos, PointerButton::Left, 1.000);
+        assert!(matches!(
+            d1,
+            Some(PointerEvent::Down { click_count: 1, .. })
+        ));
+        let u1 = p.on_up(pos, PointerButton::Left, 1.020);
+        assert!(u1.iter().any(|e| matches!(
+            e,
+            PointerEvent::Click {
+                target: 9,
+                count: 1,
+                ..
+            }
+        )));
+
+        // 2. 冷却期内（dt = 30ms < 80ms）微动连击：Down 被拦截，配对 Up 被成对吞噬。
+        assert!(p.is_left_click_in_cooldown(1.050));
+        assert_eq!(p.on_down(Some(9), pos, PointerButton::Left, 1.050), None);
+        assert_eq!(p.click_count(), 1);
+        let u_chatter = p.on_up(pos, PointerButton::Left, 1.060);
+        assert!(
+            u_chatter.is_empty(),
+            "suppressed chatter up must emit zero orphan events"
+        );
+        assert!(!p.buttons().left);
+
+        // 3. 被吞噬的微动不得推进冷却锚点：1.020 + 0.080 = 1.100 即解除冷却，而非 1.060 + 0.080。
+        assert!(!p.is_left_click_in_cooldown(1.100));
+
+        // 4. 冷却外且在双击窗口内（1.200 - 1.000 = 200ms <= 500ms）：正常触发 DoubleClick。
+        let d2 = p.on_down(Some(9), pos, PointerButton::Left, 1.200);
+        assert!(matches!(
+            d2,
+            Some(PointerEvent::Down { click_count: 2, .. })
+        ));
+        let u2 = p.on_up(pos, PointerButton::Left, 1.220);
+        assert!(u2.iter().any(|e| matches!(
+            e,
+            PointerEvent::Click {
+                target: 9,
+                count: 2,
+                ..
+            }
+        )));
+        assert!(
+            u2.iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 9, .. }))
+        );
+    }
+
+    #[test]
+    fn single_click_cooldown_chatter_does_not_refresh_double_click_timestamp() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 80,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(20.0, 20.0);
+
+        // 首次点击在 t=1.000..1.020，双击窗口在 1.500 过期。
+        assert!(
+            p.on_down(Some(9), pos, PointerButton::Left, 1.000)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.020);
+
+        // 1.050 触发微动被拦截；它不得把 last_click_time 刷新到 1.050。
+        assert_eq!(p.on_down(Some(9), pos, PointerButton::Left, 1.050), None);
+        assert!(p.on_up(pos, PointerButton::Left, 1.060).is_empty());
+
+        // 1.520 距离首次点击 520ms (> 500ms)，但距离被拦截微动仅 470ms；应按新单击计数 1。
+        let d_late = p.on_down(Some(9), pos, PointerButton::Left, 1.520);
+        assert!(matches!(
+            d_late,
+            Some(PointerEvent::Down { click_count: 1, .. })
+        ));
+        let u_late = p.on_up(pos, PointerButton::Left, 1.540);
+        assert!(
+            !u_late
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { .. }))
+        );
+    }
+
+    #[test]
+    fn single_click_cooldown_does_not_record_anchor_after_drag() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 120,
+            ..PointerConfig::default()
+        });
+        assert!(
+            p.on_down(Some(3), Vec2::new(0.0, 0.0), PointerButton::Left, 1.000)
+                .is_some()
+        );
+        assert!(matches!(
+            p.on_move(Vec2::new(10.0, 0.0)),
+            Some(PointerEvent::DragStart { target: 3, .. })
+        ));
+        let drag_end = p.on_up(Vec2::new(10.0, 0.0), PointerButton::Left, 1.050);
+        assert!(
+            drag_end
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DragEnd { target: 3, .. }))
+        );
+
+        // 拖拽结束后立即点击（dt = 10ms < 120ms）不得被误杀。
+        assert!(!p.is_left_click_in_cooldown(1.060));
+        let next = p.on_down(Some(3), Vec2::new(10.0, 0.0), PointerButton::Left, 1.060);
+        assert!(matches!(
+            next,
+            Some(PointerEvent::Down {
+                target: Some(3),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn single_click_cooldown_exempts_non_left_buttons() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 100,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(15.0, 15.0);
+
+        // 先产生一次左键有效点击以激活冷却锚点（t=1.010）。
+        assert!(
+            p.on_down(Some(5), pos, PointerButton::Left, 1.000)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.010);
+        assert!(p.is_left_click_in_cooldown(1.020));
+
+        // 冷却期内右键、中键、后退侧键、前进侧键均完全豁免。
+        for (idx, button) in [
+            PointerButton::Right,
+            PointerButton::Middle,
+            PointerButton::Back,
+            PointerButton::Forward,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = 1.020 + (idx as f64) * 0.010;
+            let down = p.on_down(Some(5), pos, button, t);
+            assert!(
+                matches!(down, Some(PointerEvent::Down { button: b, .. }) if b == button),
+                "non-left button {button:?} must be exempt from single-click cooldown"
+            );
+            let up = p.on_up(pos, button, t + 0.005);
+            assert!(
+                up.iter()
+                    .any(|e| matches!(e, PointerEvent::Up { button: b, .. } if *b == button)),
+                "non-left button {button:?} release must not be swallowed"
+            );
+        }
+    }
+
+    #[test]
+    fn single_click_cooldown_heals_on_cancel_and_reset_click_sequence() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 100,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(10.0, 10.0);
+
+        // 1. cancel() 同步清理冷却锚点与已拦截的按下抑制状态。
+        assert!(
+            p.on_down(Some(1), pos, PointerButton::Left, 1.000)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.010);
+        assert_eq!(p.on_down(Some(1), pos, PointerButton::Left, 1.030), None);
+        assert_eq!(p.cancel(), None);
+        assert!(!p.buttons().left);
+        assert!(!p.is_left_click_in_cooldown(1.040));
+        assert!(
+            p.on_down(Some(1), pos, PointerButton::Left, 1.040)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.050);
+
+        // 2. reset_click_sequence() 同步清理冷却锚点与抑制状态。
+        assert!(p.is_left_click_in_cooldown(1.060));
+        p.reset_click_sequence();
+        assert!(!p.is_left_click_in_cooldown(1.060));
+        assert!(
+            p.on_down(Some(1), pos, PointerButton::Left, 1.060)
+                .is_some()
+        );
     }
 }

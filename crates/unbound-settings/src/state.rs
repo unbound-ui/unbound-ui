@@ -1840,6 +1840,9 @@ pub struct PromptsAndBehaviorSettings {
     /// 全局加载占位防闪烁延迟策略配置（纯内存零磁盘 I/O，ADR-0115）。
     #[serde(default)]
     pub loading_feedback: LoadingFeedbackSettings,
+    /// 框架级左键单击误触冷却时长（毫秒，`0` 表示关闭；纯内存零磁盘 I/O，ADR-0062）。
+    #[serde(default)]
+    pub single_click_cooldown_ms: u32,
 }
 
 /// 设置系统顶层可序列化总状态（零磁盘 I/O）。

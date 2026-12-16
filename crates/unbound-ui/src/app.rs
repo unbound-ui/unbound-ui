@@ -537,6 +537,7 @@ enum PendingContextOp {
     ApplyMotionSettings(unbound_theme::MotionSettings),
     SetLoadingFeedbackPolicy(unbound_theme::LoadingFeedbackPolicy),
     ApplyLoadingFeedbackSettings(unbound_theme::LoadingFeedbackSettings),
+    SetSingleClickCooldownMs(u32),
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -555,6 +556,7 @@ pub struct AppContext {
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     motion_policy: unbound_app::MotionPolicy,
     loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
+    single_click_cooldown_ms: u32,
     reduced_motion: bool,
     title_bar_height: f32,
     caption_buttons_width: f32,
@@ -1073,6 +1075,22 @@ impl AppContext {
             .push(PendingContextOp::SetLoadingFeedbackPolicy(normalized));
     }
 
+    /// 返回当前生效的框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.single_click_cooldown_ms
+    }
+
+    /// 设置框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）并入队热同步至底层运行时。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        if self.single_click_cooldown_ms != cooldown_ms {
+            self.single_click_cooldown_ms = cooldown_ms;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetSingleClickCooldownMs(cooldown_ms));
+    }
+
     /// 取出待同步至原生窗口的圆角偏好变更。
     pub fn take_pending_corner_preference(
         &mut self,
@@ -1260,6 +1278,7 @@ impl AppContext {
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::normal(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+            single_click_cooldown_ms: 0,
             reduced_motion: false,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
@@ -4430,6 +4449,7 @@ fn run_app_headless<A: UnboundApp>(
         pending_corner_preference: None,
         motion_policy: unbound_app::MotionPolicy::reduced(),
         loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+        single_click_cooldown_ms: 0,
         reduced_motion: true,
         title_bar_height,
         caption_buttons_width,
@@ -4750,6 +4770,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_corner_preference: None,
         motion_policy: unbound_app::MotionPolicy::normal(),
         loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+        single_click_cooldown_ms: 0,
         reduced_motion: false,
         title_bar_height,
         caption_buttons_width,
@@ -4903,6 +4924,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::normal(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+            single_click_cooldown_ms: 0,
             reduced_motion: false,
             title_bar_height,
             caption_buttons_width,
@@ -4971,6 +4993,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.motion_policy = rt_ctx.motion_policy();
         self.ui_ctx.reduced_motion = rt_ctx.motion_policy().reduced_motion;
         self.ui_ctx.loading_feedback_policy = rt_ctx.loading_feedback_policy();
+        self.ui_ctx.single_click_cooldown_ms = rt_ctx.single_click_cooldown_ms();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.window_maximized = rt_ctx.window_maximized;
         self.ui_ctx.layout_direction = rt_ctx.i18n.borrow().direction();
@@ -5057,6 +5080,9 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 }
                 PendingContextOp::ApplyLoadingFeedbackSettings(settings) => {
                     rt_ctx.apply_loading_feedback_settings(&settings);
+                }
+                PendingContextOp::SetSingleClickCooldownMs(cooldown_ms) => {
+                    rt_ctx.set_single_click_cooldown_ms(cooldown_ms);
                 }
             }
         }
@@ -5247,6 +5273,7 @@ mod tests {
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::reduced(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+            single_click_cooldown_ms: 0,
             reduced_motion: true,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
@@ -5598,6 +5625,7 @@ mod tests {
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::reduced(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
+            single_click_cooldown_ms: 0,
             reduced_motion: true,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),

@@ -7997,3 +7997,40 @@ fn settings_search_icon_motion_keywords_hit_decorative_category() {
         assert!(!strings.motion_cat_decorative_subtitle.is_empty());
     }
 }
+
+#[test]
+fn prompts_and_behavior_single_click_cooldown_defaults_roundtrips_and_syncs_context() {
+    let default_state = SettingsState::default();
+    assert_eq!(
+        default_state.prompts_and_behavior.single_click_cooldown_ms,
+        0
+    );
+
+    // 历史配置缺失 single_click_cooldown_ms 字段时必须默认回退为 0。
+    let legacy: SettingsState = serde_json::from_str(r#"{"prompts_and_behavior":{}}"#).unwrap();
+    assert_eq!(legacy.prompts_and_behavior.single_click_cooldown_ms, 0);
+
+    let mut state = SettingsState::default();
+    state.prompts_and_behavior.single_click_cooldown_ms = 65;
+    let json = serde_json::to_string(&state).unwrap();
+    let restored: SettingsState = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.prompts_and_behavior.single_click_cooldown_ms, 65);
+
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    assert_eq!(ctx.single_click_cooldown_ms(), 0);
+    super::apply_settings_to_context(&restored, &mut ctx, true, None);
+    assert_eq!(ctx.single_click_cooldown_ms(), 65);
+    assert_eq!(ctx.take_pending_single_click_cooldown_ms(), Some(65));
+
+    // 重置 PromptsAndBehavior 模块后恢复默认 0ms 并同步至 AppContext。
+    super::apply_event(
+        &mut state,
+        &super::SettingsEvent::ResetRequested(Some(
+            super::BuiltinSettingsModule::PromptsAndBehavior,
+        )),
+    );
+    assert_eq!(state.prompts_and_behavior.single_click_cooldown_ms, 0);
+    super::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.single_click_cooldown_ms(), 0);
+    assert_eq!(ctx.take_pending_single_click_cooldown_ms(), Some(0));
+}

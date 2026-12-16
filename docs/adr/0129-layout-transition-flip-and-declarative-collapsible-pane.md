@@ -36,7 +36,8 @@
    - 作用域显式声明 `LayoutTransitionConfig { dataset_epoch: u64, suppressed: bool, ... }`：
      - `dataset_epoch` 变化（切换目录、翻页、切换视图模式等整批数据集替换）自动 `snap_baseline()` 0ms 瞬切；
      - `suppressed == true` 同步最新基线并跳过/中止补间（用于容器 Resize、侧栏推挤过渡期经 `is_pane_transitioning` 联动、异步尺寸回填与框选冻结等场景）；
-   - 框架自动扣除滚动偏移防止滚动误触，并自动绑定 `ADR-0125` `ReorderDragSession` 与 `ADR-0122` `ReorderableList` 拖拽/落位提交帧，确保手动拖拽重排 100% 0ms 瞬切。
+   - 框架自动扣除滚动偏移防止滚动误触，并自动绑定 `ADR-0125` `ReorderDragSession` 与 `ADR-0122` `ReorderableList` 拖拽/落位提交帧，确保手动拖拽重排 100% 0ms 瞬切；
+   - **控件自有过渡活跃期显式互斥抑制契约（Spec #1935）**：当内置集合控件自身正运行原生局部过渡动画（如 `TreeView` 的活跃 `SubtreeTransition`，涵盖子树展开、折叠与 `collapsing_rows` 退场期）时，向 `WidgetLayoutTransitionSnapshot.suppression` 注入显式抑制信号，令 `LayoutTransitionRuntime` 执行 0ms 静态基线对齐（绝不触发 `Reorder` 弹簧、绝不生成重复的退出 Ghost），由控件自有过渡单一拥有该段动画；当自有过渡非活跃（如树筛选/重排或 `MotionCategory::Movement` 关闭瞬切）时，FLIP 仍按本 ADR 契约正常接管。
 
 ### 二、声明式对称可折叠分栏 / 侧栏与 `Drawer` 运行时托管架构
 
