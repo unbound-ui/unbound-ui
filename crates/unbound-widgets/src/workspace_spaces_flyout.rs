@@ -286,6 +286,8 @@ impl WorkspaceSpacesFlyoutState {
 pub struct WorkspaceSpacesFlyoutGeometry {
     /// 浮层外框矩形。
     pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（贴底翻转时为 `Placement::TopStart`）。
+    pub chosen_placement: Placement,
     /// 顶区标题栏矩形。
     pub header_rect: Rect,
     /// 列表滚动视口矩形。
@@ -367,6 +369,7 @@ impl WorkspaceSpacesFlyoutWidget {
 
         WorkspaceSpacesFlyoutGeometry {
             popup_rect,
+            chosen_placement: frame.placed.chosen_placement,
             header_rect,
             list_viewport,
             editor_rect,
@@ -412,7 +415,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
         // 1. 浮层应用内亚克力半透明底板与描边。
         let mut overlay =
             AnchoredFlyoutFrame::from_rect(geom.popup_rect, workspace_spaces_flyout_style())
-                .build_popover_surface(overlay_key);
+                .build_popover_surface(overlay_key)
+                .with_placement(geom.chosen_placement);
 
         // 2. 顶区标题与空间数量摘要。
         let title_r = Rect::new(

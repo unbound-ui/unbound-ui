@@ -90,6 +90,8 @@ pub struct ComboboxDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 可选外部逻辑视口矩形；声明式运行时会自动注入当前窗口真实视口，供弹出列表贴底翻转判定。
+    pub viewport: Option<Rect>,
 }
 
 impl ComboboxDesc {
@@ -105,6 +107,7 @@ impl ComboboxDesc {
             disabled: false,
             z: 740,
             surface_override: None,
+            viewport: None,
         }
     }
 
@@ -112,6 +115,13 @@ impl ComboboxDesc {
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 显式指定用于弹出列表自适应定位与贴底翻转判定的逻辑视口矩形。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 

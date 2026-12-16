@@ -1576,7 +1576,10 @@ impl<'a> ViewBuilder<'a> {
         let use_popup_slide = desc.motion == OverlayMotionKind::PopupSlide;
         if use_popup_slide {
             self.pending.push(PendingWidget {
-                key: mix_flyout_key(effective_key, 0x5053_4C42),
+                key: mix_flyout_key(
+                    effective_key,
+                    crate::overlay_motion::POPUP_SLIDE_SCOPE_BEGIN_SALT,
+                ),
                 node: overlay_node,
                 spec: WidgetSpec::PopupSlideScopeBegin {
                     panel_key: effective_key,
@@ -1642,7 +1645,10 @@ impl<'a> ViewBuilder<'a> {
         }
         if use_popup_slide {
             self.pending.push(PendingWidget {
-                key: mix_flyout_key(effective_key, 0x5053_4C45),
+                key: mix_flyout_key(
+                    effective_key,
+                    crate::overlay_motion::POPUP_SLIDE_SCOPE_END_SALT,
+                ),
                 node: overlay_node,
                 spec: WidgetSpec::PopupSlideScopeEnd,
                 z_base: initial_z,

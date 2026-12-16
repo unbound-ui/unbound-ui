@@ -733,6 +733,7 @@ impl TabActionsFlyoutWidget {
 
         TabActionsFlyoutGeometry {
             popup_rect,
+            chosen_placement: frame.placed.chosen_placement,
             action_rects,
             divider_rect,
             search_rect,
@@ -755,6 +756,8 @@ impl TabActionsFlyoutWidget {
 pub struct TabActionsFlyoutGeometry {
     /// 浮层外框矩形。
     pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（贴底翻转时为 `Placement::TopStart`）。
+    pub chosen_placement: Placement,
     /// 顶区动作行及其命中矩形。
     pub action_rects: Vec<(TabActionsTopAction, Rect)>,
     /// 顶区与搜索区之间的分割线矩形。
@@ -807,7 +810,8 @@ impl UiWidget for TabActionsFlyoutWidget {
         // 1. 浮层半透明亚克力底板与描边。
         let mut overlay =
             AnchoredFlyoutFrame::from_rect(geom.popup_rect, tab_actions_flyout_style())
-                .build_popover_surface(overlay_key);
+                .build_popover_surface(overlay_key)
+                .with_placement(geom.chosen_placement);
 
         // 2. 顶区操作条目（ToggleVerticalTabs + ShortcutHint / 可选 OrganizeTabs / ManageWorkspaces）。
         let registry = CommandRegistry::with_builtin_defaults();

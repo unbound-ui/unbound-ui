@@ -20,6 +20,12 @@ use unbound_gpu::data::GpuClipNode;
 use unbound_math::{Affine2, Rect};
 use unbound_widgets::{OverlayMotionKind, Placement, SceneCollector, WidgetOutput};
 
+/// 弹层滑出作用域起始标记（`PopupSlideScopeBegin`，ASCII `"PSLB"`）键混入盐值。
+pub(crate) const POPUP_SLIDE_SCOPE_BEGIN_SALT: u64 = 0x5053_4C42;
+
+/// 弹层滑出作用域结束标记（`PopupSlideScopeEnd`，ASCII `"PSLE"`）键混入盐值。
+pub(crate) const POPUP_SLIDE_SCOPE_END_SALT: u64 = 0x5053_4C45;
+
 /// 单帧步进结果，供 [`crate::AppRuntime`] 决定是否标 `DirtyFlags::PAINT` 与维持动画保活。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OverlayMotionTickResult {

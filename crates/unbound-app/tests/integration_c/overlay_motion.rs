@@ -757,6 +757,106 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
     assert!(!dd_up.runtime().has_active_overlay_motions());
 }
 
+struct BottomComboboxApp {
+    items: Vec<ComboItem>,
+}
+
+impl Application for BottomComboboxApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        view.add_with_layout(
+            COMBO_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(40.0, 216.0, 260.0, 32.0),
+            ComboboxDesc::new(Rect::ZERO, self.items.clone()),
+        );
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn combobox_near_bottom_flips_to_top_start_and_slides_from_bottom() {
+    // 贴近 800x260 窗口底部的声明式 Combobox（不手动传入 viewport），
+    // 必须由运行时透传真实视口尺寸，触发 Placement::TopStart 翻转与 SlideFromBottom 正向滑入。
+    let mut harness = HeadlessTestHarness::new(
+        BottomComboboxApp {
+            items: vec![
+                ComboItem::new("a", "Alpha"),
+                ComboItem::new("b", "Beta"),
+                ComboItem::new("c", "Gamma"),
+                ComboItem::new("d", "Delta"),
+            ],
+        },
+        800,
+        260,
+    );
+    let _ = harness.step_frame(0.0);
+    assert!(!harness.runtime().has_active_overlay_motions());
+
+    let combo_rect = harness
+        .runtime()
+        .widget_rect(COMBO_KEY)
+        .expect("bottom combobox rect");
+    let _ = harness
+        .runtime_mut()
+        .pointer_down(combo_rect.center(), PointerButton::Left);
+    let _ = harness
+        .runtime_mut()
+        .pointer_up(combo_rect.center(), PointerButton::Left);
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+
+    let dirty_mid = harness.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let rep_mid = harness.runtime_mut().frame(0.0);
+    assert_eq!(rep_mid.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+    let mid_backdrop = rep_mid
+        .backdrops
+        .iter()
+        .find(|b| b.opacity > 0.0 && b.opacity < 1.0)
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "贴底翻转的 Combobox 中帧背板应同步调制透明度，实际: {:?}",
+                rep_mid.backdrops
+            )
+        });
+
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    let rep_final = harness.runtime_mut().frame(0.0);
+    let final_backdrop = rep_final
+        .backdrops
+        .iter()
+        .find(|b| b.rect.max().y <= combo_rect.origin.y + 1.0)
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "贴底翻转的声明式 Combobox 应落位于触发器上方（Placement::TopStart），触发器: {combo_rect:?}，实际背板: {:?}",
+                rep_final.backdrops
+            )
+        });
+    assert!(
+        mid_backdrop.rect.origin.y > final_backdrop.rect.origin.y + 0.5,
+        "贴底翻转的 Combobox 应镜像为 SlideFromBottom（中帧起点位于终态下方并向上滑入），中帧: {:?}，终态: {:?}",
+        mid_backdrop.rect,
+        final_backdrop.rect
+    );
+}
+
 struct AddressBarMotionApp;
 
 impl Application for AddressBarMotionApp {

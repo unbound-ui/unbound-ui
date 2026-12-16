@@ -9008,7 +9008,10 @@ impl<'a> ViewBuilder<'a> {
         let host_node = self.parent;
         let z_base = self.z_base;
         self.pending.push(PendingWidget {
-            key: mix_key(panel_key, 0x5053_4C42),
+            key: mix_key(
+                panel_key,
+                crate::overlay_motion::POPUP_SLIDE_SCOPE_BEGIN_SALT,
+            ),
             node: host_node,
             spec: WidgetSpec::PopupSlideScopeBegin {
                 panel_key,
@@ -9019,7 +9022,7 @@ impl<'a> ViewBuilder<'a> {
         });
         let result = build(self);
         self.pending.push(PendingWidget {
-            key: mix_key(panel_key, 0x5053_4C45),
+            key: mix_key(panel_key, crate::overlay_motion::POPUP_SLIDE_SCOPE_END_SALT),
             node: host_node,
             spec: WidgetSpec::PopupSlideScopeEnd,
             z_base,
@@ -15882,7 +15885,10 @@ impl<'a> ViewBuilder<'a> {
             };
             let slide_begin_host = self.parent;
             self.pending.push(PendingWidget {
-                key: mix_key(popup_key, 0x5053_4C42),
+                key: mix_key(
+                    popup_key,
+                    crate::overlay_motion::POPUP_SLIDE_SCOPE_BEGIN_SALT,
+                ),
                 node: slide_begin_host,
                 spec: WidgetSpec::PopupSlideScopeBegin {
                     panel_key: popup_key,
@@ -16049,7 +16055,7 @@ impl<'a> ViewBuilder<'a> {
                 },
             );
             self.pending.push(PendingWidget {
-                key: mix_key(popup_key, 0x5053_4C45),
+                key: mix_key(popup_key, crate::overlay_motion::POPUP_SLIDE_SCOPE_END_SALT),
                 node: slide_begin_host,
                 spec: WidgetSpec::PopupSlideScopeEnd,
                 z_base: popup_z_u16,

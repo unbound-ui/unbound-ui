@@ -7876,12 +7876,12 @@ impl UiWidget for crate::combobox::ComboboxDesc {
         let mut out =
             crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs);
         if state.is_open() && !control.disabled && !state.filtered().is_empty() {
-            let viewport = Rect::new(
-                0.0,
-                0.0,
-                (rect.max().x + 400.0).max(1280.0),
-                (rect.max().y + 400.0).max(800.0),
-            );
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
             let placed = desc.placed_popup(viewport);
             let popup = placed.rect;
             let list_x = popup.origin.x + 12.0;
