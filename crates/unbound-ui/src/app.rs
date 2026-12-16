@@ -68,6 +68,7 @@ use unbound_platform::window::{
 use unbound_platform::{
     Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
 };
+use unbound_platform::{FramePacingConfig, FramePacingTelemetry, resolve_display_refresh_hz};
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::title_bar::{
@@ -364,6 +365,8 @@ pub struct AppConfig {
     pub devtools_policy: DevToolsPolicy,
     /// 运行时托管的界面缩放浮层（`ScaleOsd`）配置（默认开启、居中、应用内亚克力，ADR-0081）。
     pub scale_osd: ScaleOsdConfig,
+    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、主动交互 240 Hz 低延迟）。
+    pub frame_pacing: FramePacingConfig,
 }
 
 impl Default for AppConfig {
@@ -392,11 +395,19 @@ impl Default for AppConfig {
             console_capture: None,
             devtools_policy: DevToolsPolicy::Enabled,
             scale_osd: ScaleOsdConfig::default(),
+            frame_pacing: FramePacingConfig::default(),
         }
     }
 }
 
 impl AppConfig {
+    /// 配置窗口双预算动态帧率节拍与呈现同步策略。
+    #[must_use]
+    pub const fn with_frame_pacing(mut self, frame_pacing: FramePacingConfig) -> Self {
+        self.frame_pacing = frame_pacing;
+        self
+    }
+
     /// 设置窗口后景材质偏好（默认 [`BackdropPreference::Mica`]）。
     #[must_use]
     pub const fn with_backdrop(mut self, backdrop: BackdropPreference) -> Self {
@@ -574,11 +585,71 @@ pub struct AppContext {
     theme_dirty: bool,
     animation_requested: std::cell::Cell<bool>,
     scale_osd: ManagedScaleOsd,
+    frame_pacing_config: FramePacingConfig,
+    pending_frame_pacing_config: Option<FramePacingConfig>,
+    pending_interactive_notify: bool,
+    frame_pacing_telemetry: FramePacingTelemetry,
     pending_ops: Vec<PendingContextOp>,
     wake: WakeHandle,
 }
 
+#[inline]
+const fn default_facade_frame_pacing_telemetry(config: FramePacingConfig) -> FramePacingTelemetry {
+    FramePacingTelemetry {
+        display_refresh_hz: unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ,
+        effective_cap_hz: Some(unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ),
+        throttle_state: unbound_platform::RenderThrottleState::Active,
+        present_sync_mode: config.present_sync_mode,
+        actual_present_mode: None,
+        interactive_boost_active: false,
+        measured_present_fps: 0.0,
+    }
+}
+
 impl AppContext {
+    /// 运行期更新双预算帧率节拍与呈现同步配置。
+    ///
+    /// 若 `present_sync_mode` 发生变化，运行器将于下一帧触发干净的 Swapchain 重建；
+    /// 其余参数变更零重建即时生效。
+    pub fn set_frame_pacing_config(&mut self, config: FramePacingConfig) {
+        self.frame_pacing_config = config;
+        self.pending_frame_pacing_config = Some(config);
+    }
+
+    /// 返回当前生效或最近请求的帧率节拍配置。
+    #[must_use]
+    pub const fn frame_pacing_config(&self) -> FramePacingConfig {
+        self.frame_pacing_config
+    }
+
+    /// 显式声明当前正处于延迟敏感的主动交互态（如画布平移、惯性首段等）。
+    ///
+    /// 运行器将其同步至当前窗口的 `FramePacer::note_interaction(now)`，刷新低延迟交互短尾窗口。
+    pub fn notify_interactive(&mut self) {
+        self.pending_interactive_notify = true;
+    }
+
+    /// 返回当前窗口只读帧率节拍遥测快照。
+    #[must_use]
+    pub const fn frame_pacing_telemetry(&self) -> FramePacingTelemetry {
+        self.frame_pacing_telemetry
+    }
+
+    /// 取出应用排队的帧率节拍配置变更（由运行器或适配器消费）。
+    pub(crate) fn take_pending_frame_pacing_config(&mut self) -> Option<FramePacingConfig> {
+        self.pending_frame_pacing_config.take()
+    }
+
+    /// 取出并重置应用排队的主动交互声明标志（由运行器或适配器消费）。
+    pub(crate) fn take_pending_interactive_notify(&mut self) -> bool {
+        core::mem::take(&mut self.pending_interactive_notify)
+    }
+
+    /// 同步最新帧率节拍遥测快照至门面上下文。
+    pub(crate) fn sync_frame_pacing_telemetry(&mut self, telemetry: FramePacingTelemetry) {
+        self.frame_pacing_telemetry = telemetry;
+    }
+
     /// 整个窗口的逻辑像素矩形。
     #[must_use]
     pub const fn viewport(&self) -> Rect {
@@ -1314,6 +1385,12 @@ impl AppContext {
             theme_dirty: false,
             animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
+            frame_pacing_config: FramePacingConfig::default(),
+            pending_frame_pacing_config: None,
+            pending_interactive_notify: false,
+            frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
+                FramePacingConfig::default(),
+            ),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         }
@@ -3360,6 +3437,54 @@ impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
     }
 }
 
+impl<A: UnboundApp> RunnerHost<A> {
+    /// 探测并同步当前窗口所在显示器刷新率至专属 `FramePacer` 与门面遥测快照。
+    fn sync_window_refresh_rate(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        now: Instant,
+    ) {
+        let hz = resolve_display_refresh_hz(window.refresh_rate_hz());
+        state.pacer.set_display_refresh_hz(hz);
+        self.ctx
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+    }
+
+    /// 排空门面上下文排队的帧率配置变更与主动交互声明，按需标记 Swapchain 重建并回填遥测快照。
+    fn sync_frame_pacing_from_context(&mut self, state: &mut PlatformState, now: Instant) {
+        if let Some(new_cfg) = self.ctx.take_pending_frame_pacing_config() {
+            let prev_sync = state.pacer.pacing_config().present_sync_mode;
+            state.pacer.set_pacing_config(new_cfg);
+            if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
+                if let Some(gpu_res) = self.gpu.as_mut()
+                    && let Some(renderer) = gpu_res.renderer.as_ref()
+                {
+                    let prev_alpha = gpu_res.present.composite_alpha;
+                    gpu_res.present = PresentConfig::from_sync_mode(
+                        &renderer.gpu.enabled_device_extensions,
+                        new_cfg.present_sync_mode,
+                    )
+                    .with_composite_alpha(prev_alpha);
+                }
+                self.swapchain_dirty = true;
+                state.pacer.note_dirty();
+            }
+        }
+        if self.ctx.take_pending_interactive_notify() {
+            state.pacer.note_interaction(now);
+        }
+        let actual_mode = self
+            .gpu
+            .as_ref()
+            .and_then(|gpu_res| gpu_res.swapchain.as_ref())
+            .map(Swapchain::present_mode);
+        state.pacer.set_actual_present_mode(actual_mode);
+        self.ctx
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+    }
+}
+
 impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
@@ -3474,7 +3599,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let supports_premul =
             !is_software_rasterizer && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
         self.supports_premul_backdrop = supports_premul;
-        let mut present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false);
+        let resumed_now = Instant::now();
+        state
+            .pacer
+            .set_pacing_config(self.ctx.frame_pacing_config());
+        self.sync_window_refresh_rate(state, window, resumed_now);
+        let mut present = PresentConfig::from_sync_mode(
+            &gpu.enabled_device_extensions,
+            self.ctx.frame_pacing_config().present_sync_mode,
+        );
         let _ =
             upgrade_present_for_backdrop(&mut present, supports_premul, wants_backdrop.is_some());
 
@@ -3632,7 +3765,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.ctx.theme_dirty = false;
 
         state.set_present_extensions(&gpu.enabled_device_extensions);
-        state.pacer.request_immediate(Instant::now());
+        state
+            .pacer
+            .set_actual_present_mode(Some(swapchain.present_mode()));
+        let init_now = Instant::now();
+        self.ctx
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(init_now));
+        state.pacer.request_immediate(init_now);
 
         self.gpu = Some(GpuResources {
             renderer: Some(renderer),
@@ -3752,13 +3891,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 Flow::Continue
             }
             PlatformEvent::SystemSession(_) => Flow::Continue,
-            PlatformEvent::WallpaperChanged
-            | PlatformEvent::DisplayTopologyChanged
-            | PlatformEvent::MonitorChanged { .. }
-            | PlatformEvent::VirtualDesktopChanged => {
+            PlatformEvent::DisplayTopologyChanged | PlatformEvent::MonitorChanged { .. } => {
+                let now = Instant::now();
+                self.sync_window_refresh_rate(state, window, now);
                 self.ctx.dirty = true;
-                state.pacer.request_immediate(Instant::now());
-                window.request_redraw();
+                state.pacer.request_frame(now);
+                Flow::Continue
+            }
+            PlatformEvent::WallpaperChanged | PlatformEvent::VirtualDesktopChanged => {
+                self.ctx.dirty = true;
+                state.pacer.request_frame(Instant::now());
                 Flow::Continue
             }
             PlatformEvent::HighContrastChanged { enabled } => {
@@ -3820,10 +3962,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     self.app.on_pointer_move(&mut self.ctx, pos.x, pos.y);
                 }
 
+                self.sync_frame_pacing_from_context(state, Instant::now());
                 if caption_changed || self.ctx.dirty {
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.note_dirty();
                 }
                 Flow::Continue
             }
@@ -3976,9 +4118,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     }
                     self.app
                         .on_wheel(&mut self.ctx, delta_x as f32, delta_y as f32);
+                    self.sync_frame_pacing_from_context(state, Instant::now());
                     if self.ctx.dirty {
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        state.pacer.note_dirty();
                     }
                 }
                 Flow::Continue
@@ -4035,9 +4177,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     }
                     self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
                     self.flush_window_ops(window);
+                    self.sync_frame_pacing_from_context(state, Instant::now());
                     if self.ctx.dirty {
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        state.pacer.note_dirty();
                     }
                 }
                 Flow::Continue
@@ -4074,6 +4216,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.flush_window_ops(window);
 
         let now = Instant::now();
+        self.sync_frame_pacing_from_context(state, now);
         let dt_secs = self.last_frame_instant.replace(now).map_or(0.0, |prev| {
             now.saturating_duration_since(prev).as_secs_f32()
         });
@@ -4129,6 +4272,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         // 先处理 swapchain 重建与主题更新。
+        let mut swapchain_recreated_this_frame = false;
+        let mut theme_changed_this_frame = false;
         {
             let Some(gpu_res) = self.gpu.as_mut() else {
                 return Flow::Continue;
@@ -4156,6 +4301,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     eprintln!("warning: failed to recreate swapchain: {err}");
                     return Flow::Continue;
                 }
+                swapchain_recreated_this_frame = true;
+                state
+                    .pacer
+                    .set_actual_present_mode(Some(swapchain.present_mode()));
                 self.swapchain_dirty = false;
             }
 
@@ -4166,6 +4315,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 window.set_dark_mode(matches!(self.ctx.theme, ThemeKind::Dark));
                 self.ctx.theme_dirty = false;
+                theme_changed_this_frame = true;
             }
         }
 
@@ -4230,6 +4380,60 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             scale,
         );
 
+        let transforms_changed = transforms != self.previous_transforms;
+        let structure_changed = clips != self.previous_clips;
+        let inspector_changed = inspector_params != self.previous_inspector_params;
+        let aux_changed =
+            payloads != self.previous_payloads || transforms_changed || inspector_changed;
+        let force_whole = self.scene_generation == 0
+            || swapchain_recreated_this_frame
+            || self.swapchain_dirty
+            || !matches!(self.splash.phase(), SplashPhase::Done);
+        let diff_res = unbound_widgets::diff::diff_primitives_with_damage(
+            &self.previous_primitives,
+            &primitives,
+            &self.previous_payloads,
+            &payloads,
+            &self.previous_transforms,
+            &transforms,
+            &clips,
+            structure_changed || force_whole,
+            scale,
+            width,
+            height,
+        );
+        let short_circuit_present = unbound_app::should_short_circuit_identical_present(
+            unbound_app::PresentShortCircuitInput {
+                diff_identical: matches!(
+                    diff_res.diff,
+                    unbound_widgets::diff::SceneDiff::Identical
+                ),
+                first_frame_presented: self.first_frame_presented,
+                swapchain_recreated_or_dirty: swapchain_recreated_this_frame
+                    || self.swapchain_dirty,
+                frame_dropped: false,
+                aux_changed,
+                theme_changed: theme_changed_this_frame,
+                blur_backfilled: false,
+                has_gpu_resource_or_atlas_ops: !custom_viewports.is_empty(),
+                has_pending_window_transition_or_splash: self.splash.is_active(),
+                has_pending_render_capture: false,
+            },
+        );
+        if short_circuit_present {
+            self.sync_frame_pacing_from_context(state, Instant::now());
+            let keep_animating = matches!(self.splash.phase(), SplashPhase::FadingOut)
+                || (matches!(self.splash.phase(), SplashPhase::Showing)
+                    && self.splash.config().show_progress_ring)
+                || self.ctx.is_scale_osd_animating()
+                || self.ctx.take_animation_requested();
+            state.pacer.set_animating(keep_animating);
+            if keep_animating {
+                self.ctx.dirty = true;
+            }
+            return Flow::Continue;
+        }
+
         let image = match swapchain.acquire_outcome(ACQUIRE_TIMEOUT_NS) {
             Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                 if suboptimal {
@@ -4254,27 +4458,6 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.ctx.theme,
             self.theme_set.palette(self.ctx.theme),
             self.ctx.transparency_enabled,
-        );
-        let transforms_changed = transforms != self.previous_transforms;
-        let structure_changed = clips != self.previous_clips;
-        let inspector_changed = inspector_params != self.previous_inspector_params;
-        let aux_changed =
-            payloads != self.previous_payloads || transforms_changed || inspector_changed;
-        let force_whole = self.scene_generation == 0
-            || self.swapchain_dirty
-            || !matches!(self.splash.phase(), SplashPhase::Done);
-        let diff_res = unbound_widgets::diff::diff_primitives_with_damage(
-            &self.previous_primitives,
-            &primitives,
-            &self.previous_payloads,
-            &payloads,
-            &self.previous_transforms,
-            &transforms,
-            &clips,
-            structure_changed || force_whole,
-            scale,
-            width,
-            height,
         );
         let bumps_gen = self.scene_generation == 0 || diff_res.diff.bumps_generation();
         if bumps_gen {
@@ -4369,7 +4552,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
-        state.pacer.on_present(Instant::now());
+        let presented_at = Instant::now();
+        state.pacer.on_present(presented_at);
+        self.sync_frame_pacing_from_context(state, presented_at);
 
         let keep_animating = matches!(self.splash.phase(), SplashPhase::FadingOut)
             || (matches!(self.splash.phase(), SplashPhase::Showing)
@@ -4488,6 +4673,10 @@ fn run_app_headless<A: UnboundApp>(
         theme_dirty: false,
         animation_requested: std::cell::Cell::new(false),
         scale_osd,
+        frame_pacing_config: config.frame_pacing,
+        pending_frame_pacing_config: None,
+        pending_interactive_notify: false,
+        frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         pending_ops: Vec::new(),
         wake,
     };
@@ -4762,6 +4951,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
                 SurfaceAlpha::Opaque
             },
             backdrop: wants_backdrop,
+            frame_pacing: config.frame_pacing,
             corner_preference: config.corner_preference,
             borderless_shadow: config.borderless_shadow,
             ..Default::default()
@@ -4810,6 +5000,10 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         theme_dirty: true,
         animation_requested: std::cell::Cell::new(false),
         scale_osd: ManagedScaleOsd::new(),
+        frame_pacing_config: config.frame_pacing,
+        pending_frame_pacing_config: None,
+        pending_interactive_notify: false,
+        frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         pending_ops: Vec::new(),
         wake,
     };
@@ -4965,6 +5159,12 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             theme_dirty: false,
             animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
+            frame_pacing_config: FramePacingConfig::default(),
+            pending_frame_pacing_config: None,
+            pending_interactive_notify: false,
+            frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
+                FramePacingConfig::default(),
+            ),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -5030,11 +5230,25 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.scale_osd.set_config(rt_ctx.scale_osd_config());
         self.ui_ctx.scale_osd.sync_scale_silent(rt_ctx.ui_scale);
         let _ = self.ui_ctx.scale_osd.take_dirty();
+        self.ui_ctx.frame_pacing_config = rt_ctx.frame_pacing_config();
+        self.ui_ctx
+            .sync_frame_pacing_telemetry(rt_ctx.frame_pacing_telemetry());
     }
 
     fn flush_pending_ops_to_runtime(&mut self, rt_ctx: &mut RuntimeAppContext) -> bool {
+        let mut mutated = false;
+        if let Some(cfg) = self.ui_ctx.take_pending_frame_pacing_config() {
+            rt_ctx.set_frame_pacing_config(cfg);
+            mutated = true;
+        }
+        if self.ui_ctx.take_pending_interactive_notify() {
+            rt_ctx.notify_interactive();
+        }
         if self.ui_ctx.pending_ops.is_empty() {
-            return false;
+            if mutated {
+                self.sync_from_runtime_ctx(rt_ctx);
+            }
+            return mutated;
         }
         let ops = core::mem::take(&mut self.ui_ctx.pending_ops);
         for op in ops {
@@ -5125,6 +5339,7 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         ctx.set_scale_osd_config(self.config.scale_osd);
         ctx.set_backdrop(self.config.backdrop.to_window_backdrop());
         ctx.set_backdrop_strength(self.config.effective_backdrop_strength());
+        ctx.set_frame_pacing_config(self.config.frame_pacing);
         self.sync_from_runtime_ctx(ctx);
     }
 
@@ -5317,6 +5532,12 @@ mod tests {
             theme_dirty: false,
             animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
+            frame_pacing_config: FramePacingConfig::default(),
+            pending_frame_pacing_config: None,
+            pending_interactive_notify: false,
+            frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
+                FramePacingConfig::default(),
+            ),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -5670,6 +5891,12 @@ mod tests {
             theme_dirty: false,
             animation_requested: std::cell::Cell::new(false),
             scale_osd: ManagedScaleOsd::new(),
+            frame_pacing_config: FramePacingConfig::default(),
+            pending_frame_pacing_config: None,
+            pending_interactive_notify: false,
+            frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
+                FramePacingConfig::default(),
+            ),
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };

@@ -230,9 +230,20 @@ impl<A: Application> WindowContext<A> {
             }
             _ => config.surface_alpha,
         };
+        let initial_hz = if config.refresh.is_zero() {
+            unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ
+        } else {
+            let hz = (1_000_000_000.0_f64 / (config.refresh.as_nanos().max(1) as f64)) as f32;
+            unbound_platform::resolve_display_refresh_hz(Some(hz))
+        };
+        let mut pacer = FramePacer::with_config(config.frame_pacing, initial_hz);
+        pacer.set_visible(config.visible);
+        runtime
+            .context_mut()
+            .sync_initial_frame_pacing_config(config.frame_pacing);
         Box::new(Self {
             runtime,
-            pacer: FramePacer::new(config.refresh),
+            pacer,
             renderer: None,
             surface: None,
             swapchain: None,
@@ -4996,11 +5007,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
             window.set_dwm_frame_extension_disabled(true);
             ctx.software_surface_committed = false;
         }
+        let reattach_now = Instant::now();
+        sync_window_context_refresh_rate(ctx, state, window, reattach_now);
+        sync_window_context_frame_pacing(ctx, state, reattach_now);
         let os_scale = ctx.sync_os_scale(window);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+        let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
@@ -5073,6 +5088,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime
             .asset_hub_mut()
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
+        let actual_mode = Some(swapchain.present_mode());
+        ctx.pacer.set_actual_present_mode(actual_mode);
+        state.pacer.set_actual_present_mode(actual_mode);
+        ctx.runtime
+            .context_mut()
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
         ctx.swapchain = Some(swapchain);
         ctx.surface = Some(surface);
         ctx.renderer = Some(renderer);
@@ -5429,10 +5450,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             // 软光栅（如 Windows + Mesa Lavapipe）通过 GDI WSI 呈现，禁用一切非零 DWM 帧扩展并归零边距。
             window.set_dwm_frame_extension_disabled(true);
         }
+        let attach_now = Instant::now();
+        sync_window_context_refresh_rate(&mut ctx, state, window, attach_now);
+        sync_window_context_frame_pacing(&mut ctx, state, attach_now);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+        let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(swapchain) => swapchain,
@@ -5447,6 +5472,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
+        let actual_mode = Some(swapchain.present_mode());
+        ctx.pacer.set_actual_present_mode(actual_mode);
+        state.pacer.set_actual_present_mode(actual_mode);
+        ctx.runtime
+            .context_mut()
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
         let device_extensions = gpu.enabled_device_extensions.clone();
         let mut renderer = match Renderer::new_shared_with_format(
             Arc::clone(&gpu),
@@ -6774,12 +6805,59 @@ where
 /// 若多窗协调器仅更新 `ctx.pacer` 而不同步 `state.pacer`，平台事件循环将持续看到已到期的零时长截止时间，
 /// 在静止状态下反复唤醒主循环并触发软光栅（Lavapipe）高 CPU 空转。
 fn sync_platform_pacer(source: &FramePacer, target: &mut FramePacer) {
-    target.set_throttle_policy(source.throttle_policy());
+    target.set_pacing_config(source.pacing_config());
+    target.set_display_refresh_hz(source.display_refresh_hz());
     target.set_visible(source.is_visible());
     target.set_minimized(source.is_minimized());
     target.set_occluded(source.is_occluded());
     target.set_focused(source.is_focused());
     target.set_animating(source.animating());
+    if source.pending_frame() {
+        target.note_dirty();
+    }
+}
+
+/// 探测并同步单个窗口所在显示器刷新率至窗口专属 `ctx.pacer`、`state.pacer` 与遥测快照。
+fn sync_window_context_refresh_rate<A: Application>(
+    ctx: &mut WindowContext<A>,
+    state: &mut PlatformState,
+    window: &NativeWindow,
+    now: Instant,
+) {
+    let hz = unbound_platform::resolve_display_refresh_hz(window.refresh_rate_hz());
+    ctx.pacer.set_display_refresh_hz(hz);
+    state.pacer.set_display_refresh_hz(hz);
+    ctx.runtime
+        .context_mut()
+        .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+}
+
+/// 排空窗口上下文中应用排队的帧率配置变更与主动交互声明，并同步最新遥测快照。
+fn sync_window_context_frame_pacing<A: Application>(
+    ctx: &mut WindowContext<A>,
+    state: &mut PlatformState,
+    now: Instant,
+) {
+    if let Some(new_cfg) = ctx.runtime.context_mut().take_pending_frame_pacing_config() {
+        let prev_sync = ctx.pacer.pacing_config().present_sync_mode;
+        ctx.pacer.set_pacing_config(new_cfg);
+        state.pacer.set_pacing_config(new_cfg);
+        if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
+            ctx.swapchain_dirty = true;
+            ctx.pacer.note_dirty();
+            state.pacer.note_dirty();
+        }
+    }
+    if ctx.runtime.context_mut().take_pending_interactive_notify() {
+        ctx.pacer.note_interaction(now);
+        state.pacer.note_interaction(now);
+    }
+    let actual_mode = ctx.swapchain.as_ref().map(Swapchain::present_mode);
+    ctx.pacer.set_actual_present_mode(actual_mode);
+    state.pacer.set_actual_present_mode(actual_mode);
+    ctx.runtime
+        .context_mut()
+        .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
 }
 
 /// 计算多窗原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
@@ -7630,12 +7708,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
             }
             PlatformEvent::DisplayTopologyChanged => {
+                let now = Instant::now();
+                sync_window_context_refresh_rate(ctx, state, window, now);
                 let _ = ctx.runtime.notify_display_topology_changed();
-                window.request_redraw();
+                ctx.pacer.request_frame(now);
+                state.pacer.request_frame(now);
             }
             PlatformEvent::MonitorChanged { monitor_id } => {
+                let now = Instant::now();
+                sync_window_context_refresh_rate(ctx, state, window, now);
                 let _ = ctx.runtime.notify_monitor_changed(monitor_id);
-                window.request_redraw();
+                ctx.pacer.request_frame(now);
+                state.pacer.request_frame(now);
             }
             PlatformEvent::VirtualDesktopChanged => {
                 let _ = ctx.runtime.notify_virtual_desktop_changed();
@@ -7796,8 +7880,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.pacer.note_activity(Instant::now());
             }
             PlatformEvent::RedrawRequested => {
-                ctx.pacer.request_immediate(Instant::now());
-                window.request_redraw();
+                let now = Instant::now();
+                ctx.pacer.request_frame(now);
+                state.pacer.request_frame(now);
             }
             _ => {}
         }
@@ -7903,6 +7988,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
+        let event_now = Instant::now();
+        if let Some(ctx) = self.registry.get_mut(id) {
+            sync_window_context_frame_pacing(ctx, state, event_now);
+        }
         // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或延迟显隐立即触发出帧。
         let (suspended, pending_reveal, pending_hide) =
             self.registry.get(id).map_or((false, false, false), |ctx| {
@@ -7912,9 +8001,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ctx.deferred_hide.is_pending(),
                 )
             });
-        if (dirty && !suspended) || pending_reveal || pending_hide {
-            state.pacer.request_immediate(Instant::now());
+        if pending_reveal || pending_hide {
+            if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.pacer.request_immediate(event_now);
+            }
+            state.pacer.request_immediate(event_now);
             window.request_redraw();
+        } else if dirty && !suspended {
+            if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.pacer.note_dirty();
+            }
+            state.pacer.note_dirty();
         }
         Flow::Continue
     }
@@ -8146,16 +8243,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let dt = resolve_frame_anim_dt(raw_dt, ctx.pacer.animating());
         ctx.last_frame = now;
 
+        sync_window_context_frame_pacing(ctx, state, now);
         let settled = state.poll_resize(now);
+        let mut swapchain_recreated_this_frame = false;
         if ctx.swapchain_dirty || settled.is_some() || ctx.committed_request != (width, height) {
             if let (Some(renderer), Some(swapchain), Some(surface)) =
                 (&mut ctx.renderer, &mut ctx.swapchain, &ctx.surface)
             {
                 let composite_alpha =
                     resolve_composite_alpha(ctx.surface_alpha, surface, &renderer.gpu);
-                let present = PresentConfig::from_capabilities(
+                let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+                let present = PresentConfig::from_sync_mode(
                     &renderer.gpu.enabled_device_extensions,
-                    false,
+                    sync_mode,
                 )
                 .with_composite_alpha(composite_alpha);
                 if let Err(error) =
@@ -8171,6 +8271,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     }
                     return Flow::Continue;
                 }
+                swapchain_recreated_this_frame = true;
+                let actual_mode = Some(swapchain.present_mode());
+                ctx.pacer.set_actual_present_mode(actual_mode);
+                state.pacer.set_actual_present_mode(actual_mode);
                 ctx.runtime.set_premultiplied_surface(
                     composite_alpha == CompositeAlphaMode::PreMultiplied,
                 );
@@ -8267,6 +8371,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         };
+        sync_window_context_frame_pacing(ctx, state, Instant::now());
         let theme_changed = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
         if dock_accepts_changed {
@@ -8475,10 +8580,27 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         }
-        if let Some(renderer) = device_lost_origin
-            .is_none()
-            .then_some(())
-            .and(ctx.renderer.as_mut())
+        let short_circuit_present =
+            crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
+                diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
+                first_frame_presented: ctx.first_frame_presented,
+                swapchain_recreated_or_dirty: swapchain_recreated_this_frame || ctx.swapchain_dirty,
+                frame_dropped: ctx.frame_dropped,
+                aux_changed: report.aux_changed,
+                theme_changed,
+                blur_backfilled,
+                has_gpu_resource_or_atlas_ops: has_gpu_resource_ops
+                    || !report.atlas_uploads.is_empty(),
+                has_pending_window_transition_or_splash: ctx.deferred_reveal.is_pending()
+                    || ctx.deferred_hide.is_pending()
+                    || ctx.splash.is_some(),
+                has_pending_render_capture: ctx.runtime.render_captures().is_armed(),
+            });
+        if !short_circuit_present
+            && let Some(renderer) = device_lost_origin
+                .is_none()
+                .then_some(())
+                .and(ctx.renderer.as_mut())
         {
             if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
@@ -8941,6 +9063,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 let presented_at = Instant::now();
                                 ctx.pacer.on_present(presented_at);
                                 state.pacer.on_present(presented_at);
+                                ctx.runtime.context_mut().sync_frame_pacing_telemetry(
+                                    state.pacer.telemetry(presented_at),
+                                );
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }

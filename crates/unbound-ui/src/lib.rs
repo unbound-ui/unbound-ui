@@ -170,7 +170,8 @@ pub use unbound_icons::{
 pub use unbound_math::{Rect, RectAnchor, Vec2};
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
-    MonitorBounds, ScreenRect, TopologyAnchorKind, TopologySolveRequest, TopologySolveResult,
+    FramePacingConfig, FramePacingTelemetry, FrameRateCap, InteractiveFrameRateCap, MonitorBounds,
+    ScreenRect, TopologyAnchorKind, TopologySolveRequest, TopologySolveResult,
     WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
     is_rect_contained_in_work_areas, maximal_work_area_rects, normalize_locale_tag,
     solve_window_topology, system_locale_tag, system_preferred_locales,
@@ -257,8 +258,8 @@ pub use unbound_devtools::{
     ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_gpu::{
-    CustomViewportPass, RenderTargetMode, ViewportColorSpace, ViewportDepthMode,
-    ViewportDeviceContext, ViewportFrameInfo, ViewportMsaa, ViewportPassContext,
+    CustomViewportPass, PresentMode, PresentSyncMode, RenderTargetMode, ViewportColorSpace,
+    ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportMsaa, ViewportPassContext,
     ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 pub use unbound_widgets::{

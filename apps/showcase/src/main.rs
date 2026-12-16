@@ -44,7 +44,7 @@ use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::device::{Gpu, GpuConfig, create_headless_gpu};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
-use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
+use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig, PresentSyncMode};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
 use unbound_input::{CursorKind, PointerButton, ResizeEdge, resize_edge};
 use unbound_math::Vec2;
@@ -520,10 +520,13 @@ fn build_present_config(
     refresh_hz: Option<f32>,
     composite_alpha: CompositeAlphaMode,
 ) -> PresentConfig {
-    let refresh_hz = refresh_hz.unwrap_or(60.0);
-    let allow_tearing = should_allow_tearing(fps_limit, refresh_hz);
-    PresentConfig::from_capabilities(extensions, allow_tearing)
-        .with_composite_alpha(composite_alpha)
+    let refresh_hz = unbound_platform::resolve_display_refresh_hz(refresh_hz);
+    let sync_mode = if should_allow_tearing(fps_limit, refresh_hz) {
+        PresentSyncMode::LowLatencyTearing
+    } else {
+        PresentSyncMode::Auto
+    };
+    PresentConfig::from_sync_mode(extensions, sync_mode).with_composite_alpha(composite_alpha)
 }
 
 impl Showcase {
@@ -918,7 +921,17 @@ impl PlatformApp for Showcase {
         self.surface = Some(surface);
         self.renderer = Some(renderer);
         state.set_present_extensions(&device_extensions);
+        state
+            .pacer
+            .set_display_refresh_hz(unbound_platform::resolve_display_refresh_hz(
+                window.refresh_rate_hz(),
+            ));
         state.pacer.set_fps_limit(initial_fps_limit);
+        if let Some(swapchain) = self.swapchain.as_ref() {
+            state
+                .pacer
+                .set_actual_present_mode(Some(swapchain.present_mode()));
+        }
 
         self.os_scale = window.scale_factor() as f32;
         if let Some(output) = unbound_platform::primary_output_metrics() {
@@ -994,6 +1007,15 @@ impl PlatformApp for Showcase {
                 // 标记失效使下一帧按新尺寸重建场景。
                 //
                 self.app.invalidate();
+            }
+            PlatformEvent::MonitorChanged { .. } | PlatformEvent::DisplayTopologyChanged => {
+                // 跨屏移动或显示拓扑变化时同步最新显示器刷新率到 FramePacer。
+                state
+                    .pacer
+                    .set_display_refresh_hz(unbound_platform::resolve_display_refresh_hz(
+                        window.refresh_rate_hz(),
+                    ));
+                state.pacer.note_dirty();
             }
             PlatformEvent::RecreateSwapchain(extent) => {
                 // 平台层已完成调整大小：必须按新尺寸重建 swapchain。
@@ -1353,6 +1375,11 @@ impl Showcase {
                 state.pacer.request_immediate(Instant::now());
                 return Flow::Continue;
             }
+            if let Some(swapchain) = self.swapchain.as_ref() {
+                state
+                    .pacer
+                    .set_actual_present_mode(Some(swapchain.present_mode()));
+            }
         }
 
         // 布局跟随*呈现*尺寸：swapchain 的已提交范围。
@@ -1370,15 +1397,15 @@ impl Showcase {
         }
 
         let mut now = Instant::now();
-        // 若 `TimerQueue`（含托管/壳层 Tooltip 延迟）已到期，强制请求立即渲染，
-        // 防止休眠态被 `pacer.should_render(now)` 短路而永远吞掉定时器唤醒（ADR-0035）。
+        // 若 `TimerQueue`（含托管/壳层 Tooltip 延迟）已到期，仅标记待渲染，
+        // 仍由 `pacer.should_render(now)` 统一执行帧预算节流（避免绕过帧率上限）。
         let raw_elapsed = now.saturating_duration_since(self.last_frame);
         let timer_due = self
             .app
             .next_wake_in()
             .is_some_and(|delay| delay <= raw_elapsed);
         if timer_due {
-            state.pacer.request_immediate(now);
+            state.pacer.note_dirty();
         }
         // 在触及帧时钟*之前*检查节奏：早退曾导致从未绘制的帧也更新了
         // `last_frame` 和 FPS 计数器。
