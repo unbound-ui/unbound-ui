@@ -280,10 +280,10 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 静态 Acrylic 下模态卡片存在背板模糊请求。
+    // SurfaceRole::Dialog 在 Acrylic 下亦保持零模糊实底卡片。
     assert!(
-        !rt.scene().backdrops.is_empty(),
-        "modal in Acrylic mode must emit backdrop request when idle"
+        rt.scene().backdrops.is_empty(),
+        "modal using SurfaceRole::Dialog must emit zero backdrop blur when idle"
     );
 
     let card_rect = rt
@@ -298,7 +298,7 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
     let _ = rt.pointer_down(br_pt, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
 
-    // 指针滑出卡片边界到遮罩区：Resize 光标仍锁定，且 Acrylic 降级为 Translucent（无背板模糊）。
+    // 指针滑出卡片边界到遮罩区：Resize 光标仍锁定，且保持零背板模糊。
     let far_out = Vec2::new(br_pt.x + 60.0, br_pt.y + 40.0);
     let _ = rt.pointer_move(far_out);
     let _ = rt.frame(1.0 / 60.0);
@@ -309,15 +309,15 @@ fn drag_handle_locks_cursor_degrades_acrylic_and_never_triggers_scrim_dismiss() 
     );
     assert!(
         rt.scene().backdrops.is_empty(),
-        "modal must degrade Acrylic to Translucent (no backdrop blur) while resizing"
+        "modal must remain zero backdrop blur while resizing"
     );
 
-    // 释放指针后恢复 Acrylic，且未误触遮罩点击。
+    // 释放指针后未误触遮罩点击。
     let _ = rt.pointer_up(far_out, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
     assert!(
-        !rt.scene().backdrops.is_empty(),
-        "modal must restore Acrylic backdrop blur after resize ends"
+        rt.scene().backdrops.is_empty(),
+        "modal must remain zero backdrop blur after resize ends"
     );
     assert_eq!(
         rt.app().scrim_clicks,

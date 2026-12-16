@@ -1841,3 +1841,259 @@ fn modal_with_width_full_and_docked_height_semantics() {
     assert!((fixed_rect.width() - 480.0).abs() <= 0.5);
     assert!((fixed_rect.height() - 320.0).abs() <= 0.5);
 }
+
+#[test]
+fn modal_scrim_card_hit_and_z_order_invariants() {
+    use unbound_app::prelude::{SurfaceStyle, ThemeKind};
+    const ROOT_KEY: u64 = 0x7900_0001;
+    const SCRIM_KEY: u64 = 0x7900_0002;
+    const CARD_KEY: u64 = 0x7900_0003;
+    const CONFIRM_KEY: u64 = 0x7900_0004;
+    const CANCEL_KEY: u64 = 0x7900_0005;
+
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Kind {
+        AlertDialog,
+        Modal,
+        ModalScrim,
+    }
+
+    struct ZOrderState {
+        kind: Kind,
+        scrim_clicks: usize,
+        confirm_clicks: usize,
+        open: bool,
+    }
+
+    struct ZOrderApp(Kind);
+
+    impl Application for ZOrderApp {
+        type State = ZOrderState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ZOrderState {
+                kind: self.0,
+                scrim_clicks: 0,
+                confirm_clicks: 0,
+                open: true,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } if node == SCRIM_KEY => {
+                    state.scrim_clicks += 1;
+                    state.open = false;
+                    EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
+                }
+                AppEvent::Click { node, .. } if node == CONFIRM_KEY => {
+                    state.confirm_clicks += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            if !state.open {
+                return;
+            }
+            match state.kind {
+                Kind::AlertDialog => {
+                    let dialog = StandardAlertDialog::new(
+                        ROOT_KEY,
+                        "Confirm Action",
+                        "Blank area inside card must block scrim click.",
+                    )
+                    .scrim_key(SCRIM_KEY)
+                    .card_key(CARD_KEY)
+                    .cancel_action(CANCEL_KEY, "Cancel")
+                    .confirm_action(CONFIRM_KEY, "Apply")
+                    .scrim_dismissible(true);
+                    ui.alert_dialog(dialog);
+                }
+                Kind::Modal => {
+                    let modal = StandardModal::new(ROOT_KEY, ModalSizePreset::Sm)
+                        .scrim_key(SCRIM_KEY)
+                        .card_key(CARD_KEY)
+                        .fixed_size(360.0, 260.0)
+                        .close_button(false)
+                        .scrim_dismissible(true);
+                    ui.modal(modal, |body| {
+                        body.button(CONFIRM_KEY, ButtonDesc::label("Apply"));
+                    });
+                }
+                Kind::ModalScrim => {
+                    ui.modal_scrim(SCRIM_KEY, CARD_KEY, 360.0, 260.0, |body| {
+                        body.button(CONFIRM_KEY, ButtonDesc::label("Apply"));
+                    });
+                }
+            }
+        }
+    }
+
+    for kind in [Kind::AlertDialog, Kind::Modal, Kind::ModalScrim] {
+        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+            let mut rt = AppRuntime::new(ZOrderApp(kind), Vec2::new(1024.0, 768.0));
+            rt.set_theme(theme);
+            rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+            let _ = rt.frame(1.0 / 60.0);
+            let _ = rt.frame(1.0 / 60.0);
+
+            // 1. Scrim 图元与命中区均锁定在 50_000。
+            let scrim_key = SCRIM_KEY
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(1);
+            let scrim_span = rt
+                .scene()
+                .node_spans
+                .get(&scrim_key)
+                .or_else(|| rt.scene().node_spans.get(&SCRIM_KEY))
+                .copied()
+                .expect("scrim must emit BoxSurface primitive");
+            let scrim_prim_z = rt.scene().primitives[scrim_span.0 as usize].depth_u16();
+            assert_eq!(scrim_prim_z, 50_000);
+
+            let scrim_hit = rt
+                .router()
+                .regions()
+                .iter()
+                .find(|r| r.node == SCRIM_KEY)
+                .expect("scrim must emit HitRegion");
+            assert_eq!(scrim_hit.z, 50_000);
+
+            // 2. 卡片 SurfaceChrome 抬升至 50_010，且使用不透明零模糊 SurfaceRole::Dialog。
+            let card_span = rt
+                .scene()
+                .node_spans
+                .get(&CARD_KEY)
+                .expect("modal card must emit SurfaceChrome primitive");
+            let card_prim = &rt.scene().primitives[card_span.0 as usize];
+            let card_surface_z = card_prim.depth_u16();
+            assert_eq!(card_surface_z, 50_010);
+            assert!(
+                (card_prim.opacity() - 1.0).abs() < 1e-5,
+                "modal card must be opaque (fill_opacity == 1.0) in both Light/Dark themes"
+            );
+            assert!(
+                rt.scene().backdrops.is_empty(),
+                "SurfaceRole::Dialog must emit zero backdrop blur passes"
+            );
+
+            // 3. 卡片阻断命中区位于 50_011，子控件位于更上层。
+            let card_hit = rt
+                .router()
+                .regions()
+                .iter()
+                .find(|r| r.node == CARD_KEY)
+                .expect("modal card must emit HitRegion");
+            assert!(
+                card_hit.z >= 50_011,
+                "card_hit_z ({}) must be >= 50_011",
+                card_hit.z
+            );
+
+            let child_span = rt
+                .scene()
+                .node_spans
+                .get(&CONFIRM_KEY)
+                .expect("child button must emit primitives");
+            let child_z = rt.scene().primitives[child_span.0 as usize].depth_u16();
+            let child_hit = rt
+                .router()
+                .regions()
+                .iter()
+                .find(|r| r.node == CONFIRM_KEY)
+                .expect("child button must emit HitRegion");
+
+            assert!(u32::from(scrim_prim_z) < u32::from(card_surface_z));
+            assert!(u32::from(card_surface_z) < card_hit.z);
+            assert!(card_hit.z < u32::from(child_z));
+            assert!(card_hit.z < child_hit.z);
+
+            // 4. scrim_dismissible = true 时点击卡片空白区域不会误关弹窗。
+            let card_rect = rt.widget_rect(CARD_KEY).expect("card rect");
+            let blank_inside_card = Vec2::new(card_rect.origin.x + 12.0, card_rect.max().y - 12.0);
+            let _ = rt.pointer_move(blank_inside_card);
+            let _ = rt.pointer_down(blank_inside_card, PointerButton::Left);
+            let _ = rt.pointer_up(blank_inside_card, PointerButton::Left);
+            let _ = rt.frame(1.0 / 60.0);
+            assert_eq!(
+                rt.state().scrim_clicks,
+                0,
+                "clicking blank area inside modal card must not dismiss via scrim"
+            );
+            assert!(rt.state().open);
+
+            // 5. 点击卡片外侧遮罩区仍可正常关闭（AlertDialog / Modal）。
+            if !matches!(kind, Kind::ModalScrim) {
+                let outside = Vec2::new(8.0, 8.0);
+                let _ = rt.pointer_move(outside);
+                let _ = rt.pointer_down(outside, PointerButton::Left);
+                let _ = rt.pointer_up(outside, PointerButton::Left);
+                let _ = rt.frame(1.0 / 60.0);
+                assert_eq!(rt.state().scrim_clicks, 1);
+                assert!(!rt.state().open);
+            }
+        }
+    }
+}
+
+#[test]
+fn alert_dialog_show_severity_badge_false_hides_header_badge() {
+    use unbound_app::mix_key;
+    const ALERT_KEY: u64 = 0x7910_0001;
+    let badge_key = mix_key(ALERT_KEY, 2);
+
+    struct BadgeToggleApp(bool);
+
+    impl Application for BadgeToggleApp {
+        type State = bool;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            self.0
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, show_badge: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let dialog = StandardAlertDialog::new(
+                ALERT_KEY,
+                "Save changes?",
+                "Your document has unsaved edits.",
+            )
+            .show_severity_badge(*show_badge);
+            ui.alert_dialog(dialog);
+        }
+    }
+
+    let mut rt_with_badge = AppRuntime::new(BadgeToggleApp(true), Vec2::new(800.0, 600.0));
+    let _ = rt_with_badge.frame(1.0 / 60.0);
+    assert!(
+        rt_with_badge.scene().node_spans.get(&badge_key).is_some(),
+        "default StandardAlertDialog must render header AlertSeverityBadge"
+    );
+
+    let mut rt_without_badge = AppRuntime::new(BadgeToggleApp(false), Vec2::new(800.0, 600.0));
+    let _ = rt_without_badge.frame(1.0 / 60.0);
+    assert!(
+        rt_without_badge
+            .scene()
+            .node_spans
+            .get(&badge_key)
+            .is_none(),
+        "StandardAlertDialog::show_severity_badge(false) must hide header AlertSeverityBadge"
+    );
+}

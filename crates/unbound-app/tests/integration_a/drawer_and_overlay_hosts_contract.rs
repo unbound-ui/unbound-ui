@@ -159,20 +159,20 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         rt.invalidate();
         let _ = rt.frame(1.0 / 60.0);
 
-        // Acrylic 下经 SurfaceChrome::overlay 发射模糊请求
+        // StandardModal（含左右抽屉）默认采用不透明高对比 SurfaceRole::Dialog 实底表面（0 模糊 Pass）。
         let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
         assert!(
-            !acrylic_backdrops.is_empty(),
-            "drawer must emit backdrop via SurfaceChrome::overlay in Acrylic style"
+            acrylic_backdrops.is_empty(),
+            "drawer backed by StandardModal must use opaque SurfaceRole::Dialog with zero backdrop blur"
         );
 
-        // 切至 Solid 后模糊请求归零
+        // 切至 Solid 后同样保持零模糊
         rt.context_mut().set_surface_style(SurfaceStyle::Solid);
         let _ = rt.frame(1.0 / 60.0);
         let solid_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
         assert!(
             solid_backdrops.is_empty(),
-            "drawer must respond to SurfaceStyle::Solid by disabling backdrop blur"
+            "drawer must remain zero-blur in SurfaceStyle::Solid"
         );
 
         // 模态焦点陷阱已挂载到 DRAWER_SCRIM_KEY 对应作用域
