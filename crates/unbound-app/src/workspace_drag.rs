@@ -1390,6 +1390,10 @@ impl WorkspaceDragCoordinator {
                 let _ = self.arbitrator.force_cancel();
                 return Err(WorkspaceDragStartError::Workspace(err));
             }
+            Err(LiveTabDragError::UnsupportedDockCandidate(_)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::WindowNotFound(source_window));
+            }
         };
 
         let initial_phase = session
@@ -1458,6 +1462,10 @@ impl WorkspaceDragCoordinator {
                 let _ = self.arbitrator.force_cancel();
                 return Err(WorkspaceDragStartError::Workspace(err));
             }
+            Err(LiveTabDragError::UnsupportedDockCandidate(_)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::WindowNotFound(source_window));
+            }
         };
 
         let initial_phase = session
@@ -1525,6 +1533,10 @@ impl WorkspaceDragCoordinator {
             Err(LiveTabDragError::Workspace(err)) => {
                 let _ = self.arbitrator.force_cancel();
                 return Err(WorkspaceDragStartError::Workspace(err));
+            }
+            Err(LiveTabDragError::UnsupportedDockCandidate(_)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::WindowNotFound(source_window));
             }
         };
 

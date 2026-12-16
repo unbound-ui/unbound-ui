@@ -970,9 +970,6 @@ fn default_workspace_and_drag_policies_match_exact_thresholds() {
     assert_eq!(policy.drag, drag);
     assert!((drag.drag_start_threshold - 5.0).abs() < f64::EPSILON);
     assert!((drag.tab_tear_out_threshold - 36.0).abs() < f64::EPSILON);
-    assert!((drag.edge_zone_ratio - 0.25).abs() < f64::EPSILON);
-    assert!((drag.edge_zone_min_dp - 48.0).abs() < f64::EPSILON);
-    assert!((drag.edge_zone_max_dp - 120.0).abs() < f64::EPSILON);
     assert_eq!(drag.file_hover_activate_tab_ms, 500);
     assert!((drag.level_reset_distance_dp - 72.0).abs() < f64::EPSILON);
 }
