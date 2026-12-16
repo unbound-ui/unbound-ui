@@ -1,10 +1,15 @@
-//! 行内提示横幅（Alert）。
+//! Inline notification banner (`Alert` / canonical Fluent 2 `InfoBar`).
 //!
-//! Alert 是页面内的*常驻*消息：与 Toast 不同，它不会自动超时消失；
-//! 与 Dialog 不同，它不会打断用户操作。其严重级别同时通过三个通道传达——
-//! 左侧强调条、图标与无障碍标签——即使在单色主题或色盲场景下也能清晰传达语义。
-//! 横幅本身不持有状态。关闭控件作为单一命中区域上报；点击后的处理由 reducer 决定。
+//! `AlertDesc` is an in-page persistent status and remediation banner: unlike floating toasts
+//! it does not auto-expire, and unlike modal dialogs it does not block the user's workflow.
+//! Severity is communicated simultaneously through semantic `WidgetIcon` + text dual coding,
+//! a left semantic accent bar, a `1px Token::CARD_BORDER` outline, and an accessible live region.
 //!
+//! Fluent 2 visual restraint invariants:
+//! - Zero `BadgeDesc` usage and zero `999.0` full-pill radii (`4.0dp` banner and action corners).
+//! - At most one `Token::PRIMARY` filled CTA per banner; two or more equal-emphasis primary
+//!   actions automatically demote to neutral `Token::CONTROL_FILL`.
+//! - Default `copyable = true` with selectable text and one-click copy support.
 
 use core::ops::Range;
 
@@ -19,67 +24,106 @@ use unbound_theme::Token;
 use crate::copy_button::{
     NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
 };
-use crate::primitive::{instance, surface};
+use crate::notice::{
+    NoticeAction, NoticeActionEmphasis, effective_action_emphasis, normalize_notice_actions,
+};
+use crate::primitive::{instance, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 左侧强调条宽度。WinUI InfoBar 以 4px 状态条表达严重级别。
+/// Left semantic accent bar width (`4dp`, matching WinUI `InfoBar`).
 pub const ALERT_ACCENT_WIDTH: f32 = 4.0;
-/// 横幅内边距。对齐 WinUI `InfoBarContentRootPadding = 16,0,0,0` 与
-/// `InfoBarIconMargin = 0,16,14,16` 的上下 16；`InfoBarMinHeight = 48`。
+/// Horizontal banner padding (`16dp`, matching WinUI `InfoBarContentRootPadding`).
 pub const ALERT_PADDING: f32 = 16.0;
-/// 严重级别图标直径。对齐 WinUI `InfoBarIconFontSize = 16`。
+/// Semantic severity icon diameter (`16dp`, matching WinUI `InfoBarIconFontSize`).
 pub const ALERT_ICON_SIZE: f32 = 16.0;
-/// 关闭按钮正方形边长。对齐 WinUI `InfoBarCloseButtonSize = 38`。
+/// Close button square size (`38dp`, matching WinUI `InfoBarCloseButtonSize`).
 pub const ALERT_CLOSE_SIZE: f32 = 38.0;
-/// 关闭按钮距横幅上/右边缘的距离（WinUI InfoBar 关闭按钮的 5px 外边距）。
+/// Outer margin of the close button from top/right edges (`5dp`).
 const ALERT_CLOSE_MARGIN: f32 = 5.0;
-/// 关闭叉号描边内缩量；38px 按钮内缩 11 后恰为 `InfoBarCloseButtonGlyphSize = 16`。
+/// Close cross stroke inset (`38 - 2*11 = 16dp` glyph size).
 const ALERT_CLOSE_INSET: f32 = 11.0;
-/// 横幅圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
+/// Banner corner radius (`4dp`, matching WinUI `ControlCornerRadius`).
 pub const ALERT_RADIUS: f32 = 4.0;
-/// 提示横幅标题字号（逻辑像素）。
+/// Title font size in logical pixels.
 pub const ALERT_TITLE_FONT_SIZE: f32 = 13.5;
-/// 提示横幅标题字重。
+/// Title font weight (SemiBold, avoiding Bold 700).
 pub const ALERT_TITLE_WEIGHT: u16 = 600;
-/// 提示横幅标题单行高度（逻辑像素）。
+/// Single-line title height in logical pixels.
 pub const ALERT_TITLE_LINE_HEIGHT: f32 = 18.0;
-/// 提示横幅正文字号（逻辑像素）。
+/// Body message font size in logical pixels.
 pub const ALERT_MESSAGE_FONT_SIZE: f32 = 12.0;
-/// 提示横幅正文字重。
+/// Body message font weight.
 pub const ALERT_MESSAGE_WEIGHT: u16 = 400;
-/// 提示横幅正文单行高度（逻辑像素）。
+/// Single-line body message height in logical pixels.
 pub const ALERT_MESSAGE_LINE_HEIGHT: f32 = 18.0;
-/// 提示横幅标题与正文块之间的垂直间距（逻辑像素）。
+/// Vertical gap between title and body message blocks.
 pub const ALERT_SECTION_GAP: f32 = 4.0;
-/// 提示横幅上下对称内边距（逻辑像素）。
+/// Symmetric vertical padding in logical pixels.
 pub const ALERT_VERTICAL_PADDING: f32 = 12.0;
-/// 提示横幅局部裁剪表中文本内容区裁剪节点的固定索引。
+/// Local clip-table index for the alert text content region.
 pub const ALERT_CONTENT_CLIP_IDX: u32 = 0;
 
-/// 返回指定提示横幅节点对应的内置复制按钮子命中节点键。
+/// Minimum action button width in logical pixels.
+pub const ALERT_ACTION_MIN_WIDTH: f32 = 56.0;
+/// Action button height in logical pixels.
+pub const ALERT_ACTION_HEIGHT: f32 = 32.0;
+/// Action button corner radius (`4dp`, never `999.0` full-pill).
+pub const ALERT_ACTION_RADIUS: f32 = 4.0;
+/// Horizontal and vertical gap between action buttons.
+pub const ALERT_ACTION_GAP: f32 = 8.0;
+/// Horizontal inner padding on each side of an action button label.
+pub const ALERT_ACTION_PAD_X: f32 = 12.0;
+/// Action button label font size in logical pixels.
+pub const ALERT_ACTION_FONT_SIZE: f32 = 12.5;
+/// Action button label font weight (Medium 500, avoiding Bold 700).
+pub const ALERT_ACTION_FONT_WEIGHT: u16 = 500;
+/// Leading icon size inside an action button.
+pub const ALERT_ACTION_ICON_SIZE: f32 = 14.0;
+/// Gap between an action button's leading icon and its label.
+pub const ALERT_ACTION_ICON_GAP: f32 = 6.0;
+/// Vertical gap between text content and wrapped bottom-row action buttons.
+pub const ALERT_ACTION_ROW_TOP_GAP: f32 = 10.0;
+/// Minimum comfortable inline text width before actions wrap to a bottom row.
+const ALERT_MIN_INLINE_TEXT_WIDTH: f32 = 180.0;
+/// Top header band height used to vertically align chrome icons when actions wrap to bottom.
+const ALERT_HEADER_BAND_HEIGHT: f32 = 48.0;
+
+/// Returns the deterministic sub-control node key for the built-in copy button.
 #[must_use]
 pub const fn alert_copy_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA1E7
 }
 
-/// 提示横幅的语义类别。
+/// Returns the deterministic sub-control node key for the action button at `index`.
+#[must_use]
+pub const fn alert_action_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xA1AC_0000_u64.wrapping_add(index as u64))
+}
+
+/// Maps a hit sub-control node key back to its action index, if it belongs to `node`.
+#[must_use]
+pub fn alert_action_index_for_hit(node: u64, hit_node: u64, action_count: usize) -> Option<usize> {
+    (0..action_count).find(|&idx| alert_action_node(node, idx) == hit_node)
+}
+
+/// Semantic severity category for inline alerts, banners, and notices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Severity {
-    /// 中性信息。
+    /// Neutral informational status.
     #[default]
     Info,
-    /// 操作已完成。
+    /// Completed or healthy state.
     Success,
-    /// 需要关注但尚未出错。
+    /// Attention needed before failure occurs.
     Warning,
-    /// 发生错误或失败。
+    /// Error or failure state.
     Error,
 }
 
 impl Severity {
-    /// 低饱和度横幅填充色。
+    /// Low-saturation banner surface fill token.
     #[must_use]
     pub fn fill(self) -> Token {
         match self {
@@ -90,7 +134,7 @@ impl Severity {
         }
     }
 
-    /// 强调条与图标使用的饱和强调色。
+    /// Semantic accent token used for the left bar and leading icon.
     #[must_use]
     pub fn accent(self) -> Token {
         match self {
@@ -101,7 +145,7 @@ impl Severity {
         }
     }
 
-    /// 屏幕阅读器随标题一同播报的文本标签。
+    /// Screen-reader severity prefix announced alongside the title.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -113,33 +157,108 @@ impl Severity {
     }
 }
 
-/// 行内提示横幅描述符。
+/// Computed layout for multi-action buttons inside an inline `InfoBar` or `Banner`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AlertActionLayout {
+    /// Bounding rectangles for each action in `desc.actions` order.
+    pub rects: Vec<Rect>,
+    /// Whether the actions wrapped onto a dedicated bottom row below the text block.
+    pub wrapped_to_bottom: bool,
+    /// Total vertical height occupied by the wrapped bottom action rows (`0.0` when inline or empty).
+    pub bottom_rows_height: f32,
+}
+
+/// Per-sub-control interaction states for [`AlertDesc::render_with_actions`].
+///
+/// Keeping separate `ControlState` entries per interactive part prevents hovering or
+/// pressing one button from collapsing into a whole-banner hover/press state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AlertControlStates {
+    /// Banner container state (disabled and focus ring).
+    pub container: ControlState,
+    /// Independent state for the optional dismiss close button.
+    pub close: ControlState,
+    /// Independent state for the optional built-in copy button.
+    pub copy: ControlState,
+    /// Independent states for each action button in `desc.actions` order.
+    pub actions: Vec<ControlState>,
+}
+
+impl AlertControlStates {
+    /// Builds legacy-compatible states from a single container [`ControlState`].
+    ///
+    /// Action buttons inherit only `disabled` so hovering the banner surface does not
+    /// highlight every action button simultaneously.
+    #[must_use]
+    pub fn from_container(control: ControlState, action_count: usize) -> Self {
+        let idle_action = ControlState {
+            disabled: control.disabled,
+            ..ControlState::default()
+        };
+        Self {
+            container: control,
+            close: control,
+            copy: control,
+            actions: vec![idle_action; action_count],
+        }
+    }
+
+    /// Builds container-only states where sub-controls stay idle (preserving `disabled`)
+    /// unless explicitly overridden.
+    #[must_use]
+    pub fn container_only(control: ControlState, action_count: usize) -> Self {
+        let idle_sub = ControlState {
+            disabled: control.disabled,
+            ..ControlState::default()
+        };
+        Self {
+            container: control,
+            close: idle_sub,
+            copy: idle_sub,
+            actions: vec![idle_sub; action_count],
+        }
+    }
+
+    /// Returns the interaction state for the action at `index`.
+    #[must_use]
+    pub fn action_state(&self, index: usize) -> ControlState {
+        let mut st = self.actions.get(index).copied().unwrap_or_default();
+        if self.container.disabled {
+            st.disabled = true;
+        }
+        st
+    }
+}
+
+/// Inline notification banner (`InfoBar`) descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlertDesc {
-    /// 横幅矩形区域。
+    /// Outer banner rectangle.
     pub rect: Rect,
-    /// 严重级别类别。
+    /// Semantic severity category.
     pub severity: Severity,
-    /// 主标题。
+    /// Primary title text.
     pub title: String,
-    /// 可选正文文案。
+    /// Optional descriptive body message.
     pub message: String,
-    /// 可选自定义统一图标；非 [`WidgetIcon::None`] 时替代默认按严重级别绘制的几何图标。
+    /// Optional custom semantic icon; replaces the default severity mark when non-`None`.
     pub icon: WidgetIcon,
-    /// 是否显示关闭控件。
+    /// Remediation or follow-up action buttons (normalized to at most one `Primary` CTA).
+    pub actions: Vec<NoticeAction>,
+    /// Whether the dismiss close button is shown.
     pub dismissible: bool,
-    /// 是否默认显示内置一键复制按钮（默认开启）。
+    /// Whether the built-in one-click copy button is shown (defaults to `true`).
     pub copyable: bool,
-    /// 内置复制按钮当前是否处于 1500ms 已复制勾选反馈态。
+    /// Whether the built-in copy button is currently showing the 1500ms copied checkmark.
     pub copied: bool,
-    /// 圆角半径。
+    /// Banner corner radius (`4.0dp` by default).
     pub radius: f32,
-    /// 绘制顺序键。
+    /// Base draw-order key.
     pub z: u16,
 }
 
 impl AlertDesc {
-    /// 创建带标题的提示横幅。
+    /// Creates an inline `AlertDesc` (`InfoBar`) with default `copyable = true`.
     #[must_use]
     pub fn new(rect: Rect, severity: Severity, title: impl Into<String>) -> Self {
         Self {
@@ -148,6 +267,7 @@ impl AlertDesc {
             title: title.into(),
             message: String::new(),
             icon: WidgetIcon::None,
+            actions: Vec::new(),
             dismissible: false,
             copyable: true,
             copied: false,
@@ -156,48 +276,64 @@ impl AlertDesc {
         }
     }
 
-    /// 附加自定义统一图标（非 [`WidgetIcon::None`] 时替代默认严重级别几何图标）。
+    /// Attaches a custom semantic icon (replaces the default severity geometry when non-`None`).
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
         self
     }
 
-    /// 附加正文文案。
+    /// Attaches descriptive body copy.
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// 附加关闭控件。
+    /// Appends an action button and enforces the Fluent 2 single-primary-CTA restraint.
+    #[must_use]
+    pub fn with_action(mut self, action: NoticeAction) -> Self {
+        self.actions.push(action);
+        normalize_notice_actions(&mut self.actions);
+        self
+    }
+
+    /// Replaces the action list and enforces the Fluent 2 single-primary-CTA restraint.
+    #[must_use]
+    pub fn with_actions(mut self, mut actions: Vec<NoticeAction>) -> Self {
+        normalize_notice_actions(&mut actions);
+        self.actions = actions;
+        self
+    }
+
+    /// Enables the dismiss close button.
     #[must_use]
     pub fn dismissible(mut self) -> Self {
         self.dismissible = true;
         self
     }
 
-    /// 配置是否显示内置一键复制按钮（默认 `true`）。
+    /// Configures whether the built-in one-click copy button is displayed (default `true`).
     #[must_use]
     pub const fn copyable(mut self, copyable: bool) -> Self {
         self.copyable = copyable;
         self
     }
 
-    /// 设置内置复制按钮是否处于已复制勾选反馈态。
+    /// Sets whether the built-in copy button displays the copied checkmark state.
     #[must_use]
     pub const fn with_copied(mut self, copied: bool) -> Self {
         self.copied = copied;
         self
     }
 
-    /// 返回点击一键复制时应写入剪贴板的整条提示文本。
+    /// Returns the full text written to the clipboard on one-click copy.
     #[must_use]
     pub fn copy_text(&self) -> String {
         format_copyable_notice_text(&self.title, &self.message)
     }
 
-    /// 左侧强调条矩形。
+    /// Left semantic accent bar rectangle.
     #[must_use]
     pub fn accent_rect(&self) -> Rect {
         Rect::new(
@@ -208,71 +344,152 @@ impl AlertDesc {
         )
     }
 
-    /// 位于强调条内侧、按容器高度垂直居中的图标正方形区域。
+    /// Vertical alignment band height for leading/trailing chrome controls.
+    fn chrome_band_height(&self) -> f32 {
+        if !self.actions.is_empty() && self.rect.height() > ALERT_HEADER_BAND_HEIGHT + 16.0 {
+            ALERT_HEADER_BAND_HEIGHT
+        } else {
+            self.rect.height()
+        }
+    }
+
+    /// Leading severity icon rectangle.
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
+        let band_h = self.chrome_band_height();
         Rect::new(
             self.rect.origin.x + ALERT_ACCENT_WIDTH + ALERT_PADDING,
-            self.rect.origin.y + (self.rect.height() - ALERT_ICON_SIZE) * 0.5,
+            self.rect.origin.y + (band_h - ALERT_ICON_SIZE) * 0.5,
             ALERT_ICON_SIZE,
             ALERT_ICON_SIZE,
         )
     }
 
-    /// 可关闭时的关闭按钮矩形（按容器高度垂直居中）。
+    /// Dismiss close button rectangle when `dismissible == true`.
     #[must_use]
     pub fn close_rect(&self) -> Option<Rect> {
         self.dismissible.then(|| {
-            let size = ALERT_CLOSE_SIZE.min(self.rect.height().max(16.0));
+            let band_h = self.chrome_band_height();
+            let size = ALERT_CLOSE_SIZE.min(band_h.max(16.0));
             Rect::new(
                 self.rect.max().x - ALERT_CLOSE_MARGIN - size,
-                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                self.rect.origin.y + (band_h - size) * 0.5,
                 size,
                 size,
             )
         })
     }
 
-    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
+    /// Built-in compact copy button rectangle when `copyable == true`.
     #[must_use]
     pub fn copy_rect(&self) -> Option<Rect> {
         self.copyable.then(|| {
-            let size = NOTICE_COPY_BUTTON_SIZE.min(self.rect.height().max(16.0));
+            let band_h = self.chrome_band_height();
+            let size = NOTICE_COPY_BUTTON_SIZE.min(band_h.max(16.0));
             let right_edge = match self.close_rect() {
                 Some(close) => close.origin.x - 4.0,
                 None => self.rect.max().x - ALERT_PADDING,
             };
             Rect::new(
                 (right_edge - size).max(self.rect.origin.x),
-                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                self.rect.origin.y + (band_h - size) * 0.5,
                 size,
                 size,
             )
         })
     }
 
-    /// 位于图标右侧、尾部操作按钮左侧的对称文本区域。
-    #[must_use]
-    pub fn content_rect(&self) -> Rect {
-        let icon = self.icon_rect();
-        let left = icon.max().x + 10.0;
-        let right = if let Some(copy) = self.copy_rect() {
+    /// Right boundary available for header text or inline actions (left of copy/close chrome).
+    fn header_right_edge(&self) -> f32 {
+        if let Some(copy) = self.copy_rect() {
             copy.origin.x - 8.0
         } else if let Some(close) = self.close_rect() {
             close.origin.x - 6.0
         } else {
             self.rect.max().x - ALERT_PADDING
-        };
-        let pad_y = ALERT_VERTICAL_PADDING.min((self.rect.height() * 0.25).max(0.0));
-        Rect::new(
-            left,
-            self.rect.origin.y + pad_y,
-            (right - left).max(0.0),
-            (self.rect.size.y - pad_y * 2.0).max(0.0),
+        }
+    }
+
+    /// Computes dynamic action button layout using measured label widths from `engine`.
+    #[must_use]
+    pub fn layout_actions(&self, engine: &mut TextEngine) -> AlertActionLayout {
+        if self.actions.is_empty() {
+            return AlertActionLayout::default();
+        }
+        let widths = measure_action_label_widths(&self.actions, engine);
+        self.layout_actions_with_widths(&widths)
+    }
+
+    /// Computes dynamic action button layout using a heuristic width estimate when no
+    /// [`TextEngine`] is available.
+    #[must_use]
+    pub fn layout_actions_estimated(&self) -> AlertActionLayout {
+        if self.actions.is_empty() {
+            return AlertActionLayout::default();
+        }
+        let widths = estimate_action_label_widths(&self.actions);
+        self.layout_actions_with_widths(&widths)
+    }
+
+    /// Computes inline or bottom-row wrapped action button rectangles for pre-measured label widths.
+    #[must_use]
+    pub fn layout_actions_with_widths(&self, label_widths: &[f32]) -> AlertActionLayout {
+        let text_left = self.icon_rect().max().x + 10.0;
+        let inline_right = self.header_right_edge();
+        let row_right = (self.rect.max().x - ALERT_PADDING).max(text_left);
+        layout_notice_actions_in_bar(
+            &self.actions,
+            label_widths,
+            self.rect,
+            text_left,
+            inline_right,
+            row_right,
+            ALERT_VERTICAL_PADDING,
+            self.message.is_empty(),
         )
     }
 
-    /// 返回横幅左右非文本装饰区（强调条、图标、间距与右侧 `Copy`/`Close` 按钮）占用的水平总宽度。
+    /// Text content rectangle excluding leading chrome, trailing chrome, and laid-out actions.
+    #[must_use]
+    pub fn content_rect_with_actions(&self, action_layout: &AlertActionLayout) -> Rect {
+        let icon = self.icon_rect();
+        let left = icon.max().x + 10.0;
+        let mut right = self.header_right_edge();
+        let pad_y = ALERT_VERTICAL_PADDING.min((self.rect.height() * 0.25).max(0.0));
+        let top = self.rect.origin.y + pad_y;
+        let mut bottom = self.rect.max().y - pad_y;
+
+        if !action_layout.rects.is_empty() {
+            if action_layout.wrapped_to_bottom {
+                bottom = (action_layout.rects[0].origin.y - ALERT_ACTION_ROW_TOP_GAP).max(top);
+            } else {
+                right = right.min(action_layout.rects[0].origin.x - ALERT_ACTION_GAP);
+            }
+        }
+
+        Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+    }
+
+    /// Symmetric text content area between the leading icon and trailing controls.
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        if self.actions.is_empty() {
+            let icon = self.icon_rect();
+            let left = icon.max().x + 10.0;
+            let right = self.header_right_edge();
+            let pad_y = ALERT_VERTICAL_PADDING.min((self.rect.height() * 0.25).max(0.0));
+            return Rect::new(
+                left,
+                self.rect.origin.y + pad_y,
+                (right - left).max(0.0),
+                (self.rect.size.y - pad_y * 2.0).max(0.0),
+            );
+        }
+        let action_layout = self.layout_actions_estimated();
+        self.content_rect_with_actions(&action_layout)
+    }
+
+    /// Total horizontal width consumed by non-text chrome (accent bar, icon, padding, copy/close).
     #[must_use]
     pub fn chrome_horizontal_inset(&self) -> f32 {
         let right_inset = match (self.copyable, self.dismissible) {
@@ -286,7 +503,7 @@ impl AlertDesc {
         ALERT_ACCENT_WIDTH + ALERT_PADDING + ALERT_ICON_SIZE + 10.0 + right_inset
     }
 
-    /// 计算横幅在给定外部总宽度 `total_width` 下可供文本折行排版的可用宽度。
+    /// Computes available horizontal text width for a given outer banner width.
     #[must_use]
     pub fn content_width_for(&self, total_width: f32) -> f32 {
         let mut probe = self.clone();
@@ -294,7 +511,8 @@ impl AlertDesc {
         probe.content_rect().width()
     }
 
-    /// 在给定外部最大宽度 `max_width` 下对标题与正文执行自动折行测量，返回横幅所需宽高。
+    /// Measures required width and height for `max_width`, including text wrapping and
+    /// inline vs bottom-row wrapped action buttons.
     #[must_use]
     pub fn measure_for_width(&self, max_width: f32, engine: &mut TextEngine) -> Vec2 {
         let outer_w = if self.rect.width() > 0.0 {
@@ -302,7 +520,17 @@ impl AlertDesc {
         } else {
             max_width.max(1.0)
         };
-        let avail_w = self.content_width_for(outer_w).max(1.0);
+        let mut probe = self.clone();
+        probe.rect = Rect::new(0.0, 0.0, outer_w, 48.0);
+
+        let action_widths = measure_action_label_widths(&self.actions, engine);
+        let action_layout = probe.layout_actions_with_widths(&action_widths);
+        let avail_w = if action_layout.rects.is_empty() || action_layout.wrapped_to_bottom {
+            (probe.header_right_edge() - (probe.icon_rect().max().x + 10.0)).max(1.0)
+        } else {
+            probe.content_rect_with_actions(&action_layout).width().max(1.0)
+        };
+
         let (title_ranges, title_w) = if self.title.is_empty() {
             (Vec::new(), 0.0)
         } else {
@@ -332,16 +560,36 @@ impl AlertDesc {
         } else {
             0.0
         };
-        let block_h = title_h + gap + msg_h;
-        let min_h = if self.message.is_empty() { 48.0 } else { 68.0 };
+        let actions_extra_h = if action_layout.wrapped_to_bottom {
+            ALERT_ACTION_ROW_TOP_GAP + action_layout.bottom_rows_height
+        } else {
+            0.0
+        };
+        let block_h = title_h + gap + msg_h + actions_extra_h;
+        let min_h = if !action_layout.rects.is_empty() && !action_layout.wrapped_to_bottom {
+            (ALERT_ACTION_HEIGHT + ALERT_VERTICAL_PADDING * 2.0)
+                .max(if self.message.is_empty() { 48.0 } else { 68.0 })
+        } else if self.message.is_empty() {
+            48.0
+        } else {
+            68.0
+        };
         let total_h = (block_h + ALERT_VERTICAL_PADDING * 2.0)
             .max(min_h)
             .max(self.rect.height())
             .ceil();
+        let inline_actions_w = if !action_layout.rects.is_empty() && !action_layout.wrapped_to_bottom
+        {
+            let first_x = action_layout.rects[0].origin.x;
+            let last_x = action_layout.rects.last().map_or(first_x, |r| r.max().x);
+            (last_x - first_x).max(0.0) + ALERT_ACTION_GAP
+        } else {
+            0.0
+        };
         let measured_w = if self.rect.width() > 0.0 {
             self.rect.width()
         } else {
-            (title_w.max(msg_w) + self.chrome_horizontal_inset())
+            (title_w.max(msg_w) + inline_actions_w + self.chrome_horizontal_inset())
                 .min(outer_w)
                 .max(220.0_f32.min(outer_w))
                 .ceil()
@@ -349,11 +597,12 @@ impl AlertDesc {
         Vec2::new(measured_w, total_h)
     }
 
-    /// 按 `content_r.width()` 将标题与正文自动折行并构造与 [`Self::copy_text`] 对齐的可选行列表。
+    /// Wraps title and message into `content_r.width()` and returns selectable text lines
+    /// aligned with [`Self::copy_text`].
     #[must_use]
     pub fn wrapped_selectable_lines(
         &self,
-        rect: Rect,
+        _rect: Rect,
         content_r: Rect,
         engine: &mut TextEngine,
     ) -> Vec<crate::selectable_text::SelectableTextLine> {
@@ -389,7 +638,7 @@ impl AlertDesc {
         };
         let block_h = title_h + gap + msg_h;
         let top = if block_h <= content_r.height() {
-            rect.origin.y + (rect.height() - block_h) * 0.5
+            content_r.origin.y + (content_r.height() - block_h) * 0.5
         } else {
             content_r.origin.y
         };
@@ -435,9 +684,283 @@ impl AlertDesc {
     }
 }
 
-/// 将单段纯文本按 `max_width` 自动折行，并对超宽无空格长串（如长中文句、长路径/URL）执行字符级兜底硬折行，
-/// 返回每行相对于 `text` 的合法 UTF-8 字节范围及最大行宽。
-fn wrap_text_ranges(
+/// Measures label widths for a slice of [`NoticeAction`] using `engine`.
+pub(crate) fn measure_action_label_widths(
+    actions: &[NoticeAction],
+    engine: &mut TextEngine,
+) -> Vec<f32> {
+    let mut style = TextStyle::sized(ALERT_ACTION_FONT_SIZE);
+    style.weight = ALERT_ACTION_FONT_WEIGHT;
+    actions
+        .iter()
+        .map(|action| engine.shape(&action.label, &style).width)
+        .collect()
+}
+
+/// Estimates label widths for a slice of [`NoticeAction`] without a [`TextEngine`].
+pub(crate) fn estimate_action_label_widths(actions: &[NoticeAction]) -> Vec<f32> {
+    actions
+        .iter()
+        .map(|action| (action.label.chars().count() as f32) * 7.2)
+        .collect()
+}
+
+/// Computes the button width for a single [`NoticeAction`].
+pub(crate) fn compute_action_button_width(
+    action: &NoticeAction,
+    label_width: f32,
+    max_row_width: f32,
+) -> f32 {
+    let icon_extra = match &action.icon {
+        Some(icon) if !matches!(icon, WidgetIcon::None) => {
+            ALERT_ACTION_ICON_SIZE + ALERT_ACTION_ICON_GAP
+        }
+        _ => 0.0,
+    };
+    let raw = (label_width + icon_extra + ALERT_ACTION_PAD_X * 2.0).max(ALERT_ACTION_MIN_WIDTH);
+    raw.min(max_row_width.max(ALERT_ACTION_MIN_WIDTH)).ceil()
+}
+
+/// Shared inline-or-bottom-wrap action button layout for `AlertDesc` and `BannerDesc`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_notice_actions_in_bar(
+    actions: &[NoticeAction],
+    label_widths: &[f32],
+    bar_rect: Rect,
+    text_left: f32,
+    inline_right: f32,
+    row_right: f32,
+    vertical_padding: f32,
+    single_line_preferred: bool,
+) -> AlertActionLayout {
+    if actions.is_empty() {
+        return AlertActionLayout::default();
+    }
+    let row_avail = (row_right - text_left).max(ALERT_ACTION_MIN_WIDTH);
+    let btn_widths: Vec<f32> = actions
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let lw = label_widths.get(i).copied().unwrap_or(0.0);
+            compute_action_button_width(action, lw, row_avail)
+        })
+        .collect();
+    let total_inline_w: f32 = btn_widths.iter().sum::<f32>()
+        + ALERT_ACTION_GAP * (btn_widths.len().saturating_sub(1) as f32);
+    let inline_avail = (inline_right - text_left).max(0.0);
+    let fits_inline = single_line_preferred
+        && total_inline_w + ALERT_ACTION_GAP + ALERT_MIN_INLINE_TEXT_WIDTH <= inline_avail;
+
+    if fits_inline {
+        let btn_y = bar_rect.origin.y + (bar_rect.height() - ALERT_ACTION_HEIGHT) * 0.5;
+        let mut cur_x = (inline_right - total_inline_w).max(text_left);
+        let mut rects = Vec::with_capacity(btn_widths.len());
+        for w in btn_widths {
+            rects.push(Rect::new(cur_x, btn_y, w, ALERT_ACTION_HEIGHT));
+            cur_x += w + ALERT_ACTION_GAP;
+        }
+        return AlertActionLayout {
+            rects,
+            wrapped_to_bottom: false,
+            bottom_rows_height: 0.0,
+        };
+    }
+
+    // Wrap into one or more bottom rows flowing left-to-right from `text_left` to `row_right`.
+    let mut rows: Vec<Vec<f32>> = Vec::new();
+    let mut cur_row: Vec<f32> = Vec::new();
+    let mut cur_w = 0.0_f32;
+    for w in btn_widths {
+        let next_w = if cur_row.is_empty() {
+            w
+        } else {
+            cur_w + ALERT_ACTION_GAP + w
+        };
+        if !cur_row.is_empty() && next_w > row_avail {
+            rows.push(cur_row);
+            cur_row = vec![w];
+            cur_w = w;
+        } else {
+            cur_row.push(w);
+            cur_w = next_w;
+        }
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    let row_count = rows.len();
+    let bottom_rows_height = (row_count as f32) * ALERT_ACTION_HEIGHT
+        + (row_count.saturating_sub(1) as f32) * ALERT_ACTION_GAP;
+    let start_y = (bar_rect.max().y - vertical_padding - bottom_rows_height)
+        .max(bar_rect.origin.y + vertical_padding);
+
+    let mut rects = Vec::with_capacity(actions.len());
+    for (row_idx, row) in rows.into_iter().enumerate() {
+        let y = start_y + (row_idx as f32) * (ALERT_ACTION_HEIGHT + ALERT_ACTION_GAP);
+        let mut x = text_left;
+        for w in row {
+            rects.push(Rect::new(x, y, w, ALERT_ACTION_HEIGHT));
+            x += w + ALERT_ACTION_GAP;
+        }
+    }
+
+    AlertActionLayout {
+        rects,
+        wrapped_to_bottom: true,
+        bottom_rows_height,
+    }
+}
+
+/// Computes the label rectangle inside an action button (accounting for an optional leading icon).
+#[must_use]
+pub(crate) fn action_button_label_rect(btn_rect: Rect, action: &NoticeAction) -> Rect {
+    let has_icon = matches!(&action.icon, Some(icon) if !matches!(icon, WidgetIcon::None));
+    let left_pad = if has_icon {
+        ALERT_ACTION_PAD_X + ALERT_ACTION_ICON_SIZE + ALERT_ACTION_ICON_GAP
+    } else {
+        ALERT_ACTION_PAD_X
+    };
+    Rect::new(
+        btn_rect.origin.x + left_pad,
+        btn_rect.origin.y,
+        (btn_rect.width() - left_pad - ALERT_ACTION_PAD_X).max(0.0),
+        btn_rect.height(),
+    )
+}
+
+/// Resolves Fluent 2 fill, border, border-width, and foreground tokens for an action button.
+pub(crate) fn action_button_tokens(
+    emphasis: NoticeActionEmphasis,
+    state: ControlState,
+) -> (Token, Token, f32, Token) {
+    if state.disabled {
+        return match emphasis {
+            NoticeActionEmphasis::Subtle => {
+                (Token::NONE, Token::NONE, 0.0, Token::TEXT_DISABLED)
+            }
+            NoticeActionEmphasis::Primary | NoticeActionEmphasis::Standard => (
+                Token::CONTROL_DISABLED_BG,
+                Token::CONTROL_DISABLED_BORDER,
+                1.0,
+                Token::TEXT_DISABLED,
+            ),
+        };
+    }
+    let hovered = state.phase == PointerPhase::Hovered;
+    let pressed = state.phase == PointerPhase::Pressed;
+    match emphasis {
+        NoticeActionEmphasis::Primary => {
+            let fill = if pressed {
+                Token::PRIMARY_PRESSED
+            } else if hovered {
+                Token::PRIMARY_HOVER
+            } else {
+                Token::PRIMARY
+            };
+            (fill, Token::NONE, 0.0, Token::ON_PRIMARY)
+        }
+        NoticeActionEmphasis::Standard => {
+            let fill = if pressed {
+                Token::PRESSED
+            } else if hovered {
+                Token::CONTROL_HOVER
+            } else {
+                Token::CONTROL_FILL
+            };
+            let border = if hovered || pressed {
+                Token::INPUT_BORDER_HOVER
+            } else {
+                Token::CARD_BORDER
+            };
+            (fill, border, 1.0, Token::TEXT_PRIMARY)
+        }
+        NoticeActionEmphasis::Subtle => {
+            let fill = if pressed {
+                Token::PRESSED
+            } else if hovered {
+                Token::CONTROL_HOVER
+            } else {
+                Token::NONE
+            };
+            (fill, Token::NONE, 0.0, Token::TEXT_PRIMARY)
+        }
+    }
+}
+
+/// Emits multi-action buttons, icons, glyphs (unclipped), and sub-control hit/a11y nodes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_notice_action_buttons(
+    node: u64,
+    actions: &[NoticeAction],
+    action_rects: &[Rect],
+    action_glyphs: &[Vec<GlyphQuad>],
+    base_z: u16,
+    container_disabled: bool,
+    state_for: impl Fn(usize) -> ControlState,
+    action_node_for: impl Fn(u64, usize) -> u64,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+    icons: &mut Vec<crate::icon_renderer::IconDrawCommand>,
+    out: &mut WidgetOutput,
+) {
+    for (idx, (action, &btn_rect)) in actions.iter().zip(action_rects.iter()).enumerate() {
+        let mut btn_state = state_for(idx);
+        if container_disabled {
+            btn_state.disabled = true;
+        }
+        let emphasis =
+            effective_action_emphasis(actions, idx).unwrap_or(NoticeActionEmphasis::Standard);
+        let (fill, border, border_w, fg) = action_button_tokens(emphasis, btn_state);
+        primitives.push(outlined(
+            btn_rect,
+            ALERT_ACTION_RADIUS,
+            fill,
+            border,
+            border_w,
+            0.0,
+            base_z,
+        ));
+        if let Some(icon) = &action.icon
+            && !matches!(icon, WidgetIcon::None)
+        {
+            let icon_rect = Rect::new(
+                btn_rect.origin.x + ALERT_ACTION_PAD_X,
+                btn_rect.origin.y + (btn_rect.height() - ALERT_ACTION_ICON_SIZE) * 0.5,
+                ALERT_ACTION_ICON_SIZE,
+                ALERT_ACTION_ICON_SIZE,
+            );
+            push_widget_icon_command(
+                icon,
+                icon_rect,
+                ALERT_ACTION_ICON_SIZE,
+                fg,
+                btn_state.disabled,
+                base_z + 1,
+                icons,
+            );
+        }
+        if let Some(quads) = action_glyphs.get(idx)
+            && !quads.is_empty()
+        {
+            crate::primitive::glyphs(quads, fg, base_z + 1, primitives, payloads);
+        }
+        if !btn_state.disabled {
+            let sub_id = action_node_for(node, idx);
+            out.with_sub_control(
+                sub_id,
+                HitRegion::new(sub_id, CONTROL_LAYER, u32::from(base_z + 1), btn_rect)
+                    .with_cursor(CursorKind::Pointer),
+                A11yNode::new(Role::Button, action.label.clone(), btn_rect).clickable(),
+                true,
+            );
+        }
+    }
+}
+
+/// Wraps a single paragraph to `max_width`, hard-breaking spaceless runs (such as CJK prose,
+/// long paths, or URLs) at UTF-8 character boundaries so no line exceeds `max_width`.
+pub(crate) fn wrap_text_ranges(
     engine: &mut TextEngine,
     text: &str,
     size: f32,
@@ -511,7 +1034,8 @@ fn wrap_text_ranges(
     (ranges, max_line_w.min(limit))
 }
 
-/// 按字符边界贪心切分超过 `limit` 的无空格文本段，确保任意单行宽度不超过 `limit`（至少消费一个字符）。
+/// Greedily splits an over-wide spaceless text run at UTF-8 character boundaries so every
+/// emitted line fits within `limit` (always consuming at least one character).
 fn hard_break_byte_ranges(
     engine: &mut TextEngine,
     text: &str,
@@ -533,15 +1057,19 @@ fn hard_break_byte_ranges(
         if char_ends.is_empty() {
             break;
         }
-        // 二分查找不超过 `limit` 的最长前缀（至少保留 1 个字符避免死循环）。
+        // Binary search for the longest prefix within `limit` (minimum 1 character).
         let mut lo = 1usize;
         let mut hi = char_ends.len();
         let mut best_len = 1usize;
-        let mut best_w = engine.shape(text.get(seg_start..char_ends[0]).unwrap_or(""), style).width;
+        let mut best_w = engine
+            .shape(text.get(seg_start..char_ends[0]).unwrap_or(""), style)
+            .width;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
             let cand_end = char_ends[mid - 1];
-            let w = engine.shape(text.get(seg_start..cand_end).unwrap_or(""), style).width;
+            let w = engine
+                .shape(text.get(seg_start..cand_end).unwrap_or(""), style)
+                .width;
             if w <= limit {
                 best_len = mid;
                 best_w = w;
@@ -560,7 +1088,7 @@ fn hard_break_byte_ranges(
     }
 }
 
-/// 发射提示横幅及其关闭命中区域。
+/// Emits an inline alert (`InfoBar`) using legacy single-control state and estimated action widths.
 #[must_use]
 pub fn emit_alert(
     node: u64,
@@ -568,14 +1096,39 @@ pub fn emit_alert(
     alert_glyphs: &[GlyphQuad],
     control: ControlState,
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(8 + alert_glyphs.len());
-    let mut payloads = Vec::with_capacity(alert_glyphs.len());
+    let action_layout = desc.layout_actions_estimated();
+    let states = AlertControlStates::from_container(control, desc.actions.len());
+    desc.render_with_actions(node, alert_glyphs, &action_layout, &[], &states)
+}
+
+impl AlertDesc {
+    /// Emits an inline alert (`InfoBar`) with measured multi-action layout, independently shaped
+    /// action button glyphs (kept outside the text clip region), and per-sub-control states.
+    #[must_use]
+    pub fn render_with_actions(
+        &self,
+        node: u64,
+        alert_glyphs: &[GlyphQuad],
+        action_layout: &AlertActionLayout,
+        action_glyphs: &[Vec<GlyphQuad>],
+        states: &AlertControlStates,
+    ) -> WidgetOutput {
+        let desc = self;
+    let control = states.container;
+    let action_glyph_count: usize = action_glyphs.iter().map(Vec::len).sum();
+    let mut primitives =
+        Vec::with_capacity(8 + alert_glyphs.len() + desc.actions.len() + action_glyph_count);
+    let mut payloads = Vec::with_capacity(alert_glyphs.len() + action_glyph_count);
     let accent = desc.severity.accent();
 
-    primitives.push(surface(
+    // Fluent 2 InfoBar surface: soft semantic tint + 1px `Token::CARD_BORDER` outline.
+    primitives.push(outlined(
         desc.rect,
         desc.radius,
         desc.severity.fill(),
+        Token::CARD_BORDER,
+        1.0,
+        0.0,
         desc.z,
     ));
     primitives.push(surface(desc.accent_rect(), 2.0, accent, desc.z + 1));
@@ -608,7 +1161,7 @@ pub fn emit_alert(
         );
     }
 
-    let content_r = desc.content_rect();
+    let content_r = desc.content_rect_with_actions(action_layout);
     let clip_left = (content_r.origin.x - 2.0).max(desc.rect.origin.x + ALERT_ACCENT_WIDTH);
     let clip_right = (content_r.max().x + 2.0)
         .min(
@@ -621,7 +1174,13 @@ pub fn emit_alert(
         )
         .max(clip_left);
     let clip_top = (desc.rect.origin.y + 4.0).min(desc.rect.max().y);
-    let clip_bottom = (desc.rect.max().y - 4.0).max(clip_top);
+    let clip_bottom = if action_layout.wrapped_to_bottom {
+        (content_r.max().y + 2.0)
+            .min(desc.rect.max().y - 4.0)
+            .max(clip_top)
+    } else {
+        (desc.rect.max().y - 4.0).max(clip_top)
+    };
     let clips = vec![GpuClipNode::from_aabb([
         clip_left,
         clip_top,
@@ -643,12 +1202,26 @@ pub fn emit_alert(
 
     let mut hit = None;
     if let Some(close) = desc.close_rect() {
+        let close_state = ControlState {
+            disabled: control.disabled || states.close.disabled,
+            ..states.close
+        };
+        let close_ink = if close_state.disabled {
+            Token::TEXT_DISABLED
+        } else if matches!(
+            close_state.phase,
+            PointerPhase::Hovered | PointerPhase::Pressed
+        ) {
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
         let inset = ALERT_CLOSE_INSET;
         stroke(
             (close.origin.x + inset, close.origin.y + inset),
             (close.max().x - inset, close.max().y - inset),
             1.5,
-            Token::TEXT_SECONDARY,
+            close_ink,
             desc.z + 3,
             &mut primitives,
             &mut payloads,
@@ -657,7 +1230,7 @@ pub fn emit_alert(
             (close.max().x - inset, close.origin.y + inset),
             (close.origin.x + inset, close.max().y - inset),
             1.5,
-            Token::TEXT_SECONDARY,
+            close_ink,
             desc.z + 3,
             &mut primitives,
             &mut payloads,
@@ -670,11 +1243,15 @@ pub fn emit_alert(
 
     let copy_rect = desc.copy_rect();
     if let Some(copy_r) = copy_rect {
+        let copy_state = ControlState {
+            disabled: control.disabled || states.copy.disabled,
+            ..states.copy
+        };
         emit_compact_copy_button(
             copy_r,
             desc.z + 3,
             desc.copied,
-            control,
+            copy_state,
             1.0,
             &mut primitives,
             &mut icons,
@@ -698,16 +1275,32 @@ pub fn emit_alert(
     .disabled(control.disabled);
 
     let mut out = WidgetOutput {
-        primitives,
-        payloads,
+        primitives: Vec::new(),
+        payloads: Vec::new(),
         clips,
-        icons,
+        icons: Vec::new(),
         hit,
         a11y: Some(a11y),
-        focusable: desc.dismissible && !control.disabled,
+        focusable: (desc.dismissible || !desc.actions.is_empty()) && !control.disabled,
         focus_visual,
         ..Default::default()
     };
+
+    emit_notice_action_buttons(
+        node,
+        &desc.actions,
+        &action_layout.rects,
+        action_glyphs,
+        desc.z + 2,
+        control.disabled,
+        |idx| states.action_state(idx),
+        alert_action_node,
+        &mut primitives,
+        &mut payloads,
+        &mut icons,
+        &mut out,
+    );
+
     if let Some(copy_r) = copy_rect
         && !control.disabled
     {
@@ -726,10 +1319,15 @@ pub fn emit_alert(
             true,
         );
     }
+
+    out.primitives = primitives;
+    out.payloads = payloads;
+    out.icons = icons;
     out
+    }
 }
 
-/// 图标圆圈内部的小型严重级别标记。
+/// Small geometric severity mark drawn inside the default leading circle.
 fn severity_mark(
     severity: Severity,
     icon: Rect,
@@ -800,7 +1398,7 @@ fn severity_mark(
     }
 }
 
-/// 以退化二次贝塞尔曲线编码的直线描边。
+/// Straight line segment encoded as a degenerate quadratic Bezier curve.
 #[allow(clippy::too_many_arguments)]
 fn stroke(
     from: (f32, f32),
@@ -939,7 +1537,7 @@ mod tests {
             let alert = AlertDesc::new(Rect::new(0.0, 0.0, 400.0, 64.0), severity, "x");
             let output = emit_alert(1, &alert, &[], ControlState::default());
             let icon = alert.icon_rect();
-            // 背景、强调条与图标圆圈占用索引 0..=2；随后 2 个图元为严重级别内部标记。
+            // Background, accent bar, and icon circle occupy indices 0..=2; marks are 3..5.
             let marks = &output.primitives[3..5];
             for primitive in marks {
                 let bounds = Rect::new(
@@ -996,13 +1594,12 @@ mod tests {
 
         let default_alert = desc();
         let default_out = emit_alert(9, &default_alert, &[], ControlState::default());
-        // 默认可复制：仅通过图标通道发射紧凑复制按钮的 FluentIcon::Copy，不发射自定义左侧图标。
         assert_eq!(default_out.icons.len(), 1);
         assert_eq!(
             default_out.icons[0].source,
             IconSource::fluent(FluentIcon::Copy)
         );
-        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 1 个复制按钮底板 = 6（焦点框由声明式 FocusVisualSpec 承担）。
+        // Background + accent bar + icon circle + 2 severity marks + copy button surface = 6.
         assert_eq!(default_out.primitives.len(), 6);
 
         let mut copied_alert = desc();
@@ -1034,7 +1631,7 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 1 个复制按钮底板 = 3。
+                        // Custom icon skips default circle + 2 marks: background + accent + copy = 3.
                         assert_eq!(out.primitives.len(), 3);
                         assert_eq!(out.icons.len(), 2);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
@@ -1077,7 +1674,6 @@ mod tests {
         assert!((close.center().y - mid_y).abs() < 1e-3);
         assert!(content.max().x <= copy.origin.x);
         assert!(copy.max().x <= close.origin.x);
-        // 上下内边距严格对称。
         let top_pad = content.origin.y - alert.rect.origin.y;
         let bot_pad = alert.rect.max().y - content.max().y;
         assert!((top_pad - bot_pad).abs() < 1e-3);
@@ -1106,7 +1702,6 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. copyable=true, dismissible=false（与 Win11 QA 实机复现一致的窄/中等卡片宽度）
         let alert_copy = AlertDesc::new(
             Rect::ZERO,
             Severity::Warning,
@@ -1174,7 +1769,6 @@ mod tests {
             "every alert glyph primitive must bind to ALERT_CONTENT_CLIP_IDX"
         );
 
-        // 2. copyable=true + dismissible=true（同时含 Copy 与 Close 双按钮）
         let alert_both = alert_copy.dismissible();
         let measured_both = alert_both.measure_for_width(outer_w, text_ctx.engine);
         assert!(
@@ -1206,6 +1800,196 @@ mod tests {
             "glyphs ({max_x_both}) must stay left of Copy ({}) and Close ({})",
             copy_both.origin.x,
             close_both.origin.x
+        );
+    }
+
+    #[test]
+    fn alert_multi_action_inline_and_narrow_bottom_wrap_preserve_zero_overlap() {
+        let mut engine = TextEngine::new();
+        let actions = vec![
+            NoticeAction::primary("retry", "Retry sync"),
+            NoticeAction::new("details", "Inspect log"),
+        ];
+
+        // Wide single-line alert keeps actions inline to the right of title.
+        let wide = AlertDesc::new(
+            Rect::new(0.0, 0.0, 680.0, 56.0),
+            Severity::Warning,
+            "Sync paused",
+        )
+        .with_actions(actions.clone());
+        let wide_layout = wide.layout_actions(&mut engine);
+        assert!(!wide_layout.wrapped_to_bottom);
+        assert_eq!(wide_layout.rects.len(), 2);
+        let wide_content = wide.content_rect_with_actions(&wide_layout);
+        assert!(wide_content.max().x <= wide_layout.rects[0].origin.x);
+        assert!(wide_layout.rects[0].max().x <= wide_layout.rects[1].origin.x);
+
+        // Narrow alert wraps actions onto a dedicated bottom row and expands measured height.
+        let narrow = AlertDesc::new(Rect::ZERO, Severity::Warning, "Sync paused")
+            .with_message("Network adapter disconnected while syncing.")
+            .with_actions(actions);
+        let narrow_size = narrow.measure_for_width(300.0, &mut engine);
+        assert!(
+            narrow_size.y > 96.0,
+            "narrow wrapped action alert height ({}) must include bottom action row",
+            narrow_size.y
+        );
+        let mut laid_out = narrow;
+        laid_out.rect = Rect::new(0.0, 0.0, 300.0, narrow_size.y);
+        let narrow_layout = laid_out.layout_actions(&mut engine);
+        assert!(narrow_layout.wrapped_to_bottom);
+        assert!(narrow_layout.bottom_rows_height >= ALERT_ACTION_HEIGHT);
+        let narrow_content = laid_out.content_rect_with_actions(&narrow_layout);
+        assert!(narrow_content.max().y <= narrow_layout.rects[0].origin.y);
+    }
+
+    #[test]
+    fn alert_cta_restraint_demotes_multiple_primary_actions_and_uses_no_pill_radius() {
+        let alert = AlertDesc::new(
+            Rect::new(0.0, 0.0, 560.0, 96.0),
+            Severity::Error,
+            "Conflict detected",
+        )
+        .with_message("Choose how to resolve the workspace conflict.")
+        .with_action(NoticeAction::primary("keep_local", "Keep local"))
+        .with_action(NoticeAction::primary("use_remote", "Use remote"));
+
+        // Two primary actions must both demote to Standard (zero Token::PRIMARY fills).
+        assert!(
+            alert
+                .actions
+                .iter()
+                .all(|a| a.emphasis == NoticeActionEmphasis::Standard)
+        );
+        let out = emit_alert(15, &alert, &[], ControlState::default());
+        assert_eq!(
+            out.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        let primary_count = out
+            .primitives
+            .iter()
+            .filter(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY.raw()))
+            .count();
+        assert_eq!(
+            primary_count, 0,
+            "demoted peer actions must not emit any Token::PRIMARY fill"
+        );
+        let control_fill_count = out
+            .primitives
+            .iter()
+            .filter(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_FILL.raw()))
+            .count();
+        assert_eq!(control_fill_count, 2);
+        // Zero 999.0 pill radii anywhere in the emitted primitives.
+        assert!(
+            out.primitives
+                .iter()
+                .all(|p| p.radii().iter().all(|&r| r < 100.0))
+        );
+    }
+
+    #[test]
+    fn alert_action_buttons_have_independent_hover_state_and_unclipped_glyphs() {
+        use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx};
+        use unbound_gpu::CLIP_NONE;
+        use unbound_input::PointerButton;
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let alert = AlertDesc::new(
+            Rect::new(0.0, 0.0, 520.0, 108.0),
+            Severity::Info,
+            "Index ready",
+        )
+        .with_message("Rebuild or inspect the workspace index.")
+        .with_action(NoticeAction::primary("rebuild", "Rebuild"))
+        .with_action(NoticeAction::new("inspect", "Inspect"));
+
+        let layout = alert.layout_actions(text_ctx.engine);
+        let mut states = AlertControlStates::container_only(ControlState::default(), 2);
+        states.actions[1].phase = PointerPhase::Hovered;
+
+        let out = alert.render_with_actions(99, &[], &layout, &[], &states);
+        // Action 0 is Primary idle (Token::PRIMARY); Action 1 is Standard hovered (Token::CONTROL_HOVER).
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY.raw()))
+        );
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_HOVER.raw()))
+        );
+        assert!(
+            !out.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY_HOVER.raw()))
+        );
+
+        // UiWidget adapter shapes action glyphs outside ALERT_CONTENT_CLIP_IDX and dispatches click.
+        let mut widget_state = alert.initial_state();
+        let laid_out = alert.emit_laid_out(
+            99,
+            alert.rect,
+            ControlState::default(),
+            &widget_state,
+            &mut text_ctx,
+        );
+        let unclipped_action_glyphs = laid_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor)
+                    && p.clip_idx == CLIP_NONE
+            })
+            .count();
+        assert!(
+            unclipped_action_glyphs > 0,
+            "action button label glyphs must be shaped and emitted outside content clip"
+        );
+        assert!(
+            laid_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == alert_action_node(99, 0))
+        );
+        assert!(
+            laid_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == alert_action_node(99, 1))
+        );
+
+        let click_pos = layout.rects[1].center();
+        let outcome = alert.reduce(
+            &mut widget_state,
+            alert.rect,
+            &WidgetInputEvent::PointerDown {
+                pos: click_pos,
+                button: PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &WidgetReduceCtx::new(99),
+        );
+        assert!(outcome.consumed);
+        assert_eq!(
+            outcome.intent,
+            Some(WidgetIntent::Activate {
+                sub_key: Some(alert_action_node(99, 1)),
+            })
         );
     }
 }

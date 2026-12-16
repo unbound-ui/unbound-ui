@@ -192,9 +192,19 @@ pub use flyout::{
 pub use unbound_widgets::overlay::{
     OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
+pub mod notice_host;
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
+pub use notice_host::{
+    NOTICE_HOST_DEFAULT_DRAWER_WIDTH, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHostCallbacks,
+    NoticeHostConfig, NoticeHostEvent, NoticeHostOutput, NoticeHostSlotReport, NoticePauseSnapshot,
+    SUPPORTED_NOTICE_ANCHORS, notice_host_custom_slot_key, notice_host_drawer_key,
+    notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_close_key,
+    notice_host_history_item_action_key, notice_host_history_item_key,
+    notice_host_history_item_read_key, notice_host_history_mark_all_key, notice_host_item_key,
+    notice_host_slot_key, notice_host_summary_key, notice_host_suppress_key,
+};
 pub mod prompt_decisions;
 pub use prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -9970,12 +9980,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式提示框快捷方式。
-    #[track_caller]
-    pub fn callout(&mut self, key: u64, desc: unbound_widgets::CalloutDesc) -> NodeId {
-        self.add(key, desc)
-    }
-
     /// 声明式向导进度步进快捷方式（一条线串联圆形节点，默认撑满父容器宽度）。
     #[track_caller]
     pub fn wizard_steps(&mut self, key: u64, desc: unbound_widgets::WizardStepsDesc) -> NodeId {
@@ -9988,12 +9992,6 @@ impl<'a> ViewBuilder<'a> {
         if !desc.has_custom_labels() {
             desc = desc.with_locale(self.ctx.locale);
         }
-        self.add(key, desc)
-    }
-
-    /// 声明式角落堆叠通知卡片快捷方式。
-    #[track_caller]
-    pub fn growl(&mut self, key: u64, desc: unbound_widgets::GrowlDesc) -> NodeId {
         self.add(key, desc)
     }
 
@@ -21144,11 +21142,12 @@ impl<A: Application> AppRuntime<A> {
                     } else if any.is::<unbound_widgets::AlertDesc>()
                         || any.is::<unbound_widgets::ToastEntry>()
                         || any.is::<unbound_widgets::BannerDesc>()
-                        || any.is::<unbound_widgets::GrowlDesc>()
                     {
                         Some((k, 1))
-                    } else if any.is::<unbound_widgets::CalloutDesc>() {
-                        Some((k, 2))
+                    } else if any.is::<unbound_widgets::notice::NoticeEntry>()
+                        || any.is::<crate::notice_host::ManagedNoticeCardWidget>()
+                    {
+                        Some((k, 3))
                     } else {
                         None
                     }
@@ -21164,9 +21163,9 @@ impl<A: Application> AppRuntime<A> {
                         1 => store
                             .get_mut::<unbound_widgets::NoticeCopyState>(k)
                             .is_some_and(|st| st.tick(dt_ms)),
-                        2 => store
-                            .get_mut::<unbound_widgets::CalloutState>(k)
-                            .is_some_and(|st| st.tick(dt_ms)),
+                        3 => store
+                            .get_mut::<unbound_widgets::notice::NoticeWidgetState>(k)
+                            .is_some_and(|st| st.copy_state.tick(dt_ms)),
                         _ => false,
                     };
                     if changed {
@@ -31894,15 +31893,16 @@ impl<A: Application> AppRuntime<A> {
         } else if any.is::<unbound_widgets::AlertDesc>()
             || any.is::<unbound_widgets::ToastEntry>()
             || any.is::<unbound_widgets::BannerDesc>()
-            || any.is::<unbound_widgets::GrowlDesc>()
         {
             store
                 .get_mut::<unbound_widgets::NoticeCopyState>(owner_key)
                 .and_then(unbound_widgets::NoticeCopyState::take_pending_clipboard_copy)
-        } else if any.is::<unbound_widgets::CalloutDesc>() {
+        } else if any.is::<unbound_widgets::notice::NoticeEntry>()
+            || any.is::<crate::notice_host::ManagedNoticeCardWidget>()
+        {
             store
-                .get_mut::<unbound_widgets::CalloutState>(owner_key)
-                .and_then(unbound_widgets::CalloutState::take_pending_clipboard_copy)
+                .get_mut::<unbound_widgets::notice::NoticeWidgetState>(owner_key)
+                .and_then(|st| st.copy_state.take_pending_clipboard_copy())
         } else {
             None
         }
@@ -31933,18 +31933,20 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::NoticeCopyState>(owner_key)
                 .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
             Some((desc.copy_text(), has_sel))
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
-            let has_sel = store
-                .get::<unbound_widgets::NoticeCopyState>(owner_key)
-                .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
-            Some((desc.copy_text(), has_sel))
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
-            let st = store.get::<unbound_widgets::CalloutState>(owner_key);
-            if st.is_some_and(|s| s.closed) {
+        } else if let Some(entry) = any
+            .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+            .or_else(|| {
+                any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                    .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+            })
+        {
+            if !entry.copyable {
                 return None;
             }
-            let has_sel = st.is_some_and(unbound_widgets::CalloutState::has_selection);
-            Some((desc.copy_text(), has_sel))
+            let has_sel = store
+                .get::<unbound_widgets::notice::NoticeWidgetState>(owner_key)
+                .is_some_and(|st| st.copy_state.has_selection());
+            Some((unbound_widgets::notice::notice_copy_text(entry), has_sel))
         } else {
             None
         }
@@ -31983,19 +31985,20 @@ impl<A: Application> AppRuntime<A> {
                 .and_then(|st| st.selected_text(&full))
                 .map(str::to_owned)
                 .unwrap_or(full)
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
-            let full = desc.copy_text();
-            store
-                .get::<unbound_widgets::NoticeCopyState>(owner_key)
-                .and_then(|st| st.selected_text(&full))
-                .map(str::to_owned)
-                .unwrap_or(full)
         } else {
-            let desc = any.downcast_ref::<unbound_widgets::CalloutDesc>()?;
-            let full = desc.copy_text();
+            let entry = any
+                .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+                .or_else(|| {
+                    any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                        .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+                })?;
+            if !entry.copyable {
+                return None;
+            }
+            let full = unbound_widgets::notice::notice_copy_text(entry);
             store
-                .get::<unbound_widgets::CalloutState>(owner_key)
-                .and_then(|st| st.selected_text(&full))
+                .get::<unbound_widgets::notice::NoticeWidgetState>(owner_key)
+                .and_then(|st| st.copy_state.selected_text(&full))
                 .map(str::to_owned)
                 .unwrap_or(full)
         };
@@ -32031,14 +32034,21 @@ impl<A: Application> AppRuntime<A> {
             store
                 .entry::<unbound_widgets::NoticeCopyState>(owner_key)
                 .select_all(&desc.copy_text())
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
-            store
-                .entry::<unbound_widgets::NoticeCopyState>(owner_key)
-                .select_all(&desc.copy_text())
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
-            store
-                .entry::<unbound_widgets::CalloutState>(owner_key)
-                .select_all(&desc.copy_text())
+        } else if let Some(entry) = any
+            .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+            .or_else(|| {
+                any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                    .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+            })
+        {
+            if !entry.copyable {
+                false
+            } else {
+                store
+                    .entry::<unbound_widgets::notice::NoticeWidgetState>(owner_key)
+                    .copy_state
+                    .select_all(&unbound_widgets::notice::notice_copy_text(entry))
+            }
         } else {
             false
         };
@@ -32090,17 +32100,20 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::NoticeCopyState>(key)
                 .and_then(|st| st.selected_text(&full))
                 .map(str::to_owned)
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
-            let full = desc.copy_text();
+        } else if let Some(entry) = any
+            .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+            .or_else(|| {
+                any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                    .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+            })
+        {
+            if !entry.copyable {
+                return None;
+            }
+            let full = unbound_widgets::notice::notice_copy_text(entry);
             store
-                .get::<unbound_widgets::NoticeCopyState>(key)
-                .and_then(|st| st.selected_text(&full))
-                .map(str::to_owned)
-        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
-            let full = desc.copy_text();
-            store
-                .get::<unbound_widgets::CalloutState>(key)
-                .and_then(|st| st.selected_text(&full))
+                .get::<unbound_widgets::notice::NoticeWidgetState>(key)
+                .and_then(|st| st.copy_state.selected_text(&full))
                 .map(str::to_owned)
         } else {
             None
@@ -32441,8 +32454,10 @@ impl<A: Application> AppRuntime<A> {
                         || widget.as_any().is::<unbound_widgets::AlertDesc>()
                         || widget.as_any().is::<unbound_widgets::ToastEntry>()
                         || widget.as_any().is::<unbound_widgets::BannerDesc>()
-                        || widget.as_any().is::<unbound_widgets::CalloutDesc>()
-                        || widget.as_any().is::<unbound_widgets::GrowlDesc>())
+                        || widget.as_any().is::<unbound_widgets::notice::NoticeEntry>()
+                        || widget
+                            .as_any()
+                            .is::<crate::notice_host::ManagedNoticeCardWidget>())
                 {
                     let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                     let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)

@@ -62,6 +62,7 @@ const KNOBS_INFO_BAR: &[KnobSpec] = &[
     KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 0),
     KnobSpec::toggle("Dismissible", true),
     KnobSpec::toggle("Show Icon", true),
+    KnobSpec::toggle("Action Button", true),
 ];
 
 const KNOBS_BANNER: &[KnobSpec] = &[
@@ -833,9 +834,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let dismissible = ctx.knob_on(1);
             let show_icon = ctx.knob_on(2);
+            let show_actions = ctx.knob_on(3);
             let state = ctx.canvas.control_state(node, false, false);
             let bar_w = stage.size.x.min(520.0);
-            let bar_h = 68.0_f32.min(stage.size.y);
+            let bar_h = if show_actions { 96.0_f32 } else { 68.0_f32 }.min(stage.size.y);
             let bar_r = Rect::new(
                 o.x + (stage.size.x - bar_w) * 0.5,
                 o.y + (stage.size.y - bar_h) * 0.5,
@@ -845,6 +847,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut desc = AlertDesc::new(bar_r, severity, title).with_message(msg);
             if dismissible {
                 desc = desc.dismissible();
+            }
+            if show_actions {
+                desc = desc
+                    .with_action(unbound_widgets::NoticeAction::primary("retry", "Retry"))
+                    .with_action(unbound_widgets::NoticeAction::new("details", "Details"));
             }
             let content = desc.content_rect();
             let text_x = if show_icon {

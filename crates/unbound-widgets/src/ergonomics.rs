@@ -18,7 +18,6 @@ use crate::alert::{AlertDesc, Severity, emit_alert};
 use crate::badge::{BADGE_FONT_SIZE, BADGE_MAX_HEIGHT, BADGE_PADDING, BadgeDesc, emit_badge};
 use crate::banner::{BannerDesc, emit_banner};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
-use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use crate::code_editor::{
@@ -2707,7 +2706,8 @@ fn dual_line_notice_lines(
     }
 }
 
-fn attach_notice_selection_highlights(
+/// Attaches text-selection highlight primitives and text-input focus metadata to a notice widget output.
+pub fn attach_notice_selection_highlights(
     node: u64,
     output: &mut WidgetOutput,
     full_text: &str,
@@ -2796,11 +2796,35 @@ impl UiWidget for AlertDesc {
             crate::alert::ALERT_MESSAGE_FONT_SIZE,
             crate::alert::ALERT_MESSAGE_WEIGHT,
         );
+        let actions_w = if self.actions.is_empty() {
+            0.0
+        } else {
+            let widths = crate::alert::measure_action_label_widths(&self.actions, text_ctx.engine);
+            let sum: f32 = self
+                .actions
+                .iter()
+                .enumerate()
+                .map(|(i, act)| {
+                    crate::alert::compute_action_button_width(
+                        act,
+                        widths.get(i).copied().unwrap_or(0.0),
+                        f32::MAX,
+                    )
+                })
+                .sum();
+            sum + crate::alert::ALERT_ACTION_GAP * (self.actions.len() as f32)
+        };
+        let min_h = if !self.actions.is_empty() {
+            (crate::alert::ALERT_ACTION_HEIGHT + crate::alert::ALERT_VERTICAL_PADDING * 2.0)
+                .max(if self.message.is_empty() { 48.0 } else { 68.0 })
+        } else if self.message.is_empty() {
+            48.0
+        } else {
+            68.0
+        };
         Vec2::new(
-            (t.x.max(m.x) + self.chrome_horizontal_inset()).max(220.0),
-            self.rect
-                .height()
-                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
+            (t.x.max(m.x) + actions_w + self.chrome_horizontal_inset()).max(220.0),
+            self.rect.height().max(min_h),
         )
     }
 
@@ -2809,16 +2833,52 @@ impl UiWidget for AlertDesc {
         state: &mut Self::State,
         rect: Rect,
         event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
+        ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         let consumed = {
             let mut desc = self.clone();
             desc.rect = rect;
-            if let WidgetInputEvent::PointerDown { pos, .. } = event
-                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-            {
-                let _ = state.queue_copy(desc.copy_text());
-                return WidgetReduceOutcome::consumed();
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                if desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
+                    let _ = state.queue_copy(desc.copy_text());
+                    return WidgetReduceOutcome::consumed();
+                }
+                if !desc.actions.is_empty() {
+                    let action_layout = desc.layout_actions_estimated();
+                    for (idx, btn_rect) in action_layout.rects.iter().enumerate() {
+                        if btn_rect.contains_point(*pos) {
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                                sub_key: Some(crate::alert::alert_action_node(ctx.host_key, idx)),
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(sub_key) = ctx.active_sub_key {
+                let is_confirm = matches!(
+                    event,
+                    WidgetInputEvent::Command {
+                        id,
+                        phase: unbound_input::TriggerPhase::Press,
+                    } if id.as_str() == unbound_input::builtin_commands::NAV_CONFIRM
+                );
+                if is_confirm {
+                    if sub_key == crate::alert::alert_copy_node(ctx.host_key) {
+                        let _ = state.queue_copy(desc.copy_text());
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if crate::alert::alert_action_index_for_hit(
+                        ctx.host_key,
+                        sub_key,
+                        desc.actions.len(),
+                    )
+                    .is_some()
+                    {
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                            sub_key: Some(sub_key),
+                        });
+                    }
+                }
             }
             let full_text = desc.copy_text();
             let content_r = desc.content_rect();
@@ -2841,7 +2901,8 @@ impl UiWidget for AlertDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
-        let content_r = desc.content_rect();
+        let action_layout = desc.layout_actions(text_ctx.engine);
+        let content_r = desc.content_rect_with_actions(&action_layout);
         let lines = desc.wrapped_selectable_lines(rect, content_r, text_ctx.engine);
         let mut glyphs = Vec::new();
         let full_text = desc.copy_text();
@@ -2855,7 +2916,29 @@ impl UiWidget for AlertDesc {
                 AlignY::Middle,
             ));
         }
-        let mut out = emit_alert(node, &desc, &glyphs, control);
+        let action_glyphs: Vec<Vec<unbound_text::GlyphQuad>> = desc
+            .actions
+            .iter()
+            .zip(action_layout.rects.iter())
+            .map(|(action, &btn_rect)| {
+                let label_r = crate::alert::action_button_label_rect(btn_rect, action);
+                text_ctx.shape_line_ellipsized(
+                    &action.label,
+                    label_r,
+                    crate::alert::ALERT_ACTION_FONT_SIZE,
+                    crate::alert::ALERT_ACTION_FONT_WEIGHT,
+                    AlignX::Center,
+                    AlignY::Middle,
+                )
+            })
+            .collect();
+        let mut out = if desc.actions.is_empty() {
+            emit_alert(node, &desc, &glyphs, control)
+        } else {
+            let states =
+                crate::alert::AlertControlStates::container_only(control, desc.actions.len());
+            desc.render_with_actions(node, &glyphs, &action_layout, &action_glyphs, &states)
+        };
         if !control.disabled {
             if let Some(mut close_hit) = out.hit.take() {
                 close_hit.z = u32::from(desc.z + 2);
@@ -5268,102 +5351,6 @@ impl UiWidget for DescriptionsDesc {
             ));
         }
         emit_descriptions_with_glyphs(node, &desc, state, control, &glyphs)
-    }
-}
-
-impl UiWidget for CalloutDesc {
-    type State = CalloutState;
-
-    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let m1 = text_ctx.measure_line(&self.title, 14.0, 600);
-        let m2 = text_ctx.measure_line(&self.message, 13.0, 400);
-        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
-        Vec2::new(
-            m1.x.max(m2.x).max(280.0) + 84.0 + copy_pad,
-            self.rect
-                .height()
-                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
-        )
-    }
-
-    fn reduce(
-        &self,
-        state: &mut Self::State,
-        rect: Rect,
-        event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
-    ) -> WidgetReduceOutcome {
-        let consumed = {
-            let mut desc = self.clone();
-            desc.rect = rect;
-            if let WidgetInputEvent::PointerDown { pos, .. } = event {
-                if !state.closed && desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
-                    let _ = state.queue_copy(desc.copy_text());
-                    return WidgetReduceOutcome::consumed();
-                }
-                if desc.closable
-                    && (state.closed || desc.close_rect().is_some_and(|r| r.contains_point(*pos)))
-                {
-                    state.closed = !state.closed;
-                    return WidgetReduceOutcome::consumed();
-                }
-            }
-            if state.closed {
-                return WidgetReduceOutcome::ignored();
-            }
-            let full_text = desc.copy_text();
-            let content_r = desc.content_rect();
-            let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-            crate::selectable_text::reduce_notice_selection(
-                state.copy_state_mut(),
-                &full_text,
-                &lines,
-                content_r,
-                event,
-            )
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
-    }
-
-    fn emit_laid_out(
-        &self,
-        node: u64,
-        rect: Rect,
-        control: ControlState,
-        state: &Self::State,
-        text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        desc.copied = self.copied || state.is_copied();
-        let content_r = desc.content_rect();
-        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-        let full_text = desc.copy_text();
-        let mut glyphs = Vec::new();
-        for line in &lines {
-            glyphs.extend(text_ctx.shape_line(
-                full_text.get(line.text_range.clone()).unwrap_or(""),
-                line.rect,
-                line.font_size,
-                line.weight,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
-        }
-        let mut out = emit_callout_with_glyphs(node, &desc, state, control, &glyphs);
-        if !state.closed {
-            out.focusable = !control.disabled;
-            attach_notice_selection_highlights(
-                node,
-                &mut out,
-                &full_text,
-                &lines,
-                state.copy_state().selection(),
-                1.0,
-                text_ctx,
-            );
-        }
-        out
     }
 }
 
@@ -8897,65 +8884,6 @@ impl UiWidget for SegmentedDesc {
     }
 }
 
-fn growl_notice_lines(
-    desc: &crate::growl::GrowlDesc,
-) -> Vec<crate::selectable_text::SelectableTextLine> {
-    let content = desc.content_rect();
-    let has_title = !desc.title.is_empty();
-    let has_message = !desc.message.is_empty();
-    let title_fs = 13.0;
-    let body_fs = 12.0;
-    let (title_r, body_r) = match (has_title, has_message) {
-        (true, true) => {
-            let block_h = title_fs + 6.0 + body_fs;
-            let top = desc.rect.origin.y + (desc.rect.height() - block_h) * 0.5;
-            (
-                Some(Rect::new(
-                    content.origin.x,
-                    top,
-                    content.width(),
-                    title_fs + 4.0,
-                )),
-                Some(Rect::new(
-                    content.origin.x,
-                    top + title_fs + 6.0,
-                    content.width(),
-                    body_fs + 4.0,
-                )),
-            )
-        }
-        (true, false) => (
-            Some(Rect::new(
-                content.origin.x,
-                desc.rect.origin.y + (desc.rect.height() - title_fs) * 0.5,
-                content.width(),
-                title_fs + 4.0,
-            )),
-            None,
-        ),
-        (false, true) => (
-            None,
-            Some(Rect::new(
-                content.origin.x,
-                desc.rect.origin.y + (desc.rect.height() - body_fs) * 0.5,
-                content.width(),
-                body_fs + 4.0,
-            )),
-        ),
-        (false, false) => (None, None),
-    };
-    crate::selectable_text::notice_selectable_lines(
-        &desc.title,
-        &desc.message,
-        title_r,
-        title_fs,
-        600,
-        body_r,
-        body_fs,
-        400,
-    )
-}
-
 impl UiWidget for BannerDesc {
     type State = crate::copy_button::NoticeCopyState;
 
@@ -8964,13 +8892,50 @@ impl UiWidget for BannerDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let measured = text_ctx.measure_line(&self.message, 13.0, 400);
-        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        if self.rect.width() > 0.0 {
+            return self.measure_for_width(self.rect.width(), text_ctx.engine);
+        }
+        let title_m = text_ctx.measure_line(
+            &self.title,
+            crate::banner::BANNER_TITLE_FONT_SIZE,
+            crate::banner::BANNER_TITLE_WEIGHT,
+        );
+        let msg_m = text_ctx.measure_line(
+            &self.message,
+            crate::banner::BANNER_MESSAGE_FONT_SIZE,
+            crate::banner::BANNER_MESSAGE_WEIGHT,
+        );
+        let actions_w = if self.actions.is_empty() {
+            0.0
+        } else {
+            let widths = crate::alert::measure_action_label_widths(&self.actions, text_ctx.engine);
+            let sum: f32 = self
+                .actions
+                .iter()
+                .enumerate()
+                .map(|(i, act)| {
+                    crate::alert::compute_action_button_width(
+                        act,
+                        widths.get(i).copied().unwrap_or(0.0),
+                        f32::MAX,
+                    )
+                })
+                .sum();
+            sum + crate::alert::ALERT_ACTION_GAP * (self.actions.len() as f32)
+        };
+        let min_h = if !self.title.is_empty() && !self.message.is_empty() {
+            60.0
+        } else if !self.actions.is_empty() {
+            (crate::alert::ALERT_ACTION_HEIGHT + crate::banner::BANNER_VERTICAL_PADDING * 2.0)
+                .max(44.0)
+        } else {
+            44.0
+        };
         Vec2::new(
-            (measured.x + 88.0 + copy_pad)
+            (title_m.x.max(msg_m.x) + actions_w + self.chrome_horizontal_inset())
                 .max(self.rect.width())
                 .max(220.0),
-            self.rect.height().max(44.0),
+            self.rect.height().max(min_h),
         )
     }
 
@@ -8979,143 +8944,75 @@ impl UiWidget for BannerDesc {
         state: &mut Self::State,
         rect: Rect,
         event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
+        ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         let consumed = {
             let mut desc = self.clone();
             desc.rect = rect;
-            if let WidgetInputEvent::PointerDown { pos, .. } = event
-                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-            {
-                let _ = state.queue_copy(desc.copy_text());
-                return WidgetReduceOutcome::consumed();
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                if desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
+                    let _ = state.queue_copy(desc.copy_text());
+                    return WidgetReduceOutcome::consumed();
+                }
+                if !desc.actions.is_empty() {
+                    let action_layout = desc.layout_actions_estimated();
+                    for (idx, btn_rect) in action_layout.rects.iter().enumerate() {
+                        if btn_rect.contains_point(*pos) {
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                                sub_key: Some(crate::banner::banner_action_node(ctx.host_key, idx)),
+                            });
+                        }
+                    }
+                }
             }
-            let content_r = desc.content_rect();
-            let text_r = Rect::new(
-                content_r.origin.x,
-                rect.origin.y,
-                content_r.width(),
-                rect.height(),
-            );
-            let lines = crate::selectable_text::notice_selectable_lines(
-                "",
-                &desc.message,
-                None,
-                13.0,
-                400,
-                Some(text_r),
-                13.0,
-                400,
-            );
-            crate::selectable_text::reduce_notice_selection(
-                state,
-                &desc.message,
-                &lines,
-                text_r,
-                event,
-            )
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
-    }
-
-    fn emit_laid_out(
-        &self,
-        node: u64,
-        rect: Rect,
-        control: ControlState,
-        state: &Self::State,
-        text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        desc.copied = self.copied || state.is_copied();
-        let content_r = desc.content_rect();
-        let text_r = Rect::new(
-            content_r.origin.x,
-            rect.origin.y,
-            content_r.width(),
-            rect.height(),
-        );
-        let glyphs = text_ctx.shape_line_ellipsized(
-            &desc.message,
-            text_r,
-            13.0,
-            400,
-            AlignX::Left,
-            AlignY::Middle,
-        );
-        let mut out = emit_banner(node, &desc, control, &glyphs);
-        out.focusable = !control.disabled;
-        let line_h = 18.0_f32.min(rect.height());
-        let highlight_r = Rect::new(
-            text_r.origin.x,
-            rect.origin.y + (rect.height() - line_h) * 0.5,
-            text_r.width(),
-            line_h,
-        );
-        let lines = crate::selectable_text::notice_selectable_lines(
-            "",
-            &desc.message,
-            None,
-            13.0,
-            400,
-            Some(highlight_r),
-            13.0,
-            400,
-        );
-        attach_notice_selection_highlights(
-            node,
-            &mut out,
-            &desc.message,
-            &lines,
-            state.selection(),
-            1.0,
-            text_ctx,
-        );
-        out
-    }
-}
-
-impl UiWidget for crate::growl::GrowlDesc {
-    type State = crate::copy_button::NoticeCopyState;
-
-    fn initial_state(&self) -> Self::State {
-        crate::copy_button::NoticeCopyState::new()
-    }
-
-    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let t = text_ctx.measure_line(&self.title, 13.0, 600);
-        let m = text_ctx.measure_line(&self.message, 12.0, 400);
-        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
-        Vec2::new(
-            (t.x.max(m.x) + 84.0 + copy_pad)
-                .max(self.rect.width())
-                .max(240.0),
-            self.rect
-                .height()
-                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
-        )
-    }
-
-    fn reduce(
-        &self,
-        state: &mut Self::State,
-        rect: Rect,
-        event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
-    ) -> WidgetReduceOutcome {
-        let consumed = {
-            let mut desc = self.clone();
-            desc.rect = rect;
-            if let WidgetInputEvent::PointerDown { pos, .. } = event
-                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-            {
-                let _ = state.queue_copy(desc.copy_text());
-                return WidgetReduceOutcome::consumed();
+            if let Some(sub_key) = ctx.active_sub_key {
+                let is_confirm = matches!(
+                    event,
+                    WidgetInputEvent::Command {
+                        id,
+                        phase: unbound_input::TriggerPhase::Press,
+                    } if id.as_str() == unbound_input::builtin_commands::NAV_CONFIRM
+                );
+                if is_confirm {
+                    if sub_key == crate::banner::banner_copy_node(ctx.host_key) {
+                        let _ = state.queue_copy(desc.copy_text());
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if crate::banner::banner_action_index_for_hit(
+                        ctx.host_key,
+                        sub_key,
+                        desc.actions.len(),
+                    )
+                    .is_some()
+                    {
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                            sub_key: Some(sub_key),
+                        });
+                    }
+                }
             }
             let full_text = desc.copy_text();
             let content_r = desc.content_rect();
-            let lines = growl_notice_lines(&desc);
+            let lines = if desc.title.is_empty() {
+                let text_r = Rect::new(
+                    content_r.origin.x,
+                    content_r.origin.y,
+                    content_r.width(),
+                    content_r.height(),
+                );
+                crate::selectable_text::notice_selectable_lines(
+                    "",
+                    &desc.message,
+                    None,
+                    crate::banner::BANNER_MESSAGE_FONT_SIZE,
+                    crate::banner::BANNER_MESSAGE_WEIGHT,
+                    Some(text_r),
+                    crate::banner::BANNER_MESSAGE_FONT_SIZE,
+                    crate::banner::BANNER_MESSAGE_WEIGHT,
+                )
+            } else {
+                dual_line_notice_lines(&desc.title, &desc.message, rect, content_r)
+            };
             crate::selectable_text::reduce_notice_selection(
                 state, &full_text, &lines, content_r, event,
             )
@@ -9134,26 +9031,45 @@ impl UiWidget for crate::growl::GrowlDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
-        let content_w = desc.content_rect().width();
-        let mut out =
-            crate::growl::emit_growl_with_shaper(node, &desc, control, |text, pos, font_size| {
-                let weight = if (font_size - 13.0).abs() < 0.1 {
-                    600
-                } else {
-                    400
-                };
-                text_ctx.shape_line(
-                    text,
-                    Rect::new(pos.x, pos.y, content_w, font_size + 4.0),
-                    font_size,
-                    weight,
-                    AlignX::Left,
+        let action_layout = desc.layout_actions(text_ctx.engine);
+        let content_r = desc.content_rect_with_actions(&action_layout);
+        let full_text = desc.copy_text();
+        let lines = desc.wrapped_selectable_lines(rect, content_r, text_ctx.engine);
+        let mut glyphs = Vec::new();
+        for line in &lines {
+            glyphs.extend(text_ctx.shape_line(
+                full_text.get(line.text_range.clone()).unwrap_or(""),
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+        let action_glyphs: Vec<Vec<unbound_text::GlyphQuad>> = desc
+            .actions
+            .iter()
+            .zip(action_layout.rects.iter())
+            .map(|(action, &btn_rect)| {
+                let label_r = crate::alert::action_button_label_rect(btn_rect, action);
+                text_ctx.shape_line_ellipsized(
+                    &action.label,
+                    label_r,
+                    crate::alert::ALERT_ACTION_FONT_SIZE,
+                    crate::alert::ALERT_ACTION_FONT_WEIGHT,
+                    AlignX::Center,
                     AlignY::Middle,
                 )
-            });
+            })
+            .collect();
+        let mut out = if desc.actions.is_empty() {
+            emit_banner(node, &desc, control, &glyphs)
+        } else {
+            let states =
+                crate::banner::BannerControlStates::container_only(control, desc.actions.len());
+            desc.render_with_actions(node, &glyphs, &action_layout, &action_glyphs, &states)
+        };
         out.focusable = !control.disabled;
-        let full_text = desc.copy_text();
-        let lines = growl_notice_lines(&desc);
         attach_notice_selection_highlights(
             node,
             &mut out,
@@ -9274,9 +9190,61 @@ impl UiWidget for crate::toast::ToastEntry {
                 AlignY::Middle,
             ));
         }
+        let mut button_glyphs = Vec::new();
+        if let (Some(action_r), Some(label)) =
+            (entry.action_rect(rect), entry.action_label.as_deref())
+            && !label.is_empty()
+        {
+            button_glyphs.extend(text_ctx.shape_line(
+                label,
+                action_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let (Some(details_r), Some(label)) =
+            (entry.details_rect(rect), entry.details_label.as_deref())
+        {
+            let text = if label.is_empty() {
+                "View details"
+            } else {
+                label
+            };
+            button_glyphs.extend(text_ctx.shape_line(
+                text,
+                details_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let Some(expand_r) = entry.expand_rect(rect) {
+            button_glyphs.extend(text_ctx.shape_line(
+                entry.expand_label(),
+                expand_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
         let body_top = entry.body_rect(rect).origin.y;
         let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
-        let mut out = crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output;
+        let controls = entry
+            .control_states
+            .unwrap_or_else(|| crate::toast::ToastControlStates::card_only(control));
+        let mut out = crate::toast::render_toast_with_button_glyphs(
+            node,
+            &entry,
+            rect,
+            &glyphs,
+            &button_glyphs,
+            controls,
+        )
+        .output;
         out.focusable = !control.disabled;
         let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
             .into_iter()
@@ -9298,6 +9266,254 @@ impl UiWidget for crate::toast::ToastEntry {
             entry.opacity(),
             text_ctx,
         );
+        out
+    }
+}
+
+impl UiWidget for crate::notice::NoticeEntry {
+    type State = crate::notice::NoticeWidgetState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::notice::NoticeWidgetState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let probe_viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        crate::notice::measure_notice_size_with(self, probe_viewport, false, |text, font_size| {
+            let weight = if font_size >= 13.0 { 600 } else { 400 };
+            text_ctx.measure_line(text, font_size, weight).x
+        })
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let layout = crate::notice::layout_notice_card(self, rect, state.expanded);
+        match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                state.hovered_target =
+                    crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                return WidgetReduceOutcome::ignored();
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let target = crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                state.hovered_target = target;
+                state.pressed_target = target;
+                if let Some(hit) = target {
+                    match hit {
+                        crate::notice::NoticeHitTarget::Copy => {
+                            let _ = state
+                                .copy_state
+                                .queue_copy(crate::notice::notice_copy_text(self));
+                        }
+                        crate::notice::NoticeHitTarget::Expand => {
+                            state.expanded = !state.expanded;
+                            if !state.expanded {
+                                let _ = state.copy_state.scroll_notice_body_by(0.0, 0.0, 0.0);
+                            }
+                        }
+                        crate::notice::NoticeHitTarget::Close => {
+                            state.dismiss_requested = true;
+                        }
+                        crate::notice::NoticeHitTarget::Details => {
+                            state.details_requested = true;
+                        }
+                        crate::notice::NoticeHitTarget::Action(index) => {
+                            if let Some(action) = self.actions.get(index) {
+                                state.pending_action_id = Some(action.id.clone());
+                            }
+                        }
+                    }
+                    return WidgetReduceOutcome::consumed();
+                }
+            }
+            WidgetInputEvent::PointerUp { pos, .. } => {
+                let was_pressed = state.pressed_target.take();
+                state.hovered_target =
+                    crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                if was_pressed.is_some() {
+                    return WidgetReduceOutcome::consumed();
+                }
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                let max_scroll =
+                    crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
+                if state.expanded && max_scroll > 0.5 && delta.y.abs() > f32::EPSILON {
+                    let step = -delta.y * crate::toast::TOAST_WHEEL_STEP;
+                    let _ = state
+                        .copy_state
+                        .scroll_notice_body_by(step, 0.0, max_scroll);
+                    return WidgetReduceOutcome::consumed();
+                }
+            }
+            _ => {}
+        }
+
+        if !self.copyable {
+            return WidgetReduceOutcome::ignored();
+        }
+        let max_scroll = crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
+        let scroll = if state.expanded {
+            state
+                .copy_state
+                .notice_body_scroll_y()
+                .unwrap_or(0.0)
+                .clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let (full_text, mut lines) =
+            crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
+        if scroll > 0.0 {
+            let body_top = layout.body_rect.origin.y;
+            for line in &mut lines {
+                if line.rect.origin.y >= body_top - 0.5 {
+                    line.rect.origin.y -= scroll;
+                }
+            }
+        }
+        WidgetReduceOutcome::from_consumed(crate::selectable_text::reduce_notice_selection(
+            &mut state.copy_state,
+            &full_text,
+            &lines,
+            layout.content_rect,
+            event,
+        ))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let layout = crate::notice::layout_notice_card_with(
+            self,
+            rect,
+            state.expanded,
+            |text, font_size| {
+                let weight = if font_size >= 13.0 { 600 } else { 400 };
+                text_ctx.measure_line(text, font_size, weight).x
+            },
+        );
+        let max_scroll = crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
+        let scroll = if state.expanded {
+            state
+                .copy_state
+                .notice_body_scroll_y()
+                .unwrap_or(0.0)
+                .clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let (full_text, lines) =
+            crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
+        let mut glyph_set = crate::notice::NoticeGlyphSet::default();
+        for line in &lines {
+            glyph_set.content_glyphs.extend(text_ctx.shape_line(
+                full_text.get(line.text_range.clone()).unwrap_or(""),
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+
+        // Shape all button labels outside the scrollable body clip region.
+        for action_layout in &layout.actions {
+            if let Some(action) = self.actions.get(action_layout.index)
+                && !action.label.is_empty()
+            {
+                let text_rect = if action.icon.is_some() {
+                    let inset = crate::notice::NOTICE_ICON_SIZE + 12.0;
+                    Rect::new(
+                        action_layout.rect.origin.x + inset,
+                        action_layout.rect.origin.y,
+                        (action_layout.rect.width() - inset - 8.0).max(1.0),
+                        action_layout.rect.height(),
+                    )
+                } else {
+                    action_layout.rect
+                };
+                let shaped = text_ctx.shape_line(
+                    &action.label,
+                    text_rect,
+                    crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                if action_layout.emphasis == crate::notice::NoticeActionEmphasis::Primary {
+                    glyph_set.primary_button_glyphs.extend(shaped);
+                } else {
+                    glyph_set.button_glyphs.extend(shaped);
+                }
+            }
+        }
+        if let Some(details_r) = layout.details_rect {
+            glyph_set.button_glyphs.extend(text_ctx.shape_line(
+                crate::notice::NOTICE_DETAILS_DEFAULT_LABEL,
+                details_r,
+                crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let Some(expand_r) = layout.expand_rect {
+            glyph_set.button_glyphs.extend(text_ctx.shape_line(
+                crate::notice::notice_expand_label(state.expanded),
+                expand_r,
+                crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+
+        let controls = state.control_states(control, self.actions.len());
+        let options = crate::notice::NoticeRenderOptions {
+            opacity: 1.0,
+            offset_y: 0.0,
+            expanded: state.expanded,
+            body_scroll_y: scroll,
+            copied: state.copy_state.is_copied(),
+            show_accent_bar: !matches!(self.variant, crate::notice::NoticeVariant::CompactPill),
+            surface_override: None,
+        };
+        let body_top = layout.body_rect.origin.y;
+        let mut out = crate::notice::emit_notice_with_layout(
+            node, self, layout, &glyph_set, controls, options,
+        )
+        .output;
+        out.focusable = !control.disabled;
+        if self.copyable {
+            let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
+                .into_iter()
+                .map(|mut l| {
+                    if l.rect.origin.y >= body_top - 0.5 {
+                        l.rect.origin.y -= scroll;
+                    }
+                    l
+                })
+                .collect();
+            attach_notice_selection_highlights(
+                node,
+                &mut out,
+                &full_text,
+                &shifted_lines,
+                state.copy_state.selection(),
+                1.0,
+                text_ctx,
+            );
+        }
         out
     }
 }

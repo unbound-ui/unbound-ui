@@ -22,7 +22,7 @@
     ├── 常驻或半常驻在视口上，不能抢焦点或挡 Tooltip？
     │   └── 画布浮岛 / 悬浮工具条 / 播控条 / 覆盖层 ► ③ 常驻与半常驻悬浮面（FloatingSurface / WindowContentOverlay / CanvasToolbar）
     ├── 瞬时状态回报（完成提示 / 缩放倍率 / 后台进度）？
-    │   └── 非阻断顶层通知与状态指示 ──────────► ④ 顶层状态与反馈（Toast / ToastHost / ScaleOsd / TaskHud）
+    │   └── 非阻断顶层通知与状态指示 ──────────► ④ 顶层状态与反馈（NoticeHost / Toast / ScaleOsd / TaskHud）
     └── 悬停微提示 / 全局命令检索 / 锚点功能引导？
         ├── 悬停名称与快捷键提示 ──────────────► ⑤ 提示与引导（ToolTip）
         ├── Ctrl+K / Ctrl+P 全局键盘命令面板 ──► ⑤ 提示与引导（CommandPalette，声明式托管宿主）
@@ -36,13 +36,13 @@
 | **① 瞬态轻关闭弹层** | `Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Popconfirm` | `Popover` / `Menu` | `Popup`（`10_000..=49_999`） | `LightDismiss` / `EscapePolicy::Dismiss` | 是 | 是 | `PopupSlide` |
 | **② 模态与停靠抽屉** | `StandardModal`、`StandardAlertDialog` / `ContentDialog`、`drawer_left` / `drawer_right` | `Modal` | `Modal`（`50_000..=59_999`） | `FocusTrapLevel::Modal` / 显式 `EscapePolicy` + `DefaultActionPolicy` | 仅可配置背景点击 | 是（裁剪背景 A11y） | `ModalScale` / `DrawerSlide` |
 | **③ 常驻与半常驻悬浮面** | `ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()`、`CanvasToolbar` | `FloatingChrome` / `WindowOverlay` | `WindowOverlay`（`1_000..=9_999`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` |
-| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`、`DragFeedbackHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` / `None` |
+| **④ 顶层状态与反馈** | `NoticeManager` / `NoticeHost`（`CompactPill` / `StandardCard` / `SystemBannerCard`）、`Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`、`DragFeedbackHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` / `None` |
 | **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost`（`ToolTip`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
 
-> **历史组件边界纠偏**：
-> - **`Callout` 是页内通知横幅，不是浮层**：用于在页面常规流中强调局部提示或说明，归类同 `InfoBar` / `Banner`。
+> **历史组件边界收口（ADR-0131）**：
+> - **页内状态反馈统一使用 `InfoBar`（`AlertDesc`）与 `BannerDesc`**：历史 `Callout` 已零兼容层移除，页内多动作补救横幅直接由增强版 `AlertDesc` / `BannerDesc` 承担。
 > - **`Popup` 已弃用**：瞬态锚定弹层改用 `Flyout`，常驻/半常驻悬浮面改用 `FloatingSurface`。
-> - **`Growl` 已弃用**：瞬时状态吐司统一改用 `Toast` / `ToastHost`；`NotificationCenter` 仅用于持久化消息收件箱，不承担瞬时吐司职责。
+> - **历史 `Growl` 与旧 `NotificationCenter` 已零兼容层移除**：顶层轻胶囊/通知卡/顶部系统状态栈统一归口 `NoticeManager` / `ViewBuilder::notice_host`，历史通知回看由内置 `NotificationHistoryStore` + `StandardModal::drawer_right` 抽屉接管。
 
 ---
 
@@ -152,7 +152,7 @@
 | **滥用 `FlyoutPadding::Custom(Edges::ZERO)`（`Custom(0.0)`）后内层手写魔数 `padding`** | 导致同生态各浮层边距碎片化、滚动条与外框对齐失真 | 使用 `OverlayPaddingPreset::{None, Compact, Comfortable}`；`None` 仅限纯列表/菜单/无边框媒体 |
 | **伪锚定与硬编码经验高度上限（`320 / 340 / 360 / 520 dp`）** | 首帧静默裁剪或 1 帧滞后跳变；宽屏高屏下弹窗被人为截断出多余滚动条 | 绑定当帧真实挂载锚点键 + `FlyoutExtent::auto(...)` 单帧自适应测量 |
 | **用非 Portal 容器或阻断弹层做常驻工具条/HUD** | 抑制全窗托管 Tooltip、劫持兄弟滚动区滚轮、点空白处误关常驻工具条 | 改用 `ViewBuilder::floating_surface()`（`OverlayKind::FloatingChrome`） |
-| **把 `Callout` 当浮层弹窗，或继续新写 `Popup` / `Growl`** | 语义错位且脱离现代材质与托管宿主治理 | 页内横幅用 `Callout` / `InfoBar`；弹层用 `Flyout`；吐司用 `Toast` / `ToastHost` |
+| **把页内 `InfoBar` 当浮层弹窗，或继续新写已弃用 `Popup`** | 语义错位且脱离现代材质与托管宿主治理 | 页内横幅用 `InfoBar`（`AlertDesc`）/ `BannerDesc`；弹层用 `Flyout`；顶层通知用 `NoticeHost` / `Toast` |
 | **高危确认框无条件 `Enter` 确认或布尔 `Esc` 穿透** | 焦点在取消按钮或连发按键时误删数据；强模态按 `Esc` 穿透关掉底层弹层 | 显式声明 `DefaultActionPolicy::CancelSafe` 与 `EscapePolicy::StrongModal` |
 | **浮层内滥用实心 `Token::PRIMARY` 或 `pill_filter` 大药丸** | 多组开关/单选列表满铺刺眼亮色块，淹没主 CTA 层级并撕裂桌面几何一致性 | 每浮层/区块最多 1 个主 CTA；开关/分段走柔底 + 2px 指示条；单选走 `ButtonDesc::list_item` |
 
@@ -162,7 +162,7 @@
 
 提交任何涉及浮层、菜单、模态、抽屉或悬浮 Chrome 的代码前，逐项核对：
 
-- [ ] **五类归位清晰**：已对照第 1 节决策树落入五类官方浮层之一，未误用 `Callout`（页内横幅）或已弃用的 `Popup` / `Growl`。
+- [ ] **五类归位清晰**：已对照第 1 节决策树落入五类官方浮层之一，页内状态走 `InfoBar`/`Banner`，顶层通知走 `NoticeHost`，未误用已弃用的 `Popup`。
 - [ ] **通道与 Z 域合规**：未出现裸 `.portal_root()`、魔法整数 `.z_index()` 或 `FLOATING_ACRYLIC_Z_BASE`；所有浮层均走标准声明式入口并落入正确 `ZBand`。
 - [ ] **统一材质渲染**：底板统一走 `SurfaceChrome::overlay`，零手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest` / 裸固定透明度；暗色瞬态亚克力保持防透脏低饱和配方（`saturation <= 1.0`），在各 `SurfaceStyle` 与高对比度下均清晰可读。
 - [ ] **Accent 预算与几何内边距**：单浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA，禁用 `pill_filter` 大药丸进入桌面浮层；外框圆角 `8.0 dp`、`1px CARD_BORDER` 与标准解析阴影阶梯；设置/信息弹层使用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧留白）。

@@ -11,9 +11,9 @@
   1. **瞬态轻关闭弹层**：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Select`、`Popover`、`Popconfirm`（`OverlayKind::Popover / Menu`，`ZBand::Popup`，外部点击与 `Esc` 轻关闭，默认 `OverlayMotionKind::PopupSlide`）。
   2. **模态与停靠抽屉**：`StandardModal`、`StandardAlertDialog` / `ContentDialog` 及收敛为 `StandardModal` 停靠变体的 `drawer_left` / `drawer_right`（`OverlayKind::Modal`，`ZBand::Modal`，强制 `FocusTrapLevel::Modal`、显式 `EscapePolicy` + `DefaultActionPolicy` 与背景无障碍裁剪，支持 `ResizableSpec`，默认 `OverlayMotionKind::ModalScale / DrawerSlide`）。
   3. **常驻与半常驻悬浮面**：`ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()` 与 `CanvasToolbar`（`OverlayKind::FloatingChrome / WindowOverlay`，`ZBand::WindowOverlay`，非阻断、不抢焦点、不触发轻关闭，按需组合 `AvoidanceSession` 分层避让与 `IdleAutoHideController` 空闲自动隐藏，默认 `OverlayMotionKind::Fade`）。
-  4. **顶层状态与反馈**：`Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`（`OverlayKind::Toast / FloatingChrome`，`ZBand::TopMost` 或 `WindowOverlay`，非阻断且自动向 `AvoidanceSession` 注册排除区）。
+  4. **顶层状态与反馈**：统一 Fluent 2 通知宿主 `NoticeManager` / `NoticeHost`（`CompactPill`、`StandardCard`、`SystemBannerCard` 及 `NotificationHistoryStore` + `drawer_right` 历史抽屉，ADR-0131）、`Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`（`OverlayKind::Toast / FloatingChrome`，`ZBand::TopMost` 或 `WindowOverlay`，非阻断且自动向 `AvoidanceSession` 注册排除区）。
   5. **提示与引导**：`ToolTip`（`ZBand::TopMost`，非阻断鼠标穿透）、`CommandPalette`（声明式托管宿主，`ZBand::Modal`，自动入焦与焦点归还）、`TeachingTip` 与 `Tour`（接入 `OverlayManager` 焦点与 `Esc` 退栈闭环）。
-  > 边界澄清：`Callout` 为常规文档流中的**页内通知横幅（非浮层）**；`Popup` 与 `Growl` 已标注弃用（分别由 `Flyout`/`FloatingSurface` 与 `Toast`/`ToastHost` 取代）；`NotificationCenter` 定位为持久化消息收件箱。
+  > 边界澄清（ADR-0131）：历史 `Growl`、`Callout` 与旧 `NotificationCenter` 已零兼容层移除——页内通知横幅统一收口至带弹性多动作槽位的 `InfoBar`（`AlertDesc`）与 `BannerDesc`，顶层通知与历史回看统一由 `NoticeManager` / `NoticeHost` 与右侧历史抽屉接管；`Popup` 已标注弃用（由 `Flyout` / `FloatingSurface` 取代）。
 - **统一表面材质、三档语义内边距与动效契约（ADR-0069 / ADR-0085 / ADR-0112 / ADR-0126）**：
   - 所有浮层底板统一经 `SurfaceChrome::overlay` 渲染，自动响应全局四档 `SurfaceStyle`（`Acrylic` 两 Pass 精确预乘合成、`Translucent`、`Solid`、`Flat`）与高对比度/无透明降级，严禁手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或独立 `BackdropRequest`；
   - 统一通过 `OverlayPaddingPreset::{None, Compact, Comfortable}`（`0dp` / `4dp` / `16·12·14·12dp`）声明内容密度；

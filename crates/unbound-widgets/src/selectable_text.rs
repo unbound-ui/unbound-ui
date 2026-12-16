@@ -1,6 +1,6 @@
 //! 通用轻量只读文本划词选区能力与 [`SelectableTextDesc`] 可复用控件。
 //!
-//! 为提示家族（`AlertDesc`、`ToastEntry`、`BannerDesc`、`CalloutDesc`、`GrowlDesc`）以及外部自定义通知卡片
+//! 为统一通知与提示家族（`AlertDesc`、`BannerDesc`、`ToastEntry`、`NoticeEntry`）以及外部自定义通知卡片
 //! 提供统一的只读文本选区状态机、命中测试、`unbound_text::selection::merge_line_rects` 连续圆角高亮绘制，
 //! 支持鼠标拖选、双击选词、三击全选、`Ctrl+C` 复制与 `Ctrl+A` 全选。
 

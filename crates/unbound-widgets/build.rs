@@ -46,6 +46,7 @@ fn main() {
         "inventory",
         "layout_transition",
         "marquee",
+        "notice",
         "path_picker",
         "primitive",
         "procedural_grid",

@@ -1015,8 +1015,7 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
 #[test]
 fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
     use unbound_widgets::banner::{BannerDesc, emit_banner};
-    use unbound_widgets::callout::{CalloutDesc, CalloutState, emit_callout};
-    use unbound_widgets::growl::{GrowlDesc, GrowlSeverity, emit_growl};
+    use unbound_widgets::notice::{NoticeEntry, NoticeGlyphSet, NoticeRenderOptions, emit_notice};
 
     let rect = Rect::new(0.0, 0.0, 420.0, 64.0);
     let mut atlas = IconAtlas::new();
@@ -1040,19 +1039,43 @@ fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
             }),
         ),
         (
-            "Callout",
+            "NoticeStandardCard",
             Box::new(move |copied: bool, ctrl: ControlState| {
-                let mut desc = CalloutDesc::new(rect, "Notice", Severity::Info);
-                desc.copied = copied;
-                emit_callout(3, &desc, &CalloutState::new(), ctrl)
+                let entry = NoticeEntry::standard_card(3, "Notice", "Detail")
+                    .with_severity(Severity::Info)
+                    .with_copyable(true);
+                emit_notice(
+                    3,
+                    &entry,
+                    rect,
+                    &NoticeGlyphSet::default(),
+                    ctrl,
+                    NoticeRenderOptions {
+                        copied,
+                        ..NoticeRenderOptions::default()
+                    },
+                )
+                .output
             }),
         ),
         (
-            "Growl",
+            "NoticeSystemBanner",
             Box::new(move |copied: bool, ctrl: ControlState| {
-                let mut desc = GrowlDesc::new(rect, GrowlSeverity::Info, "Notice", "Detail");
-                desc.copied = copied;
-                emit_growl(4, &desc, ctrl)
+                let entry = NoticeEntry::system_banner(4, "Notice", "Detail")
+                    .with_severity(Severity::Info)
+                    .with_copyable(true);
+                emit_notice(
+                    4,
+                    &entry,
+                    rect,
+                    &NoticeGlyphSet::default(),
+                    ctrl,
+                    NoticeRenderOptions {
+                        copied,
+                        ..NoticeRenderOptions::default()
+                    },
+                )
+                .output
             }),
         ),
         (

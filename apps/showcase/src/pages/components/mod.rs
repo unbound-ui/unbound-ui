@@ -32,7 +32,7 @@ pub mod update_sandbox;
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
-    description: "All 236 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
+    description: "All 233 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
     crates: &["unbound-widgets"],
     keywords: "component gallery catalog emitter coverage widget showcase every control tooltip",
 };
@@ -182,9 +182,7 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         WidgetCatalogId::InfoBar
         | WidgetCatalogId::AlertDialog
         | WidgetCatalogId::Banner
-        | WidgetCatalogId::Callout
         | WidgetCatalogId::Popconfirm
-        | WidgetCatalogId::NotificationCenter
         | WidgetCatalogId::Toast
         | WidgetCatalogId::ContentDialog
         | WidgetCatalogId::SplitView
@@ -344,7 +342,6 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::TokenView
         | WidgetCatalogId::ImageEx
         | WidgetCatalogId::TileControl
-        | WidgetCatalogId::Growl
         | WidgetCatalogId::Shield
         | WidgetCatalogId::StepBarWizard
         | WidgetCatalogId::CheckBoxWithDescription
@@ -443,9 +440,6 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ToggleSplitButton => {
             "view.add(ui_key!(\"tsb\"), ToggleSplitButtonDesc::new(rect, \"Bold\"));"
         }
-        WidgetCatalogId::Callout => {
-            "view.callout(ui_key!(\"cal\"), CalloutDesc::new(rect, \"Tip\", \"GPU memory is optimal.\"));"
-        }
         WidgetCatalogId::CanvasToolbar => {
             "view.add(ui_key!(\"tb\"), CanvasToolbarDesc::new(rect));"
         }
@@ -541,9 +535,6 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"np\"), NinePatchDesc::new(rect, asset_id));"
         }
         WidgetCatalogId::NodeGraph => "view.add(ui_key!(\"ng\"), NodeGraphDesc::new(rect, graph));",
-        WidgetCatalogId::NotificationCenter => {
-            "view.add(ui_key!(\"nc\"), NotificationCenterDesc::new(rect));"
-        }
         WidgetCatalogId::NumberBox => {
             "view.add(ui_key!(\"ni\"), NumberInputDesc::new(rect).min(0.0).max(100.0));"
         }
@@ -959,7 +950,6 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TileControl => {
             "view.add(ui_key!(\"tile\"), TileControlDesc::default_parity(rect));"
         }
-        WidgetCatalogId::Growl => "view.add(ui_key!(\"growl\"), GrowlDesc::default_parity(rect));",
         WidgetCatalogId::Shield => "view.add(ui_key!(\"shld\"), ShieldDesc::default_parity(rect));",
         WidgetCatalogId::StepBarWizard => {
             "view.add(ui_key!(\"stepw\"), StepBarWizardDesc::default_parity(rect));"
@@ -1153,7 +1143,6 @@ define_showcase_components! {
     Cascader => "Cascader", "Multi-level hierarchical option selector.", 340.0,
     DateRangePicker => "Date range picker", "Interactive calendar range selector with live hover preview and blackout dates.", 420.0,
     HotkeyInput => "Hotkey input", "Live KeyChord shortcut recorder with conflict status.", 280.0,
-    NotificationCenter => "Notification center", "Drawer aggregating toast history and unread status.", 340.0,
     PinInput => "PIN input", "Segmented verification code input with paste splitting.", 280.0,
     Popconfirm => "Popconfirm", "Anchored confirmation bubble for destructive actions.", 340.0,
     RatingControl => "RatingControl", "Five-star rating control with half-star precision.", 280.0,
@@ -1185,7 +1174,6 @@ define_showcase_components! {
     TreeTable => "Tree table", "Hierarchical data table with expandable rows and columns.", 420.0,
     MultiSplit => "Multi-split", "Resizable multi-pane container with draggable splitters.", 340.0,
     Descriptions => "Descriptions", "Label-value summary display for structured properties.", 340.0,
-    Callout => "Callout", "High-visibility information or warning callout box.", 340.0,
     VirtualMasonry => "Virtual masonry", "Virtualized staggered column layout for heterogeneous items.", 340.0,
     TerminalView => "Terminal view", "ANSI-styled virtualized terminal console log viewer.", 420.0,
     AddressBar => "Address bar", "Dual-mode path breadcrumb and full-path text editor.", 340.0,
@@ -1298,7 +1286,6 @@ define_showcase_components! {
     TokenView => "TokenView", "Selectable token and filter chip collection control.", 280.0,
     ImageEx => "ImageEx", "Enhanced image control with caching, placeholder, and fade-in.", 280.0,
     TileControl => "TileControl", "Repeating tiled background image surface with parallax.", 280.0,
-    Growl => "Growl", "Stackable corner notification card with auto-dismiss and actions.", 340.0,
     Shield => "Shield", "Two-segment Shields.io-style status badge with label and value.", 280.0,
     StepBarWizard => "StepBar / MorphingWizard", "Step indicator paired with multi-step wizard surface.", 340.0,
     CheckBoxWithDescription => "CheckBoxWithDescription", "CheckBox pairing primary label with descriptive text.", 280.0,
@@ -1340,7 +1327,6 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::Banner => "全局横幅 (Banner)",
         WidgetCatalogId::BreadcrumbBar => "面包屑导航 (BreadcrumbBar)",
         WidgetCatalogId::Button => "按钮 (Button)",
-        WidgetCatalogId::Callout => "高亮提示框 (Callout)",
         WidgetCatalogId::CanvasToolbar => "画布工具栏 (Canvas Toolbar)",
         WidgetCatalogId::FlipView => "翻转视图 (FlipView)",
         WidgetCatalogId::Cascader => "级联选择器 (Cascader)",
@@ -1389,7 +1375,6 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::MultiSplit => "多列分割面板 (Multi-Split)",
         WidgetCatalogId::NinePatch => "九宫格图像 (Nine-Patch)",
         WidgetCatalogId::NodeGraph => "节点蓝图 (Node Graph)",
-        WidgetCatalogId::NotificationCenter => "通知中心 (Notification Center)",
         WidgetCatalogId::NumberBox => "数字框 (NumberBox)",
         WidgetCatalogId::Overlay => "浮层栈 (Overlay Stack)",
         WidgetCatalogId::PipsPager => "页码导航 (PipsPager)",
@@ -1547,7 +1532,6 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::TokenView => "令牌胶囊集合 (TokenView)",
         WidgetCatalogId::ImageEx => "增强图像控件 (ImageEx)",
         WidgetCatalogId::TileControl => "平铺背景控件 (TileControl)",
-        WidgetCatalogId::Growl => "角落通知卡片 (Growl)",
         WidgetCatalogId::Shield => "双段状态徽章 (Shield)",
         WidgetCatalogId::StepBarWizard => "步骤向导容器 (StepBarWizard)",
         WidgetCatalogId::CheckBoxWithDescription => "带说明复选框 (CheckBoxWithDescription)",
@@ -1656,7 +1640,6 @@ pub const fn component_description_localized(
         WidgetCatalogId::Cascader => "多层级联选项选择器。",
         WidgetCatalogId::DateRangePicker => "带快捷预设的双月历日期区间选择器。",
         WidgetCatalogId::HotkeyInput => "带键位冲突状态提示的实时 KeyChord 快捷键录制框。",
-        WidgetCatalogId::NotificationCenter => "汇总吐司历史与未读状态的侧边通知中心抽屉。",
         WidgetCatalogId::PinInput => "支持整段粘贴自动拆分的分段验证码输入框。",
         WidgetCatalogId::Popconfirm => "面向破坏性操作的锚定气泡二次确认框。",
         WidgetCatalogId::RatingControl => "支持半星精度的五星评分控件。",
@@ -1688,7 +1671,6 @@ pub const fn component_description_localized(
         WidgetCatalogId::TreeTable => "支持行展开折叠的多列层级树形数据表。",
         WidgetCatalogId::MultiSplit => "带可拖拽分割线的多栏尺寸可调容器。",
         WidgetCatalogId::Descriptions => "面向结构化属性的标签-数值摘要展示列表。",
-        WidgetCatalogId::Callout => "高可见度的信息提示或警告高亮说明框。",
         WidgetCatalogId::VirtualMasonry => "面向异构条目的虚拟化交错多列瀑布流。",
         WidgetCatalogId::TerminalView => "支持 ANSI 样式着色的虚拟化终端日志视图。",
         WidgetCatalogId::AddressBar => "兼具路径面包屑与完整路径编辑的双模地址栏。",
@@ -1813,7 +1795,6 @@ pub const fn component_description_localized(
         WidgetCatalogId::TokenView => "支持键盘导航与移除操作的过滤令牌胶囊集合控件。",
         WidgetCatalogId::ImageEx => "支持异步缓存、占位图与淡入过渡的增强图像控件。",
         WidgetCatalogId::TileControl => "支持滚动视差同步的无缝平铺背景图像控件。",
-        WidgetCatalogId::Growl => "支持自动消失计时与行内操作按钮的可堆叠角落通知卡。",
         WidgetCatalogId::Shield => "由标签段与语义值段组成的 Shields.io 风格双段徽章。",
         WidgetCatalogId::StepBarWizard => "结合步骤进度指示器与多步过渡向导的社区容器。",
         WidgetCatalogId::CheckBoxWithDescription => "为主标签附加次级说明文字的设置页复选框。",
@@ -1860,7 +1841,6 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Banner => "全局横幅 顶部通知 banner",
         WidgetCatalogId::BreadcrumbBar => "面包屑 路径导航 breadcrumb bar",
         WidgetCatalogId::Button => "按钮 点击 触发器 button",
-        WidgetCatalogId::Callout => "高亮提示框 说明框 callout",
         WidgetCatalogId::CanvasToolbar => "画布工具栏 缩放工具 canvas toolbar",
         WidgetCatalogId::FlipView => "翻转视图 轮播走马灯 flip view",
         WidgetCatalogId::Cascader => "级联选择器 多级下拉 cascader",
@@ -1911,7 +1891,6 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::MultiSplit => "多列分割面板 可调分栏 multi split",
         WidgetCatalogId::NinePatch => "九宫格拉伸图 nine patch",
         WidgetCatalogId::NodeGraph => "节点图 着色器管线蓝图 node graph",
-        WidgetCatalogId::NotificationCenter => "通知中心 消息盒子 notification center",
         WidgetCatalogId::NumberBox => "数字框 数值输入 步进器 number box",
         WidgetCatalogId::Overlay => "浮层栈 弹出定位层 overlay",
         WidgetCatalogId::PipsPager => "页码导航 分页器 pips pager",
@@ -2081,7 +2060,6 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TokenView => "令牌 标签 胶囊 token view chip",
         WidgetCatalogId::ImageEx => "增强 图像 缓存 淡入 image ex",
         WidgetCatalogId::TileControl => "平铺 背景 视差 tile control",
-        WidgetCatalogId::Growl => "通知 卡片 堆叠 growl toast devwinui",
         WidgetCatalogId::Shield => "徽章 状态 标签 shield badge devwinui",
         WidgetCatalogId::StepBarWizard => "步骤 向导 step bar morphing wizard devwinui",
         WidgetCatalogId::CheckBoxWithDescription => {

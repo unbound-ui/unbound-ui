@@ -12,15 +12,15 @@ use unbound_widgets::overlay::place_adaptive_popup;
 use unbound_widgets::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::stacked_notifications_behavior::StackedNotificationItem;
 use unbound_widgets::{
-    AlertDialogDesc, CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
-    NotificationCenterDesc, NotificationItem, Placement, PopconfirmDesc, PopoverDesc, PopupDesc,
-    Severity, SplashScreenDesc, StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail,
-    ToastAnchor, ToastControlStates, ToastEntry, ToastLayout, TooltipDesc, TourDesc,
-    TransitionHelperDesc, WidgetCatalogId, WidgetOutput, emit_alert_dialog,
-    emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card, emit_modal,
-    emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
+    AlertDialogDesc, HoverCardDesc, ModalDesc, NoticeAction, NoticeAnchor, NoticeControlStates,
+    NoticeEntry, NoticeGlyphSet, NoticeRenderOptions, NoticeStackLayout, NotificationHistoryStore,
+    Placement, PopconfirmDesc, PopoverDesc, PopupDesc, Severity, SplashScreenDesc,
+    StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail, TooltipDesc, TourDesc,
+    TransitionHelperDesc, WidgetCatalogId, WidgetOutput, emit_alert_dialog, emit_hover_card,
+    emit_modal, emit_notice, emit_popconfirm, emit_popover, emit_popup_with_shaper,
     emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
-    emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper,
+    emit_teaching_tip, emit_tour, emit_transition_helper_with_shaper, layout_notice_card,
+    measure_notice_size,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas};
@@ -82,12 +82,6 @@ const KNOBS_TEACHING_TIP: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-const KNOBS_CALLOUT: &[KnobSpec] = &[
-    KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 0),
-    KnobSpec::toggle("Closable", true),
-    KnobSpec::toggle("Disabled", false),
-];
-
 const KNOBS_POPCONFIRM: &[KnobSpec] = &[
     KnobSpec::segmented("Action", &["Delete", "Archive", "Reset"], 0),
     KnobSpec::toggle("Disabled", false),
@@ -95,8 +89,12 @@ const KNOBS_POPCONFIRM: &[KnobSpec] = &[
 
 const KNOBS_TOAST: &[KnobSpec] = &[
     KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 1),
-    KnobSpec::segmented("Layout", &["Stacked (3)", "Single-Line", "Dual-Line"], 0),
-    KnobSpec::toggle("Copyable", false),
+    KnobSpec::segmented(
+        "Layout",
+        &["StandardCard", "CompactPill", "SystemBannerCard", "History"],
+        0,
+    ),
+    KnobSpec::toggle("Copyable", true),
     KnobSpec::toggle("Action Button", true),
     KnobSpec::slider("Opacity", 0.2, 1.0, 0.1, 1.0, ""),
     KnobSpec::toggle("Disabled", false),
@@ -104,11 +102,6 @@ const KNOBS_TOAST: &[KnobSpec] = &[
 
 const KNOBS_TOUR: &[KnobSpec] = &[
     KnobSpec::segmented("Step", &["1 / 3", "2 / 3", "3 / 3"], 0),
-    KnobSpec::toggle("Disabled", false),
-];
-
-const KNOBS_NOTIFICATION_CENTER: &[KnobSpec] = &[
-    KnobSpec::segmented("Filter", &["All", "Unread", "Errors"], 0),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -135,11 +128,6 @@ const KNOBS_TRANSITION_HELPER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-const KNOBS_GROWL: &[KnobSpec] = &[
-    KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 1),
-    KnobSpec::toggle("Disabled", false),
-];
-
 const KNOBS_SPLASH_SCREEN: &[KnobSpec] = &[
     KnobSpec::slider("Progress", 0.0, 1.0, 0.05, 0.6, ""),
     KnobSpec::toggle("Disabled", false),
@@ -155,16 +143,13 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
         WidgetCatalogId::HoverCard => Some(KNOBS_HOVER_CARD),
         WidgetCatalogId::ToolTip => Some(KNOBS_TOOLTIP),
         WidgetCatalogId::TeachingTip => Some(KNOBS_TEACHING_TIP),
-        WidgetCatalogId::Callout => Some(KNOBS_CALLOUT),
         WidgetCatalogId::Popconfirm => Some(KNOBS_POPCONFIRM),
         WidgetCatalogId::Toast => Some(KNOBS_TOAST),
         WidgetCatalogId::Tour => Some(KNOBS_TOUR),
-        WidgetCatalogId::NotificationCenter => Some(KNOBS_NOTIFICATION_CENTER),
         WidgetCatalogId::Overlay => Some(KNOBS_OVERLAY),
         WidgetCatalogId::Popup => Some(KNOBS_POPUP),
         WidgetCatalogId::StackedNotificationsBehavior => Some(KNOBS_STACKED_NOTIFICATIONS),
         WidgetCatalogId::TransitionHelper => Some(KNOBS_TRANSITION_HELPER),
-        WidgetCatalogId::Growl => Some(KNOBS_GROWL),
         WidgetCatalogId::SplashScreen => Some(KNOBS_SPLASH_SCREEN),
         _ => None,
     }
@@ -192,20 +177,14 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         WidgetCatalogId::TeachingTip => Some(
             "let desc = TeachingTipDesc::new(rect, \"Pin the property inspector\", \"Keep layout and token settings visible.\")\n    .tail(TeachingTipTail::Top)\n    .with_actions(\"Pin now\", \"Later\");\nlet output = emit_teaching_tip(node, &desc, state, &mut glyphs);",
         ),
-        WidgetCatalogId::Callout => Some(
-            "let desc = CalloutDesc::new(rect, \"Render budget\", Severity::Info)\n    .message(\"GPU memory usage is within the 64 MiB frame budget.\")\n    .closable(true);\nlet output = emit_callout_with_glyphs(node, &desc, &CalloutState::new(), state, &glyphs);",
-        ),
         WidgetCatalogId::Popconfirm => Some(
             "let mut desc = PopconfirmDesc::new(rect, \"Delete shader preset?\");\ndesc.confirm_label = \"Delete\".to_owned();\nlet output = emit_popconfirm(node, &desc, state, &glyphs);",
         ),
         WidgetCatalogId::Toast => Some(
-            "let layout = ToastLayout::new(viewport, 360.0).with_anchor(ToastAnchor::BottomEnd);\nlet slots = layout.slots_for_entries(&entries);\nlet toast = emit_toast(node, &entry, slots[0], &glyphs, ToastControlStates::card_only(state));",
+            "let entry = NoticeEntry::standard_card(1, \"Workspace saved\", \"All 14 layout files written.\")\n    .with_severity(Severity::Success)\n    .with_action(NoticeAction::primary(\"undo\", \"Undo\"));\nmanager.push(entry);\nview.notice_host(ui_key!(\"notice_host\"), &mut manager);",
         ),
         WidgetCatalogId::Tour => Some(
             "let mut desc = TourDesc::new(viewport, target_rect, \"1/3 • Create a workspace\");\ndesc.step = 1;\ndesc.total_steps = 3;\nlet output = emit_tour(node, &desc, state, &glyphs);",
-        ),
-        WidgetCatalogId::NotificationCenter => Some(
-            "let desc = NotificationCenterDesc::new(rect, items);\nlet glyphs = desc.shape_item_glyphs(&mut text_ctx, 12.0, 400);\nlet output = emit_notification_center(node, &desc, state, &glyphs);",
         ),
         WidgetCatalogId::Overlay => Some(
             "let placed = place_adaptive_popup(\n    anchor_rect,\n    Vec2::new(248.0, 72.0),\n    Vec2::new(160.0, 48.0),\n    viewport,\n    Placement::BottomStart,\n    0.0,\n);",
@@ -218,9 +197,6 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         ),
         WidgetCatalogId::TransitionHelper => Some(
             "let desc = TransitionHelperDesc::new(rect, \"From\", \"To\").with_progress(0.5);\nlet output = emit_transition_helper_with_shaper(node, &desc, state, shaper);",
-        ),
-        WidgetCatalogId::Growl => Some(
-            "let desc = GrowlDesc::new(rect, GrowlSeverity::Success, \"Build Succeeded\", \"Release bundle compiled with 0 warnings.\");\nlet output = emit_growl_with_shaper(node, &desc, state, shaper);",
         ),
         WidgetCatalogId::SplashScreen => Some(
             "let desc = SplashScreenDesc::new(rect, \"Unbound Studio\")\n    .with_status(\"Warming glyph atlas (60%)...\")\n    .with_progress(0.6);\nlet output = emit_splash_screen_with_shaper(node, &desc, state, shaper);",
@@ -393,16 +369,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             | WidgetCatalogId::HoverCard
             | WidgetCatalogId::ToolTip
             | WidgetCatalogId::TeachingTip
-            | WidgetCatalogId::Callout
             | WidgetCatalogId::Popconfirm
             | WidgetCatalogId::Toast
             | WidgetCatalogId::Tour
-            | WidgetCatalogId::NotificationCenter
             | WidgetCatalogId::Overlay
             | WidgetCatalogId::Popup
             | WidgetCatalogId::StackedNotificationsBehavior
             | WidgetCatalogId::TransitionHelper
-            | WidgetCatalogId::Growl
             | WidgetCatalogId::SplashScreen
     ) {
         return false;
@@ -1152,60 +1125,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             ctx.canvas.widget_output(id, node, &out);
         }
-        WidgetCatalogId::Callout => {
-            let sev = severity_from_idx(knob_index(ctx, 0));
-            let closable = ctx.knob_on(1);
-            let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-            let (sev_label, title, message) = match sev {
-                Severity::Info => (
-                    "Info",
-                    "Render budget",
-                    "GPU memory usage is within the 64 MiB frame budget.",
-                ),
-                Severity::Success => (
-                    "Success",
-                    "Shader pipeline ready",
-                    "All 18 WGSL pipelines compiled and cached in 42 ms.",
-                ),
-                Severity::Warning => (
-                    "Warning",
-                    "High texture atlas pressure",
-                    "Glyph atlas is at 86% capacity; consider evicting idle faces.",
-                ),
-                Severity::Error => (
-                    "Error",
-                    "Device lost during present",
-                    "Swapchain surface became outdated and requires recreation.",
-                ),
-            };
-            draw_stage_header(ctx, id, Some(sev_label));
-
-            let co_w = stage.size.x.min(520.0);
-            let co_h = 84.0_f32.min(stage.size.y);
-            let co_r = Rect::new(
-                o.x + (stage.size.x - co_w) * 0.5,
-                o.y + (stage.size.y - co_h) * 0.5,
-                co_w,
-                co_h,
-            );
-            let desc = CalloutDesc::new(co_r, title, sev)
-                .message(message)
-                .closable(closable);
-            let callout_state = CalloutState::new();
-            let mut glyphs = ctx.canvas.shape(
-                &desc.title,
-                Vec2::new(co_r.origin.x + 18.0, co_r.origin.y + 16.0),
-                13.5,
-            );
-            glyphs.extend(ctx.canvas.shape(
-                &desc.message,
-                Vec2::new(co_r.origin.x + 18.0, co_r.origin.y + 42.0),
-                12.0,
-            ));
-            let out = emit_callout_with_glyphs(node, &desc, &callout_state, state, &glyphs);
-            ctx.canvas.widget_output(id, node, &out);
-        }
         WidgetCatalogId::Popconfirm => {
             let action_idx = knob_index(ctx, 0);
             let disabled = ctx.knob_on(1);
@@ -1311,9 +1230,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
         WidgetCatalogId::Toast => {
             let sev = severity_from_idx(knob_index(ctx, 0));
-            let layout_mode = knob_index(ctx, 1);
+            let variant_mode = knob_index(ctx, 1) % 4;
             let copyable = ctx.knob_on(2);
-            let show_action = ctx.knob_on(3);
+            let show_actions = ctx.knob_on(3);
             let opacity = ctx.knob(4).clamp(0.2, 1.0);
             let disabled = ctx.knob_on(5);
             let visible = ctx.state.sandbox.toast_visible;
@@ -1347,15 +1266,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     "Retry",
                 ),
             };
-            let mode_label = match layout_mode {
-                0 => "Stacked",
-                1 => "Compact",
-                _ => "Standard",
+            let mode_label = match variant_mode {
+                0 => "StandardCard",
+                1 => "CompactPill",
+                2 => "SystemBannerCard",
+                _ => "History Drawer",
             };
             let header = format!("{sev_label} · {mode_label} · #{count} ({last_action})");
             draw_stage_header(ctx, id, Some(&header));
 
-            // 彩色纹理衬底：铺设高饱和语义色块与背景文本，直观凸显顶层 Toast 亚克力实时毛玻璃透底效果。
+            // 彩色纹理衬底：铺设高饱和语义色块与背景文本，直观凸显统一通知系统亚克力实时毛玻璃透底效果。
             let backdrop_area = Rect::new(
                 o.x + 4.0,
                 o.y + 24.0,
@@ -1380,7 +1300,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, 0, &substrate_out);
             let palette = *ctx.canvas.palette;
             ctx.canvas.text(
-                "ACRYLIC SUBSTRATE · FLUENT 2 BACKDROP BLUR",
+                "UNIFIED FLUENT 2 NOTICE HOST · SURFACECHROME::OVERLAY",
                 Rect::new(
                     backdrop_area.origin.x + 12.0,
                     backdrop_area.origin.y + 8.0,
@@ -1393,111 +1313,150 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 AlignY::Center,
             );
 
-            let toast_w = (backdrop_area.size.x - 24.0).clamp(240.0, 388.0);
             if visible {
-                let mut entries: Vec<ToastEntry> = match layout_mode {
+                let mut entries: Vec<NoticeEntry> = match variant_mode {
                     0 => {
-                        let mut primary = ToastEntry::new(u64::from(count), title, sev)
-                            .with_message(message)
-                            .copyable(copyable);
-                        if show_action {
-                            primary = primary.with_action(action_label);
+                        let mut primary =
+                            NoticeEntry::standard_card(u64::from(count), title, message)
+                                .with_severity(sev)
+                                .with_copyable(copyable);
+                        if show_actions {
+                            primary = primary
+                                .with_action(NoticeAction::primary("primary", action_label))
+                                .with_action(NoticeAction::new("logs", "Logs"));
                         }
-                        let compact = ToastEntry::new(
+                        let secondary = NoticeEntry::standard_card(
                             u64::from(count) + 1,
-                            "Theme synced: Dark",
-                            Severity::Info,
+                            "Shader cache warmed",
+                            "12 pipelines compiled in 42 ms.",
                         )
-                        .copyable(copyable);
-                        let third_sev = if sev == Severity::Warning {
-                            Severity::Error
-                        } else {
-                            Severity::Warning
-                        };
-                        let third =
-                            ToastEntry::new(u64::from(count) + 2, "Shader cache warmed", third_sev)
-                                .with_message("12 pipelines compiled in 42 ms.")
-                                .copyable(copyable);
-                        vec![primary, compact, third]
+                        .with_severity(Severity::Info)
+                        .with_copyable(copyable);
+                        vec![primary, secondary]
                     }
                     1 => {
-                        let mut single =
-                            ToastEntry::new(u64::from(count), title, sev).copyable(copyable);
-                        if show_action {
-                            single = single.with_action(action_label);
+                        let pill = NoticeEntry::compact_pill(u64::from(count), title)
+                            .with_severity(sev)
+                            .with_copyable(false);
+                        vec![pill]
+                    }
+                    2 => {
+                        let mut sys = NoticeEntry::system_banner(u64::from(count), title, message)
+                            .with_severity(sev)
+                            .with_copyable(copyable);
+                        if show_actions {
+                            sys = sys
+                                .with_action(NoticeAction::primary("fix", action_label))
+                                .with_action(NoticeAction::new("inspect", "Diagnostics"));
                         }
-                        vec![single]
+                        vec![sys]
                     }
                     _ => {
-                        let mut dual = ToastEntry::new(u64::from(count), title, sev)
-                            .with_message(message)
-                            .copyable(copyable);
-                        if show_action {
-                            dual = dual.with_action(action_label);
-                        }
-                        vec![dual]
+                        let mut history = NotificationHistoryStore::new(16);
+                        let archived_a =
+                            NoticeEntry::standard_card(u64::from(count) + 10, title, message)
+                                .with_severity(sev);
+                        let archived_b = NoticeEntry::system_banner(
+                            u64::from(count) + 11,
+                            "Telemetry sync retried",
+                            "Archived in NotificationHistoryStore (drawer_right).",
+                        )
+                        .with_severity(Severity::Warning);
+                        history.archive_notice(&archived_a, core::time::Duration::from_secs(1));
+                        history.archive_notice(&archived_b, core::time::Duration::from_secs(2));
+                        history
+                            .entries_newest_first()
+                            .into_iter()
+                            .take(2)
+                            .map(|h| {
+                                NoticeEntry::standard_card(h.id, h.title.clone(), h.body.clone())
+                                    .with_severity(h.severity)
+                                    .with_copyable(copyable)
+                            })
+                            .collect()
                     }
                 };
 
-                let layout = ToastLayout::new(backdrop_area, toast_w)
-                    .with_anchor(ToastAnchor::BottomEnd)
-                    .with_gap(8.0)
-                    .with_margin(10.0);
-                let mut slots = layout.slots_for_entries(&entries);
-                // 窄舞台下若 3 张卡片超出可用高度，保留紧贴底角的可见切片。
-                let visible_pairs: Vec<(usize, Rect)> = slots
-                    .drain(..)
-                    .enumerate()
-                    .filter(|(_, r)| r.origin.y >= backdrop_area.origin.y + 4.0)
+                let anchor = match variant_mode {
+                    1 => NoticeAnchor::BottomCenter,
+                    2 => NoticeAnchor::TopCenter,
+                    _ => NoticeAnchor::BottomRight,
+                };
+                let sizes: Vec<Vec2> = entries
+                    .iter()
+                    .map(|e| measure_notice_size(e, backdrop_area, false))
                     .collect();
+                let slot_rects = NoticeStackLayout::new(backdrop_area, anchor)
+                    .with_margin(10.0)
+                    .with_gap(8.0)
+                    .slots_for_sizes(&sizes);
+
                 let mut merged = WidgetOutput::default();
                 let mut primary_action_r = None;
                 let mut primary_close_r = None;
 
-                for (idx, slot_r) in visible_pairs {
-                    let entry = &mut entries[idx];
-                    entry.y_spring.value = 0.0;
-                    entry.opacity_spring.value = opacity;
-
-                    let content = entry.content_rect(slot_r);
-                    let mut glyphs = Vec::new();
-                    if entry.message.is_empty() {
-                        glyphs.extend(ctx.canvas.shape(
-                            &entry.display_title(),
+                for (idx, (entry, slot_r)) in entries
+                    .iter_mut()
+                    .zip(slot_rects.iter().copied())
+                    .enumerate()
+                {
+                    if slot_r.origin.y < backdrop_area.origin.y + 4.0 {
+                        continue;
+                    }
+                    let card_layout = layout_notice_card(entry, slot_r, false);
+                    let mut content_glyphs = Vec::new();
+                    content_glyphs.extend(ctx.canvas.shape(
+                        &entry.display_title(),
+                        Vec2::new(
+                            card_layout.title_rect.origin.x,
+                            card_layout.title_rect.origin.y,
+                        ),
+                        13.5,
+                    ));
+                    if !entry.body.is_empty() && card_layout.body_rect.height() > 0.0 {
+                        content_glyphs.extend(ctx.canvas.shape(
+                            &entry.body,
                             Vec2::new(
-                                content.origin.x,
-                                slot_r.origin.y + (slot_r.height() - 18.0) * 0.5,
+                                card_layout.body_rect.origin.x,
+                                card_layout.body_rect.origin.y,
                             ),
-                            13.5,
-                        ));
-                    } else {
-                        glyphs.extend(ctx.canvas.shape(
-                            &entry.display_title(),
-                            Vec2::new(content.origin.x, content.origin.y),
-                            13.5,
-                        ));
-                        glyphs.extend(ctx.canvas.shape(
-                            &entry.message,
-                            Vec2::new(content.origin.x, content.origin.y + 20.0),
                             12.0,
                         ));
                     }
-                    let act_rect = entry.action_rect(slot_r);
-                    if let (Some(act_r), Some(act_text)) = (act_rect, entry.action_label.as_deref())
-                    {
-                        glyphs.extend(shape_centered(ctx.canvas, act_text, act_r, 12.0));
+                    let mut button_glyphs = Vec::new();
+                    let mut primary_button_glyphs = Vec::new();
+                    for act in &card_layout.actions {
+                        if let Some(action) = entry.actions.get(act.index) {
+                            let shaped = shape_centered(ctx.canvas, &action.label, act.rect, 12.0);
+                            if matches!(
+                                act.emphasis,
+                                unbound_widgets::NoticeActionEmphasis::Primary
+                            ) {
+                                primary_button_glyphs.extend(shaped);
+                            } else {
+                                button_glyphs.extend(shaped);
+                            }
+                        }
                     }
                     if idx == 0 {
-                        primary_action_r = act_rect;
-                        primary_close_r = Some(entry.close_rect(slot_r));
+                        primary_action_r = card_layout.actions.first().map(|a| a.rect);
+                        primary_close_r = card_layout.close_rect;
                     }
                     let card_node = node.wrapping_add(idx as u64);
-                    let card_out = emit_toast(
+                    let card_out = emit_notice(
                         card_node,
                         entry,
                         slot_r,
-                        &glyphs,
-                        ToastControlStates::card_only(state),
+                        &NoticeGlyphSet {
+                            content_glyphs,
+                            button_glyphs,
+                            primary_button_glyphs,
+                        },
+                        NoticeControlStates::card_only(state),
+                        NoticeRenderOptions {
+                            opacity,
+                            ..NoticeRenderOptions::default()
+                        },
                     )
                     .output;
                     merged.overlays.extend(card_out.overlays);
@@ -1507,16 +1466,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
                 ctx.canvas.widget_output(id, node, &merged);
                 if let Some(act_r) = primary_action_r {
-                    ctx.control(87, act_r, Role::Button, "Toast Action", false);
+                    ctx.control(87, act_r, Role::Button, "Notice Action", false);
                 }
                 if let Some(close_r) = primary_close_r {
-                    ctx.control(88, close_r, Role::Button, "Dismiss Toast", false);
+                    ctx.control(88, close_r, Role::Button, "Dismiss Notice", false);
                 }
             } else {
                 let empty_out = WidgetOutput::default();
                 ctx.canvas.widget_output(id, node, &empty_out);
                 ctx.canvas.text(
-                    &format!("Toast dismissed ({last_action})"),
+                    &format!("Notice dismissed ({last_action})"),
                     backdrop_area,
                     12.0,
                     palette.text_muted,
@@ -1525,7 +1484,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
 
-            // 底部控制条：支持随时重新触发 Toast 或一键关闭。
+            // 底部控制条：支持随时重新触发通知或一键关闭。
             let bar_y = stage.max().y - 32.0;
             let show_r = Rect::new(o.x + (stage.size.x - 246.0) * 0.5, bar_y, 128.0, 28.0);
             let dismiss_r = Rect::new(show_r.max().x + 10.0, bar_y, 108.0, 28.0);
@@ -1534,7 +1493,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas,
                 show_node,
                 show_r,
-                locale.pick("Show Toast", "触发 Toast"),
+                locale.pick("Show Notice", "触发通知"),
                 ButtonVariant::Primary,
                 !disabled,
             );
@@ -1690,83 +1649,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .push(HitRegion::new(ctx.part(12), 0, 0, next_r));
             if out.hit.is_none() {
                 out.hit = Some(HitRegion::new(node, 0, 0, tr_r));
-            }
-            ctx.canvas.widget_output(id, node, &out);
-        }
-        WidgetCatalogId::NotificationCenter => {
-            let filter_idx = knob_index(ctx, 0) % 3;
-            let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-
-            let all_items = [
-                NotificationItem {
-                    id: 1,
-                    title: "Build finished — release v2.4 (0 warnings)".to_owned(),
-                    severity: Severity::Success,
-                    read: false,
-                },
-                NotificationItem {
-                    id: 2,
-                    title: "Shader cache warmed — 18 pipelines ready".to_owned(),
-                    severity: Severity::Info,
-                    read: true,
-                },
-                NotificationItem {
-                    id: 3,
-                    title: "Frame pacing spike — 21.4 ms on Vulkan queue".to_owned(),
-                    severity: Severity::Warning,
-                    read: false,
-                },
-                NotificationItem {
-                    id: 4,
-                    title: "Telemetry sync timeout — retrying in 30s".to_owned(),
-                    severity: Severity::Error,
-                    read: false,
-                },
-            ];
-            let nc_mode = ctx.state.sandbox.get_selected(id) % 3;
-            let items: Vec<NotificationItem> = if nc_mode == 2 {
-                Vec::new()
-            } else {
-                all_items
-                    .into_iter()
-                    .map(|mut item| {
-                        if nc_mode == 1 {
-                            item.read = true;
-                        }
-                        item
-                    })
-                    .filter(|item| match filter_idx {
-                        1 => !item.read,
-                        2 => item.severity == Severity::Error,
-                        _ => true,
-                    })
-                    .collect()
-            };
-            let unread = items.iter().filter(|it| !it.read).count();
-            let status = match nc_mode {
-                1 => format!("{} items • 0 unread (All Read)", items.len()),
-                2 => "0 items • 0 unread (Cleared — click to restore)".to_owned(),
-                _ => format!("{} items • {} unread", items.len(), unread),
-            };
-            draw_stage_header(ctx, id, Some(&status));
-
-            let nc_w = stage.size.x.min(440.0);
-            let nc_h = stage.size.y.min(224.0);
-            let nc_r = Rect::new(
-                o.x + (stage.size.x - nc_w) * 0.5,
-                o.y + (stage.size.y - nc_h) * 0.5,
-                nc_w,
-                nc_h,
-            );
-            let desc = NotificationCenterDesc::new(nc_r, items);
-            let glyphs = {
-                let mut text_ctx = ctx.canvas.text_ctx(1);
-                desc.shape_item_glyphs(&mut text_ctx, 12.5, 400)
-            };
-            let mut out = emit_notification_center(node, &desc, state, &glyphs);
-            if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, nc_r));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
@@ -1961,53 +1843,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 emit_transition_helper_with_shaper(node, &desc, state, |text, origin, size| {
                     ctx.canvas.shape(text, origin, size)
                 });
-            ctx.canvas.widget_output(id, node, &out);
-        }
-        WidgetCatalogId::Growl => {
-            let sev_idx = knob_index(ctx, 0);
-            let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-
-            let (sev_label, sev, title, msg) = match sev_idx % 4 {
-                0 => (
-                    "Info",
-                    GrowlSeverity::Info,
-                    "Sync Started",
-                    "Checking remote shader cache...",
-                ),
-                1 => (
-                    "Success",
-                    GrowlSeverity::Success,
-                    "Build Succeeded",
-                    "Release bundle compiled with 0 warnings.",
-                ),
-                2 => (
-                    "Warning",
-                    GrowlSeverity::Warning,
-                    "Disk Space Low",
-                    "1.4 GB remaining on workspace volume.",
-                ),
-                _ => (
-                    "Error",
-                    GrowlSeverity::Error,
-                    "Upload Failed",
-                    "Connection reset by remote artifact host.",
-                ),
-            };
-            draw_stage_header(ctx, id, Some(sev_label));
-
-            let gr_w = stage.size.x.min(392.0);
-            let gr_h = 80.0_f32.min(stage.size.y);
-            let gr_r = Rect::new(
-                o.x + (stage.size.x - gr_w) * 0.5,
-                o.y + (stage.size.y - gr_h) * 0.5,
-                gr_w,
-                gr_h,
-            );
-            let desc = GrowlDesc::new(gr_r, sev, title, msg);
-            let out = emit_growl_with_shaper(node, &desc, state, |text, origin, size| {
-                ctx.canvas.shape(text, origin, size)
-            });
             ctx.canvas.widget_output(id, node, &out);
         }
         WidgetCatalogId::SplashScreen => {

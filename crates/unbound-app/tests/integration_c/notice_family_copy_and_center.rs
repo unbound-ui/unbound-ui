@@ -1,4 +1,4 @@
-//! 全提示家族（`AlertDesc`、`ToastEntry`、`BannerDesc`、`CalloutDesc`、`GrowlDesc`）
+//! 统一提示家族（`AlertDesc`、`ToastEntry`、`BannerDesc`、`NoticeEntry`）
 //! 垂直居中对齐与默认一键复制全链路无头集成测试。
 
 use unbound_abi::{Dim, RawNodeDesc};
@@ -8,8 +8,8 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    AlertDesc, BannerDesc, CalloutDesc, GrowlDesc, GrowlSeverity, Severity, ToastEntry,
-    alert_copy_node, banner_copy_node, callout_copy_node, growl_copy_node, toast_copy_node,
+    AlertDesc, BannerDesc, NoticeEntry, Severity, ToastEntry, alert_copy_node, banner_copy_node,
+    layout_notice_card, notice_copy_node, toast_copy_node,
 };
 
 const ROOT_KEY: u64 = 0x9920_0001;
@@ -17,8 +17,8 @@ const ALERT_KEY: u64 = 0x9920_0002;
 const ALERT_SINGLE_KEY: u64 = 0x9920_0003;
 const TOAST_KEY: u64 = 0x9920_0004;
 const BANNER_KEY: u64 = 0x9920_0005;
-const CALLOUT_KEY: u64 = 0x9920_0006;
-const GROWL_KEY: u64 = 0x9920_0007;
+const STANDARD_NOTICE_KEY: u64 = 0x9920_0006;
+const SYSTEM_BANNER_KEY: u64 = 0x9920_0007;
 const ALERT_NO_COPY_KEY: u64 = 0x9920_0008;
 
 struct NoticeFamilyApp;
@@ -78,23 +78,19 @@ impl Application for NoticeFamilyApp {
                         Severity::Info,
                     ),
                 );
-                root.callout(
-                    CALLOUT_KEY,
-                    CalloutDesc::new(
-                        Rect::new(0.0, 0.0, 480.0, 68.0),
+                root.add(
+                    STANDARD_NOTICE_KEY,
+                    NoticeEntry::standard_card(
+                        301,
                         "Configuration updated",
-                        Severity::Warning,
+                        "Restart required to take effect.",
                     )
-                    .message("Restart required to take effect."),
+                    .with_severity(Severity::Warning),
                 );
-                root.growl(
-                    GROWL_KEY,
-                    GrowlDesc::new(
-                        Rect::new(0.0, 0.0, 480.0, 68.0),
-                        GrowlSeverity::Success,
-                        "Build Succeeded",
-                        "0 warnings",
-                    ),
+                root.add(
+                    SYSTEM_BANNER_KEY,
+                    NoticeEntry::system_banner(302, "Build Succeeded", "0 warnings")
+                        .with_severity(Severity::Success),
                 );
                 root.alert(
                     ALERT_NO_COPY_KEY,
@@ -134,7 +130,7 @@ fn assert_centered(container: Rect, child: Rect, name: &str) {
 }
 
 #[test]
-fn all_five_notice_widgets_copy_to_clipboard_and_reset_after_1500ms() {
+fn unified_notice_family_copies_to_clipboard_and_resets_after_1500ms() {
     let mut runtime = AppRuntime::new(NoticeFamilyApp, Vec2::new(600.0, 640.0));
     let _ = runtime.frame(0.016);
 
@@ -204,36 +200,42 @@ fn all_five_notice_widgets_copy_to_clipboard_and_reset_after_1500ms() {
         Some("Hot reload finished")
     );
 
-    // 5. CalloutDesc（标题 + 正文；点击复制按钮不得关闭提示框）
-    let callout_rect = runtime.widget_rect(CALLOUT_KEY).expect("callout laid out");
-    let callout_copy = CalloutDesc::new(callout_rect, "Configuration updated", Severity::Warning)
-        .message("Restart required to take effect.")
-        .copy_rect()
-        .expect("callout copy rect");
+    // 5. NoticeEntry::standard_card（标题 + 正文）
+    let std_rect = runtime
+        .widget_rect(STANDARD_NOTICE_KEY)
+        .expect("standard notice laid out");
+    let std_probe = NoticeEntry::standard_card(
+        301,
+        "Configuration updated",
+        "Restart required to take effect.",
+    )
+    .with_severity(Severity::Warning);
+    let std_copy = layout_notice_card(&std_probe, std_rect, false)
+        .copy_rect
+        .expect("standard notice copy rect");
     click_at(
         &mut runtime,
-        callout_copy_node(CALLOUT_KEY),
-        callout_copy.center(),
+        notice_copy_node(STANDARD_NOTICE_KEY),
+        std_copy.center(),
     );
     assert_eq!(
         runtime.clipboard_get().as_deref(),
         Some("Configuration updated\nRestart required to take effect.")
     );
 
-    // 6. GrowlDesc（标题 + 正文）
-    let growl_rect = runtime.widget_rect(GROWL_KEY).expect("growl laid out");
-    let growl_copy = GrowlDesc::new(
-        growl_rect,
-        GrowlSeverity::Success,
-        "Build Succeeded",
-        "0 warnings",
-    )
-    .copy_rect()
-    .expect("growl copy rect");
+    // 6. NoticeEntry::system_banner（标题 + 正文）
+    let sys_rect = runtime
+        .widget_rect(SYSTEM_BANNER_KEY)
+        .expect("system banner laid out");
+    let sys_probe = NoticeEntry::system_banner(302, "Build Succeeded", "0 warnings")
+        .with_severity(Severity::Success);
+    let sys_copy = layout_notice_card(&sys_probe, sys_rect, false)
+        .copy_rect
+        .expect("system banner copy rect");
     click_at(
         &mut runtime,
-        growl_copy_node(GROWL_KEY),
-        growl_copy.center(),
+        notice_copy_node(SYSTEM_BANNER_KEY),
+        sys_copy.center(),
     );
     assert_eq!(
         runtime.clipboard_get().as_deref(),
@@ -261,7 +263,7 @@ fn all_five_notice_widgets_copy_to_clipboard_and_reset_after_1500ms() {
 }
 
 #[test]
-fn all_five_notice_widgets_keep_icons_copy_and_close_vertically_centered() {
+fn unified_notice_family_keeps_icons_copy_and_close_aligned() {
     let mut runtime = AppRuntime::new(NoticeFamilyApp, Vec2::new(600.0, 640.0));
     let _ = runtime.frame(0.016);
 
@@ -291,23 +293,27 @@ fn all_five_notice_widgets_keep_icons_copy_and_close_vertically_centered() {
     assert_centered(banner_rect, banner.copy_rect().unwrap(), "banner copy");
     assert_centered(banner_rect, banner.close_rect(), "banner close");
 
-    let callout_rect = runtime.widget_rect(CALLOUT_KEY).expect("callout rect");
-    let callout = CalloutDesc::new(callout_rect, "Configuration updated", Severity::Warning)
-        .message("Restart required to take effect.");
-    assert_centered(callout_rect, callout.icon_rect(), "callout icon");
-    assert_centered(callout_rect, callout.copy_rect().unwrap(), "callout copy");
-    assert_centered(callout_rect, callout.close_rect().unwrap(), "callout close");
+    let std_rect = runtime
+        .widget_rect(STANDARD_NOTICE_KEY)
+        .expect("standard notice rect");
+    let std_probe = NoticeEntry::standard_card(
+        301,
+        "Configuration updated",
+        "Restart required to take effect.",
+    )
+    .with_severity(Severity::Warning);
+    let std_layout = layout_notice_card(&std_probe, std_rect, false);
+    assert!(std_layout.content_rect.max().x <= std_layout.copy_rect.unwrap().origin.x);
+    assert!(std_layout.copy_rect.unwrap().max().x <= std_layout.close_rect.unwrap().origin.x);
 
-    let growl_rect = runtime.widget_rect(GROWL_KEY).expect("growl rect");
-    let growl = GrowlDesc::new(
-        growl_rect,
-        GrowlSeverity::Success,
-        "Build Succeeded",
-        "0 warnings",
-    );
-    assert_centered(growl_rect, growl.icon_rect(), "growl icon");
-    assert_centered(growl_rect, growl.copy_rect().unwrap(), "growl copy");
-    assert_centered(growl_rect, growl.close_rect(), "growl close");
+    let sys_rect = runtime
+        .widget_rect(SYSTEM_BANNER_KEY)
+        .expect("system banner rect");
+    let sys_probe = NoticeEntry::system_banner(302, "Build Succeeded", "0 warnings")
+        .with_severity(Severity::Success);
+    let sys_layout = layout_notice_card(&sys_probe, sys_rect, false);
+    assert!(sys_layout.content_rect.max().x <= sys_layout.copy_rect.unwrap().origin.x);
+    assert!(sys_layout.copy_rect.unwrap().max().x <= sys_layout.close_rect.unwrap().origin.x);
 }
 
 #[test]

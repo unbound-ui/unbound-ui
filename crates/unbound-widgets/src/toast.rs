@@ -297,6 +297,8 @@ pub struct ToastEntry {
     pub last_slot_y: Option<f32>,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
+    /// Optional explicit per-sub-control interaction states for declarative rendering.
+    pub control_states: Option<ToastControlStates>,
 }
 
 impl ToastEntry {
@@ -334,6 +336,7 @@ impl ToastEntry {
             layout_y_spring: ToastSpring::new(0.0),
             last_slot_y: None,
             surface_override: None,
+            control_states: None,
         }
     }
 
@@ -341,6 +344,13 @@ impl ToastEntry {
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// Attaches explicit independent per-sub-control interaction states.
+    #[must_use]
+    pub const fn with_control_states(mut self, control_states: ToastControlStates) -> Self {
+        self.control_states = Some(control_states);
         self
     }
 
@@ -434,13 +444,19 @@ impl ToastEntry {
             || (self.expanded && self.severity == Severity::Error)
     }
 
-    /// 正文是否超过折叠行数、可提供「展开」入口。
+    /// Returns whether the body exceeds the collapsed line budget at `card_width`.
     #[must_use]
-    pub fn is_expandable(&self) -> bool {
+    pub fn is_expandable_for_width(&self, card_width: f32) -> bool {
         if self.message.is_empty() || self.is_details_only() {
             return false;
         }
-        self.estimated_body_lines(TOAST_WIDTH) > TOAST_COLLAPSED_MAX_LINES
+        self.estimated_body_lines(card_width) > TOAST_COLLAPSED_MAX_LINES
+    }
+
+    /// 正文是否超过折叠行数、可提供「展开」入口。
+    #[must_use]
+    pub fn is_expandable(&self) -> bool {
+        self.is_expandable_for_width(TOAST_WIDTH)
     }
 
     /// 正文是否超长到不再提供展开（Toast 不是阅读器，只留「查看详情」）。
@@ -510,7 +526,7 @@ impl ToastEntry {
     pub fn body_rect(&self, rect: Rect) -> Rect {
         let content = self.content_rect(rect);
         let body_top = content.origin.y + TOAST_TITLE_LINE_HEIGHT + TOAST_TITLE_BODY_GAP;
-        let reserved = if self.is_expandable() {
+        let reserved = if self.is_expandable_for_width(rect.width()) {
             TOAST_EXPAND_ROW_HEIGHT
         } else {
             0.0
@@ -528,7 +544,7 @@ impl ToastEntry {
     /// 「展开 / 收起」文字按钮矩形（正文第 4 行右端，高 24）。
     #[must_use]
     pub fn expand_rect(&self, rect: Rect) -> Option<Rect> {
-        if !self.is_expandable() {
+        if !self.is_expandable_for_width(rect.width()) {
             return None;
         }
         let content = self.content_rect(rect);
@@ -781,18 +797,22 @@ impl ToastEntry {
     #[must_use]
     pub fn content_rect(&self, rect: Rect) -> Rect {
         let left = rect.origin.x + TOAST_PAD_X + TOAST_ICON_SIZE + TOAST_ICON_GAP;
-        let right = if let Some(action) = self.action_rect(rect) {
-            action.origin.x - 8.0
-        } else if let Some(copy) = self.copy_rect(rect) {
-            copy.origin.x - 8.0
-        } else {
-            self.close_rect(rect).origin.x - 10.0
-        };
+        let mut right = self.close_rect(rect).origin.x - 10.0;
+        if let Some(copy) = self.copy_rect(rect) {
+            right = right.min(copy.origin.x - 8.0);
+        }
+        if let Some(action) = self.action_rect(rect) {
+            right = right.min(action.origin.x - 8.0);
+        }
+        if let Some(details) = self.details_rect(rect) {
+            right = right.min(details.origin.x - 8.0);
+        }
+        let origin_x = left.min(right).max(rect.origin.x);
         let pad_y = TOAST_PAD_Y.min((rect.height() * 0.25).max(0.0));
         Rect::new(
-            left,
+            origin_x,
             rect.origin.y + pad_y,
-            (right - left).max(0.0),
+            (right - origin_x).max(0.0),
             (rect.size.y - pad_y * 2.0).max(0.0),
         )
     }
@@ -825,7 +845,7 @@ impl ToastEntry {
                 .max(TOAST_BODY_LINE_HEIGHT);
             // 「展开 / 收起」行在任何态都固定占位，必须计入内容高度，
             // 否则 `body_rect` 预留的该行会把最后一行正文挤出视口。
-            let feedback_row = if self.is_expandable() {
+            let feedback_row = if self.is_expandable_for_width(card_width) {
                 TOAST_EXPAND_ROW_HEIGHT
             } else {
                 0.0
@@ -1487,6 +1507,19 @@ pub fn emit_toast(
     toast_glyphs: &[GlyphQuad],
     controls: impl Into<ToastControlStates>,
 ) -> ToastOutput {
+    render_toast_with_button_glyphs(node, entry, rect, toast_glyphs, &[], controls)
+}
+
+/// Emits a Fluent 2 Toast card with button glyphs isolated outside the scrollable `body_view` clip.
+#[must_use]
+pub fn render_toast_with_button_glyphs(
+    node: u64,
+    entry: &ToastEntry,
+    rect: Rect,
+    toast_glyphs: &[GlyphQuad],
+    button_glyphs: &[GlyphQuad],
+    controls: impl Into<ToastControlStates>,
+) -> ToastOutput {
     let controls = controls.into();
     let opacity = entry.opacity();
     let effective_opacity = opacity * if controls.card.disabled { 0.6 } else { 1.0 };
@@ -1668,6 +1701,23 @@ pub fn emit_toast(
             &visible_glyphs,
             text_color,
             2,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+    }
+    if !button_glyphs.is_empty() {
+        let shifted_button_glyphs: Vec<GlyphQuad> = button_glyphs
+            .iter()
+            .copied()
+            .map(|mut quad| {
+                quad.rect.origin.y += offset_y;
+                quad
+            })
+            .collect();
+        crate::primitive::glyphs(
+            &shifted_button_glyphs,
+            text_color,
+            3,
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
