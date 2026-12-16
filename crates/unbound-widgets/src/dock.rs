@@ -505,7 +505,8 @@ impl DockTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            panel: Token::SURFACE,
+            // 面板底色使用与窗口 `SURFACE` 存在明确明度阶梯的抬升面板语义色（与 `SurfaceChrome::panel` 默认语义对齐）。
+            panel: Token::SURFACE_RAISED,
             border: Token::OUTLINE,
             tab_bar: Token::HEADER_BG,
             tab: Token::NONE,
@@ -529,7 +530,7 @@ pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutp
         .with_radius(DOCK_CORNER)
         .with_border_width(DOCK_BORDER)
         .with_override_opt(pane.surface_override);
-    if tokens.panel != Token::SURFACE {
+    if tokens.panel != Token::SURFACE_RAISED {
         chrome = chrome.with_fill_token(tokens.panel);
     }
     if tokens.border != Token::OUTLINE {
@@ -610,8 +611,7 @@ pub fn emit_dock_tab(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 1.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 1.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(tab.id, CONTROL_LAYER, u32::from(z), rect)
@@ -636,7 +636,6 @@ pub fn emit_dock_tab(
         ..Default::default()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -1260,6 +1260,10 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 控件向框架声明语义底板意图（角色、几何、圆角、海拔、Z 值及可选局部覆写）的统一契约；控件自身不直接决定模糊与釉面透明度，由底层材质解析器按当前 `SurfaceStyle` 与主题一次性生成填充、描边、阴影及按需后景模糊请求。
 *避免使用*：在业务或控件发射器中散落硬编码 `BackdropRequest`、釉面透明度或纯色回退分支
 
+**单一底板所有权（Single Surface Ownership，ADR-0132 / ADR-0085）**：
+同一视口区域内每种背景语义色仅允许由唯一所有权节点绘制一次的层级契约：子控件与单窗格顶层结构外壳（如 `WorkspacePaneFrameWidget(depth == 0, !is_split)`、默认 `ScrollViewer` / `ScrollPresenter` 与标准列表/表格/树控件）默认透明（`Token::NONE`）透出父级底板，或采用具备明确明度阶梯的独立语义表面（如 `WORKSPACE_SURFACE`、`SURFACE_RAISED`、`CARD_BG`、`SURFACE_SUNKEN`），严禁父子或自嵌套重复铺设同色实底；由 `unbound_app::testing::assert_frame_no_same_color_surface_overlap` 跨仓门禁持续守护。
+*避免使用*：子容器重复铺设与父级同色的 `SURFACE` / `WORKSPACE_SURFACE`、单窗格顶层无条件发射 `SurfaceChrome::panel` 引入常驻全屏模糊
+
 ## 统一浮层与分层自动避让
 
 **弹出浮层（`Flyout`）**：
@@ -1596,7 +1600,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 复用真实无头运行时帧循环薄封装的自动化验收测试套件，用于在无显示环境下持续校验 Tab 遍历与焦点环显隐、按压会话与取消语义、强模态与高危弹窗安全、嵌套自动滚入视口、无障碍树同帧投影与模态背景隔离、以及输入法与文本编辑保护六大架构不变量。
 *避免使用*：脱离真实运行时自行拼装的 mock 焦点模拟器、仅靠人工目测替代键盘与无障碍回归门禁
 
-## 检查器真 3D 爆炸视图（ADR-0111）
+## 检查器真 3D 爆炸视图（ADR-0111 / ADR-0132）
 
 **爆炸视图（Exploded View）**：
 检查器内置的主窗口原地活态真 3D 透视分层检视模式，依托 `unbound-gpu` 图元级轻量透视投影与单帧 3D/2D 双段录制将宿主界面按真实逻辑层级与 `ZBand` 沿 Z 轴拉开，同时支持默认无锁三轨交互、瞬态帧冻结（Freeze Frame）以及单层隔离（Solo）与层范围过滤；它区别于 ADR-0093 剥离的外部 3D 引擎与通用 3D 视口控件，且关闭态严格零开销。
@@ -1609,6 +1613,10 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **双通道射线求交（Dual-Channel Layer Raycast）**：
 爆炸视图下由 `ExplodedRaycastResolver` 提供的统一 3D 射线按层求交协议，与渲染管线共享同一份压实层表、分组模式、可见层范围、层间距与正反视线遍历序，但按消费者分流穿透语义：宿主真实事件通道仅检测非 `DEBUG_LAYER` 的 `HitRegion` 以天然穿透透明布局壳，检查器悬停/拾取通道则逐层联合判定 `HitRegion` 与实际发射可见图元且通过有效 `clip` 校验的节点 `world_rect`。
 *避免使用*：检查器沿用 2D 全树 `HitRegion` 优先两阶段拾取、渲染层表与射线层表各自独立计算
+
+**透明占位图元豁免（Transparent Placeholder Exemption，ADR-0132 / ADR-0111）**：
+为兼容 `ADR-0008` / `ADR-0024` 的 24 态恒定图元数（`stable_shape`）与 WinUI Parity 索引契约，控件允许保留 `opacity <= 0.001` 或无渐变/无阴影/无可见描边且填充色透明（`Token::NONE`、`alpha <= 0.001` 或直接 RGBA `a == 0`）的纯占位图元；爆炸视图图层分析（`is_transparent_placeholder_primitive`）与帧级同色重叠门禁均在分析期自动过滤此类纯占位图元（不计入有效图元与图层节点），同时对真实可见的同色背景叠压层输出显式诊断告警（`same_color_overlap_warning`），绝不静默遮瑕。
+*避免使用*：为减少爆炸视图层数而直接删除控件背景图元槽位破坏 `stable_shape`、仅靠视觉归并静默掩盖真实同色过绘
 
 ## 全链路无障碍架构与语义契约（ADR-0047 / ADR-0087 / ADR-0115）
 

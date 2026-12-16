@@ -124,7 +124,7 @@ impl Application for CardPanelContractApp {
                 col.add_with_layout(
                     WORKSPACE_PANE_KEY,
                     pane_layout,
-                    WorkspacePaneFrameWidget::new(0, true),
+                    WorkspacePaneFrameWidget::new(0, true).with_split(true),
                 );
             }
         });

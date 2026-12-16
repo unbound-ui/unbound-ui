@@ -172,13 +172,14 @@ pub fn emit_items_view(
     let mut payloads = Vec::with_capacity(item_glyphs.len());
     let mut outset_outlines = Vec::with_capacity(desc.items);
 
+    // 容器外框常态填充透明透出父级底板，保留 1px 描边与图元槽位。
     primitives.push(outlined(
         rect,
         8.0,
         if disabled {
             Token::CONTROL_DISABLED_BG
         } else {
-            Token::SURFACE
+            Token::NONE
         },
         if disabled {
             Token::CONTROL_DISABLED_BORDER
@@ -249,8 +250,8 @@ pub fn emit_items_view(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(rect, 8.0));
+    let focus_visual =
+        (control.focus_visible && !disabled).then(|| crate::FocusVisualSpec::standard(rect, 8.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -258,7 +259,10 @@ pub fn emit_items_view(
         outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
-                .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [8.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(
@@ -379,7 +383,10 @@ mod tests {
         );
         // 未选中项的动态选框槽位保持不可见。
         let idle_outline = output.primitives[1 + 1];
-        assert_eq!(idle_outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(
+            idle_outline.prim_type(),
+            unbound_gpu::data::PrimType::Stroke
+        );
         assert_eq!(idle_outline.opacity(), 0.0);
     }
 }

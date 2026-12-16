@@ -28,7 +28,8 @@ use unbound_widgets::address_bar::{
 use unbound_widgets::context_menu::ContextClose;
 use unbound_widgets::overlay::OverlayLayerKind;
 use unbound_widgets::{
-    ButtonDesc, ContextMenuState, MenuDesc, MenuItem, Placement, SelectDesc, TextInputDesc,
+    ButtonDesc, ContextMenuState, MenuDesc, MenuItem, Placement, SearchBoxDesc, SelectDesc,
+    TextInputDesc,
 };
 use unbound_widgets::{
     InputDropdownFooter, InputDropdownShortcutItem, TextInputEvent,
@@ -943,4 +944,104 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
         !rt.scene().node_spans.contains_key(&BDD_TEXT_OVERLAY_NODE),
         "empty filtered breadcrumb dropdown must not double-draw empty label in host"
     );
+}
+
+#[test]
+fn context_menu_above_non_empty_search_box_dismisses_before_clearing_query() {
+    const ROOT_KEY: u64 = 0x9449_0001;
+    const SEARCH_KEY: u64 = 0x9449_0002;
+    const ANCHOR_KEY: u64 = 0x9449_0003;
+    const MENU_KEY: u64 = 0x9449_0004;
+
+    struct SearchUnderContextMenuApp {
+        menu: ContextMenuState,
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for SearchUnderContextMenuApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                self.dismissed.push(node);
+                if node == MENU_KEY {
+                    self.menu.close(ContextClose::Escape);
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(800.0, 600.0)
+                    .gap(12.0),
+                |col| {
+                    col.search_box(
+                        SEARCH_KEY,
+                        SearchBoxDesc::new(Rect::new(0.0, 0.0, 280.0, 32.0))
+                            .with_placeholder("Search"),
+                    );
+                    col.button(
+                        ANCHOR_KEY,
+                        ButtonDesc::new(Rect::new(20.0, 60.0, 100.0, 32.0), "Anchor"),
+                    );
+                },
+            );
+            if self.menu.is_open() {
+                let menu_desc = MenuDesc::context_menu(
+                    Rect::new(0.0, 0.0, 180.0, 0.0),
+                    vec![MenuItem::action("Copy"), MenuItem::action("Paste")],
+                );
+                ui.context_menu(MENU_KEY, menu_desc, &self.menu);
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        SearchUnderContextMenuApp {
+            menu: ContextMenuState::new(),
+            dismissed: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    rt.focus_node(Some(SEARCH_KEY));
+    let _ = rt.text("rust");
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust"));
+
+    // 底层 SearchBox 非空且聚焦时打开顶层右键菜单：首次 Esc 必须先关闭右键菜单，不清空底层文本（#1865）。
+    rt.application_mut()
+        .menu
+        .open_at(Vec2::new(120.0, 120.0), ANCHOR_KEY, None);
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert!(rt.overlays().stack().contains(MENU_KEY));
+
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.048);
+    assert!(consumed);
+    assert!(!rt.app().menu.is_open());
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
+    assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust"));
+
+    // 右键菜单关闭后再次按 Esc：正常由 SearchBox 消费并清空文本。
+    let (_, consumed_clear) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.064);
+    assert!(consumed_clear);
+    assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some(""));
 }

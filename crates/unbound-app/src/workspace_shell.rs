@@ -4239,6 +4239,7 @@ impl WorkspaceWindowShell {
     ) {
         let group_key = self.group_node_key(group.id);
         let is_focused = self.workspace.focused_group_id() == group.id;
+        let is_split = self.is_split();
         let hosted_in_vertical_strip = self.workspace.policy().vertical_tabs
             && depth == 0
             && self.workspace.focused_group_id() == group.id;
@@ -4275,7 +4276,7 @@ impl WorkspaceWindowShell {
                 pane_ui.add_with_layout(
                     mix_key(group_key, 0x4652_414D),
                     frame_desc,
-                    WorkspacePaneFrameWidget::new(depth, is_focused),
+                    WorkspacePaneFrameWidget::new(depth, is_focused).with_split(is_split),
                 );
 
                 // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。

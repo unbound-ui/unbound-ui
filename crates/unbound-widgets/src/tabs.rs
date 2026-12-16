@@ -352,6 +352,8 @@ pub struct TabsDesc {
     pub width_mode: TabWidthMode,
     /// 在 [`TabViewStyle::ShellChrome`] 模式下是否为激活标签页绘制 1px 外描边（默认 `false`，对齐 Win11 无描边平滑表面衔接）。
     pub shell_active_border: bool,
+    /// 在 [`TabViewStyle::ShellChrome`] 模式下是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
+    pub shell_detached_chrome: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -374,6 +376,7 @@ impl TabsDesc {
             style: TabViewStyle::Standard,
             width_mode: TabWidthMode::Fixed,
             shell_active_border: false,
+            shell_detached_chrome: false,
             z: 620,
         }
     }
@@ -424,6 +427,15 @@ impl TabsDesc {
     #[must_use]
     pub fn with_shell_active_border(mut self, enabled: bool) -> Self {
         self.shell_active_border = enabled;
+        self
+    }
+
+    /// 控制 [`TabViewStyle::ShellChrome`] 是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
+    ///
+    /// 启用后选中标签取消底部外凹圆角、完整闭合底边 1px 分隔线，并采用与窗口底色清晰区分的浮起表面色。
+    #[must_use]
+    pub fn with_shell_detached_chrome(mut self, enabled: bool) -> Self {
+        self.shell_detached_chrome = enabled;
         self
     }
 
@@ -520,12 +532,25 @@ impl TabsDesc {
         self.max_scroll() > 0.5
     }
 
-    /// 壳层融合态顶部留白；标准态恒为 0。
-    fn shell_top_inset(&self) -> f32 {
+    /// 壳层融合态上下留白 `(top_inset, bottom_inset)`；标准态恒为 `(0.0, 0.0)`。
+    ///
+    /// 默认 attached 模式仅保留顶部留白、底边齐平以与下方横带衔接；
+    /// `shell_detached_chrome` 无横带模式在底部留出间距，使浮起标签位于完整闭合的 1px 底边分隔线之上。
+    fn shell_vertical_insets(&self) -> (f32, f32) {
         match self.style {
-            TabViewStyle::Standard => 0.0,
+            TabViewStyle::Standard => (0.0, 0.0),
+            TabViewStyle::ShellChrome if self.shell_detached_chrome => {
+                let total_inset =
+                    (self.rect.size.y - TAB_SHELL_ITEM_HEIGHT).clamp(0.0, TAB_SHELL_TOP_INSET);
+                let min_bottom = 2.0f32.min((self.rect.size.y - 1.0).max(0.0));
+                let bottom = (total_inset * 0.5).max(min_bottom);
+                let top = (total_inset - bottom).max(0.0);
+                (top, bottom)
+            }
             TabViewStyle::ShellChrome => {
-                (self.rect.size.y - TAB_SHELL_ITEM_HEIGHT).clamp(0.0, TAB_SHELL_TOP_INSET)
+                let top =
+                    (self.rect.size.y - TAB_SHELL_ITEM_HEIGHT).clamp(0.0, TAB_SHELL_TOP_INSET);
+                (top, 0.0)
             }
         }
     }
@@ -534,13 +559,13 @@ impl TabsDesc {
     #[must_use]
     pub fn raw_tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let w = self.effective_tab_width();
-        let top_inset = self.shell_top_inset();
+        let (top_inset, bottom_inset) = self.shell_vertical_insets();
         let left_inset = self.shell_left_inset();
         Rect::new(
             self.rect.origin.x + left_inset + index as f32 * w - scroll,
             self.rect.origin.y + top_inset,
             w,
-            (self.rect.size.y - top_inset).max(0.0),
+            (self.rect.size.y - top_inset - bottom_inset).max(0.0),
         )
     }
 
@@ -548,13 +573,13 @@ impl TabsDesc {
     #[must_use]
     pub fn tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let raw = self.raw_tab_rect(index, scroll);
-        let top_inset = self.shell_top_inset();
+        let (top_inset, bottom_inset) = self.shell_vertical_insets();
         let left_inset = self.shell_left_inset();
         let strip = Rect::new(
             self.rect.origin.x + left_inset,
             self.rect.origin.y + top_inset,
             self.strip_width(),
-            (self.rect.size.y - top_inset).max(0.0),
+            (self.rect.size.y - top_inset - bottom_inset).max(0.0),
         );
         raw.intersect(&strip)
     }
@@ -660,9 +685,9 @@ impl TabsDesc {
                 self.rect.size.y,
             ),
             TabViewStyle::ShellChrome => {
-                let top_inset = self.shell_top_inset();
+                let (top_inset, bottom_inset) = self.shell_vertical_insets();
                 let left_inset = self.shell_left_inset();
-                let card_h = (self.rect.size.y - top_inset).max(0.0);
+                let card_h = (self.rect.size.y - top_inset - bottom_inset).max(0.0);
                 let btn_h = TAB_ADD_HEIGHT.min(card_h);
                 let flow_x = self.rect.origin.x
                     + left_inset
@@ -1050,7 +1075,10 @@ impl TabsState {
     /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附指示器弹簧至目标值。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.motion_policy = policy;
-        if self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false)
+        {
             let target_x = self.indicator_x.target;
             let target_w = self.indicator_w.target;
             self.indicator_x.snap_to(target_x);
@@ -1063,7 +1091,11 @@ impl TabsState {
     /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
     /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
-        if !self.initialised || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if !self.initialised
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+        {
             self.snap(desc);
             return;
         }
@@ -1201,8 +1233,8 @@ impl TabsTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // `TabViewBackground` 透明，这里用页面底色 `SolidBackgroundFillColorBase` 承接。
-            strip: Token::SURFACE,
+            // `TabViewBackground` 保持透明以遵守单一底板所有权（保留背景图元槽位以守住 24 态恒定图元数）。
+            strip: Token::NONE,
             // `TabViewBorderBrush` = CardStrokeColorDefault。
             border: Token::CARD_BORDER,
             tab: Token::NONE,
@@ -1226,6 +1258,27 @@ impl TabsTokens {
         Self {
             tab_active: Token::CHROME_SURFACE,
             ..Self::standard()
+        }
+    }
+
+    /// Win11 壳层融合态「无底部横带」独立浮起配色集（激活标签采用与窗口底色 [`Token::SURFACE`] 明确区分的 [`Token::SURFACE_RAISED`]）。
+    #[must_use]
+    pub fn shell_chrome_detached() -> Self {
+        Self {
+            tab_active: Token::SURFACE_RAISED,
+            ..Self::shell_chrome()
+        }
+    }
+
+    /// 按 [`TabsDesc`] 的视觉样式与无横带模式解析默认配色集。
+    #[must_use]
+    pub fn for_desc(desc: &TabsDesc) -> Self {
+        match desc.style {
+            TabViewStyle::Standard => Self::standard(),
+            TabViewStyle::ShellChrome if desc.shell_detached_chrome => {
+                Self::shell_chrome_detached()
+            }
+            TabViewStyle::ShellChrome => Self::shell_chrome(),
         }
     }
 }
@@ -1266,17 +1319,19 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
         TabViewStyle::ShellChrome => {
             // 壳层融合态底板透明以透出 TitleBarChrome 的 HEADER_BG。
             primitives.push(surface(desc.rect, 0.0, Token::NONE, desc.z));
-            // 底部 1px 分隔线绕过当前选中标签底边与左右外凹圆角，使选中卡片与下方工具栏无缝融合。
+            // 底部 1px 分隔线：
+            // - 默认 attached 模式绕过当前选中标签底边与左右外凹圆角，使选中卡片与下方工具栏无缝融合；
+            // - `shell_detached_chrome` 无横带模式完整闭合底边 1px 分隔线，同时保留双线段槽位维持图元数恒定。
             let y = desc.rect.max().y - 1.0;
             let flare_r = TAB_SHELL_CORNER_RADIUS;
-            let (left_w, right_x, right_w) = if desc.count() > 0 {
+            let (left_w, right_x, right_w) = if desc.shell_detached_chrome || desc.count() == 0 {
+                (desc.rect.size.x, desc.rect.max().x, 0.0)
+            } else {
                 let active_r = desc.tab_rect(state.active_index(desc), state.scroll_x);
                 let left_w = (active_r.origin.x - flare_r - desc.rect.origin.x).max(0.0);
                 let right_x = (active_r.max().x + flare_r).min(desc.rect.max().x);
                 let right_w = (desc.rect.max().x - right_x).max(0.0);
                 (left_w, right_x, right_w)
-            } else {
-                (desc.rect.size.x, desc.rect.max().x, 0.0)
             };
             let mut left_line = instance(
                 Rect::new(desc.rect.origin.x, y, left_w, 1.0),
@@ -1313,9 +1368,7 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
         primitives,
         payloads: Vec::new(),
         hit: None,
-        a11y: Some(
-            A11yNode::new(Role::TabList, "Tabs", desc.rect).with_size_of_set(desc.count()),
-        ),
+        a11y: Some(A11yNode::new(Role::TabList, "Tabs", desc.rect).with_size_of_set(desc.count())),
         focusable: false,
         ..Default::default()
     }
@@ -1364,13 +1417,23 @@ pub fn emit_tab(
             [TAB_RADIUS; 4]
         }
         TabViewStyle::ShellChrome => {
+            let detached = desc.shell_detached_chrome;
             let radii = if active {
-                [TAB_SHELL_CORNER_RADIUS, TAB_SHELL_CORNER_RADIUS, 0.0, 0.0]
+                if detached {
+                    [TAB_SHELL_CORNER_RADIUS; 4]
+                } else {
+                    [TAB_SHELL_CORNER_RADIUS, TAB_SHELL_CORNER_RADIUS, 0.0, 0.0]
+                }
             } else {
                 [TAB_RADIUS; 4]
             };
-            let fill = if active {
+            let active_fill = if detached && tokens.tab_active == Token::CHROME_SURFACE {
+                Token::SURFACE_RAISED
+            } else {
                 tokens.tab_active
+            };
+            let fill = if active {
+                active_fill
             } else if control.phase == PointerPhase::Pressed {
                 Token::PRESSED
             } else if control.phase == PointerPhase::Hovered {
@@ -1378,7 +1441,7 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
-            // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED，不向内描边）。
+            // 1. 标签卡片底板（attached 选中态顶圆角 8px + 底直角 0px；detached 无横带模式四角 8px 独立浮起）。
             primitives.push(instance(
                 rect,
                 radii,
@@ -1479,9 +1542,14 @@ pub fn emit_tab(
                 GpuPrimitiveInstance::pack_z_opacity(desc.z, if show_divider { 1.0 } else { 0.0 });
             primitives.push(divider);
 
-            // 6~7. 左右底部外凹圆角（始终发射以保持 24 态图元数恒定，非激活态不透明度置 0）。
+            // 6~7. 左右底部外凹圆角（始终发射以保持 24 态图元数恒定，非激活态与无横带模式不透明度置 0）。
             let flare_r = TAB_SHELL_CORNER_RADIUS;
-            let flare_opacity = if active { 1.0 } else { 0.0 };
+            let flare_opacity = if active && !detached { 1.0 } else { 0.0 };
+            let flare_token = if flare_opacity > 0.0 {
+                active_fill
+            } else {
+                Token::NONE
+            };
             primitives.push(concave_corner_with_opacity(
                 Rect::new(
                     rect.origin.x - flare_r,
@@ -1491,7 +1559,7 @@ pub fn emit_tab(
                 ),
                 [0.0, 0.0],
                 flare_r,
-                tokens.tab_active,
+                flare_token,
                 flare_opacity,
                 desc.z,
             ));
@@ -1499,7 +1567,7 @@ pub fn emit_tab(
                 Rect::new(rect.max().x, rect.max().y - flare_r, flare_r, flare_r),
                 [flare_r, 0.0],
                 flare_r,
-                tokens.tab_active,
+                flare_token,
                 flare_opacity,
                 desc.z,
             ));
@@ -1565,12 +1633,14 @@ pub fn emit_tab(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 1.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 1.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: hit_radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let tab_label = if item.title.trim().is_empty() {
@@ -1686,12 +1756,14 @@ pub fn emit_tab_close(
             &mut payloads,
         );
     }
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(close_z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let title = desc
@@ -1796,8 +1868,7 @@ fn emit_tabs_add_scrolled(
         color,
         desc.z,
     ));
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit_radii = if desc.add_dropdown {
         [4.0, 0.0, 0.0, 4.0]
@@ -1806,7 +1877,10 @@ fn emit_tabs_add_scrolled(
     };
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: hit_radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     WidgetOutput {
@@ -1923,8 +1997,7 @@ pub fn emit_tabs_add_dropdown(
     ));
 
     // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -1977,10 +2050,7 @@ pub fn emit_tabs_with_split_add_control_states(
     if !st.initialised {
         st.snap(desc);
     }
-    let tokens = match desc.style {
-        TabViewStyle::Standard => TabsTokens::standard(),
-        TabViewStyle::ShellChrome => TabsTokens::shell_chrome(),
-    };
+    let tokens = TabsTokens::for_desc(desc);
     let mut out = emit_tabs_strip(desc, &st, tokens);
     if desc.count() > 0 {
         let active_key = tab_item_node(node, st.active_index(desc));
@@ -2112,8 +2182,7 @@ pub fn emit_tabs_with_split_add_control_states(
     let fallback_hit_rect = match desc.style {
         TabViewStyle::Standard => Some(desc.rect),
         TabViewStyle::ShellChrome => {
-            let content_w =
-                (shell_content_right - desc.rect.origin.x).clamp(0.0, desc.rect.size.x);
+            let content_w = (shell_content_right - desc.rect.origin.x).clamp(0.0, desc.rect.size.x);
             (content_w > 0.0 && desc.rect.size.y > 0.0).then(|| {
                 Rect::new(
                     desc.rect.origin.x,
@@ -3214,9 +3283,12 @@ mod tests {
             caret_blink_visible: true,
         };
         let tabs_key = 9002u64;
-        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &["One", "Two"])
-            .with_addable(false)
-            .with_style(TabViewStyle::Standard);
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT),
+            &["One", "Two"],
+        )
+        .with_addable(false)
+        .with_style(TabViewStyle::Standard);
         let state = TabsState::new(0);
         let out = emit_tabs_with_split_add_control_states(
             tabs_key,
@@ -3250,7 +3322,14 @@ mod tests {
         assert_eq!(strip_a11y.role, Role::TabList);
         assert_eq!(strip_a11y.size_of_set, Some(2));
 
-        let tab = emit_tab(&desc, &state, 1, ControlState::default(), &[], TabsTokens::standard());
+        let tab = emit_tab(
+            &desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
         let tab_a11y = tab.a11y.expect("tab a11y");
         assert_eq!(tab_a11y.role, Role::Tab);
         assert_eq!(tab_a11y.pos_in_set, Some(2));
@@ -3275,7 +3354,10 @@ mod tests {
 
         // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
         let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
-        assert_eq!(desc.handle_pointer_move(&mut state, at_edge, win_bounds), None);
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, at_edge, win_bounds),
+            None
+        );
         assert!(state.dragging.is_some_and(|d| !d.detached));
 
         // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
@@ -3295,7 +3377,10 @@ mod tests {
 
         // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
         let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
-        assert_eq!(desc.handle_pointer_move(&mut state, further, win_bounds), None);
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, further, win_bounds),
+            None
+        );
 
         // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
         assert_eq!(
@@ -3412,7 +3497,9 @@ mod tests {
         assert_eq!(std_desc.tab_anchor_node(tabs_key, 999), None);
 
         // 第三个标签起始 X = 10 + 280 = 290，总宽 140 在 310 右边界处裁剪为 20px 可见宽度。
-        let gamma_clipped = std_desc.tab_anchor_rect(303, 0.0).expect("partially visible tab");
+        let gamma_clipped = std_desc
+            .tab_anchor_rect(303, 0.0)
+            .expect("partially visible tab");
         assert!((gamma_clipped.origin.x - 290.0).abs() < 1e-4);
         assert!((gamma_clipped.size.x - 20.0).abs() < 1e-4);
         assert!((gamma_clipped.origin.y - 20.0).abs() < 1e-4);
@@ -3452,11 +3539,201 @@ mod tests {
             shell_desc.tab_anchor_node(tabs_key, 11),
             Some(tab_item_node(tabs_key, 0))
         );
-        let one_rect = shell_desc.tab_anchor_rect(11, 0.0).expect("first shell tab");
+        let one_rect = shell_desc
+            .tab_anchor_rect(11, 0.0)
+            .expect("first shell tab");
         assert!((one_rect.origin.x - TAB_SHELL_LEFT_INSET).abs() < 1e-4);
         assert!((one_rect.origin.y - TAB_SHELL_TOP_INSET).abs() < 1e-4);
         assert!((one_rect.size.y - TAB_SHELL_ITEM_HEIGHT).abs() < 1e-4);
         // strip_width = 260 - 8 - (4 + 32) = 216; 第三标签起点 8 + 240 = 248 已超出可视区右沿 224。
         assert_eq!(shell_desc.tab_anchor_rect(33, 0.0), None);
+    }
+
+    #[test]
+    fn shell_chrome_detached_mode_closes_bottom_line_and_removes_concave_flares() {
+        let attached_desc = shell_desc(600.0, 3);
+        assert!(
+            !attached_desc.shell_detached_chrome,
+            "ShellChrome must default to attached mode for backward compatibility"
+        );
+        let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
+        let state = TabsState::new(1);
+
+        // 1) 底部 1px 分隔线在无横带模式下完整闭合，且图元槽位数与 attached 模式恒定一致（3 个）。
+        let attached_strip = emit_tabs_strip(&attached_desc, &state, TabsTokens::shell_chrome());
+        let detached_strip =
+            emit_tabs_strip(&detached_desc, &state, TabsTokens::for_desc(&detached_desc));
+        assert_eq!(attached_strip.primitives.len(), 3);
+        assert_eq!(detached_strip.primitives.len(), 3);
+        assert_eq!(
+            detached_strip.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        let closed_line = detached_strip.primitives[1];
+        assert_eq!(closed_line.prim_type(), PrimType::Line);
+        assert_eq!(closed_line.local_pos[0], detached_desc.rect.origin.x);
+        assert_eq!(closed_line.local_pos[1], detached_desc.rect.max().y - 1.0);
+        assert_eq!(closed_line.size[0], detached_desc.rect.size.x);
+        assert_eq!(closed_line.size[1], 1.0);
+        assert_eq!(closed_line.opacity(), 1.0);
+        assert_eq!(detached_strip.primitives[2].size[0], 0.0);
+        assert_eq!(detached_strip.primitives[2].opacity(), 0.0);
+
+        // 2) 选中标签四角圆角独立浮起于底边分隔线之上，左右外凹圆角图元保留槽位但透明度与填充归零。
+        let attached_tab = emit_tab(
+            &attached_desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::shell_chrome(),
+        );
+        let detached_tab = emit_tab(
+            &detached_desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::for_desc(&detached_desc),
+        );
+        assert_eq!(attached_tab.primitives.len(), detached_tab.primitives.len());
+        let tab_rect = detached_desc.tab_rect(1, 0.0);
+        assert!(
+            tab_rect.max().y <= detached_desc.rect.max().y - 1.0,
+            "detached tab card must float above the closed 1px bottom divider"
+        );
+        assert_eq!(
+            detached_tab.primitives[0].radii(),
+            [TAB_SHELL_CORNER_RADIUS; 4]
+        );
+        assert_eq!(
+            detached_tab.primitives[0].fill_token_or_uv,
+            u32::from(Token::SURFACE_RAISED.raw())
+        );
+        assert_eq!(
+            detached_tab.primitives[5].prim_type(),
+            PrimType::ConcaveCorner
+        );
+        assert_eq!(
+            detached_tab.primitives[6].prim_type(),
+            PrimType::ConcaveCorner
+        );
+        assert_eq!(detached_tab.primitives[5].opacity(), 0.0);
+        assert_eq!(detached_tab.primitives[6].opacity(), 0.0);
+        assert_eq!(
+            detached_tab.primitives[5].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            detached_tab.primitives[6].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+
+        // 3) 即使调用方直接传入 TabsTokens::shell_chrome()，无横带模式也会自动避开 CHROME_SURFACE 并落位 SURFACE_RAISED。
+        let fallback_tab = emit_tab(
+            &detached_desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::shell_chrome(),
+        );
+        assert_eq!(
+            fallback_tab.primitives[0].fill_token_or_uv,
+            u32::from(Token::SURFACE_RAISED.raw())
+        );
+    }
+
+    #[test]
+    fn shell_chrome_detached_mode_keeps_24_state_stable_shape_and_hit_interactions() {
+        let desc = shell_desc(600.0, 3).with_shell_detached_chrome(true);
+        let tokens = TabsTokens::for_desc(&desc);
+
+        // 24 态（3 PointerPhase × 2 focused × 2 disabled × 2 active/inactive）图元数恒定。
+        let mut counts = Vec::with_capacity(24);
+        for active_idx in [0usize, 1usize] {
+            let state = TabsState::new(active_idx);
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        let ctrl = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected: active_idx == 0,
+                        };
+                        let out = emit_tab(&desc, &state, 0, ctrl, &[], tokens);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.len(), 24);
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+
+        // 命中交互：关闭按钮独立命中、标签点击切换选中、+ 按钮点击触发 AddClicked。
+        let mut state = TabsState::new(0);
+        let close_rect = desc.close_rect(1, 0.0).expect("detached tab 1 close rect");
+        assert_eq!(
+            desc.handle_left_click(&mut state, close_rect.center()),
+            Some(TabViewEvent::CloseRequested { id: 2, index: 1 })
+        );
+        assert_eq!(state.active, 0);
+
+        let label_center = desc.label_rect(1, 0.0).center();
+        assert_eq!(
+            desc.handle_left_click(&mut state, label_center),
+            Some(TabViewEvent::Selected { id: 2, index: 1 })
+        );
+        assert_eq!(state.active, 1);
+
+        let add_rect = desc.add_rect().expect("detached add rect");
+        assert!(
+            add_rect.max().y <= desc.rect.max().y - 1.0,
+            "detached add button must align above the closed 1px bottom divider"
+        );
+        assert_eq!(
+            desc.handle_left_click(&mut state, add_rect.center()),
+            Some(TabViewEvent::AddClicked)
+        );
+
+        // 高层组合发射函数自动解析 detached 配色并维持收缩后的兜底热区。
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = crate::ergonomics::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let full = emit_tabs_with_control_states(
+            77,
+            &desc,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+        );
+        let fallback_hit = full
+            .hit
+            .expect("detached ShellChrome must keep contracted fallback hit");
+        assert!(
+            (fallback_hit.bounds.max().x - add_rect.max().x).abs() < 1e-3,
+            "detached fallback hit right edge must stop at add button right edge"
+        );
+        assert!(
+            full.primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())),
+            "emit_tabs_with_control_states must paint detached active tab with SURFACE_RAISED"
+        );
     }
 }

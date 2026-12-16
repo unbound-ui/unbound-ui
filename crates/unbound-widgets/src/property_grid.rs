@@ -16,8 +16,8 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
-use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs, instance, surface};
@@ -542,7 +542,8 @@ impl PropertyGridTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            background: Token::SURFACE,
+            // 默认透明透出父级底板，保留容器背景图元槽位。
+            background: Token::NONE,
             header: Token::HEADER_BG,
             label: Token::TEXT_SECONDARY,
             value: Token::TEXT_PRIMARY,
@@ -639,8 +640,8 @@ pub fn emit_property_grid(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
     let mut a11y = A11yNode::new(Role::Group, desc.label.clone(), desc.rect).clickable();
     a11y.description = format!("{} properties", desc.row_count());
@@ -894,8 +895,10 @@ mod tests {
                             .with_description("Layer alpha transparency"),
                     )
                     .with_row(PropertyDesc::new("Rotation", PropertyValue::Number(0.0))),
-                PropertySection::new("Appearance")
-                    .with_row(PropertyDesc::new("Fill", PropertyValue::Color("#ffffff".into()))),
+                PropertySection::new("Appearance").with_row(PropertyDesc::new(
+                    "Fill",
+                    PropertyValue::Color("#ffffff".into()),
+                )),
             ],
         );
         let matcher = SearchMatcher::new();

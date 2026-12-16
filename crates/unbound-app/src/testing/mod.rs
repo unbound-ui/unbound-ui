@@ -4,6 +4,7 @@ mod keyboard_a11y;
 mod layout_invariants;
 #[cfg(feature = "offscreen")]
 mod offscreen;
+mod surface_overlap;
 mod virtual_desktop;
 
 pub use keyboard_a11y::{DevToolsHarnessMode, KeyboardA11yHarness};
@@ -15,6 +16,13 @@ pub use layout_invariants::{
 };
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
+pub use surface_overlap::{
+    SameColorSurfaceOverlap, SurfaceOverlapConfig, SurfaceOverlapReport,
+    assert_frame_no_same_color_surface_overlap,
+    assert_frame_no_same_color_surface_overlap_with_config,
+    assert_primitives_no_same_color_surface_overlap, check_frame_surface_overlaps,
+    check_frame_surface_overlaps_with_config, check_primitives_surface_overlaps,
+};
 pub use virtual_desktop::{
     DesktopCompositeMetadata, DesktopWindowCompositeEntry, GestureEvidenceBundle,
     GestureEvidenceStage, GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor,

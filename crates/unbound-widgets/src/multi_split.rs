@@ -511,9 +511,9 @@ pub fn emit_multi_split(
     let rect = desc.rect;
     let z = 700u16;
 
-    // 1. 容器背景
+    // 1. 容器背景（纯分屏容器默认透明透出父级底板，保留图元槽位）
     out.primitives
-        .push(surface(rect, desc.radius, Token::SURFACE, z));
+        .push(surface(rect, desc.radius, Token::NONE, z));
 
     // 2. 任意 N - 1 条分隔槽（消除硬编码 0..2），视觉 1~2px 细线，悬停/拖拽/磁吸高亮 2~3px 主题色。
     let gutters = state.gutter_rects(desc);
@@ -604,7 +604,11 @@ pub fn emit_multi_split(
             .with_cursor(cursor)
     });
 
-    out.a11y = Some(A11yNode::new(Role::Splitter, "Multi split", rect).clickable().disabled(control.disabled));
+    out.a11y = Some(
+        A11yNode::new(Role::Splitter, "Multi split", rect)
+            .clickable()
+            .disabled(control.disabled),
+    );
     out.focusable = !control.disabled;
     out
 }

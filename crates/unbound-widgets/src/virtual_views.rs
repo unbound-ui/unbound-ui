@@ -17,9 +17,9 @@
 
 use std::ops::Range;
 
-use unbound_abi::Edges;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_abi::Edges;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -582,7 +582,8 @@ impl VirtualRowTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            row: Token::SURFACE,
+            // 常态行背景透明透出父级底板，仅在悬停/选中态绘制薄纱，保留图元槽位。
+            row: Token::NONE,
             hover: Token::HOVER,
             selected: Token::HOVER,
             text: Token::TEXT_PRIMARY,

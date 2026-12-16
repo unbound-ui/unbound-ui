@@ -2151,6 +2151,8 @@ pub struct WorkspacePaneFrameWidget {
     pub nesting_depth: usize,
     /// 当前窗格是否处于聚焦态。
     pub focused: bool,
+    /// 当前工作区是否处于多窗格分屏态（`depth == 0` 且为 `false` 时跳过面板底板，由内部页面独占底板，ADR-0132）。
+    pub is_split: bool,
     /// 图元基准深度。
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
@@ -2158,15 +2160,23 @@ pub struct WorkspacePaneFrameWidget {
 }
 
 impl WorkspacePaneFrameWidget {
-    /// 构造工作区窗格装饰外框控件。
+    /// 构造工作区窗格装饰外框控件（默认单窗格；分屏态请显式链式调用 [`Self::with_split`]）。
     #[must_use]
     pub const fn new(nesting_depth: usize, focused: bool) -> Self {
         Self {
             nesting_depth,
             focused,
+            is_split: false,
             z: WORKSPACE_Z_PANE,
             surface_override: None,
         }
+    }
+
+    /// 声明当前窗格是否处于多窗格分屏布局中（ADR-0132）。
+    #[must_use]
+    pub const fn with_split(mut self, is_split: bool) -> Self {
+        self.is_split = is_split;
+        self
     }
 
     /// 附加局部表面材质覆写逃生舱（ADR-0085）。
@@ -2197,17 +2207,21 @@ impl UiWidget for WorkspacePaneFrameWidget {
             return out;
         }
         let metrics = NestedFrameMetrics::resolve(self.nesting_depth, 0.0, 0.0);
-        // 分屏框架保留静态恒宽 1.0px 结构边，聚焦态不再向内增厚。
-        let mut chrome = SurfaceChrome::panel(rect, self.z)
-            .with_node(node)
-            .with_radius(0.0)
-            .with_border_token(metrics.border_token)
-            .with_border_width(1.0)
-            .with_override_opt(self.surface_override);
-        if self.nesting_depth > 0 {
-            chrome = chrome.with_fill_token(metrics.surface_token);
+        // 单一底板所有权（ADR-0132）：`depth == 0` 且单窗格（非分屏）时跳过 `SurfaceChrome::panel`
+        // 全幅底板与 `AcrylicPreset::Pane` 模糊，由内部页面独占底板；仅在多窗格分屏或 `depth > 0`
+        // 嵌套时绘制区分层级的语义底板与静态恒宽 1.0px 结构边。
+        if self.is_split || self.nesting_depth > 0 {
+            let mut chrome = SurfaceChrome::panel(rect, self.z)
+                .with_node(node)
+                .with_radius(0.0)
+                .with_border_token(metrics.border_token)
+                .with_border_width(1.0)
+                .with_override_opt(self.surface_override);
+            if self.nesting_depth > 0 {
+                chrome = chrome.with_fill_token(metrics.surface_token);
+            }
+            out.surfaces.push(chrome);
         }
-        out.surfaces.push(chrome);
         // 动态聚焦选框在静态结构边外侧纯外扩绘制（直角 0.0 保持直角），非聚焦态透明以维持图元数恒定。
         let outline_idx = out.primitives.len();
         out.primitives.push(outset_outline(
@@ -3158,7 +3172,7 @@ mod tests {
             raster_scale: 1.0,
             caret_blink_visible: true,
         };
-        let frame = WorkspacePaneFrameWidget::new(0, true);
+        let frame = WorkspacePaneFrameWidget::new(0, true).with_split(true);
         let out = frame.emit_laid_out(
             80,
             Rect::new(0.0, 0.0, 480.0, 320.0),
@@ -3320,20 +3334,12 @@ mod tests {
             caret_blink_visible: true,
         };
         let rect = Rect::new(10.0, 20.0, 320.0, 180.0);
-        let idle = WorkspacePaneFrameWidget::new(0, false).emit_laid_out(
-            61,
-            rect,
-            ControlState::default(),
-            &(),
-            &mut ctx,
-        );
-        let focused = WorkspacePaneFrameWidget::new(0, true).emit_laid_out(
-            62,
-            rect,
-            ControlState::default(),
-            &(),
-            &mut ctx,
-        );
+        let idle = WorkspacePaneFrameWidget::new(0, false)
+            .with_split(true)
+            .emit_laid_out(61, rect, ControlState::default(), &(), &mut ctx);
+        let focused = WorkspacePaneFrameWidget::new(0, true)
+            .with_split(true)
+            .emit_laid_out(62, rect, ControlState::default(), &(), &mut ctx);
         let metrics = NestedFrameMetrics::resolve(0, 0.0, 0.0);
 
         // 面板主体保持恒定 1.0px 静态结构边。
@@ -3361,5 +3367,58 @@ mod tests {
         assert!((outline.size[1] - (rect.size.y + 3.0)).abs() < 1e-3);
         assert_eq!(outline.corner_radii, [0; 4]);
         assert_eq!(idle.primitives[0].opacity(), 0.0);
+    }
+
+    #[test]
+    fn single_pane_depth_zero_skips_panel_surface_and_keeps_focus_outline() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let rect = Rect::new(0.0, 0.0, 640.0, 480.0);
+
+        // 单窗格 depth == 0：不发射全幅面板底板，不触发 AcrylicPreset::Pane 模糊，仅保留聚焦外扩选框。
+        let single_out = WorkspacePaneFrameWidget::new(0, true).emit_laid_out(
+            90,
+            rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(single_out.surfaces.is_empty());
+        assert_eq!(single_out.primitives.len(), 1);
+        assert_eq!(single_out.primitives[0].prim_type(), PrimType::Stroke);
+        assert!((single_out.primitives[0].opacity() - 1.0).abs() < 0.01);
+
+        let mut single_col = crate::SceneCollector::new(0);
+        single_col.set_surface_context(crate::SurfaceContext::default());
+        single_col.push(90, single_out);
+        assert!(single_col.backdrops.is_empty());
+
+        // 嵌套 depth == 1（即便未显式标记分屏）：仍发射带层级语义底板与 1px 结构边的 Panel。
+        let nested_out = WorkspacePaneFrameWidget::new(1, false).emit_laid_out(
+            91,
+            rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        let nested_metrics = NestedFrameMetrics::resolve(1, 0.0, 0.0);
+        assert_eq!(nested_out.surfaces.len(), 1);
+        assert_eq!(nested_out.surfaces[0].role, crate::SurfaceRole::Panel);
+        assert_eq!(
+            nested_out.surfaces[0].fill_override,
+            Some(nested_metrics.surface_token)
+        );
+        assert_eq!(nested_out.surfaces[0].border_width_override, Some(1.0));
+        assert_eq!(
+            nested_out.surfaces[0].border_override,
+            Some(nested_metrics.border_token)
+        );
     }
 }

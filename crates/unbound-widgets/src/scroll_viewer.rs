@@ -1,7 +1,7 @@
 //! 经典滚动视图容器（`ScrollViewer`）。
 //!
-//! 对齐 WinUI 3 `ScrollViewer`：提供带 `CARD_BG`/`CARD_BORDER` 的视口容器、
-//! 内部滚动内容行以及右侧经典垂直滚动轨道与滑块，并在 24 态下维持恒定图元数。
+//! 对齐 WinUI 3 `ScrollViewer`：默认提供透明无边框视口容器（可经 `show_card_chrome` 按需开启
+//! `CARD_BG`/`CARD_BORDER` 卡片态）、内部滚动内容行以及右侧经典垂直滚动轨道与滑块，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -40,6 +40,8 @@ pub struct ScrollViewerDesc {
     pub items: Vec<String>,
     /// 垂直滚动进度比例（`0.0..=1.0`）。
     pub scroll_ratio: f32,
+    /// 是否显式绘制卡片底板与外边框（默认 `false`，保持纯滚动容器透明无边框）。
+    pub show_card_chrome: bool,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -52,8 +54,16 @@ impl ScrollViewerDesc {
             rect,
             items,
             scroll_ratio: 0.0,
+            show_card_chrome: false,
             z: 100.0,
         }
+    }
+
+    /// 设置是否显式绘制卡片底板与外边框（默认 `false`）。
+    #[must_use]
+    pub const fn with_card_chrome(mut self, show: bool) -> Self {
+        self.show_card_chrome = show;
+        self
     }
 
     /// 设置垂直滚动进度比例（自动钳制到 `0.0..=1.0`）。
@@ -91,13 +101,38 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
+/// 解析滚动容器在默认透明态与 `show_card_chrome` 卡片态下的 `(背景令牌, 边框令牌, 描边宽度)`。
+pub(crate) fn scroll_card_chrome_tokens(
+    show_card_chrome: bool,
+    state: ControlState,
+) -> (Token, Token, f32) {
+    if !show_card_chrome {
+        // 纯滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
+        return (Token::NONE, Token::NONE, 0.0);
+    }
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+    let bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        Token::CARD_BG
+    };
+    let border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CARD_BORDER
+    };
+    (bg, border, 1.0)
+}
+
 /// 发射经典滚动视图容器图元（不含文本字形塑形）。
 #[must_use]
-pub fn emit_scroll_viewer(
-    node: u64,
-    desc: &ScrollViewerDesc,
-    state: ControlState,
-) -> WidgetOutput {
+pub fn emit_scroll_viewer(node: u64, desc: &ScrollViewerDesc, state: ControlState) -> WidgetOutput {
     emit_scroll_viewer_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
@@ -114,20 +149,8 @@ pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
-    let panel_bg = if disabled {
-        Token::CONTROL_DISABLED_BG
-    } else {
-        Token::CARD_BG
-    };
-    let panel_border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else if state.selected {
-        Token::PRIMARY
-    } else if hovered || pressed {
-        Token::INPUT_BORDER_HOVER
-    } else {
-        Token::CARD_BORDER
-    };
+    let (panel_bg, panel_border, panel_border_width) =
+        scroll_card_chrome_tokens(desc.show_card_chrome, state);
     let row_bg = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if pressed {
@@ -166,7 +189,7 @@ pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
         CONTAINER_RADIUS,
         panel_bg,
         panel_border,
-        1.0,
+        panel_border_width,
         0.0,
         base_z,
     ));
@@ -247,7 +270,7 @@ pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
 mod tests {
     use unbound_math::Rect;
 
-    use crate::scroll_viewer::{emit_scroll_viewer, ScrollViewerDesc};
+    use crate::scroll_viewer::{ScrollViewerDesc, emit_scroll_viewer};
     use crate::{ControlState, PointerPhase};
 
     #[test]
@@ -255,6 +278,38 @@ mod tests {
         let desc = ScrollViewerDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 132.0));
         assert_eq!(desc.items, vec!["Row 1", "Row 2", "Row 3", "Row 4"]);
         assert_eq!(desc.scroll_ratio, 0.0);
+        assert!(!desc.show_card_chrome);
+    }
+
+    #[test]
+    fn scroll_viewer_is_transparent_by_default_and_supports_card_chrome_opt_in() {
+        use unbound_theme::Token;
+
+        let rect = Rect::new(0.0, 0.0, 220.0, 132.0);
+        let default_desc = ScrollViewerDesc::default_parity(rect);
+        let default_out = emit_scroll_viewer(1, &default_desc, ControlState::default());
+        assert_eq!(
+            default_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            default_out.primitives[0].border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(default_out.primitives[0].border_width(), 0.0);
+
+        let card_desc = default_desc.with_card_chrome(true);
+        let card_out = emit_scroll_viewer(1, &card_desc, ControlState::default());
+        assert_eq!(card_out.primitives.len(), default_out.primitives.len());
+        assert_eq!(
+            card_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
+        assert_eq!(
+            card_out.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(card_out.primitives[0].border_width(), 1.0);
     }
 
     #[test]

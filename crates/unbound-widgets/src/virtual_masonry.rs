@@ -267,9 +267,9 @@ pub fn emit_virtual_masonry(
     let rect = desc.rect;
     let z = 700u16;
 
-    // 1. 容器背景
+    // 1. 容器背景（默认透明透出父级底板，保留图元槽位以维持 24 态恒定图元数）
     out.primitives
-        .push(surface(rect, desc.radius, Token::SURFACE, z));
+        .push(surface(rect, desc.radius, Token::NONE, z));
 
     // 2. 固定 6 个交错卡片槽位，以在帧间保持结构稳定并限制在容器边界内
     let col_count = desc.columns.clamp(1, 4);

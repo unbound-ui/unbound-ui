@@ -551,9 +551,9 @@ pub fn emit_tree_table_with_glyphs(
     let rect = desc.rect;
     let z = 700u16;
 
-    // 1. 表格背景表面
+    // 1. 表格背景表面（默认透明透出父级底板，保留图元槽位以维持 24 态恒定图元数）
     out.primitives
-        .push(surface(rect, desc.radius, Token::SURFACE, z));
+        .push(surface(rect, desc.radius, Token::NONE, z));
 
     // 2. 表头背景
     let header_rect = Rect::new(
@@ -745,7 +745,11 @@ pub fn emit_tree_table_with_glyphs(
             let mut row_a11y = A11yNode::new(Role::Row, row_label, row_rect)
                 .clickable()
                 .selected(is_selected)
-                .with_level(u32::try_from(row.depth).unwrap_or(u32::MAX).saturating_add(1))
+                .with_level(
+                    u32::try_from(row.depth)
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1),
+                )
                 .with_position_in_set(row_idx + 1, row_total);
             if row.has_children {
                 let expanded = state.is_expanded(row.id);

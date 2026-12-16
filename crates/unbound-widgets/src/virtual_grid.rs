@@ -16,7 +16,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, outlined};
-use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
+use crate::scroll::{ScrollBarDesc, ScrollPointerEvent, emit_scrollbar};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, SceneCollector, WidgetOutput};
 
@@ -623,10 +623,11 @@ pub fn emit_virtual_grid(
     } else {
         Token::CARD_BORDER
     };
+    // 容器外框填充透明透出父级底板（保留 1px 结构描边与背景图元槽位）。
     primitives.push(outlined(
         r,
         GRID_RADIUS,
-        Token::SURFACE,
+        Token::NONE,
         outer_border,
         1.0,
         0.0,
@@ -1040,8 +1041,8 @@ mod tests {
     #[test]
     fn virtual_grid_overlay_scrollbar_emits_only_on_overflow_and_supports_drag_and_paging() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
         use unbound_math::Vec2;
 
@@ -1062,10 +1063,12 @@ mod tests {
             ControlState::default(),
             &[],
         );
-        assert!(!short_out
-            .sub_hits
-            .iter()
-            .any(|h| h.node == thumb_node || h.node == track_node));
+        assert!(
+            !short_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == thumb_node || h.node == track_node)
+        );
         // 外框 1 + 2 单元格 = 3（0 滚动条图元，焦点框由声明式 FocusVisualSpec 承担）。
         assert_eq!(short_out.primitives.len(), 3);
 
@@ -1138,6 +1141,10 @@ mod tests {
         assert_eq!(out.sub_a11y[0].1.pos_in_set, Some(1));
         assert_eq!(out.sub_a11y[0].1.size_of_set, Some(12));
         assert_eq!(out.sub_a11y[1].1.label, "Beta");
-        assert!(!out.sub_a11y.iter().any(|(_, n)| n.label.starts_with("Grid Item")));
+        assert!(
+            !out.sub_a11y
+                .iter()
+                .any(|(_, n)| n.label.starts_with("Grid Item"))
+        );
     }
 }
