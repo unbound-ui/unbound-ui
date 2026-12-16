@@ -18,8 +18,13 @@ use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
 
 use super::i18n::{LocalizedText, SettingsStrings};
+use super::install_artifacts::{
+    installation_module_description, installation_module_title, installation_overview_description,
+    installation_overview_title,
+};
+use super::state::SettingsState;
 
-/// 七大内置设置模块枚举。
+/// 八大内置设置模块枚举（含条件内置模块 `Installation`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
     /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、圆角系统与四分类动画）。
@@ -36,17 +41,20 @@ pub enum BuiltinSettingsModule {
     Updates,
     /// 提示与行为（已记忆弹窗决策、主窗口关闭行为与 UI 调试工具策略）。
     PromptsAndBehavior,
+    /// 安装产物管理（条件内置模块：快捷方式、PATH 环境变量、文件关联与修复维护）。
+    Installation,
 }
 
 impl BuiltinSettingsModule {
-    /// 全部七大内置模块的权威默认注册顺序（Experience 4 项 + System 3 项，Updates 沉底）。
-    pub const ALL: [Self; 7] = [
+    /// 全部八大内置模块的权威默认注册顺序（Experience 4 项 + System 4 项，`Installation` 位于 `Updates` 之上）。
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Background,
         Self::Display,
         Self::Language,
         Self::Network,
         Self::PromptsAndBehavior,
+        Self::Installation,
         Self::Updates,
     ];
 
@@ -57,7 +65,9 @@ impl BuiltinSettingsModule {
             Self::Appearance | Self::Background | Self::Display | Self::Language => {
                 SettingsSidebarZone::Experience
             }
-            Self::Network | Self::PromptsAndBehavior | Self::Updates => SettingsSidebarZone::System,
+            Self::Network | Self::PromptsAndBehavior | Self::Installation | Self::Updates => {
+                SettingsSidebarZone::System
+            }
         }
     }
 
@@ -72,6 +82,7 @@ impl BuiltinSettingsModule {
             Self::Network => "network",
             Self::Updates => "updates",
             Self::PromptsAndBehavior => "prompts_and_behavior",
+            Self::Installation => "installation",
         }
     }
 
@@ -86,6 +97,7 @@ impl BuiltinSettingsModule {
             Self::Network => FluentIcon::Cloud,
             Self::Updates => FluentIcon::Sync,
             Self::PromptsAndBehavior => FluentIcon::Settings,
+            Self::Installation => FluentIcon::Package,
         }
     }
 
@@ -100,7 +112,14 @@ impl BuiltinSettingsModule {
             Self::Network => FluentColorIcon::Network,
             Self::Updates => FluentColorIcon::Updates,
             Self::PromptsAndBehavior => FluentColorIcon::Settings,
+            Self::Installation => FluentColorIcon::Apps,
         }
+    }
+
+    /// 判断该内置模块是否为条件内置模块（默认隐藏，仅在运行期激活后展示与参与搜索）。
+    #[must_use]
+    pub const fn is_conditional(self) -> bool {
+        matches!(self, Self::Installation)
     }
 
     /// 按字符串标识符匹配内置模块。
@@ -114,6 +133,7 @@ impl BuiltinSettingsModule {
             "network" => Some(Self::Network),
             "updates" => Some(Self::Updates),
             "prompts_and_behavior" => Some(Self::PromptsAndBehavior),
+            "installation" => Some(Self::Installation),
             _ => None,
         }
     }
@@ -358,6 +378,8 @@ pub struct SettingsModuleDescriptor {
     pub group_header: Option<LocalizedText>,
     /// 侧边栏布局位置（默认 [`SettingsModulePlacement::Primary`]）。
     pub placement: SettingsModulePlacement,
+    /// 是否为条件内置模块（默认隐藏，仅在对应运行期状态激活时展示与参与搜索）。
+    pub conditional: bool,
     /// 该模块下可供全局搜索索引的设置项清单（复合模块除内置聚合项外可附加自定义扩展项）。
     pub items: Vec<SettingsItemMeta>,
 }
@@ -372,9 +394,11 @@ impl SettingsModuleDescriptor {
         icon: impl Into<WidgetIcon>,
     ) -> Self {
         let id = id.into();
-        let kind = match &id {
-            SettingsModuleId::Builtin(builtin) => SettingsModuleKind::Builtin(*builtin),
-            SettingsModuleId::Custom(_) => SettingsModuleKind::Custom,
+        let (kind, conditional) = match &id {
+            SettingsModuleId::Builtin(builtin) => {
+                (SettingsModuleKind::Builtin(*builtin), builtin.is_conditional())
+            }
+            SettingsModuleId::Custom(_) => (SettingsModuleKind::Custom, false),
         };
         Self {
             id,
@@ -384,6 +408,7 @@ impl SettingsModuleDescriptor {
             icon: icon.into(),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional,
             items: Vec::new(),
         }
     }
@@ -403,6 +428,8 @@ impl SettingsModuleDescriptor {
                 unique_builtins.push(builtin);
             }
         }
+        let conditional = !unique_builtins.is_empty()
+            && unique_builtins.iter().all(|b| b.is_conditional());
         Self {
             id: id.into(),
             kind: SettingsModuleKind::Composite {
@@ -413,6 +440,7 @@ impl SettingsModuleDescriptor {
             icon: icon.into(),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional,
             items: Vec::new(),
         }
     }
@@ -435,6 +463,13 @@ impl SettingsModuleDescriptor {
     #[must_use]
     pub const fn with_placement(mut self, placement: SettingsModulePlacement) -> Self {
         self.placement = placement;
+        self
+    }
+
+    /// 链式设置模块是否为条件显示模块（未激活时默认隐藏）。
+    #[must_use]
+    pub const fn with_conditional(mut self, conditional: bool) -> Self {
+        self.conditional = conditional;
         self
     }
 
@@ -872,15 +907,98 @@ impl SettingsRegistry {
         self
     }
 
+    /// 判断指定模块描述符在给定运行期状态下是否可见（未激活的条件模块默认隐藏）。
+    #[must_use]
+    pub fn is_module_visible(
+        module: &SettingsModuleDescriptor,
+        state: Option<&SettingsState>,
+    ) -> bool {
+        if !module.conditional {
+            return true;
+        }
+        if module
+            .kind
+            .contains_builtin(BuiltinSettingsModule::Installation)
+        {
+            return state.is_some_and(|s| s.install_artifacts.is_available());
+        }
+        false
+    }
+
+    /// 判断指定模块标识在当前注册表与运行期状态下是否已注册且可见。
+    #[must_use]
+    pub fn is_module_id_visible(
+        &self,
+        id: &SettingsModuleId,
+        state: Option<&SettingsState>,
+    ) -> bool {
+        self.find_module(id)
+            .is_some_and(|module| Self::is_module_visible(module, state))
+    }
+
+    /// 返回当前可见的首个设置模块标识（按主导航区优先、其次固定底栏顺序）。
+    #[must_use]
+    pub fn first_visible_module_id(
+        &self,
+        state: Option<&SettingsState>,
+    ) -> Option<SettingsModuleId> {
+        let proj = self.project_sidebar_filtered(Locale::EnUs, state);
+        if let Some((_, first_main)) = proj.flatten_main_items().into_iter().next() {
+            return Some(first_main);
+        }
+        proj.footer_items
+            .into_iter()
+            .next()
+            .map(|item| item.module_id)
+    }
+
+    /// 若 `current` 在当前注册表与运行期状态下不可见（如未激活条件模块或已裁剪模块），自动回退至首个可见模块。
+    #[must_use]
+    pub fn resolve_visible_active_module(
+        &self,
+        current: &SettingsModuleId,
+        state: Option<&SettingsState>,
+    ) -> SettingsModuleId {
+        if self.is_module_id_visible(current, state) {
+            return current.clone();
+        }
+        self.first_visible_module_id(state)
+            .unwrap_or_else(|| current.clone())
+    }
+
     /// 纯函数侧栏投影器：按三段式分区与固定底栏生成带分组头与去孤儿分隔线的 [`SidebarProjection`]。
+    ///
+    /// 保持既有签名不变，默认过滤未激活的条件内置模块（例如未检测到安装产物时的 `Installation`）。
     #[must_use]
     pub fn project_sidebar(&self, locale: Locale) -> SidebarProjection {
+        self.project_sidebar_filtered(locale, None)
+    }
+
+    /// 按运行期 [`SettingsState`] 条件过滤的纯函数侧栏投影器。
+    #[must_use]
+    pub fn project_sidebar_for_state(
+        &self,
+        locale: Locale,
+        state: &SettingsState,
+    ) -> SidebarProjection {
+        self.project_sidebar_filtered(locale, Some(state))
+    }
+
+    /// 内部带条件状态过滤的侧栏投影核心实现。
+    fn project_sidebar_filtered(
+        &self,
+        locale: Locale,
+        state: Option<&SettingsState>,
+    ) -> SidebarProjection {
         let mut exp: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
         let mut app: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
         let mut sys: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
         let mut footer_items: Vec<SidebarFooterItem> = Vec::new();
 
         for (idx, module) in self.modules.iter().enumerate() {
+            if !Self::is_module_visible(module, state) {
+                continue;
+            }
             if self.footer_order.contains(&module.id)
                 && footer_items.len() < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
             {
@@ -931,15 +1049,31 @@ impl SettingsRegistry {
         }
     }
 
-    /// 按 ADR-0079 三段式默认顺序生成主滚动区的初始 [`ReorderLayoutOverlay`]（不含固定底栏项）。
+    /// 按 ADR-0079 三段式默认顺序生成主滚动区的初始 [`ReorderLayoutOverlay`]（不含固定底栏项与未激活条件模块）。
     #[must_use]
     pub fn default_sidebar_overlay(&self) -> ReorderLayoutOverlay {
+        self.default_sidebar_overlay_filtered(None)
+    }
+
+    /// 按运行期 [`SettingsState`] 过滤生成主滚动区的初始 [`ReorderLayoutOverlay`]。
+    #[must_use]
+    pub fn default_sidebar_overlay_for_state(&self, state: &SettingsState) -> ReorderLayoutOverlay {
+        self.default_sidebar_overlay_filtered(Some(state))
+    }
+
+    fn default_sidebar_overlay_filtered(
+        &self,
+        state: Option<&SettingsState>,
+    ) -> ReorderLayoutOverlay {
         let mut exp = Vec::new();
         let mut app = Vec::new();
         let mut sys = Vec::new();
         let mut footer_count = 0usize;
 
         for module in &self.modules {
+            if !Self::is_module_visible(module, state) {
+                continue;
+            }
             if self.footer_order.contains(&module.id)
                 && footer_count < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
             {
@@ -988,7 +1122,43 @@ impl SettingsRegistry {
         footer_overlay: Option<&LinearOrderOverlay>,
         fallback_group_title: &str,
     ) -> SidebarProjection {
-        let baseline = self.project_sidebar(locale);
+        self.project_sidebar_with_overlay_filtered(
+            locale,
+            None,
+            main_overlay,
+            footer_overlay,
+            fallback_group_title,
+        )
+    }
+
+    /// 结合运行期 [`SettingsState`] 与用户布局覆盖层的单源侧栏投影器。
+    #[must_use]
+    pub fn project_sidebar_with_overlay_for_state(
+        &self,
+        locale: Locale,
+        state: &SettingsState,
+        main_overlay: Option<&ReorderLayoutOverlay>,
+        footer_overlay: Option<&LinearOrderOverlay>,
+        fallback_group_title: &str,
+    ) -> SidebarProjection {
+        self.project_sidebar_with_overlay_filtered(
+            locale,
+            Some(state),
+            main_overlay,
+            footer_overlay,
+            fallback_group_title,
+        )
+    }
+
+    fn project_sidebar_with_overlay_filtered(
+        &self,
+        locale: Locale,
+        state: Option<&SettingsState>,
+        main_overlay: Option<&ReorderLayoutOverlay>,
+        footer_overlay: Option<&LinearOrderOverlay>,
+        fallback_group_title: &str,
+    ) -> SidebarProjection {
+        let baseline = self.project_sidebar_filtered(locale, state);
 
         let entries = if let Some(overlay) = main_overlay {
             let mut module_lookup: std::collections::HashMap<
@@ -1002,6 +1172,9 @@ impl SettingsRegistry {
             let mut footer_count = 0usize;
 
             for (idx, module) in self.modules.iter().enumerate() {
+                if !Self::is_module_visible(module, state) {
+                    continue;
+                }
                 if self.footer_order.contains(&module.id)
                     && footer_count < SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS
                 {
@@ -1272,6 +1445,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -1772,6 +1946,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2013,6 +2188,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2103,6 +2279,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2279,6 +2456,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2395,6 +2573,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2568,6 +2747,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             icon: WidgetIcon::fluent_color(module.color_icon()),
             group_header: None,
             placement: SettingsModulePlacement::Primary,
+            conditional: false,
             items: vec![
                 builtin_item(
                     module,
@@ -2717,6 +2897,45 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                     ],
                 ),
             ],
+        },
+        BuiltinSettingsModule::Installation => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: installation_module_title(),
+            description: installation_module_description(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: true,
+            items: vec![builtin_item(
+                module,
+                "installation.artifacts",
+                installation_overview_title(),
+                installation_overview_description(),
+                &[
+                    "installation",
+                    "installer",
+                    "install",
+                    "artifact",
+                    "artifacts",
+                    "shortcut",
+                    "shortcuts",
+                    "desktop",
+                    "start menu",
+                    "path",
+                    "file association",
+                    "associations",
+                    "repair",
+                    "安装",
+                    "安装产物",
+                    "快捷方式",
+                    "桌面快捷方式",
+                    "开始菜单",
+                    "环境变量",
+                    "文件关联",
+                    "修复",
+                ],
+            )],
         },
     }
 }

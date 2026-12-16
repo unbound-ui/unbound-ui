@@ -45,6 +45,21 @@ impl LocalizedText {
         Self::new(en).with(Locale::ZhCn, zh_cn)
     }
 
+    /// 从 BCP-47 语种标签键值对（例如 JSON 协议中的 `{ "en": "...", "zh-CN": "..." }`）构建 [`LocalizedText`]。
+    #[must_use]
+    pub fn from_tag_map<I, K, V>(entries: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: Into<String>,
+    {
+        let mut text = Self::default();
+        for (tag, value) in entries {
+            text = text.with_tag(tag, value);
+        }
+        text
+    }
+
     /// 为指定内置 [`Locale`] 附加或覆盖译文。
     #[must_use]
     pub fn with(mut self, locale: Locale, text: impl Into<String>) -> Self {
@@ -63,23 +78,23 @@ impl LocalizedText {
         let normalized = normalize_bcp47_tag(tag.as_ref());
         let value = text.into();
         match normalized.as_str() {
-            "en-us" => self.en = value,
-            "zh-cn" => {
+            "en" | "en-us" => self.en = value,
+            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" => {
                 self.translations.insert(Locale::ZhCn, value);
             }
-            "zh-tw" => {
+            "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" | "zh-hant-tw" => {
                 self.translations.insert(Locale::ZhTw, value);
             }
-            "ja-jp" => {
+            "ja" | "ja-jp" => {
                 self.translations.insert(Locale::JaJp, value);
             }
-            "ko-kr" => {
+            "ko" | "ko-kr" => {
                 self.translations.insert(Locale::KoKr, value);
             }
-            "de-de" => {
+            "de" | "de-de" => {
                 self.translations.insert(Locale::DeDe, value);
             }
-            "fr-fr" => {
+            "fr" | "fr-fr" => {
                 self.translations.insert(Locale::FrFr, value);
             }
             _ => {

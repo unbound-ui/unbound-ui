@@ -65,6 +65,10 @@ use super::event::{
     SettingsEvent, SettingsViewState,
 };
 use super::i18n::SettingsStrings;
+use super::install_artifacts::{
+    InstallArtifactCategory, InstallArtifactKind, InstallArtifactStatus, InstallArtifactsPhase,
+    InstallArtifactsStrings, InstallScope,
+};
 use super::module::{
     BuiltinSettingsModule, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
     SettingsRegistry, SidebarEntry, SidebarFooterItem,
@@ -167,6 +171,11 @@ const KIND_MIRROR_RULE_MODE_SELECT_ID: u16 = 0x00AE;
 const KIND_PROMPT_DECISION_CLEAR_ONE: u16 = 0x00B0;
 const KIND_PROMPT_DECISION_CLEAR_ALL: u16 = 0x00B1;
 const KIND_DEVTOOLS_OPEN: u16 = 0x00B2;
+const KIND_INSTALL_ARTIFACT_REFRESH: u16 = 0x00C0;
+const KIND_INSTALL_ARTIFACT_TOGGLE: u16 = 0x00C1;
+const KIND_INSTALL_ARTIFACT_REPAIR: u16 = 0x00C2;
+const KIND_INSTALL_ARTIFACT_APPLY_BATCH: u16 = 0x00C3;
+const KIND_INSTALL_ARTIFACT_DISCARD_PENDING: u16 = 0x00C4;
 
 /// 全局搜索输入框确定性节点键。
 pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1);
@@ -318,6 +327,27 @@ pub const SETTINGS_MIRROR_UNDO_REMOVE_KEY: u64 = encode_action_key(KIND_MIRROR_U
 pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
 /// UI 调试工具「打开 (F12)」按钮确定性键。
 pub const SETTINGS_DEVTOOLS_OPEN_KEY: u64 = encode_action_key(KIND_DEVTOOLS_OPEN, 0);
+/// 「安装」模块顶部「重新检查」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_REFRESH, 0);
+/// 「安装」模块 Windows `PerMachine` 批量提交「应用更改」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_APPLY_BATCH, 0);
+/// 「安装」模块 Windows `PerMachine` 暂存草稿「放弃更改」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_DISCARD_PENDING, 0);
+
+/// 生成指定安装产物行对应的开关切换动作键（按 `state.install_artifacts.artifacts` 下标稳定编码）。
+#[must_use]
+pub const fn settings_install_artifact_toggle_key(idx: usize) -> u64 {
+    encode_action_key(KIND_INSTALL_ARTIFACT_TOGGLE, idx as u32)
+}
+
+/// 生成指定安装产物行对应的「修复」按钮动作键（按 `state.install_artifacts.artifacts` 下标稳定编码）。
+#[must_use]
+pub const fn settings_install_artifact_repair_key(idx: usize) -> u64 {
+    encode_action_key(KIND_INSTALL_ARTIFACT_REPAIR, idx as u32)
+}
 
 /// 派生「已记忆弹窗决策」通用列表第 `row_idx` 行 `Select` 下拉选择框的确定性键。
 #[must_use]
@@ -1348,11 +1378,82 @@ impl SettingsActionDecoder {
         )
     }
 
+    /// 结合运行期 [`SettingsState`] 处理设置搜索框聚焦时的键盘导航事件。
+    #[must_use]
+    pub fn handle_key_event_for_state(
+        key: AppKey,
+        modifiers: Modifiers,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_for_state_with_max_results(
+            key,
+            modifiers,
+            state,
+            view_state,
+            registry,
+            ctx,
+            locale,
+            DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+        )
+    }
+
+    /// 结合运行期 [`SettingsState`] 并指定最大搜索联想条数处理设置搜索框键盘事件。
+    #[must_use]
+    #[expect(clippy::too_many_arguments)]
+    pub fn handle_key_event_for_state_with_max_results(
+        key: AppKey,
+        modifiers: Modifiers,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+        max_results: usize,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_internal(
+            key,
+            modifiers,
+            Some(state),
+            view_state,
+            registry,
+            ctx,
+            locale,
+            max_results,
+        )
+    }
+
     /// 指定最大搜索联想条数处理设置搜索框键盘事件（`ArrowDown` / `ArrowUp` / `Enter` / `Esc`）。
     #[must_use]
     pub fn handle_key_event_with_max_results(
         key: AppKey,
         modifiers: Modifiers,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+        max_results: usize,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_internal(
+            key,
+            modifiers,
+            None,
+            view_state,
+            registry,
+            ctx,
+            locale,
+            max_results,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn handle_key_event_internal(
+        key: AppKey,
+        modifiers: Modifiers,
+        state: Option<&SettingsState>,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
         ctx: &AppContext,
@@ -1403,12 +1504,22 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = SettingsSearchIndex::search(
-                    registry,
-                    &view_state.search_query,
-                    locale,
-                    max_results.max(1),
-                );
+                let hits = if let Some(s) = state {
+                    SettingsSearchIndex::search_for_state(
+                        registry,
+                        s,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                } else {
+                    SettingsSearchIndex::search(
+                        registry,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                };
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -1423,12 +1534,22 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = SettingsSearchIndex::search(
-                    registry,
-                    &view_state.search_query,
-                    locale,
-                    max_results.max(1),
-                );
+                let hits = if let Some(s) = state {
+                    SettingsSearchIndex::search_for_state(
+                        registry,
+                        s,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                } else {
+                    SettingsSearchIndex::search(
+                        registry,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                };
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -1443,12 +1564,22 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = SettingsSearchIndex::search(
-                    registry,
-                    &view_state.search_query,
-                    locale,
-                    max_results.max(1),
-                );
+                let hits = if let Some(s) = state {
+                    SettingsSearchIndex::search_for_state(
+                        registry,
+                        s,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                } else {
+                    SettingsSearchIndex::search(
+                        registry,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    )
+                };
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -2079,8 +2210,13 @@ impl SettingsActionDecoder {
             return Some(ev);
         }
         if !view_state.search_query.trim().is_empty() {
-            let hits =
-                SettingsSearchIndex::search(registry, &view_state.search_query, locale, usize::MAX);
+            let hits = SettingsSearchIndex::search_for_state(
+                registry,
+                state,
+                &view_state.search_query,
+                locale,
+                usize::MAX,
+            );
             if let Some(hit_idx) = (0..hits.len()).find(|&idx| {
                 input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, idx) == action_key
             }) {
@@ -2107,6 +2243,9 @@ impl SettingsActionDecoder {
         match kind {
             KIND_NAV_MODULE => {
                 let module = registry.modules().get(payload as usize)?;
+                if !SettingsRegistry::is_module_visible(module, Some(state)) {
+                    return None;
+                }
                 view_state.navigate_to(module.id.clone(), None);
                 view_state.highlighted_item_id = None;
                 Some(SettingsEvent::ModuleNavigated {
@@ -2115,8 +2254,9 @@ impl SettingsActionDecoder {
                 })
             }
             KIND_SEARCH_HIT => {
-                let hits = SettingsSearchIndex::search(
+                let hits = SettingsSearchIndex::search_for_state(
                     registry,
+                    state,
                     &view_state.search_query,
                     locale,
                     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS.max((payload as usize).saturating_add(1)),
@@ -2624,6 +2764,66 @@ impl SettingsActionDecoder {
                     Some(SettingsEvent::DevToolsOpenRequested)
                 }
             }
+            KIND_INSTALL_ARTIFACT_REFRESH => {
+                if !state.install_artifacts.is_available() || state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactRefresh)
+            }
+            KIND_INSTALL_ARTIFACT_TOGGLE => {
+                if !state.install_artifacts.is_available()
+                    || state.install_artifacts.is_read_only()
+                    || state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let artifact = state.install_artifacts.artifacts.get(payload as usize)?;
+                if !artifact.is_toggleable()
+                    || state.install_artifacts.is_artifact_busy(&artifact.id)
+                {
+                    return None;
+                }
+                let next_enabled = !state.install_artifacts.effective_toggle_checked(artifact);
+                Some(SettingsEvent::InstallArtifactSetEnabled {
+                    id: artifact.id.clone(),
+                    enabled: next_enabled,
+                })
+            }
+            KIND_INSTALL_ARTIFACT_REPAIR => {
+                if !state.install_artifacts.is_available()
+                    || state.install_artifacts.is_read_only()
+                    || state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let artifact = state.install_artifacts.artifacts.get(payload as usize)?;
+                if !artifact.can_repair()
+                    || state.install_artifacts.is_artifact_busy(&artifact.id)
+                {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactRepair {
+                    id: artifact.id.clone(),
+                })
+            }
+            KIND_INSTALL_ARTIFACT_APPLY_BATCH => {
+                if !state.install_artifacts.is_available()
+                    || state.install_artifacts.is_read_only()
+                    || state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let operations = state.install_artifacts.pending_operations_vec();
+                if operations.is_empty() {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactApplyBatch { operations })
+            }
+            KIND_INSTALL_ARTIFACT_DISCARD_PENDING => state
+                .install_artifacts
+                .has_pending_changes()
+                .then_some(SettingsEvent::InstallArtifactDiscardPending),
             KIND_RESET_MODULE => {
                 let module = *BuiltinSettingsModule::ALL.get(payload as usize)?;
                 Some(SettingsEvent::ResetRequested(Some(module)))
@@ -2805,8 +3005,9 @@ const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
         BuiltinSettingsModule::Display => 2,
         BuiltinSettingsModule::Language => 3,
         BuiltinSettingsModule::Network => 4,
-        BuiltinSettingsModule::Updates => 5,
-        BuiltinSettingsModule::PromptsAndBehavior => 6,
+        BuiltinSettingsModule::PromptsAndBehavior => 5,
+        BuiltinSettingsModule::Installation => 6,
+        BuiltinSettingsModule::Updates => 7,
     }
 }
 
@@ -2821,12 +3022,18 @@ pub fn render_settings_view(
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
     let strings = config.resolved_strings();
+    let resolved_active =
+        registry.resolve_visible_active_module(&view_state.active_module, Some(state));
+    if resolved_active != view_state.active_module {
+        view_state.navigate_to(resolved_active, None);
+    }
     if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
     if config.allow_sidebar_reorder || config.allow_mirror_rule_reorder {
-        let proj = registry.project_sidebar_with_overlay(
+        let proj = registry.project_sidebar_with_overlay_for_state(
             config.locale,
+            state,
             view_state.sidebar_reorder.cached_main_overlay.as_ref(),
             view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
             strings.sidebar_reorder_default_group_title,
@@ -2899,6 +3106,7 @@ pub fn render_settings_view(
                     sb,
                     key,
                     config,
+                    state,
                     view_state_ref,
                     registry,
                     &strings,
@@ -3321,10 +3529,12 @@ fn render_sidebar_footer_entries(
 }
 
 /// 渲染左侧模块导航栏、实时全局设置搜索框、轻量分组头、置底固定区与模块徽标。
+#[expect(clippy::too_many_arguments)]
 fn render_sidebar(
     root: &mut ViewBuilder<'_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
@@ -3344,8 +3554,9 @@ fn render_sidebar(
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
 
-    let projection = registry.project_sidebar_with_overlay(
+    let projection = registry.project_sidebar_with_overlay_for_state(
         config.locale,
+        state,
         view_state.sidebar_reorder.cached_main_overlay.as_ref(),
         view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
         strings.sidebar_reorder_default_group_title,
@@ -3374,8 +3585,9 @@ fn render_sidebar(
                     && config.search_result_mode == SettingsSearchResultMode::DropdownAndFullPage
                 {
                     Some(
-                        SettingsSearchIndex::search(
+                        SettingsSearchIndex::search_for_state(
                             registry,
+                            state,
                             &view_state.search_query,
                             config.locale,
                             usize::MAX,
@@ -3434,8 +3646,9 @@ fn render_sidebar(
                         );
 
                         if view_state.search_dropdown_open && has_query {
-                            let hits = SettingsSearchIndex::search(
+                            let hits = SettingsSearchIndex::search_for_state(
                                 registry,
+                                state,
                                 &view_state.search_query,
                                 config.locale,
                                 config.max_search_results.max(1),
@@ -3676,8 +3889,9 @@ fn render_content_pane(
 
     let active_page_id =
         settings_route_page_id(&view_state.active_module, &view_state.subpage_stack);
-    let projection = registry.project_sidebar_with_overlay(
+    let projection = registry.project_sidebar_with_overlay_for_state(
         config.locale,
+        state,
         view_state.sidebar_reorder.cached_main_overlay.as_ref(),
         view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
         config
@@ -3729,7 +3943,7 @@ fn render_content_pane(
 
             if full_page_search_active {
                 render_full_page_search_results(
-                    pane, root_key, page_pad_x, config, view_state, registry, strings,
+                    pane, root_key, page_pad_x, config, state, view_state, registry, strings,
                 );
                 return;
             }
@@ -3889,6 +4103,7 @@ fn render_content_pane(
                                                                         builtin_module_section_title(
                                                                             builtin,
                                                                             strings,
+                                                                            config.locale,
                                                                         ),
                                                                         typography::font_size::BODY_STRONG,
                                                                         typography::weight::SEMIBOLD,
@@ -4055,17 +4270,20 @@ fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
 
 /// 渲染全页搜索结果列表视图（`SettingsSearchResultMode::DropdownAndFullPage`），
 /// 显式声明 ADR-0062 `ScrollPersistence::Persist`，点击卡片直接跳转并清空/收起搜索态。
+#[expect(clippy::too_many_arguments)]
 fn render_full_page_search_results(
     trans: &mut ViewBuilder<'_>,
     root_key: u64,
     page_pad_x: f32,
     config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
 ) {
-    let hits = SettingsSearchIndex::search(
+    let hits = SettingsSearchIndex::search_for_state(
         registry,
+        state,
         &view_state.search_query,
         config.locale,
         usize::MAX,
@@ -4282,6 +4500,7 @@ impl UiWidget for SettingsSearchDropdownWidget {
 fn builtin_module_section_title(
     builtin: BuiltinSettingsModule,
     strings: &SettingsStrings,
+    locale: Locale,
 ) -> &'static str {
     match builtin {
         BuiltinSettingsModule::Appearance => strings.appearance_title,
@@ -4291,6 +4510,9 @@ fn builtin_module_section_title(
         BuiltinSettingsModule::Network => strings.network_title,
         BuiltinSettingsModule::Updates => strings.updates_title,
         BuiltinSettingsModule::PromptsAndBehavior => strings.prompts_behavior_title,
+        BuiltinSettingsModule::Installation => {
+            InstallArtifactsStrings::for_locale(locale).module_title
+        }
     }
 }
 
@@ -4524,6 +4746,9 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             render_prompts_and_behavior_module(
                 col, root_key, config, state, view_state, registry, &strings, hooks,
             );
+        }
+        BuiltinSettingsModule::Installation => {
+            render_installation_module(col, root_key, config, state, view_state, &strings, hooks);
         }
     }
 }
@@ -9178,6 +9403,367 @@ fn render_prompts_and_behavior_module(
     hooks.render_slot(
         col,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::PromptsAndBehavior),
+    );
+}
+
+/// 渲染「安装」条件内置模块（快捷方式、PATH 环境变量、文件关联与修复维护）。
+///
+/// 严格遵循 ADR-0078 图标色彩红线：页面内部卡片、横幅与操作按钮全部使用单色 [`FluentIcon`]，
+/// 禁止在内容区内使用多色图标。
+#[expect(clippy::too_many_arguments)]
+fn render_installation_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let mod_key = mix_key(root_key, 0x1a57_a110);
+    let i18n = InstallArtifactsStrings::for_locale(config.locale);
+    let inst = &state.install_artifacts;
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let is_busy = inst.phase.is_busy();
+
+    // 1. 顶部作用域与重新检查概览卡片。
+    let scope_title = match inst.scope {
+        InstallScope::PerUser => i18n.scope_per_user,
+        InstallScope::PerMachine => i18n.scope_per_machine,
+    };
+    let scope_subtitle = match &inst.phase {
+        InstallArtifactsPhase::Refreshing => i18n.phase_refreshing,
+        InstallArtifactsPhase::Applying => i18n.phase_applying,
+        _ => match inst.scope {
+            InstallScope::PerUser => i18n.scope_per_user_subtitle,
+            InstallScope::PerMachine if inst.is_read_only() => {
+                i18n.scope_per_machine_readonly_subtitle
+            }
+            InstallScope::PerMachine => i18n.scope_per_machine_subtitle,
+        },
+    };
+
+    col.settings_card_stack(mix_key(mod_key, 0x01), |stack| {
+        stack.card_highlighted(
+            mix_key(mod_key, 0x02),
+            SettingsIconSlot::fluent(FluentIcon::Package),
+            scope_title,
+            scope_subtitle,
+            hl("installation.artifacts"),
+            |right, _| {
+                let recheck_btn = ButtonDesc::label(i18n.btn_recheck)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ButtonSize::Sm)
+                    .shell_icon(FluentIcon::Refresh);
+                right.unscoped(|ui| {
+                    if is_busy {
+                        ui.add(
+                            SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
+                            DisabledAwareWidget {
+                                inner: recheck_btn,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        ui.button_action(
+                            SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
+                            recheck_btn,
+                            SettingsEvent::InstallArtifactRefresh,
+                        );
+                    }
+                });
+            },
+        );
+    });
+
+    // 2. 作用域模式横幅与暂存批量提交栏。
+    if inst.uses_staged_batch_mode() {
+        col.alert(
+            mix_key(mod_key, 0x10),
+            AlertDesc::new(
+                Rect::ZERO,
+                Severity::Info,
+                i18n.per_machine_elevation_banner,
+            )
+            .copyable(false),
+        );
+
+        if matches!(inst.phase, InstallArtifactsPhase::ElevationCancelled) {
+            let cancel_text = inst
+                .last_message
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(i18n.elevation_cancelled_banner);
+            col.alert(
+                mix_key(mod_key, 0x11),
+                AlertDesc::new(Rect::ZERO, Severity::Warning, cancel_text).copyable(false),
+            );
+        }
+
+        if inst.has_pending_changes() {
+            let mut batch_bar = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+                .gap(12.0)
+                .align(Align::Center)
+                .radius(CornerRole::Card.base_radius())
+                .fill_token(u32::from(Token::CARD_BG.raw()))
+                .border(u32::from(Token::PRIMARY.raw()), 1.0);
+            batch_bar.flex_shrink = 0.0;
+            let pending_ops = inst.pending_operations_vec();
+            let summary_text = format!(
+                "{} {}",
+                i18n.pending_changes_summary_prefix,
+                inst.pending_count()
+            );
+            col.container(mix_key(mod_key, 0x12), batch_bar, |bar| {
+                bar.shell_icon(
+                    mix_key(mod_key, 0x13),
+                    ShellIconDesc::new(FluentIcon::Shield).size(18.0),
+                );
+                bar.col_grow(mix_key(mod_key, 0x14), 2.0, |msg| {
+                    msg.text_primary(
+                        mix_key(mod_key, 0x15),
+                        summary_text,
+                        typography::font_size::BODY,
+                        typography::weight::SEMIBOLD,
+                    );
+                });
+                bar.unscoped(|ui| {
+                    let apply_btn = ButtonDesc::label(i18n.btn_apply_changes)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm)
+                        .shell_icon(FluentIcon::Shield);
+                    let discard_btn = ButtonDesc::label(i18n.btn_discard_changes)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Sm);
+                    if is_busy {
+                        ui.add(
+                            SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+                            DisabledAwareWidget {
+                                inner: apply_btn,
+                                disabled: true,
+                            },
+                        );
+                        ui.add(
+                            SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
+                            DisabledAwareWidget {
+                                inner: discard_btn,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        ui.button_action(
+                            SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+                            apply_btn,
+                            SettingsEvent::InstallArtifactApplyBatch {
+                                operations: pending_ops,
+                            },
+                        );
+                        ui.button_action(
+                            SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
+                            discard_btn,
+                            SettingsEvent::InstallArtifactDiscardPending,
+                        );
+                    }
+                });
+            });
+        }
+    } else if inst.is_read_only() {
+        col.alert(
+            mix_key(mod_key, 0x16),
+            AlertDesc::new(Rect::ZERO, Severity::Warning, i18n.linux_readonly_banner)
+                .copyable(false),
+        );
+        col.alert(
+            mix_key(mod_key, 0x17),
+            AlertDesc::new(
+                Rect::ZERO,
+                Severity::Info,
+                format!(
+                    "{}: {}",
+                    i18n.linux_readonly_command_label,
+                    inst.effective_readonly_command_hint()
+                ),
+            )
+            .copyable(true),
+        );
+    }
+
+    if let InstallArtifactsPhase::Failed(err_msg) = &inst.phase {
+        col.alert(
+            mix_key(mod_key, 0x18),
+            AlertDesc::new(Rect::ZERO, Severity::Error, err_msg.clone()).copyable(false),
+        );
+    }
+
+    // 3. 按分类渲染全部安装产物卡片（含已知内置 7 语种与未来未知扩展产物）。
+    for (cat_idx, category) in InstallArtifactCategory::ALL.into_iter().enumerate() {
+        let cat_artifacts: Vec<(usize, &super::install_artifacts::InstallArtifactDescriptor)> = inst
+            .artifacts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.category == category)
+            .collect();
+        if cat_artifacts.is_empty() {
+            continue;
+        }
+        let section_title = match category {
+            InstallArtifactCategory::Shortcuts => i18n.category_shortcuts,
+            InstallArtifactCategory::SystemIntegration => i18n.category_system_integration,
+            InstallArtifactCategory::Maintenance => i18n.category_maintenance,
+        };
+        let category_icon = match category {
+            InstallArtifactCategory::Shortcuts => FluentIcon::Link,
+            InstallArtifactCategory::SystemIntegration => FluentIcon::Terminal,
+            InstallArtifactCategory::Maintenance => FluentIcon::Settings,
+        };
+        col.settings_section(
+            mix_key(mod_key, 0x20 + cat_idx as u64),
+            section_title,
+            |section| {
+                for (artifact_idx, artifact) in cat_artifacts {
+                    let item_hl_id = format!("installation.artifact.{}", artifact.id);
+                    let row_key = mix_key(mod_key, 0x1000 + artifact_idx as u64);
+                    let label = artifact.resolved_label(config.locale);
+                    let base_desc = artifact.resolved_description(config.locale);
+                    let effective_desc = if let Some(err) = inst.artifact_errors.get(&artifact.id) {
+                        if base_desc.is_empty() {
+                            err.clone()
+                        } else {
+                            format!("{base_desc} — {err}")
+                        }
+                    } else {
+                        base_desc.to_owned()
+                    };
+                    let artifact_busy = inst.is_artifact_busy(&artifact.id);
+                    let artifact_pending = inst.pending_operations.contains_key(&artifact.id);
+                    let checked = inst.effective_toggle_checked(artifact);
+                    let (status_text, status_variant) = match artifact.state {
+                        InstallArtifactStatus::Present => {
+                            (i18n.status_present, BadgeVariant::Success)
+                        }
+                        InstallArtifactStatus::Missing => {
+                            (i18n.status_missing, BadgeVariant::Neutral)
+                        }
+                        InstallArtifactStatus::Drifted => {
+                            (i18n.status_drifted, BadgeVariant::Warning)
+                        }
+                        InstallArtifactStatus::Unavailable => {
+                            (i18n.status_unavailable, BadgeVariant::Neutral)
+                        }
+                    };
+
+                    section.card_highlighted(
+                        row_key,
+                        SettingsIconSlot::fluent(category_icon),
+                        label,
+                        effective_desc,
+                        hl(&item_hl_id),
+                        |right, _| {
+                            right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
+                                if artifact_busy {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x2),
+                                        BadgeDesc::new(Rect::ZERO, i18n.badge_applying)
+                                            .variant(BadgeVariant::Primary),
+                                    );
+                                } else if artifact_pending {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x3),
+                                        BadgeDesc::new(Rect::ZERO, i18n.badge_pending)
+                                            .variant(BadgeVariant::Warning),
+                                    );
+                                } else {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x4),
+                                        BadgeDesc::new(Rect::ZERO, status_text)
+                                            .variant(status_variant),
+                                    );
+                                }
+
+                                if artifact.mandatory {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x5),
+                                        BadgeDesc::new(Rect::ZERO, i18n.badge_required)
+                                            .variant(BadgeVariant::Neutral),
+                                    );
+                                }
+
+                                if artifact.can_repair() && !inst.is_read_only() {
+                                    let repair_key = settings_install_artifact_repair_key(artifact_idx);
+                                    let repair_btn = ButtonDesc::label(i18n.btn_repair)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Refresh);
+                                    ctrls.unscoped(|ui| {
+                                        if is_busy || artifact_busy {
+                                            ui.add(
+                                                repair_key,
+                                                DisabledAwareWidget {
+                                                    inner: repair_btn,
+                                                    disabled: true,
+                                                },
+                                            );
+                                        } else {
+                                            ui.button_action(
+                                                repair_key,
+                                                repair_btn,
+                                                SettingsEvent::InstallArtifactRepair {
+                                                    id: artifact.id.clone(),
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+
+                                if matches!(artifact.kind, InstallArtifactKind::Toggle) {
+                                    let toggle_key =
+                                        settings_install_artifact_toggle_key(artifact_idx);
+                                    let switch_desc = SwitchDesc::labeled("", checked)
+                                        .with_state_labels(strings.toggle_on, strings.toggle_off);
+                                    let switch_disabled = inst.is_read_only()
+                                        || !artifact.is_toggleable()
+                                        || is_busy
+                                        || artifact_busy;
+                                    ctrls.unscoped(|ui| {
+                                        if switch_disabled {
+                                            ui.add(
+                                                toggle_key,
+                                                DisabledAwareWidget {
+                                                    inner: switch_desc,
+                                                    disabled: true,
+                                                },
+                                            );
+                                        } else {
+                                            ui.bind_action(
+                                                toggle_key,
+                                                SettingsEvent::InstallArtifactSetEnabled {
+                                                    id: artifact.id.clone(),
+                                                    enabled: !checked,
+                                                },
+                                            );
+                                            ui.switch(toggle_key, switch_desc);
+                                        }
+                                    });
+                                }
+                            });
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    // 4. 宿主扩展插槽。
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Installation),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Installation),
     );
 }
 

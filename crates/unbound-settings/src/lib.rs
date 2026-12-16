@@ -7,6 +7,7 @@
 
 pub mod event;
 pub mod i18n;
+pub mod install_artifacts;
 pub mod module;
 pub mod release_notes;
 pub mod reorder;
@@ -27,6 +28,14 @@ pub use event::{
     apply_settings_to_context,
 };
 pub use i18n::{LocalizedText, SettingsStrings};
+pub use install_artifacts::{
+    BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS,
+    BUILTIN_ARTIFACT_KEY_PATH_ENTRY, BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT,
+    DEFAULT_LINUX_READONLY_COMMAND_HINT, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
+    InstallArtifactAction, InstallArtifactCategory, InstallArtifactDescriptor,
+    InstallArtifactKind, InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsPhase,
+    InstallArtifactsState, InstallArtifactsStrings, InstallScope, resolve_builtin_artifact_i18n,
+};
 pub use module::{
     BuiltinSettingsModule, LocaleOption, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SettingsItemMeta,
     SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
@@ -86,7 +95,8 @@ pub use view::{
     OUTLINE_OUTSET_GAP_PRESETS, OUTLINE_PRIMARY_WIDTH_PRESETS, SETTINGS_ACCENT_COLOR_PICKER_KEY,
     SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_BG_PICTURE_PICKER_KEY,
     SETTINGS_BG_SLIDESHOW_PICKER_KEY, SETTINGS_BG_VIDEO_PICKER_KEY, SETTINGS_BREADCRUMB_HEADER_KEY,
-    SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_ANIMATIONS_KEY,
+    SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+    SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY, SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY, SETTINGS_EXPANDER_ANIMATIONS_KEY,
     SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
     SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
     SETTINGS_MIRROR_RULES_LIST_KEY, SETTINGS_MIRROR_UNDO_REMOVE_KEY, SETTINGS_PAGE_TRANSITION_KEY,
@@ -120,5 +130,6 @@ pub use view::{
     settings_mirror_rule_mode_select_key, settings_mirror_rule_mode_select_key_for_id,
     settings_mirror_rule_name_input_key, settings_mirror_rule_target_input_key,
     settings_motion_category_speed_key, settings_motion_category_toggle_key,
+    settings_install_artifact_repair_key, settings_install_artifact_toggle_key,
     settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
 };

@@ -13,10 +13,12 @@ use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 
 use super::i18n::LocalizedText;
+use super::install_artifacts::InstallArtifactDescriptor;
 use super::module::{
     BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsModuleKind,
     SettingsRegistry, builtin_module_descriptor,
 };
+use super::state::SettingsState;
 
 /// 标题字段权重（当前界面语种）。
 const WEIGHT_TITLE_PRIMARY: u32 = 120;
@@ -93,12 +95,58 @@ impl SettingsSearchIndex {
         Self::search_with_config(registry, query, locale, max_results, SearchConfig::new())
     }
 
-    /// 使用指定 [`SearchConfig`] 在 `registry` 中检索与 `query` 匹配的设置项。
+    /// 使用指定 [`SearchConfig`] 在 `registry` 中检索与 `query` 匹配的设置项（默认隐藏未激活的条件模块）。
     ///
     /// 当 `config.pinyin` 为 `None` 时，每次检索实时读取全局拼音配置，不残留旧双拼方案缓存。
     #[must_use]
     pub fn search_with_config(
         registry: &SettingsRegistry,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        config: SearchConfig,
+    ) -> Vec<SettingsSearchHit> {
+        Self::search_internal(registry, None, query, locale, max_results, config)
+    }
+
+    /// 结合运行期 [`SettingsState`] 在 `registry` 中检索与 `query` 匹配的设置项。
+    ///
+    /// 当 `state.install_artifacts.is_available()` 为 `true` 时，条件内置模块「安装」及其动态产物列表
+    /// （含已知内置 7 语种文案与未知扩展产物的协议多语种文案）自动纳入跨语种全局搜索；不可用时完全过滤。
+    #[must_use]
+    pub fn search_for_state(
+        registry: &SettingsRegistry,
+        state: &SettingsState,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+    ) -> Vec<SettingsSearchHit> {
+        Self::search_for_state_with_config(
+            registry,
+            state,
+            query,
+            locale,
+            max_results,
+            SearchConfig::new(),
+        )
+    }
+
+    /// 结合运行期 [`SettingsState`] 与指定 [`SearchConfig`] 在 `registry` 中检索设置项。
+    #[must_use]
+    pub fn search_for_state_with_config(
+        registry: &SettingsRegistry,
+        state: &SettingsState,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        config: SearchConfig,
+    ) -> Vec<SettingsSearchHit> {
+        Self::search_internal(registry, Some(state), query, locale, max_results, config)
+    }
+
+    fn search_internal(
+        registry: &SettingsRegistry,
+        state: Option<&SettingsState>,
         query: &str,
         locale: Locale,
         max_results: usize,
@@ -127,6 +175,9 @@ impl SettingsSearchIndex {
         let mut scored: Vec<(usize, usize, SettingsSearchHit)> = Vec::new();
 
         for (module_idx, module) in registry.modules().iter().enumerate() {
+            if !SettingsRegistry::is_module_visible(module, state) {
+                continue;
+            }
             let mod_title_primary = module.title_for(locale);
             let mut next_item_idx = 0usize;
 
@@ -138,6 +189,11 @@ impl SettingsSearchIndex {
                     .map(|item| item.item_id.as_str())
                     .collect();
                 for &builtin in builtins {
+                    if builtin == BuiltinSettingsModule::Installation
+                        && !state.is_some_and(|s| s.install_artifacts.is_available())
+                    {
+                        continue;
+                    }
                     let builtin_desc = builtin_module_descriptor(builtin);
                     for item in &builtin_desc.items {
                         if explicit_ids.contains(item.item_id.as_str()) {
@@ -222,6 +278,39 @@ impl SettingsSearchIndex {
                     }
                 }
             }
+
+            // 「安装」条件内置模块激活时，动态将全部安装产物描述符（含未来未知扩展产物）纳入跨语种全局搜索。
+            if module
+                .kind
+                .contains_builtin(BuiltinSettingsModule::Installation)
+                && let Some(active_state) = state
+                && active_state.install_artifacts.is_available()
+            {
+                let extra_mod_title = matches!(module.kind, SettingsModuleKind::Composite { .. })
+                    .then(|| builtin_module_descriptor(BuiltinSettingsModule::Installation).title);
+                for artifact in &active_state.install_artifacts.artifacts {
+                    let item_idx = next_item_idx;
+                    next_item_idx += 1;
+                    let meta = install_artifact_to_item_meta(artifact, module.id.clone());
+                    if let Some(score) =
+                        score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
+                    {
+                        scored.push((
+                            module_idx,
+                            item_idx,
+                            SettingsSearchHit {
+                                module_id: meta.module_id,
+                                subpage_id: meta.subpage_id,
+                                item_id: meta.item_id,
+                                title: artifact.resolved_label(locale).to_owned(),
+                                description: artifact.resolved_description(locale).to_owned(),
+                                module_title: mod_title_primary.to_owned(),
+                                score,
+                            },
+                        ));
+                    }
+                }
+            }
         }
 
         scored.sort_by(|a, b| {
@@ -232,6 +321,39 @@ impl SettingsSearchIndex {
         });
         scored.truncate(max_results);
         scored.into_iter().map(|(_, _, hit)| hit).collect()
+    }
+}
+
+/// 将运行期探测到的 [`InstallArtifactDescriptor`] 投影为可搜索的 [`SettingsItemMeta`]。
+///
+/// 已知内置产物优先复用 7 语种原生文案，未来未知扩展产物直接索引协议下发的多语种 `LocalizedText`
+/// 及 `id`，确保任意界面语种下均可跨语种检索。
+fn install_artifact_to_item_meta(
+    artifact: &InstallArtifactDescriptor,
+    module_id: SettingsModuleId,
+) -> SettingsItemMeta {
+    let mut keywords = Vec::new();
+    keywords.push(artifact.id.clone());
+    if let Some(key) = &artifact.builtin_i18n_key {
+        keywords.push(key.clone());
+    }
+    for text in artifact.label.all_texts() {
+        if !text.is_empty() {
+            keywords.push(text.to_owned());
+        }
+    }
+    for text in artifact.description.all_texts() {
+        if !text.is_empty() {
+            keywords.push(text.to_owned());
+        }
+    }
+    SettingsItemMeta {
+        item_id: format!("installation.artifact.{}", artifact.id),
+        module_id,
+        subpage_id: None,
+        title: artifact.effective_localized_label(),
+        description: artifact.effective_localized_description(),
+        keywords,
     }
 }
 
