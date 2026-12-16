@@ -244,10 +244,10 @@ pub struct DummyTexture {
     pub view: vk::ImageView,
 }
 
-/// 爆炸视图按需懒编译的 3D 渲染管线集合（关闭爆炸视图时永不编译）。
 /// 透明预乘 Resolve 路径的 `R8_UNORM` 字形权重 MRT 附件格式（ADR-0128）。
 pub(crate) const GLYPH_WEIGHT_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
+/// 爆炸视图按需懒编译的 3D 渲染管线集合（关闭爆炸视图时永不编译）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExplodedPipelineSet {
     /// 3D 透视 Uber 图形管线（`depth_test = false, depth_write = false`，复用 `graphics_layout`）。
@@ -2197,10 +2197,6 @@ impl Pipelines {
     }
 }
 
-/// 构建爆炸视图真 3D 透视 `exploded_uber` 图形管线。
-///
-/// 关键配置：关闭硬件深度测试与写入（`depth_test_enable = false, depth_write_enable = false`），
-/// 由 64 位距离+层内序 GPU 基数排序保证 360° 正反视角严格 Painter's Order 混合。
 /// 构造字形权重 MRT 附件（location = 1，`R8_UNORM`）的标准混合状态：
 /// `dst_w = src_w + dst_w * (1 - src_a)`，仅写入 R 通道。
 fn glyph_weight_blend_state() -> vk::PipelineColorBlendAttachmentState {
@@ -2229,6 +2225,10 @@ fn glyph_weight_erase_blend_state() -> vk::PipelineColorBlendAttachmentState {
         .color_write_mask(vk::ColorComponentFlags::R)
 }
 
+/// 构建爆炸视图真 3D 透视 `exploded_uber` 图形管线。
+///
+/// 关键配置：关闭硬件深度测试与写入（`depth_test_enable = false, depth_write_enable = false`），
+/// 由 64 位距离+层内序 GPU 基数排序保证 360° 正反视角严格 Painter's Order 混合。
 unsafe fn build_exploded_graphics_pipeline(
     device: &ash::Device,
     cache: vk::PipelineCache,

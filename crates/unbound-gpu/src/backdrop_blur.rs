@@ -928,7 +928,10 @@ impl BackdropBlurPipeline {
     }
 
     /// 在每帧录制开始时重置描述符集游标、按需启用离屏中转颜色缓冲，并追踪连续空闲帧以延迟回收闲置显存。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Frame setup requires GPU handle, external target metadata, backdrop/scratch/glyph-weight toggles, and frame retirement parameters"
+    )]
     pub(crate) fn begin_frame(
         &mut self,
         gpu: &Gpu,
