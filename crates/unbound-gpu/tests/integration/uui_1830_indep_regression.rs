@@ -678,11 +678,11 @@ fn glyph_alpha_curve_invariants_and_resolve_shader_registry() {
         "srgb_premul_resolve_frag must embed valid SPIR-V words"
     );
 
-    // 2. 验证深色 pow(c, 1.05) 与浅色 c + 0.85 * c * (1 - c) 数学端点、单调性与有界不变量。
+    // 2. 验证深色 pow(c, 1.05) 与浅色 c + 0.55 * c * (1 - c) 数学端点、单调性与有界不变量。
     let eval_dark = |c: f32| c.clamp(0.0, 1.0).powf(1.05);
     let eval_light = |c: f32| {
         let clamped = c.clamp(0.0, 1.0);
-        clamped + 0.85 * clamped * (1.0 - clamped)
+        clamped + 0.55 * clamped * (1.0 - clamped)
     };
     assert_eq!(eval_dark(0.0), 0.0);
     assert_eq!(eval_dark(1.0), 1.0);

@@ -6,7 +6,7 @@
 use ash::vk;
 
 use crate::bc7_atlas::Bc7AtlasManager;
-use crate::data::{BackdropCompositePush, BlurPush, PassLayer};
+use crate::data::{BackdropCompositePush, BlurPush, PassLayer, SrgbPremulResolvePush};
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError};
 use crate::external_texture::ExternalTextureManager;
@@ -423,7 +423,52 @@ struct PendingTextureBlur {
     dst_newly_created: bool,
 }
 
-/// 外接无 `SAMPLED` 用途交换链图像需要渲染背板模糊时使用的离屏中转颜色附件。
+/// 透明预乘 Resolve 路径的 `R8_UNORM` 字形权重 MRT 辅助附件（仅 `needs_srgb_premul_resolve` 时分配）。
+struct GlyphWeightAttachment {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    layout: vk::ImageLayout,
+    allocation_bytes: u64,
+}
+
+impl GlyphWeightAttachment {
+    fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, GpuError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        // SAFETY: 创建同尺寸 `R8_UNORM` 颜色/采样图像，仅在透明预乘 Resolve 路径使用。
+        let (image, memory, view, allocation_bytes) = unsafe {
+            RenderTarget::create_image_sized(
+                gpu,
+                w,
+                h,
+                crate::pipeline::GLYPH_WEIGHT_FORMAT,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                false,
+            )?
+        };
+        Ok(Self {
+            image,
+            memory,
+            view,
+            layout: vk::ImageLayout::UNDEFINED,
+            allocation_bytes,
+        })
+    }
+
+    /// # Safety
+    /// 必须确保图像不再被任何在飞命令缓冲区引用。
+    unsafe fn destroy(self, gpu: &Gpu) {
+        // SAFETY: 调用方保证已无在飞命令缓冲区引用该字形权重附件。
+        unsafe {
+            gpu.device.destroy_image_view(self.view, None);
+            gpu.device.destroy_image(self.image, None);
+            gpu.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// 外接无 `SAMPLED` 用途交换链图像需要渲染背板模糊或透明预乘 Resolve 时使用的离屏中转颜色附件。
 struct BackdropScratch {
     format: vk::Format,
     width: u32,
@@ -434,13 +479,21 @@ struct BackdropScratch {
     layout: vk::ImageLayout,
     /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
+    /// 仅在透明预乘 Resolve 路径按需分配的 `R8_UNORM` 字形权重辅助附件。
+    glyph_weight: Option<GlyphWeightAttachment>,
 }
 
 impl BackdropScratch {
-    fn new(gpu: &Gpu, format: vk::Format, width: u32, height: u32) -> Result<Self, GpuError> {
+    fn new(
+        gpu: &Gpu,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        with_glyph_weight: bool,
+    ) -> Result<Self, GpuError> {
         let w = width.max(1);
         let h = height.max(1);
-        // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊时使用。
+        // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊或 Resolve 时使用。
         let (image, memory, view, allocation_bytes) = unsafe {
             RenderTarget::create_image_sized(
                 gpu,
@@ -453,6 +506,22 @@ impl BackdropScratch {
                 false,
             )?
         };
+        let glyph_weight = if with_glyph_weight {
+            match GlyphWeightAttachment::new(gpu, w, h) {
+                Ok(gw) => Some(gw),
+                Err(err) => {
+                    // SAFETY: 刚分配尚未提交至任何命令缓冲区，失败时立即清理颜色附件避免泄漏。
+                    unsafe {
+                        gpu.device.destroy_image_view(view, None);
+                        gpu.device.destroy_image(image, None);
+                        gpu.device.free_memory(memory, None);
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             format,
             width: w,
@@ -462,7 +531,16 @@ impl BackdropScratch {
             view,
             layout: vk::ImageLayout::UNDEFINED,
             allocation_bytes,
+            glyph_weight,
         })
+    }
+
+    const fn total_allocation_bytes(&self) -> u64 {
+        let gw = match &self.glyph_weight {
+            Some(g) => g.allocation_bytes,
+            None => 0,
+        };
+        self.allocation_bytes.saturating_add(gw)
     }
 
     /// # Safety
@@ -470,6 +548,9 @@ impl BackdropScratch {
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该中转附件。
         unsafe {
+            if let Some(gw) = self.glyph_weight {
+                gw.destroy(gpu);
+            }
             gpu.device.destroy_image_view(self.view, None);
             gpu.device.destroy_image(self.image, None);
             gpu.device.free_memory(self.memory, None);
@@ -675,6 +756,8 @@ pub(crate) struct BackdropBlurPipeline {
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
     /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
+    /// 本帧是否启用 `R8_UNORM` 字形权重 MRT 附件（仅透明预乘 Resolve 路径为真）。
+    using_glyph_weight: bool,
     /// 触发模糊池与中转附件自动延迟回收所需的连续空闲帧数阈值（`0` 表示禁用自动回收）。
     idle_reclaim_frames: u32,
     /// `BlurTargets` 连续未使用的帧数计数。
@@ -691,6 +774,7 @@ impl core::fmt::Debug for BackdropBlurPipeline {
             .field("pool_creations", &self.blur.creation_count())
             .field("pending_texture_blurs", &self.pending_texture_blurs.len())
             .field("using_backdrop_scratch", &self.using_backdrop_scratch)
+            .field("using_glyph_weight", &self.using_glyph_weight)
             .field("idle_reclaim_frames", &self.idle_reclaim_frames)
             .field("blur_idle_frames", &self.blur_idle_frames)
             .field("scratch_idle_frames", &self.scratch_idle_frames)
@@ -719,6 +803,7 @@ impl BackdropBlurPipeline {
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
             using_backdrop_scratch: false,
+            using_glyph_weight: false,
             idle_reclaim_frames: DEFAULT_BLUR_IDLE_RECLAIM_FRAMES,
             blur_idle_frames: 0,
             scratch_idle_frames: 0,
@@ -788,11 +873,10 @@ impl BackdropBlurPipeline {
         let scratch_active = self
             .backdrop_scratch
             .as_ref()
-            .map_or(0, |s| s.allocation_bytes);
-        let scratch_deferred = self
-            .deferred_scratch_destroys
-            .iter()
-            .fold(0u64, |acc, s| acc.saturating_add(s.allocation_bytes));
+            .map_or(0, BackdropScratch::total_allocation_bytes);
+        let scratch_deferred = self.deferred_scratch_destroys.iter().fold(0u64, |acc, s| {
+            acc.saturating_add(s.total_allocation_bytes())
+        });
         pool_active
             .saturating_add(pool_deferred)
             .saturating_add(scratch_active)
@@ -825,7 +909,7 @@ impl BackdropBlurPipeline {
             width: s.width,
             height: s.height,
             format: s.format,
-            allocation_bytes: s.allocation_bytes,
+            allocation_bytes: s.total_allocation_bytes(),
             active_this_frame: self.using_backdrop_scratch,
         });
         let pool_deferred = self
@@ -833,10 +917,9 @@ impl BackdropBlurPipeline {
             .deferred_destroys
             .iter()
             .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
-        let scratch_deferred = self
-            .deferred_scratch_destroys
-            .iter()
-            .fold(0u64, |acc, s| acc.saturating_add(s.allocation_bytes));
+        let scratch_deferred = self.deferred_scratch_destroys.iter().fold(0u64, |acc, s| {
+            acc.saturating_add(s.total_allocation_bytes())
+        });
         (
             targets,
             scratch,
@@ -845,7 +928,10 @@ impl BackdropBlurPipeline {
     }
 
     /// 在每帧录制开始时重置描述符集游标、按需启用离屏中转颜色缓冲，并追踪连续空闲帧以延迟回收闲置显存。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Frame setup requires GPU handle, external target metadata, backdrop/scratch/glyph-weight toggles, and frame retirement parameters"
+    )]
     pub(crate) fn begin_frame(
         &mut self,
         gpu: &Gpu,
@@ -853,11 +939,13 @@ impl BackdropBlurPipeline {
         external_color_format: vk::Format,
         has_backdrops: bool,
         needs_scratch: bool,
+        needs_glyph_weight: bool,
         frame_index: u64,
         frames_in_flight: u32,
     ) -> Result<(), GpuError> {
         self.blur.set_cursor = 0;
         self.using_backdrop_scratch = false;
+        self.using_glyph_weight = false;
         self.last_frame_stats = BackdropBlurStats::default();
         if let Some((_, _, ext_w, ext_h)) = external_color
             && needs_scratch
@@ -869,10 +957,12 @@ impl BackdropBlurPipeline {
                 external_color_format,
                 ext_w,
                 ext_h,
+                needs_glyph_weight,
                 frame_index,
                 frames_in_flight,
             )?;
             self.using_backdrop_scratch = true;
+            self.using_glyph_weight = needs_glyph_weight;
             self.scratch_idle_frames = 0;
         } else if self.backdrop_scratch.is_some() {
             self.scratch_idle_frames = self.scratch_idle_frames.saturating_add(1);
@@ -928,6 +1018,36 @@ impl BackdropBlurPipeline {
             && let Some(scratch) = &mut self.backdrop_scratch
         {
             scratch.layout = layout;
+        }
+    }
+
+    /// 本帧是否启用了 `R8_UNORM` 字形权重 MRT 附件（仅透明预乘 Resolve 路径为真）。
+    #[must_use]
+    pub(crate) const fn is_using_glyph_weight(&self) -> bool {
+        self.using_glyph_weight
+    }
+
+    /// 若本帧启用了字形权重 MRT 附件，返回 `(image, view, layout)`。
+    #[must_use]
+    pub(crate) fn active_glyph_weight_info(
+        &self,
+    ) -> Option<(vk::Image, vk::ImageView, vk::ImageLayout)> {
+        if !self.using_glyph_weight {
+            return None;
+        }
+        self.backdrop_scratch
+            .as_ref()
+            .and_then(|s| s.glyph_weight.as_ref())
+            .map(|gw| (gw.image, gw.view, gw.layout))
+    }
+
+    /// 更新当前激活字形权重 MRT 附件的跟踪布局。
+    pub(crate) fn set_glyph_weight_layout(&mut self, layout: vk::ImageLayout) {
+        if self.using_glyph_weight
+            && let Some(scratch) = &mut self.backdrop_scratch
+            && let Some(gw) = &mut scratch.glyph_weight
+        {
+            gw.layout = layout;
         }
     }
 
@@ -1054,6 +1174,7 @@ impl BackdropBlurPipeline {
         external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
         external_present: bool,
         external_shader_read_only: bool,
+        nominal_backdrop_linear: [f32; 4],
     ) -> Result<(), GpuError> {
         if !self.using_backdrop_scratch {
             return Ok(());
@@ -1063,6 +1184,11 @@ impl BackdropBlurPipeline {
         else {
             return Ok(());
         };
+        let Some(gw) = scratch.glyph_weight.as_mut() else {
+            return Err(GpuError::InvalidArgument(
+                "missing glyph_weight attachment when srgb_premul_resolve is active".to_string(),
+            ));
+        };
         let w = ext_w.min(scratch.width).max(1);
         let h = ext_h.min(scratch.height).max(1);
 
@@ -1071,12 +1197,12 @@ impl BackdropBlurPipeline {
         let desc_set = pipelines.ensure_blur_set(gpu, frame_slot, set_index)?;
         // SAFETY: 当前帧槽位前序提交已退役，且 `set_index` 在本帧内唯一递增。
         unsafe {
-            pipelines.update_blur_source_only(
+            pipelines.update_srgb_premul_resolve_set(
                 gpu,
                 frame_slot,
                 set_index,
                 scratch.view,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                gw.view,
             );
         }
 
@@ -1084,6 +1210,16 @@ impl BackdropBlurPipeline {
             image_barrier(
                 scratch.image,
                 scratch.layout,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            ),
+            image_barrier(
+                gw.image,
+                gw.layout,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
@@ -1102,6 +1238,9 @@ impl BackdropBlurPipeline {
                 false,
             ),
         ];
+        let resolve_push = SrgbPremulResolvePush {
+            nominal_backdrop_linear,
+        };
 
         let color_attachment = vk::RenderingAttachmentInfo::default()
             .image_view(ext_view)
@@ -1145,6 +1284,15 @@ impl BackdropBlurPipeline {
                 core::slice::from_ref(&desc_set),
                 &[],
             );
+            gpu.device.cmd_push_constants(
+                cmd,
+                pipelines.blur_layout,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                bytemuck::bytes_of(&resolve_push),
+            );
             gpu.device
                 .cmd_set_viewport(cmd, 0, core::slice::from_ref(&viewport));
             gpu.device
@@ -1185,6 +1333,7 @@ impl BackdropBlurPipeline {
             }
         }
         scratch.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        gw.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         Ok(())
     }
 
@@ -1565,29 +1714,37 @@ impl BackdropBlurPipeline {
         self.blur_idle_frames = 0;
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Allocating or reusing BackdropScratch requires format, dimensions, glyph-weight toggle, and frame retirement parameters"
+    )]
     fn ensure_backdrop_scratch(
         &mut self,
         gpu: &Gpu,
         format: vk::Format,
         width: u32,
         height: u32,
+        needs_glyph_weight: bool,
         frame_index: u64,
         frames_in_flight: u32,
     ) -> Result<(), GpuError> {
         let w = width.max(1);
         let h = height.max(1);
-        if let Some(scratch) = &self.backdrop_scratch
+        if let Some(scratch) = &mut self.backdrop_scratch
             && scratch.format == format
             && scratch.width == w
             && scratch.height == h
         {
+            if needs_glyph_weight && scratch.glyph_weight.is_none() {
+                scratch.glyph_weight = Some(GlyphWeightAttachment::new(gpu, w, h)?);
+            }
             return Ok(());
         }
         if let Some(old) = self.backdrop_scratch.take() {
             self.deferred_scratch_destroys
                 .defer(frame_index, frames_in_flight, old);
         }
-        self.backdrop_scratch = Some(BackdropScratch::new(gpu, format, w, h)?);
+        self.backdrop_scratch = Some(BackdropScratch::new(gpu, format, w, h, needs_glyph_weight)?);
         Ok(())
     }
 
@@ -2034,11 +2191,38 @@ impl BackdropBlurPipeline {
                 cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&to_attachment),
             );
-            let color_attachment = [vk::RenderingAttachmentInfo::default()
+            let gw_info = self.active_glyph_weight_info();
+            if let Some((gw_image, _, gw_layout)) = gw_info {
+                let gw_barrier = [image_barrier(
+                    gw_image,
+                    gw_layout,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                )];
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&gw_barrier),
+                );
+            }
+            let primary_attachment = vk::RenderingAttachmentInfo::default()
                 .image_view(color_view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(vk::AttachmentStoreOp::STORE)];
+                .store_op(vk::AttachmentStoreOp::STORE);
+            let color_attachments = [
+                primary_attachment,
+                vk::RenderingAttachmentInfo::default()
+                    .image_view(gw_info.map_or(vk::ImageView::null(), |(_, view, _)| view))
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::LOAD)
+                    .store_op(vk::AttachmentStoreOp::STORE),
+            ];
+            let attachment_count = if gw_info.is_some() { 2 } else { 1 };
             let area = vk::Rect2D {
                 offset: vk::Offset2D { x: 0, y: 0 },
                 extent: vk::Extent2D { width, height },
@@ -2048,7 +2232,7 @@ impl BackdropBlurPipeline {
                 &vk::RenderingInfo::default()
                     .render_area(area)
                     .layer_count(1)
-                    .color_attachments(&color_attachment),
+                    .color_attachments(&color_attachments[..attachment_count]),
             );
             let viewport = vk::Viewport {
                 x: 0.0,
@@ -2134,6 +2318,11 @@ impl BackdropBlurPipeline {
         if self.using_backdrop_scratch {
             if let Some(scratch) = &mut self.backdrop_scratch {
                 scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                if self.using_glyph_weight
+                    && let Some(gw) = &mut scratch.glyph_weight
+                {
+                    gw.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                }
             }
         } else if let Some(layout) = internal_target_layout {
             *layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -2565,7 +2754,16 @@ mod tests {
 
         // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 2 张 BlurTargets 池纹理。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, true, 1, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
+                false,
+                1,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("active frame begin");
         assert!(pipeline.is_using_scratch());
         let half_desc =
@@ -2604,6 +2802,7 @@ mod tests {
                     ext_format,
                     false,
                     false,
+                    false,
                     frame,
                     FRAMES_IN_FLIGHT,
                 )
@@ -2616,7 +2815,16 @@ mod tests {
 
         // 第 4 帧：中途再次出现毛玻璃请求，空闲计数清零且不触发回收。
         pipeline
-            .begin_frame(&gpu, ext_color, ext_format, true, true, 4, FRAMES_IN_FLIGHT)
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
+                false,
+                4,
+                FRAMES_IN_FLIGHT,
+            )
             .expect("reactivated frame");
         assert_eq!(pipeline.blur_idle_frames(), 0);
         assert_eq!(pipeline.scratch_idle_frames(), 0);
@@ -2630,6 +2838,7 @@ mod tests {
                 ext_format,
                 false,
                 false,
+                false,
                 5,
                 FRAMES_IN_FLIGHT,
             )
@@ -2639,6 +2848,7 @@ mod tests {
                 &gpu,
                 ext_color,
                 ext_format,
+                false,
                 false,
                 false,
                 6,
@@ -2654,6 +2864,7 @@ mod tests {
                 &gpu,
                 ext_color,
                 ext_format,
+                false,
                 false,
                 false,
                 7,
@@ -2684,6 +2895,7 @@ mod tests {
                 ext_format,
                 true,
                 true,
+                false,
                 10,
                 FRAMES_IN_FLIGHT,
             )

@@ -7,14 +7,16 @@
 //!    - `a == 1.0` 像素严格位恒等；
 //!    - 浅色白色半透明薄纱在浅色云母底（`0.94`）上 DWM 合成严格不溢出截断为 `#FFFFFF`；
 //! 3. `uber.frag` 与 `exploded_uber.frag` 的 `glyph_alpha` 逐行镜像一致：
-//!    深色 `light_text` 冻结 `pow(c, 1.05)`，浅底深字 `!light_text` 采用 `c + 0.85 * c * (1.0 - c)`；
+//!    深色 `light_text` 冻结 `pow(c, 1.05)`，浅底深字 `!light_text` 恢复 `#460` 基线 `c + 0.55 * c * (1.0 - c)`；
 //! 4. `backdrop.frag` 按 `luma(tint_srgb) > 0.5` 明暗分流：
 //!    深色 `translucent_alpha` 严格锁定 `0.58..0.84`，浅色下限放宽至 `0.44`。
 
 use ash::vk;
+use std::sync::Arc;
+use unbound_gpu::atlas::{ATLAS_LAYERS, AtlasKind, AtlasSet, AtlasUpload, PAGE_SIZE};
 use unbound_gpu::data::{
-    BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
-    SubElement,
+    BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags,
+    PrimType, SubElement,
 };
 use unbound_gpu::device::{Gpu, MemoryKind, gpu_test_guard, test_device};
 use unbound_gpu::frame::{
@@ -45,11 +47,12 @@ fn make_rect(x: f32, y: f32, w: f32, h: f32, token: u32, z: u16) -> GpuPrimitive
     }
 }
 
-fn build_scene<'a>(
+fn build_scene_with_payloads<'a>(
     width: u32,
     height: u32,
     primitives: &'a [GpuPrimitiveInstance],
     transforms: &'a [GpuTransform],
+    payloads: &'a [GpuPayload],
     backdrops: &'a [BackdropRequest],
     generation: u64,
 ) -> SceneUpload<'a> {
@@ -57,7 +60,7 @@ fn build_scene<'a>(
         primitives,
         transforms,
         clips: &[],
-        payloads: &[],
+        payloads,
         generation,
         camera: Camera::ui((width as f32, height as f32), 1.0),
         key_prefix: (PassLayer::Ui as u64) << 56,
@@ -67,6 +70,25 @@ fn build_scene<'a>(
         canvas_camera: None,
         canvas_primitive_count: 0,
     }
+}
+
+fn build_scene<'a>(
+    width: u32,
+    height: u32,
+    primitives: &'a [GpuPrimitiveInstance],
+    transforms: &'a [GpuTransform],
+    backdrops: &'a [BackdropRequest],
+    generation: u64,
+) -> SceneUpload<'a> {
+    build_scene_with_payloads(
+        width,
+        height,
+        primitives,
+        transforms,
+        &[],
+        backdrops,
+        generation,
+    )
 }
 
 /// 离屏测试颜色目标，用于以任意交换链格式（`B8G8R8A8_SRGB` / `R8G8B8A8_SRGB`）
@@ -432,8 +454,8 @@ fn uber_and_exploded_uber_glyph_alpha_are_line_identical_with_dark_frozen_and_li
         "uber.frag and exploded_uber.frag must have line-for-line identical glyph_alpha"
     );
     assert!(
-        uber_fn.contains("return light_text ? pow(c, 1.05) : c + 0.85 * c * (1.0 - c);"),
-        "glyph_alpha must freeze dark light_text at pow(c, 1.05) and boost light !light_text to k=0.85"
+        uber_fn.contains("return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);"),
+        "glyph_alpha must freeze dark light_text at pow(c, 1.05) and restore light !light_text baseline k=0.55"
     );
 }
 
@@ -504,4 +526,445 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
         light_alpha + 25 < dark_alpha,
         "light backdrop alpha ({light_alpha}) must be noticeably more translucent than dark ({dark_alpha})"
     );
+}
+
+fn make_glyph(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color_token: u32,
+    payload_idx: u32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [x, y],
+        size: [w, h],
+        corner_radii: unbound_math::f16::pack_radii([0.0; 4]),
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: CLIP_NONE,
+        fill_token_or_uv: color_token,
+        border_token_or_tex: 0,
+        prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+            PrimType::Glyph,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+        ),
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+        extra_payload_idx: payload_idx,
+    }
+}
+
+fn linear_to_srgb_scalar(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn srgb_to_linear_scalar(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn glyph_alpha_baseline(c: f32, light_text: bool) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if light_text {
+        c.powf(1.05)
+    } else {
+        c + 0.55 * c * (1.0 - c)
+    }
+}
+
+/// 在 R8 图集第 0 页上传若干均匀覆盖率块，返回每个覆盖率对应的 `GpuPayload`（UV 落在块中心，避免双线性采样渗色）。
+fn install_coverage_atlas(renderer: &mut Renderer, coverages: &[u8]) -> Vec<GpuPayload> {
+    let atlases = Arc::new(AtlasSet::new(&renderer.gpu, ATLAS_LAYERS).expect("atlas set"));
+    let tile = 16u32;
+    let mut payloads = Vec::with_capacity(coverages.len());
+    for (i, &cov_u8) in coverages.iter().enumerate() {
+        let x0 = (i as u32) * tile;
+        let upload = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: x0,
+            y: 0,
+            width: tile,
+            height: tile,
+            data: vec![cov_u8; (tile * tile) as usize],
+        };
+        atlases
+            .upload(&renderer.gpu, &upload)
+            .expect("upload r8 coverage tile");
+        let inv = 1.0 / (PAGE_SIZE as f32);
+        let u0 = (x0 as f32 + 4.0) * inv;
+        let v0 = 4.0 * inv;
+        let u1 = (x0 as f32 + (tile as f32) - 4.0) * inv;
+        let v1 = ((tile as f32) - 4.0) * inv;
+        payloads.push(GpuPayload {
+            p0: [u0, v0],
+            p1: [u1, v1],
+            p2: [0.0, 0.0],
+            line_width: 0.0,
+            extra: 0,
+            flags: 0,
+            _reserved: [0; 3],
+        });
+    }
+    renderer.install_atlases(atlases).expect("install atlases");
+    payloads
+}
+
+#[test]
+fn glyph_weight_mrt_linear_resolve_matches_winui3_reference_across_full_matrix_in_both_formats() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let width = 192u32;
+    let height = 96u32;
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+
+    // 覆盖率梯度 c ∈ [0.1, 0.9]（量化至 R8 精确字节，确保参考公式与硬件采样一致）。
+    let cov_bytes: [u8; 6] = [26, 51, 77, 128, 179, 230];
+    let payloads = install_coverage_atlas(&mut renderer, &cov_bytes);
+
+    let surface_slot = unbound_theme::Token::SURFACE.raw() as usize;
+    let transforms = [GpuTransform::IDENTITY];
+
+    struct ThemeCase {
+        name: &'static str,
+        mica_srgb8: [u8; 3],
+        card_srgba8: [u8; 4],
+        text_srgb8: [u8; 3],
+        light_text: bool,
+    }
+    let cases = [
+        ThemeCase {
+            name: "dark",
+            mica_srgb8: [0x20, 0x20, 0x20],
+            card_srgba8: [255, 255, 255, 13],
+            text_srgb8: [255, 255, 255],
+            light_text: true,
+        },
+        ThemeCase {
+            name: "light",
+            mica_srgb8: [0xF3, 0xF3, 0xF3],
+            card_srgba8: [255, 255, 255, 178],
+            text_srgb8: [0x1A, 0x1A, 0x1A],
+            light_text: false,
+        },
+    ];
+
+    let mut generation = 100u64;
+    for format in [vk::Format::B8G8R8A8_SRGB, vk::Format::R8G8B8A8_SRGB] {
+        let target = ExternalTestTarget::new(&renderer.gpu, width, height, format);
+        for tc in &cases {
+            let mut theme = vec![[0u16; 4]; 512];
+            // Token::SURFACE：名义背板参考色（由 Renderer::surface_color 自动传入 Resolve PushConstants）。
+            theme[surface_slot] =
+                Color::from_srgb8(tc.mica_srgb8[0], tc.mica_srgb8[1], tc.mica_srgb8[2], 255)
+                    .to_rgba16f();
+            // 令牌 10：半透明 CARD_BG。
+            theme[10] = Color::from_srgb8(
+                tc.card_srgba8[0],
+                tc.card_srgba8[1],
+                tc.card_srgba8[2],
+                tc.card_srgba8[3],
+            )
+            .to_rgba16f();
+            // 令牌 11：不透明底板（与名义云母同色，a = 1.0）。
+            theme[11] =
+                Color::from_srgb8(tc.mica_srgb8[0], tc.mica_srgb8[1], tc.mica_srgb8[2], 255)
+                    .to_rgba16f();
+            // 令牌 12：文字颜色。
+            theme[12] =
+                Color::from_srgb8(tc.text_srgb8[0], tc.text_srgb8[1], tc.text_srgb8[2], 255)
+                    .to_rgba16f();
+            renderer.write_theme(&theme).expect("write theme");
+            renderer.set_clear_alpha(0.0);
+
+            // 3 行：Row 0 纯云母（dst_a = 0），Row 1 半透明 CARD_BG，Row 2 不透明底板（dst_a = 1.0）。
+            // 每行 6 列对应 cov_bytes[0..6]，每格 28x28，另在 Row 1 右侧留一格纯 CARD_BG 用于验证背景基线。
+            let mut prims = Vec::new();
+            // Row 1 背景卡片：覆盖 y ∈ [32, 60]
+            prims.push(make_rect(0.0, 32.0, width as f32, 28.0, 10, 5));
+            // Row 2 不透明底板：覆盖 y ∈ [64, 92]
+            prims.push(make_rect(0.0, 64.0, width as f32, 28.0, 11, 5));
+
+            for col in 0..cov_bytes.len() {
+                let x = (col as f32) * 28.0 + 2.0;
+                prims.push(make_glyph(x, 2.0, 24.0, 24.0, 12, col as u32, 10));
+                prims.push(make_glyph(x, 34.0, 24.0, 24.0, 12, col as u32, 10));
+                prims.push(make_glyph(x, 66.0, 24.0, 24.0, 12, col as u32, 10));
+            }
+
+            generation += 1;
+            let scene = build_scene_with_payloads(
+                width,
+                height,
+                &prims,
+                &transforms,
+                &payloads,
+                &[],
+                generation,
+            );
+            renderer
+                .render_to_view_with_format_and_composite_alpha(
+                    &scene,
+                    target.image,
+                    target.view,
+                    format,
+                    width,
+                    height,
+                    vk::Semaphore::null(),
+                    CompositeAlphaMode::PreMultiplied,
+                )
+                .expect("render glyph matrix");
+            let rgba = target.readback_rgba(&renderer.gpu);
+
+            let mica_srgb = f32::from(tc.mica_srgb8[0]) / 255.0;
+            let mica_lin = srgb_to_linear_scalar(mica_srgb);
+            let text_srgb = f32::from(tc.text_srgb8[0]) / 255.0;
+            let text_lin = srgb_to_linear_scalar(text_srgb);
+
+            // 验证 Row 1 右侧纯 CARD_BG（w == 0）保持 ADR-0128 sRGB-Premul 零回归。
+            let card_px = pixel_at(&rgba, width, 180, 46);
+            assert!(
+                card_px[0] <= card_px[3] && card_px[1] <= card_px[3] && card_px[2] <= card_px[3],
+                "format={format:?} theme={}: pure CARD_BG must stay valid premul, got {card_px:?}",
+                tc.name
+            );
+            let card_bg_dwm =
+                f32::from(card_px[0]) / 255.0 + (1.0 - f32::from(card_px[3]) / 255.0) * mica_srgb;
+            let expected_card_a = f32::from(tc.card_srgba8[3]) / 255.0;
+            let expected_card_dwm = expected_card_a + (1.0 - expected_card_a) * mica_srgb;
+            assert!(
+                (card_bg_dwm - expected_card_dwm).abs() < 0.015,
+                "format={format:?} theme={}: pure CARD_BG DWM regression: got {card_bg_dwm:.4}, expected {expected_card_dwm:.4}",
+                tc.name
+            );
+
+            // 校验三类表面 × 6 档覆盖率全矩阵（相对 WinUI 3 线性参考归一化墨量误差 < 2%）。
+            let card_lin = srgb_to_linear_scalar(card_bg_dwm);
+            let rows: [(&str, u32, f32, f32); 3] = [
+                ("pure_mica", 14, mica_srgb, mica_lin),
+                ("card_bg", 46, card_bg_dwm, card_lin),
+                ("opaque_surface", 78, mica_srgb, mica_lin),
+            ];
+            for (row_name, py, bg_srgb, bg_lin) in rows {
+                let denom = (text_srgb - bg_srgb).abs().max(1e-4);
+                for (col, &cov_u8) in cov_bytes.iter().enumerate() {
+                    let px = pixel_at(&rgba, width, (col as u32) * 28 + 14, py);
+                    // 合法预乘不变量：0 <= rgb_sw[i] <= a_sw <= 255。
+                    assert!(
+                        px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
+                        "format={format:?} theme={} row={row_name} cov={cov_u8}: invalid premul {px:?}",
+                        tc.name
+                    );
+                    let dwm_srgb =
+                        f32::from(px[0]) / 255.0 + (1.0 - f32::from(px[3]) / 255.0) * mica_srgb;
+                    let actual_ink = (dwm_srgb - bg_srgb).abs() / denom;
+
+                    let c = f32::from(cov_u8) / 255.0;
+                    let ga = glyph_alpha_baseline(c, tc.light_text);
+                    let ref_lin = text_lin * ga + bg_lin * (1.0 - ga);
+                    let ref_srgb = linear_to_srgb_scalar(ref_lin);
+                    let ref_ink = (ref_srgb - bg_srgb).abs() / denom;
+
+                    let diff = (actual_ink - ref_ink).abs();
+                    assert!(
+                        diff < 0.02,
+                        "format={format:?} theme={} row={row_name} cov={cov_u8} ({c:.2}): ink={actual_ink:.4} vs ref={ref_ink:.4} (diff={diff:.4} >= 0.02, px={px:?})",
+                        tc.name
+                    );
+                }
+            }
+        }
+        target.destroy(&renderer.gpu);
+    }
+}
+
+#[test]
+fn glyph_weight_attenuates_under_overlapping_card_and_acrylic_backdrop() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let width = 128u32;
+    let height = 64u32;
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+    let payloads = install_coverage_atlas(&mut renderer, &[128]);
+    let surface_slot = unbound_theme::Token::SURFACE.raw() as usize;
+
+    let mut theme = vec![[0u16; 4]; 512];
+    theme[surface_slot] = Color::from_srgb8(0x20, 0x20, 0x20, 255).to_rgba16f();
+    // 令牌 10：半透明深色卡片覆盖层（a = 128/255 ≈ 0.502）。
+    theme[10] = Color::from_srgb8(40, 40, 40, 128).to_rgba16f();
+    // 令牌 12：白字。
+    theme[12] = Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
+    renderer.write_theme(&theme).expect("write theme");
+    renderer.set_clear_alpha(0.0);
+
+    // 左侧（x ∈ [8, 40]）：底层白字（z=10）被上层半透明卡片（z=20）覆盖，验证 Z 序衰减。
+    // 右侧（x ∈ [64, 112]）：底层白字（z=10）被亚克力 BackdropRequest 覆盖，验证 backdrop_erase 清零权重。
+    let prims = [
+        make_glyph(8.0, 12.0, 32.0, 40.0, 12, 0, 10),
+        make_rect(4.0, 8.0, 44.0, 48.0, 10, 20),
+        make_glyph(72.0, 12.0, 32.0, 40.0, 12, 0, 10),
+    ];
+    let backdrops = [BackdropRequest {
+        rect: [64.0, 8.0, 48.0, 48.0],
+        corner_radii: [0.0; 4],
+        corner_n: 2.0,
+        radius: 8.0,
+        tint_color: [0.12, 0.12, 0.12, 0.25],
+        luminosity_opacity: 0.50,
+        noise_opacity: 0.0,
+        saturation: 1.0,
+        split_z: 15,
+        fade_opacity: 1.0,
+        ..Default::default()
+    }];
+    let transforms = [GpuTransform::IDENTITY];
+    let target = ExternalTestTarget::new(&renderer.gpu, width, height, vk::Format::B8G8R8A8_SRGB);
+
+    let scene = build_scene_with_payloads(
+        width,
+        height,
+        &prims,
+        &transforms,
+        &payloads,
+        &backdrops,
+        201,
+    );
+    renderer
+        .render_to_view_with_format_and_composite_alpha(
+            &scene,
+            target.image,
+            target.view,
+            vk::Format::B8G8R8A8_SRGB,
+            width,
+            height,
+            vk::Semaphore::null(),
+            CompositeAlphaMode::PreMultiplied,
+        )
+        .expect("render overlapping z-order");
+    let rgba = target.readback_rgba(&renderer.gpu);
+
+    // 1. 卡片覆盖区域：有效预乘且无异常亮晕（显著低于纯白字直接输出）。
+    let card_over_glyph = pixel_at(&rgba, width, 24, 32);
+    assert!(
+        card_over_glyph[0] <= card_over_glyph[3]
+            && card_over_glyph[1] <= card_over_glyph[3]
+            && card_over_glyph[2] <= card_over_glyph[3],
+        "card over glyph must stay valid premul, got {card_over_glyph:?}"
+    );
+    assert!(
+        card_over_glyph[3] >= 160 && card_over_glyph[0] < 160,
+        "card over glyph should attenuate glyph weight without bright halo, got {card_over_glyph:?}"
+    );
+
+    // 2. 亚克力覆盖区域：底层字形权重经 backdrop_erase 清除，输出合法预乘且平滑落在深色亚克力区间。
+    let acrylic_over_glyph = pixel_at(&rgba, width, 88, 32);
+    assert!(
+        acrylic_over_glyph[0] <= acrylic_over_glyph[3]
+            && acrylic_over_glyph[1] <= acrylic_over_glyph[3]
+            && acrylic_over_glyph[2] <= acrylic_over_glyph[3],
+        "acrylic over glyph must stay valid premul, got {acrylic_over_glyph:?}"
+    );
+    assert!(
+        acrylic_over_glyph[3] >= 140 && acrylic_over_glyph[0] < 120,
+        "acrylic backdrop_erase must clear underlying glyph_weight without leakage, got {acrylic_over_glyph:?}"
+    );
+
+    target.destroy(&renderer.gpu);
+}
+
+#[test]
+fn high_contrast_extreme_black_and_white_backdrops_avoid_div_zero_and_stay_valid_premul() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let width = 128u32;
+    let height = 64u32;
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+    let cov_bytes: [u8; 4] = [26, 77, 128, 230];
+    let payloads = install_coverage_atlas(&mut renderer, &cov_bytes);
+    let surface_slot = unbound_theme::Token::SURFACE.raw() as usize;
+    let transforms = [GpuTransform::IDENTITY];
+    let target = ExternalTestTarget::new(&renderer.gpu, width, height, vk::Format::B8G8R8A8_SRGB);
+
+    let extremes = [
+        ("pure_black", [0u8, 0, 0], [255u8, 255, 255]),
+        ("pure_white", [255u8, 255, 255], [0u8, 0, 0]),
+    ];
+    for (idx, (name, bg, fg)) in extremes.into_iter().enumerate() {
+        let mut theme = vec![[0u16; 4]; 512];
+        theme[surface_slot] = Color::from_srgb8(bg[0], bg[1], bg[2], 255).to_rgba16f();
+        theme[12] = Color::from_srgb8(fg[0], fg[1], fg[2], 255).to_rgba16f();
+        renderer.write_theme(&theme).expect("write extreme theme");
+        renderer.set_clear_alpha(0.0);
+
+        let prims: Vec<_> = (0..cov_bytes.len())
+            .map(|col| {
+                make_glyph(
+                    (col as f32) * 28.0 + 4.0,
+                    12.0,
+                    24.0,
+                    40.0,
+                    12,
+                    col as u32,
+                    10,
+                )
+            })
+            .collect();
+        let scene = build_scene_with_payloads(
+            width,
+            height,
+            &prims,
+            &transforms,
+            &payloads,
+            &[],
+            300 + idx as u64,
+        );
+        renderer
+            .render_to_view_with_format_and_composite_alpha(
+                &scene,
+                target.image,
+                target.view,
+                vk::Format::B8G8R8A8_SRGB,
+                width,
+                height,
+                vk::Semaphore::null(),
+                CompositeAlphaMode::PreMultiplied,
+            )
+            .expect("render high contrast extreme");
+        let rgba = target.readback_rgba(&renderer.gpu);
+
+        let mut prev_a = 0u8;
+        for (col, &cov_u8) in cov_bytes.iter().enumerate() {
+            let px = pixel_at(&rgba, width, (col as u32) * 28 + 16, 32);
+            assert!(
+                px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
+                "extreme={name} cov={cov_u8}: invalid premul bytes {px:?}"
+            );
+            assert!(
+                px[3] > 0 && px[3] >= prev_a,
+                "extreme={name} cov={cov_u8}: expected monotonic positive alpha, got {px:?} (prev_a={prev_a})"
+            );
+            prev_a = px[3];
+        }
+    }
+
+    target.destroy(&renderer.gpu);
 }

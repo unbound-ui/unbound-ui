@@ -44,7 +44,7 @@ pub struct DiagnosticPipelines {
     diag_wireframe_frag: vk::ShaderModule,
     diag_clip_bounds_frag: vk::ShaderModule,
     diag_opaque_core_frag: vk::ShaderModule,
-    by_format: HashMap<vk::Format, DiagnosticPipelineSet>,
+    by_format: HashMap<(vk::Format, bool), DiagnosticPipelineSet>,
 }
 
 impl core::fmt::Debug for DiagnosticPipelines {
@@ -182,7 +182,22 @@ impl DiagnosticPipelines {
         graphics_layout: vk::PipelineLayout,
         format: vk::Format,
     ) -> Result<DiagnosticPipelineSet, GpuError> {
-        if let Some(&cached) = self.by_format.get(&format) {
+        self.ensure_for_target(gpu, graphics_layout, format, false)
+    }
+
+    /// 获取或按颜色附件格式与 MRT 字形权重状态懒编译 4 条诊断图形管线。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn ensure_for_target(
+        &mut self,
+        gpu: &Gpu,
+        graphics_layout: vk::PipelineLayout,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<DiagnosticPipelineSet, GpuError> {
+        let key = (format, has_glyph_weight);
+        if let Some(&cached) = self.by_format.get(&key) {
             return Ok(cached);
         }
         // SAFETY: 所有着色器模块与布局均存活，且 `gpu.pipeline_cache()` 合法。
@@ -198,9 +213,10 @@ impl DiagnosticPipelines {
                 self.diag_clip_bounds_frag,
                 self.diag_opaque_core_frag,
                 format,
+                has_glyph_weight,
             )?
         };
-        self.by_format.insert(format, built);
+        self.by_format.insert(key, built);
         Ok(built)
     }
 
@@ -257,6 +273,7 @@ unsafe fn build_diagnostic_pipelines(
     clip_bounds_frag: vk::ShaderModule,
     opaque_core_frag: vk::ShaderModule,
     color_format: vk::Format,
+    has_glyph_weight: bool,
 ) -> Result<DiagnosticPipelineSet, GpuError> {
     let overdraw = build_single_diag_pipeline(
         device,
@@ -269,6 +286,7 @@ unsafe fn build_diagnostic_pipelines(
         false,
         vk::BlendFactor::ONE,
         vk::BlendFactor::ONE,
+        has_glyph_weight,
     )?;
 
     let wireframe = match build_single_diag_pipeline(
@@ -281,6 +299,7 @@ unsafe fn build_diagnostic_pipelines(
         false,
         vk::BlendFactor::SRC_ALPHA,
         vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        has_glyph_weight,
     ) {
         Ok(p) => p,
         Err(e) => {
@@ -299,6 +318,7 @@ unsafe fn build_diagnostic_pipelines(
         false,
         vk::BlendFactor::SRC_ALPHA,
         vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        has_glyph_weight,
     ) {
         Ok(p) => p,
         Err(e) => {
@@ -319,6 +339,7 @@ unsafe fn build_diagnostic_pipelines(
         true,
         vk::BlendFactor::SRC_ALPHA,
         vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+        has_glyph_weight,
     ) {
         Ok(p) => p,
         Err(e) => {
@@ -351,6 +372,7 @@ unsafe fn build_single_diag_pipeline(
     depth_write: bool,
     src_factor: vk::BlendFactor,
     dst_factor: vk::BlendFactor,
+    has_glyph_weight: bool,
 ) -> Result<vk::Pipeline, GpuError> {
     let entry = c"main";
     let stages = [
@@ -383,25 +405,31 @@ unsafe fn build_single_diag_pipeline(
         .depth_write_enable(depth_write)
         .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
 
-    let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(true)
-        .src_color_blend_factor(src_factor)
-        .dst_color_blend_factor(dst_factor)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ONE)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .alpha_blend_op(vk::BlendOp::ADD)];
-    let color_blending =
-        vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
+    let blend_attachments = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(src_factor)
+            .dst_color_blend_factor(dst_factor)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD),
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(false)
+            .color_write_mask(vk::ColorComponentFlags::empty()),
+    ];
+    let attachment_count = if has_glyph_weight { 2 } else { 1 };
+    let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
+        .attachments(&blend_attachments[..attachment_count]);
 
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic_state =
         vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
-    let color_formats = [color_format];
+    let color_formats = [color_format, crate::pipeline::GLYPH_WEIGHT_FORMAT];
     let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
 
     let create_info = vk::GraphicsPipelineCreateInfo::default()
