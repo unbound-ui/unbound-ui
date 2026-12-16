@@ -10,7 +10,7 @@
 //! 4. `DockPane` 默认面板底色在 Dark / Light 双主题下与 `Token::SURFACE` 保持清晰明度阶梯。
 //! 5. `ScrollViewer` 与 `ScrollPresenter` 默认透明无边框，且显式开启 `show_card_chrome` 后恢复卡片底板与边框。
 
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_math::{Color, Rect};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::win11;
@@ -23,7 +23,10 @@ use unbound_widgets::generic_data_table::{
 use unbound_widgets::property_grid::PropertyGridTokens;
 use unbound_widgets::scroll_presenter::{ScrollPresenterDesc, emit_scroll_presenter};
 use unbound_widgets::scroll_viewer::{ScrollViewerDesc, emit_scroll_viewer};
-use unbound_widgets::tabs::{TabViewStyle, TabsDesc, TabsState, TabsTokens, emit_tabs_strip};
+use unbound_widgets::tabs::{
+    TAB_SHELL_CORNER_RADIUS, TAB_STRIP_HEIGHT, TabViewStyle, TabsDesc, TabsState, TabsTokens,
+    emit_tab, emit_tabs_strip,
+};
 use unbound_widgets::title_bar::{TITLE_BAR_HEIGHT, TitleBarChrome};
 use unbound_widgets::tree_view::TreeViewTokens;
 use unbound_widgets::virtual_grid::{VirtualGridDesc, VirtualGridState, emit_virtual_grid};
@@ -506,5 +509,149 @@ fn modified_widgets_preserve_24_state_stable_shape() {
     assert!(
         grid_counts.windows(2).all(|w| w[0] == w[1]),
         "VirtualGrid violated 24-state stable_shape invariant: {grid_counts:?}"
+    );
+}
+
+#[test]
+fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes() {
+    let attached_desc = TabsDesc::new(
+        Rect::new(0.0, 0.0, 600.0, TAB_STRIP_HEIGHT),
+        &["Home", "Docs", "Settings"],
+    )
+    .with_style(TabViewStyle::ShellChrome);
+    assert!(
+        !attached_desc.shell_detached_chrome,
+        "ShellChrome must default to attached mode"
+    );
+
+    let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
+    let state = TabsState::new(1);
+
+    // 1) 默认 attached 模式回归校验：保留外凹圆角与底边缺口，使用 CHROME_SURFACE。
+    let attached_strip =
+        emit_tabs_strip(&attached_desc, &state, TabsTokens::for_desc(&attached_desc));
+    let active_attached_rect = attached_desc.tab_rect(1, 0.0);
+    assert_eq!(attached_strip.primitives.len(), 3);
+    assert!(
+        attached_strip.primitives[1].size[0] < active_attached_rect.origin.x + 1e-3,
+        "attached strip left divider must stop before active tab flare"
+    );
+    assert!(
+        attached_strip.primitives[2].opacity() > 0.5,
+        "attached strip must emit visible right divider segment"
+    );
+    let attached_tab = emit_tab(
+        &attached_desc,
+        &state,
+        1,
+        ControlState::default(),
+        &[],
+        TabsTokens::for_desc(&attached_desc),
+    );
+    assert_eq!(
+        attached_tab.primitives[0].fill_token_or_uv,
+        u32::from(Token::CHROME_SURFACE.raw())
+    );
+    assert_eq!(
+        attached_tab.primitives[5].prim_type(),
+        PrimType::ConcaveCorner
+    );
+    assert_eq!(
+        attached_tab.primitives[6].prim_type(),
+        PrimType::ConcaveCorner
+    );
+    assert_eq!(attached_tab.primitives[5].opacity(), 1.0);
+    assert_eq!(attached_tab.primitives[6].opacity(), 1.0);
+
+    // 2) 无底部横带 detached 模式：底边 1px 分隔线完整闭合、外凹圆角归零、选中标签浮起于分隔线之上。
+    let detached_tokens = TabsTokens::for_desc(&detached_desc);
+    let detached_strip = emit_tabs_strip(&detached_desc, &state, detached_tokens);
+    assert_eq!(
+        detached_strip.primitives.len(),
+        attached_strip.primitives.len()
+    );
+    assert_eq!(
+        detached_strip.primitives[0].fill_token_or_uv,
+        u32::from(Token::NONE.raw())
+    );
+    assert_eq!(
+        detached_strip.primitives[1].size[0],
+        detached_desc.rect.size.x
+    );
+    assert_eq!(detached_strip.primitives[1].opacity(), 1.0);
+    assert_eq!(detached_strip.primitives[2].opacity(), 0.0);
+
+    let detached_tab = emit_tab(
+        &detached_desc,
+        &state,
+        1,
+        ControlState::default(),
+        &[],
+        detached_tokens,
+    );
+    assert_eq!(detached_tab.primitives.len(), attached_tab.primitives.len());
+    assert_eq!(
+        detached_tab.primitives[0].radii(),
+        [TAB_SHELL_CORNER_RADIUS; 4]
+    );
+    assert!(
+        detached_desc.tab_rect(1, 0.0).max().y <= detached_desc.rect.max().y - 1.0,
+        "detached active tab must float above the closed 1px bottom divider"
+    );
+    assert_eq!(
+        detached_tab.primitives[5].prim_type(),
+        PrimType::ConcaveCorner
+    );
+    assert_eq!(
+        detached_tab.primitives[6].prim_type(),
+        PrimType::ConcaveCorner
+    );
+    assert_eq!(detached_tab.primitives[5].opacity(), 0.0);
+    assert_eq!(detached_tab.primitives[6].opacity(), 0.0);
+
+    // 3) Dark / Light 双主题（含默认调色板与 Win11 调色板）下，detached 选中态实色与窗口底色 SURFACE 清晰区分。
+    let themes = ThemeSet::default_set();
+    let luts = [
+        (
+            "default-dark",
+            ThemeLut::from_palette(themes.palette(ThemeKind::Dark)),
+        ),
+        (
+            "default-light",
+            ThemeLut::from_palette(themes.palette(ThemeKind::Light)),
+        ),
+        ("win11-dark", ThemeLut::from_palette(&win11::dark())),
+        ("win11-light", ThemeLut::from_palette(&win11::light())),
+    ];
+    for (name, lut) in luts {
+        let surface = lut.color(Token::SURFACE);
+        let active_color = resolve_visible_fill(&detached_tab.primitives[0], &lut)
+            .unwrap_or_else(|| panic!("{name}: detached active tab must emit a visible fill"));
+        assert!(
+            !colors_match(active_color, surface),
+            "{name}: detached active tab color {active_color:?} must differ from Token::SURFACE {surface:?}"
+        );
+        // 底板占位槽位在双主题下均不可见，不会叠加冗余 SURFACE 底板。
+        assert!(
+            resolve_visible_fill(&detached_strip.primitives[0], &lut).is_none(),
+            "{name}: detached strip background slot must remain transparent"
+        );
+    }
+
+    // 4) 24 态恒定图元数回归校验。
+    let states = all_24_states();
+    let counts: Vec<usize> = states
+        .iter()
+        .copied()
+        .map(|st| {
+            let tab_state = TabsState::new(usize::from(st.selected));
+            emit_tab(&detached_desc, &tab_state, 1, st, &[], detached_tokens)
+                .primitives
+                .len()
+        })
+        .collect();
+    assert!(
+        counts.windows(2).all(|w| w[0] == w[1]),
+        "detached ShellChrome violated 24-state stable_shape invariant: {counts:?}"
     );
 }
