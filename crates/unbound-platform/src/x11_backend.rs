@@ -443,6 +443,7 @@ struct X11WindowShared {
     inner_size: Mutex<PhysicalSize>,
     screen_origin: Mutex<(i32, i32)>,
     scale_bits: AtomicU64,
+    refresh_rate_bits: AtomicU32,
     maximized: AtomicBool,
     fullscreen: AtomicBool,
     always_on_top: AtomicBool,
@@ -523,7 +524,13 @@ impl X11WindowHandle {
     }
 
     pub(crate) fn refresh_rate_hz(&self) -> Option<f32> {
-        crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz)
+        let per_window = f32::from_bits(self.shared.refresh_rate_bits.load(Ordering::Acquire));
+        if let Some(hz) = crate::pacing::clamp_display_refresh_hz(per_window) {
+            return Some(hz);
+        }
+        let primary =
+            crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz);
+        Some(crate::pacing::resolve_display_refresh_hz(primary))
     }
 
     pub(crate) fn is_visible(&self) -> Option<bool> {
@@ -1461,6 +1468,138 @@ const fn x11_button_to_mouse(detail: u8) -> Option<MouseButton> {
     }
 }
 
+/// 单个活跃 XRandR CRTC 的屏幕几何与计算刷新率快照。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct X11CrtcRefreshSnapshot {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: f32,
+}
+
+/// 由 XRandR Mode 时序参数计算刷新率（Hz），并按 `24.0..=1000.0 Hz` 合法范围钳制。
+pub(crate) fn compute_randr_mode_refresh_hz(
+    dot_clock: u32,
+    htotal: u16,
+    vtotal: u16,
+    double_scan: bool,
+    interlace: bool,
+) -> Option<f32> {
+    if dot_clock == 0 || htotal == 0 || vtotal == 0 {
+        return None;
+    }
+    let mut denom = f64::from(htotal) * f64::from(vtotal);
+    if double_scan {
+        denom *= 2.0;
+    }
+    if interlace {
+        denom *= 0.5;
+    }
+    if denom <= 0.0 {
+        return None;
+    }
+    let hz = (f64::from(dot_clock) / denom) as f32;
+    crate::pacing::clamp_display_refresh_hz(hz)
+}
+
+/// 根据窗口屏幕矩形与全部活跃 CRTC 快照，匹配窗口所在输出的刷新率（兜底 `60.0 Hz`）。
+pub(crate) fn resolve_x11_window_refresh_hz(
+    window_rect: ScreenRect,
+    crtcs: &[X11CrtcRefreshSnapshot],
+) -> f32 {
+    if crtcs.is_empty() {
+        return crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ;
+    }
+    let cx = window_rect.x + (window_rect.width as i32) / 2;
+    let cy = window_rect.y + (window_rect.height as i32) / 2;
+    if let Some(hit) = crtcs.iter().find(|c| {
+        let right = c.x.saturating_add(c.width as i32);
+        let bottom = c.y.saturating_add(c.height as i32);
+        cx >= c.x && cx < right && cy >= c.y && cy < bottom
+    }) {
+        return crate::pacing::resolve_display_refresh_hz(Some(hit.refresh_hz));
+    }
+    // 窗口中心在屏幕外时，按最大相交面积选择所属输出，否则回退首个活跃输出。
+    let wx2 = window_rect.x.saturating_add(window_rect.width as i32);
+    let wy2 = window_rect.y.saturating_add(window_rect.height as i32);
+    let mut best_area = 0i64;
+    let mut best_hz: Option<f32> = None;
+    for c in crtcs {
+        let ix1 = window_rect.x.max(c.x);
+        let iy1 = window_rect.y.max(c.y);
+        let ix2 = wx2.min(c.x.saturating_add(c.width as i32));
+        let iy2 = wy2.min(c.y.saturating_add(c.height as i32));
+        let area = i64::from((ix2 - ix1).max(0)) * i64::from((iy2 - iy1).max(0));
+        if area > best_area {
+            best_area = area;
+            best_hz = Some(c.refresh_hz);
+        }
+    }
+    crate::pacing::resolve_display_refresh_hz(
+        best_hz.or_else(|| crtcs.first().map(|c| c.refresh_hz)),
+    )
+}
+
+/// 通过 XRandR CRTC/Mode 查询当前所有活跃输出的几何与刷新率（Hz）。
+fn query_x11_crtc_refresh_snapshots(
+    conn: &XCBConnection,
+    root: X11WindowId,
+) -> Vec<X11CrtcRefreshSnapshot> {
+    let (config_timestamp, crtcs, modes) = if let Some(res) = conn
+        .randr_get_screen_resources_current(root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    {
+        (res.config_timestamp, res.crtcs, res.modes)
+    } else if let Some(res) = conn
+        .randr_get_screen_resources(root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    {
+        (res.config_timestamp, res.crtcs, res.modes)
+    } else {
+        return Vec::new();
+    };
+    let mut mode_hz = HashMap::<u32, f32>::with_capacity(modes.len());
+    for mode in &modes {
+        let flags = mode.mode_flags;
+        let double_scan = flags.contains(x11rb::protocol::randr::ModeFlag::DOUBLE_SCAN);
+        let interlace = flags.contains(x11rb::protocol::randr::ModeFlag::INTERLACE);
+        if let Some(hz) = compute_randr_mode_refresh_hz(
+            mode.dot_clock,
+            mode.htotal,
+            mode.vtotal,
+            double_scan,
+            interlace,
+        ) {
+            mode_hz.insert(mode.id, hz);
+        }
+    }
+    let mut out = Vec::new();
+    for &crtc in &crtcs {
+        let Ok(cookie) = conn.randr_get_crtc_info(crtc, config_timestamp) else {
+            continue;
+        };
+        let Ok(info) = cookie.reply() else {
+            continue;
+        };
+        if info.mode == 0 || info.width == 0 || info.height == 0 {
+            continue;
+        }
+        if let Some(&refresh_hz) = mode_hz.get(&info.mode) {
+            out.push(X11CrtcRefreshSnapshot {
+                x: i32::from(info.x),
+                y: i32::from(info.y),
+                width: u32::from(info.width),
+                height: u32::from(info.height),
+                refresh_hz,
+            });
+        }
+    }
+    out
+}
+
 /// 查询当前包含目标点的显示器工作区（优先 XRandR，失败时回退 `_NET_WORKAREA` 或根窗尺寸）。
 fn query_work_area_for_point(
     conn: &XCBConnection,
@@ -1918,11 +2057,14 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let root_h = screen.height_in_pixels;
     let xcb_conn_ptr = conn.get_raw_xcb_connection() as usize;
 
+    let crtc_snapshots = query_x11_crtc_refresh_snapshots(&conn, root);
+    let primary_refresh_hz =
+        crate::pacing::resolve_display_refresh_hz(crtc_snapshots.first().map(|c| c.refresh_hz));
     set_primary_output_metrics(PrimaryOutputMetrics {
         physical_width: u32::from(root_w.max(1)),
         physical_height: u32::from(root_h.max(1)),
         scale_factor: 1.0,
-        refresh_rate_hz: Some(60.0),
+        refresh_rate_hz: Some(primary_refresh_hz),
     });
 
     let wake_pipe = X11WakePipe::new()?;
@@ -2101,6 +2243,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
         let _ = conn.flush();
 
+        let initial_win_rect = ScreenRect::new(
+            i32::from(x),
+            i32::from(y),
+            u32::from(width),
+            u32::from(height),
+        );
+        let initial_refresh_hz = resolve_x11_window_refresh_hz(initial_win_rect, &crtc_snapshots);
         let shared = Arc::new(X11WindowShared {
             xid,
             screen_num: screen_num as i32,
@@ -2110,6 +2259,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             inner_size: Mutex::new(PhysicalSize::new(u32::from(width), u32::from(height))),
             screen_origin: Mutex::new((i32::from(x), i32::from(y))),
             scale_bits: AtomicU64::new(1.0_f64.to_bits()),
+            refresh_rate_bits: AtomicU32::new(initial_refresh_hz.to_bits()),
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
             always_on_top: AtomicBool::new(cfg.floating_policy.always_on_top),
@@ -2129,11 +2279,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             shared: Arc::clone(&shared),
         };
         let native_window = NativeWindow::from_x11(handle);
-        let state = PlatformState::new(
+        let mut state = PlatformState::new(
             cfg,
             Extent::new(u32::from(width), u32::from(height)),
             PresentWaitPolicy::from_extensions(&[]),
         );
+        state.pacer.set_high_res_timer_available(true);
+        state.pacer.set_display_refresh_hz(initial_refresh_hz);
         let a11y_wake = wake_signal.clone();
         let a11y = crate::a11y_platform::PlatformA11y::for_linux(
             u64::from(xid),
@@ -2205,6 +2357,29 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         if let Ok(mut org) = entry.shared.screen_origin.lock() {
                             if *org != root_origin {
                                 *org = root_origin;
+                                let rect =
+                                    ScreenRect::new(root_origin.0, root_origin.1, new_w, new_h);
+                                let latest_crtcs = query_x11_crtc_refresh_snapshots(&conn, root);
+                                let hz = resolve_x11_window_refresh_hz(
+                                    rect,
+                                    if latest_crtcs.is_empty() {
+                                        &crtc_snapshots
+                                    } else {
+                                        &latest_crtcs
+                                    },
+                                );
+                                let prev_hz = f32::from_bits(
+                                    entry
+                                        .shared
+                                        .refresh_rate_bits
+                                        .swap(hz.to_bits(), Ordering::AcqRel),
+                                );
+                                entry.state.pacer.set_display_refresh_hz(hz);
+                                if (prev_hz - hz).abs() > 0.25 {
+                                    entry.pending_events.push(PlatformEvent::MonitorChanged {
+                                        monitor_id: hz.round() as isize,
+                                    });
+                                }
                                 push_coalesced_event(
                                     &mut entry.pending_events,
                                     PlatformEvent::Moved {
@@ -3249,6 +3424,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         for entry in windows.iter_mut() {
             let events = std::mem::take(&mut entry.pending_events);
             let ev_now = Instant::now();
+            entry
+                .state
+                .set_pointer_captured(entry.native_window.has_mouse_capture());
             for ev in events {
                 let derived = apply(&mut entry.state, &ev, ev_now);
                 for out_ev in derived {
@@ -3340,8 +3518,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     || sync.outer_rect.is_some()
                     || sync.request_redraw
                 {
-                    entry.state.pacer.request_immediate(Instant::now());
-                    entry.native_window.request_redraw();
+                    entry.state.pacer.request_frame(Instant::now());
                 }
             }
         }
@@ -3429,6 +3606,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         )),
                         screen_origin: Mutex::new((placed.x, placed.y)),
                         scale_bits: AtomicU64::new(1.0_f64.to_bits()),
+                        refresh_rate_bits: AtomicU32::new(
+                            resolve_x11_window_refresh_hz(placed, &crtc_snapshots).to_bits(),
+                        ),
                         maximized: AtomicBool::new(false),
                         fullscreen: AtomicBool::new(false),
                         always_on_top: AtomicBool::new(false),
@@ -3447,12 +3627,19 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     let pnative = NativeWindow::from_x11(X11WindowHandle {
                         shared: Arc::clone(&pshared),
                     });
-                    let pstate = PlatformState::new(
+                    let mut pstate = PlatformState::new(
                         &WindowConfig::default()
                             .with_size(placed.width.max(1), placed.height.max(1)),
                         Extent::new(placed.width.max(1), placed.height.max(1)),
                         PresentWaitPolicy::from_extensions(&[]),
                     );
+                    pstate.pacer.set_high_res_timer_available(true);
+                    pstate
+                        .pacer
+                        .set_display_refresh_hz(resolve_x11_window_refresh_hz(
+                            placed,
+                            &crtc_snapshots,
+                        ));
                     let mut entry = X11PopupEntry {
                         xid: pxid,
                         owner_xid,
@@ -3478,7 +3665,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
-        let mut min_wait: Option<Duration> = None;
+        let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
         for entry in &mut windows {
             if entry.state.pacer.is_suspended() {
                 // 0 FPS 休眠态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
@@ -3488,15 +3675,25 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         break;
                     }
                     if !entry.state.pacer.is_suspended() {
-                        entry.native_window.request_redraw();
+                        entry.state.pacer.request_frame(Instant::now());
                     }
                 }
                 continue;
             }
             let redraw = entry.shared.redraw_requested.swap(false, Ordering::AcqRel);
-            let pacer_due = entry.state.pacer.should_render(frame_now);
-            let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
-            if redraw || pacer_due || app_wake_due {
+            let mut should_render = crate::pacing::evaluate_window_render_gate(
+                &mut entry.state.pacer,
+                redraw || woke,
+                app_wake_due,
+                frame_now,
+            );
+            if !should_render && entry.state.pacer.within_spin_lead(frame_now) {
+                let hit = entry.state.pacer.spin_to_deadline();
+                should_render = entry.state.pacer.should_render(hit);
+            }
+            if should_render {
+                entry.state.pacer.clear_pending_frame();
+                let before_present = entry.state.pacer.last_present();
                 let rect = entry.native_window.client_rect_on_screen();
                 entry
                     .a11y
@@ -3520,22 +3717,45 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     exit_requested = true;
                     break;
                 }
-                entry.state.pacer.on_present(Instant::now());
-            } else if let Some(next_t) = entry.state.pacer.next_wake(frame_now) {
-                let wait = next_t.saturating_duration_since(frame_now);
-                min_wait = Some(min_wait.map_or(wait, |cur| cur.min(wait)));
+                if entry.state.pacer.last_present() == before_present
+                    && entry.state.pacer.animating()
+                {
+                    entry.state.pacer.on_present(Instant::now());
+                }
             }
         }
         if exit_requested {
             break;
         }
         for pentry in popups.values_mut() {
-            let _ = app.frame(&mut pentry.state, &pentry.native_window);
+            if !pentry.state.pacer.is_suspended() {
+                let redraw = pentry.shared.redraw_requested.swap(false, Ordering::AcqRel);
+                if crate::pacing::evaluate_window_render_gate(
+                    &mut pentry.state.pacer,
+                    redraw,
+                    app_wake_due,
+                    frame_now,
+                ) {
+                    pentry.state.pacer.clear_pending_frame();
+                    let _ = app.frame(&mut pentry.state, &pentry.native_window);
+                }
+            }
         }
-        if let Some(app_wake) = app.next_wake() {
-            let wait = app_wake.saturating_duration_since(Instant::now());
-            min_wait = Some(min_wait.map_or(wait, |cur| cur.min(wait)));
+        let sleep_now = Instant::now();
+        for entry in &mut windows {
+            if entry.shared.redraw_requested.swap(false, Ordering::AcqRel) {
+                entry.state.pacer.request_frame(sleep_now);
+            }
         }
+        let min_wait = crate::pacing::compute_global_next_wake(
+            windows
+                .iter()
+                .map(|w| &w.state.pacer)
+                .chain(popups.values().map(|p| &p.state.pacer)),
+            app.next_wake(),
+            sleep_now,
+        )
+        .map(|t| t.saturating_duration_since(sleep_now));
         let _ = conn.flush();
         let has_pending = windows.iter().any(|w| !w.pending_events.is_empty());
         if !has_pending {
@@ -3959,5 +4179,63 @@ mod tests {
         assert!(!sm.on_external_grab_lost(99));
         assert!(sm.on_external_grab_lost(40));
         assert!(!sm.has_capture(40));
+    }
+
+    #[test]
+    fn randr_mode_refresh_hz_computes_accurate_rates_and_clamps_invalid_values() {
+        // 1920x1080@60Hz 标准 CVT: dot_clock=148_500_000, htotal=2200, vtotal=1125 -> 60.0 Hz
+        let hz_60 = compute_randr_mode_refresh_hz(148_500_000, 2200, 1125, false, false)
+            .expect("valid 60Hz");
+        assert!((hz_60 - 60.0).abs() < 0.05, "got {hz_60}");
+
+        // 2560x1440@144Hz: dot_clock=583_600_000, htotal=2720, vtotal=1490 -> ~144.0 Hz
+        let hz_144 = compute_randr_mode_refresh_hz(583_600_000, 2720, 1490, false, false)
+            .expect("valid 144Hz");
+        assert!((hz_144 - 144.0).abs() < 0.2, "got {hz_144}");
+
+        // 非法 0 参数返回 None
+        assert_eq!(
+            compute_randr_mode_refresh_hz(0, 2200, 1125, false, false),
+            None
+        );
+        assert_eq!(
+            compute_randr_mode_refresh_hz(148_500_000, 0, 1125, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn x11_window_refresh_matches_covering_crtc_and_falls_back_to_60hz() {
+        let crtcs = [
+            X11CrtcRefreshSnapshot {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60.0,
+            },
+            X11CrtcRefreshSnapshot {
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                refresh_hz: 165.0,
+            },
+        ];
+        // 位于主屏（60 Hz）
+        assert_eq!(
+            resolve_x11_window_refresh_hz(ScreenRect::new(100, 100, 800, 600), &crtcs),
+            60.0
+        );
+        // 拖至副屏（165 Hz）
+        assert_eq!(
+            resolve_x11_window_refresh_hz(ScreenRect::new(2200, 200, 800, 600), &crtcs),
+            165.0
+        );
+        // 无 CRTC 数据时兜底 60.0 Hz
+        assert_eq!(
+            resolve_x11_window_refresh_hz(ScreenRect::new(0, 0, 800, 600), &[]),
+            crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ
+        );
     }
 }

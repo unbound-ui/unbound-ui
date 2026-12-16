@@ -330,6 +330,7 @@ struct WaylandWindowShared {
     popup_id: Option<u64>,
     inner_size: Mutex<PhysicalSize>,
     scale_bits: AtomicU64,
+    refresh_rate_bits: AtomicU32,
     maximized: AtomicBool,
     fullscreen: AtomicBool,
     click_through: AtomicBool,
@@ -399,7 +400,13 @@ impl WaylandWindowHandle {
     }
 
     pub(crate) fn refresh_rate_hz(&self) -> Option<f32> {
-        crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz)
+        let per_window = f32::from_bits(self.shared.refresh_rate_bits.load(Ordering::Acquire));
+        if let Some(hz) = crate::pacing::clamp_display_refresh_hz(per_window) {
+            return Some(hz);
+        }
+        let primary =
+            crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz);
+        Some(crate::pacing::resolve_display_refresh_hz(primary))
     }
 
     pub(crate) fn is_visible(&self) -> Option<bool> {
@@ -825,8 +832,24 @@ struct ToplevelEntry {
     was_suspended: bool,
     csd_edge_active: bool,
     pending_events: Vec<PlatformEvent>,
+    outputs: Vec<wl_output::WlOutput>,
     cursor_logical: (f64, f64),
     a11y: crate::a11y_platform::PlatformA11y,
+}
+
+/// 根据 Wayland 窗口当前进入的 `wl_output` 刷新率列表与主屏兜底值解析窗口有效刷新率（Hz）。
+///
+/// 当窗口跨屏进入多个输出时取合法刷新率的最大值（高刷屏优先），全部缺失或异常时兜底 `60.0 Hz`。
+pub(crate) fn resolve_wayland_window_refresh_hz(
+    entered_output_hz: &[f32],
+    primary_fallback_hz: Option<f32>,
+) -> f32 {
+    let best_entered = entered_output_hz
+        .iter()
+        .copied()
+        .filter_map(crate::pacing::clamp_display_refresh_hz)
+        .reduce(f32::max);
+    crate::pacing::resolve_display_refresh_hz(best_entered.or(primary_fallback_hz))
 }
 
 /// 越界原生弹出窗（`xdg_popup`）运行时条目。
@@ -1061,6 +1084,12 @@ impl WaylandState {
             popup_id: None,
             inner_size: Mutex::new(PhysicalSize::new(phys_w.max(1), phys_h.max(1))),
             scale_bits: AtomicU64::new(init_scale.to_bits()),
+            refresh_rate_bits: AtomicU32::new(
+                crate::pacing::resolve_display_refresh_hz(
+                    crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz),
+                )
+                .to_bits(),
+            ),
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
             click_through: AtomicBool::new(config.floating_policy.click_through),
@@ -1085,6 +1114,10 @@ impl WaylandState {
             PresentWaitPolicy::from_extensions(&[]),
         );
         state.scale_factor = init_scale;
+        state.pacer.set_high_res_timer_available(true);
+        if let Some(hz) = native_window.refresh_rate_hz() {
+            state.pacer.set_display_refresh_hz(hz);
+        }
 
         self.surface_to_window.insert(surface_proto_id, id);
         let a11y_wake = self.wake_signal.clone();
@@ -1108,6 +1141,7 @@ impl WaylandState {
             was_suspended: false,
             csd_edge_active: false,
             pending_events: Vec::new(),
+            outputs: Vec::new(),
             cursor_logical: (0.0, 0.0),
             a11y,
         });
@@ -1215,6 +1249,12 @@ impl WaylandState {
                 config.screen_rect.height.max(1),
             )),
             scale_bits: AtomicU64::new(owner_scale.to_bits()),
+            refresh_rate_bits: AtomicU32::new(
+                crate::pacing::resolve_display_refresh_hz(
+                    crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz),
+                )
+                .to_bits(),
+            ),
             maximized: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
             click_through: AtomicBool::new(config.click_through),
@@ -1245,6 +1285,10 @@ impl WaylandState {
             PresentWaitPolicy::from_extensions(&[]),
         );
         pstate.scale_factor = owner_scale;
+        pstate.pacer.set_high_res_timer_available(true);
+        if let Some(hz) = native_window.refresh_rate_hz() {
+            pstate.pacer.set_display_refresh_hz(hz);
+        }
 
         self.surface_to_popup.insert(surface_proto_id, popup_id);
         self.popups.insert(
@@ -1284,9 +1328,47 @@ impl WaylandState {
                     physical_width: phys_w,
                     physical_height: phys_h,
                     scale_factor: scale,
-                    refresh_rate_hz: refresh_hz,
+                    refresh_rate_hz: refresh_hz.and_then(crate::pacing::clamp_display_refresh_hz),
                 });
             }
+        }
+    }
+
+    fn output_refresh_hz(&self, output: &wl_output::WlOutput) -> Option<f32> {
+        let info = self.output_state.info(output)?;
+        let mode = info
+            .modes
+            .iter()
+            .find(|m| m.current)
+            .or_else(|| info.modes.first())?;
+        if mode.refresh_rate <= 0 {
+            return None;
+        }
+        crate::pacing::clamp_display_refresh_hz(mode.refresh_rate as f32 / 1000.0)
+    }
+
+    fn sync_window_output_refresh(&mut self, idx: usize) {
+        let primary_fallback =
+            crate::wayland_logic::primary_output_metrics().and_then(|m| m.refresh_rate_hz);
+        let entered_hz: Vec<f32> = self.windows[idx]
+            .outputs
+            .iter()
+            .filter_map(|out| self.output_refresh_hz(out))
+            .collect();
+        let resolved = resolve_wayland_window_refresh_hz(&entered_hz, primary_fallback);
+        self.windows[idx]
+            .shared
+            .refresh_rate_bits
+            .store(resolved.to_bits(), Ordering::Release);
+        self.windows[idx]
+            .state
+            .pacer
+            .set_display_refresh_hz(resolved);
+    }
+
+    fn sync_all_windows_output_refresh(&mut self) {
+        for idx in 0..self.windows.len() {
+            self.sync_window_output_refresh(idx);
         }
     }
 
@@ -1676,18 +1758,51 @@ impl CompositorHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        let proto_id = surface.id().protocol_id();
+        if let Some(idx) = self
+            .surface_to_window
+            .get(&proto_id)
+            .copied()
+            .and_then(|win_id| self.windows.iter().position(|w| w.id == win_id))
+        {
+            if !self.windows[idx].outputs.contains(output) {
+                self.windows[idx].outputs.push(output.clone());
+            }
+            self.sync_window_output_refresh(idx);
+            let monitor_id = output.id().protocol_id() as isize;
+            self.windows[idx]
+                .pending_events
+                .push(PlatformEvent::MonitorChanged { monitor_id });
+        }
     }
 
     fn surface_leave(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        let proto_id = surface.id().protocol_id();
+        if let Some(idx) = self
+            .surface_to_window
+            .get(&proto_id)
+            .copied()
+            .and_then(|win_id| self.windows.iter().position(|w| w.id == win_id))
+        {
+            self.windows[idx].outputs.retain(|o| o != output);
+            self.sync_window_output_refresh(idx);
+            let monitor_id = self.windows[idx]
+                .outputs
+                .last()
+                .map_or(0, |o| o.id().protocol_id() as isize);
+            self.windows[idx]
+                .pending_events
+                .push(PlatformEvent::MonitorChanged { monitor_id });
+        }
     }
 }
 
@@ -1703,6 +1818,7 @@ impl OutputHandler for WaylandState {
         _output: wl_output::WlOutput,
     ) {
         self.refresh_primary_output();
+        self.sync_all_windows_output_refresh();
     }
 
     fn update_output(
@@ -1712,15 +1828,20 @@ impl OutputHandler for WaylandState {
         _output: wl_output::WlOutput,
     ) {
         self.refresh_primary_output();
+        self.sync_all_windows_output_refresh();
     }
 
     fn output_destroyed(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        for entry in &mut self.windows {
+            entry.outputs.retain(|o| o != &output);
+        }
         self.refresh_primary_output();
+        self.sync_all_windows_output_refresh();
     }
 }
 
@@ -3112,8 +3233,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     || sync.outer_rect.is_some()
                     || sync.request_redraw
                 {
-                    entry.state.pacer.request_immediate(Instant::now());
-                    entry.native_window.request_redraw();
+                    entry.state.pacer.request_frame(Instant::now());
                 }
             }
         }
@@ -3140,7 +3260,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         crate::heartbeat::MainLoopHeartbeat::global()
             .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
-        let mut min_wait: Option<Duration> = None;
+        let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
         for idx in 0..wl.windows.len() {
             let throttle_suspended = wl.windows[idx].throttle.is_suspended(frame_now);
             let pacer_suspended = wl.windows[idx].state.pacer.is_suspended();
@@ -3164,7 +3284,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         || entry.throttle.is_suspended(Instant::now());
                     if !still_suspended {
                         entry.was_suspended = false;
-                        entry.native_window.request_redraw();
+                        entry.state.pacer.request_frame(Instant::now());
                     }
                 }
                 continue;
@@ -3173,15 +3293,23 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 .shared
                 .redraw_requested
                 .swap(false, Ordering::AcqRel);
-            let pacer_due = wl.windows[idx].state.pacer.should_render(frame_now);
-            let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
-            if redraw || pacer_due || app_wake_due {
+            let mut should_render = crate::pacing::evaluate_window_render_gate(
+                &mut wl.windows[idx].state.pacer,
+                redraw || woke,
+                app_wake_due,
+                frame_now,
+            );
+            if !should_render && wl.windows[idx].state.pacer.within_spin_lead(frame_now) {
+                let hit = wl.windows[idx].state.pacer.spin_to_deadline();
+                should_render = wl.windows[idx].state.pacer.should_render(hit);
+            }
+            if should_render {
                 let surf = wl.windows[idx].sctk_window.wl_surface().clone();
                 surf.frame(&qh, surf.clone());
-                if pacer_due {
-                    wl.windows[idx].throttle.on_frame_requested(frame_now);
-                }
+                wl.windows[idx].throttle.on_frame_requested(frame_now);
                 let entry = &mut wl.windows[idx];
+                entry.state.pacer.clear_pending_frame();
+                let before_present = entry.state.pacer.last_present();
                 let sz = entry.native_window.inner_size();
                 entry
                     .a11y
@@ -3205,32 +3333,55 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     wl.exit_requested = true;
                     break;
                 }
-                wl.windows[idx].state.pacer.on_present(Instant::now());
-            } else if let Some(next_t) = wl.windows[idx].state.pacer.next_wake(frame_now) {
-                let wait = next_t.saturating_duration_since(frame_now);
-                min_wait = Some(min_wait.map_or(wait, |cur| cur.min(wait)));
+                if entry.state.pacer.last_present() == before_present
+                    && entry.state.pacer.animating()
+                {
+                    entry.state.pacer.on_present(Instant::now());
+                }
             }
         }
         if wl.exit_requested {
             break;
         }
 
-        // 弹出窗出帧
+        // 弹出窗出帧（同样受 `FramePacer::should_render` 门控）
         let active_pids: Vec<u64> = wl.popups.keys().copied().collect();
         for pid in active_pids {
             if let Some(pentry) = wl.popups.get_mut(&pid) {
-                if pentry.configured {
-                    let _ = app.frame(&mut pentry.state, &pentry.native_window);
+                if pentry.configured && !pentry.state.pacer.is_suspended() {
+                    let redraw = pentry.shared.redraw_requested.swap(false, Ordering::AcqRel);
+                    if crate::pacing::evaluate_window_render_gate(
+                        &mut pentry.state.pacer,
+                        redraw,
+                        app_wake_due,
+                        frame_now,
+                    ) {
+                        pentry.state.pacer.clear_pending_frame();
+                        let _ = app.frame(&mut pentry.state, &pentry.native_window);
+                    }
                 }
             }
         }
 
-        if let Some(app_wake) = app.next_wake() {
-            let wait = app_wake.saturating_duration_since(Instant::now());
-            min_wait = Some(min_wait.map_or(wait, |cur| cur.min(wait)));
+        // 汇总全部未挂起窗口（多屏异构刷新率）与离散定时器的全局最早唤醒时刻。
+        let sleep_now = Instant::now();
+        for entry in &mut wl.windows {
+            if entry.shared.redraw_requested.swap(false, Ordering::AcqRel) {
+                entry.state.pacer.request_frame(sleep_now);
+            }
         }
+        let mut min_wait = crate::pacing::compute_global_next_wake(
+            wl.windows
+                .iter()
+                .filter(|w| !w.throttle.is_suspended(sleep_now))
+                .map(|w| &w.state.pacer)
+                .chain(wl.popups.values().map(|p| &p.state.pacer)),
+            app.next_wake(),
+            sleep_now,
+        )
+        .map(|t| t.saturating_duration_since(sleep_now));
         if let Some(rep_wake) = wl.key_repeat.next_wake() {
-            let wait = rep_wake.saturating_duration_since(Instant::now());
+            let wait = rep_wake.saturating_duration_since(sleep_now);
             min_wait = Some(min_wait.map_or(wait, |cur| cur.min(wait)));
         }
 
@@ -3260,4 +3411,28 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod pacing_refresh_tests {
+    use super::resolve_wayland_window_refresh_hz;
+    use crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ;
+
+    #[test]
+    fn wayland_window_refresh_prefers_entered_outputs_and_falls_back_to_60hz() {
+        assert_eq!(
+            resolve_wayland_window_refresh_hz(&[60.0, 144.0], Some(60.0)),
+            144.0
+        );
+        assert_eq!(
+            resolve_wayland_window_refresh_hz(&[0.0, 1.0], Some(120.0)),
+            120.0
+        );
+        assert_eq!(
+            resolve_wayland_window_refresh_hz(&[], None),
+            DEFAULT_DISPLAY_REFRESH_HZ
+        );
+        assert_eq!(resolve_wayland_window_refresh_hz(&[2500.0], None), 1000.0);
+        assert_eq!(resolve_wayland_window_refresh_hz(&[15.0], None), 24.0);
+    }
 }

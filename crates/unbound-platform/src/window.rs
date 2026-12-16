@@ -9,7 +9,7 @@ use std::time::Instant;
 use crate::floating::{FloatingWindowPolicy, WindowRole};
 use crate::latency::LatencyTracker;
 use crate::overlay_host::OcclusionMonitor;
-use crate::pacing::{FramePacer, PresentWaitPolicy};
+use crate::pacing::{FramePacer, FramePacingConfig, PresentWaitPolicy};
 use crate::resize::{Extent, ResizeAction, ResizeTracker};
 use crate::win32_frame::WindowBackdropMaterial;
 
@@ -422,8 +422,10 @@ pub struct WindowConfig {
     pub max_height: Option<u32>,
     /// 窗口启动时是否立即可见。
     pub visible: bool,
-    /// 目标刷新间隔。
+    /// 目标刷新间隔（默认对齐显示器刷新率策略下的回退初始参考值）。
     pub refresh: std::time::Duration,
+    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、交互 240 Hz 低延迟）。
+    pub frame_pacing: FramePacingConfig,
     /// 窗口启动时的初始位置策略（默认为主屏幕工作区居中 [`WindowPosition::CenterPrimary`]）。
     pub position: WindowPosition,
     /// 可选显式初始物理坐标（若为 `Some((x, y))`，优先于 `position` 在首次显示前应用）。
@@ -485,6 +487,7 @@ impl Default for WindowConfig {
             max_height: None,
             visible: true,
             refresh: crate::pacing::REFRESH_120,
+            frame_pacing: FramePacingConfig::default(),
             position: WindowPosition::CenterPrimary,
             initial_position: None,
             initial_maximized: false,
@@ -509,6 +512,13 @@ impl WindowConfig {
     #[must_use]
     pub const fn with_defer_post_present_integrations(mut self, defer: bool) -> Self {
         self.defer_post_present_integrations = defer;
+        self
+    }
+
+    /// 配置窗口双预算动态帧率节拍与呈现同步策略。
+    #[must_use]
+    pub const fn with_frame_pacing(mut self, frame_pacing: FramePacingConfig) -> Self {
+        self.frame_pacing = frame_pacing;
         self
     }
 
@@ -1161,13 +1171,23 @@ pub struct PlatformState {
     pub occlusion: OcclusionMonitor,
     /// 输入法组合串与已提交文本。
     pub ime: ImeState,
+    /// 当前处于按下状态的鼠标按键位掩码（用于区分按键拖拽与普通无按键悬停）。
+    pressed_mouse_buttons: u32,
+    /// 窗口当前是否持有指针捕获（捕获期间移动进入低延迟交互加速窗口）。
+    pub pointer_captured: bool,
 }
 
 impl PlatformState {
     /// 为新创建的窗口初始化平台状态。
     #[must_use]
     pub fn new(config: &WindowConfig, extent: Extent, present: PresentWaitPolicy) -> Self {
-        let mut pacer = FramePacer::new(config.refresh);
+        let initial_hz = if config.refresh.is_zero() {
+            crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ
+        } else {
+            let hz = (1_000_000_000.0_f64 / (config.refresh.as_nanos().max(1) as f64)) as f32;
+            crate::pacing::resolve_display_refresh_hz(Some(hz))
+        };
+        let mut pacer = FramePacer::with_config(config.frame_pacing, initial_hz);
         pacer.set_visible(config.visible);
         let mut occlusion = OcclusionMonitor::new();
         occlusion.set_visible(config.visible);
@@ -1184,7 +1204,26 @@ impl PlatformState {
             minimized: false,
             occlusion,
             ime: ImeState::default(),
+            pressed_mouse_buttons: 0,
+            pointer_captured: false,
         }
+    }
+
+    /// 同步原生窗口的指针捕获状态。
+    pub fn set_pointer_captured(&mut self, captured: bool) {
+        self.pointer_captured = captured;
+    }
+
+    /// 当前是否存在任意鼠标按键处于按下状态。
+    #[must_use]
+    pub const fn has_pressed_mouse_button(&self) -> bool {
+        self.pressed_mouse_buttons != 0
+    }
+
+    /// 当前指针移动是否属于按键拖拽或指针捕获期间的主动交互。
+    #[must_use]
+    pub const fn is_pointer_dragging_or_captured(&self) -> bool {
+        self.pressed_mouse_buttons != 0 || self.pointer_captured
     }
 
     /// 当前是否正处于 IME 组合预编辑态。
@@ -1254,21 +1293,49 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.request_immediate(now);
             out.push(event.clone());
         }
-        PlatformEvent::CursorMoved { .. }
-        | PlatformEvent::PointerRaw { .. }
-        | PlatformEvent::MouseInput { .. }
-        | PlatformEvent::MouseWheel { .. }
-        | PlatformEvent::KeyInput { .. } => {
-            // 用户的任何操作都会使挂起帧失效。
+        PlatformEvent::CursorMoved { .. } | PlatformEvent::PointerRaw { .. } => {
             state.latency.on_input(now);
-            // 应用依赖这些事件驱动绘制；在此吞掉它们会导致延迟时钟持续走时，
-            // 但所有控件看起来却毫无响应。
-            //
-            //
-            // 响应该输入的帧绝不能干等下一次垂直同步：否则节拍器会将响应
-            // 延迟整整一个刷新周期。
-            //
-            state.pacer.request_immediate(now);
+            // 仅按键拖拽或指针捕获期间的移动进入低延迟交互加速窗口；
+            // 普通无按键悬停仅刷新活跃时间戳，不触发交互加速，也不强制置位挂起帧。
+            if state.is_pointer_dragging_or_captured() {
+                state.pacer.note_interaction(now);
+            } else {
+                state.pacer.note_activity(now);
+            }
+            out.push(event.clone());
+        }
+        PlatformEvent::MouseInput {
+            state: btn_state,
+            button,
+        } => {
+            let bit = mouse_button_bit(*button);
+            match btn_state {
+                ButtonState::Pressed => state.pressed_mouse_buttons |= bit,
+                ButtonState::Released => state.pressed_mouse_buttons &= !bit,
+            }
+            state.latency.on_input(now);
+            // 鼠标点击/松手进入主动交互低延迟预算，由双预算节拍器门控出帧。
+            state.pacer.note_interaction(now);
+            out.push(event.clone());
+        }
+        PlatformEvent::MouseWheel { .. } => {
+            state.latency.on_input(now);
+            // 滚轮/缩放手势进入主动交互低延迟预算。
+            state.pacer.note_interaction(now);
+            out.push(event.clone());
+        }
+        PlatformEvent::KeyInput {
+            state: key_state,
+            repeat,
+            ..
+        } => {
+            state.latency.on_input(now);
+            // 仅键盘按键首帧进入主动交互加速；长按重复与松键按常规节拍调度。
+            if *key_state == ButtonState::Pressed && !*repeat {
+                state.pacer.note_interaction(now);
+            } else {
+                state.pacer.request_frame(now);
+            }
             out.push(event.clone());
         }
         PlatformEvent::ModifiersChanged(mods) => {
@@ -1278,11 +1345,15 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::Focused(focused) => {
             state.focused = *focused;
+            if !*focused {
+                state.pressed_mouse_buttons = 0;
+                state.pointer_captured = false;
+            }
             state.pacer.set_focused(*focused);
             state.occlusion.set_focused(*focused);
             state.pacer.note_activity(now);
             if *focused {
-                state.pacer.request_immediate(now);
+                state.pacer.request_frame(now);
             }
             out.push(PlatformEvent::Focused(*focused));
         }
@@ -1291,8 +1362,7 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.set_visible(*visible);
             state.occlusion.set_visible(*visible);
             if *visible {
-                state.pacer.note_activity(now);
-                state.pacer.request_immediate(now);
+                state.pacer.request_frame(now);
             }
             out.push(PlatformEvent::VisibilityChanged(*visible));
         }
@@ -1301,8 +1371,7 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.set_occluded(*occluded);
             state.occlusion.set_occluded(*occluded);
             if !*occluded {
-                state.pacer.note_activity(now);
-                state.pacer.request_immediate(now);
+                state.pacer.request_frame(now);
             }
             out.push(PlatformEvent::Occluded(*occluded));
         }
@@ -1311,8 +1380,7 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.set_minimized(*minimized);
             state.occlusion.set_minimized(*minimized);
             if !*minimized {
-                state.pacer.note_activity(now);
-                state.pacer.request_immediate(now);
+                state.pacer.request_frame(now);
             }
             out.push(PlatformEvent::Minimized(*minimized));
         }
@@ -1359,15 +1427,20 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         PlatformEvent::Ime(ime) => {
             state.ime.apply(ime);
             state.latency.on_input(now);
-            state.pacer.request_immediate(now);
+            state.pacer.note_interaction(now);
             out.push(PlatformEvent::Ime(ime.clone()));
         }
         PlatformEvent::CaptureLost => {
+            state.pointer_captured = false;
+            state.pressed_mouse_buttons = 0;
             state.latency.on_input(now);
-            state.pacer.request_immediate(now);
+            state.pacer.request_frame(now);
             out.push(PlatformEvent::CaptureLost);
         }
-        PlatformEvent::RedrawRequested => out.push(PlatformEvent::RedrawRequested),
+        PlatformEvent::RedrawRequested => {
+            state.pacer.request_frame(now);
+            out.push(PlatformEvent::RedrawRequested);
+        }
         PlatformEvent::PopupDismissed { id } => {
             out.push(PlatformEvent::PopupDismissed { id: *id });
         }
@@ -1377,6 +1450,18 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
     }
     out
+}
+
+#[inline]
+const fn mouse_button_bit(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1 << 0,
+        MouseButton::Right => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+        MouseButton::Back => 1 << 3,
+        MouseButton::Forward => 1 << 4,
+        MouseButton::Other(code) => 1u32 << (5 + (code % 27)),
+    }
 }
 
 #[cfg(test)]
@@ -2135,5 +2220,124 @@ mod tests {
 
         let locale_fmt = PlatformEvent::LocaleFormatChanged;
         assert_eq!(apply(&mut state, &locale_fmt, now), vec![locale_fmt]);
+    }
+
+    #[test]
+    fn interactive_boost_excludes_plain_hover_and_tracks_active_inputs() {
+        let config = WindowConfig::default();
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(1280, 800),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        state.pacer.set_display_refresh_hz(60.0);
+        state.pacer.set_animating(false);
+        let t0 = Instant::now();
+        state.pacer.on_present(t0);
+
+        // 1. 普通无按键悬停不触发交互加速，也不置位 pending_frame
+        let t_hover = t0 + std::time::Duration::from_millis(2);
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::CursorMoved { x: 100.0, y: 80.0 },
+            t_hover,
+        );
+        assert!(!state.pacer.is_interactive_boost_active(t_hover));
+        assert!(!state.pacer.pending_frame());
+        assert!(!state.pacer.should_render(t_hover));
+
+        // 2. 鼠标点击进入交互加速，但仍受 240 Hz 门控（不绕过节拍）
+        let t_down = t0 + std::time::Duration::from_millis(3);
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::MouseInput {
+                state: ButtonState::Pressed,
+                button: MouseButton::Left,
+            },
+            t_down,
+        );
+        assert!(state.has_pressed_mouse_button());
+        assert!(state.pacer.is_interactive_boost_active(t_down));
+        assert!(state.pacer.pending_frame());
+        assert!(!state.pacer.should_render(t_down));
+
+        // 3. 按键按下期间拖拽移动持续维持交互加速
+        let t_drag = t_down + std::time::Duration::from_millis(100);
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::CursorMoved { x: 150.0, y: 90.0 },
+            t_drag,
+        );
+        assert!(state.pacer.is_interactive_boost_active(t_drag));
+        assert_eq!(state.pacer.effective_cap_hz(t_drag), Some(240.0));
+
+        // 4. 松开按键并等待 150 ms 短尾过期后恢复常规 60 Hz
+        let t_up = t_drag + std::time::Duration::from_millis(10);
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::MouseInput {
+                state: ButtonState::Released,
+                button: MouseButton::Left,
+            },
+            t_up,
+        );
+        assert!(!state.has_pressed_mouse_button());
+        let t_settled = t_up + std::time::Duration::from_millis(160);
+        assert!(!state.pacer.is_interactive_boost_active(t_settled));
+        assert_eq!(state.pacer.effective_cap_hz(t_settled), Some(60.0));
+
+        // 5. 指针捕获期间即使无按键也进入交互加速
+        state.set_pointer_captured(true);
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::CursorMoved { x: 200.0, y: 120.0 },
+            t_settled,
+        );
+        assert!(state.pacer.is_interactive_boost_active(t_settled));
+        let _ = apply(&mut state, &PlatformEvent::CaptureLost, t_settled);
+        assert!(!state.pointer_captured);
+
+        // 6. 滚轮与键盘按键首帧进入交互加速；按键长按重复不延长交互窗口
+        let t_wheel = t_settled + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_wheel));
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::MouseWheel {
+                delta_x: 0.0,
+                delta_y: 1.0,
+            },
+            t_wheel,
+        );
+        assert!(state.pacer.is_interactive_boost_active(t_wheel));
+
+        let t_key = t_wheel + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_key));
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::KeyInput {
+                state: ButtonState::Pressed,
+                key: PlatformKey::Character("a".to_string()),
+                repeat: true,
+                scan_code: 0x1e,
+                physical_key: None,
+            },
+            t_key,
+        );
+        assert!(
+            !state.pacer.is_interactive_boost_active(t_key),
+            "key repeat must not trigger interactive boost"
+        );
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::KeyInput {
+                state: ButtonState::Pressed,
+                key: PlatformKey::Character("a".to_string()),
+                repeat: false,
+                scan_code: 0x1e,
+                physical_key: None,
+            },
+            t_key,
+        );
+        assert!(state.pacer.is_interactive_boost_active(t_key));
     }
 }
