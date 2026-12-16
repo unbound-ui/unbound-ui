@@ -54,12 +54,12 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 
 - **维持 ADR-0054 第 2 条所有标题栏均走 OS 原生移动**：Win32 系统模态 `SC_MOVE` 循环会接管消息泵，导致用户无法将整个窗口拖往另一窗口触发 Dock 合并，故修订为按窗口总数智能分流。
 - **拆出真窗正常激活并尝试跨 HWND 强行调用 `SetCapture` 交接捕获**：在非 `WM_LBUTTONDOWN` 上下文中跨 HWND 转移捕获易丢失首帧位移并触发 `WM_CAPTURECHANGED` 竞态，故改用 `SW_SHOWNOACTIVATE` + 源窗保捕获 + 定向 `SetOuterPosition`。
-- **继续按进程内窗口注册序叠加半透明预览框进行跨窗停靠**：当第三方应用窗口遮挡自有窗口时会发生跨进程穿透停靠，且半透明预览框与真实布局脱节，故在 Spec `#1137` 中统一替换为 OS Z 序短路与无预览实时停靠。
+- **继续按进程内窗口注册序叠加半透明预览框进行跨窗停靠**：当第三方应用窗口遮挡自有窗口时会发生跨进程穿透停靠，且半透明预览框与真实布局脱节，故在 Spec `#1137` 中统一替换为 OS Z 序短路与无预览实时停靠；随后在 Spec `#1970` 中基于实机交互反馈收敛为“标签栏 0ms 实时合入 + 内容区 L2 悬停预览 / 撒手原子分屏”混合模型。
 
 ## Consequences
 
-- 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、实体拒收窗、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
-- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）、#1818（#1819, #1820, #1821）、#1875（#1876, #1877）。
+- 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新混合停靠预览、OS 顶层窗口 Z 序不穿透短路、实体拒收窗、试停期隐藏复用、保捕获视觉隐身与半透明跟随、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并、单窗围栏销毁与 `TabSizingSettings` / `TabWidthModePreference` 等规范术语。
+- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1438（#1439, #1440）、#1448（#1449, #1450, #1451, #1452）、#1818（#1819, #1820, #1821）、#1875（#1876, #1877）、#1970（#1971, #1972, #1973, #1974）。
 
 ## 修订说明（Spec #1438）
 
@@ -71,14 +71,14 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 2. **实体拒收窗 OS Z 序与 MRU 不穿透短路**：
    - 满足基础可命中条件但 `accepts_dock_drop == false` 的窗口定义为**实体拒收窗（Non-Dockable Opaque Window）**。
    - 在 `MultiWindowCoordinator` 与 `WorkspaceDragCoordinator`（`resolve_os_topmost_hint_with_probe` 与 `compute_live_tab_drag_os_hint`）中，实体拒收窗句柄既**不加入** `ZOrderProbeFilter::excluded_hwnds`，也**不加入** `app_target_hwnds`；即使可停靠目标窗句柄集为空，只要存在未被排除的实体拒收窗句柄，仍必须执行 OS 顶层 Z 序探测。
-   - 当 OS 探针命中实体拒收窗，或在 Wayland / 无头环境的 MRU / 顶到底顺序回退扫描中首个覆盖光标的实体窗为拒收窗时，必须立即短路为 `OsTopmostWindowHint::OccludedOrExternal` / `None`（自由空间），绝不生成停靠候选、绝不触发无预览实时试停靠，且绝不穿透命中位于其后方的正常窗口。
+   - 当 OS 探针命中实体拒收窗，或在 Wayland / 无头环境的 MRU / 顶到底顺序回退扫描中首个覆盖光标的实体窗为拒收窗时，必须立即短路为 `OsTopmostWindowHint::OccludedOrExternal` / `None`（自由空间），绝不生成停靠候选、绝不触发实时试停靠或停靠预览，且绝不穿透命中位于其后方的正常窗口。
 3. **拖拽进行中禁入态翻转清理与提交二次校验不变量**：
-   - 实时停靠拖拽进行中（含指针静止悬停期间），一旦当前试停目标窗口的 `accepts_dock_drop` 翻转为 `false`（经 `LiveTabDragSession::set_window_accepts_dock_drop` / `WorkspaceDragCoordinator::set_live_window_accepts_dock_drop` / `MultiWindowWorkspaceHost::set_window_accepts_dock_drop`），立即回退该窗口的试停拓扑、清除 `hover_indicator` 并复显拆出活窗。
-   - `LiveTabDragSession::commit` 最终提交前必须二次校验当前活跃试停目标窗的 `accepts_dock_drop`；若已失效，强制回退试停并复显拆出活窗，降级为独立窗口原地提交（`CommittedInPlace`），杜绝竞态下的静默吞并。
+   - 实时停靠拖拽进行中（含指针静止悬停期间），一旦当前试停目标窗口的 `accepts_dock_drop` 翻转为 `false`（经 `LiveTabDragSession::set_window_accepts_dock_drop` / `WorkspaceDragCoordinator::set_live_window_accepts_dock_drop` / `MultiWindowWorkspaceHost::set_window_accepts_dock_drop`），立即回退该窗口的试停拓扑或清除停靠预览、清除 `hover_indicator` 并复显/还原被拖活窗。
+   - `LiveTabDragSession::commit` 最终提交前必须二次校验当前活跃试停或预览目标窗的 `accepts_dock_drop`；若已失效，强制回退或跳过分屏提交并降级为独立窗口原地提交（`CommittedInPlace`），杜绝竞态下的静默吞并。
 
 ## 修订说明（Spec #1448）
 
-- 全运行时生产链路（`WorkspaceWindowShell`、`MultiWindowWorkspaceHost`、`MultiWindowCoordinator` 及官方停靠样板）彻底收口为无预览实时停靠，清退旧 `WindowDragSession`（`500ms` / `0.55`）、`ActiveCrossWindowDrag`、`CrossWindowDragRoute`、`GhostPurpose::TearOutPreview` 与 `unbound-widgets::DockArea`；试停期隐藏复用覆盖拆出临时窗、单标签源窗与整窗（含多标签与分屏）拖拽。
+- 全运行时生产链路（`WorkspaceWindowShell`、`MultiWindowWorkspaceHost`、`MultiWindowCoordinator` 及官方停靠样板）彻底收口为统一实时拖拽状态机，清退旧 `WindowDragSession`（`500ms` / `0.55`）、`ActiveCrossWindowDrag`、`CrossWindowDragRoute`、`GhostPurpose::TearOutPreview` 与 `unbound-widgets::DockArea`；试停期隐藏复用覆盖拆出临时窗、单标签源窗与整窗（含多标签与分屏）拖拽。
 
 ## 修订说明（Spec #1818）
 
@@ -105,3 +105,19 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 2. **零兼容移除水平与垂直标签栏 `2px` 插入线预览**：
    - 彻底移除 `LiveTabDragSession::insert_indicator_rect`、`WorkspaceDragCoordinator::live_insert_indicator`、`WorkspaceWindowShell::{live_insert_indicator, vertical_insert_indicator_y}` 与 `VerticalTabStripWidget::insert_indicator_y`，以及 `WorkspaceWindowShell::sync_workspace_from_live_drag` 的 `insert_indicator` 参数。
    - 标签栏重排与吸回完全依赖真实工作区布局实时让位反馈位置；慢拖 `400ms` 自动成组的 `group_merge_preview`（`2px` 组色环）与不可停靠态系统 `CursorKind::NotAllowed` 光标保持完好。
+
+## 修订说明（Spec #1970，2026-12-16）
+
+鉴于高密度工作区下“悬停即改树分屏”容易引起目标窗重排跳变与预览干扰，本 ADR 正式将工作区停靠拖拽确立为**混合停靠模型（Hybrid Live-Strip & Deferred-Split Preview）**，并同步收口被拖窗保捕获半透明跟随规范与分屏标签宽度治理：
+
+1. **确立“标签栏 0ms 实时合入 + 内容区 Fluent 2 L2 悬停预览 / 撒手原子提交”混合模型**：
+   - **标签栏 0ms 实时合入**：光标进入同窗或跨窗任意可见标签栏（含外层及嵌套内层窗格 `tab_bar_rect` 与 `±8dp` 磁吸带）时，保持 `0ms` 实时合并与原位让位重排；从外层内容区穿行进入嵌套内层 `tab_bar_rect` 时必须 `0ms` 清除内容区悬停预览并实时合入目标标签栏（防抢占不变量）。
+   - **内容区悬停预览 / 撒手原子分屏**：光标悬停于目标窗口内容区四象限（`EdgeSplit`）或按住 `Alt` 嵌套（`Nest`）满足 `80ms` 防掠过驻留后，仅在状态机中激活 `active_content_preview` 与 `hover_indicator`，**悬停期严禁改动目标窗口布局树、不产生撤销记录**；仅在用户松手 `commit()` 时先二次校验目标窗 `accepts_dock_drop`，再一次性原子写入分屏或嵌套拓扑并压入恰好 1 条撤销记录。`Esc` 取消、移出目标窗 `12dp` 斜边滞回带或目标窗 `accepts_dock_drop` 翻转失效时严格零脏树、零脏撤销。
+   - **L2 单表面 Fluent 2 停靠预览叠加层（`DockingOverlay`，`z = 620`）**：预览仅分发至唯一目标窗的本地逻辑坐标，由 `WorkspaceDockingPreviewWidget` 在 L2 `DockingOverlay`（严格位于 L1 `FusedTabStrip(520)` 之上、L3 `WindowContentOverlay(660)` 之下）内单表面渲染（零独立浮窗/幽灵窗、零 `HitRegion`），采用 `Token::ACCENT_SOFT` 填充与 `Token::ACCENT` 描边，`Alt` 嵌套附加 `z = 622` 双层内描边区分，并支持 `120ms` 矩形平滑插值与 `reduced_motion` `0ms` 瞬切降级。
+2. **被拖窗保捕获半透明跟随规范（`alpha = 0.65`）**：
+   - 内容区悬停预览期间（`step.should_dim_dragged_window() == true`），被拖窗口（拆出临时窗、单标签源窗或整窗）不进入全隐身，而是保持 OS 可见态与鼠标捕获完整存活，通过 `WindowCommand::SetTargetVisualOpacity(0.65)`（常量 `PREVIEW_DRAGGED_WINDOW_ALPHA = 0.65`）降为半透明跟随以透视下方 L2 预览叠加层；离开预览区、实时合入标签栏、松手提交、`Esc` 取消或看门狗中断时 100% 幂等复原为 `1.0`。
+   - 标签栏实时合入（`ReattachedToTabStrip`）继续遵循 Spec `#1818` 的保捕获视觉隐身（`SetTargetVisualStealth`）与单窗围栏延迟回收契约。
+3. **分屏标签宽度治理与设置中心单源联动（`TabSizingSettings` / `TabWidthModePreference`）**：
+   - 废除 `WorkspaceShellConfig` 中散落的旧裸 `min_tab_width` / `max_tab_width` 字段，统一收口为 `TabSizingSettings`（包含 `TabWidthModePreference::{Adaptive, Fixed}`、`fixed_width` 默认 `140dp`、`min_width` 默认 `100dp`、`max_width` 默认 `240dp`，以及 Pinned Tab 固定紧凑宽 `56dp`）。
+   - 分屏窄窗格下：`Adaptive` 模式硬守 `min_width` 不被压扁并自动切入横向滚轮滚动与右侧溢出清单；`Fixed` 模式锁定 `fixed_width`（超窄视口按可用宽钳制）；Pinned Tab 保持紧凑固定宽（`56dp`）；`WorkspaceTabStripLayout` 与 `SnapshotLayoutMetrics` / `BaselineHitSnapshot` 保持 1:1 几何同源对齐。
+   - 设置中心 `AppearanceSettings` 持久化并呈现 Fluent 2 标签页宽度设置卡片，通过 `MultiWindowWorkspaceHost::set_tab_sizing` 实时同步至全部工作区窗口壳层。

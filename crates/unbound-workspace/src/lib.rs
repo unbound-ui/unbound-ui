@@ -31,7 +31,7 @@ pub use docking::{
     DragModifiers as DockDragModifiers, DragSource, EvaluatedDockCandidate, GroupHitSnapshot,
     LayoutRect, LevelBreadcrumb, LevelStep, MAX_HYSTERESIS_MARGIN_DP, MIN_HYSTERESIS_MARGIN_DP,
     NestingAncestor, OsTopmostWindowHint, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics,
-    TabCardHitSnapshot, WindowHitSnapshot, detect_content_quadrant_edge,
+    SnapshotTabWidthMode, TabCardHitSnapshot, WindowHitSnapshot, detect_content_quadrant_edge,
     is_group_visible_in_active_chain, is_nested_inner_page, is_target_inside_nested_body,
     is_within_content_quadrant_hysteresis, simulate_drop, wrap_tree_as_nested,
 };
@@ -62,8 +62,8 @@ pub use live_tab_drag::{
     DEFAULT_LIVE_DOCK_DWELL_MS, DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP,
     DEFAULT_TAB_REATTACH_MARGIN_DP, DEFAULT_TEAR_OUT_MIN_SIZE, DEFAULT_TEAR_OUT_SIZE_RATIO,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, TearOutWindowSizeSpec,
-    compute_tear_out_window_size,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, PREVIEW_DRAGGED_WINDOW_ALPHA,
+    TearOutWindowSizeSpec, compute_tear_out_window_size,
 };
 pub use page_state::{
     DEFAULT_PAGE_STATE_TTL_MS, DEFAULT_SPARE_POOL_LIMIT, PageStateEntry, PageStateStore,

@@ -1433,22 +1433,29 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let win_b = spawned_ws_id.expect("ephemeral detached window must be spawned");
     assert!(host.is_window_visible(win_b));
 
-    // 2. 跨窗实时拖入主窗右缘：目标窗实时包含 ContentId(2) 且拆出窗进入试停隐藏复用。
+    // 2. 跨窗悬停主窗内容区右缘：混合停靠下仅展示 L2 预览与被拖窗半透明（alpha = 0.65），不提前改树。
     let dock_step = host
         .update_drag(
             Point2D::new(760.0, 300.0),
             WorkspaceDragModifiers::default(),
             32,
         )
-        .expect("trial dock step");
-    assert!(dock_step.hidden_windows.contains(&win_b));
-    assert!(!host.is_window_visible(win_b));
-    assert!(has_content(
+        .expect("content hover preview step");
+    assert!(dock_step.should_dim_dragged_window());
+    assert!(host.is_window_visible(win_b));
+    assert!((host.window_visual_opacity(win_b) - 0.65).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_some()
+    );
+    assert!(!has_content(
         host.window_shell(win_a).expect("win_a").workspace().root(),
         ContentId::new(2),
     ));
 
-    // 验证目标窗实时渲染产出非空图元（含跨窗 ContentId 业务内容）。
+    // 验证目标窗含 L2 预览态渲染产出非空图元。
     let rendered_app = GateShellApp::new(
         host.window_shell(win_a).expect("win_a").workspace().clone(),
         WorkspaceShellConfig::default(),
@@ -1457,7 +1464,7 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let frame_report = rt.frame(1.0 / 60.0);
     assert!(frame_report.primitives > 0);
 
-    // 3. 移出 12dp 退出滞回带：原拆出窗立即复显，主窗移除试停内容。
+    // 3. 移出 12dp 退出滞回带：清除预览并幂等还原被拖窗透明度为 1.0。
     let exit_step = host
         .update_drag(
             Point2D::new(980.0, 300.0),
@@ -1465,14 +1472,21 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
             48,
         )
         .expect("exit hysteresis step");
-    assert!(exit_step.shown_windows.contains(&win_b));
+    assert!(!exit_step.should_dim_dragged_window());
     assert!(host.is_window_visible(win_b));
+    assert!((host.window_visual_opacity(win_b) - 1.0).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_none()
+    );
     assert!(!has_content(
         host.window_shell(win_a).expect("win_a").workspace().root(),
         ContentId::new(2),
     ));
 
-    // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透停靠到 win_a。
+    // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透触发预览或停靠到 win_a。
     external_on_top.store(true, Ordering::SeqCst);
     let _blocked_step = host
         .update_drag(
@@ -1482,12 +1496,19 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         )
         .expect("blocked external z-order step");
     assert!(host.is_window_visible(win_b));
+    assert!((host.window_visual_opacity(win_b) - 1.0).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_none()
+    );
     assert!(!has_content(
         host.window_shell(win_a).expect("win_a").workspace().root(),
         ContentId::new(2),
     ));
 
-    // 5. 恢复自有窗顶层后再次试停，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
+    // 5. 恢复自有窗顶层后再次进入内容区预览，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
     external_on_top.store(false, Ordering::SeqCst);
     let _ = host
         .update_drag(
@@ -1495,8 +1516,8 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
             WorkspaceDragModifiers::default(),
             80,
         )
-        .expect("re-enter trial dock");
-    assert!(!host.is_window_visible(win_b));
+        .expect("re-enter content hover preview");
+    assert!((host.window_visual_opacity(win_b) - 0.65).abs() < 1e-3);
     let undo_before = host
         .window_shell(win_a)
         .expect("win_a")
@@ -1544,11 +1565,17 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         WorkspaceDragModifiers::default(),
         116,
     );
-    assert!(!host.is_window_visible(win_c));
+    assert!(host.is_window_visible(win_c));
+    assert!((host.window_visual_opacity(win_c) - 0.65).abs() < 1e-3);
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(30),
+    ));
     let _ = host
         .cancel_drag(DragCancelReason::EscapeKey)
         .expect("Esc atomic rollback");
     assert!(host.is_window_visible(win_c));
+    assert!((host.window_visual_opacity(win_c) - 1.0).abs() < 1e-3);
     assert!(!has_content(
         host.window_shell(win_a).expect("win_a").workspace().root(),
         ContentId::new(30),
@@ -1564,7 +1591,8 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
         WorkspaceDragModifiers::default(),
         148,
     );
-    assert!(!host.is_window_visible(win_c));
+    assert!(host.is_window_visible(win_c));
+    assert!((host.window_visual_opacity(win_c) - 0.65).abs() < 1e-3);
     assert!(host.commit_drag().is_some());
     assert!(has_content(
         host.window_shell(win_a).expect("win_a").workspace().root(),

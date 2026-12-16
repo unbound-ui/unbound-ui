@@ -25,12 +25,14 @@ use unbound_math::{Color, Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, CalendarDate, CornerPreset, CornerRadiusScale,
-    CornerRole, DateFormatPreference, DateTimeFormatSettings, DateTimeParts, DateTimeRegionPolicy,
-    FontSettings, MAX_APP_ZOOM, MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH, MIN_APP_ZOOM,
-    MIN_OUTLINE_OUTSET_GAP, MIN_OUTLINE_PRIMARY_WIDTH, MotionSettings, ReducedMotionMode,
-    ResolvedDateTimeFormat, SecondsOverride, SurfaceStyle, SystemDateTimeFormat, ThemeKind,
-    ThemePreference, TimeClockPreference, TimeSecondsPreference, Token, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, WallTime, step_ui_scale, typography,
+    CornerRole, DEFAULT_TAB_FIXED_WIDTH, DateFormatPreference, DateTimeFormatSettings,
+    DateTimeParts, DateTimeRegionPolicy, FontSettings, MAX_APP_ZOOM, MAX_OUTLINE_OUTSET_GAP,
+    MAX_OUTLINE_PRIMARY_WIDTH, MAX_TAB_FIXED_WIDTH, MIN_APP_ZOOM, MIN_OUTLINE_OUTSET_GAP,
+    MIN_OUTLINE_PRIMARY_WIDTH, MIN_TAB_FIXED_WIDTH, MotionSettings, ReducedMotionMode,
+    ResolvedDateTimeFormat, SecondsOverride, SurfaceStyle, SystemDateTimeFormat,
+    TabWidthModePreference, ThemeKind, ThemePreference, TimeClockPreference, TimeSecondsPreference,
+    Token, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WallTime, step_ui_scale,
+    typography,
 };
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
@@ -219,6 +221,10 @@ pub const SETTINGS_SLIDER_OUTLINE_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_
 pub const SETTINGS_SLIDER_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 19);
 /// 全局加载占位延迟滑块（`0..=1000ms`，步进 `50ms`）确定性节点键。
 pub const SETTINGS_SLIDER_LOADING_DELAY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 20);
+/// 固定标签宽度滑块（`100.0..=280.0dp`，步进 `10.0dp`）确定性节点键。
+pub const SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 21);
+/// 固定标签宽度滑块 UI 步进（逻辑像素）。
+pub const TAB_FIXED_WIDTH_UI_STEP_DP: f32 = 10.0;
 /// 内置设置中心「加载占位延迟」控件 UI 上限（毫秒）。
 pub const MAX_LOADING_DELAY_UI_MS: u32 = 1000;
 /// 内置设置中心「加载占位延迟」控件 UI 步进（毫秒）。
@@ -319,6 +325,9 @@ pub const SETTINGS_SELECT_CLOCK_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_
 /// 时间秒数显示偏好下拉选择框确定性键。
 pub const SETTINGS_SELECT_SECONDS_DISPLAY_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 39 << 16);
+/// 标签宽度模式（自适应 / 固定宽度）下拉选择框确定性键。
+pub const SETTINGS_SELECT_TAB_WIDTH_MODE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 40 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
@@ -1102,6 +1111,7 @@ impl SettingsActionDecoder {
                 | SETTINGS_SLIDER_OUTLINE_GAP_KEY
                 | SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
                 | SETTINGS_SLIDER_LOADING_DELAY_KEY
+                | SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY
                 | SETTINGS_ACCENT_COLOR_PICKER_KEY
         )
     }
@@ -1175,6 +1185,13 @@ impl SettingsActionDecoder {
             }
             if let Some(gap) = ctx.slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY) {
                 view_state.outline_outset_gap_input = gap;
+            }
+            if let Some(tab_width) = ctx.slider_value(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY) {
+                view_state.tab_fixed_width_input = if tab_width.is_finite() {
+                    tab_width.clamp(MIN_TAB_FIXED_WIDTH, MAX_TAB_FIXED_WIDTH)
+                } else {
+                    DEFAULT_TAB_FIXED_WIDTH
+                };
             }
         }
         if has_background {
@@ -1764,6 +1781,14 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::FocusVisualPolicyChanged(policy));
         }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 2) {
+            let mode = match idx {
+                0 => TabWidthModePreference::Adaptive,
+                1 => TabWidthModePreference::Fixed,
+                _ => return None,
+            };
+            return Some(SettingsEvent::TabWidthModeChanged(mode));
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
             let kind = match idx {
                 0 => BackdropPreferenceKind::Mica,
@@ -2132,6 +2157,11 @@ impl SettingsActionDecoder {
                 .loading_delay_ms_input
                 .min(MAX_LOADING_DELAY_UI_MS);
             return Some(SettingsEvent::LoadingFeedbackChanged(next.normalized()));
+        }
+        if action_key == SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY {
+            return Some(SettingsEvent::TabFixedWidthChanged(
+                view_state.tab_fixed_width_input,
+            ));
         }
         if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
             let rgb = parse_hex_rgb(&view_state.hex_input)?;
@@ -4942,7 +4972,7 @@ fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    // 6 张核心外观设置卡统一收敛入 settings_card_stack，保持 Win11 规范 3px 外框间距。
+    // 7 张核心外观设置卡统一收敛入 settings_card_stack，保持 Win11 规范 3px 外框间距。
     col.settings_card_stack(mix_key(mod_key, 0x057a_c400), |col| {
         render_theme_preview_card_selector(col, mod_key, config, state, hl("appearance.theme"));
 
@@ -5639,6 +5669,72 @@ fn render_appearance_module(
                     );
                 },
             );
+        });
+
+        // 外观「标签宽度模式（Tab Width Mode）」设置卡片组：
+        // 选择 Adaptive / Fixed 模式；仅当选中 Fixed 时条件展示固定宽度滑块（100..=280dp，步进 10dp）。
+        col.settings_card_group(mix_key(mod_key, 0x60), |group| {
+            let tab_sizing = state.appearance.tab_sizing.sanitized();
+            group.card_highlighted(
+                mix_key(mod_key, 0x61),
+                SettingsIconSlot::fluent(FluentIcon::Window),
+                strings.tab_width_mode_label,
+                strings.tab_width_mode_description,
+                hl("appearance.tab_sizing"),
+                |right, _| {
+                    let options = vec![
+                        strings.tab_width_mode_adaptive.to_owned(),
+                        strings.tab_width_mode_fixed.to_owned(),
+                    ];
+                    let selected = match tab_sizing.mode {
+                        TabWidthModePreference::Adaptive => 0,
+                        TabWidthModePreference::Fixed => 1,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    right.unscoped(|u| {
+                        u.select_action(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, desc, |idx| {
+                            let mode = match idx {
+                                1 => TabWidthModePreference::Fixed,
+                                _ => TabWidthModePreference::Adaptive,
+                            };
+                            SettingsEvent::TabWidthModeChanged(mode)
+                        });
+                    });
+                },
+            );
+
+            if tab_sizing.mode == TabWidthModePreference::Fixed {
+                let fixed_width = tab_sizing.clamped_fixed_width();
+                let fixed_width_dp = fixed_width.round() as u32;
+                group.card_highlighted(
+                    mix_key(mod_key, 0x62),
+                    SettingsIconSlot::ExplicitlyIconless,
+                    strings.tab_fixed_width_label,
+                    strings.tab_fixed_width_description,
+                    hl("appearance.tab_sizing.fixed_width"),
+                    |right, _| {
+                        right.row_start(mix_key(mod_key, 0x63), 8.0, |ctrls| {
+                            ctrls.text_muted(
+                                mix_key(mod_key, 0x64),
+                                format!("{fixed_width_dp} dp"),
+                                typography::font_size::BODY,
+                            );
+                            ctrls.unscoped(|u| {
+                                let slider = SliderDesc::new(
+                                    Rect::new(0.0, 0.0, 180.0, 32.0),
+                                    "",
+                                    fixed_width,
+                                    MIN_TAB_FIXED_WIDTH,
+                                    MAX_TAB_FIXED_WIDTH,
+                                )
+                                .with_step(TAB_FIXED_WIDTH_UI_STEP_DP);
+                                u.slider(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, slider);
+                            });
+                        });
+                    },
+                );
+            }
         });
 
         // 外观「动画（Animations）」折叠块（ADR-0123：L3 单色 Sparkles、动态状态副标题、内联总开关与 6 条子行）。

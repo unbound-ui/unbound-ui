@@ -791,6 +791,103 @@ impl LoadingFeedbackSettings {
     }
 }
 
+/// 固定宽度模式下标签的默认目标宽度（逻辑像素）。
+pub const DEFAULT_TAB_FIXED_WIDTH: f32 = 140.0;
+
+/// 固定宽度模式下标签允许的最小宽度（逻辑像素）。
+pub const MIN_TAB_FIXED_WIDTH: f32 = 100.0;
+
+/// 固定宽度模式下标签允许的最大宽度（逻辑像素）。
+pub const MAX_TAB_FIXED_WIDTH: f32 = 280.0;
+
+/// 自适应模式下单个标签的默认最小宽度（逻辑像素）。
+pub const DEFAULT_TAB_MIN_WIDTH: f32 = 100.0;
+
+/// 自适应模式下单个标签的默认最大宽度（逻辑像素）。
+pub const DEFAULT_TAB_MAX_WIDTH: f32 = 240.0;
+
+/// 自适应模式标签宽度的安全下界（逻辑像素）。
+const MIN_TAB_WIDTH_BOUND: f32 = 60.0;
+
+/// 自适应模式标签宽度的安全上界（逻辑像素）。
+const MAX_TAB_WIDTH_BOUND: f32 = 400.0;
+
+/// 标签栏标签宽度模式偏好（设置中心与工作区标签栏共享的唯一模型契约）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TabWidthModePreference {
+    /// 自适应模式：按标题自然宽度排布，并在空间不足时等比收缩至最小宽度。
+    #[default]
+    Adaptive,
+    /// 固定宽度模式：所有常规标签使用统一的固定宽度。
+    Fixed,
+}
+
+/// 工作区标签宽度模式与尺寸约束配置。
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabSizingSettings {
+    /// 标签宽度排布模式（默认 [`TabWidthModePreference::Adaptive`]）。
+    pub mode: TabWidthModePreference,
+    /// 固定宽度模式下的目标标签宽度（逻辑像素，默认 `140.0`，合法区间 `100.0..=280.0`）。
+    pub fixed_width: f32,
+    /// 自适应模式下的单个标签最小宽度（逻辑像素，默认 `100.0`）。
+    pub min_width: f32,
+    /// 自适应模式下的单个标签最大宽度（逻辑像素，默认 `240.0`）。
+    pub max_width: f32,
+}
+
+impl Default for TabSizingSettings {
+    fn default() -> Self {
+        Self {
+            mode: TabWidthModePreference::Adaptive,
+            fixed_width: DEFAULT_TAB_FIXED_WIDTH,
+            min_width: DEFAULT_TAB_MIN_WIDTH,
+            max_width: DEFAULT_TAB_MAX_WIDTH,
+        }
+    }
+}
+
+impl TabSizingSettings {
+    /// 返回钳制到合法区间 `[100.0, 280.0]` 的固定标签宽度；非有限值（`NaN`/`Inf`）回退默认 `140.0`。
+    #[must_use]
+    pub fn clamped_fixed_width(self) -> f32 {
+        if self.fixed_width.is_finite() {
+            self.fixed_width
+                .clamp(MIN_TAB_FIXED_WIDTH, MAX_TAB_FIXED_WIDTH)
+        } else {
+            DEFAULT_TAB_FIXED_WIDTH
+        }
+    }
+
+    /// 就地校验并规范化全部数值字段：过滤 `NaN`/`Inf`，将 `fixed_width` 钳制到 `100.0..=280.0`，
+    /// 并确保 `min_width` 与 `max_width` 处于合法区间且满足 `min_width <= max_width`。
+    pub fn sanitize(&mut self) {
+        self.fixed_width = self.clamped_fixed_width();
+        self.min_width = if self.min_width.is_finite() {
+            self.min_width
+                .clamp(MIN_TAB_WIDTH_BOUND, MAX_TAB_WIDTH_BOUND)
+        } else {
+            DEFAULT_TAB_MIN_WIDTH
+        };
+        self.max_width = if self.max_width.is_finite() {
+            self.max_width
+                .clamp(MIN_TAB_WIDTH_BOUND, MAX_TAB_WIDTH_BOUND)
+        } else {
+            DEFAULT_TAB_MAX_WIDTH
+        };
+        if self.min_width > self.max_width {
+            self.max_width = self.min_width;
+        }
+    }
+
+    /// 返回经过 [`Self::sanitize`] 规范化后的副本。
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.sanitize();
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::settings_model::{
@@ -1496,5 +1593,74 @@ mod tests {
         let encoded = serde_json::to_string(&partial).expect("encode");
         let decoded: LoadingFeedbackSettings = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(decoded, partial);
+    }
+
+    #[test]
+    fn tab_sizing_settings_default_and_legacy_json_fallback() {
+        use crate::settings_model::{
+            DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH,
+            TabSizingSettings, TabWidthModePreference,
+        };
+
+        let defaults = TabSizingSettings::default();
+        assert_eq!(defaults.mode, TabWidthModePreference::Adaptive);
+        assert!((defaults.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+        assert!((defaults.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+        assert!((defaults.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+
+        let empty: TabSizingSettings = serde_json::from_str("{}").expect("empty json");
+        assert_eq!(empty, defaults);
+
+        let partial: TabSizingSettings =
+            serde_json::from_str(r#"{"mode":"Fixed"}"#).expect("partial json");
+        assert_eq!(partial.mode, TabWidthModePreference::Fixed);
+        assert!((partial.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+        assert!((partial.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+        assert!((partial.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+
+        let encoded = serde_json::to_string(&partial).expect("encode");
+        let decoded: TabSizingSettings = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, partial);
+    }
+
+    #[test]
+    fn tab_sizing_settings_sanitize_clamps_out_of_range_and_non_finite() {
+        use crate::settings_model::{
+            DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH,
+            MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, TabSizingSettings, TabWidthModePreference,
+        };
+
+        let mut low = TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 24.0,
+            min_width: 10.0,
+            max_width: 20.0,
+        };
+        low.sanitize();
+        assert!((low.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
+        assert!(low.min_width >= 60.0);
+        assert!(low.min_width <= low.max_width);
+
+        let mut high = TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 999.0,
+            min_width: 260.0,
+            max_width: 120.0,
+        };
+        high.sanitize();
+        assert!((high.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
+        assert!((high.min_width - 260.0).abs() < 1e-6);
+        assert!((high.max_width - 260.0).abs() < 1e-6);
+
+        let mut non_finite = TabSizingSettings {
+            mode: TabWidthModePreference::Adaptive,
+            fixed_width: f32::NAN,
+            min_width: f32::INFINITY,
+            max_width: f32::NEG_INFINITY,
+        };
+        non_finite.sanitize();
+        assert!((non_finite.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+        assert!((non_finite.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+        assert!((non_finite.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
     }
 }

@@ -12,7 +12,7 @@ use core::num::NonZeroU32;
 use core::ptr::NonNull;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -231,6 +231,11 @@ enum X11Command {
         window: X11WindowId,
         stealth: bool,
         explicit_click_through: bool,
+        fallback_alpha_u8: u8,
+    },
+    SetVisualOpacity {
+        window: X11WindowId,
+        alpha_u8: u8,
     },
     SetMouseCapture {
         window: X11WindowId,
@@ -443,6 +448,7 @@ struct X11WindowShared {
     always_on_top: AtomicBool,
     click_through: AtomicBool,
     visual_stealth: AtomicBool,
+    visual_alpha: AtomicU8,
     mouse_captured: AtomicBool,
     visible: AtomicBool,
     destroyed: AtomicBool,
@@ -624,15 +630,38 @@ impl X11WindowHandle {
             return;
         }
         let explicit_click_through = self.shared.click_through.load(Ordering::Acquire);
+        let fallback_alpha_u8 = self.shared.visual_alpha.load(Ordering::Acquire);
         self.send(X11Command::SetVisualStealth {
             window: self.shared.xid,
             stealth,
             explicit_click_through,
+            fallback_alpha_u8,
         });
     }
 
     pub(crate) fn is_visual_stealth(&self) -> bool {
         self.shared.visual_stealth.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_visual_opacity(&self, opacity: f32) {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha_u8 = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+        let prev = self.shared.visual_alpha.swap(alpha_u8, Ordering::AcqRel);
+        if prev == alpha_u8 || self.shared.visual_stealth.load(Ordering::Acquire) {
+            return;
+        }
+        self.send(X11Command::SetVisualOpacity {
+            window: self.shared.xid,
+            alpha_u8,
+        });
+    }
+
+    pub(crate) fn visual_opacity(&self) -> f32 {
+        f32::from(self.shared.visual_alpha.load(Ordering::Acquire)) / 255.0
     }
 
     pub(crate) fn set_mouse_capture(&self) {
@@ -2086,6 +2115,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             always_on_top: AtomicBool::new(cfg.floating_policy.always_on_top),
             click_through: AtomicBool::new(cfg.floating_policy.click_through),
             visual_stealth: AtomicBool::new(false),
+            visual_alpha: AtomicU8::new(255),
             mouse_captured: AtomicBool::new(false),
             visible: AtomicBool::new(cfg.visible),
             destroyed: AtomicBool::new(false),
@@ -2926,15 +2956,31 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     window,
                     stealth,
                     explicit_click_through,
+                    fallback_alpha_u8,
                 } => {
                     // 全程不调用 `unmap_window`，通过零透明度与空输入区域隐身以保留指针抓取。
                     if stealth {
                         set_x11_window_opacity(&conn, &atoms, window, Some(0));
                         set_x11_click_through(&conn, window, true);
                     } else {
-                        set_x11_window_opacity(&conn, &atoms, window, None);
+                        let restored = if fallback_alpha_u8 < 255 {
+                            Some(
+                                ((u64::from(fallback_alpha_u8) * u64::from(u32::MAX)) / 255) as u32,
+                            )
+                        } else {
+                            None
+                        };
+                        set_x11_window_opacity(&conn, &atoms, window, restored);
                         set_x11_click_through(&conn, window, explicit_click_through);
                     }
+                }
+                X11Command::SetVisualOpacity { window, alpha_u8 } => {
+                    let opacity_prop = if alpha_u8 < 255 {
+                        Some(((u64::from(alpha_u8) * u64::from(u32::MAX)) / 255) as u32)
+                    } else {
+                        None
+                    };
+                    set_x11_window_opacity(&conn, &atoms, window, opacity_prop);
                 }
                 X11Command::SetMouseCapture { window } => {
                     let prev_owner = pointer_capture.owner();
@@ -3290,6 +3336,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 crate::backend::apply_floating_live_sync(&entry.native_window, sync);
                 if sync.visible == Some(true)
                     || sync.visual_stealth == Some(false)
+                    || sync.visual_alpha.is_some()
                     || sync.outer_rect.is_some()
                     || sync.request_redraw
                 {
@@ -3387,6 +3434,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         always_on_top: AtomicBool::new(false),
                         click_through: AtomicBool::new(pcfg.click_through),
                         visual_stealth: AtomicBool::new(false),
+                        visual_alpha: AtomicU8::new(255),
                         mouse_captured: AtomicBool::new(false),
                         visible: AtomicBool::new(true),
                         destroyed: AtomicBool::new(false),

@@ -2415,6 +2415,8 @@ pub struct AppContext {
     pub corner_settings: unbound_theme::CornerSettings,
     /// 全局外框与焦点几何度量配置（主宽度、外扩贴合间距，ADR-0125）。
     outline_settings: unbound_theme::OutlineSettings,
+    /// 全局工作区标签页宽度策略设置（自适应范围或固定宽度）。
+    pub tab_sizing: unbound_theme::TabSizingSettings,
     /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
@@ -2716,6 +2718,7 @@ impl AppContext {
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
             outline_settings: unbound_theme::OutlineSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
             pending_corner_preference: None,
             active_title_bar_height: 0.0,
             active_caption_buttons_width: 0.0,
@@ -4142,6 +4145,17 @@ impl AppContext {
         self.outline_settings
     }
 
+    /// 设置全局工作区标签页宽度策略（自动清洗至合法范围）。
+    pub fn set_tab_sizing(&mut self, settings: unbound_theme::TabSizingSettings) {
+        self.tab_sizing = settings.sanitized();
+    }
+
+    /// 读取当前全局工作区标签页宽度策略。
+    #[must_use]
+    pub const fn tab_sizing(&self) -> unbound_theme::TabSizingSettings {
+        self.tab_sizing
+    }
+
     /// 读取当前全局外框与焦点的标准化只读度量（选中外框 `1.0x`、轻焦点 `0.75x`、外扩间距与焦点环缩放）。
     #[must_use]
     pub fn outline_metrics(&self) -> unbound_theme::OutlineMetrics {
@@ -5488,6 +5502,16 @@ impl AppContext {
     ) {
         self.pending_window_commands
             .push(WindowCommand::SetTargetVisualStealth { target, stealth });
+    }
+
+    /// 请求多窗协调器设置指定目标窗口的保捕获视觉不透明度（`0.0..=1.0`，用于拖拽分屏预览期间半透明跟随）。
+    pub fn set_target_window_visual_opacity(
+        &mut self,
+        target: unbound_platform::WindowId,
+        opacity: f32,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetVisualOpacity { target, opacity });
     }
 
     /// 请求多窗协调器切换指定目标窗口（含阶段 1 临时活窗与浮窗）的鼠标穿透状态。
@@ -17091,6 +17115,13 @@ pub enum WindowCommand {
         target: unbound_platform::WindowId,
         /// 是否启用保捕获视觉隐身。
         stealth: bool,
+    },
+    /// 设置指定目标窗口的保捕获视觉不透明度（`0.0..=1.0`，绝不触发 `SW_HIDE` 破坏鼠标捕获）。
+    SetTargetVisualOpacity {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+        /// 目标视觉不透明度（`1.0` 为完全不透明）。
+        opacity: f32,
     },
     /// 切换指定目标窗口（含 `Standard` 阶段 1 临时活窗与浮窗）的鼠标穿透状态。
     SetTargetClickThrough {
@@ -28902,6 +28933,16 @@ impl<A: Application> AppRuntime<A> {
     ) {
         self.window_commands
             .push(WindowCommand::SetTargetVisualStealth { target, stealth });
+    }
+
+    /// 排队设置指定目标窗口的保捕获视觉不透明度（`0.0..=1.0`，绝不破坏鼠标捕获）。
+    pub fn set_target_window_visual_opacity(
+        &mut self,
+        target: unbound_platform::WindowId,
+        opacity: f32,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SetTargetVisualOpacity { target, opacity });
     }
 
     /// 排队切换指定目标窗口（含阶段 1 临时活窗与浮窗）的鼠标穿透状态。

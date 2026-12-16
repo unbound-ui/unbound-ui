@@ -862,12 +862,16 @@ fn preview_less_live_dock_immediate_topology_and_cancel_rollback() {
             ..
         })
     ));
+    // 混合停靠下内容区悬停预览不提前改树，仅点亮预览与被拖窗半透明；取消后零脏树无损回滚。
+    assert!(!step.live_dock_applied);
+    assert!(step.should_dim_dragged_window());
     let live_ws = &coord
         .live_tab_drag_session()
         .expect("active session")
-        .windows()[0]
+        .window(WorkspaceWindowId::new(1))
+        .expect("win 1")
         .workspace;
-    assert!(matches!(live_ws.root(), LayoutNode::Split(_)));
+    assert!(matches!(live_ws.root(), LayoutNode::TabGroup(_)));
 
     // 取消时完整回滚到起拖前单组拓扑。
     let _ = coord.cancel_live_tab_drag(DragCancelReason::EscapeKey);
@@ -1258,22 +1262,32 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
     );
     host.bind_platform_window(win_b, plat_b, Some(0xB002));
 
-    // 1. 整窗标题栏拖动 win_b 移入 win_a 右缘：实时试停且隐藏 win_b，随后取消回滚复显。
+    // 1. 整窗标题栏拖动 win_b 移入 win_a 内容区右缘：展示 L2 悬停预览并半透明 win_b（alpha=0.65），不提前改树；取消后幂等复原。
     assert_eq!(
         host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 0)
             .unwrap(),
         TitleBarDragAction::LiveWholeWindowDock
     );
-    let _ = host.update_drag(
-        Point2D::new(450.0, 200.0),
-        WorkspaceDragModifiers::default(),
-        16,
-    );
-    assert!(has_content(
+    let preview_step = host
+        .update_drag(
+            Point2D::new(450.0, 200.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("whole window content hover preview");
+    assert!(preview_step.should_dim_dragged_window());
+    assert!(!has_content(
         host.window_shell(win_a).unwrap().workspace().root(),
         ContentId::new(20)
     ));
-    assert!(!host.is_window_visible(win_b));
+    assert!(
+        host.window_shell(win_a)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_some()
+    );
+    assert!(host.is_window_visible(win_b));
+    assert!((host.window_visual_opacity(win_b) - 0.65).abs() < 1e-3);
     let _ = host.sync_to_coordinator(&mut mw);
 
     let _ = host.cancel_drag(DragCancelReason::EscapeKey);
@@ -1281,7 +1295,14 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
         host.window_shell(win_a).unwrap().workspace().root(),
         ContentId::new(20)
     ));
+    assert!(
+        host.window_shell(win_a)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_none()
+    );
     assert!(host.is_window_visible(win_b));
+    assert!((host.window_visual_opacity(win_b) - 1.0).abs() < 1e-3);
     let _ = host.sync_to_coordinator(&mut mw);
 
     // 2. 再次整窗拖动并松手提交：目标窗保留内容且 win_b 进入单窗围栏延迟回收队列。
@@ -1627,8 +1648,9 @@ fn live_drag_content_center_splits_without_2px_insert_line_and_keeps_forbid_curs
             WorkspaceDragModifiers::default(),
             180,
         )
-        .expect("dock center split");
-    assert!(docked.live_dock_applied);
+        .expect("dock center split preview");
+    assert!(!docked.live_dock_applied);
+    assert!(docked.should_dim_dragged_window());
     assert!(matches!(
         coord.live_dock_indicator(),
         Some(ind) if matches!(ind.candidate, DockCandidate::EdgeSplit { .. })
@@ -1798,8 +1820,9 @@ fn spec_1875_offscreen_live_drag_content_center_quadrant_split_no_insert_line() 
             WorkspaceDragModifiers::default(),
             180,
         )
-        .expect("dock center quadrant split");
-    assert!(docked.live_dock_applied);
+        .expect("dock center quadrant split preview");
+    assert!(!docked.live_dock_applied);
+    assert!(docked.should_dim_dragged_window());
     assert!(matches!(
         coord.live_dock_indicator(),
         Some(ind) if matches!(ind.candidate, DockCandidate::EdgeSplit { .. })
@@ -1880,4 +1903,1413 @@ fn spec_1875_offscreen_live_drag_content_center_quadrant_split_no_insert_line() 
         img.save_png(&out_path)
             .expect("save Spec 1875 visual evidence PNG");
     }
+}
+
+/// 递归检查布局树中是否包含指定 `ContentId`（覆盖普通页与嵌套工作台）。
+fn spec_1970_tree_has_content(node: &LayoutNode, target: ContentId) -> bool {
+    match node {
+        LayoutNode::TabGroup(g) => g.slots.iter().any(|slot| match &slot.kind {
+            unbound_workspace::TabSlotKind::Page(cid) => *cid == target,
+            unbound_workspace::TabSlotKind::Nested(inner) => {
+                spec_1970_tree_has_content(inner, target)
+            }
+        }),
+        LayoutNode::Split(sp) => sp
+            .children
+            .iter()
+            .any(|child| spec_1970_tree_has_content(child, target)),
+    }
+}
+
+/// 递归检查布局树中是否存在嵌套工作台槽位。
+fn spec_1970_tree_has_nested(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::TabGroup(g) => g
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.kind, unbound_workspace::TabSlotKind::Nested(_))),
+        LayoutNode::Split(sp) => sp.children.iter().any(spec_1970_tree_has_nested),
+    }
+}
+
+/// 构造无头测试用无约束 Z 序探针（回退至窗口顶到底顺序）。
+struct Spec1970UnconstrainedProbe;
+
+impl unbound_platform::PlatformDragProbe for Spec1970UnconstrainedProbe {
+    fn current_process_elevation(&self) -> unbound_platform::ProcessElevationLevel {
+        unbound_platform::ProcessElevationLevel::Standard
+    }
+
+    fn current_process_integrity(&self) -> unbound_platform::ProcessIntegrityLevel {
+        unbound_platform::ProcessIntegrityLevel::Medium
+    }
+
+    fn probe_topmost_window_at_point(
+        &self,
+        _screen_x: i32,
+        _screen_y: i32,
+        _filter: &unbound_platform::ZOrderProbeFilter,
+    ) -> unbound_platform::ZOrderHitTarget {
+        unbound_platform::ZOrderHitTarget::Unsupported
+    }
+
+    fn probe_external_drag_feedback(
+        &self,
+        _cursor_screen: (i32, i32),
+        _source_integrity: unbound_platform::ProcessIntegrityLevel,
+        _negotiated_effect: unbound_platform::FileDragEffect,
+        _filter: &unbound_platform::ZOrderProbeFilter,
+    ) -> unbound_platform::ExternalDragFeedback {
+        unbound_platform::ExternalDragFeedback {
+            target_hwnd: None,
+            target_process_id: None,
+            target_process_name: None,
+            target_integrity: unbound_platform::ProcessIntegrityLevel::Unknown,
+            cursor_is_no_drop: false,
+            negotiated_effect: unbound_platform::FileDragEffect::None,
+            reject_reason: None,
+        }
+    }
+
+    fn sample_elevated_drag_hover(
+        &self,
+        _filter: &unbound_platform::ZOrderProbeFilter,
+    ) -> (bool, Option<isize>, (i32, i32)) {
+        (false, None, (0, 0))
+    }
+}
+
+#[test]
+fn spec_1970_matrix_tab_drag_tab_bar_0ms_merge_and_content_deferred_split_same_and_cross_window() {
+    use std::sync::Arc;
+    use unbound_app::{MultiWindowWorkspaceHost, WindowCommand};
+    use unbound_workspace::{LiveTabDragAction, PREVIEW_DRAGGED_WINDOW_ALPHA};
+
+    let win_a = WorkspaceWindowId::new(1);
+    let win_b = WorkspaceWindowId::new(2);
+    let (ws_a, slots_a) = make_workspace(1, true, &[101, 102]);
+    let (ws_b, _slots_b) = make_workspace(2, false, &[201]);
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    )
+    .with_drag_policy(DragPolicy::default())
+    .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
+    host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x1101));
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
+    host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x1102));
+
+    // 1. 同窗 Tab 拖拽：撕出 -> 回到 A 标签栏 0ms 实时合入 -> 再次撕出悬停 A 内容区右缘预览 -> 撒手原子分屏。
+    host.begin_tab_drag(win_a, slots_a[1], Point2D::new(160.0, 18.0), false, 0)
+        .expect("begin same-window tab drag");
+    let tear_step = host
+        .update_drag(
+            Point2D::new(420.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("tear out tab 102");
+    let detached_1 = match tear_step.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    host.bind_platform_window(detached_1, PlatformWindowId(10), Some(0x1110));
+    let _ = host.drain_window_commands();
+
+    // 1a. 回到 A 标签栏（y=18）：0ms 实时合入，无预览，透明度维持 1.0。
+    let reattach_same = host
+        .update_drag(
+            Point2D::new(120.0, 18.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("0ms live merge back into same-window tab bar");
+    assert!(matches!(
+        reattach_same.action,
+        LiveTabDragAction::ReattachedToTabStrip {
+            target_window_id,
+            ..
+        } if target_window_id == win_a
+    ));
+    assert!(!reattach_same.should_dim_dragged_window());
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(102)
+    ));
+
+    // 1b. 再次撕出并悬停 A 内容区右缘（>= 80ms 驻留）：仅点亮 L2 预览并降透明度至 0.65，绝不提前改树。
+    let tear_again = host
+        .update_drag(
+            Point2D::new(720.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            32,
+        )
+        .expect("re-tear out tab 102");
+    let detached_2 = match tear_again.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow on re-tear, got {other:?}"),
+    };
+    host.bind_platform_window(detached_2, PlatformWindowId(11), Some(0x1111));
+    let _ = host.drain_window_commands();
+
+    let _ = host
+        .update_drag(
+            Point2D::new(720.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            48,
+        )
+        .expect("arm dwell on win_a right edge");
+    let preview_same = host
+        .update_drag(
+            Point2D::new(720.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            140,
+        )
+        .expect("same-window content hover preview");
+    assert!(preview_same.should_dim_dragged_window());
+    assert!(!preview_same.live_dock_applied);
+    assert!(matches!(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        LayoutNode::TabGroup(_)
+    ));
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_some()
+    );
+    assert!((host.window_visual_opacity(detached_2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    let dim_cmds = host.drain_window_commands();
+    assert!(dim_cmds.iter().any(|c| matches!(
+        c,
+        WindowCommand::SetTargetVisualOpacity {
+            target: PlatformWindowId(11),
+            opacity,
+        } if (*opacity - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
+    )));
+
+    // 1c. 撒手提交：原子分屏 A，清除 L2 预览，仅写入 1 条撤销记录。
+    let undo_a_before = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+    let commit_same = host
+        .commit_drag()
+        .expect("commit same-window deferred split");
+    assert!(matches!(
+        commit_same.action,
+        LiveTabDragAction::CommittedEdgeOrNestDock {
+            target_window_id,
+            ..
+        } if target_window_id == win_a
+    ));
+    assert!(matches!(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        LayoutNode::Split(_)
+    ));
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert_eq!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_a_before + 1
+    );
+    let _ = host.flush_deferred_recycles();
+    let _ = host.drain_window_commands();
+
+    // 2. 跨窗 Tab 拖拽：从 A 拖出至 B 标签栏 0ms 实时合入；再从 B 拖出悬停 A/B 内容区预览并撒手原子分屏。
+    let slot_in_a = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .root()
+        .collect_group_ids()
+        .into_iter()
+        .find_map(|gid| {
+            host.window_shell(win_a)
+                .expect("win_a")
+                .workspace()
+                .root()
+                .find_group(gid)
+                .and_then(|g| {
+                    g.slots.iter().find_map(|s| match s.kind {
+                        unbound_workspace::TabSlotKind::Page(cid) if cid == ContentId::new(102) => {
+                            Some(s.id)
+                        }
+                        _ => None,
+                    })
+                })
+        })
+        .expect("slot 102 in win_a");
+
+    host.begin_tab_drag(win_a, slot_in_a, Point2D::new(480.0, 50.0), false, 200)
+        .expect("begin cross-window tab drag");
+    let cross_tear = host
+        .update_drag(
+            Point2D::new(850.0, 200.0),
+            WorkspaceDragModifiers::default(),
+            216,
+        )
+        .expect("tear out for cross-window drag");
+    let detached_cross = match cross_tear.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    host.bind_platform_window(detached_cross, PlatformWindowId(12), Some(0x1112));
+    let _ = host.drain_window_commands();
+
+    // 2a. 悬停 B 内容区下缘（>= 80ms）：仅 B 点亮 L2 预览（A 为 None），被拖窗降为 0.65，B 树零变更。
+    let _ = host
+        .update_drag(
+            Point2D::new(1300.0, 540.0),
+            WorkspaceDragModifiers::default(),
+            230,
+        )
+        .expect("arm dwell on win_b bottom edge");
+    let cross_preview = host
+        .update_drag(
+            Point2D::new(1300.0, 540.0),
+            WorkspaceDragModifiers::default(),
+            330,
+        )
+        .expect("cross-window content hover preview");
+    assert!(cross_preview.should_dim_dragged_window());
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_some()
+    );
+    assert!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert!(!spec_1970_tree_has_content(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        ContentId::new(102)
+    ));
+    assert!(
+        (host.window_visual_opacity(detached_cross) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
+    );
+
+    // 2b. 直接移入 B 标签栏（0ms）：即时清除预览、还原透明度并实时合入 B 标签栏。
+    let cross_merge = host
+        .update_drag(
+            Point2D::new(1060.0, 18.0),
+            WorkspaceDragModifiers::default(),
+            330,
+        )
+        .expect("0ms cross-window merge into win_b tab bar");
+    assert!(matches!(
+        cross_merge.action,
+        LiveTabDragAction::ReattachedToTabStrip {
+            target_window_id,
+            ..
+        } if target_window_id == win_b
+    ));
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert!((host.window_visual_opacity(detached_cross) - 1.0).abs() < 1e-3);
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        ContentId::new(102)
+    ));
+    let _ = host.commit_drag().expect("commit cross-window tab merge");
+    let _ = host.flush_deferred_recycles();
+}
+
+#[test]
+fn spec_1970_matrix_whole_window_drag_single_group_and_split_subtree_tab_bar_and_deferred_split() {
+    use std::sync::Arc;
+    use unbound_app::MultiWindowWorkspaceHost;
+    use unbound_workspace::{LiveTabDragAction, PREVIEW_DRAGGED_WINDOW_ALPHA};
+
+    let win_target = WorkspaceWindowId::new(1);
+    let win_single = WorkspaceWindowId::new(2);
+    let win_group = WorkspaceWindowId::new(3);
+    let win_split = WorkspaceWindowId::new(4);
+
+    let (ws_target, _) = make_workspace(1, true, &[10]);
+    let (ws_single, _) = make_workspace(2, false, &[20]);
+    let (ws_group, _) = make_workspace(3, false, &[30, 31, 32]);
+    let (mut ws_split, _) = make_workspace(4, false, &[40]);
+    let split_root_gid = ws_split.focused_group_id();
+    let _ = ws_split
+        .split_group(split_root_gid, SplitDirection::Right, ContentId::new(41))
+        .expect("build split subtree");
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_target,
+        ws_target,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    )
+    .with_drag_policy(DragPolicy {
+        live_dock_dwell_ms: 0,
+        ..DragPolicy::default()
+    })
+    .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
+    host.bind_platform_window(win_target, PlatformWindowId(1), Some(0x2101));
+    host.register_window(
+        win_single,
+        ws_single,
+        LayoutRect::new(900.0, 0.0, 600.0, 480.0),
+        false,
+    );
+    host.bind_platform_window(win_single, PlatformWindowId(2), Some(0x2102));
+    host.register_window(
+        win_group,
+        ws_group,
+        LayoutRect::new(900.0, 500.0, 600.0, 480.0),
+        false,
+    );
+    host.bind_platform_window(win_group, PlatformWindowId(3), Some(0x2103));
+    host.register_window(
+        win_split,
+        ws_split,
+        LayoutRect::new(1550.0, 0.0, 600.0, 480.0),
+        false,
+    );
+    host.bind_platform_window(win_split, PlatformWindowId(4), Some(0x2104));
+
+    // A. 单标签整窗拖入目标窗标签栏：0ms 实时合入 + 保捕获视觉隐身，随后松手提交并延迟回收。
+    assert_eq!(
+        host.begin_titlebar_drag(win_single, Point2D::new(1050.0, 16.0), 0)
+            .expect("begin single whole-window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let single_bar_step = host
+        .update_drag(
+            Point2D::new(180.0, 16.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("single whole-window merge into tab bar");
+    assert!(single_bar_step.live_dock_applied);
+    assert!(host.is_window_visual_stealth(win_single));
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        ContentId::new(20)
+    ));
+    let _ = host
+        .commit_drag()
+        .expect("commit single whole-window merge");
+    assert!(host.pending_deferred_recycles().contains(&win_single));
+    let _ = host.flush_deferred_recycles();
+
+    // B. 多标签组整窗（3 tabs）先悬停内容区右缘预览（alpha = 0.65，零改树），再移入标签栏 0ms 展平合入。
+    assert_eq!(
+        host.begin_titlebar_drag(win_group, Point2D::new(1050.0, 516.0), 40)
+            .expect("begin multi-tab group whole-window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let group_preview = host
+        .update_drag(
+            Point2D::new(740.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            56,
+        )
+        .expect("group whole-window content preview");
+    assert!(group_preview.should_dim_dragged_window());
+    assert!((host.window_visual_opacity(win_group) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    assert!(!spec_1970_tree_has_content(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        ContentId::new(30)
+    ));
+
+    let group_bar = host
+        .update_drag(
+            Point2D::new(220.0, 16.0),
+            WorkspaceDragModifiers::default(),
+            72,
+        )
+        .expect("group whole-window 0ms tab-bar merge");
+    assert!(group_bar.live_dock_applied);
+    assert!((host.window_visual_opacity(win_group) - 1.0).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_target)
+            .expect("target")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    for cid in [30, 31, 32] {
+        assert!(spec_1970_tree_has_content(
+            host.window_shell(win_target)
+                .expect("target")
+                .workspace()
+                .root(),
+            ContentId::new(cid)
+        ));
+    }
+    let _ = host.commit_drag().expect("commit group whole-window merge");
+    assert!(host.pending_deferred_recycles().contains(&win_group));
+    let _ = host.flush_deferred_recycles();
+
+    // C. 含分屏子树整窗（40 | 41）悬停内容区右缘预览（零提前改树，alpha = 0.65）-> 撒手原子分屏提交。
+    assert_eq!(
+        host.begin_titlebar_drag(win_split, Point2D::new(1650.0, 16.0), 100)
+            .expect("begin split-subtree whole-window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let split_preview = host
+        .update_drag(
+            Point2D::new(740.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            116,
+        )
+        .expect("split-subtree content preview");
+    assert!(split_preview.should_dim_dragged_window());
+    assert!((host.window_visual_opacity(win_split) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    assert!(matches!(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        LayoutNode::TabGroup(_)
+    ));
+
+    let split_commit = host
+        .commit_drag()
+        .expect("commit split-subtree deferred split");
+    assert!(matches!(
+        split_commit.action,
+        LiveTabDragAction::CommittedEdgeOrNestDock {
+            target_window_id,
+            ..
+        } if target_window_id == win_target
+    ));
+    assert!(matches!(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        LayoutNode::Split(_)
+    ));
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        ContentId::new(40)
+    ));
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_target)
+            .expect("target")
+            .workspace()
+            .root(),
+        ContentId::new(41)
+    ));
+    assert!(host.pending_deferred_recycles().contains(&win_split));
+    let _ = host.flush_deferred_recycles();
+}
+
+#[test]
+fn spec_1970_anti_preemption_pass_outer_content_into_nested_inner_tab_bar_0ms_merge() {
+    use std::sync::Arc;
+    use unbound_app::MultiWindowWorkspaceHost;
+    use unbound_workspace::{BaselineHitSnapshot, LiveTabDragAction, PREVIEW_DRAGGED_WINDOW_ALPHA};
+
+    let win_a = WorkspaceWindowId::new(1);
+    let win_b = WorkspaceWindowId::new(2);
+    let (ws_a, slots_a) = make_workspace(1, true, &[101, 102]);
+
+    // 构造带嵌套工作台的目标窗 B：外层组拥有 1 个激活的嵌套工作台槽位，内层拥有独立 tab_bar_rect。
+    let mut ws_b = Workspace::new(
+        win_b,
+        false,
+        ContentId::new(201),
+        WorkspacePolicy::default(),
+    );
+    let outer_gid = ws_b.focused_group_id();
+    let (nested_slot, inner_gid) = ws_b
+        .create_nested_workbench(
+            outer_gid,
+            vec![ContentId::new(202)],
+            Some("Inner".to_owned()),
+        )
+        .expect("create nested workbench");
+    ws_b.activate_tab(outer_gid, nested_slot)
+        .expect("activate nested workbench");
+
+    let bounds_b = LayoutRect::new(900.0, 0.0, 800.0, 600.0);
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    )
+    .with_drag_policy(DragPolicy::default())
+    .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
+    host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x3101));
+    host.register_window(win_b, ws_b, bounds_b, false);
+    host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x3102));
+
+    // 通过权威 BaselineHitSnapshot 计算嵌套内层窗格精确 tab_bar_rect 与内容区坐标。
+    let snap_b = BaselineHitSnapshot::from_workspace(
+        host.window_shell(win_b).expect("win_b").workspace(),
+        bounds_b,
+        host.window_shell(win_b)
+            .expect("win_b")
+            .snapshot_layout_metrics(),
+    );
+    let inner_snap = snap_b.windows[0]
+        .groups
+        .iter()
+        .find(|g| g.group_id == inner_gid)
+        .expect("inner nested group snapshot");
+    let inner_bar = inner_snap.tab_bar_rect;
+    let inner_content = inner_snap.content_rect;
+
+    // 1. 从 A 撕出标签 102，先悬停在 B 内容区右缘满 80ms 激活 L2 悬停预览与 alpha=0.65。
+    host.begin_tab_drag(win_a, slots_a[1], Point2D::new(160.0, 18.0), false, 0)
+        .expect("begin tab drag");
+    let tear = host
+        .update_drag(
+            Point2D::new(850.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("tear out");
+    let detached_id = match tear.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    host.bind_platform_window(detached_id, PlatformWindowId(10), Some(0x3110));
+
+    let hover_content_pt = Point2D::new(
+        inner_content.x + inner_content.width * 0.85,
+        inner_content.y + inner_content.height * 0.5,
+    );
+    let _ = host
+        .update_drag(hover_content_pt, WorkspaceDragModifiers::default(), 40)
+        .expect("arm content preview dwell");
+    let preview_step = host
+        .update_drag(hover_content_pt, WorkspaceDragModifiers::default(), 140)
+        .expect("activate content hover preview");
+    assert!(preview_step.should_dim_dragged_window());
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_some()
+    );
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+
+    // 2. 零延时（+0ms）从内容区穿行进入嵌套内层窗格 tab_bar_rect：必须 0ms 清除预览并实时合入内层标签栏！
+    let inner_bar_pt = Point2D::new(inner_bar.x + 60.0, inner_bar.y + inner_bar.height * 0.5);
+    let merge_step = host
+        .update_drag(inner_bar_pt, WorkspaceDragModifiers::default(), 140)
+        .expect("0ms anti-preemption merge into nested inner tab bar");
+    assert!(matches!(
+        merge_step.action,
+        LiveTabDragAction::ReattachedToTabStrip {
+            target_window_id,
+            target_group_id,
+            ..
+        } if target_window_id == win_b && target_group_id == inner_gid
+    ));
+    assert!(!merge_step.should_dim_dragged_window());
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none(),
+        "entering nested inner tab_bar_rect must clear L2 docking preview at 0ms"
+    );
+    assert!((host.window_visual_opacity(detached_id) - 1.0).abs() < 1e-3);
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        ContentId::new(102)
+    ));
+    let _ = host.commit_drag().expect("commit inner tab merge");
+    let _ = host.flush_deferred_recycles();
+}
+
+#[test]
+fn spec_1970_alt_nest_preview_and_release_atomic_commit_with_opacity_restore() {
+    use std::sync::Arc;
+    use unbound_app::MultiWindowWorkspaceHost;
+    use unbound_workspace::{LiveTabDragAction, PREVIEW_DRAGGED_WINDOW_ALPHA};
+
+    let win_a = WorkspaceWindowId::new(1);
+    let win_b = WorkspaceWindowId::new(2);
+    let (ws_a, slots_a) = make_workspace(1, true, &[101, 102]);
+    let (ws_b, _) = make_workspace(2, false, &[201]);
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    )
+    .with_drag_policy(DragPolicy::default())
+    .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
+    host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x4101));
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
+    host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x4102));
+
+    let undo_b_before = host
+        .window_shell(win_b)
+        .expect("win_b")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+
+    host.begin_tab_drag(win_a, slots_a[1], Point2D::new(160.0, 18.0), false, 0)
+        .expect("begin tab drag");
+    let tear = host
+        .update_drag(
+            Point2D::new(850.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("tear out");
+    let detached_id = match tear.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    host.bind_platform_window(detached_id, PlatformWindowId(10), Some(0x4110));
+
+    let alt_mods = WorkspaceDragModifiers {
+        ctrl: false,
+        alt: true,
+        shift: false,
+    };
+    let _ = host
+        .update_drag(Point2D::new(1300.0, 300.0), alt_mods, 40)
+        .expect("arm Alt nest dwell");
+    let nest_preview = host
+        .update_drag(Point2D::new(1300.0, 300.0), alt_mods, 140)
+        .expect("activate Alt nest preview");
+    assert!(nest_preview.should_dim_dragged_window());
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    let (_, is_nest, _) = host
+        .window_shell(win_b)
+        .expect("win_b")
+        .active_docking_preview_spec()
+        .expect("Alt nest preview spec must be active on win_b");
+    assert!(is_nest, "Alt hover preview must set is_nest = true");
+    assert!(!spec_1970_tree_has_nested(
+        host.window_shell(win_b).expect("win_b").workspace().root()
+    ));
+
+    // 松手提交：原子写入嵌套工作台、清除预览、恢复透明度且仅 1 条撤销记录。
+    let committed = host.commit_drag().expect("commit Alt nest");
+    assert!(matches!(
+        committed.action,
+        LiveTabDragAction::CommittedEdgeOrNestDock {
+            target_window_id,
+            ..
+        } if target_window_id == win_b
+    ));
+    assert!(spec_1970_tree_has_nested(
+        host.window_shell(win_b).expect("win_b").workspace().root()
+    ));
+    assert!(spec_1970_tree_has_content(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        ContentId::new(102)
+    ));
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert_eq!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_b_before + 1
+    );
+    let _ = host.flush_deferred_recycles();
+}
+
+#[test]
+fn spec_1970_cancel_leave_and_accepts_dock_drop_flip_zero_dirty_tree_and_undo() {
+    use std::sync::Arc;
+    use unbound_app::MultiWindowWorkspaceHost;
+    use unbound_workspace::{LiveTabDragAction, PREVIEW_DRAGGED_WINDOW_ALPHA};
+
+    let win_a = WorkspaceWindowId::new(1);
+    let win_b = WorkspaceWindowId::new(2);
+    let (ws_a, slots_a) = make_workspace(1, true, &[101, 102]);
+    let (ws_b, _) = make_workspace(2, false, &[201]);
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    )
+    .with_drag_policy(DragPolicy::default())
+    .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
+    host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x5101));
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
+    host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x5102));
+
+    let root_a_before = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .root()
+        .clone();
+    let root_b_before = host
+        .window_shell(win_b)
+        .expect("win_b")
+        .workspace()
+        .root()
+        .clone();
+    let undo_a_before = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+    let undo_b_before = host
+        .window_shell(win_b)
+        .expect("win_b")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+
+    host.begin_tab_drag(win_a, slots_a[1], Point2D::new(160.0, 18.0), false, 0)
+        .expect("begin tab drag");
+    let tear = host
+        .update_drag(
+            Point2D::new(850.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("tear out");
+    let detached_id = match tear.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    host.bind_platform_window(detached_id, PlatformWindowId(10), Some(0x5110));
+
+    // 1. 悬停 B 内容区右缘 -> 移出目标窗（越过 12dp 滞回带）：预览清空、透明度还原 1.0、零脏树零脏撤销。
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        40,
+    );
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        140,
+    );
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_some()
+    );
+
+    let _ = host.update_drag(
+        Point2D::new(1760.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        160,
+    );
+    assert!((host.window_visual_opacity(detached_id) - 1.0).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert_eq!(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        &root_b_before
+    );
+
+    // 2. 再次悬停 B 内容区右缘，静止期间翻转 accepts_dock_drop = false：立即清除预览并还原透明度 1.0。
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        180,
+    );
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        280,
+    );
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+    assert!(host.set_window_accepts_dock_drop(win_b, false));
+    assert!((host.window_visual_opacity(detached_id) - 1.0).abs() < 1e-3);
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+
+    // 3. 恢复 accepts_dock_drop = true 后再次悬停预览，按 Esc 取消：A/B 零脏树、零脏撤销、透明度 1.0。
+    assert!(host.set_window_accepts_dock_drop(win_b, true));
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        300,
+    );
+    let _ = host.update_drag(
+        Point2D::new(1620.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        400,
+    );
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+
+    let _ = host
+        .cancel_drag(DragCancelReason::EscapeKey)
+        .expect("Esc cancel");
+    assert!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    assert_eq!(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        &root_a_before
+    );
+    assert_eq!(
+        host.window_shell(win_b).expect("win_b").workspace().root(),
+        &root_b_before
+    );
+    assert_eq!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_a_before
+    );
+    assert_eq!(
+        host.window_shell(win_b)
+            .expect("win_b")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_b_before
+    );
+    let _ = host.flush_deferred_recycles();
+}
+
+#[test]
+fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_alignment() {
+    use unbound_app::MultiWindowWorkspaceHost;
+    use unbound_theme::{TabSizingSettings, TabWidthModePreference};
+    use unbound_widgets::{WorkspaceTabStripLayout, WorkspaceTabVisualItem};
+    use unbound_workspace::{BaselineHitSnapshot, SnapshotTabWidthMode};
+
+    // 构造 2 路窄分屏工作区（600dp 宽窗 -> 左右各约 296dp 窄窗格），左窗格含 1 个 Pinned + 3 个普通标签。
+    let win_id = WorkspaceWindowId::new(1);
+    let mut ws = Workspace::new(win_id, true, ContentId::new(1), WorkspacePolicy::default());
+    let left_gid = ws.focused_group_id();
+    let pinned_slot = ws.root().find_group(left_gid).expect("left group").slots[0].id;
+    let _ = ws.set_tab_pinned(left_gid, pinned_slot, true);
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(2), false)
+        .expect("tab 2");
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(3), false)
+        .expect("tab 3");
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(4), false)
+        .expect("tab 4");
+    let _ = ws
+        .split_group(left_gid, SplitDirection::Right, ContentId::new(5))
+        .expect("split right");
+
+    let window_bounds = LayoutRect::new(0.0, 0.0, 600.0, 480.0);
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_id,
+        ws,
+        window_bounds,
+        WorkspaceShellConfig::default(),
+        TestDelegate,
+    );
+
+    let make_items = || {
+        vec![
+            WorkspaceTabVisualItem {
+                slot_id: 1,
+                title: "Pinned".to_owned(),
+                pinned: true,
+                active: true,
+                ..WorkspaceTabVisualItem::default()
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 2,
+                title: "Tab 2".to_owned(),
+                ..WorkspaceTabVisualItem::default()
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 3,
+                title: "Tab 3".to_owned(),
+                ..WorkspaceTabVisualItem::default()
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 4,
+                title: "Tab 4".to_owned(),
+                ..WorkspaceTabVisualItem::default()
+            },
+        ]
+    };
+
+    // 1. Adaptive 模式：分屏窄窗格硬守 min_width = 100dp、Pinned 紧凑宽（56dp），并与拖拽命中快照 1:1 对齐。
+    let adaptive = TabSizingSettings {
+        mode: TabWidthModePreference::Adaptive,
+        fixed_width: 140.0,
+        min_width: 100.0,
+        max_width: 240.0,
+    };
+    host.set_tab_sizing(adaptive);
+    let shell = host.window_shell(win_id).expect("shell");
+    let metrics_adaptive = shell.snapshot_layout_metrics();
+    assert_eq!(
+        metrics_adaptive.tab_width_mode,
+        SnapshotTabWidthMode::Adaptive
+    );
+    assert!((metrics_adaptive.tab_min_width_dp - 100.0).abs() < 1e-4);
+
+    let snap_adaptive =
+        BaselineHitSnapshot::from_workspace(shell.workspace(), window_bounds, metrics_adaptive);
+    let left_snap = snap_adaptive.windows[0]
+        .groups
+        .iter()
+        .find(|g| g.group_id == left_gid)
+        .expect("left group snapshot");
+    let strip_rect = Rect::new(
+        left_snap.tab_bar_rect.x as f32,
+        left_snap.tab_bar_rect.y as f32,
+        left_snap.tab_bar_rect.width as f32,
+        left_snap.tab_bar_rect.height as f32,
+    );
+    let layout_adaptive =
+        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, adaptive, true, false);
+    assert!(layout_adaptive.is_overflowing);
+    assert!((layout_adaptive.effective_tab_width - 100.0).abs() < 1e-3);
+    assert!((layout_adaptive.tab_rects[0].size.x - 56.0).abs() < 1e-3);
+    assert!((layout_adaptive.tab_rects[1].size.x - 100.0).abs() < 1e-3);
+    assert!((left_snap.tab_cards[0].rect.width - 56.0).abs() < 1.0);
+    assert!((left_snap.tab_cards[1].rect.width - 100.0).abs() < 1.0);
+
+    // 2. Fixed 模式：锁定 fixed_width = 160dp，Pinned 保持 56dp，快照与渲染布局 1:1 对齐；超窄视口安全钳制。
+    let fixed = TabSizingSettings {
+        mode: TabWidthModePreference::Fixed,
+        fixed_width: 160.0,
+        min_width: 100.0,
+        max_width: 240.0,
+    };
+    host.set_tab_sizing(fixed);
+    let shell_fixed = host.window_shell(win_id).expect("shell");
+    let metrics_fixed = shell_fixed.snapshot_layout_metrics();
+    assert_eq!(metrics_fixed.tab_width_mode, SnapshotTabWidthMode::Fixed);
+    assert!((metrics_fixed.tab_fixed_width_dp - 160.0).abs() < 1e-4);
+
+    let snap_fixed =
+        BaselineHitSnapshot::from_workspace(shell_fixed.workspace(), window_bounds, metrics_fixed);
+    let left_snap_fixed = snap_fixed.windows[0]
+        .groups
+        .iter()
+        .find(|g| g.group_id == left_gid)
+        .expect("left group fixed snapshot");
+    let layout_fixed =
+        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, fixed, true, false);
+    assert!((layout_fixed.effective_tab_width - 160.0).abs() < 1e-3);
+    assert!((layout_fixed.tab_rects[0].size.x - 56.0).abs() < 1e-3);
+    assert!((layout_fixed.tab_rects[1].size.x - 160.0).abs() < 1e-3);
+    assert!((left_snap_fixed.tab_cards[0].rect.width - 56.0).abs() < 1.0);
+    assert!((left_snap_fixed.tab_cards[1].rect.width - 160.0).abs() < 1.0);
+
+    // 超窄视口（110dp）下 Fixed 模式必须安全钳制，不超出可用视口宽。
+    let ultra_narrow = Rect::new(0.0, 0.0, 110.0, 36.0);
+    let single_normal = vec![WorkspaceTabVisualItem {
+        slot_id: 2,
+        title: "UltraNarrow".to_owned(),
+        ..WorkspaceTabVisualItem::default()
+    }];
+    let layout_clamped =
+        WorkspaceTabStripLayout::compute(ultra_narrow, &single_normal, 0.0, fixed, false, false);
+    assert!(
+        layout_clamped.tab_rects[0].size.x <= ultra_narrow.size.x + 0.5,
+        "ultra-narrow viewport must clamp Fixed tab width within available strip width"
+    );
+}
+
+#[test]
+fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render() {
+    use unbound_theme::Token;
+    use unbound_widgets::{
+        WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP,
+        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY, WorkspaceDockingPreviewSpec, WorkspaceZLayer,
+    };
+
+    // 1. 校验 L1 < L2 DockingOverlay (620) < L3 WindowContentOverlay (660) 严格层级隔离。
+    assert_eq!(
+        WorkspaceZLayer::DockingOverlay.z_base(),
+        WORKSPACE_Z_DOCKING_OVERLAY
+    );
+    assert_eq!(WORKSPACE_Z_DOCKING_OVERLAY, 620);
+    const {
+        assert!(WORKSPACE_Z_FUSED_TAB_STRIP < WORKSPACE_Z_DOCKING_OVERLAY);
+        assert!(WORKSPACE_Z_DOCKING_OVERLAY < WORKSPACE_Z_WINDOW_CONTENT_OVERLAY);
+    }
+
+    let (ws, _) = make_workspace(1, true, &[10]);
+    let mut rt = AppRuntime::new(ShellHostApp::new(ws), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 基线无预览：z = 620..=622 不应出现预览图元。
+    let baseline_l2_count = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .count();
+    assert_eq!(baseline_l2_count, 0);
+
+    // 2. 分屏预览（is_nest = false）：单表面内渲染 Token::ACCENT_SOFT 填充（z=620）+ Token::ACCENT 描边（z=621），零浮窗。
+    let preview_rect = Rect::new(400.0, 36.0, 400.0, 564.0);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target_with_reduced_motion(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: preview_rect,
+                is_nest: false,
+            }),
+            true,
+        );
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let split_l2: Vec<_> = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .collect();
+    assert_eq!(
+        split_l2.len(),
+        2,
+        "split preview must emit exactly 2 Fluent 2 primitives at L2 z=620..=621"
+    );
+    assert!(
+        split_l2
+            .iter()
+            .any(|p| p.depth_u16() == 620
+                && p.fill_token_or_uv == u32::from(Token::ACCENT_SOFT.raw())),
+        "L2 z=620 fill primitive must use Token::ACCENT_SOFT"
+    );
+    assert!(
+        split_l2.iter().any(
+            |p| p.depth_u16() == 621 && p.border_token_or_tex == u32::from(Token::ACCENT.raw())
+        ),
+        "L2 z=621 stroke primitive must use Token::ACCENT"
+    );
+
+    // 3. Alt 嵌套预览（is_nest = true）：在 z=622 额外叠加双层内描边以区分分屏预览。
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target_with_reduced_motion(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: preview_rect,
+                is_nest: true,
+            }),
+            true,
+        );
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let nest_l2: Vec<_> = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .collect();
+    assert_eq!(
+        nest_l2.len(),
+        3,
+        "Alt nest preview must emit 3 Fluent 2 primitives including inner stroke at z=622"
+    );
+    assert!(
+        nest_l2.iter().any(
+            |p| p.depth_u16() == 622 && p.border_token_or_tex == u32::from(Token::ACCENT.raw())
+        ),
+        "L2 z=622 inner nest stroke must use Token::ACCENT"
+    );
+
+    // 4. 清除预览后 L2 归零且不与 L3 冲突。
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target_with_reduced_motion(None, true);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.host_primitives()
+            .iter()
+            .filter(|p| (620..=622).contains(&p.depth_u16()))
+            .count(),
+        0
+    );
+
+    // 5. 离屏 RGBA8 渲染验证：对比无预览、分屏预览与 Alt 嵌套预览产生可见像素差异。
+    #[cfg(feature = "offscreen-test")]
+    {
+        use unbound_app::testing::VirtualDesktopHarness;
+
+        let cfg = WindowConfig {
+            title: "Spec1970L2DockingPreview".to_owned(),
+            width: 800,
+            height: 600,
+            ..WindowConfig::default()
+        };
+        if let Ok(mut harness) = VirtualDesktopHarness::try_new_offscreen(
+            cfg,
+            |_id: PlatformWindowId, _cfg: &WindowConfig| {
+                let (w, _) = make_workspace(1, true, &[10]);
+                ShellHostApp::new(w)
+            },
+        ) {
+            let wid = harness.primary_window_id();
+            harness.step_frame(1.0 / 60.0);
+            let img_base = harness.render_window(wid).expect("render baseline");
+
+            harness
+                .runtime_mut(wid)
+                .expect("rt")
+                .app()
+                .shell
+                .borrow_mut()
+                .set_docking_preview_target_with_reduced_motion(
+                    Some(WorkspaceDockingPreviewSpec {
+                        rect: preview_rect,
+                        is_nest: false,
+                    }),
+                    true,
+                );
+            harness.runtime_mut(wid).expect("rt").invalidate();
+            harness.step_frame(1.0 / 60.0);
+            let img_split = harness.render_window(wid).expect("render split preview");
+
+            harness
+                .runtime_mut(wid)
+                .expect("rt")
+                .app()
+                .shell
+                .borrow_mut()
+                .set_docking_preview_target_with_reduced_motion(
+                    Some(WorkspaceDockingPreviewSpec {
+                        rect: preview_rect,
+                        is_nest: true,
+                    }),
+                    true,
+                );
+            harness.runtime_mut(wid).expect("rt").invalidate();
+            harness.step_frame(1.0 / 60.0);
+            let img_nest = harness.render_window(wid).expect("render nest preview");
+
+            let diff_base_split = img_base
+                .rgba
+                .chunks_exact(4)
+                .zip(img_split.rgba.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            let diff_split_nest = img_split
+                .rgba
+                .chunks_exact(4)
+                .zip(img_nest.rgba.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                diff_base_split > 1000,
+                "L2 split preview must visibly tint target quadrant in offscreen RGBA8 output"
+            );
+            assert!(
+                diff_split_nest > 50,
+                "Alt nest double inner stroke must produce visible RGBA8 distinction from split preview"
+            );
+        }
+    }
+}
+
+#[test]
+fn l2_docking_preview_fades_in_and_interpolates_under_default_motion_on_tick() {
+    use unbound_widgets::WorkspaceDockingPreviewSpec;
+
+    let (ws, _) = make_workspace(1, true, &[10]);
+    let mut rt = AppRuntime::new(ShellHostApp::new(ws), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 默认 reduced_motion = false：设置右半屏预览目标后，尚未推进 Tick 时不透明度仍为 0.0。
+    let right_rect = Rect::new(400.0, 36.0, 400.0, 564.0);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target(Some(WorkspaceDockingPreviewSpec {
+            rect: right_rect,
+            is_nest: false,
+        }));
+    let (_, _, initial_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should be active immediately");
+    assert!(
+        initial_alpha <= 0.001,
+        "before first Tick under reduced_motion=false, opacity starts at 0.0"
+    );
+
+    // 推进 40ms 真实 Tick（约 1/3 的 120ms 淡入时长）：无需手动 invalidate，Tick 必须主动标脏并驱动 L2 预览重绘。
+    let tick_and_render = |rt: &mut AppRuntime<ShellHostApp>, dt: f32| {
+        let dirty = rt.tick(dt);
+        assert!(
+            dirty.contains(unbound_app::DirtyFlags::PAINT),
+            "active docking preview Tick must mark DirtyFlags::PAINT"
+        );
+        rt.frame(0.0);
+    };
+    tick_and_render(&mut rt, 0.04);
+    let (_, _, mid_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should remain active mid-fade");
+    assert!(
+        mid_alpha > 0.2 && mid_alpha < 0.9,
+        "40ms Tick must advance fade-in opacity into (0.2, 0.9), got {mid_alpha}"
+    );
+    let mid_l2_count = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .count();
+    assert_eq!(
+        mid_l2_count, 2,
+        "reduced_motion=false mid-fade frame must emit L2 Fluent 2 fill + stroke primitives"
+    );
+
+    // 继续推进两次 50ms Tick（累计 140ms >= 120ms）：不透明度应收敛至 1.0。
+    tick_and_render(&mut rt, 0.05);
+    tick_and_render(&mut rt, 0.05);
+    let (_, _, full_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should remain active at steady state");
+    assert!(
+        (full_alpha - 1.0).abs() < 1e-4,
+        "after >=120ms of Tick frames, opacity must converge to 1.0, got {full_alpha}"
+    );
+
+    // 切换象限至左半屏并推进 40ms：预览矩形应处于 400 -> 0 的中间插值态（绝非 0ms 瞬切也绝非静止不动）。
+    let left_rect = Rect::new(0.0, 36.0, 400.0, 564.0);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target(Some(WorkspaceDockingPreviewSpec {
+            rect: left_rect,
+            is_nest: false,
+        }));
+    tick_and_render(&mut rt, 0.04);
+    let (interp_rect, _, _) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should interpolate between quadrants");
+    assert!(
+        interp_rect.origin.x > 10.0 && interp_rect.origin.x < 390.0,
+        "40ms quadrant switch should smoothly interpolate origin.x between 0 and 400, got {}",
+        interp_rect.origin.x
+    );
+
+    // 推进剩余时长收敛到左半屏，随后清除目标并经 140ms Tick 平滑淡出至 0 图元。
+    tick_and_render(&mut rt, 0.10);
+    let (settled_rect, _, _) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should settle on left quadrant");
+    assert!(
+        settled_rect.origin.x.abs() < 1e-3,
+        "after >=120ms, quadrant rect should converge to 0.0, got {}",
+        settled_rect.origin.x
+    );
+
+    rt.app().shell.borrow_mut().set_docking_preview_target(None);
+    tick_and_render(&mut rt, 0.05);
+    tick_and_render(&mut rt, 0.10);
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    let faded_l2_count = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .count();
+    assert_eq!(
+        faded_l2_count, 0,
+        "after fade-out completes, L2 preview primitives must return to 0"
+    );
 }

@@ -15,13 +15,16 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
+use unbound_math::Rect;
 use unbound_platform::{
     PlatformDragProbe, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken, WindowRole,
 };
+use unbound_theme::TabSizingSettings;
+use unbound_widgets::WorkspaceDockingPreviewSpec;
 use unbound_workspace::{
     ColorGroupId, DragPolicy, LayoutRect, LiveTabDragAction, LiveTabDragPhase,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, Point2D, SlotId,
-    WindowId as WorkspaceWindowId, Workspace,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, PREVIEW_DRAGGED_WINDOW_ALPHA,
+    Point2D, SlotId, WindowId as WorkspaceWindowId, Workspace,
 };
 
 use crate::workspace_delegate::WorkspaceDelegate;
@@ -44,6 +47,7 @@ struct ManagedWorkspaceWindow {
     bounds: LayoutRect,
     visible: bool,
     visual_stealth: bool,
+    visual_opacity: f32,
     click_through: bool,
     native_handle: Option<isize>,
     accepts_dock_drop: bool,
@@ -137,6 +141,23 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         &self.drag_policy
     }
 
+    /// 更新全部受管窗口与后续新建窗口的标签页宽度策略（自适应 / 固定宽度）。
+    pub fn set_tab_sizing(&mut self, tab_sizing: TabSizingSettings) {
+        let sanitized = tab_sizing.sanitized();
+        self.shell_config.tab_sizing = sanitized;
+        for win in self.windows.values_mut() {
+            win.shell.set_tab_sizing(sanitized);
+        }
+    }
+
+    /// 只读查询指定受管窗口当前的视觉不透明度（`1.0` 为完全不透明）。
+    #[must_use]
+    pub fn window_visual_opacity(&self, window_id: WorkspaceWindowId) -> f32 {
+        self.windows
+            .get(&window_id)
+            .map_or(1.0, |w| w.visual_opacity)
+    }
+
     /// 更新主机当前显示器 DPI 缩放比（供看门狗比对 DPI 突变）。
     pub const fn set_dpi_scale(&mut self, dpi_scale: f32) {
         self.dpi_scale = dpi_scale;
@@ -171,6 +192,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 bounds,
                 visible: true,
                 visual_stealth: false,
+                visual_opacity: 1.0,
                 click_through: false,
                 native_handle: None,
                 accepts_dock_drop: true,
@@ -196,6 +218,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
     ) {
         let mut emit_click_through = false;
         let mut emit_visual_stealth = false;
+        let mut emit_visual_opacity: Option<f32> = None;
         if let Some(win) = self.windows.get_mut(&window_id) {
             let prev_plat = win.platform_id;
             win.platform_id = Some(platform_id);
@@ -203,6 +226,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             if prev_plat != Some(platform_id) {
                 emit_click_through = win.click_through;
                 emit_visual_stealth = win.visual_stealth;
+                if win.visual_opacity < 1.0 - 1e-4 {
+                    emit_visual_opacity = Some(win.visual_opacity);
+                }
             }
         }
         if let Ok(mut coord) = self.drag_coordinator.lock() {
@@ -220,6 +246,13 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 .push(WindowCommand::SetTargetVisualStealth {
                     target: platform_id,
                     stealth: true,
+                });
+        }
+        if let Some(opacity) = emit_visual_opacity {
+            self.pending_commands
+                .push(WindowCommand::SetTargetVisualOpacity {
+                    target: platform_id,
+                    opacity,
                 });
         }
     }
@@ -607,7 +640,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             self.enqueue_deferred_recycle(reusable);
         }
 
-        // 会话结束时，对所有未进入延迟回收队列的存活窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        self.clear_all_docking_previews();
+        // 会话结束时，对所有未进入延迟回收队列的存活窗口 100% 幂等退出保捕获视觉隐身、半透明与穿透态。
         let surviving_ids: Vec<WorkspaceWindowId> = self
             .windows
             .keys()
@@ -729,6 +763,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 }
                 WindowCommand::SetTargetVisualStealth { target, stealth } => {
                     let _ = coordinator.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                    let _ = coordinator.set_target_window_visual_opacity(target, opacity);
                 }
                 WindowCommand::SetTargetClickThrough {
                     target,
@@ -862,13 +899,32 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 let x = new_window_bounds.x.round() as i32;
                 let y = new_window_bounds.y.round() as i32;
 
-                if let Some(reused_id) = self.reusable_ephemeral_window.take()
+                if self.windows.contains_key(new_window_id) {
+                    // 复显此前吸回标签栏时隐身停泊的非临时单标签源窗：保持既有平台窗口与捕获归属，仅更新几何并移至顶层。
+                    self.z_order_counter = self.z_order_counter.saturating_add(1);
+                    let z_order = self.z_order_counter;
+                    if let Some(existing) = self.windows.get_mut(new_window_id) {
+                        *existing.shell.workspace_mut() = detached_ws;
+                        existing.bounds = *new_window_bounds;
+                        existing.z_order = z_order;
+                        if let Some(plat_id) = existing.platform_id {
+                            self.pending_commands
+                                .push(WindowCommand::SetTargetOuterPosition {
+                                    target: plat_id,
+                                    x,
+                                    y,
+                                });
+                        }
+                    }
+                    self.set_window_visibility(*new_window_id, true, true);
+                } else if let Some(reused_id) = self.reusable_ephemeral_window.take()
                     && let Some(mut reused) = self.windows.remove(&reused_id)
                 {
                     *reused.shell.workspace_mut() = detached_ws;
                     reused.bounds = *new_window_bounds;
                     reused.visible = true;
                     reused.visual_stealth = false;
+                    reused.visual_opacity = 1.0;
                     reused.is_ephemeral = true;
                     reused.click_through = true;
                     self.z_order_counter = self.z_order_counter.saturating_add(1);
@@ -912,6 +968,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                             bounds: *new_window_bounds,
                             visible: true,
                             visual_stealth: false,
+                            visual_opacity: 1.0,
                             click_through: true,
                             native_handle: None,
                             accepts_dock_drop: true,
@@ -972,7 +1029,106 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             _ => {}
         }
 
+        // 4. 分发目标窗口 L2 分屏预览叠加层（映射至目标窗本地逻辑坐标，仅分发给 `indicator.target_window_id`）。
+        self.sync_docking_preview_and_dragged_opacity(step);
         self.sync_live_window_counts();
+    }
+
+    fn sync_docking_preview_and_dragged_opacity(&mut self, step: &LiveTabDragStep) {
+        let is_terminal = matches!(
+            step.action,
+            LiveTabDragAction::CommittedInPlace { .. }
+                | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+                | LiveTabDragAction::RolledBack { .. }
+        );
+        let dimmed_window_id = if !is_terminal && step.should_dim_dragged_window() {
+            match &step.phase {
+                Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
+                    Some(*live_window_id)
+                }
+                Some(LiveTabDragPhase::AttachedInTabStrip { .. }) | None => None,
+            }
+        } else {
+            None
+        };
+        let all_ids: Vec<WorkspaceWindowId> = self.windows.keys().copied().collect();
+        for id in all_ids {
+            let target_alpha = if Some(id) == dimmed_window_id {
+                PREVIEW_DRAGGED_WINDOW_ALPHA
+            } else {
+                1.0
+            };
+            self.set_window_visual_opacity(id, target_alpha);
+        }
+
+        // 仅在内容区延迟预览态（`should_dim_dragged_window()` 为真）分发目标窗 L2 预览；
+        // 整窗标签栏 0ms 实时合入（`live_dock_applied == true`）直接改树，严禁残留 L2 预览叠加层。
+        let preview_dispatch = if is_terminal || !step.should_dim_dragged_window() {
+            None
+        } else if let Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(indicator),
+            ..
+        }) = &step.phase
+        {
+            self.windows
+                .get(&indicator.target_window_id)
+                .map(|target_win| {
+                    let local_rect = Rect::new(
+                        (indicator.indicator_rect.x - target_win.bounds.x) as f32,
+                        (indicator.indicator_rect.y - target_win.bounds.y) as f32,
+                        indicator.indicator_rect.width as f32,
+                        indicator.indicator_rect.height as f32,
+                    );
+                    (
+                        indicator.target_window_id,
+                        WorkspaceDockingPreviewSpec {
+                            rect: local_rect,
+                            is_nest: indicator.is_nest,
+                        },
+                    )
+                })
+        } else {
+            None
+        };
+
+        for (&id, win) in &mut self.windows {
+            if let Some((target_id, spec)) = preview_dispatch
+                && id == target_id
+            {
+                win.shell.set_docking_preview_target(Some(spec));
+            } else {
+                win.shell.set_docking_preview_target(None);
+            }
+        }
+    }
+
+    fn clear_all_docking_previews(&mut self) {
+        for win in self.windows.values_mut() {
+            win.shell
+                .set_docking_preview_target_with_reduced_motion(None, true);
+        }
+    }
+
+    fn set_window_visual_opacity(&mut self, window_id: WorkspaceWindowId, opacity: f32) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        if (win.visual_opacity - clamped).abs() <= 1e-4 {
+            return;
+        }
+        win.visual_opacity = clamped;
+        if let Some(target) = win.platform_id {
+            self.pending_commands
+                .push(WindowCommand::SetTargetVisualOpacity {
+                    target,
+                    opacity: clamped,
+                });
+        }
     }
 
     fn apply_rollback(&mut self, rollback: &LiveTabDragStep, entries: &[LiveWindowEntry]) {
@@ -1010,7 +1166,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         if let Some(reusable) = self.reusable_ephemeral_window.take() {
             self.mark_window_hidden_and_queue_recycle(reusable);
         }
-        // 取消/看门狗中断回滚后，对所有非待回收窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        self.clear_all_docking_previews();
+        // 取消/看门狗中断回滚后，对所有非待回收窗口 100% 幂等退出保捕获视觉隐身、半透明与穿透态。
         let surviving_ids: Vec<WorkspaceWindowId> = self
             .windows
             .keys()
@@ -1090,6 +1247,16 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                     .push(WindowCommand::SetTargetVisualStealth {
                         target,
                         stealth: false,
+                    });
+            }
+        }
+        if win.visual_opacity < 1.0 - 1e-4 {
+            win.visual_opacity = 1.0;
+            if let Some(target) = plat_id {
+                self.pending_commands
+                    .push(WindowCommand::SetTargetVisualOpacity {
+                        target,
+                        opacity: 1.0,
                     });
             }
         }
@@ -1404,47 +1571,65 @@ mod tests {
         // 绑定新拆出窗的平台 ID 与原生句柄，模拟原生建窗完成。
         host.bind_platform_window(detached_id, PlatformWindowId(3), Some(0x3003));
 
-        // 2. 移入 win2 内容区右缘：实时分屏试停，win2 立即持有 ContentId(102) 且拆出窗隐藏并写入排除集。
-        let _step_dock = host
+        // 2. 移入 win2 内容区右缘：混合停靠下仅触发 L2 悬停预览与被拖窗半透明（alpha = 0.65），绝不提前改树。
+        let step_dock = host
             .update_drag(
                 Point2D::new(1650.0, 300.0),
                 WorkspaceDragModifiers::default(),
                 48,
             )
-            .expect("live edge dock step");
+            .expect("content hover preview step");
+        assert!(step_dock.should_dim_dragged_window());
+        assert!(
+            !workspace_has_content(
+                host.window_shell(win2).unwrap().workspace(),
+                ContentId::new(102)
+            ),
+            "target window must not mutate layout tree during content-area hover preview"
+        );
+        assert!(
+            host.window_shell(win2)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_some(),
+            "target window must display L2 docking preview during content-area hover"
+        );
+        assert!(
+            host.is_window_visible(detached_id),
+            "detached window must remain visible (translucent alpha=0.65) during hover preview"
+        );
+        assert!(
+            (host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3,
+            "detached window opacity must dim to 0.65 during content-area hover preview"
+        );
+        let preview_cmds = host.drain_window_commands();
+        assert!(
+            preview_cmds.iter().any(|c| matches!(
+                c,
+                WindowCommand::SetTargetVisualOpacity {
+                    target: PlatformWindowId(3),
+                    opacity,
+                } if (*opacity - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
+            )),
+            "must emit SetTargetVisualOpacity(0.65) rather than hiding/destroying swapchain mid-drag"
+        );
+
+        // 3. 松手提交：原子写入分屏拓扑、清除 L2 预览，仅写入 1 条撤销记录并将临时窗排入延迟回收队列。
+        let _committed = host.commit_drag().expect("commit drag");
         assert!(
             workspace_has_content(
                 host.window_shell(win2).unwrap().workspace(),
                 ContentId::new(102)
             ),
-            "target window must immediately contain dragged ContentId(102) during live dock"
+            "commit must atomically apply deferred split into win2"
         );
         assert!(
-            !host.is_window_visible(detached_id),
-            "detached window must be hidden during tentative dock"
-        );
-        assert!(
-            host.drag_coordinator()
-                .lock()
+            host.window_shell(win2)
                 .unwrap()
-                .excluded_native_handles()
-                .contains(&0x3003),
-            "hidden detached window native handle must be synced to excluded_native_handles"
+                .active_docking_preview_spec()
+                .is_none(),
+            "commit must clear L2 docking preview on win2"
         );
-        let hide_cmds = host.drain_window_commands();
-        assert!(
-            hide_cmds.iter().any(|c| matches!(
-                c,
-                WindowCommand::SetTargetVisible {
-                    target: PlatformWindowId(3),
-                    visible: false
-                }
-            )),
-            "must emit SetTargetVisible(false) rather than destroying swapchain mid-drag"
-        );
-
-        // 3. 松手提交：仅写入 1 条原子撤销记录，且已隐藏临时窗进入单窗围栏延迟回收队列。
-        let _committed = host.commit_drag().expect("commit drag");
         assert_eq!(
             host.window_shell(win2)
                 .unwrap()
@@ -1498,7 +1683,7 @@ mod tests {
         host.register_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
         host.bind_platform_window(win2, PlatformWindowId(2), Some(0x2002));
 
-        // 整窗拖动 win2 试停至 win1 右侧未遮挡区。
+        // 整窗拖动 win2 实时合入 win1 右侧未遮挡标签栏（x=480, y=16），验证保捕获视觉隐身。
         let action = host
             .begin_titlebar_drag(win2, Point2D::new(1100.0, 16.0), 0)
             .expect("begin whole window drag");
@@ -1506,11 +1691,11 @@ mod tests {
 
         let _ = host
             .update_drag(
-                Point2D::new(720.0, 300.0),
+                Point2D::new(480.0, 16.0),
                 WorkspaceDragModifiers::default(),
                 16,
             )
-            .expect("tentative dock to win1 right edge");
+            .expect("live reattach to win1 unoccluded tab bar");
         assert!(workspace_has_content(
             host.window_shell(win1).unwrap().workspace(),
             ContentId::new(201)
@@ -1572,7 +1757,7 @@ mod tests {
             "external occlusion must re-show win2"
         );
 
-        // 再次试停至 win1 右缘，然后用看门狗 Esc 取消：必须 100% 原子回滚且零撤销栈污染。
+        // 再次悬停至 win1 内容区右缘触发预览（alpha = 0.65），随后用看门狗 Esc 取消：零脏树、零撤销污染且幂等复原透明度。
         let undo_before = host
             .window_shell(win1)
             .unwrap()
@@ -1584,7 +1769,14 @@ mod tests {
             WorkspaceDragModifiers::default(),
             48,
         );
-        assert!(!host.is_window_visible(win2));
+        assert!(host.is_window_visible(win2));
+        assert!((host.window_visual_opacity(win2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+        assert!(
+            host.window_shell(win1)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_some()
+        );
 
         let mut esc_input = WatchdogTickInput::healthy(64);
         esc_input.escape_pressed = true;
@@ -1594,6 +1786,13 @@ mod tests {
             WatchdogVerdict::CancelAndRollback(DragCancelReason::EscapeKey)
         );
         assert!(host.is_window_visible(win2));
+        assert!((host.window_visual_opacity(win2) - 1.0).abs() < 1e-3);
+        assert!(
+            host.window_shell(win1)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_none()
+        );
         assert!(!workspace_has_content(
             host.window_shell(win1).unwrap().workspace(),
             ContentId::new(201),

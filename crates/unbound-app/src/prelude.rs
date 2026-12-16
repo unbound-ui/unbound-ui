@@ -233,8 +233,8 @@ pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_theme::{
     AccentBrand, AcrylicPreset, AcrylicRecipe, CANONICAL_SCALE_STEPS,
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ProductPreset, SurfaceOverride, SurfaceRecipe,
-    SurfaceRole, SurfaceStyle, ThemeKind, ThemeState, ThemeTransition, ThemeTransitionConfig,
-    Token, snap_ui_scale, step_ui_scale, typography,
+    SurfaceRole, SurfaceStyle, TabSizingSettings, TabWidthModePreference, ThemeKind, ThemeState,
+    ThemeTransition, ThemeTransitionConfig, Token, snap_ui_scale, step_ui_scale, typography,
 };
 pub use unbound_widgets::CONTROL_LAYER;
 pub use unbound_widgets::custom_viewport::{
@@ -489,4 +489,11 @@ pub use crate::path_picker_drop::{
     evaluate_path_picker_drop, hit_test_path_picker_targets,
 };
 pub use unbound_widgets::tour::{tour_next_node, tour_prev_node, tour_skip_node};
-pub use unbound_widgets::{normalize_path_input, resolve_path_picker_compact};
+pub use unbound_widgets::{
+    WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP, WORKSPACE_DOCK_PREVIEW_FILL_OPACITY_SCALE,
+    WORKSPACE_DOCK_PREVIEW_INSET_DP, WORKSPACE_DOCK_PREVIEW_MOTION_SECS,
+    WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP, WorkspaceDockingPreviewMotionState,
+    WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, normalize_path_input,
+    resolve_path_picker_compact,
+};
+pub use unbound_workspace::{PREVIEW_DRAGGED_WINDOW_ALPHA, SnapshotTabWidthMode};

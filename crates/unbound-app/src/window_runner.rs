@@ -1680,6 +1680,15 @@ impl<A: Application> WindowedRunner<A> {
                         );
                     }
                 }
+                crate::WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                    if target == WindowId(window.id().0 as u64) {
+                        window.set_visual_opacity(opacity);
+                    } else {
+                        eprintln!(
+                            "[unbound-app] Cross-window visual opacity requires MultiWindowCoordinator"
+                        );
+                    }
+                }
                 crate::WindowCommand::SetTargetClickThrough {
                     target,
                     click_through,
@@ -1767,6 +1776,7 @@ impl<A: Application> WindowedRunner<A> {
                         topmost: Some(true),
                         click_through: Some(false),
                         visual_stealth: None,
+                        visual_alpha: None,
                         outer_rect,
                         fullscreen: None,
                         request_redraw,

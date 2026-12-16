@@ -67,8 +67,12 @@ impl WorkspaceOverflowTestApp {
         let mut config = WorkspaceShellConfig::default();
         if count <= 6 {
             // 让极少标签在 1920px 宽窗下同样触发真实溢出按钮挂载，满足锚点存活契约。
-            config.min_tab_width = 600.0;
-            config.max_tab_width = 600.0;
+            config.tab_sizing = unbound_theme::TabSizingSettings {
+                mode: unbound_theme::TabWidthModePreference::Adaptive,
+                fixed_width: 280.0,
+                min_width: 400.0,
+                max_width: 400.0,
+            };
         }
         let shell = WorkspaceWindowShell::new(ws, config);
         (
