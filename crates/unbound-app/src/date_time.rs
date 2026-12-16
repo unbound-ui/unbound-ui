@@ -1,7 +1,7 @@
 //! lang-allow: 多语种日期时间格式单测断言与本地化示例
 //! 运行时日期与时间格式化门面、平台快照桥接及本地时区时间戳格式化 API。
 //!
-//! 职责边界（ADR-0129）：
+//! 职责边界（ADR-0130）：
 //! - 桥接 `unbound-platform` 的 [`PlatformDateTimeFormat`] / [`PlatformDateTimeParts`] 与
 //!   `unbound-theme` 的 [`SystemDateTimeFormat`] / [`DateTimeParts`]，保持底层兄弟 crate 互不依赖；
 //! - 组合平台本地时区换算与引擎统一格式器，提供开箱即用的 [`format_unix_timestamp`]、

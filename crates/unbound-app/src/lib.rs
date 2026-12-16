@@ -5491,7 +5491,7 @@ pub struct ViewContext {
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
     pub direction: LayoutDirection,
-    /// 当前生效日期时间格式指纹（ADR-0129，参与 [`MemoContextStamp`] 自动缓存失效）。
+    /// 当前生效日期时间格式指纹（ADR-0130，参与 [`MemoContextStamp`] 自动缓存失效）。
     pub date_time_format_fingerprint: u64,
     /// 当前操作系统 DPI 缩放比例。
     pub os_scale: f32,

@@ -63,7 +63,7 @@ pub struct MemoContextStamp {
     pub locale: Locale,
     /// 当前阅读布局方向（LTR / RTL）。
     pub direction: LayoutDirection,
-    /// 当前生效日期时间格式指纹（ADR-0129，设置或系统 `"intl"` 热刷新时自动触发缓存失效）。
+    /// 当前生效日期时间格式指纹（ADR-0130，设置或系统 `"intl"` 热刷新时自动触发缓存失效）。
     pub date_time_format_fingerprint: u64,
     /// 当前有效缩放因子位模式（`f32::to_bits`）。
     pub effective_scale_bits: u32,

@@ -1787,7 +1787,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 复用 `CollapsiblePaneRuntimeState` 与 `AppRuntime` 自动步进的非分栏通用侧栏容器，支持四边方向（`DrawerSide::{Left, Right, Top, Bottom}`）、`CollapsiblePaneMode::{Push, Overlay}` 两种布局模式与 `collapsed_extent > 0.0` 紧凑图标条，并与接入 `MotionPolicy` 的托管 `Drawer`（`ViewBuilder::drawer` / `DrawerState::step_with_policy`）共同构成统一受动效策略治理的侧边面板体系。
 *避免使用*：通过布尔条件硬切挂载/卸载侧边栏或绕过 `MotionPolicy` 硬编码弹簧步进
 
-## 日期与时间显示格式及统一格式器（ADR-0129 / Spec #1850）
+## 日期与时间显示格式及统一格式器（ADR-0130 / Spec #1850）
 
 **四维正交日期时间格式设置（`DateTimeFormatSettings`）**：
 位于 `unbound-theme` 并挂载于 `LanguageSettings::date_time` 的纯数据可序列化设置模型（全部字段具备 `#[serde(default)]` 向后兼容保证，零磁盘 I/O），由区域格式策略（`DateTimeRegionPolicy`：`FollowSystem` / `FollowAppLanguage`）、11 种日期预设（`DateFormatPreference`）、时间小时制（`TimeClockPreference`：`System` / `Hour24` / `Hour12`）与秒数显隐（`TimeSecondsPreference`：`System` / `Show` / `Hide`）四个正交维度构成；任一维度显式选定非 `System` 值即覆写该维度，仅处于 `System` 时回退至 `region_policy` 驱动的解析基线。

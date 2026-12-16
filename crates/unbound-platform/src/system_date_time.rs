@@ -1047,7 +1047,7 @@ pub fn civil_date_time_from_unix_secs(unix_secs: i64) -> Option<PlatformDateTime
 ///
 /// 若时间戳超出平台本地时间 API 可表示范围则返回 `None`。
 ///
-/// # 平台边界说明（ADR-0129）
+/// # 平台边界说明（ADR-0130）
 /// 在 Windows 上当前复用 `FileTimeToLocalFileTime` 而不额外引入 `Win32_System_Time` feature，
 /// 该 API 套用当前时刻的夏令时（DST）偏移，对跨夏令时季节的历史时间戳可能存在 1 小时偏差；
 /// 如后续开启 `Win32_System_Time`，可切换为 `FileTimeToSystemTime` + `SystemTimeToTzSpecificLocalTime`。
