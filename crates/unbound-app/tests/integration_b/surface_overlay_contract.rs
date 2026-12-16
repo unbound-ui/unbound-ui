@@ -58,10 +58,13 @@ impl Application for OverlaySurfaceApp {
     fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
         let anchor_rect = Rect::new(32.0, 32.0, 96.0, 32.0);
         view.button(ANCHOR_KEY, ButtonDesc::new(anchor_rect, "Anchor"));
+        // 本测试专门校验稳态表面材质契约（Acrylic / Solid / Translucent / Flat），
+        // 显式关闭 PopupSlide 入场淡入动效，避免首帧淡入透明度干扰稳态填充不透明度断言。
         view.flyout_simple(
             POPOVER_KEY,
             FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
-                .with_sizing(FlyoutSizing::fixed(200.0, 110.0)),
+                .with_sizing(FlyoutSizing::fixed(200.0, 110.0))
+                .with_motion(unbound_widgets::OverlayMotionKind::None),
             |pop| {
                 pop.spacer(POPOVER_BODY_KEY);
             },
@@ -71,6 +74,7 @@ impl Application for OverlaySurfaceApp {
                 LOCKED_POPOVER_KEY,
                 FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
                     .with_sizing(FlyoutSizing::fixed(180.0, 90.0))
+                    .with_motion(unbound_widgets::OverlayMotionKind::None)
                     .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
                 |pop| {
                     pop.spacer(LOCKED_POPOVER_BODY_KEY);
