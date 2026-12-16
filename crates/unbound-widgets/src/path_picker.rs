@@ -787,6 +787,18 @@ impl PathPickerDesc {
         self
     }
 
+    /// [`Self::with_drop_enabled`] 的语义别名（对应 ADR-0095 `accept_drop` 契约）。
+    #[must_use]
+    pub const fn with_accept_drop(self, enabled: bool) -> Self {
+        self.with_drop_enabled(enabled)
+    }
+
+    /// [`Self::with_description`] 的语义别名（对应 ADR-0095 `drop_description` 契约）。
+    #[must_use]
+    pub fn with_drop_description(self, description: impl Into<String>) -> Self {
+        self.with_description(description)
+    }
+
     /// 当前控件是否允许参与外部拖放变形与投放接收（必须启用拖放、非禁用且非只读）。
     #[must_use]
     pub const fn accepts_external_drop(&self) -> bool {
@@ -803,6 +815,22 @@ impl PathPickerDesc {
     #[must_use]
     pub const fn drop_zone_key(root_key: u64) -> u64 {
         root_key ^ 0x5041_5448_445A
+    }
+
+    /// 派生阶段 1 温和可投放虚线外框提示层的确定性子节点键。
+    #[must_use]
+    pub const fn drop_hint_key(root_key: u64) -> u64 {
+        root_key ^ 0x5041_5448_4448
+    }
+
+    /// 构造阶段 1 入窗温和可投放提示态的浅主色虚线外框描述符（不隐藏原输入框与浏览按钮）。
+    #[must_use]
+    pub fn standby_outline_desc(&self) -> PathPickerStandbyOutlineDesc {
+        PathPickerStandbyOutlineDesc {
+            rect: Rect::new(0.0, 0.0, self.rect.width().max(240.0), INPUT_HEIGHT),
+            radius: self.radius,
+            z: self.z.saturating_add(1),
+        }
     }
 
     /// 按当前拖放视觉态与可用内容宽度组合待命/激活/拒绝文案（窄宽度优先保引导文案）。
@@ -1047,6 +1075,11 @@ impl PathPickerDesc {
 /// 拖放区展示「摘要 · 引导文案」拼接格式所需的最小可用宽度（逻辑像素）；窄于该值仅保引导文案。
 pub const PATH_PICKER_DROP_SUMMARY_MIN_WIDTH: f32 = 240.0;
 
+/// 拖放区切换为「上行原介绍 + 下行拖拽引导」双行垂直居中排布的高度阈值（逻辑像素）。
+///
+/// 高度 `< 48px` 时采用单行水平紧凑排布，高度 `>= 48px` 时采用双行垂直居中排布，均严格保持 `0×0px` 零抖动。
+pub const PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT: f32 = 48.0;
+
 /// 拖放区虚线单段长度（逻辑像素）。
 const PATH_PICKER_DROP_DASH_LEN: f32 = 6.0;
 
@@ -1188,7 +1221,7 @@ impl PathPickerDropZoneDesc {
         }
     }
 
-    /// 按可用宽度零分配组合拖放区展示文案。
+    /// 按可用宽度零分配组合拖放区展示文案（`< 48px` 单行模式）。
     #[must_use]
     pub fn resolved_label(&self, available_width: f32) -> String {
         format_drop_zone_label_parts(
@@ -1199,6 +1232,35 @@ impl PathPickerDropZoneDesc {
             &self.visual_state,
             available_width,
         )
+    }
+
+    /// 解析 `>= 48px` 双行排布的上行原介绍与下行拖拽引导/拒绝文案。
+    #[must_use]
+    pub fn resolved_two_line_labels(&self) -> (Option<String>, String) {
+        let top = self
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let ph = self.placeholder.trim();
+                (!ph.is_empty() && !self.labels.matches_any_default_placeholder(ph)).then_some(ph)
+            })
+            .map(str::to_owned);
+        let bottom = match &self.visual_state {
+            PathPickerDropVisualState::Normal => String::new(),
+            PathPickerDropVisualState::Standby => {
+                self.labels.drop_standby_hint(self.mode).to_owned()
+            }
+            PathPickerDropVisualState::HoverAccept => {
+                self.labels.drop_release_hint(self.mode).to_owned()
+            }
+            PathPickerDropVisualState::HoverReject(reason) => {
+                self.labels.format_drop_rejection(self.mode, reason)
+            }
+        };
+        let top = top.filter(|line| line != &bottom);
+        (top, bottom)
     }
 }
 
@@ -1281,8 +1343,20 @@ fn emit_path_picker_drop_zone_with_label(
     glyphs: &mut [GlyphQuad],
     label: String,
 ) -> WidgetOutput {
+    emit_path_picker_drop_zone_with_lines(node, desc, rect, control, &mut [], glyphs, label)
+}
+
+fn emit_path_picker_drop_zone_with_lines(
+    node: u64,
+    desc: &PathPickerDropZoneDesc,
+    rect: Rect,
+    control: ControlState,
+    top_glyphs: &mut [GlyphQuad],
+    bottom_glyphs: &mut [GlyphQuad],
+    label: String,
+) -> WidgetOutput {
     let mut primitives = Vec::new();
-    let mut payloads = Vec::with_capacity(glyphs.len() + 16);
+    let mut payloads = Vec::with_capacity(top_glyphs.len() + bottom_glyphs.len() + 16);
     let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(1);
 
     let (fill_tok, border_tok, icon_tok, text_tok, stroke_w) = desc.visual_tokens();
@@ -1420,8 +1494,28 @@ fn emit_path_picker_drop_zone_with_label(
         rect.max().y,
     ])];
 
+    let top_text_color = if control.disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_SECONDARY
+    };
     let glyph_start = primitives.len();
-    crate::primitive::glyphs(glyphs, text_color, desc.z, &mut primitives, &mut payloads);
+    if !top_glyphs.is_empty() {
+        crate::primitive::glyphs(
+            top_glyphs,
+            top_text_color,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+    crate::primitive::glyphs(
+        bottom_glyphs,
+        text_color,
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
     for prim in &mut primitives[glyph_start..] {
         prim.clip_idx = 0;
     }
@@ -1479,6 +1573,61 @@ impl UiWidget for PathPickerDropZoneDesc {
         let icon_gap = 8.0;
         let text_left = rect.origin.x + pad_x + icon_side + icon_gap;
         let text_w = (rect.max().x - pad_x - text_left).max(0.0);
+        if rect.height() >= PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT {
+            let (top_opt, bottom) = self.resolved_two_line_labels();
+            if let Some(top) = top_opt {
+                let line_h = 16.0;
+                let line_gap = 2.0;
+                let total_h = line_h * 2.0 + line_gap;
+                let top_y = rect.center().y - total_h * 0.5;
+                let top_rect = Rect::new(text_left, top_y, text_w, line_h);
+                let bottom_rect = Rect::new(text_left, top_y + line_h + line_gap, text_w, line_h);
+                let mut top_glyphs = text_ctx.shape_line_ellipsized(
+                    &top,
+                    top_rect,
+                    12.0,
+                    500,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                let mut bottom_glyphs = text_ctx.shape_line_ellipsized(
+                    &bottom,
+                    bottom_rect,
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                let a11y_label = format!("{top} · {bottom}");
+                return emit_path_picker_drop_zone_with_lines(
+                    node,
+                    self,
+                    rect,
+                    control,
+                    &mut top_glyphs,
+                    &mut bottom_glyphs,
+                    a11y_label,
+                );
+            }
+            let text_rect = Rect::new(text_left, rect.origin.y, text_w, rect.height());
+            let mut bottom_glyphs = text_ctx.shape_line_ellipsized(
+                &bottom,
+                text_rect,
+                12.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            return emit_path_picker_drop_zone_with_lines(
+                node,
+                self,
+                rect,
+                control,
+                &mut [],
+                &mut bottom_glyphs,
+                bottom,
+            );
+        }
         let text_rect = Rect::new(text_left, rect.origin.y, text_w, rect.height());
         let label = self.resolved_label(rect.width());
         let mut glyphs = text_ctx.shape_line_ellipsized(
@@ -1489,7 +1638,156 @@ impl UiWidget for PathPickerDropZoneDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        emit_path_picker_drop_zone_with_label(node, self, rect, control, &mut glyphs, label)
+        emit_path_picker_drop_zone_with_lines(
+            node,
+            self,
+            rect,
+            control,
+            &mut [],
+            &mut glyphs,
+            label,
+        )
+    }
+}
+
+/// `PathPicker` 阶段 1（窗口级 `DragEnter` 温和可投放提示态）的浅主色虚线外框描述符。
+///
+/// 叠加于原输入框 + 浏览按钮外盒之上（不隐藏原值、不拦截指针、`0×0px` 零布局抖动），
+/// 严格仅使用主题令牌与 `0/4/8` 圆角阶梯，且 24 种 `ControlState` 组合下图元数恒定。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPickerStandbyOutlineDesc {
+    /// 外框布局矩形。
+    pub rect: Rect,
+    /// 圆角半径（默认 `4.0`，与标准输入框对齐）。
+    pub radius: f32,
+    /// 绘制深度键。
+    pub z: u16,
+}
+
+/// 发射 `PathPicker` 阶段 1 浅主色虚线外框图元（解析虚线描边、24-state 图元数恒定、零指针拦截）。
+#[must_use]
+pub fn emit_path_picker_standby_outline(
+    desc: &PathPickerStandbyOutlineDesc,
+    control: ControlState,
+) -> WidgetOutput {
+    emit_path_picker_standby_outline_rect(desc, desc.rect, control)
+}
+
+fn emit_path_picker_standby_outline_rect(
+    desc: &PathPickerStandbyOutlineDesc,
+    rect: Rect,
+    control: ControlState,
+) -> WidgetOutput {
+    let mut primitives = Vec::new();
+    let mut payloads = Vec::with_capacity(16);
+    let border = if control.disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else {
+        Token::PRIMARY
+    };
+    let alpha = if control.disabled { 0.35 } else { 0.65 };
+    let stroke_w = 1.0;
+    let radius = desc.radius.clamp(0.0, CornerRole::Overlay.base_radius());
+    let inset = 0.5;
+    let corner_inset = radius.max(2.0);
+    let left = rect.origin.x + inset;
+    let right = (rect.max().x - inset).max(left);
+    let top = rect.origin.y + inset;
+    let bottom = (rect.max().y - inset).max(top);
+
+    let h_start = (left + corner_inset).min(right);
+    let h_end = (right - corner_inset).max(h_start);
+    let v_start = (top + corner_inset).min(bottom);
+    let v_end = (bottom - corner_inset).max(v_start);
+
+    if h_end > h_start {
+        dashed_line_stroke(
+            [h_start, top],
+            [h_end, top],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            alpha,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+        dashed_line_stroke(
+            [h_start, bottom],
+            [h_end, bottom],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            alpha,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+    if v_end > v_start {
+        dashed_line_stroke(
+            [left, v_start],
+            [left, v_end],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            alpha,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+        dashed_line_stroke(
+            [right, v_start],
+            [right, v_end],
+            stroke_w,
+            PATH_PICKER_DROP_DASH_LEN,
+            PATH_PICKER_DROP_GAP_LEN,
+            border,
+            alpha,
+            desc.z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: None,
+        focusable: false,
+        ..Default::default()
+    }
+}
+
+impl UiWidget for PathPickerStandbyOutlineDesc {
+    type State = ();
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::default()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(120.0), INPUT_HEIGHT)
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        emit_path_picker_standby_outline_rect(self, rect, control)
     }
 }
 
@@ -1897,5 +2195,49 @@ mod tests {
                 "drop zone 24-state primitive count must stay constant: {counts:?}"
             );
         }
+
+        // 双行高度（>= 48px）与阶段 1 虚线外框均保持 24-state 图元数恒定。
+        let mut dz_tall = picker.drop_zone_desc(PathPickerDropVisualState::HoverAccept);
+        dz_tall.rect = Rect::new(0.0, 0.0, 320.0, 52.0);
+        let (top, bottom) = dz_tall.resolved_two_line_labels();
+        assert_eq!(top.as_deref(), Some("Workspace"));
+        assert_eq!(bottom, "Release to fill folder path");
+
+        let mut outline = picker.standby_outline_desc();
+        outline.rect = Rect::new(0.0, 0.0, 320.0, INPUT_HEIGHT);
+        let mut outline_counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_path_picker_standby_outline(&outline, control);
+                        assert!(out.hit.is_none());
+                        outline_counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(outline_counts.len(), 24);
+        assert!(outline_counts[0] > 0);
+        assert!(outline_counts.iter().all(|&c| c == outline_counts[0]));
+
+        // 别名构建器与主构建器保持等价。
+        let alias = PathPickerDesc::directory("")
+            .with_drop_description("Output folder")
+            .with_accept_drop(false);
+        assert_eq!(alias.description.as_deref(), Some("Output folder"));
+        assert!(!alias.drop_enabled);
+        assert!(!alias.accepts_external_drop());
     }
 }
