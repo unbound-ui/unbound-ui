@@ -828,3 +828,259 @@ fn real_tree_view_view_builder_collapse_triggers_flip_and_ghost() {
     );
     assert!(rt.scene().transforms.len() > 1);
 }
+
+struct TreeClickEventRecord {
+    clicks: Vec<(u64, u8)>,
+    double_clicks: Vec<u64>,
+}
+
+struct TreeClickTestState {
+    tree_state: RefCell<unbound_widgets::TreeViewState>,
+    events: TreeClickEventRecord,
+}
+
+struct TreeClickTestApp;
+
+impl Application for TreeClickTestApp {
+    type State = TreeClickTestState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        use unbound_widgets::TreeViewDensity;
+        use unbound_world::TreeRow;
+        let mut ts = unbound_widgets::TreeViewState::new_with_density(TreeViewDensity::Standard);
+        let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
+        ts.set_expanded(1, true, &roots, |id| {
+            if id == 1 {
+                vec![TreeRow::new(11, 1, false)]
+            } else {
+                Vec::new()
+            }
+        });
+        ts.set_row_label(1, "Folder A");
+        ts.set_row_label(11, "Child 1");
+        ts.set_row_label(2, "Sibling B");
+        TreeClickTestState {
+            tree_state: RefCell::new(ts),
+            events: TreeClickEventRecord {
+                clicks: Vec::new(),
+                double_clicks: Vec::new(),
+            },
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Click { node, count, .. } => {
+                state.events.clicks.push((node, count));
+                EventOutcome::stopping(DirtyFlags::NONE)
+            }
+            AppEvent::DoubleClick { node, .. } => {
+                state.events.double_clicks.push(node);
+                EventOutcome::stopping(DirtyFlags::NONE)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let desc = unbound_widgets::TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 220.0));
+        let mut ts = state.tree_state.borrow_mut();
+        view.tree_view(REAL_TV_KEY, desc, &mut ts);
+    }
+}
+
+#[test]
+fn tree_view_toggle_chevron_blocks_double_click_while_row_body_keeps_double_click() {
+    use unbound_input::PointerButton;
+
+    let mut rt = AppRuntime::new(TreeClickTestApp, Vec2::new(400.0, 320.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let toggle_key = unbound_widgets::tree_toggle_node(1);
+    let toggle_bounds = rt
+        .semantics()
+        .get(toggle_key)
+        .expect("tree toggle button semantic node must exist")
+        .bounds;
+    let toggle_center = Vec2::new(
+        toggle_bounds.origin.x + toggle_bounds.size.x * 0.5,
+        toggle_bounds.origin.y + toggle_bounds.size.y * 0.5,
+    );
+
+    // 在 500ms 双击窗口内快速连续点击展开/折叠箭头两次：
+    // 框架应派发两次 Click(1) / Click(2)，但绝不派发 DoubleClick。
+    let _ = rt.pointer_move(toggle_center);
+    let _ = rt.pointer_down(toggle_center, PointerButton::Left);
+    let _ = rt.pointer_up(toggle_center, PointerButton::Left);
+    let _ = rt.frame(0.10);
+    let _ = rt.pointer_down(toggle_center, PointerButton::Left);
+    let _ = rt.pointer_up(toggle_center, PointerButton::Left);
+
+    assert_eq!(
+        rt.state().events.clicks,
+        vec![(toggle_key, 1), (toggle_key, 2)],
+        "rapid clicks on tree_toggle_node must still dispatch Click(1) and Click(2)"
+    );
+    assert!(
+        rt.state().events.double_clicks.is_empty(),
+        "tree_toggle_node must never dispatch AppEvent::DoubleClick"
+    );
+
+    // 超过 500ms 双击窗口后双击树行本体（远离箭头热区），应正常派发 DoubleClick。
+    let _ = rt.frame(0.60);
+    let row_bounds = rt
+        .semantics()
+        .get(1)
+        .expect("tree row semantic node must exist")
+        .bounds;
+    let row_body_pos = Vec2::new(
+        row_bounds.origin.x + row_bounds.size.x * 0.65,
+        row_bounds.origin.y + row_bounds.size.y * 0.5,
+    );
+    let _ = rt.pointer_move(row_body_pos);
+    let _ = rt.pointer_down(row_body_pos, PointerButton::Left);
+    let _ = rt.pointer_up(row_body_pos, PointerButton::Left);
+    let _ = rt.frame(0.10);
+    let _ = rt.pointer_down(row_body_pos, PointerButton::Left);
+    let _ = rt.pointer_up(row_body_pos, PointerButton::Left);
+
+    assert_eq!(
+        rt.state().events.double_clicks,
+        vec![1],
+        "double-clicking the tree row body must still dispatch AppEvent::DoubleClick"
+    );
+}
+
+#[test]
+fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallback() {
+    use unbound_gpu::PrimType;
+    use unbound_world::TreeRow;
+
+    let mut rt = AppRuntime::new(RealTreeViewApp, Vec2::new(400.0, 320.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // 令子节点 11 带标签，子节点 12 显式无标签，验证快照保留与严禁回退 `Node <u64>`。
+    {
+        let mut ts = rt.state().tree_state.borrow_mut();
+        ts.clear_row_labels();
+        ts.set_row_label(1, "Folder A");
+        ts.set_row_label(11, "Documents");
+        ts.set_row_label(2, "Sibling B");
+    }
+    let _ = rt.frame(1.0 / 60.0);
+    // 推进至初始展开态完全静息。
+    {
+        let mut ts = rt.state().tree_state.borrow_mut();
+        let _ = ts.step_animations(0.30, MotionPolicy::normal());
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state()
+            .tree_state
+            .borrow()
+            .has_active_subtree_transitions()
+    );
+    assert!(!rt.has_active_layout_transitions());
+
+    // 1. 正常开启动效时折叠父节点 1，并立即清空 row_labels 模拟宿主同步行为。
+    {
+        let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
+        let mut ts = rt.state().tree_state.borrow_mut();
+        assert!(ts.set_expanded(1, false, &roots, |_| Vec::new()));
+        ts.clear_row_labels();
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.state()
+            .tree_state
+            .borrow()
+            .has_active_subtree_transitions(),
+        "normal motion collapse must activate native SubtreeTransition"
+    );
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "active SubtreeTransition must suppress FLIP layout transitions"
+    );
+    assert_eq!(
+        rt.active_layout_transition_item_count(REAL_TV_KEY),
+        0,
+        "active SubtreeTransition must not trigger FLIP Reorder springs"
+    );
+    assert_eq!(
+        rt.active_layout_transition_ghost_count(REAL_TV_KEY),
+        0,
+        "active SubtreeTransition must emit zero FLIP exiting Ghosts"
+    );
+
+    // 验证折叠快照行 11 保留了 "Documents" 字形图元，而无标签的 12 零字形（绝不回退 `Node 12`）。
+    let collapse_span_11 = rt.scene().node_spans[&(11 ^ 0x5452_4545_0003)];
+    let glyphs_11 = rt.scene().primitives[collapse_span_11.0 as usize..collapse_span_11.1 as usize]
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph)
+        .count();
+    assert!(
+        glyphs_11 > 0,
+        "labeled collapsing row must preserve its snapshot label glyphs after clear_row_labels"
+    );
+
+    let collapse_span_12 = rt.scene().node_spans[&(12 ^ 0x5452_4545_0003)];
+    let glyphs_12 = rt.scene().primitives[collapse_span_12.0 as usize..collapse_span_12.1 as usize]
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph)
+        .count();
+    assert_eq!(
+        glyphs_12, 0,
+        "unlabeled collapsing row must omit text rather than falling back to `Node <id>`"
+    );
+
+    // 2. 收敛尾帧后 FLIP 仍应保持静息，不因残余像素差误触 Reorder 弹簧。
+    {
+        let mut ts = rt.state().tree_state.borrow_mut();
+        let _ = ts.step_animations(0.30, MotionPolicy::normal());
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state()
+            .tree_state
+            .borrow()
+            .has_active_subtree_transitions()
+    );
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "settling SubtreeTransition must snap FLIP baseline without tail Reorder spring"
+    );
+
+    // 3. 再次展开父节点 1：展开过渡期同样抑制 FLIP。
+    {
+        let roots = vec![TreeRow::new(1, 0, true), TreeRow::new(2, 0, false)];
+        let mut ts = rt.state().tree_state.borrow_mut();
+        assert!(ts.set_expanded(1, true, &roots, |id| {
+            if id == 1 {
+                vec![TreeRow::new(11, 1, false), TreeRow::new(12, 1, false)]
+            } else {
+                Vec::new()
+            }
+        }));
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state()
+            .tree_state
+            .borrow()
+            .has_active_subtree_transitions()
+    );
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "expanding SubtreeTransition must also suppress FLIP"
+    );
+}

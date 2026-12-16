@@ -243,6 +243,39 @@ impl Router {
         &self.pointer
     }
 
+    /// 返回底层指针状态机当前生效的 [`PointerConfig`]。
+    #[must_use]
+    pub const fn pointer_config(&self) -> PointerConfig {
+        self.pointer.config()
+    }
+
+    /// 运行时更新底层指针状态机的 [`PointerConfig`]。
+    pub fn set_pointer_config(&mut self, config: PointerConfig) {
+        self.pointer.set_config(config);
+    }
+
+    /// 返回当前生效的左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.pointer.single_click_cooldown_ms()
+    }
+
+    /// 运行时热更新左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.pointer.set_single_click_cooldown_ms(cooldown_ms);
+    }
+
+    /// 前置判定当前单调时间戳 `now`（秒）是否处于左键单击误触冷却窗口内。
+    #[must_use]
+    pub fn is_left_click_in_cooldown(&self, now: f64) -> bool {
+        self.pointer.is_left_click_in_cooldown(now)
+    }
+
+    /// 记录一次由外部管线消费完成的有效非拖拽左键释放锚点。
+    pub fn record_left_click_release(&mut self, now: f64) {
+        self.pointer.record_left_click_release(now);
+    }
+
     /// `point` 处最顶层的命中区域。
     #[must_use]
     pub fn pick(&self, point: Vec2) -> Option<&HitRegion> {
@@ -549,7 +582,7 @@ impl Router {
             self.resolve_hover_at(position);
         }
         let released_on = self.hover;
-        self.finalize_pointer_up(pressed, released_on, &mut events);
+        self.finalize_pointer_up(button, pressed, released_on, &mut events);
         events
     }
 
@@ -572,12 +605,13 @@ impl Router {
         let mut events = self.pointer.on_up(resolved_host_pos, button, now);
         self.resolve_hover_at(screen_pos);
         let released_on = self.hover;
-        self.finalize_pointer_up(pressed, released_on, &mut events);
+        self.finalize_pointer_up(button, pressed, released_on, &mut events);
         events
     }
 
     fn finalize_pointer_up(
         &mut self,
+        button: PointerButton,
         pressed: Option<u64>,
         released_on: Option<u64>,
         events: &mut Vec<PointerEvent>,
@@ -593,12 +627,13 @@ impl Router {
                         PointerEvent::Click { .. } | PointerEvent::DoubleClick { .. }
                     )
                 });
-                // 点击已被扣留，因此下一次按下应开启新的点击序列，
-                // 而非与本次按下配对。
-                self.pointer.reset_click_sequence();
-            } else if !clicked {
-                // 在原目标上结束的拖拽同样不派发点击；
-                // 它绝不能与下一次按下配对构成双击。
+                // 仅左键点击被扣留时重置左键点击序列与冷却状态，避免右键/中键/侧键释放清空左键冷却锚点。
+                if button == PointerButton::Left {
+                    self.pointer.reset_click_sequence();
+                }
+            } else if !clicked && button == PointerButton::Left {
+                // 在原目标上结束的左键拖拽同样不派发点击；
+                // 它绝不能与下一次左键按下配对构成双击，且次键释放不得清空左键冷却锚点。
                 self.pointer.reset_click_sequence();
             }
         }
@@ -1730,5 +1765,107 @@ mod tests {
         r.pointer_move(Vec2::new(25.0, 25.0));
         assert_eq!(r.hover(), Some(7));
         assert_eq!(r.cursor(), CursorKind::ResizeEastWest);
+    }
+
+    #[test]
+    fn router_single_click_cooldown_gates_chatter_and_exempts_wheel() {
+        let mut r = router();
+        r.set_regions(vec![HitRegion::new(
+            10,
+            crate::hit::UI_LAYER,
+            10,
+            rect(0.0, 0.0, 100.0, 100.0),
+        )]);
+        assert_eq!(r.single_click_cooldown_ms(), 0);
+        r.set_single_click_cooldown_ms(75);
+        assert_eq!(r.single_click_cooldown_ms(), 75);
+        assert_eq!(r.pointer_config().single_click_cooldown_ms, 75);
+
+        let pt = Vec2::new(25.0, 25.0);
+        assert!(r.pointer_down(pt, 1.000).is_some());
+        let first_up = r.pointer_up(pt, 1.010);
+        assert!(first_up.iter().any(|e| matches!(
+            e,
+            PointerEvent::Click {
+                target: 10,
+                count: 1,
+                ..
+            }
+        )));
+        assert!(r.is_left_click_in_cooldown(1.040));
+
+        // 冷却期内滚轮事件完全豁免。
+        let wheel_hits = r.wheel(Vec2::new(0.0, -3.0), pt);
+        assert_eq!(wheel_hits.len(), 1);
+        assert_eq!(wheel_hits[0].node, 10);
+
+        // 冷却期内左键微动被拦截且配对释放成对吞噬。
+        assert_eq!(r.pointer_down(pt, 1.040), None);
+        assert!(r.pointer_up(pt, 1.045).is_empty());
+
+        // 冷却外且在双击窗口内正常触发 DoubleClick。
+        assert!(!r.is_left_click_in_cooldown(1.100));
+        assert!(r.pointer_down(pt, 1.100).is_some());
+        let second_up = r.pointer_up(pt, 1.110);
+        assert!(
+            second_up
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 10, .. }))
+        );
+
+        // cancel() 清理冷却锚点。
+        assert!(r.is_left_click_in_cooldown(1.130));
+        let _ = r.cancel();
+        assert!(!r.is_left_click_in_cooldown(1.130));
+    }
+
+    #[test]
+    fn router_right_click_during_cooldown_does_not_clear_left_click_cooldown() {
+        let mut r = router();
+        r.set_regions(vec![HitRegion::new(
+            10,
+            crate::hit::UI_LAYER,
+            10,
+            rect(0.0, 0.0, 100.0, 100.0),
+        )]);
+        r.set_single_click_cooldown_ms(100);
+
+        let pt = Vec2::new(25.0, 25.0);
+        // 1. 首次有效左键点击写入冷却锚点（t=1.010，冷却覆盖至 1.110）。
+        assert!(r.pointer_down(pt, 1.000).is_some());
+        let first_up = r.pointer_up(pt, 1.010);
+        assert!(first_up.iter().any(|e| matches!(
+            e,
+            PointerEvent::Click {
+                target: 10,
+                count: 1,
+                ..
+            }
+        )));
+        assert!(r.is_left_click_in_cooldown(1.030));
+
+        // 2. 冷却期内发生右键、中键、侧键点击：均正常放行且绝不得清空左键冷却锚点。
+        for (idx, btn) in [
+            PointerButton::Right,
+            PointerButton::Middle,
+            PointerButton::Back,
+            PointerButton::Forward,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = 1.020 + (idx as f64) * 0.010;
+            assert!(r.pointer_down_button(pt, btn, t).is_some());
+            let up = r.pointer_up_button(pt, btn, t + 0.005);
+            assert!(
+                up.iter()
+                    .any(|e| matches!(e, PointerEvent::Up { button, .. } if *button == btn))
+            );
+        }
+
+        // 3. 紧随其后的左键微动（t=1.070 < 1.110）仍必须处于冷却期并被拦截与成对吞噬。
+        assert!(r.is_left_click_in_cooldown(1.070));
+        assert_eq!(r.pointer_down(pt, 1.070), None);
+        assert!(r.pointer_up(pt, 1.075).is_empty());
     }
 }

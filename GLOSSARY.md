@@ -1824,8 +1824,12 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 *避免使用*：在业务页散落硬编码 `250ms` 延迟常量，或在设置页同时暴露 `min_visible_ms` 等内部防闪烁参数
 
 **稀疏子树过渡与原生延迟骨架行（Sparse `SubtreeTransition` & Virtual Tree Skeleton Rows）**：
-`TreeViewState` 仅针对活跃展开/折叠父节点维护稀疏 `subtree_transitions`（`ExpanderExpand` 180ms + `OverlayEnter` 120ms / `PanelCollapse` 160ms，按 `capped_height` 与 `<= visible_capacity + 2` 视口快照预算截断，支持中途比例折返与 `Movement`/`SurfaceFade`/`Decorative` 三层正交降级）以及稀疏节点级 `loading_gates`（在 `expanded && !is_loaded && is_loading` 越过全局 `delay_ms` 后虚拟投影 3 条等高 `emit_tree_skeleton_row` 骨架行，绝不污染 `order`，配合 `step_tree_view_animations_dirty` 与 `next_discrete_wake_ms()` 守卫 0-FPS 静默期与零等待折叠取消）。
-*避免使用*：为整棵虚拟树预分配每行动画对象、对大子树施加逐行交错延迟、或把骨架占位写进真实节点列表 `order`
+`TreeViewState` 仅针对活跃展开/折叠父节点维护稀疏 `subtree_transitions`（`ExpanderExpand` 180ms + `OverlayEnter` 120ms / `PanelCollapse` 160ms，按 `capped_height` 与 `<= visible_capacity + 2` 视口快照预算截断，支持中途比例折返与 `Movement`/`SurfaceFade`/`Decorative` 三层正交降级）以及稀疏节点级 `loading_gates`（在 `expanded && !is_loaded && is_loading` 越过全局 `delay_ms` 后虚拟投影 3 条等高 `emit_tree_skeleton_row` 骨架行，绝不污染 `order`，配合 `step_tree_view_animations_dirty` 与 `next_discrete_wake_ms()` 守卫 0-FPS 静默期与零等待折叠取消）。折叠快照在截取瞬间通过结构化条目（`TreeCollapsingSnapshotRow`）固化每行的 `label`、`icon` 与 `options`，渲染层优先消费快照元数据且**严禁在折叠动画期回退显示 `Node <u64>` 内部哈希 ID**；`SubtreeTransition` 活跃期间同步向 FLIP 布局过渡注入显式互斥抑制信号（0ms 基线对齐、零 Ghost 叠画）。
+*避免使用*：为整棵虚拟树预分配每行动画对象、对大子树施加逐行交错延迟、把骨架占位写进真实节点列表 `order`、或在折叠动画期回退拼接 `Node <id>` 哈希文本
+
+**单击误触冷却（Single-Click Anti-Chatter Cooldown / `single_click_cooldown_ms`）**：
+位于 `unbound-input`（`PointerConfig` / `PointerState` / `Router`）与 `unbound-app`（`AppRuntime::pointer_down` 前置统一闸门、`AppContext`、`unbound-settings::PromptsAndBehaviorSettings` 及门面 `unbound-ui`）的框架级左键防微动连击机制，默认严格关闭（`0ms`）且全程零磁盘 I/O（`ADR-0062`）。仅作用于 `PointerButton::Left`（右/中/侧键与滚轮完全豁免），严格基于单调事件时间戳 `now: f64` 判定并以最近一次**有效非拖拽左键释放**为锚点（拖拽结束不写锚点）；冷却窗口内拦截新左键按下并成对吞噬对应释放（零孤儿 `Up`/`Click`/`DoubleClick`），绝不刷新 `last_click_time` 与 `click_count`，且在 `overlays` 轻关闭与 `ShortcutEngine` 鼠标快捷键之前统一拦截，`cancel()` 与 `reset_click_sequence()` 同步自愈。
+*避免使用*：将框架默认值设为非零（会破坏 `dt = 0` 无头测试与控制面注入）、把冷却扩展至右键/中键/侧键、或仅在业务层事后丢弃 `Click` 而不拦截前置浮层关闭与快捷键
 
 ## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0133 / Spec #1901）
 

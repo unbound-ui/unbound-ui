@@ -2461,6 +2461,10 @@ pub struct AppContext {
     focus_visual_policy: FocusVisualPolicy,
     /// 应用通过 [`Self::set_focus_visual_policy`] 排队的焦点视觉策略变更。
     pending_focus_visual_policy: Option<FocusVisualPolicy>,
+    /// 框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    single_click_cooldown_ms: u32,
+    /// 应用通过 [`Self::set_single_click_cooldown_ms`] 排队的左键单击误触冷却变更。
+    pending_single_click_cooldown_ms: Option<u32>,
     /// 当前聚焦节点在 [`FocusTree`] 中由内向外的祖先作用域链。
     focused_scope_ancestors: Vec<ScopeId>,
     /// 当前聚焦节点声明的文本编辑与 IME 模式。
@@ -2729,6 +2733,8 @@ impl AppContext {
             focus_visual_active: false,
             focus_visual_policy: FocusVisualPolicy::Auto,
             pending_focus_visual_policy: None,
+            single_click_cooldown_ms: 0,
+            pending_single_click_cooldown_ms: None,
             focused_scope_ancestors: Vec::new(),
             focused_text_input_mode: TextInputMode::None,
             hovered: None,
@@ -4130,6 +4136,23 @@ impl AppContext {
     /// 取出待同步至 [`FocusManager`] 的焦点视觉策略变更。
     pub fn take_pending_focus_visual_policy(&mut self) -> Option<FocusVisualPolicy> {
         self.pending_focus_visual_policy.take()
+    }
+
+    /// 设置框架级左键单击误触冷却时长（毫秒，`0` 表示关闭），并入队热同步至 [`Router`] / [`PointerState`]。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.single_click_cooldown_ms = cooldown_ms;
+        self.pending_single_click_cooldown_ms = Some(cooldown_ms);
+    }
+
+    /// 读取当前框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.single_click_cooldown_ms
+    }
+
+    /// 取出待同步至 [`Router`] 的左键单击误触冷却变更。
+    pub fn take_pending_single_click_cooldown_ms(&mut self) -> Option<u32> {
+        self.pending_single_click_cooldown_ms.take()
     }
 
     /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
@@ -6631,6 +6654,10 @@ pub struct TreeViewSpec {
     pub collapsing_rows: Vec<TreeViewCollapsingRowSnapshot>,
     /// 慢加载节点虚拟注入的 3 行等高骨架快照（静息态为空，零堆分配）。
     pub skeleton_rows: Vec<TreeViewSkeletonRowSnapshot>,
+    /// 当前是否存在活跃的原生稀疏子树展开/折叠过渡（含折叠快照退场期）。
+    pub has_active_subtree_transitions: bool,
+    /// 原生稀疏子树过渡收敛单调修订号，用于对齐 FLIP 基线并防止收尾帧误触 `Reorder` 弹簧。
+    pub subtree_transition_settle_revision: u64,
 }
 
 /// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
@@ -11088,19 +11115,28 @@ impl<'a> ViewBuilder<'a> {
                 }
             })
             .collect();
+        let has_active_subtree_transitions = state.has_active_subtree_transitions();
+        let subtree_transition_settle_revision = state.subtree_transition_settle_revision();
         let collapsing_rows = state
             .active_collapsing_rows(&query_desc)
             .into_iter()
             .map(|c| {
                 let id = c.row.id;
-                let mut options = state.row_options(id);
+                let mut options = c.options;
                 options.opacity = (options.opacity * c.opacity).clamp(0.0, 1.0);
+                // 优先消费折叠快照截取瞬间固化的元数据，仅当快照未携带时再回查当前状态表。
+                let label = c.label.or_else(|| state.row_label(id).map(str::to_owned));
+                let icon = if matches!(c.icon, unbound_widgets::TreeRowIcon::None) {
+                    state.row_icon(id)
+                } else {
+                    c.icon
+                };
                 TreeViewCollapsingRowSnapshot {
                     row: c.row,
                     y_offset: c.content_y,
                     clip_content_y_range: c.clip_content_y_range,
-                    icon: state.row_icon(id),
-                    label: state.row_label(id).map(str::to_owned),
+                    icon,
+                    label,
                     options,
                 }
             })
@@ -11140,6 +11176,8 @@ impl<'a> ViewBuilder<'a> {
                 rows,
                 collapsing_rows,
                 skeleton_rows,
+                has_active_subtree_transitions,
+                subtree_transition_settle_revision,
             })),
         )
     }
@@ -21234,6 +21272,26 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回运行时当前生效的框架级左键单击误触冷却时长（毫秒，`0` 表示关闭）。
+    #[must_use]
+    pub const fn single_click_cooldown_ms(&self) -> u32 {
+        self.ctx.single_click_cooldown_ms
+    }
+
+    /// 直接覆写运行时框架级左键单击误触冷却时长（毫秒，`0` 表示关闭），并立即热同步至输入路由器。
+    pub fn set_single_click_cooldown_ms(&mut self, cooldown_ms: u32) {
+        self.ctx.single_click_cooldown_ms = cooldown_ms;
+        let _ = self.ctx.take_pending_single_click_cooldown_ms();
+        self.router.set_single_click_cooldown_ms(cooldown_ms);
+    }
+
+    /// 消费 [`AppContext`] 中排队的左键单击误触冷却更新并同步至 [`Router`]。
+    fn sync_pointer_cooldown_from_context(&mut self) {
+        if let Some(cooldown_ms) = self.ctx.take_pending_single_click_cooldown_ms() {
+            self.router.set_single_click_cooldown_ms(cooldown_ms);
+        }
+    }
+
     /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
     pub fn set_select_open(&mut self, key: u64, open: bool) {
         self.ctx.set_select_open(key, open);
@@ -22033,6 +22091,18 @@ impl<A: Application> AppRuntime<A> {
                     plane,
                 } => (true, window_pos, host_pos, plane),
             };
+        self.sync_pointer_cooldown_from_context();
+        if button == PointerButton::Left && self.router.is_left_click_in_cooldown(self.time) {
+            // 框架级左键单击误触冷却前置统一闸门：在浮层轻关闭与鼠标快捷键之前拦截微动连击，
+            // 并置位成对释放吞噬标记，不刷新双击时间与点击计数。
+            self.ctx.pointer = if exploded_resolved {
+                exploded_host_pos
+            } else {
+                pos
+            };
+            self.suppress_pointer_up_button = Some(PointerButton::Left);
+            return DirtyFlags::NONE;
+        }
         if button == PointerButton::Right {
             self.last_right_click_pos = Some(effective_pos);
             if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
@@ -22718,6 +22788,10 @@ impl<A: Application> AppRuntime<A> {
                 self.active_pointer_down_button = None;
             }
             let _ = self.router.cancel();
+            if button == PointerButton::Left {
+                // 左键鼠标快捷键消费完成后写入单击冷却锚点，防止随后的硬件微动连击二次触发快捷键。
+                self.router.record_left_click_release(self.time);
+            }
             if had_locked_layer {
                 self.exploded_view.clear_capture();
             }
@@ -30775,6 +30849,7 @@ impl<A: Application> AppRuntime<A> {
                     || self.is_scrollbar_target(target)
                     || self.is_context_menu_target(target)
                     || self.is_select_popup_target(target)
+                    || self.is_tree_toggle_target(target)
                 {
                     return DirtyFlags::NONE;
                 }
@@ -30994,6 +31069,24 @@ impl<A: Application> AppRuntime<A> {
                 .active_select_popups
                 .iter()
                 .any(|popup| popup.option_keys.contains(&target))
+    }
+
+    /// 判断目标节点键是否为 `TreeView` 展开/折叠箭头子热区（`tree_toggle_node(row_id)`）。
+    ///
+    /// 展开/折叠箭头语义为单点切换按钮（`Role::Button` / `"Toggle branch"`），
+    /// 屏蔽 `AppEvent::DoubleClick` 可彻底杜绝 500ms 内快速连点被 `Click(2)` 与 `DoubleClick` 双翻转抵消。
+    fn is_tree_toggle_target(&self, target: u64) -> bool {
+        let Some(sem) = self.collector.semantics.get(target) else {
+            return false;
+        };
+        if sem.role != accesskit::Role::Button || sem.label != "Toggle branch" {
+            return false;
+        }
+        let row_id = unbound_widgets::tree_toggle_node(target);
+        self.collector
+            .semantics
+            .get(row_id)
+            .is_some_and(|row_sem| row_sem.role == accesskit::Role::TreeItem)
     }
 
     /// 判断节点是否构成指针/浮层冒泡边界，防止事件继续穿透至底层祖先。
@@ -33046,6 +33139,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_router_context(&mut self) {
+        self.sync_pointer_cooldown_from_context();
         if let Some(session) = self.auto_scroll {
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();

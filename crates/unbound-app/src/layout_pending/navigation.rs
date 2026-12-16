@@ -65,6 +65,8 @@ impl<A: Application> AppRuntime<A> {
             rows,
             collapsing_rows,
             skeleton_rows,
+            has_active_subtree_transitions,
+            subtree_transition_settle_revision,
         } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
@@ -150,12 +152,19 @@ impl<A: Application> AppRuntime<A> {
                 unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible)
             })
             .collect();
+        // 当原生稀疏子树过渡（`SubtreeTransition`）处于活跃期或刚收敛落位时，
+        // 向 FLIP 注入显式抑制信号令其 0ms 对齐基线，彻底消除双动画叠画与兄弟行逐帧重排滞后；
+        // 非子树过渡场景（如关闭 `Movement` 瞬切或筛选/重排）仍由 FLIP 按 ADR-0129 契约接管。
+        let subtree_suppression = unbound_widgets::layout_transition::ReorderSuppressionSignal::new(
+            *has_active_subtree_transitions || !collapsing_rows.is_empty(),
+            *subtree_transition_settle_revision,
+        );
         let tree_lt_snapshot = unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: desc.rect,
             scroll_offset: Vec2::new(0.0, effective_scroll_y),
             axis: unbound_anim::LayoutTransitionAxis::Vertical,
             items: tree_lt_items,
-            suppression: unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+            suppression: subtree_suppression,
         };
         self.layout_transitions.reconcile_widget_snapshot(
             entry.key,
@@ -335,19 +344,20 @@ impl<A: Application> AppRuntime<A> {
             };
             let resolved_icon = resolve_widget_icon(&self.asset_hub, snap.icon.clone());
             let has_icon = !matches!(resolved_icon, unbound_widgets::TreeRowIcon::None);
-            let raw_label = snap
-                .label
-                .clone()
-                .unwrap_or_else(|| format!("Node {}", row.row.id));
-            let label = shape_tree_row_label(
-                &desc,
-                &row,
-                &raw_label,
-                has_icon,
-                snap.options.trailing_icon.is_some(),
-                font_size,
-                &mut text_ctx,
-            );
+            // 折叠动画期严禁回退 `format!("Node {}", row.row.id)` 裸露 64 位内部哈希 ID；
+            // 优先消费快照固化的标签文本，若快照确无标签则安全省略为空文本。
+            let label = match snap.label.as_deref() {
+                Some(raw_label) if !raw_label.is_empty() => shape_tree_row_label(
+                    &desc,
+                    &row,
+                    raw_label,
+                    has_icon,
+                    snap.options.trailing_icon.is_some(),
+                    font_size,
+                    &mut text_ctx,
+                ),
+                _ => Vec::new(),
+            };
             let clip_rect = Rect::new(
                 desc.rect.origin.x,
                 desc.rect.origin.y + snap.clip_content_y_range.0 - effective_scroll_y,

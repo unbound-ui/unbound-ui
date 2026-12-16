@@ -27,6 +27,7 @@ mod scale_osd_runtime;
 mod scroll_persistence;
 mod search_pinyin_prelude;
 mod selectable_notice_text;
+mod single_click_cooldown;
 mod standard_dialogs_contract;
 mod surface_material_l3;
 mod surface_material_system;

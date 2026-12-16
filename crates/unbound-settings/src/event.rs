@@ -735,6 +735,7 @@ pub fn apply_settings_to_context(
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
     ctx.apply_motion_settings(&state.motion);
     ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
+    ctx.set_single_click_cooldown_ms(state.prompts_and_behavior.single_click_cooldown_ms);
     ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
     let _ = ctx.set_date_time_format_settings(state.language.date_time);
 }

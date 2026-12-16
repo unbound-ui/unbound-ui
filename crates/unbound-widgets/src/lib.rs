@@ -1593,13 +1593,13 @@ pub use tree_view::{
     TREE_CHEVRON_MOTION, TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP, TREE_ICON_SIZE,
     TREE_LOADING_SKELETON_ROWS, TREE_LOADING_SKELETON_WIDTH_RATIOS, TREE_ROW_COMPACT,
     TREE_SUBTREE_COLLAPSE_MOTION, TREE_SUBTREE_EXPAND_MOTION, TREE_SUBTREE_FADE_MOTION,
-    TREE_SUBTREE_SLIDE_OFFSET_Y, TREE_TRAILING_ICON_SIZE, TreeCollapsingRowLayout, TreeRowIcon,
-    TreeRowOptions, TreeRowRenderEffect, TreeSkeletonRowLayout, TreeViewDensity, TreeViewDesc,
-    TreeViewEvent, TreeViewRow, TreeViewState, TreeViewTokens, emit_tree_background,
-    emit_tree_background_with_hit, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
-    emit_tree_row_with_options, emit_tree_scrollbar, emit_tree_skeleton_row, resolve_tree_row_hit,
-    tree_chevron_points, tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect,
-    tree_toggle_node,
+    TREE_SUBTREE_SLIDE_OFFSET_Y, TREE_TRAILING_ICON_SIZE, TreeCollapsingRowLayout,
+    TreeCollapsingSnapshotRow, TreeRowIcon, TreeRowOptions, TreeRowRenderEffect,
+    TreeSkeletonRowLayout, TreeViewDensity, TreeViewDesc, TreeViewEvent, TreeViewRow,
+    TreeViewState, TreeViewTokens, emit_tree_background, emit_tree_background_with_hit,
+    emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon, emit_tree_row_with_options,
+    emit_tree_scrollbar, emit_tree_skeleton_row, resolve_tree_row_hit, tree_chevron_points,
+    tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect, tree_toggle_node,
 };
 pub use virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 pub use virtual_views::{
