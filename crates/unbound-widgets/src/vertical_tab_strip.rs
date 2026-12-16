@@ -18,7 +18,7 @@ use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;
 
-use crate::button::BUTTON_LAYER;
+use crate::button::{BUTTON_LAYER, ButtonVariant};
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::BackdropRequest;
 use crate::primitive::{
@@ -27,6 +27,11 @@ use crate::primitive::{
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::tab_strip_actions::{
+    TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
+    TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
+    TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
+};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
     ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
@@ -35,8 +40,8 @@ use crate::workspace_chrome::{
     workspace_tab_card_node, workspace_tab_close_node,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
-    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    AlignX, AlignY, ControlState, OverlaySurface, PointerPhase, TextCtx, UiWidget,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
@@ -122,6 +127,18 @@ pub const fn vertical_tab_scroll_area_node(group_key: u64) -> u64 {
 #[must_use]
 pub const fn vertical_tab_flyout_overlay_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_464C_0000_0075u64
+}
+
+/// 派生垂直标签栏顶部自定义操作按钮（[`TabStripAction::IconButton`]）的确定性节点键。
+#[must_use]
+pub const fn vertical_tab_header_action_node(group_key: u64, action_id: u64) -> u64 {
+    group_key ^ 0x5654_4142_4800_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 6
+}
+
+/// 派生垂直标签栏底部自定义操作按钮（[`TabStripAction::IconButton`]）的确定性节点键。
+#[must_use]
+pub const fn vertical_tab_footer_action_node(group_key: u64, action_id: u64) -> u64 {
+    group_key ^ 0x5654_4142_4600_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 7
 }
 
 /// 折叠态 `48dp` 窄图标条的 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
@@ -750,14 +767,30 @@ pub struct VerticalTabStripWidget {
     pub hovered_slot_id: Option<u64>,
     /// 当前指针是否悬停在 `+ New Tab` 按钮上。
     pub hovered_add_button: bool,
+    /// 当前指针是否正按下 `+ New Tab` 按钮。
+    pub pressed_add_button: bool,
     /// 当前指针是否悬停在左上角标签操作菜单（`v`）按钮上。
     pub hovered_workspace_menu_button: bool,
+    /// 当前指针是否正按下左上角标签操作菜单（`v`）按钮。
+    pub pressed_workspace_menu_button: bool,
     /// 左上角标签操作菜单（`v`）按钮当前是否获得键盘焦点。
     pub focused_workspace_menu_button: bool,
     /// 当前指针是否悬停在右上角固定/取消固定图钉按钮上。
     pub hovered_pin_toggle_button: bool,
+    /// 当前指针是否正按下右上角固定/取消固定图钉按钮。
+    pub pressed_pin_toggle_button: bool,
     /// 右上角固定/取消固定图钉按钮当前是否获得键盘焦点。
     pub focused_pin_toggle_button: bool,
+    /// 顶部工具槽扩展声明式操作项列表（渲染于展开态顶部工具栏中部）。
+    pub header_actions: Vec<TabStripAction>,
+    /// 底部 `+ New Tab` 行右侧扩展声明式操作项列表（渲染于展开态底部右侧）。
+    pub footer_actions: Vec<TabStripAction>,
+    /// 当前指针悬停的自定义扩展操作按钮节点键。
+    pub hovered_action_node: Option<u64>,
+    /// 当前指针按下的自定义扩展操作按钮节点键。
+    pub pressed_action_node: Option<u64>,
+    /// 当前获得键盘焦点的自定义扩展操作按钮节点键。
+    pub focused_action_node: Option<u64>,
     /// 当前指针悬停的色彩组 ID。
     pub hovered_color_group_id: Option<u64>,
     /// 慢拖成组 400ms 预览态目标 `(slot_id, rgba)`，在对应标签行外缘绘制 `2px` 组色轮廓环。
@@ -792,10 +825,18 @@ impl VerticalTabStripWidget {
             transparent_background: false,
             hovered_slot_id: None,
             hovered_add_button: false,
+            pressed_add_button: false,
             hovered_workspace_menu_button: false,
+            pressed_workspace_menu_button: false,
             focused_workspace_menu_button: false,
             hovered_pin_toggle_button: false,
+            pressed_pin_toggle_button: false,
             focused_pin_toggle_button: false,
+            header_actions: Vec::new(),
+            footer_actions: Vec::new(),
+            hovered_action_node: None,
+            pressed_action_node: None,
+            focused_action_node: None,
             hovered_color_group_id: None,
             group_merge_preview: None,
             new_tab_shortcut_hint: Some("Ctrl+T".to_owned()),
@@ -811,6 +852,54 @@ impl VerticalTabStripWidget {
     pub const fn with_transparent_background(mut self, transparent: bool) -> Self {
         self.transparent_background = transparent;
         self
+    }
+
+    /// 配置顶部工具槽扩展声明式操作项列表。
+    #[must_use]
+    pub fn with_header_actions(mut self, actions: Vec<TabStripAction>) -> Self {
+        self.header_actions = actions;
+        self
+    }
+
+    /// 配置底部 `+ New Tab` 行右侧扩展声明式操作项列表。
+    #[must_use]
+    pub fn with_footer_actions(mut self, actions: Vec<TabStripAction>) -> Self {
+        self.footer_actions = actions;
+        self
+    }
+
+    /// 注入扩展操作按钮的悬停/按压/键盘焦点节点键。
+    #[must_use]
+    pub const fn with_action_pointer_state(
+        mut self,
+        hovered_action_node: Option<u64>,
+        pressed_action_node: Option<u64>,
+        focused_action_node: Option<u64>,
+    ) -> Self {
+        self.hovered_action_node = hovered_action_node;
+        self.pressed_action_node = pressed_action_node;
+        self.focused_action_node = focused_action_node;
+        self
+    }
+
+    /// 解析自定义扩展操作按钮的五态 [`ControlState`]。
+    #[must_use]
+    fn custom_action_control_state(&self, key: u64, extra_disabled: bool) -> ControlState {
+        let phase = if self.pressed_action_node == Some(key) {
+            PointerPhase::Pressed
+        } else if self.hovered_action_node == Some(key) {
+            PointerPhase::Hovered
+        } else {
+            PointerPhase::Idle
+        };
+        let focused = self.focused_action_node == Some(key);
+        ControlState {
+            phase,
+            focused,
+            focus_visible: focused,
+            disabled: self.interaction_blocked || extra_disabled,
+            selected: false,
+        }
     }
 
     /// 按稳定标签 `slot_id` 查找在垂直标签栏中的当前索引。
@@ -900,105 +989,251 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部双矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 右上角 `Unpin` / `Pin` 图钉切换钮。
+        // 1. 顶部共享 4px 全圆角矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 自定义 header_actions + 右上角图钉钮。
         if let Some(menu_r) = layout.workspace_menu_button_rect {
             let menu_key = vertical_tab_workspace_menu_node(self.group_key);
-            if !self.interaction_blocked
-                && (self.hovered_workspace_menu_button || self.focused_workspace_menu_button)
-            {
-                let mut bg = surface(menu_r, 6.0, Token::HOVER, z + 1);
-                bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
-                primitives.push(bg);
-            }
-            let menu_src = IconSource::fluent(FluentIcon::ChevronDown);
-            icons.push(
-                IconDrawCommand::centered(
-                    menu_src.clone(),
-                    menu_r,
-                    14.0,
-                    IconRenderOptions::new(Token::TEXT_PRIMARY)
-                        .with_opacity(opacity)
-                        .with_disabled(self.interaction_blocked)
-                        .with_z(z + 3),
-                )
-                .with_motion_slot(icon_motion_action(
-                    1,
-                    &menu_src,
-                    Some(menu_key),
-                    EnterDelayToken::Micro,
-                    self.interaction_blocked,
-                    false,
-                    IconMotionOverride::Default,
-                )),
-            );
-            if !self.interaction_blocked {
-                hits.push(
-                    HitRegion::new(menu_key, layer, u32::from(z + 3), menu_r)
-                        .with_cursor(CursorKind::Pointer),
-                );
+            let menu_phase = if self.pressed_workspace_menu_button {
+                PointerPhase::Pressed
+            } else if self.hovered_workspace_menu_button || self.focused_workspace_menu_button {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            };
+            let menu_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let menu_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: menu_key,
+                rect: menu_r,
+                icon: &menu_icon,
+                icon_size: 14.0,
+                accessible_name: "Tab Actions",
+                control: ControlState {
+                    phase: menu_phase,
+                    focused: self.focused_workspace_menu_button,
+                    focus_visible: self.focused_workspace_menu_button,
+                    disabled: self.interaction_blocked,
+                    selected: false,
+                },
+                toggled: false,
+                z: z + 2,
+                hit_layer: layer,
+                opacity,
+                motion_slot: 1,
+                trigger_node: Some(menu_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            primitives.extend(menu_out.primitives);
+            icons.extend(menu_out.icons);
+            if let Some(mut hit) = menu_out.hit {
+                hit.z = u32::from(z + 3);
+                hits.push(hit);
                 focus_order.push(menu_key);
             }
-            a11y_children.push((
-                menu_key,
-                A11yNode::new(Role::Button, "Tab Actions".to_owned(), menu_r)
-                    .clickable()
-                    .disabled(self.interaction_blocked),
-            ));
+            if let Some(a11y) = menu_out.a11y {
+                a11y_children.push((menu_key, a11y));
+            }
+        }
+
+        if !layout.collapsed_mode
+            && !self.header_actions.is_empty()
+            && let Some(slot_r) = layout.top_slot_rect
+        {
+            let btn_size = 28.0_f32.min(slot_r.size.y);
+            let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
+            let mut cursor_x = layout
+                .workspace_menu_button_rect
+                .map_or(slot_r.origin.x, |r| r.max().x + TAB_STRIP_ACTION_GAP);
+            let max_x = layout
+                .pin_toggle_button_rect
+                .map_or(slot_r.max().x, |r| r.origin.x - TAB_STRIP_ACTION_GAP);
+            let mut motion_slot = 10u16;
+            for action in &self.header_actions {
+                match action {
+                    TabStripAction::Separator => {
+                        let sep_total =
+                            TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+                        if cursor_x + sep_total > max_x {
+                            break;
+                        }
+                        let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(btn_size);
+                        let div_r = Rect::new(
+                            cursor_x + TAB_STRIP_ACTION_DIVIDER_GAP,
+                            btn_y + (btn_size - div_h) * 0.5,
+                            TAB_STRIP_ACTION_DIVIDER_W,
+                            div_h,
+                        );
+                        primitives.push(emit_tab_strip_divider(div_r, z + 2, opacity));
+                        cursor_x += sep_total;
+                    }
+                    TabStripAction::NewTab { .. } => {
+                        if cursor_x + btn_size > max_x {
+                            break;
+                        }
+                        let key = workspace_tab_add_node(self.group_key);
+                        let btn_r = Rect::new(cursor_x, btn_y, btn_size, btn_size);
+                        let icon = WidgetIcon::fluent(FluentIcon::Plus);
+                        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                            node: key,
+                            rect: btn_r,
+                            icon: &icon,
+                            icon_size: 14.0,
+                            accessible_name: "New Tab",
+                            control: self.custom_action_control_state(key, false),
+                            toggled: false,
+                            z: z + 2,
+                            hit_layer: layer,
+                            opacity,
+                            motion_slot,
+                            trigger_node: Some(key),
+                            icon_color: Some(Token::TEXT_SECONDARY),
+                        });
+                        primitives.extend(btn_out.primitives);
+                        icons.extend(btn_out.icons);
+                        if let Some(mut hit) = btn_out.hit {
+                            hit.z = u32::from(z + 3);
+                            hits.push(hit);
+                            focus_order.push(key);
+                        }
+                        if let Some(a11y) = btn_out.a11y {
+                            a11y_children.push((key, a11y));
+                        }
+                        cursor_x += btn_size + TAB_STRIP_ACTION_GAP;
+                        motion_slot = motion_slot.saturating_add(1);
+                    }
+                    TabStripAction::TabListDropdown { accessible_name } => {
+                        if cursor_x + btn_size > max_x {
+                            break;
+                        }
+                        let key = vertical_tab_workspace_menu_node(self.group_key);
+                        let btn_r = Rect::new(cursor_x, btn_y, btn_size, btn_size);
+                        let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+                        let label = if accessible_name.is_empty() {
+                            "Tab Actions"
+                        } else {
+                            accessible_name.as_str()
+                        };
+                        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                            node: key,
+                            rect: btn_r,
+                            icon: &icon,
+                            icon_size: 14.0,
+                            accessible_name: label,
+                            control: self.custom_action_control_state(key, false),
+                            toggled: false,
+                            z: z + 2,
+                            hit_layer: layer,
+                            opacity,
+                            motion_slot,
+                            trigger_node: Some(key),
+                            icon_color: Some(Token::TEXT_PRIMARY),
+                        });
+                        primitives.extend(btn_out.primitives);
+                        icons.extend(btn_out.icons);
+                        if let Some(mut hit) = btn_out.hit {
+                            hit.z = u32::from(z + 3);
+                            hits.push(hit);
+                            focus_order.push(key);
+                        }
+                        if let Some(a11y) = btn_out.a11y {
+                            a11y_children.push((key, a11y));
+                        }
+                        cursor_x += btn_size + TAB_STRIP_ACTION_GAP;
+                        motion_slot = motion_slot.saturating_add(1);
+                    }
+                    TabStripAction::IconButton {
+                        id,
+                        icon,
+                        accessible_name,
+                        toggled,
+                        disabled,
+                        ..
+                    } => {
+                        if cursor_x + btn_size > max_x {
+                            break;
+                        }
+                        let key = vertical_tab_header_action_node(self.group_key, *id);
+                        let btn_r = Rect::new(cursor_x, btn_y, btn_size, btn_size);
+                        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                            node: key,
+                            rect: btn_r,
+                            icon,
+                            icon_size: 14.0,
+                            accessible_name: accessible_name.as_str(),
+                            control: self.custom_action_control_state(key, *disabled),
+                            toggled: *toggled,
+                            z: z + 2,
+                            hit_layer: layer,
+                            opacity,
+                            motion_slot,
+                            trigger_node: Some(key),
+                            icon_color: Some(Token::TEXT_SECONDARY),
+                        });
+                        primitives.extend(btn_out.primitives);
+                        icons.extend(btn_out.icons);
+                        if let Some(mut hit) = btn_out.hit {
+                            hit.z = u32::from(z + 3);
+                            hits.push(hit);
+                            focus_order.push(key);
+                        }
+                        if let Some(a11y) = btn_out.a11y {
+                            a11y_children.push((key, a11y));
+                        }
+                        cursor_x += btn_size + TAB_STRIP_ACTION_GAP;
+                        motion_slot = motion_slot.saturating_add(1);
+                    }
+                }
+            }
         }
 
         if let Some(pin_r) = layout.pin_toggle_button_rect {
             let pin_key = vertical_tab_pin_toggle_node(self.group_key);
-            if !self.interaction_blocked
-                && (self.hovered_pin_toggle_button || self.focused_pin_toggle_button)
-            {
-                let mut bg = surface(pin_r, 6.0, Token::HOVER, z + 1);
-                bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
-                primitives.push(bg);
-            }
-            let pin_icon = if self.is_pinned {
+            let pin_phase = if self.pressed_pin_toggle_button {
+                PointerPhase::Pressed
+            } else if self.hovered_pin_toggle_button {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            };
+            let pin_icon = WidgetIcon::fluent(if self.is_pinned {
                 FluentIcon::Unpin
             } else {
                 FluentIcon::Pin
-            };
+            });
             let pin_label = if self.is_pinned {
                 "Unpin vertical tabs"
             } else {
                 "Pin vertical tabs"
             };
-            let pin_src = IconSource::fluent(pin_icon);
-            icons.push(
-                IconDrawCommand::centered(
-                    pin_src.clone(),
-                    pin_r,
-                    15.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY)
-                        .with_opacity(opacity)
-                        .with_disabled(self.interaction_blocked)
-                        .with_z(z + 3),
-                )
-                .with_motion_slot(icon_motion_action(
-                    2,
-                    &pin_src,
-                    Some(pin_key),
-                    EnterDelayToken::Micro,
-                    self.interaction_blocked,
-                    self.is_pinned,
-                    IconMotionOverride::Default,
-                )),
-            );
-            if !self.interaction_blocked {
-                hits.push(
-                    HitRegion::new(pin_key, layer, u32::from(z + 3), pin_r)
-                        .with_cursor(CursorKind::Pointer),
-                );
+            let pin_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: pin_key,
+                rect: pin_r,
+                icon: &pin_icon,
+                icon_size: 15.0,
+                accessible_name: pin_label,
+                control: ControlState {
+                    phase: pin_phase,
+                    focused: self.focused_pin_toggle_button,
+                    focus_visible: self.focused_pin_toggle_button,
+                    disabled: self.interaction_blocked,
+                    selected: false,
+                },
+                toggled: false,
+                z: z + 2,
+                hit_layer: layer,
+                opacity,
+                motion_slot: 2,
+                trigger_node: Some(pin_key),
+                icon_color: Some(Token::TEXT_SECONDARY),
+            });
+            primitives.extend(pin_out.primitives);
+            icons.extend(pin_out.icons);
+            if let Some(mut hit) = pin_out.hit {
+                hit.z = u32::from(z + 3);
+                hits.push(hit);
                 focus_order.push(pin_key);
             }
-            a11y_children.push((
-                pin_key,
-                A11yNode::new(Role::Button, pin_label.to_owned(), pin_r)
-                    .clickable()
-                    .disabled(self.interaction_blocked),
-            ));
+            if let Some(a11y) = pin_out.a11y {
+                a11y_children.push((pin_key, a11y));
+            }
         }
 
         // 1b. 固定标签网格下方 `1px` 水平分割线。
@@ -1427,10 +1662,48 @@ impl VerticalTabStripWidget {
             div.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
             primitives.push(div);
         }
-        if let Some(add_r) = layout.add_button_rect {
+        if let Some(raw_add_r) = layout.add_button_rect {
+            let footer_reserve = if !layout.collapsed_mode && !self.footer_actions.is_empty() {
+                let mut w = 0.0_f32;
+                for (idx, action) in self.footer_actions.iter().enumerate() {
+                    if idx > 0 {
+                        let prev_sep =
+                            matches!(self.footer_actions[idx - 1], TabStripAction::Separator);
+                        let curr_sep = matches!(action, TabStripAction::Separator);
+                        if !prev_sep && !curr_sep {
+                            w += TAB_STRIP_ACTION_GAP;
+                        }
+                    }
+                    w += match action {
+                        TabStripAction::Separator => {
+                            TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W
+                        }
+                        _ => TAB_STRIP_ACTION_BUTTON_WIDTH,
+                    };
+                }
+                if raw_add_r.size.x > w + 56.0 {
+                    w + TAB_STRIP_ACTION_GAP
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let add_r = Rect::new(
+                raw_add_r.origin.x,
+                raw_add_r.origin.y,
+                (raw_add_r.size.x - footer_reserve).max(24.0),
+                raw_add_r.size.y,
+            );
             let add_key = workspace_tab_add_node(self.group_key);
-            if self.hovered_add_button {
-                let mut bg = surface(add_r, 6.0, Token::HOVER, z + 2);
+            let icon_tokens = ButtonVariant::Icon.tokens();
+            if !self.interaction_blocked && (self.pressed_add_button || self.hovered_add_button) {
+                let fill = if self.pressed_add_button {
+                    icon_tokens.fill_pressed
+                } else {
+                    icon_tokens.fill_hover
+                };
+                let mut bg = surface(add_r, TAB_STRIP_ACTION_RADIUS, fill, z + 2);
                 bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
                 primitives.push(bg);
             }
@@ -1534,6 +1807,147 @@ impl VerticalTabStripWidget {
                     .clickable()
                     .disabled(self.interaction_blocked),
             ));
+
+            if footer_reserve > 0.0 {
+                let btn_h = TAB_STRIP_ACTION_BUTTON_WIDTH.min(raw_add_r.size.y);
+                let btn_y = raw_add_r.origin.y + (raw_add_r.size.y - btn_h) * 0.5;
+                let mut cursor_x = add_r.max().x + TAB_STRIP_ACTION_GAP;
+                let mut motion_slot = 30u16;
+                for (idx, action) in self.footer_actions.iter().enumerate() {
+                    if idx > 0 {
+                        let prev_sep =
+                            matches!(self.footer_actions[idx - 1], TabStripAction::Separator);
+                        let curr_sep = matches!(action, TabStripAction::Separator);
+                        if !prev_sep && !curr_sep {
+                            cursor_x += TAB_STRIP_ACTION_GAP;
+                        }
+                    }
+                    match action {
+                        TabStripAction::Separator => {
+                            let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(btn_h);
+                            let div_r = Rect::new(
+                                cursor_x + TAB_STRIP_ACTION_DIVIDER_GAP,
+                                btn_y + (btn_h - div_h) * 0.5,
+                                TAB_STRIP_ACTION_DIVIDER_W,
+                                div_h,
+                            );
+                            primitives.push(emit_tab_strip_divider(div_r, z + 2, opacity));
+                            cursor_x +=
+                                TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+                        }
+                        TabStripAction::NewTab { .. } => {
+                            let btn_r =
+                                Rect::new(cursor_x, btn_y, TAB_STRIP_ACTION_BUTTON_WIDTH, btn_h);
+                            let icon = WidgetIcon::fluent(FluentIcon::Plus);
+                            let key = workspace_tab_add_node(self.group_key);
+                            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                                node: key,
+                                rect: btn_r,
+                                icon: &icon,
+                                icon_size: 13.0,
+                                accessible_name: "New Tab",
+                                control: self.custom_action_control_state(key, false),
+                                toggled: false,
+                                z: z + 2,
+                                hit_layer: layer,
+                                opacity,
+                                motion_slot,
+                                trigger_node: Some(key),
+                                icon_color: Some(Token::TEXT_SECONDARY),
+                            });
+                            primitives.extend(btn_out.primitives);
+                            icons.extend(btn_out.icons);
+                            if let Some(mut hit) = btn_out.hit {
+                                hit.z = u32::from(z + 3);
+                                hits.push(hit);
+                                focus_order.push(key);
+                            }
+                            if let Some(a11y) = btn_out.a11y {
+                                a11y_children.push((key, a11y));
+                            }
+                            cursor_x += TAB_STRIP_ACTION_BUTTON_WIDTH;
+                            motion_slot = motion_slot.saturating_add(1);
+                        }
+                        TabStripAction::TabListDropdown { accessible_name } => {
+                            let btn_r =
+                                Rect::new(cursor_x, btn_y, TAB_STRIP_ACTION_BUTTON_WIDTH, btn_h);
+                            let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+                            let key = vertical_tab_workspace_menu_node(self.group_key);
+                            let label = if accessible_name.is_empty() {
+                                "New tab options"
+                            } else {
+                                accessible_name.as_str()
+                            };
+                            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                                node: key,
+                                rect: btn_r,
+                                icon: &icon,
+                                icon_size: 12.0,
+                                accessible_name: label,
+                                control: self.custom_action_control_state(key, false),
+                                toggled: false,
+                                z: z + 2,
+                                hit_layer: layer,
+                                opacity,
+                                motion_slot,
+                                trigger_node: Some(key),
+                                icon_color: Some(Token::TEXT_SECONDARY),
+                            });
+                            primitives.extend(btn_out.primitives);
+                            icons.extend(btn_out.icons);
+                            if let Some(mut hit) = btn_out.hit {
+                                hit.z = u32::from(z + 3);
+                                hits.push(hit);
+                                focus_order.push(key);
+                            }
+                            if let Some(a11y) = btn_out.a11y {
+                                a11y_children.push((key, a11y));
+                            }
+                            cursor_x += TAB_STRIP_ACTION_BUTTON_WIDTH;
+                            motion_slot = motion_slot.saturating_add(1);
+                        }
+                        TabStripAction::IconButton {
+                            id,
+                            icon,
+                            accessible_name,
+                            toggled,
+                            disabled,
+                            ..
+                        } => {
+                            let btn_r =
+                                Rect::new(cursor_x, btn_y, TAB_STRIP_ACTION_BUTTON_WIDTH, btn_h);
+                            let key = vertical_tab_footer_action_node(self.group_key, *id);
+                            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                                node: key,
+                                rect: btn_r,
+                                icon,
+                                icon_size: 14.0,
+                                accessible_name: accessible_name.as_str(),
+                                control: self.custom_action_control_state(key, *disabled),
+                                toggled: *toggled,
+                                z: z + 2,
+                                hit_layer: layer,
+                                opacity,
+                                motion_slot,
+                                trigger_node: Some(key),
+                                icon_color: Some(Token::TEXT_SECONDARY),
+                            });
+                            primitives.extend(btn_out.primitives);
+                            icons.extend(btn_out.icons);
+                            if let Some(mut hit) = btn_out.hit {
+                                hit.z = u32::from(z + 3);
+                                hits.push(hit);
+                                focus_order.push(key);
+                            }
+                            if let Some(a11y) = btn_out.a11y {
+                                a11y_children.push((key, a11y));
+                            }
+                            cursor_x += TAB_STRIP_ACTION_BUTTON_WIDTH;
+                            motion_slot = motion_slot.saturating_add(1);
+                        }
+                    }
+                }
+            }
         }
 
         // 6. 右边缘调宽手柄。
@@ -2585,9 +2999,10 @@ mod tests {
         assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
         assert!(menu_r.origin.x < pin_r.origin.x);
 
+        let hover_fill = u32::from(ButtonVariant::Icon.tokens().fill_hover.raw());
         let has_menu_hover_fill = |out: &WidgetOutput| {
             out.primitives.iter().any(|p| {
-                p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                p.fill_token_or_uv == hover_fill
                     && (p.local_pos[0] - menu_r.origin.x).abs() < 0.01
                     && (p.local_pos[1] - menu_r.origin.y).abs() < 0.01
                     && (p.size[0] - menu_r.size.x).abs() < 0.01
@@ -2627,5 +3042,48 @@ mod tests {
             !has_menu_hover_fill(&blocked_out),
             "interaction_blocked must suppress menu button interactive fill"
         );
+    }
+
+    #[test]
+    fn header_and_footer_actions_emit_4px_radii_and_pressed_feedback() {
+        const HDR_ID: u64 = 71;
+        const FTR_ID: u64 = 72;
+        let group_key = 9009u64;
+        let mut widget = VerticalTabStripWidget::new(group_key, vec![])
+            .with_header_actions(vec![TabStripAction::fluent_icon_button(
+                HDR_ID,
+                FluentIcon::ChevronDown,
+                "Header action",
+            )])
+            .with_footer_actions(vec![TabStripAction::fluent_icon_button(
+                FTR_ID,
+                FluentIcon::PanelLeft,
+                "Footer action",
+            )]);
+        widget.transparent_background = true;
+        widget.pressed_add_button = true;
+        widget.pressed_workspace_menu_button = true;
+        let hdr_key = vertical_tab_header_action_node(group_key, HDR_ID);
+        let ftr_key = vertical_tab_footer_action_node(group_key, FTR_ID);
+        widget.hovered_action_node = Some(hdr_key);
+        widget.pressed_action_node = Some(ftr_key);
+
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 480.0));
+        assert!(out.sub_hits.iter().any(|h| h.node == hdr_key));
+        assert!(out.sub_hits.iter().any(|h| h.node == ftr_key));
+
+        let btn_tokens = ButtonVariant::Icon.tokens();
+        let pressed_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.fill_token_or_uv == u32::from(btn_tokens.fill_pressed.raw()))
+            .collect();
+        assert!(
+            pressed_prims.len() >= 3,
+            "workspace menu, add button, and footer action must emit Pressed fill"
+        );
+        for p in pressed_prims {
+            assert_eq!(p.radii(), [TAB_STRIP_ACTION_RADIUS; 4]);
+        }
     }
 }

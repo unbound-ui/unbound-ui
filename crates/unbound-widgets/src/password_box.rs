@@ -11,7 +11,7 @@ use unbound_anim::{
     CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
     IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
 };
-use unbound_gpu::data::{PrimType, SubElement};
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
@@ -450,7 +450,7 @@ pub fn emit_password_box(
         Token::CONTROL_STROKE_STRONG
     };
     let inset = desc.radius.min(rect.size.x * 0.5);
-    primitives.push(instance(
+    let mut bottom_stroke = instance(
         Rect::new(
             rect.origin.x + inset,
             rect.max().y - 1.0,
@@ -465,7 +465,12 @@ pub fn emit_password_box(
         PrimType::RoundedRect,
         SubElement::Border,
         z + 1,
-    ));
+    );
+    // 残差 alpha 系数（0.92）抵消四边基描边与底边强描边叠画的双层过黑（ADR-0128 / #1984）。
+    if underline != Token::NONE {
+        bottom_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.92);
+    }
+    primitives.push(bottom_stroke);
     // 聚焦态底部 2px 强调线；与 TextBox 使用同一实现。
     primitives.push(focus_underline(
         rect,

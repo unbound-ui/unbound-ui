@@ -46,6 +46,7 @@ pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
 pub mod tab_hover_preview;
+pub mod tab_strip_actions;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
@@ -231,6 +232,12 @@ pub use tab_hover_preview::{
     TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
     TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
 };
+pub use tab_strip_actions::{
+    TAB_STRIP_ACTION_BUTTON_HEIGHT, TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP,
+    TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP,
+    TAB_STRIP_ACTION_RADIUS, TabStripAction, TabStripActionButtonSpec,
+    emit_tab_strip_action_button, emit_tab_strip_divider,
+};
 pub use tiling::{
     MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
     compute_tiling_range, emit_tiled_image,
@@ -274,8 +281,9 @@ pub use vertical_tab_strip::{
     VERTICAL_STRIP_HOVER_OPEN_DELAY_MS, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
     VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
     VerticalColorGroupHeaderControls, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, vertical_tab_flyout_overlay_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node,
+    VerticalTabStripWidget, vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
+    vertical_tab_header_action_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
+    vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node,
 };
 pub use workspace_chrome::{
     COLOR_GROUP_EDITOR_POPOVER_HEIGHT, COLOR_GROUP_EDITOR_POPOVER_WIDTH, ChromeCollapseConfig,
@@ -1524,14 +1532,15 @@ pub use table::{
     TableTokens, emit_table,
 };
 pub use tabs::{
-    TAB_ADD_DROPDOWN_WIDTH, TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH,
-    TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS,
-    TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET, TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT,
-    TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode,
-    TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add,
-    emit_tabs_add_dropdown, emit_tabs_strip, emit_tabs_with_control_states,
+    TAB_ADD_DROPDOWN_WIDTH, TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_SPLIT_DIVIDER_GAP,
+    TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH, TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH,
+    TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS, TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET,
+    TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT, TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem,
+    TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab,
+    emit_tab_close, emit_tabs_add, emit_tabs_add_dropdown, emit_tabs_strip,
+    emit_tabs_with_action_control_states, emit_tabs_with_control_states,
     emit_tabs_with_split_add_control_states, reduce_tabs_key, tab_add_dropdown_node, tab_add_node,
-    tab_close_node, tab_item_node,
+    tab_close_node, tab_item_node, tab_leading_action_node, tab_trailing_action_node,
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,

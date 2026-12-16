@@ -67,7 +67,7 @@ impl LayoutTransitionConfig {
                 offscreen_slide_dp: unbound_anim::OFFSCREEN_SLIDE_DISTANCE_DP,
                 enable_enter: true,
                 enable_exit: true,
-                enable_size_interpolation: true,
+                enable_size_interpolation: false,
             },
             viewport_local_rect: None,
             scroll_offset_override: None,

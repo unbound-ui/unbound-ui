@@ -2218,6 +2218,8 @@ enum TabSubHit {
     Add,
     /// 标签栏末尾 `+ | v` 组合按钮右侧下拉菜单按钮。
     AddDropdown,
+    /// 标签栏前后自定义 [`unbound_widgets::TabStripAction::IconButton`] 操作按钮（携带稳定动作 ID）。
+    Action(u64),
 }
 
 /// 运行时在 `reduce` 期间提供的读写世界视图。
@@ -2538,6 +2540,8 @@ pub struct AppContext {
     tab_add_requests: Rc<RefCell<FxHashSet<u64>>>,
     /// 各标签栏待消费的 `+ | v` 右侧下拉菜单按钮点击请求（保存下拉按钮锚点矩形）。
     tab_add_dropdown_requests: Rc<RefCell<FxHashMap<u64, Rect>>>,
+    /// 各标签栏待消费的扩展 `TabStripAction::IconButton` 点击请求（保存动作 ID 与锚点矩形）。
+    tab_action_requests: Rc<RefCell<FxHashMap<u64, (u64, Rect)>>>,
     /// 各标签栏最近一次右键命中的具体标签目标（索引与 ID）。
     tab_context_targets: Rc<RefCell<FxHashMap<u64, TabHitTarget>>>,
     /// 各上下文菜单待消费的最近一次左键点击激活项路径（按 `ViewBuilder::context_menu` 的 `key` 索引）。
@@ -2775,6 +2779,7 @@ impl AppContext {
             tab_close_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
             tab_add_dropdown_requests: Rc::new(RefCell::new(FxHashMap::default())),
+            tab_action_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
             scroll_areas: Rc::new(RefCell::new(Vec::new())),
@@ -3699,6 +3704,11 @@ impl AppContext {
         self.tab_add_dropdown_requests.borrow_mut().remove(&key)
     }
 
+    /// 取出并消费指定标签栏最近一次自定义 `TabStripAction::IconButton` 点击请求，返回 `(action_id, anchor)`。
+    pub fn take_tab_action_request(&self, key: u64) -> Option<(u64, Rect)> {
+        self.tab_action_requests.borrow_mut().remove(&key)
+    }
+
     /// 查询指定标签栏最近一次右键上下文菜单命中的具体标签目标（索引与 ID）。
     #[must_use]
     pub fn tab_context_target(&self, key: u64) -> Option<TabHitTarget> {
@@ -3722,6 +3732,12 @@ impl AppContext {
         self.tab_add_dropdown_requests
             .borrow_mut()
             .insert(key, anchor);
+    }
+
+    pub(crate) fn record_tab_action_request(&self, key: u64, action_id: u64, anchor: Rect) {
+        self.tab_action_requests
+            .borrow_mut()
+            .insert(key, (action_id, anchor));
     }
 
     pub(crate) fn record_tab_context_target(&self, key: u64, target: TabHitTarget) {
@@ -6951,6 +6967,8 @@ pub enum WidgetSpec {
     LayoutTransitionItemEnd {
         item_key: u64,
     },
+    /// 向当前所有包裹的声明式 FLIP 布局过渡作用域注入内部互斥抑制信号（如 `SettingsExpander` 活跃展开/折叠期，ADR-0129）。
+    LayoutTransitionSuppress(unbound_widgets::layout_transition::ReorderSuppressionSignal),
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
@@ -9341,6 +9359,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::LayoutTransitionScopeEnd { .. }
             | WidgetSpec::LayoutTransitionItemBegin { .. }
             | WidgetSpec::LayoutTransitionItemEnd { .. }
+            | WidgetSpec::LayoutTransitionSuppress(_)
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
@@ -22463,12 +22482,13 @@ impl<A: Application> AppRuntime<A> {
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
-            let pass_through = self.overlays.stack().top_pass_through_outside_pointer();
+            let cascade_preview = self.overlays.stack().peek_outside_cascade(effective_pos);
+            let skip_restore = !cascade_preview.consumes_outside_pointer;
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
                 effective_pos,
                 &mut self.focus,
                 self.collector.focus_tree(),
-                pass_through,
+                skip_restore,
             );
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
@@ -22484,8 +22504,9 @@ impl<A: Application> AppRuntime<A> {
                 for node in closed_nodes {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
-                // 默认吸收本次外部点击，防止穿透误触发下层按钮；仅在显式开启透传时放行。
-                if !pass_through {
+                // 仅当本次级联实际关闭了至少一个非 Tooltip 且非透传浮层时才吸收本次外部点击，
+                // 防止穿透误触发下层按钮；仅关闭 Tooltip 或全部被关闭层显式透传时无条件放行。
+                if cascade_preview.consumes_outside_pointer {
                     self.ctx.pointer = pos;
                     self.suppress_pointer_up_button = Some(button);
                     self.mark(flags);
@@ -30078,6 +30099,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionScopeEnd { .. }
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
+                    | WidgetSpec::LayoutTransitionSuppress(_)
                     | WidgetSpec::CanvasTileLayer { .. } => None,
                 };
                 if let Some(size) = intrinsic {
@@ -30876,6 +30898,16 @@ impl<A: Application> AppRuntime<A> {
                             )
                             .unwrap_or(Rect::ZERO);
                             self.ctx.record_tab_add_dropdown_request(tabs_key, anchor);
+                        }
+                        TabSubHit::Action(action_id) => {
+                            let anchor = live_sub_widget_rect(
+                                &self.sub_widget_rects,
+                                self.layout_revision,
+                                target,
+                            )
+                            .unwrap_or(Rect::ZERO);
+                            self.ctx
+                                .record_tab_action_request(tabs_key, action_id, anchor);
                         }
                         TabSubHit::Item { .. } => {}
                     }
@@ -31858,6 +31890,22 @@ impl<A: Application> AppRuntime<A> {
         }
         if node == unbound_widgets::tab_add_dropdown_node(owner) {
             return Some((owner, TabSubHit::AddDropdown));
+        }
+        for action in &tabs_desc.leading_actions {
+            if let unbound_widgets::TabStripAction::IconButton { id, disabled, .. } = action
+                && !*disabled
+                && node == unbound_widgets::tab_leading_action_node(owner, *id)
+            {
+                return Some((owner, TabSubHit::Action(*id)));
+            }
+        }
+        for action in &tabs_desc.trailing_actions {
+            if let unbound_widgets::TabStripAction::IconButton { id, disabled, .. } = action
+                && !*disabled
+                && node == unbound_widgets::tab_trailing_action_node(owner, *id)
+            {
+                return Some((owner, TabSubHit::Action(*id)));
+            }
         }
         for (idx, item) in tabs_desc.items.iter().enumerate() {
             if node == unbound_widgets::tab_close_node(owner, idx) {
@@ -36325,7 +36373,7 @@ mod tests {
         assert_eq!(rt.application().close_target_commands.len(), 1);
         assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
 
-        // 5. 悬停、按下并左键点击 `+` 按钮：仅 `+` 高亮并置位新建请求。
+        // 5. 悬停、按下并左键点击 `+` 按钮：复用 `ButtonVariant::Icon` 语义色并在释放后置位新建请求。
         rt.pointer_move(add_center);
         let _ = rt.frame(0.064);
         assert_eq!(add_bg_fill(&rt), u32::from(Token::HOVER.raw()));
@@ -36363,6 +36411,103 @@ mod tests {
         rt.pointer_down(tab0_bg_point, PointerButton::Left);
         rt.pointer_up(tab0_bg_point, PointerButton::Left);
         assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
+    }
+
+    #[test]
+    fn tabs_custom_strip_actions_hover_press_and_anchor_routing_round_trip() {
+        use unbound_gpu::data::PrimType;
+        use unbound_theme::Token;
+        use unbound_widgets::{
+            FluentIcon, TabItem, TabStripAction, TabViewStyle, TabWidthMode, TabsDesc, WidgetIcon,
+        };
+
+        const TABS_KEY: u64 = 7105;
+        const ACTION_SPLIT_ID: u64 = 42;
+
+        struct TabsActionApp {
+            desc: TabsDesc,
+        }
+
+        impl Application for TabsActionApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                v.tabs(TABS_KEY, self.desc.clone());
+            }
+        }
+
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 640.0, 40.0), &[])
+            .with_items(vec![TabItem::new(101, "Alpha"), TabItem::new(102, "Beta")])
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default())
+            .with_trailing_actions(vec![
+                TabStripAction::new_tab(),
+                TabStripAction::Separator,
+                TabStripAction::tab_list_dropdown("New tab options"),
+                TabStripAction::icon_button(
+                    ACTION_SPLIT_ID,
+                    WidgetIcon::fluent(FluentIcon::PanelLeft),
+                    "Split view",
+                ),
+            ]);
+
+        let mut rt = AppRuntime::new(
+            TabsActionApp { desc: desc.clone() },
+            Vec2::new(800.0, 200.0),
+        );
+        let _ = rt.frame(0.0);
+
+        let rect = rt.widget_rect(TABS_KEY).expect("tabs mounted rect");
+        let mut laid_desc = desc;
+        laid_desc.rect = rect;
+
+        let action_rect = laid_desc
+            .action_rect_scrolled(ACTION_SPLIT_ID, 0.0)
+            .expect("custom trailing action rect");
+        let action_center = action_rect.center();
+
+        let action_bg_fill = |rt: &AppRuntime<TabsActionApp>| -> u32 {
+            let scene = rt.scene();
+            let (s, e) = scene.node_spans[&TABS_KEY];
+            scene.primitives[s as usize..e as usize]
+                .iter()
+                .find(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && (p.local_pos[0] - action_rect.origin.x).abs() < 1.0
+                        && (p.size[0] - action_rect.size.x).abs() < 1.0
+                        && (p.size[1] - action_rect.size.y).abs() < 1.0
+                })
+                .expect("custom action background rect")
+                .fill_token_or_uv
+        };
+
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::NONE.raw()));
+
+        rt.pointer_move(action_center);
+        let _ = rt.frame(0.064);
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::HOVER.raw()));
+
+        rt.pointer_down(action_center, PointerButton::Left);
+        let _ = rt.frame(0.080);
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::PRESSED.raw()));
+
+        rt.pointer_up(action_center, PointerButton::Left);
+        let (clicked_id, anchor) = rt
+            .context()
+            .take_tab_action_request(TABS_KEY)
+            .expect("custom tab strip action click must be recorded");
+        assert_eq!(clicked_id, ACTION_SPLIT_ID);
+        assert!((anchor.origin.x - action_rect.origin.x).abs() < 1.0);
+        assert!((anchor.size.x - action_rect.size.x).abs() < 1.0);
+        assert_eq!(rt.context().take_tab_action_request(TABS_KEY), None);
     }
 
     #[test]
@@ -36452,13 +36597,13 @@ mod tests {
             .expect("context menu primitive span");
         let menu_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
 
-        // 1. 校验标签字形、ShortcutHint 快捷键图元（连接符与键帽）、危险项前景色、禁用项前景色与外部彩色图标槽位。
+        // 1. 校验标签字形、ShortcutHint 快捷键纯弱文本（#1985 Plain 变体无键帽边框）、危险项前景色、禁用项前景色与外部彩色图标槽位。
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
-        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Curve
+        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
         assert!(
-            menu_prims
+            !menu_prims
                 .iter()
                 .any(|p| p.prim_type() == PrimType::RoundedRect
                     && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())

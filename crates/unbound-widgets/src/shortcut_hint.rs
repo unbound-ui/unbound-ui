@@ -41,6 +41,18 @@ const COMMA_CONNECTOR_WIDTH: f32 = 6.0;
 const BRANCH_GAP: f32 = 6.0;
 /// 非默认触发时机徽章的水平内边距（逻辑像素）。
 const PHASE_BADGE_PAD_X: f32 = 4.0;
+/// `Plain` 纯弱文本模式下组合键与 `+` 连接符之间的紧凑水平间距（逻辑像素）。
+const PLAIN_COMBO_GAP: f32 = 1.0;
+/// `Plain` 纯弱文本模式下紧凑符号键位间距（逻辑像素）。
+const PLAIN_COMPACT_CAP_GAP: f32 = 1.0;
+/// `Plain` 纯弱文本模式下 `+` 连接符占位宽度（逻辑像素）。
+const PLAIN_PLUS_CONNECTOR_WIDTH: f32 = 6.0;
+/// `Plain` 纯弱文本模式下连击序列步骤间距（逻辑像素）。
+const PLAIN_STEP_GAP: f32 = 4.0;
+/// `Plain` 纯弱文本模式下备选分支间距（逻辑像素）。
+const PLAIN_BRANCH_GAP: f32 = 4.0;
+/// `Plain` 纯弱文本模式下非默认触发时机弱文本内边距（逻辑像素）。
+const PLAIN_PHASE_BADGE_PAD_X: f32 = 1.0;
 
 /// 窄容器溢出策略。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -312,6 +324,29 @@ impl ShortcutHintDesc {
         let origin_x = self.rect.origin.x;
         let origin_y = self.rect.origin.y;
         let mut x = origin_x;
+        let is_plain = self.variant == KbdVariant::Plain;
+        let combo_gap = if is_plain { PLAIN_COMBO_GAP } else { COMBO_GAP };
+        let compact_cap_gap = if is_plain {
+            PLAIN_COMPACT_CAP_GAP
+        } else {
+            COMPACT_CAP_GAP
+        };
+        let plus_w = if is_plain {
+            PLAIN_PLUS_CONNECTOR_WIDTH
+        } else {
+            PLUS_CONNECTOR_WIDTH
+        };
+        let step_gap = if is_plain { PLAIN_STEP_GAP } else { STEP_GAP };
+        let branch_gap = if is_plain {
+            PLAIN_BRANCH_GAP
+        } else {
+            BRANCH_GAP
+        };
+        let badge_pad_x = if is_plain {
+            PLAIN_PHASE_BADGE_PAD_X
+        } else {
+            PHASE_BADGE_PAD_X
+        };
 
         let or_w = if let Some(ctx) = text_ctx.as_deref_mut() {
             ctx.measure_line("or", self.size.font_size(), 400).x
@@ -321,41 +356,42 @@ impl ShortcutHintDesc {
 
         for (b_idx, branch) in spec.branches.iter().enumerate() {
             if b_idx > 0 {
-                x += BRANCH_GAP;
+                x += branch_gap;
                 connectors.push(ConnectorItem::OrText(Rect::new(x, origin_y, or_w, h)));
-                x += or_w + BRANCH_GAP;
+                x += or_w + branch_gap;
             }
 
             for (s_idx, step) in branch.steps.iter().enumerate() {
                 if s_idx > 0 {
-                    x += STEP_GAP * 0.5;
+                    x += step_gap * 0.5;
                     connectors.push(ConnectorItem::Comma(Rect::new(
                         x,
                         origin_y,
                         COMMA_CONNECTOR_WIDTH,
                         h,
                     )));
-                    x += COMMA_CONNECTOR_WIDTH + STEP_GAP * 0.5;
+                    x += COMMA_CONNECTOR_WIDTH + step_gap * 0.5;
                 }
 
                 for (t_idx, token) in step.tokens.iter().enumerate() {
                     if t_idx > 0 {
                         if dialect.is_compact() {
-                            x += COMPACT_CAP_GAP;
+                            x += compact_cap_gap;
                         } else {
-                            x += COMBO_GAP;
+                            x += combo_gap;
                             connectors.push(ConnectorItem::Plus(Rect::new(
-                                x,
-                                origin_y,
-                                PLUS_CONNECTOR_WIDTH,
-                                h,
+                                x, origin_y, plus_w, h,
                             )));
-                            x += PLUS_CONNECTOR_WIDTH + COMBO_GAP;
+                            x += plus_w + combo_gap;
                         }
                     }
 
                     let content = KbdContent::from_token(token, dialect);
-                    let cap_w = content.measure_width(self.size, text_ctx.as_deref_mut());
+                    let cap_w = content.measure_width_for_variant(
+                        self.size,
+                        self.variant,
+                        text_ctx.as_deref_mut(),
+                    );
                     let cap_rect = Rect::new(x, origin_y, cap_w, h);
                     let cap_desc = KbdDesc {
                         rect: cap_rect,
@@ -373,12 +409,13 @@ impl ShortcutHintDesc {
 
         if let Some(badge) = spec.non_default_phase_badge() {
             let badge_font = (self.size.font_size() - 1.5).max(9.0);
+            let badge_weight = if is_plain { 400 } else { 500 };
             let text_w = if let Some(ctx) = text_ctx {
-                ctx.measure_line(badge, badge_font, 500).x
+                ctx.measure_line(badge, badge_font, badge_weight).x
             } else {
                 badge.chars().count() as f32 * (self.size.char_width() * 0.85)
             };
-            let badge_w = text_w + PHASE_BADGE_PAD_X * 2.0;
+            let badge_w = text_w + badge_pad_x * 2.0;
             x += COMBO_GAP;
             connectors.push(ConnectorItem::PhaseBadge {
                 rect: Rect::new(x, origin_y + 1.0, badge_w, (h - 2.0).max(14.0)),
@@ -434,6 +471,7 @@ pub fn emit_shortcut_hint(
     emit_connectors(
         &layout.connectors,
         desc.size,
+        desc.variant,
         desc.z,
         state.disabled,
         text_ctx,
@@ -490,6 +528,7 @@ pub fn emit_shortcut_hint_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     emit_connectors(
         &layout.connectors,
         desc.size,
+        desc.variant,
         desc.z,
         state.disabled,
         None,
@@ -515,6 +554,7 @@ pub fn emit_shortcut_hint_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
 fn emit_connectors<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     connectors: &[ConnectorItem],
     size: KbdSize,
+    variant: KbdVariant,
     z: u16,
     disabled: bool,
     mut text_ctx: Option<&mut TextCtx<'_>>,
@@ -589,25 +629,37 @@ fn emit_connectors<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 }
             }
             ConnectorItem::PhaseBadge { rect, label } => {
-                primitives.push(outlined(
-                    *rect,
-                    CONTROL_RADIUS,
-                    badge_bg,
-                    badge_border,
-                    1.0,
-                    0.0,
-                    z + 1,
-                ));
+                let is_plain = variant == KbdVariant::Plain;
+                if !is_plain {
+                    primitives.push(outlined(
+                        *rect,
+                        CONTROL_RADIUS,
+                        badge_bg,
+                        badge_border,
+                        1.0,
+                        0.0,
+                        z + 1,
+                    ));
+                }
                 let badge_font = (size.font_size() - 1.5).max(9.0);
+                let badge_weight = if is_plain { 400 } else { 500 };
+                let badge_pad = if is_plain {
+                    PLAIN_PHASE_BADGE_PAD_X
+                } else {
+                    PHASE_BADGE_PAD_X
+                };
                 let quads = if let Some(ctx) = text_ctx.as_deref_mut() {
-                    ctx.shape_line(label, *rect, badge_font, 500, AlignX::Center, AlignY::Middle)
+                    ctx.shape_line(
+                        label,
+                        *rect,
+                        badge_font,
+                        badge_weight,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    )
                 } else if let Some(shape) = shaper.as_deref_mut() {
                     let y = rect.origin.y + ((rect.height() - badge_font) * 0.5).max(0.0);
-                    shape(
-                        label,
-                        Vec2::new(rect.origin.x + PHASE_BADGE_PAD_X, y),
-                        badge_font,
-                    )
+                    shape(label, Vec2::new(rect.origin.x + badge_pad, y), badge_font)
                 } else {
                     Vec::new()
                 };
@@ -650,5 +702,45 @@ mod tests {
             .compute_layout(None);
         assert_eq!(hidden.level, ShortcutHintDegradeLevel::Hidden);
         assert!(hidden.is_hidden());
+    }
+
+    #[test]
+    fn plain_variant_emits_zero_keycap_boxes_and_keeps_degradation_and_a11y() {
+        use unbound_gpu::data::PrimType;
+
+        let desc = ShortcutHintDesc::parse(Rect::new(0.0, 0.0, 240.0, 18.0), "Ctrl+Shift+P / F2")
+            .expect("valid shortcut")
+            .with_dialect(KeyDisplayDialect::Windows)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain);
+
+        let full = desc.compute_layout(None);
+        assert_eq!(full.level, ShortcutHintDegradeLevel::Full);
+        assert_eq!(full.caps.len(), 4);
+
+        let out = emit_shortcut_hint(1, &desc, ControlState::default(), None);
+        assert!(
+            !out.primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect),
+            "Plain ShortcutHint must emit zero RoundedRect keycap boxes"
+        );
+        let a11y_label = out.a11y.as_ref().expect("a11y").label.as_str();
+        assert!(a11y_label.contains("Control") && a11y_label.contains("Shift"));
+
+        let degraded = desc
+            .clone()
+            .with_available_width(Some(full.bounds.width() - 5.0))
+            .compute_layout(None);
+        assert!(matches!(
+            degraded.level,
+            ShortcutHintDegradeLevel::CompactSymbols | ShortcutHintDegradeLevel::PrimaryOnly
+        ));
+
+        let hidden = desc
+            .clone()
+            .with_available_width(Some(8.0))
+            .compute_layout(None);
+        assert_eq!(hidden.level, ShortcutHintDegradeLevel::Hidden);
     }
 }

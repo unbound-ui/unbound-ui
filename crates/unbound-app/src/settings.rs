@@ -131,6 +131,9 @@ pub struct SettingsExpanderAnimState {
     pub progress: f32,
     /// 最近一帧测得的内容区自然高度（用于平滑裁切过渡）。
     pub measured_body_height: f32,
+    /// 本帧是否恰好收敛至终态（供外层 `LayoutTransitionScope` 在最终落位帧同步 0ms 对齐基线，
+    /// 避免展开/折叠尾帧触发多余 FLIP 补间；读取后立即复位）。
+    just_settled: bool,
 }
 
 impl SettingsExpanderAnimState {
@@ -142,7 +145,19 @@ impl SettingsExpanderAnimState {
             linear_progress: initial,
             progress: initial,
             measured_body_height: 0.0,
+            just_settled: false,
         }
+    }
+
+    /// 返回当前是否处于展开或折叠过渡中。
+    #[must_use]
+    pub fn is_transitioning(&self) -> bool {
+        let target = if self.target_expanded {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        (self.progress - target).abs() > 1e-4
     }
 
     /// 按帧步长与全局 [`unbound_anim::MotionPolicy`] 推进展开/收起进度；返回视觉进度是否变化。
@@ -153,9 +168,13 @@ impl SettingsExpanderAnimState {
             0.0_f32
         };
         let prev = self.progress;
+        let was_transitioning = (prev - target).abs() > 1e-4;
         if policy.should_snap_for(unbound_anim::MotionCategory::Movement, false) {
             self.linear_progress = target;
             self.progress = target;
+            if was_transitioning {
+                self.just_settled = true;
+            }
             return (self.progress - prev).abs() > 1e-4;
         }
         let delta = policy.effective_dt_for(unbound_anim::MotionCategory::Movement, dt)
@@ -168,6 +187,9 @@ impl SettingsExpanderAnimState {
         let t = self.linear_progress.clamp(0.0, 1.0);
         // 平滑 Hermite 缓动，展开与收起双向自然柔和。
         self.progress = t * t * (3.0 - 2.0 * t);
+        if was_transitioning && !self.is_transitioning() {
+            self.just_settled = true;
+        }
         (self.progress - prev).abs() > 1e-4
     }
 }
@@ -2975,7 +2997,7 @@ impl<'a> ViewBuilder<'a> {
             .widget_rect(body_inner_key)
             .map(|r| r.size.y)
             .filter(|&h| h > 1.0);
-        let (anim_progress, measured_height) = {
+        let (anim_progress, measured_height, is_transitioning, suppress_enclosing_flip) = {
             let mut store = self.widget_state.borrow_mut();
             let anim =
                 store.use_state_or_init(effective_key, || SettingsExpanderAnimState::new(expanded));
@@ -2992,13 +3014,36 @@ impl<'a> ViewBuilder<'a> {
                     let snap = if expanded { 1.0 } else { 0.0 };
                     anim.linear_progress = snap;
                     anim.progress = snap;
+                    anim.just_settled = false;
                 }
             }
-            (anim.progress, anim.measured_body_height)
+            let was_just_settled = core::mem::take(&mut anim.just_settled);
+            let is_transitioning = anim.is_transitioning();
+            (
+                anim.progress,
+                anim.measured_body_height,
+                is_transitioning,
+                is_transitioning || was_just_settled,
+            )
         };
         self.active_settings_expanders
             .borrow_mut()
             .push(effective_key);
+        if is_transitioning {
+            self.request_animation_demand(crate::AnimationDemand::Continuous);
+        }
+        if suppress_enclosing_flip {
+            // ADR-0129 / #1987：展开或折叠过渡期（含最终收敛落位帧）向所在 LayoutTransitionScope
+            // 注入显式互斥抑制信号，防止下方兄弟卡片逐帧下推与 FLIP 弹簧叠加产生二次滞后抖动。
+            self.pending.push(crate::PendingWidget {
+                key: effective_key,
+                node: unbound_world::no_node(),
+                spec: crate::WidgetSpec::LayoutTransitionSuppress(
+                    unbound_widgets::layout_transition::ReorderSuppressionSignal::new(true, 0),
+                ),
+                z_base: self.z_base,
+            });
+        }
 
         let show_body = expanded || anim_progress > 0.001;
         // 折叠态沿用外框悬停高亮；展开态外框锁定静息 `CARD_BORDER`，悬停/按下反馈严格限定于
@@ -3213,8 +3258,15 @@ impl<'a> ViewBuilder<'a> {
                     .flags(NodeFlags::CLIP);
                 clip_desc.radius = [0.0, 0.0, inner_radius, inner_radius];
                 clip_desc.flex_shrink = 0.0;
-                if anim_progress < 0.999 && measured_height > 1.0 {
-                    clip_desc.height = Dim::px((measured_height * anim_progress).max(1.0));
+                if anim_progress < 0.999 {
+                    let clip_h = if measured_height > 1.0 {
+                        (measured_height * anim_progress).max(1.0)
+                    } else {
+                        // #1987：首次展开首帧尚未完成 `body_inner_key` 自然高度测量时，
+                        // 先以 0px 裁切壳挂载内部 flex_shrink=0 容器完成测量，避免首帧全展后再骤缩跳变。
+                        0.0
+                    };
+                    clip_desc.height = Dim::px(clip_h);
                 }
                 let mut inner_desc = RawNodeDesc::container()
                     .column()
@@ -3300,6 +3352,7 @@ impl<'a> ViewBuilder<'a> {
             let shortcut_w: f32 = if let Some(spec) = item.effective_shortcut_spec() {
                 let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
                     .with_size(KbdSize::Xs)
+                    .with_variant(KbdVariant::Plain)
                     .compute_layout(None);
                 16.0 + layout.bounds.width()
             } else if !item.shortcut.is_empty() {
@@ -3497,7 +3550,7 @@ impl<'a> ViewBuilder<'a> {
                                         .max(0.0);
                                     let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
                                         .with_size(KbdSize::Xs)
-                                        .with_variant(KbdVariant::Subtle)
+                                        .with_variant(KbdVariant::Plain)
                                         .with_overflow_policy(OverflowPolicy::Hide)
                                         .with_available_width(Some(hint_avail))
                                         .with_z(

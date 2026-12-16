@@ -1127,17 +1127,18 @@ pub fn emit_button_with_tokens(
 
     // WinUI 的 `ControlElevationBorderBrush` 在底边换用更深的
     // `ControlStrokeColorSecondary`（浅 204 / 深 48），形成轻微浮起感。
-    // 禁用态使用均匀描边，因此不叠加这一条。
+    // 禁用态与按下态（Pressed）均撤除底边 elevation，恢复四边均匀描边；
+    // 叠在四边基描边之上时使用残差 alpha 系数（0.67）抵消双层叠加，避免浅色底边过黑（ADR-0128 / #1984）。
     if has_border {
-        // 禁用态使用均匀描边，用透明令牌占位以保持图元数量恒定
-        // （状态切换时不会重排绘制列表）。
-        let accent = if state.disabled {
+        // 禁用/按下态用透明令牌占位以保持 24 态图元数量恒定（状态切换时不会重排绘制列表）。
+        let suppress_bottom_elevation = state.disabled || state.phase == PointerPhase::Pressed;
+        let accent = if suppress_bottom_elevation {
             Token::NONE
         } else {
             Token::CONTROL_STROKE_SECONDARY
         };
         let inset = desc.radius.min(rect.size.x * 0.5);
-        primitives.push(instance(
+        let mut bottom_accent = instance(
             Rect::new(
                 rect.origin.x + inset,
                 rect.max().y - BUTTON_BORDER,
@@ -1152,7 +1153,11 @@ pub fn emit_button_with_tokens(
             PrimType::RoundedRect,
             SubElement::Border,
             z,
-        ));
+        );
+        if !suppress_bottom_elevation {
+            bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 0.67);
+        }
+        primitives.push(bottom_accent);
     }
 
     if desc.active_selected && desc.show_selection_indicator {
@@ -1870,6 +1875,44 @@ mod tests {
             d_sec_hover.luminance() > d_sec_rest.luminance()
                 && d_sec_pressed.luminance() < d_sec_rest.luminance(),
             "dark Secondary button must brighten on hover and drop below rest on pressed"
+        );
+    }
+
+    #[test]
+    fn button_bottom_elevation_uses_residual_opacity_and_clears_on_pressed() {
+        let desc = ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Apply")
+            .with_variant(ButtonVariant::Secondary);
+        let rest = emit_button(1, &desc, ControlState::default(), &mut []);
+        let pressed = emit_button(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        // 保持 24 态恒定图元数
+        assert_eq!(rest.primitives.len(), pressed.primitives.len());
+
+        let rest_bottom = rest
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_STROKE_SECONDARY.raw()))
+            .expect("rest secondary button must emit bottom elevation accent");
+        let expected_opacity = GpuPrimitiveInstance::pack_z_opacity(rest_bottom.depth_u16(), 0.67);
+        assert_eq!(
+            rest_bottom.z_and_opacity & 0xFFFF,
+            expected_opacity & 0xFFFF,
+            "rest button bottom elevation must use residual opacity to prevent double-darkening"
+        );
+
+        assert!(
+            !pressed
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_STROKE_SECONDARY.raw())),
+            "pressed button must suppress bottom elevation stroke"
         );
     }
 }

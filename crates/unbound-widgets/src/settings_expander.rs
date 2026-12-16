@@ -650,7 +650,10 @@ pub fn shape_and_emit_settings_expander(
         Token::CARD_BORDER_HOVER_TOP,
         z + 1,
     );
-    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    // 顶边与折叠态底边叠画在外框基描边之上，采用残差 alpha（顶 0.50 / 底 0.67）防止双层过黑；
+    // 展开态头卡底边为独立内部分隔线（下方无外框底边叠加），保持 1.0（ADR-0128 / #1984）。
+    top_highlight.z_and_opacity =
+        GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity * 0.50);
     primitives.push(top_highlight);
     let bottom_inset = if is_open {
         1.0f32.min(header_r.width() * 0.5)
@@ -669,7 +672,12 @@ pub fn shape_and_emit_settings_expander(
         Token::CARD_BORDER_HOVER_BOTTOM,
         z + 1,
     );
-    bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    let bottom_opacity = if is_open {
+        hover_edge_opacity
+    } else {
+        hover_edge_opacity * 0.67
+    };
+    bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, bottom_opacity);
     primitives.push(bottom_accent);
 
     // 2. 头部左侧显式图标槽（L3 单色 / L2 状态徽章 / L4 显式无图标）

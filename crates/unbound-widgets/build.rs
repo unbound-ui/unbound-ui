@@ -60,6 +60,7 @@ fn main() {
         "surface_fill",
         "tab_actions_flyout",
         "tab_hover_preview",
+        "tab_strip_actions",
         "tiling",
         "tree_search_filter",
         "title_bar",

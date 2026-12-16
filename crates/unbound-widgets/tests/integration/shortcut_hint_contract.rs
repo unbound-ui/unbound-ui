@@ -186,6 +186,7 @@ fn q5_q9_kbd_four_variants_produce_observable_visual_differences() {
         KbdVariant::Outline,
         KbdVariant::Solid,
         KbdVariant::Inverted,
+        KbdVariant::Plain,
     ];
 
     with_text_ctx(|ctx| {
@@ -203,7 +204,132 @@ fn q5_q9_kbd_four_variants_produce_observable_visual_differences() {
                 "variant {variant:?} visual signature must differ from other variants"
             );
         }
-        assert_eq!(distinct_signatures.len(), 4);
+        assert_eq!(distinct_signatures.len(), 5);
+    });
+}
+
+#[test]
+fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
+    use unbound_theme::Token;
+    use unbound_widgets::PointerPhase;
+
+    // 1. Subtle 与 Outline 移除 OUTLINE_STRONG 3D 唇边，改用 CONTROL_STROKE 细描边与 TEXT_SECONDARY 文本。
+    for variant in [KbdVariant::Subtle, KbdVariant::Outline] {
+        let (_fill, border, lip, text) = variant.resolve_tokens(false);
+        assert_eq!(
+            border,
+            Token::CONTROL_STROKE,
+            "{variant:?} border must be CONTROL_STROKE"
+        );
+        assert_eq!(lip, Token::NONE, "{variant:?} must remove 3D lip");
+        assert_eq!(
+            text,
+            Token::TEXT_SECONDARY,
+            "{variant:?} text must be TEXT_SECONDARY"
+        );
+        assert_ne!(lip, Token::OUTLINE_STRONG);
+        assert_ne!(border, Token::OUTLINE_STRONG);
+    }
+
+    // 2. Plain 变体在 ShortcutHint 中渲染纯 TEXT_SECONDARY 弱文本（无键帽外框/底板），
+    //    并完整保留 4 级 available_width 渐进降级、英文 A11yNode 与 24 态图元数恒定。
+    let spec = parse_shortcut_str("Ctrl+K, Ctrl+S / Ctrl+Shift+P")
+        .expect("complex shortcut should parse")
+        .with_phase(Some(TriggerPhase::Hold));
+    let origin = Vec2::new(16.0, 8.0);
+    let base_rect = Rect::new(origin.x, origin.y, 600.0, KbdSize::Xs.height());
+
+    with_text_ctx(|ctx| {
+        let full_desc = ShortcutHintDesc::from_spec(base_rect, spec.clone())
+            .with_dialect(KeyDisplayDialect::Windows)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain);
+        let full_layout = full_desc.compute_layout(Some(ctx));
+        assert_eq!(full_layout.level, ShortcutHintDegradeLevel::Full);
+
+        let full_out = emit_shortcut_hint(1985, &full_desc, ControlState::default(), Some(ctx));
+        assert!(
+            !full_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect),
+            "Plain ShortcutHint must emit zero RoundedRect keycap backgrounds or borders"
+        );
+        assert!(
+            full_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())),
+            "Plain ShortcutHint must emit TEXT_SECONDARY glyphs"
+        );
+        let a11y_label = full_out
+            .a11y
+            .as_ref()
+            .expect("Plain ShortcutHint must emit A11yNode")
+            .label
+            .as_str();
+        assert!(
+            a11y_label.contains("Control")
+                && a11y_label.contains("then")
+                && a11y_label.contains("Hold")
+        );
+
+        // 24 态图元数恒定校验（含启用与禁用态）。
+        let expected_count = full_out.primitives.len();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let st_out = emit_shortcut_hint(1985, &full_desc, st, Some(ctx));
+                        assert_eq!(st_out.primitives.len(), expected_count);
+                        assert!(
+                            !st_out
+                                .primitives
+                                .iter()
+                                .any(|p| p.prim_type() == PrimType::RoundedRect),
+                            "Plain ShortcutHint must stay box-free in state {st:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 连续缩小 available_width，验证 Plain 完整经过 4 级渐进降级。
+        let mut observed_levels = Vec::new();
+        let mut w = full_layout.bounds.size.x + 12.0;
+        while w >= 0.0 {
+            let probe = full_desc
+                .clone()
+                .with_available_width(Some(w))
+                .with_overflow_policy(OverflowPolicy::Hide);
+            let layout = probe.compute_layout(Some(ctx));
+            if observed_levels.last() != Some(&layout.level) {
+                observed_levels.push(layout.level);
+            }
+            w -= 4.0;
+        }
+        assert_eq!(
+            observed_levels,
+            vec![
+                ShortcutHintDegradeLevel::Full,
+                ShortcutHintDegradeLevel::CompactSymbols,
+                ShortcutHintDegradeLevel::PrimaryOnly,
+                ShortcutHintDegradeLevel::Hidden,
+            ],
+            "Plain ShortcutHint must step through all four degradation levels"
+        );
     });
 }
 

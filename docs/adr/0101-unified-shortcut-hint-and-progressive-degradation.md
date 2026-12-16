@@ -16,8 +16,11 @@
 
 1. **两层通用原语与清晰边界（`Kbd` + `ShortcutHint`）**：
    - **`Kbd`（键帽）**：最小原子视觉原语，负责渲染单个键盘键帽、紧凑符号或鼠标/滚轮微图元（含可选 `:action` 后缀），始终保持 `min_width >= height` 与**绝不截断单键帽内部字符**；
-   - **`ShortcutHint`（快捷键提示）**：通用尾置与内联快捷键提示组件，面向菜单项末尾、列表/树行尾与 ToolTip 等场景。支持 `Subtle` / `Outline` / `Solid` / `Inverted` 四种变体与 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸，圆角统一收敛至 `CONTROL_RADIUS (4.0)`，全量绑定 `unbound-theme` 语义 Token；
-   - **定位隔离**：`ShortcutKeyVisual` 保留为 PowerToys parity 立体展示控件，底层复用同一套键名标准化与方言模型；`ShortcutBar` 升级为基于 `ShortcutHint` 的五阶段响应式提示栏并清理 `scope` 术语；彻底移除 UI 层对旧版 `KeyChord` 的残留依赖。
+   - **`ShortcutHint`（快捷键提示）**：通用尾置与内联快捷键提示组件，面向菜单项末尾、列表/树行尾与 ToolTip 等场景。支持 `Subtle` / `Outline` / `Solid` / `Inverted` / `Plain` 五种变体与 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸，圆角统一收敛至 `CONTROL_RADIUS (4.0)`，全量绑定 `unbound-theme` 语义 Token；
+   - **Fluent 2 扁平键帽与菜单纯弱文本契约（Spec #1982 / #1985）**：
+     - 菜单类宿主（`Menu` / `ContextMenu`、`SplitMenuFlyoutItem` 与声明式设置下拉菜单）默认采用 `KbdVariant::Plain` 纯次级弱文本（`Token::TEXT_SECONDARY`，禁用态 `Token::TEXT_DISABLED`），不绘制键帽底板、外框与 3D 唇边，完整复用 `ShortcutDisplaySpec`、`KeyDisplayDialect`、四级 `available_width` 渐进降级与英文 `A11yNode` 契约，严格对齐 WinUI 3 `MenuFlyoutItem`；
+     - 非菜单场景使用的 `KbdVariant::Subtle`（`CommandPalette`、`ListBox`、`TreeView`、`SearchBox`、`InputDropdown` 二级快捷键浮层等）与 `KbdVariant::Outline`（`HotkeyInput`、`ShortcutManager`、`Tooltip` 等）移除 `y + 1.0` 不透明 `Token::OUTLINE_STRONG` 3D 唇边，统一升级为扁平 Fluent 2 样式（`Subtle` 采用柔和淡底 `Token::HOVER`、`Outline` 采用透明底，均配 `Token::CONTROL_STROKE` 细描边与 `Token::TEXT_SECONDARY` 文本），保持 24 态恒定图元数；
+   - **定位隔离**：`InputDropdown` 二级快捷键浮层从 2px 黑色底托的 `ShortcutKeyVisual` 迁移至扁平 `ShortcutHint`；`ShortcutKeyVisual` 仅保留显式 PowerToys parity 立体展示用途，底层复用同一套键名标准化与方言模型；`ShortcutBar` 升级为基于 `ShortcutHint` 的五阶段响应式提示栏并清理 `scope` 术语；彻底移除 UI 层对旧版 `KeyChord` 的残留依赖。
 
 2. **强类型真相源优先 + 统一展示 IR + 平台方言（`KeyDisplayDialect`）**：
    - `ShortcutHint` 优先消费 `CommandId`（从 `CommandRegistry + KeymapOverrides` 动态求值）、`EffectiveBinding`、`InputSequence` 与 `InputChord`，同时提供安全字符串解析器（支持 `Ctrl++`、两步连击序列、`' / '` 备选分支及 `mouse-left:Drag` 语法），统一收敛为结构化展示 IR；

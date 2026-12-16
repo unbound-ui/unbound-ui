@@ -338,7 +338,7 @@ fn issue_551_menu_narrow_width_preserves_label_degrades_shortcut_zero_overlap() 
             Some(&spec),
             KeyDisplayDialect::Windows,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             1,
             Some(ctx),
         );
@@ -351,7 +351,7 @@ fn issue_551_menu_narrow_width_preserves_label_degrades_shortcut_zero_overlap() 
             Some(&spec),
             KeyDisplayDialect::Windows,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             1,
             Some(ctx),
         );
@@ -398,6 +398,10 @@ fn issue_551_menu_narrow_width_preserves_label_degrades_shortcut_zero_overlap() 
                 &out.primitives,
                 desc.rect,
                 &format!("menu width={width}"),
+            );
+            assert!(
+                keycap_rects(&out.primitives, width).is_empty(),
+                "menu width={width} must render Plain weak-text shortcuts without keycap boxes"
             );
             assert_glyphs_disjoint_from_keycaps(
                 &out.primitives,
@@ -485,6 +489,10 @@ fn issue_551_split_menu_flyout_item_narrow_width_zero_overlap_and_bounds() {
                 &out.primitives,
                 desc.rect,
                 &format!("split_menu_flyout_item width={width}"),
+            );
+            assert!(
+                keycap_rects(&out.primitives, width).is_empty(),
+                "split_menu_flyout_item width={width} must render Plain weak-text shortcuts without keycap boxes"
             );
             assert_glyphs_disjoint_from_keycaps(
                 &out.primitives,

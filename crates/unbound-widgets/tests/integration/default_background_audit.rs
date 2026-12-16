@@ -517,18 +517,34 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
     let state = TabsState::new(1);
 
-    // 1) 默认 attached 模式回归校验：保留外凹圆角与底边缺口，使用 CHROME_SURFACE。
+    // 1) 默认 attached 模式回归校验：保留外凹圆角与 CHROME_SURFACE，默认 shell_bottom_divider == false
+    //    隐藏局部底线（双线段槽位 opacity 归零以守住 3 图元 stable_shape 与 ADR-0132 透明占位豁免）。
+    assert!(
+        !attached_desc.shell_bottom_divider,
+        "ShellChrome must default to hiding bottom divider"
+    );
     let attached_strip =
         emit_tabs_strip(&attached_desc, &state, TabsTokens::for_desc(&attached_desc));
     let active_attached_rect = attached_desc.tab_rect(1, 0.0);
     assert_eq!(attached_strip.primitives.len(), 3);
+    assert_eq!(attached_strip.primitives[1].opacity(), 0.0);
+    assert_eq!(attached_strip.primitives[2].opacity(), 0.0);
+
+    // 显式启用 shell_bottom_divider(true) 恢复 attached 底边分段分隔线并避让激活标签外凹圆角。
+    let attached_divided = attached_desc.clone().with_shell_bottom_divider(true);
+    let attached_divided_strip = emit_tabs_strip(
+        &attached_divided,
+        &state,
+        TabsTokens::for_desc(&attached_divided),
+    );
+    assert_eq!(attached_divided_strip.primitives.len(), 3);
     assert!(
-        attached_strip.primitives[1].size[0] < active_attached_rect.origin.x + 1e-3,
+        attached_divided_strip.primitives[1].size[0] < active_attached_rect.origin.x + 1e-3,
         "attached strip left divider must stop before active tab flare"
     );
     assert!(
-        attached_strip.primitives[2].opacity() > 0.5,
-        "attached strip must emit visible right divider segment"
+        attached_divided_strip.primitives[2].opacity() > 0.5,
+        "opted-in attached strip must emit visible right divider segment"
     );
     let attached_tab = emit_tab(
         &attached_desc,
@@ -553,7 +569,9 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
     assert_eq!(attached_tab.primitives[5].opacity(), 1.0);
     assert_eq!(attached_tab.primitives[6].opacity(), 1.0);
 
-    // 2) 无底部横带 detached 模式：底边 1px 分隔线完整闭合、外凹圆角归零、选中标签浮起于分隔线之上。
+    // 2) 无底部横带 detached 模式：默认同样隐藏局部底线（3 图元且双线段 opacity == 0.0），
+    //    显式启用 shell_bottom_divider(true) 后完整闭合底边 1px 分隔线。
+    assert!(!detached_desc.shell_bottom_divider);
     let detached_tokens = TabsTokens::for_desc(&detached_desc);
     let detached_strip = emit_tabs_strip(&detached_desc, &state, detached_tokens);
     assert_eq!(
@@ -564,12 +582,22 @@ fn shell_chrome_tabs_attached_and_detached_contract_across_dark_and_light_themes
         detached_strip.primitives[0].fill_token_or_uv,
         u32::from(Token::NONE.raw())
     );
-    assert_eq!(
-        detached_strip.primitives[1].size[0],
-        detached_desc.rect.size.x
-    );
-    assert_eq!(detached_strip.primitives[1].opacity(), 1.0);
+    assert_eq!(detached_strip.primitives[1].opacity(), 0.0);
     assert_eq!(detached_strip.primitives[2].opacity(), 0.0);
+
+    let detached_divided = detached_desc.clone().with_shell_bottom_divider(true);
+    let detached_divided_strip = emit_tabs_strip(
+        &detached_divided,
+        &state,
+        TabsTokens::for_desc(&detached_divided),
+    );
+    assert_eq!(detached_divided_strip.primitives.len(), 3);
+    assert_eq!(
+        detached_divided_strip.primitives[1].size[0],
+        detached_divided.rect.size.x
+    );
+    assert_eq!(detached_divided_strip.primitives[1].opacity(), 1.0);
+    assert_eq!(detached_divided_strip.primitives[2].opacity(), 0.0);
 
     let detached_tab = emit_tab(
         &detached_desc,

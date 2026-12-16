@@ -1440,7 +1440,7 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建窗口级非模态常驻浮层条目（不触发外部点击或 Escape 自动关闭）。
+    /// 创建窗口级非模态常驻浮层条目（非阻断、外部点击默认透传，不触发外部点击或 Escape 自动关闭）。
     #[must_use]
     pub fn window_overlay(node: u64, bounds: Rect) -> Self {
         Self {
@@ -1451,7 +1451,7 @@ impl OverlayEntry {
             kind: OverlayKind::WindowOverlay,
             bounds,
             focus_scope: None,
-            pass_through_outside_pointer: false,
+            pass_through_outside_pointer: true,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
@@ -1548,6 +1548,26 @@ impl OverlayEntry {
     pub const fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
         self.escape_policy = policy;
         self
+    }
+}
+
+/// 外部点击多层级联关闭的结构化结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutsideCascadeCloseResult {
+    /// 按栈顶到栈底顺序实际关闭的浮层节点 ID 列表。
+    pub closed_nodes: Vec<u64>,
+    /// 本次级联是否实际关闭了至少一个非 `OverlayKind::Tooltip` 浮层。
+    pub closed_non_tooltip: bool,
+    /// 本次级联是否应消费本次外部点击（即实际关闭了至少一个非 `Tooltip` 且
+    /// `pass_through_outside_pointer == false` 的浮层）。
+    pub consumes_outside_pointer: bool,
+}
+
+impl OutsideCascadeCloseResult {
+    /// 返回本次级联是否未关闭任何浮层。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.closed_nodes.is_empty()
     }
 }
 
@@ -1709,35 +1729,63 @@ impl OverlayStack {
         Some(node)
     }
 
+    /// 预览在 `point` 处执行外部点击多层级联关闭的结构化结果（不修改栈状态）。
+    ///
+    /// 用于调用方在真正弹栈前判定是否应消费本次外部点击及是否跳过焦点恢复。
+    #[must_use]
+    pub fn peek_outside_cascade(&self, point: Vec2) -> OutsideCascadeCloseResult {
+        let mut visible: Vec<(usize, u64)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.anchor_clipped)
+            .map(|(idx, _)| (idx, self.key_of_index(idx)))
+            .collect();
+        visible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+
+        let mut result = OutsideCascadeCloseResult::default();
+        let mut hit_barrier = false;
+        for (idx, _) in visible {
+            let entry = &self.entries[idx];
+            if entry.kind == OverlayKind::Tooltip {
+                result.closed_nodes.push(entry.node);
+                continue;
+            }
+            if hit_barrier {
+                continue;
+            }
+            if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
+                hit_barrier = true;
+                continue;
+            }
+            result.closed_nodes.push(entry.node);
+            result.closed_non_tooltip = true;
+            if !entry.pass_through_outside_pointer {
+                result.consumes_outside_pointer = true;
+            }
+        }
+        result
+    }
+
+    /// 处理多层级联外部点击并返回结构化关闭结果：从栈顶向下连续关闭所有未包含 `point` 的
+    /// 可轻关闭浮层，直到遇到第一个包含 `point` 的交互式浮层、非轻关闭浮层或 `Modal` 为止。
+    ///
+    /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭，且仅关闭
+    /// `Tooltip` 时 `closed_non_tooltip` 与 `consumes_outside_pointer` 均为 `false`。
+    pub fn close_outside_cascade_result(&mut self, point: Vec2) -> OutsideCascadeCloseResult {
+        let result = self.peek_outside_cascade(point);
+        for &node in &result.closed_nodes {
+            let _ = self.close(node);
+        }
+        result
+    }
+
     /// 处理多层级联外部点击：从栈顶向下连续关闭所有未包含 `point` 的可轻关闭浮层，
     /// 直到遇到第一个包含 `point` 的交互式浮层或 `Modal` 为止。
     ///
     /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭。
     pub fn close_outside_cascade(&mut self, point: Vec2) -> Vec<u64> {
-        let mut closed = Vec::new();
-        while let Some(top_idx) = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| !entry.anchor_clipped)
-            .max_by_key(|(idx, _)| self.key_of_index(*idx))
-            .map(|(idx, _)| idx)
-        {
-            let entry = &self.entries[top_idx];
-            if entry.kind == OverlayKind::Tooltip {
-                let node = entry.node;
-                let _ = self.close(node);
-                closed.push(node);
-                continue;
-            }
-            if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
-                break;
-            }
-            let node = entry.node;
-            let _ = self.close(node);
-            closed.push(node);
-        }
-        closed
+        self.close_outside_cascade_result(point).closed_nodes
     }
 
     /// 移除锚点已不存在的浮层。
@@ -3303,8 +3351,95 @@ mod tests {
         assert_eq!(entry.exclusive_group, None);
         assert_eq!(entry.kind, OverlayKind::WindowOverlay);
         assert_eq!(entry.bounds, bounds);
+        assert!(entry.pass_through_outside_pointer);
         assert!(!entry.kind.light_dismiss());
         assert!(!entry.kind.escape_closes());
+    }
+
+    #[test]
+    fn overlay_stack_outside_cascade_result_distinguishes_tooltip_only_from_blocking_light_dismiss()
+    {
+        let click_point = Vec2::new(60.0, 60.0);
+
+        // 1. WindowOverlay + Tooltip：仅关闭 Tooltip，不消费外部点击且保留 WindowOverlay。
+        let mut stack = OverlayStack::new();
+        stack.push(OverlayEntry::window_overlay(
+            1,
+            Rect::new(400.0, 20.0, 200.0, 44.0),
+        ));
+        stack.push(OverlayEntry::tooltip(
+            2,
+            100,
+            Rect::new(80.0, 90.0, 120.0, 28.0),
+        ));
+        let preview = stack.peek_outside_cascade(click_point);
+        let actual = stack.close_outside_cascade_result(click_point);
+        assert_eq!(preview, actual);
+        assert_eq!(actual.closed_nodes, vec![2]);
+        assert!(!actual.closed_non_tooltip);
+        assert!(!actual.consumes_outside_pointer);
+        assert!(stack.contains(1));
+        assert!(!stack.contains(2));
+
+        // 2. Modal + Tooltip：仅关闭 Tooltip，不误读 Modal 的非透传策略，保留 Modal。
+        let mut modal_stack = OverlayStack::new();
+        modal_stack.push(OverlayEntry::modal(
+            10,
+            Rect::new(20.0, 20.0, 400.0, 300.0),
+            ScopeId::from_raw(10),
+        ));
+        modal_stack.push(OverlayEntry::tooltip(
+            11,
+            101,
+            Rect::new(80.0, 90.0, 120.0, 28.0),
+        ));
+        let preview = modal_stack.peek_outside_cascade(click_point);
+        let actual = modal_stack.close_outside_cascade_result(click_point);
+        assert_eq!(preview, actual);
+        assert_eq!(actual.closed_nodes, vec![11]);
+        assert!(!actual.closed_non_tooltip);
+        assert!(!actual.consumes_outside_pointer);
+        assert!(modal_stack.contains(10));
+        assert!(!modal_stack.contains(11));
+
+        // 3. 默认非透传 Popover + Tooltip：外部点击同时关闭两者，并消费点击防止误触底层。
+        let mut popover_stack = OverlayStack::new();
+        popover_stack.push(OverlayEntry::popover(
+            20,
+            200,
+            Rect::new(300.0, 200.0, 180.0, 120.0),
+        ));
+        popover_stack.push(OverlayEntry::tooltip(
+            21,
+            201,
+            Rect::new(320.0, 330.0, 100.0, 28.0),
+        ));
+        let preview = popover_stack.peek_outside_cascade(click_point);
+        let actual = popover_stack.close_outside_cascade_result(click_point);
+        assert_eq!(preview, actual);
+        assert_eq!(actual.closed_nodes, vec![21, 20]);
+        assert!(actual.closed_non_tooltip);
+        assert!(actual.consumes_outside_pointer);
+        assert!(popover_stack.is_empty());
+
+        // 4. 显式透传 Popover + Tooltip：外部点击关闭两者，但不消费点击。
+        let mut passthrough_stack = OverlayStack::new();
+        passthrough_stack.push(
+            OverlayEntry::popover(30, 300, Rect::new(300.0, 200.0, 180.0, 120.0))
+                .with_pass_through_outside_pointer(true),
+        );
+        passthrough_stack.push(OverlayEntry::tooltip(
+            31,
+            301,
+            Rect::new(320.0, 330.0, 100.0, 28.0),
+        ));
+        let preview = passthrough_stack.peek_outside_cascade(click_point);
+        let actual = passthrough_stack.close_outside_cascade_result(click_point);
+        assert_eq!(preview, actual);
+        assert_eq!(actual.closed_nodes, vec![31, 30]);
+        assert!(actual.closed_non_tooltip);
+        assert!(!actual.consumes_outside_pointer);
+        assert!(passthrough_stack.is_empty());
     }
 
     /// 针对指定浮层原语名称与 [`crate::surface_chrome::SurfaceContext`] 采集场景，

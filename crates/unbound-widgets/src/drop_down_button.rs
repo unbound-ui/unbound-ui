@@ -6,6 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -241,19 +242,23 @@ pub fn emit_drop_down_button(
         0.0,
         z + 1,
     ));
-    if !disabled {
+    let suppress_bottom_elevation = disabled || control.phase == PointerPhase::Pressed;
+    if !suppress_bottom_elevation {
         let bottom_line = Rect::new(
             rect.origin.x + desc.radius,
             rect.max().y - 1.0,
             (rect.width() - desc.radius * 2.0).max(0.0),
             1.0,
         );
-        primitives.push(surface(
+        // 残差 alpha 系数（0.67）抵消四边基描边与底边叠画的双层过黑（ADR-0128 / #1984）。
+        let mut bottom_prim = surface(
             bottom_line,
             0.0,
             Token::CONTROL_STROKE_SECONDARY,
             z + 1,
-        ));
+        );
+        bottom_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.67);
+        primitives.push(bottom_prim);
     } else {
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 1));
     }

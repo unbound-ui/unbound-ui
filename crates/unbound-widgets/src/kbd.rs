@@ -1,7 +1,7 @@
 //! 独立原子化按键帽徽标与组合键序列渲染组件（`Kbd` / `KbdChord`）。
 //!
 //! 供 [`crate::shortcut_hint::ShortcutHint`]、命令面板、菜单项、Tooltip、设置说明与快捷键管理统一复用：
-//! * 支持 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸与 `Subtle` / `Outline` / `Solid` / `Inverted` 四种变体；
+//! * 支持 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸与 `Subtle` / `Outline` / `Solid` / `Inverted` / `Plain` 五种变体；
 //! * 支持键盘文本/符号键帽、矢量鼠标微图元（Left/Right/Middle/X1/X2）与矢量滚轮箭头微图元（Up/Down/Left/Right），
 //!   并支持可选 `:action` 后缀 `4px` 并排展示；
 //! * 单键帽始终保持 `min_width >= height` 与**绝不截断内部字符**，圆角统一 `CONTROL_RADIUS (4.0)`，
@@ -99,7 +99,7 @@ impl KbdSize {
 /// 按键帽视觉变体。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KbdVariant {
-    /// 轻量浮起底板 + 底部微阴影描边（默认，对齐 Fluent 键帽）。
+    /// 轻量扁平柔和淡底 + 细描边轮廓（默认，对齐 Fluent 2 键帽）。
     #[default]
     Subtle,
     /// 透明底板 + 细描边轮廓。
@@ -108,6 +108,8 @@ pub enum KbdVariant {
     Solid,
     /// 深浅反转高对比底板（适用于深色 ToolTip / 浮层）。
     Inverted,
+    /// 纯次级弱文本（无键帽底板、外框与 3D 唇边，对齐 WinUI 3 `MenuFlyoutItem`）。
+    Plain,
 }
 
 impl KbdVariant {
@@ -115,25 +117,39 @@ impl KbdVariant {
     #[must_use]
     pub const fn resolve_tokens(self, disabled: bool) -> (Token, Token, Token, Token) {
         if disabled {
-            return (
-                Token::CONTROL_DISABLED_BG,
-                Token::CONTROL_DISABLED_BORDER,
-                Token::CONTROL_DISABLED_BORDER,
-                Token::TEXT_DISABLED,
-            );
+            return match self {
+                Self::Plain => (
+                    Token::NONE,
+                    Token::NONE,
+                    Token::NONE,
+                    Token::TEXT_DISABLED,
+                ),
+                Self::Subtle | Self::Outline => (
+                    Token::CONTROL_DISABLED_BG,
+                    Token::CONTROL_DISABLED_BORDER,
+                    Token::NONE,
+                    Token::TEXT_DISABLED,
+                ),
+                Self::Solid | Self::Inverted => (
+                    Token::CONTROL_DISABLED_BG,
+                    Token::CONTROL_DISABLED_BORDER,
+                    Token::CONTROL_DISABLED_BORDER,
+                    Token::TEXT_DISABLED,
+                ),
+            };
         }
         match self {
             Self::Subtle => (
-                Token::SURFACE_RAISED,
+                Token::HOVER,
                 Token::CONTROL_STROKE,
-                Token::OUTLINE_STRONG,
-                Token::TEXT_PRIMARY,
+                Token::NONE,
+                Token::TEXT_SECONDARY,
             ),
             Self::Outline => (
                 Token::NONE,
-                Token::OUTLINE_STRONG,
+                Token::CONTROL_STROKE,
                 Token::NONE,
-                Token::TEXT_PRIMARY,
+                Token::TEXT_SECONDARY,
             ),
             Self::Solid => (
                 Token::PRIMARY,
@@ -144,8 +160,14 @@ impl KbdVariant {
             Self::Inverted => (
                 Token::ON_SURFACE,
                 Token::ON_SURFACE,
-                Token::OUTLINE_STRONG,
+                Token::NONE,
                 Token::SURFACE,
+            ),
+            Self::Plain => (
+                Token::NONE,
+                Token::NONE,
+                Token::NONE,
+                Token::TEXT_SECONDARY,
             ),
         }
     }
@@ -215,20 +237,24 @@ impl KbdContent {
         }
     }
 
-    /// 测量该内容在指定尺寸下的推荐键帽宽度（绝不截断内部字符且保证 `>= size.min_width()`）。
-    pub fn measure_width(&self, size: KbdSize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+    fn measure_inner_width(
+        &self,
+        size: KbdSize,
+        weight: u16,
+        text_ctx: Option<&mut TextCtx<'_>>,
+    ) -> f32 {
         let measure = |text: &str| -> f32 {
             if text.is_empty() {
                 return 0.0;
             }
             if let Some(ctx) = text_ctx {
-                ctx.measure_line(text, size.font_size(), 500).x
+                ctx.measure_line(text, size.font_size(), weight).x
             } else {
                 text.chars().count() as f32 * size.char_width()
             }
         };
 
-        let inner_w = match self {
+        match self {
             Self::Text(text) => measure(text),
             Self::Mouse { action_label, .. } | Self::Wheel { action_label, .. } => {
                 if let Some(action) = action_label {
@@ -237,8 +263,31 @@ impl KbdContent {
                     MICRO_ICON_WIDTH
                 }
             }
-        };
-        (inner_w + size.padding_x() * 2.0).max(size.min_width())
+        }
+    }
+
+    /// 测量该内容在指定尺寸下的推荐键帽宽度（绝不截断内部字符且保证 `>= size.min_width()`）。
+    pub fn measure_width(&self, size: KbdSize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+        self.measure_width_for_variant(size, KbdVariant::Subtle, text_ctx)
+    }
+
+    /// 按指定视觉变体测量内容在指定尺寸下的推荐宽度。
+    ///
+    /// - 键帽变体保留水平内边距并保证 `>= size.min_width()`；
+    /// - [`KbdVariant::Plain`] 纯弱文本变体按实际文本或微图元宽度紧排，不附加键帽底板内边距。
+    pub fn measure_width_for_variant(
+        &self,
+        size: KbdSize,
+        variant: KbdVariant,
+        text_ctx: Option<&mut TextCtx<'_>>,
+    ) -> f32 {
+        let weight = if variant == KbdVariant::Plain { 400 } else { 500 };
+        let inner_w = self.measure_inner_width(size, weight, text_ctx);
+        if variant == KbdVariant::Plain {
+            inner_w.max(1.0)
+        } else {
+            (inner_w + size.padding_x() * 2.0).max(size.min_width())
+        }
     }
 }
 
@@ -387,13 +436,15 @@ pub fn emit_kbd_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 fn shape_kbd_content_with_ctx(desc: &KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<GlyphQuad> {
     let r = desc.rect;
     let font_size = desc.size.font_size();
-    let pad_x = desc.size.padding_x();
+    let is_plain = desc.variant == KbdVariant::Plain;
+    let pad_x = if is_plain { 0.0 } else { desc.size.padding_x() };
+    let weight = if is_plain { 400 } else { 500 };
     match &desc.content {
         KbdContent::Text(label) => {
             if label.is_empty() {
                 Vec::new()
             } else {
-                ctx.shape_line(label, r, font_size, 500, AlignX::Center, AlignY::Middle)
+                ctx.shape_line(label, r, font_size, weight, AlignX::Center, AlignY::Middle)
             }
         }
         KbdContent::Mouse { action_label, .. } | KbdContent::Wheel { action_label, .. } => {
@@ -401,7 +452,7 @@ fn shape_kbd_content_with_ctx(desc: &KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<Glyp
                 let text_x = r.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
                 let text_w = (r.max().x - pad_x - text_x).max(0.0);
                 let text_rect = Rect::new(text_x, r.origin.y, text_w, r.height());
-                ctx.shape_line(action, text_rect, font_size, 500, AlignX::Left, AlignY::Middle)
+                ctx.shape_line(action, text_rect, font_size, weight, AlignX::Left, AlignY::Middle)
             } else {
                 Vec::new()
             }
@@ -415,7 +466,11 @@ fn shape_kbd_content_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 ) -> Vec<GlyphQuad> {
     let r = desc.rect;
     let font_size = desc.size.font_size();
-    let pad_x = desc.size.padding_x();
+    let pad_x = if desc.variant == KbdVariant::Plain {
+        0.0
+    } else {
+        desc.size.padding_x()
+    };
     match &desc.content {
         KbdContent::Text(label) => {
             if label.is_empty() {
@@ -446,16 +501,21 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
         KbdContent::Text(_) => 0,
         KbdContent::Mouse { .. } | KbdContent::Wheel { .. } => 4,
     };
-    let mut primitives = Vec::with_capacity(2 + micro_count + glyphs.len());
+    let has_box = desc.variant != KbdVariant::Plain;
+    let box_count = if has_box { 2 } else { 0 };
+    let mut primitives = Vec::with_capacity(box_count + micro_count + glyphs.len());
     let mut payloads = Vec::with_capacity(micro_count + glyphs.len());
 
     let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
 
-    // 底部 1px 立体键帽阴影唇边（Win11 Fluent 轻量浮起质感）。
-    let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
-    primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
-    // 键帽主体表面。
-    primitives.push(outlined(r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
+    if has_box {
+        // 底部 1px 唇边槽位（Subtle/Outline/Inverted 扁平态取 Token::NONE 透明占位，
+        // 严格保持 24 态图元数恒定）。
+        let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
+        primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
+        // 键帽主体表面。
+        primitives.push(outlined(r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
+    }
 
     // 若为鼠标或滚轮微图元，绘制固定 4 个矢量图元。
     match &desc.content {
@@ -464,7 +524,7 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
             button,
             action_label,
         } => {
-            let icon_box = micro_icon_rect(r, desc.size, action_label.is_some());
+            let icon_box = micro_icon_rect(r, desc.size, desc.variant, action_label.is_some());
             emit_mouse_micro_glyph(
                 icon_box,
                 *button,
@@ -478,7 +538,7 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
             direction,
             action_label,
         } => {
-            let icon_box = micro_icon_rect(r, desc.size, action_label.is_some());
+            let icon_box = micro_icon_rect(r, desc.size, desc.variant, action_label.is_some());
             emit_wheel_micro_glyph(
                 icon_box,
                 *direction,
@@ -506,11 +566,21 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
     }
 }
 
-fn micro_icon_rect(cap_rect: Rect, size: KbdSize, has_action: bool) -> Rect {
+fn micro_icon_rect(
+    cap_rect: Rect,
+    size: KbdSize,
+    variant: KbdVariant,
+    has_action: bool,
+) -> Rect {
     let icon_h = (cap_rect.height() - 4.0).clamp(10.0, 14.0);
     let icon_w = MICRO_ICON_WIDTH;
+    let pad_x = if variant == KbdVariant::Plain {
+        0.0
+    } else {
+        size.padding_x()
+    };
     let x = if has_action {
-        cap_rect.origin.x + size.padding_x()
+        cap_rect.origin.x + pad_x
     } else {
         cap_rect.origin.x + (cap_rect.width() - icon_w) * 0.5
     };
@@ -711,7 +781,11 @@ impl KbdChordDesc {
         };
         let mut x = self.origin.x;
         for (idx, key) in self.keys.iter().enumerate() {
-            let w = self.size.measure_key_width(key);
+            let w = if self.variant == KbdVariant::Plain {
+                (key.chars().count() as f32 * self.size.char_width()).max(1.0)
+            } else {
+                self.size.measure_key_width(key)
+            };
             rects.push(Rect::new(x, self.origin.y, w, h));
             x += w;
             if idx + 1 < self.keys.len() {
@@ -772,15 +846,19 @@ pub fn emit_kbd_chord(
     let rects = desc.keycap_rects();
     let sep_rects = desc.separator_rects();
     let z = desc.z;
-    let mut primitives = Vec::with_capacity(rects.len() * 2 + sep_rects.len() * 2 + glyphs.len());
+    let has_box = desc.variant != KbdVariant::Plain;
+    let box_prims = if has_box { rects.len() * 2 } else { 0 };
+    let mut primitives = Vec::with_capacity(box_prims + sep_rects.len() * 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(sep_rects.len() * 2 + glyphs.len());
 
     let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
 
-    for r in &rects {
-        let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
-        primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
-        primitives.push(outlined(*r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
+    if has_box {
+        for r in &rects {
+            let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
+            primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
+            primitives.push(outlined(*r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
+        }
     }
 
     // 绘制组合键分隔符（默认 `+` 十字微线段，24 态下数量恒定）。
@@ -888,6 +966,67 @@ mod tests {
                         };
                         assert_eq!(emit_kbd(1, &single, st, &[]).primitives.len(), 2);
                         assert_eq!(emit_kbd_chord(2, &chord, st, &[]).primitives.len(), 6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kbd_flat_subtle_outline_and_plain_tokens_and_24_state_stability() {
+        // Subtle 与 Outline 移除 OUTLINE_STRONG 3D 唇边，采用 CONTROL_STROKE 细描边与 TEXT_SECONDARY 文本。
+        assert_eq!(
+            KbdVariant::Subtle.resolve_tokens(false),
+            (
+                Token::HOVER,
+                Token::CONTROL_STROKE,
+                Token::NONE,
+                Token::TEXT_SECONDARY,
+            )
+        );
+        assert_eq!(
+            KbdVariant::Outline.resolve_tokens(false),
+            (
+                Token::NONE,
+                Token::CONTROL_STROKE,
+                Token::NONE,
+                Token::TEXT_SECONDARY,
+            )
+        );
+        assert_eq!(
+            KbdVariant::Plain.resolve_tokens(false),
+            (Token::NONE, Token::NONE, Token::NONE, Token::TEXT_SECONDARY)
+        );
+        assert_eq!(
+            KbdVariant::Plain.resolve_tokens(true),
+            (Token::NONE, Token::NONE, Token::NONE, Token::TEXT_DISABLED)
+        );
+
+        let plain_single =
+            KbdDesc::sized_at(Vec2::new(16.0, 16.0), "esc", KbdSize::Xs).with_variant(KbdVariant::Plain);
+        let plain_chord = KbdChordDesc::from_keys(Vec2::new(16.0, 48.0), &["ctrl", "s"])
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain);
+
+        // Plain 变体不发射键帽底板/外框图元，并在全部 24 态下保持图元数恒定。
+        for phase in [
+            crate::PointerPhase::Idle,
+            crate::PointerPhase::Hovered,
+            crate::PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        assert_eq!(emit_kbd(10, &plain_single, st, &[]).primitives.len(), 0);
+                        // 仅包含 1 个 `+` 分隔符的 2 条线段。
+                        assert_eq!(emit_kbd_chord(11, &plain_chord, st, &[]).primitives.len(), 2);
                     }
                 }
             }

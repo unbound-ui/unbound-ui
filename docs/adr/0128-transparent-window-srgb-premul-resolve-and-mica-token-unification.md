@@ -1,7 +1,7 @@
 # ADR 0128：透明窗口条件化 sRGB-Premul Resolve 契约与透明云母令牌归一
 
 - **Status**: accepted
-- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934、#1953（双主题全量透明云母对偶校准与卡片透明解耦 Spec）、#1954
+- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934、#1953（双主题全量透明云母对偶校准与卡片透明解耦 Spec）、#1954、#1982（浅色主题视觉打磨 Spec）、#1984
 - **演进关系**：与 `ADR-0085`（全局表面材质体系与 `SurfaceChrome`）互引，承接 `ADR-0112`（连续后景强度与高对比度/关透明降级）及 `ADR-0127`（瞬态亚克力明暗双主题配方）。
 
 ## Context
@@ -45,6 +45,7 @@
 - 校准 `Token::HOVER` / `Token::PRESSED` 对齐 WinUI 3 `SubtleFillColorSecondary` / `SubtleFillColorTertiary`（浅色 `#EAEAEA` / 略回亮 `#EDEDED`，深色 `#2D2D2D` / `#292929`）。
 - 声明式设置容器与底层 Widget（`SettingsCard` / `SettingsExpander` / `Collapsible` / `Accordion`）统一消费上述语义契约；同时在 `SurfaceRecipe::resolve` 中将 `(Acrylic | Translucent, SurfaceRole::Card)` 的 `fill_opacity` 统一设为 `1.0`，由 `CARD_BG*` / `EXPANDER_CONTENT_BG` 独占卡片透明度控制（不再被着色器二次乘算 `0.72 / 0.68`），使声明式层与 `SurfaceChrome::card` 像素 100% 归一。
 - `Select` 与 `ComboBox` 在鼠标点击展开态（`state.open`）保持 `Token::CONTROL_STROKE`（及底部 `CONTROL_STROKE_SECONDARY`），仅键盘 `focus_visible` 显示 `Token::OUTLINE_STRONG` 与双层焦点环。
+- **底边残差 alpha 补偿防双层过黑与按下态撤除（#1984）**：`Button`、`DropDownButton`、`Select` 在四边基描边（`CONTROL_STROKE`）上叠画底边 `CONTROL_STROKE_SECONDARY` 时采用残差系数 `0.67`，`TextInput`、`PasswordBox`（及委托 `TextInput` 的 `SearchBox`）叠画底边 `CONTROL_STROKE_STRONG` 时采用残差系数 `0.92`，确保双层叠加后精准命中 WinUI 3 `#29000000` / `#72000000` 且严格维持 24 态 `stable_shape` 恒定图元数；`Button` 与 `DropDownButton` 在 `Pressed` 态同步撤除底边 elevation（透明占位）。
 
 ### 4. 透明窗口抗锯齿字形线性等效 Resolve 契约（#1933 / #1934）
 
