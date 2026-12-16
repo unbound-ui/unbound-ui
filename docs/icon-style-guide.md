@@ -16,7 +16,7 @@
 | 层级 | 色彩策略 | 推荐 `unbound-icons` API | 允许出现的位置 | 禁止 / 反模式 |
 | :--- | :--- | :--- | :--- | :--- |
 | **T0：通用操作与 Chrome（默认，约 70%）** | **纯单色**（跟随 `fg.primary` / `fg.muted` / 选中态 `accent`） | `FluentIcon`（`IconVariant::Regular` / 激活态 `Filled`）、`SvgColorMode::Monochrome`（默认） | 顶栏工具栏、右键菜单、路径/面包屑动作、侧边栏常规导航、3D 视口 HUD、属性检查器、普通 `SettingsCard` / `SettingsExpander` | 严禁给普通工具按钮或菜单项塞入 `FluentColorIcon` 或硬编码彩色 SVG |
-| **T1：高频动作主题双色（克制强调）** | **单主题双色**（仅 `Token::ICON_PRIMARY` + `Token::ICON_ACCENT` / `IconLayerColor::Secondary` / `AccentSoft`，**非彩虹多色**） | `DuotonePreset`（`LayoutAndPanes` / `CommandBar` / `ViewerAndMedia`）、`SvgColorMode::SemanticTokens { primary, accent }` | 主命令栏（Command Bar）高频操作、窗格与视图布局切换、查看器/媒体控制条 | 严禁引入独立于主题强调色之外的自定义硬编码多色；不得在密集小列表行内滥用 |
+| **T1：高频动作主题双色（克制强调）** | **单主题双色**（仅 `Token::ICON_PRIMARY` + `Token::ICON_ACCENT` / `IconLayerColor::Secondary` / `AccentSoft`，**非彩虹多色**） | `IconSource::Duotone(DuotonePreset)`（一等双色源，覆盖 `LayoutAndPanes` / `CommandBar` / `ViewerAndMedia` 46 项并自动复用同源 Rig/动效）、`SvgColorMode::SemanticTokens { primary, accent }` | 主命令栏（Command Bar）高频操作、窗格与视图布局切换、查看器/媒体控制条 | 严禁引入独立于主题强调色之外的自定义硬编码多色；严禁将 `DuotonePreset` 手动拍平为匿名 `Layered` 从而丢失同源动效身份；不得在密集小列表行内滥用 |
 | **T2：状态与语义反馈** | **语义单色** 或 **单色底图 + 语义小徽章** | `LayeredIconSource`（单色底图 + 右下角语义徽章）、绑定 `status.{info,success,warning,danger}` 令牌 | 更新提示（`UpdateStatusBadge`）、安全/健康监测卡、同步/校验异常、危险删除操作、只读/锁定角标 | 严禁把状态语义色（红/黄/绿）用于普通装饰性图标 |
 | **T3：实体对象与文件类型（受控多色）** | **受控多色 / 系统原生图标**（按媒体大类收敛到 6~8 个低饱和色系） | `FluentColorIcon`（`FluentColorCategory::FilesAndWorkspace`）、`SystemIconSource`（`StockIconId` / `SystemIconKind`）、`SvgColorMode::Multicolor` | 文件列表/网格中的文件夹与无缩略图文件类型、磁盘/网络驱动器/挂载点、用户自定义彩色标签（Tag）、第三方应用/扩展品牌图标 | 严禁为几十种文件扩展名各自随机分配高饱和霓虹色；有真实媒体缩略图时优先显示缩略图 |
 | **T4：顶层模块与品牌 Hero** | **完整多色 / 品牌插画** | `FluentColorIcon`（`FluentColorCategory::Settings`）、独立多色矢量/位图资产 | 设置中心左侧顶层 `NavigationView` 分类轨、页面顶部无框 Hero 状态区（`72px+`）、应用主图标、关于页与空状态插画 | 严禁将 `Settings` 类彩色图标下沉复用到页面正文普通设置卡片中 |
@@ -37,23 +37,30 @@
 
 ## 5. 图标交互微动效克制矩阵（M0–M4，ADR-0134）
 
-与上文 T0–T4 色彩分层严格同构，图标交互微动效同样按「**图标槽位语义角色**」独立定级，并遵守全局优先级链：**禁用/只读抑制 > 静态信息/警报保护 > 高密度重复降阶 > 交互入口赋能**（完整架构、三族 ADT、Tier A/B/C 渲染梯队与 0-FPS 休眠契约见 `ADR-0134`）。
+与上文 T0–T4 色彩分层严格同构，图标交互微动效同样按「**图标槽位语义角色**」独立定级，并遵守全局优先级链：**禁用/只读抑制 > 静态信息/警报保护 > 高密度重复降阶 > 交互入口赋能**（完整架构、三族 ADT、`IconMotionProfile`、Tier A/B/C 渲染梯队与 0-FPS 休眠契约见 `ADR-0134`）。
 
 | 档位 | 语义角色 | 幅度 / 时长硬上限（运行期自动钳制） | 允许位置 | 禁止 / 反模式 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M0：静默禁动** | 名词实体、静态状态与窗口/弹窗关闭 | 位移 `0dp`、缩放 `1.0x`、旋转 `0°`、`DurationToken::Instant (0ms)` | 文件/文件夹行前置图标（`TreeRowIcon`）、`MenuItem` 前置图标、`Alert`/`Toast` 严重级别与关闭 `×`、`TitleBar`/`Dock` 窗口控制、无宿主原语图标、全部 `disabled == true` 控件 | 严禁在 M0 槽位绑定非 M0 预设或暴露动效配置字段（`check_icon_motion_hygiene.py` 硬拦截） |
-| **M1：极微触感** | 高密度重复行内独立可交互小按钮硬封顶 | 位移 `<= 1.0dp`、缩放 `0.95..=1.04`、旋转 `0°`、`<= Quick (90ms)`、**零过冲** | 虚拟列表/表格行尾独立操作按钮（叠加 `EnterDelayToken::Intent = 40ms`）、标签页关闭 `×`、菜单独立快捷按钮、列尾过滤箭头 | 严禁在高密度列表/表格行内升级至 M2/M3 或叠加弹跳/旋转 |
-| **M2：克制交互入口（默认）** | 独立功能操作按钮与状态展开指示器 | 位移 `<= 2.0dp`、缩放 `0.92..=1.08`、微旋 `<= 12°`（`StateMorph` `90°/180°` 豁免）、`Quick..=Short (90–120ms)`（展开 `<= Medium 180ms`）、**零过冲** | `Button`/`ToggleButton`/`SplitButton`/`AppBarButton`/`Toolbar` 主按钮、顶层导航控制、`SettingsExpander`/`TreeView` 展开箭头、输入框内嵌可点击按钮 | 严禁硬编码毫秒时长或绕过显式 `MotionPolicy` 注入 |
-| **M3：专属语义动效** | 强语义多部件刚体（Tier B）或解析形变（Tier C），及显式 opt-in `HoverDwellLoop` | 多部件位移 `<= 2.5dp`、局部旋转 `<= 25°`、路径形变 `progress ∈ [0, 1]`、`Short..=Medium (120–180ms)`、阻尼过冲 **`<= 8%`** | 首批 8 个核心 Rig（`Sort`、`Bell`、`Delete`、`Search`、`Settings`、`Eye`/`EyeOff`、`Copy`→`Check`、`Star`/`Heart`）及受控 `HoverDwellLoop`（上限 `<= 3` 周期 / `<= 3.0s`） | 严禁将 `HoverDwellLoop` 设为内置控件默认行为；Tier B 运动期严禁改写光栅 `sub_rect` |
+| **M0：静默禁动** | 名词实体、静态状态与窗口/弹窗关闭 | 位移 `0dp`、缩放 `1.0x`、旋转 `0°`（**不接受 `RotationExemption`**）、`DurationToken::Instant (0ms)` | 文件/文件夹行前置图标（`TreeRowIcon`）、`MenuItem` 前置图标、`Alert`/`Toast` 严重级别与关闭 `×`、`TitleBar`/`Dock` 窗口控制、`ShellIconDesc` 等无宿主原语图标、全部 `disabled == true` 控件 | 严禁在 M0 槽位绑定非 M0 预设或暴露 `icon_motion` / `.with_icon_motion` 配置字段（`check_icon_motion_hygiene.py` 硬拦截） |
+| **M1：极微触感** | 高密度重复行内独立可交互小按钮硬封顶 | 位移 `<= 1.0dp`、缩放 `0.95..=1.04`、旋转 `0°`（**不接受 `RotationExemption`**）、`<= Quick (90ms)`、**零过冲** | 虚拟列表/表格行尾独立操作按钮（叠加 `EnterDelayToken::Intent = 40ms`）、标签页关闭 `×`、菜单独立快捷按钮、列尾过滤箭头 | 严禁在高密度列表/表格行内升级至 M2/M3 或叠加弹跳/旋转 |
+| **M2：克制交互入口（基线）** | 常规交互入口幅度基线与状态展开指示器 | 位移 `<= 2.0dp`、缩放 `0.92..=1.08`、常规微旋 `<= 12°`（仅 `StateMorph` 或显式旋转 `OneShot::PlayOnce` 命中 `RotationExemption::{Quarter90, Half180, Full360}` 放行）、`Quick..=Short (90–120ms)`（展开 `<= Medium 180ms`）、**零过冲** | 未命中 Rig 且走默认 `Lift` 时的标准按钮幅度基线、`SettingsExpander`/`TreeView` 展开箭头、输入框内嵌可点击按钮 | 严禁硬编码毫秒时长、绕过显式 `MotionPolicy` 注入或全局放宽非旋转动作的角度上限 |
+| **M3：专属语义动效（标准按钮封顶）** | 标准交互按钮槽位封顶、强语义多部件刚体（Tier B）、解析形变（Tier C）、`CustomIconRig` 或显式 opt-in `HoverDwellLoop` | 多部件位移 `<= 2.5dp`、常规局部旋转 `<= 25°`（仅 `StateMorph` 或显式旋转 `OneShot::PlayOnce` 命中 `RotationExemption::{Quarter90, Half180, Full360}` 放行）、路径形变 `progress ∈ [0, 1]`、`Short..=Medium (120–180ms)`、阻尼过冲 **`<= 8%`** | 标准交互按钮槽位（`ButtonDesc`/`IconButtonDesc`/`ToggleButtonDesc`/`SplitButtonDesc`/`AppBarButtonDesc`/`ToolbarItem`/`NavItem` 统一 `max_tier = M3`）、26 组内置 Tier B Rig（含强化排序、过滤/滑块/锁/盾牌/缩放/音量/星光/传输/图钉/剪刀/叠层等）、Tier C 核心形变、`IconSource::Duotone`/`Rig` 与受控 `HoverDwellLoop`（上限 `<= 3` 周期 / `<= 3.0s`） | 严禁将 `HoverDwellLoop` 设为内置控件默认行为；Tier B / `CustomIconRig` 运动期严禁改写光栅 `sub_rect`；严禁允许悬停无限循环 |
 | **M4：持续进行态 / Hero** | 真实业务加载/同步进行态或 `>= 48dp` 焦点区 | 周期 `1.0–1.5s`，支持无界 `ActiveStateLoop`，离屏/失焦必须暂停 | `Spinner`、`RefreshSpin`、`SyncSpin`、`UpdateStatusBadge::Downloading` | 严禁将 M4 绑定悬停触发（`HoverEnter`/`HoverDwell`） |
 
+- **旋转豁免边界（`RotationExemption`）**：
+  - M0/M1 槽位恒定锁死 `0°`，任何 `RotationExemption` 均不生效；
+  - M2/M3 槽位中，普通非旋转动作（`Lift`/`Bounce`/`Wiggle`/`Nudge`/`Flip`/`PulseScale` 及未声明旋转豁免的 Rig 子层）严格受 `12°`/`25°` 硬钳制；
+  - 仅当动效为 `StateMorph`（如展开/折叠指示器 `90°`/`180°`）或显式旋转类 `OneShot::PlayOnce`（`IconMotionProfile::QuarterTurn` → `Quarter90`、`HalfTurn` → `Half180`、`Spin` → `Full360`）时，运行期才放行对应角度，且必须在 `p = 0.0 / 1.0` 归零回正，严禁借豁免引入悬停无限自旋。
+- **双色预设与 `CustomIconRig` 复用边界**：
+  - `IconSource::Duotone(DuotonePreset)` 始终保持 T1 单主题双色 R8 掩码定位（`ICON_PRIMARY` + `ICON_ACCENT` / `Secondary` / `AccentSoft`），在交互槽位中自动直查 `DuotonePreset::motion_rig()` / `default_motion_profile()` 与同名 `FluentIcon` 同源复用 20×20 刚体 Rig，严禁为追求动效而改写为硬编码多色位图或每帧重光栅化。
+  - 业务自定义高表现力多部件图标一律通过资产侧 `IconSource::Rig(Arc<CustomIconRig>)`（或 `WidgetIcon::custom_rig(...)`）经链式 Builder 编排，遵守 `MAX_LAYERS = 8`、`MAX_KEYFRAMES = 6`、`opacity_mul ∈ [0.0, 1.0]` 与 `OneShot` 首尾归零契约；控件槽位侧仅通过正交的 `.with_icon_motion(IconMotionOverride)` 覆写触发/预设（保持 `Copy` 零开销），且全量接受槽位 `max_tier` 与 `MotionPolicy` 运行期硬钳制。
 - **稳态像素对齐与并发预算**：每窗口悬停 `OneShot` 并发软上限为 `MAX_CONCURRENT_HOVER_ICONS = 4`（超限 LRU 归零）；非 M4 动效收敛末帧必须归零 `transform_idx == 0`，恢复 `IconFilterMode::Auto → Nearest` 1:1 物理像素锐利对齐并进入 0-FPS 休眠。
 - **策略与无障碍联动**：悬停/驻留微交互归属 `MotionCategory::Decorative`，状态方向/结构过渡归属 `MotionCategory::Movement`；开启 `reduced_motion` 或关闭对应分类开关时，悬停动效静默归零、`StateMorph` 直接瞬切终态。
 
 ## 6. 代码评审快速自检（PR Checklist）
 
-1. 新增工具栏、菜单、HUD 或普通设置卡图标是否默认使用了 `FluentIcon`（`SvgColorMode::Monochrome`）或经核准的 `DuotonePreset`？
+1. 新增工具栏、菜单、HUD 或普通设置卡图标是否默认使用了 `FluentIcon`（`SvgColorMode::Monochrome`）或一等 `IconSource::Duotone(DuotonePreset)`？
 2. 若使用了 `FluentColorIcon` 或 `SvgColorMode::Multicolor`，其位置是否明确属于 T3（文件/对象实体）或 T4（顶层设置导航轨 / Hero / 品牌）？
 3. 是否避免了在业务代码中硬编码 RGB 颜色覆盖单色图标，而是绑定 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT` / `status.*` 语义令牌？
 4. 设置页卡片是否显式声明了图标槽位（遵守 `win11-settings-design/references/iconography.md` 的 `17px` / `59px` 对齐契约）？
-5. 新增或修改交互图标槽位是否遵循 `ADR-0134` M0–M4 分级（M0 实体/状态/窗口控制保持静默、高密度行操作封顶 M1、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？
+5. 新增或修改交互图标槽位是否遵循 `ADR-0134` M0–M4 分级（M0 实体/状态/窗口控制/`MenuItem`/`ShellIconDesc` 零暴露 `icon_motion`/`.with_icon_motion`、高密度行操作封顶 M1、标准交互按钮封顶 M3、旋转仅经 `RotationExemption` 有界放行、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？
