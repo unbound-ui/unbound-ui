@@ -159,11 +159,11 @@ fn drawer_left_and_right_share_standard_modal_contract_and_surface_chrome() {
         rt.invalidate();
         let _ = rt.frame(1.0 / 60.0);
 
-        // StandardModal（含左右抽屉）默认采用不透明高对比 SurfaceRole::Dialog 实底表面（0 模糊 Pass）。
+        // 左右抽屉保持 SurfaceRole::Panel 亚克力透底表面（SurfaceStyle::Acrylic 下产生背板模糊请求）。
         let acrylic_backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
         assert!(
-            acrylic_backdrops.is_empty(),
-            "drawer backed by StandardModal must use opaque SurfaceRole::Dialog with zero backdrop blur"
+            !acrylic_backdrops.is_empty(),
+            "drawer must use SurfaceRole::Panel acrylic backdrop in SurfaceStyle::Acrylic"
         );
 
         // 切至 Solid 后同样保持零模糊
@@ -255,6 +255,7 @@ impl Application for ToastHostApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        #[expect(deprecated)]
         let _ = ui.toast_host(
             TOAST_HOST_KEY,
             &state.stack,

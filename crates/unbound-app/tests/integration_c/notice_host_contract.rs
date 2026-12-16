@@ -653,6 +653,7 @@ impl Application for LegacyToastExitApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        #[expect(deprecated)]
         let _ = ui.toast_host(
             HOST_KEY,
             state,

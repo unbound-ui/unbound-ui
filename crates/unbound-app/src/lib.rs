@@ -120,10 +120,10 @@ pub use date_time::{
 mod dialogs;
 pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
-    ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement,
-    ModalSizePreset, StandardAlertDialog, StandardModal, ToastHostDesc, WindowCloseDialogKeys,
-    WrappedTextDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
-    wrap_text_lines,
+    ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalAction, ModalDesc,
+    ModalPlacement, ModalSizePreset, StandardAlertDialog, StandardModal, StandardModalSpec,
+    StandardModalWithFooter, ToastHostDesc, WindowCloseDialogKeys, WrappedTextDesc,
+    command_palette_input_key, toast_host_item_key, tour_widget_key, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -12771,8 +12771,9 @@ impl<'a> ViewBuilder<'a> {
                         surface_insert_idx,
                         dlg_node,
                         effective_dlg_key,
+                        unbound_widgets::SurfaceRole::Dialog,
                         8.0,
-                        24.0,
+                        unbound_theme::OverlayElevationTier::Modal.shadow_radius(),
                         1.0,
                         None,
                     );
@@ -12782,7 +12783,8 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明右侧滑出抽屉浮层容器（[`StandardModal::drawer_right`] 的语义化薄包装，
-    /// 统一走 `SurfaceChrome::overlay`、`FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
+    /// 保持 `SurfaceRole::Panel` 亚克力透底与 `OverlayElevationTier::Modal` 阴影，
+    /// 统一走 `FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
