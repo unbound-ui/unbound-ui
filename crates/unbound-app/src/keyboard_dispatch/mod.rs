@@ -868,7 +868,20 @@ impl<A: Application> AppRuntime<A> {
                         .get::<unbound_widgets::SelectState>(k)
                         .is_some()
                 });
-                if self.ctx.is_text_input_active()
+                let overlay_above_focus = match escape_peek {
+                    crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => self
+                        .overlays
+                        .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
+                            self.is_node_descendant_of_overlay(focused, top_overlay)
+                        }),
+                    crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(
+                        modal_key,
+                    ) => !focused_raw
+                        .is_some_and(|fk| self.is_node_descendant_of_overlay(fk, modal_key)),
+                    crate::overlay_manager::OverlayEscapeResult::PassThrough => false,
+                };
+                if !overlay_above_focus
+                    && self.ctx.is_text_input_active()
                     && let Some(focused_key) = focused_raw
                     && let Some(route) = self.resolve_mounted_widget_route(focused_key)
                     && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
