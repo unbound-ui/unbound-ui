@@ -1638,7 +1638,7 @@ mod tests {
                         assert_eq!(out.icons[0].options.disabled, disabled);
                         assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::Copy));
                         assert_eq!(out.icons[1].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.primitives.len());
                     }
                 }

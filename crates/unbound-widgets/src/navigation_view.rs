@@ -6548,7 +6548,7 @@ mod tests {
         let mut atlas = unbound_icons::IconAtlas::new();
         atlas.begin_frame(1);
         let mut icon_ctx = crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut emitted.output);
+        icon_ctx.resolve_widget_output(&mut emitted.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(
             emitted.output.icons.is_empty(),
             "all deferred navigation icons must be drained after resolution"
@@ -7208,7 +7208,7 @@ mod tests {
                                 "DuotonePreset::NavigationPane command must be emitted"
                             );
                             IconEmitContext::new(&mut atlas, 1.0)
-                                .resolve_widget_output(&mut emitted.output);
+                                .resolve_widget_output(&mut emitted.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                             let img_count = emitted
                                 .output
                                 .primitives

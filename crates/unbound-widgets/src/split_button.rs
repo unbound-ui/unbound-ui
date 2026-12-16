@@ -427,7 +427,7 @@ mod tests {
                         let mut out = emit_split_button(1, &desc, &state, control);
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.primitives.len());
                     }
                 }
@@ -444,7 +444,7 @@ mod tests {
             .with_icon(FluentColorIcon::Folder);
         let mut color_out = emit_split_button(2, &color_desc, &state, ControlState::default());
         assert_eq!(color_out.icons.len(), 1);
-        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert_eq!(color_out.primitives.len(), 7);
     }
 }

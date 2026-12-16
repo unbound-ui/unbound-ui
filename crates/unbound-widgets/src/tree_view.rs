@@ -4378,7 +4378,7 @@ mod tests {
             "normal tree row must emit deferred external texture IconDrawCommand"
         );
         crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
-            .resolve_widget_output(&mut normal);
+            .resolve_widget_output(&mut normal, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(normal.icons.is_empty());
         let img = normal
             .primitives
@@ -4409,7 +4409,7 @@ mod tests {
             "disabled tree row must emit deferred external texture IconDrawCommand with disabled=true"
         );
         crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
-            .resolve_widget_output(&mut disabled);
+            .resolve_widget_output(&mut disabled, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(disabled.icons.is_empty());
         let disabled_img = disabled
             .primitives

@@ -2260,7 +2260,10 @@ mod tests {
                             |c| c.source == IconSource::duotone(DuotonePreset::NavigationPane)
                         ));
 
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                            &mut out,
+                            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                        );
                         prim_counts.push(out.primitives.len());
                         let image_count = out
                             .primitives

@@ -2218,7 +2218,7 @@ mod tests {
                         assert_eq!(out.output.overlays[0].icons.len(), 3);
                         assert_eq!(out.output.overlays[0].icons[0].options.disabled, disabled);
                         IconEmitContext::new(&mut atlas, 1.0)
-                            .resolve_widget_output(&mut out.output);
+                            .resolve_widget_output(&mut out.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.output.overlays[0].primitives.len());
                     }
                 }
@@ -2634,7 +2634,7 @@ mod tests {
                         };
                         let mut out = emit_toast(42, &toast, rect, &glyphs, control);
                         IconEmitContext::new(&mut atlas, 1.0)
-                            .resolve_widget_output(&mut out.output);
+                            .resolve_widget_output(&mut out.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.output.overlays[0].primitives.len());
                     }
                 }

@@ -205,7 +205,7 @@ mod tests {
         ));
 
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-        ctx.resolve_widget_output(&mut mono_out);
+        ctx.resolve_widget_output(&mut mono_out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(mono_out.icons.is_empty());
         assert_eq!(mono_out.primitives.len(), 2);
         assert_eq!(mono_out.primitives[1].prim_type(), PrimType::Glyph);
@@ -224,7 +224,7 @@ mod tests {
             })
         ));
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-        ctx.resolve_widget_output(&mut color_out);
+        ctx.resolve_widget_output(&mut color_out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert_eq!(color_out.primitives.len(), 2);
         assert_eq!(color_out.primitives[1].prim_type(), PrimType::Image);
         assert_eq!(
@@ -277,7 +277,7 @@ mod tests {
                         raw_counts.push(out.primitives.len());
 
                         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-                        ctx.resolve_widget_output(&mut out);
+                        ctx.resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         resolved_counts.push(out.primitives.len());
                     }
                 }

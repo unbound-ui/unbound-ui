@@ -1441,7 +1441,7 @@ mod tests {
                                 ..Default::default()
                             };
                             IconEmitContext::new(&mut atlas, 1.0)
-                                .resolve_widget_output(&mut out);
+                                .resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                             assert_eq!(out.primitives.len(), 2);
                             assert_eq!(out.primitives[1].prim_type(), PrimType::Glyph);
                             resolved_counts.push(out.primitives.len());

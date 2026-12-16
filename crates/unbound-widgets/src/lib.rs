@@ -168,8 +168,9 @@ pub use draw_list::{
 };
 pub use font_icon::{FontIconDesc, emit_font_icon, emit_font_icon_with_shaper};
 pub use icon_renderer::{
-    IconDrawCommand, IconEmitContext, SymbolShaper, SystemIconExtractor, emit_animated_icon_source,
-    emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
+    IconDrawCommand, IconEmitContext, IconMotionBinding, SymbolShaper, SystemIconExtractor,
+    emit_animated_icon_source, emit_icon_source, emit_icon_source_with_shaper,
+    snap_icon_rect_to_physical_pixels,
 };
 pub use primitive::{
     OutlineWidthRole, OutsetOutlineSpec, concentric_outset_radii, concentric_outset_radius,

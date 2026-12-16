@@ -1083,9 +1083,18 @@ mod tests {
         assert_eq!(hovered.icons.len(), 1);
         assert_eq!(focused.icons.len(), 1);
 
-        icon_ctx.resolve_widget_output(&mut idle);
-        icon_ctx.resolve_widget_output(&mut hovered);
-        icon_ctx.resolve_widget_output(&mut focused);
+        icon_ctx.resolve_widget_output(
+            &mut idle,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        icon_ctx.resolve_widget_output(
+            &mut hovered,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        icon_ctx.resolve_widget_output(
+            &mut focused,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
 
         assert_eq!(idle.primitives.len(), hovered.primitives.len());
         assert_eq!(idle.primitives.len(), focused.primitives.len());
@@ -1122,7 +1131,12 @@ mod tests {
         assert_eq!(fluent_cmds.len(), 1);
         let mut fluent_prims = Vec::new();
         let mut fluent_payloads = Vec::new();
-        icon_ctx.resolve_commands(&mut fluent_cmds, &mut fluent_prims, &mut fluent_payloads);
+        icon_ctx.resolve_commands(
+            &mut fluent_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            &mut fluent_prims,
+            &mut fluent_payloads,
+        );
         assert_eq!(fluent_prims.len(), 1);
         assert_eq!(fluent_prims[0].prim_type(), PrimType::Glyph);
 
@@ -1139,7 +1153,12 @@ mod tests {
         assert_eq!(duotone_cmds.len(), 1);
         let mut duotone_prims = Vec::new();
         let mut duotone_payloads = Vec::new();
-        icon_ctx.resolve_commands(&mut duotone_cmds, &mut duotone_prims, &mut duotone_payloads);
+        icon_ctx.resolve_commands(
+            &mut duotone_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            &mut duotone_prims,
+            &mut duotone_payloads,
+        );
         assert!(duotone_prims.len() >= 2);
 
         let ext = WidgetIcon::external_texture(77);
@@ -1157,7 +1176,12 @@ mod tests {
         );
         let mut enabled_prims = Vec::new();
         let mut enabled_payloads = Vec::new();
-        icon_ctx.resolve_commands(&mut enabled_cmds, &mut enabled_prims, &mut enabled_payloads);
+        icon_ctx.resolve_commands(
+            &mut enabled_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            &mut enabled_prims,
+            &mut enabled_payloads,
+        );
         assert_eq!(enabled_prims.len(), 1);
         assert_eq!(enabled_payloads.len(), 1);
         let img = enabled_prims[0];
@@ -1180,6 +1204,7 @@ mod tests {
         let mut disabled_payloads = Vec::new();
         icon_ctx.resolve_commands(
             &mut disabled_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             &mut disabled_prims,
             &mut disabled_payloads,
         );
@@ -1226,7 +1251,10 @@ mod tests {
                             };
                             let mut out = emit_icon_button(1, &desc, control);
                             assert_eq!(out.icons.len(), 1);
-                            icon_ctx.resolve_widget_output(&mut out);
+                            icon_ctx.resolve_widget_output(
+                                &mut out,
+                                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                            );
                             prim_counts.push(out.primitives.len());
                             payload_counts.push(out.payloads.len());
                         }
@@ -1262,9 +1290,18 @@ mod tests {
                     ..ControlState::default()
                 },
             );
-            icon_ctx.resolve_widget_output(&mut idle);
-            icon_ctx.resolve_widget_output(&mut hovered);
-            icon_ctx.resolve_widget_output(&mut disabled);
+            icon_ctx.resolve_widget_output(
+                &mut idle,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
+            icon_ctx.resolve_widget_output(
+                &mut hovered,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
+            icon_ctx.resolve_widget_output(
+                &mut disabled,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
 
             // 悬停态底色胶囊切换为 CONTROL_HOVER，禁用态抑制底色为 NONE。
             assert_eq!(idle.primitives[0].fill_token_or_uv, none_raw);
@@ -1306,7 +1343,10 @@ mod tests {
 
         let mut atlas = IconAtlas::new();
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut out);
+        icon_ctx.resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(out.icons.is_empty());
         let glyph_count = out
             .primitives
@@ -1534,7 +1574,10 @@ mod tests {
                                     IconSource::fluent_color(FluentColorIcon::Settings)
                                 );
                             }
-                            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                                &mut out,
+                                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                            );
                             resolved_counts.push(out.primitives.len());
                             assert_eq!(out.primitives[1].prim_type(), expected_prim_type);
                         }

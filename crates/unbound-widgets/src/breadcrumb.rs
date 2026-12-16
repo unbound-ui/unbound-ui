@@ -938,7 +938,7 @@ mod tests {
                         let mut out = emit_crumb(&d, &slots[0], control, &[], tokens);
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.primitives.len());
                     }
                 }

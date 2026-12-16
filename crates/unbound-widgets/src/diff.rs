@@ -228,11 +228,14 @@ pub fn primitive_physical_damage_rect(
     DamageRect::new(rx0, ry0, rx1, ry1).clamp_to_extent(viewport_width, viewport_height)
 }
 
-/// 对比前后帧图元与载荷表，同时产出增量上传计划 [`SceneDiff`] 与物理像素脏区 [`DamageRect`]。
+/// 对比前后帧图元、载荷表与双帧变换表，同时产出增量上传计划 [`SceneDiff`] 与物理像素脏区 [`DamageRect`]。
 ///
-/// - 当 `diff` 为 [`SceneDiff::Whole`] 或载荷表长度变化时，返回 `damage: None` 触发全帧安全回退；
-/// - 当图元自身未变但所引用的载荷（如 `PRIM_ARC` 旋转角）发生变化时，仍将对应图元纳入脏区并集，
-///   确保解析矢量圆弧/旋转图标在零图元变更下也能精准触发局部重绘。
+/// - 当 `structure_changed` 为真、或图元数量 / 载荷表长度变化时，返回 `damage: None` 触发全帧安全回退；
+/// - 若图元数量与载荷表长度恒定且无结构性变化，即使上传策略因微场景半数以上变更选择 [`SceneDiff::Whole`]，
+///   仍精确推导局部脏区 `Some(damage)`，不无故退化为全屏重绘；
+/// - 对每对 `(old, new)` 校验 `old != new || payload_changed || prev_xform(old) != curr_xform(new)`，
+///   分别基于 `previous_transforms` 与 `current_transforms` 计算 `old_rect.union(new_rect)`
+///   （自动涵盖四角点仿射外扩 AABB、阴影外扩、裁剪求交与 2px 物理 AA 出血），彻底消除变换与归零末帧残影。
 #[expect(clippy::too_many_arguments)]
 #[must_use]
 pub fn diff_primitives_with_damage(
@@ -240,7 +243,8 @@ pub fn diff_primitives_with_damage(
     current: &[GpuPrimitiveInstance],
     previous_payloads: &[GpuPayload],
     current_payloads: &[GpuPayload],
-    transforms: &[GpuTransform],
+    previous_transforms: &[GpuTransform],
+    current_transforms: &[GpuTransform],
     clips: &[GpuClipNode],
     structure_changed: bool,
     dpi_scale: f32,
@@ -248,15 +252,16 @@ pub fn diff_primitives_with_damage(
     viewport_height: u32,
 ) -> SceneDiffWithDamage {
     let diff = diff_primitives(previous, current, structure_changed);
-    if matches!(diff, SceneDiff::Whole) {
-        return SceneDiffWithDamage { diff, damage: None };
-    }
-    if previous_payloads.len() != current_payloads.len() {
+    if structure_changed
+        || previous.len() != current.len()
+        || previous_payloads.len() != current_payloads.len()
+    {
         return SceneDiffWithDamage { diff, damage: None };
     }
 
     let payloads_differ = previous_payloads != current_payloads;
-    if matches!(diff, SceneDiff::Identical) && !payloads_differ {
+    let transforms_differ = previous_transforms != current_transforms;
+    if matches!(diff, SceneDiff::Identical) && !payloads_differ && !transforms_differ {
         return SceneDiffWithDamage {
             diff,
             damage: Some(DamageRect::EMPTY),
@@ -279,11 +284,24 @@ pub fn diff_primitives_with_damage(
         } else {
             false
         };
+        let transform_changed = if !prim_changed && !payload_changed && transforms_differ {
+            let old_xform = previous_transforms
+                .get((old.transform_idx & TRANSFORM_INDEX_MASK) as usize)
+                .copied()
+                .unwrap_or(GpuTransform::IDENTITY);
+            let new_xform = current_transforms
+                .get((new.transform_idx & TRANSFORM_INDEX_MASK) as usize)
+                .copied()
+                .unwrap_or(GpuTransform::IDENTITY);
+            old_xform != new_xform
+        } else {
+            false
+        };
 
-        if prim_changed || payload_changed {
+        if prim_changed || payload_changed || transform_changed {
             let old_rect = primitive_physical_damage_rect(
                 old,
-                transforms,
+                previous_transforms,
                 clips,
                 dpi_scale,
                 viewport_width,
@@ -291,7 +309,7 @@ pub fn diff_primitives_with_damage(
             );
             let new_rect = primitive_physical_damage_rect(
                 new,
-                transforms,
+                current_transforms,
                 clips,
                 dpi_scale,
                 viewport_width,
@@ -484,6 +502,7 @@ mod tests {
             &[],
             &[],
             &transforms,
+            &transforms,
             &clips,
             false,
             2.0,
@@ -501,6 +520,7 @@ mod tests {
             &curr,
             &[],
             &[],
+            &transforms,
             &transforms,
             &clips,
             false,
@@ -533,6 +553,7 @@ mod tests {
             &prev_payloads,
             &curr_payloads,
             &[GpuTransform::IDENTITY],
+            &[GpuTransform::IDENTITY],
             &[],
             false,
             1.0,
@@ -547,9 +568,160 @@ mod tests {
     fn whole_scene_diff_returns_none_damage_for_full_redraw_fallback() {
         let prev = frame(10);
         let curr = frame(11);
-        let res =
-            diff_primitives_with_damage(&prev, &curr, &[], &[], &[], &[], false, 1.0, 800, 600);
+        let res = diff_primitives_with_damage(
+            &prev,
+            &curr,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            false,
+            1.0,
+            800,
+            600,
+        );
         assert_eq!(res.diff, SceneDiff::Whole);
         assert_eq!(res.damage, None);
+    }
+
+    #[test]
+    fn dual_transform_damage_covers_translation_rotation_and_convergence_reset_without_ghosting() {
+        use unbound_gpu::data::TRANSFORM_ANIMATED_BIT;
+        use unbound_math::{Affine2, Vec2};
+
+        let mut base = vec![
+            make_rect_prim(0.0, 0.0, 20.0, 20.0, 0.0, 0, CLIP_NONE),
+            make_rect_prim(500.0, 500.0, 20.0, 20.0, 0.0, 0, CLIP_NONE),
+            make_rect_prim(600.0, 600.0, 20.0, 20.0, 0.0, 0, CLIP_NONE),
+            make_rect_prim(
+                100.0,
+                100.0,
+                20.0,
+                20.0,
+                0.0,
+                1 | TRANSFORM_ANIMATED_BIT,
+                CLIP_NONE,
+            ),
+        ];
+
+        // 1. 平移帧：图元本身未变，仅变换表项 1 从 tx=0 移至 tx=12。
+        let prev_t_move = [
+            GpuTransform::IDENTITY,
+            GpuTransform::from_affine(Affine2::translation(Vec2::new(0.0, 0.0))),
+        ];
+        let curr_t_move = [
+            GpuTransform::IDENTITY,
+            GpuTransform::from_affine(Affine2::translation(Vec2::new(12.0, -4.0))),
+        ];
+        let move_res = diff_primitives_with_damage(
+            &base,
+            &base,
+            &[],
+            &[],
+            &prev_t_move,
+            &curr_t_move,
+            &[],
+            false,
+            1.0,
+            1920,
+            1080,
+        );
+        assert_eq!(move_res.diff, SceneDiff::Identical);
+        let expected_old =
+            primitive_physical_damage_rect(&base[3], &prev_t_move, &[], 1.0, 1920, 1080);
+        let expected_new =
+            primitive_physical_damage_rect(&base[3], &curr_t_move, &[], 1.0, 1920, 1080);
+        assert_eq!(move_res.damage, Some(expected_old.union(expected_new)));
+
+        // 2. 旋转帧：绕中心旋转 45° 外扩 AABB（四角点仿射外扩）。
+        let pivot = Vec2::new(110.0, 110.0);
+        let curr_t_rot = [
+            GpuTransform::IDENTITY,
+            GpuTransform::from_affine(Affine2::around(
+                pivot,
+                Vec2::ONE,
+                std::f32::consts::FRAC_PI_4,
+                Vec2::ZERO,
+            )),
+        ];
+        let rot_res = diff_primitives_with_damage(
+            &base,
+            &base,
+            &[],
+            &[],
+            &curr_t_move,
+            &curr_t_rot,
+            &[],
+            false,
+            1.0,
+            1920,
+            1080,
+        );
+        let rot_old = primitive_physical_damage_rect(&base[3], &curr_t_move, &[], 1.0, 1920, 1080);
+        let rot_new = primitive_physical_damage_rect(&base[3], &curr_t_rot, &[], 1.0, 1920, 1080);
+        assert_eq!(rot_res.damage, Some(rot_old.union(rot_new)));
+        assert!(
+            rot_new.width() > 24,
+            "45-deg rotated 20x20 rect must expand AABB"
+        );
+
+        // 3. 归零收敛末帧：transform_idx 从 `1 | ANIMATED` 复位为 `0`，新表缩回仅含 IDENTITY。
+        let prev_prims = base.clone();
+        base[3].transform_idx = 0;
+        let reset_t = [GpuTransform::IDENTITY];
+        let reset_res = diff_primitives_with_damage(
+            &prev_prims,
+            &base,
+            &[],
+            &[],
+            &curr_t_rot,
+            &reset_t,
+            &[],
+            false,
+            1.0,
+            1920,
+            1080,
+        );
+        assert_eq!(reset_res.diff, SceneDiff::Ranges(vec![(3, 4)]));
+        let reset_old =
+            primitive_physical_damage_rect(&prev_prims[3], &curr_t_rot, &[], 1.0, 1920, 1080);
+        let reset_new = primitive_physical_damage_rect(&base[3], &reset_t, &[], 1.0, 1920, 1080);
+        assert_eq!(reset_res.damage, Some(reset_old.union(reset_new)));
+
+        // 4. 微场景（仅 2 个图元且 1 个变化，dirty*2 >= total 触发 SceneDiff::Whole）仍保留局部脏区而非退化 None。
+        let micro_prev = vec![
+            make_rect_prim(0.0, 0.0, 20.0, 20.0, 0.0, 0, CLIP_NONE),
+            make_rect_prim(
+                100.0,
+                100.0,
+                20.0,
+                20.0,
+                0.0,
+                1 | TRANSFORM_ANIMATED_BIT,
+                CLIP_NONE,
+            ),
+        ];
+        let mut micro_curr = micro_prev.clone();
+        micro_curr[1].transform_idx = 0;
+        let micro_res = diff_primitives_with_damage(
+            &micro_prev,
+            &micro_curr,
+            &[],
+            &[],
+            &curr_t_rot,
+            &reset_t,
+            &[],
+            false,
+            1.0,
+            1920,
+            1080,
+        );
+        assert_eq!(micro_res.diff, SceneDiff::Whole);
+        assert_eq!(
+            micro_res.damage,
+            Some(reset_old.union(reset_new)),
+            "micro-scene with constant shape must still derive local damage instead of None"
+        );
     }
 }

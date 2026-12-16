@@ -460,7 +460,10 @@ fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contrac
 
             let mut atlas = IconAtlas::new();
             let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-            icon_ctx.resolve_widget_output(&mut out);
+            icon_ctx.resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
             assert!(out.icons.is_empty());
         }
 
@@ -482,7 +485,10 @@ fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contrac
         assert!(matches!(spin_out.icons[0].source, IconSource::Animated(_)));
         let mut atlas = IconAtlas::new();
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut spin_out);
+        icon_ctx.resolve_widget_output(
+            &mut spin_out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(
             !spin_out.primitives.is_empty(),
             "RefreshSpin must resolve into vector primitives"

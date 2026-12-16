@@ -1319,7 +1319,10 @@ mod tests {
                 );
                 assert!(ov.icons[2].options.disabled);
 
-                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                    &mut out,
+                    &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                );
                 let resolved_ov = &out.overlays[0];
                 prim_counts.push(resolved_ov.primitives.len() - raw_prim_len);
                 let image_count = resolved_ov

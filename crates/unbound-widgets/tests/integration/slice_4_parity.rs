@@ -561,8 +561,14 @@ fn font_icon_falls_back_to_all_apps_when_symbol_font_disabled() {
 
         let mut atlas = unbound_icons::IconAtlas::new();
         let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut normal.output);
-        icon_ctx.resolve_widget_output(&mut disabled.output);
+        icon_ctx.resolve_widget_output(
+            &mut normal.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        icon_ctx.resolve_widget_output(
+            &mut disabled.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
 
         assert_eq!(normal.output.primitives.len(), 1);
         assert_eq!(disabled.output.primitives.len(), 1);
