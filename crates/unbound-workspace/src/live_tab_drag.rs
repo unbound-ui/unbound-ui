@@ -16,6 +16,7 @@ use std::fmt;
 use crate::docking::{
     BaselineHitSnapshot, DockCandidate, DockEdge, GroupHitSnapshot, LayoutRect,
     OsTopmostWindowHint, Point2D, SnapshotLayoutMetrics, TabCardHitSnapshot,
+    detect_content_quadrant_edge, is_within_content_quadrant_hysteresis,
 };
 use crate::drag::{
     SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
@@ -119,7 +120,7 @@ pub struct LiveDockIndicator {
     pub target_window_id: WindowId,
     /// 命中的目标标签组标识。
     pub target_group_id: NodeId,
-    /// 停靠候选（四边分屏 `EdgeSplit`、面板中心合入 `CenterMerge` 或 `Alt` 嵌套 `Nest`）。
+    /// 停靠候选（内容区四向分屏 `EdgeSplit`、标签栏插入 `TabBarInsert` 或 `Alt` 嵌套 `Nest`）。
     pub candidate: DockCandidate,
     /// 目标窗口内对应热区或预期落点矩形（统一逻辑坐标系 dp）。
     pub indicator_rect: LayoutRect,
@@ -289,6 +290,7 @@ pub enum LiveTabDragError {
     WindowNotFound(WindowId),
     SlotNotFound(SlotId),
     Workspace(WorkspaceError),
+    UnsupportedDockCandidate(DockCandidate),
 }
 
 impl fmt::Display for LiveTabDragError {
@@ -297,6 +299,9 @@ impl fmt::Display for LiveTabDragError {
             Self::WindowNotFound(id) => write!(f, "live tab drag window not found: {:?}", id),
             Self::SlotNotFound(id) => write!(f, "live tab drag slot not found: {:?}", id),
             Self::Workspace(err) => write!(f, "workspace error during live tab drag: {}", err),
+            Self::UnsupportedDockCandidate(candidate) => {
+                write!(f, "unsupported live dock candidate: {:?}", candidate)
+            }
         }
     }
 }
@@ -2137,7 +2142,8 @@ impl LiveTabDragSession {
                     is_nest: true,
                 }));
             }
-            if let Some((edge, rect)) = hit_content_edge(gh.content_rect, cursor, &self.policy) {
+            if let Some(edge) = detect_content_quadrant_edge(gh.content_rect, cursor) {
+                let rect = edge_split_indicator_rect(gh.content_rect, edge);
                 return Some(FrozenHoverHit::ContentDock(LiveDockIndicator {
                     target_window_id: frozen.window_id,
                     target_group_id: gh.group_id,
@@ -2150,16 +2156,6 @@ impl LiveTabDragSession {
                     is_nest: false,
                 }));
             }
-            return Some(FrozenHoverHit::ContentDock(LiveDockIndicator {
-                target_window_id: frozen.window_id,
-                target_group_id: gh.group_id,
-                candidate: DockCandidate::CenterMerge {
-                    window_id: frozen.window_id,
-                    target_group_id: gh.group_id,
-                },
-                indicator_rect: gh.content_rect,
-                is_nest: false,
-            }));
         }
         None
     }
@@ -2185,10 +2181,23 @@ impl LiveTabDragSession {
         else {
             return false;
         };
-        let zone = candidate_zone_rect(gh, &indicator.candidate, &self.policy);
         let hysteresis = self.live_dock_exit_hysteresis_dp.max(0.0);
-        zone.contains_expanded(cursor, hysteresis)
-            && frozen.window_bounds.contains_expanded(cursor, hysteresis)
+        if !frozen.window_bounds.contains_expanded(cursor, hysteresis) {
+            return false;
+        }
+        match indicator.candidate {
+            DockCandidate::EdgeSplit { edge, .. } => {
+                is_within_content_quadrant_hysteresis(gh.content_rect, cursor, edge, hysteresis)
+            }
+            DockCandidate::TabBarInsert { .. } => {
+                gh.tab_bar_rect.contains_expanded(cursor, hysteresis)
+            }
+            DockCandidate::Nest { .. } => gh.content_rect.contains_expanded(cursor, hysteresis),
+            DockCandidate::RootEdge { .. }
+            | DockCandidate::NoOp
+            | DockCandidate::TearOut
+            | DockCandidate::UpgradeToWindowMove { .. } => false,
+        }
     }
 
     fn extract_payload_from_live_window(
@@ -2315,16 +2324,42 @@ impl LiveTabDragSession {
                 )?;
                 (first_sid, TopologyChangeKind::Split, evs)
             }
-            (DetachedDockPayload::ColorGroup(cg, cg_slots), _) => {
+            (
+                DetachedDockPayload::ColorGroup(cg, cg_slots),
+                DockCandidate::TabBarInsert {
+                    target_group_id,
+                    insert_index,
+                    ..
+                },
+            ) => {
                 let evs = target_ws.attach_color_group_from_transfer(
                     cg,
                     cg_slots,
-                    indicator.target_group_id,
+                    *target_group_id,
+                    Some(*insert_index),
+                )?;
+                let sid = target_ws
+                    .root()
+                    .find_group(*target_group_id)
+                    .and_then(|g| g.active_slot)
+                    .unwrap_or(slot_id);
+                (sid, TopologyChangeKind::DockWithinWindow, evs)
+            }
+            (
+                DetachedDockPayload::ColorGroup(cg, cg_slots),
+                DockCandidate::Nest {
+                    target_group_id, ..
+                },
+            ) => {
+                let evs = target_ws.attach_color_group_from_transfer(
+                    cg,
+                    cg_slots,
+                    *target_group_id,
                     None,
                 )?;
                 let sid = target_ws
                     .root()
-                    .find_group(indicator.target_group_id)
+                    .find_group(*target_group_id)
                     .and_then(|g| g.active_slot)
                     .unwrap_or(slot_id);
                 (sid, TopologyChangeKind::DockWithinWindow, evs)
@@ -2377,30 +2412,6 @@ impl LiveTabDragSession {
                 (sid, TopologyChangeKind::DockWithinWindow, evs)
             }
             (
-                DetachedDockPayload::SingleSlot(slot),
-                DockCandidate::CenterMerge {
-                    target_group_id, ..
-                },
-            ) => {
-                let evs = target_ws.attach_tab_from_transfer(slot, *target_group_id, None)?;
-                let sid = target_ws
-                    .root()
-                    .find_group(*target_group_id)
-                    .and_then(|g| g.active_slot)
-                    .unwrap_or(slot_id);
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
-            }
-            (DetachedDockPayload::SingleSlot(slot), _) => {
-                let evs =
-                    target_ws.attach_tab_from_transfer(slot, indicator.target_group_id, None)?;
-                let sid = target_ws
-                    .root()
-                    .find_group(indicator.target_group_id)
-                    .and_then(|g| g.active_slot)
-                    .unwrap_or(slot_id);
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
-            }
-            (
                 DetachedDockPayload::TabGroup(source_group),
                 DockCandidate::TabBarInsert {
                     target_group_id,
@@ -2412,19 +2423,6 @@ impl LiveTabDragSession {
                     source_group,
                     *target_group_id,
                     Some(*insert_index),
-                )?;
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
-            }
-            (
-                DetachedDockPayload::TabGroup(source_group),
-                DockCandidate::CenterMerge {
-                    target_group_id, ..
-                },
-            ) => {
-                let (sid, evs) = target_ws.attach_tab_group_flattened_from_transfer(
-                    source_group,
-                    *target_group_id,
-                    None,
                 )?;
                 (sid, TopologyChangeKind::DockWithinWindow, evs)
             }
@@ -2459,14 +2457,6 @@ impl LiveTabDragSession {
                     *target_slot_id,
                 )?;
                 (nested_sid, TopologyChangeKind::DockWithinWindow, evs)
-            }
-            (DetachedDockPayload::TabGroup(source_group), _) => {
-                let (sid, evs) = target_ws.attach_tab_group_flattened_from_transfer(
-                    source_group,
-                    indicator.target_group_id,
-                    None,
-                )?;
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
             }
             (
                 DetachedDockPayload::SplitSubtree(subtree),
@@ -2506,22 +2496,6 @@ impl LiveTabDragSession {
             }
             (
                 DetachedDockPayload::SplitSubtree(subtree),
-                DockCandidate::CenterMerge {
-                    target_group_id, ..
-                },
-            ) => {
-                let nested_slot = TabSlot::nested(slot_id, subtree, None);
-                let evs =
-                    target_ws.attach_tab_from_transfer(nested_slot, *target_group_id, None)?;
-                let sid = target_ws
-                    .root()
-                    .find_group(*target_group_id)
-                    .and_then(|g| g.active_slot)
-                    .unwrap_or(slot_id);
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
-            }
-            (
-                DetachedDockPayload::SplitSubtree(subtree),
                 DockCandidate::Nest {
                     target_group_id,
                     target_slot_id,
@@ -2536,19 +2510,16 @@ impl LiveTabDragSession {
                 )?;
                 (nested_sid, TopologyChangeKind::DockWithinWindow, evs)
             }
-            (DetachedDockPayload::SplitSubtree(subtree), _) => {
-                let nested_slot = TabSlot::nested(slot_id, subtree, None);
-                let evs = target_ws.attach_tab_from_transfer(
-                    nested_slot,
-                    indicator.target_group_id,
-                    None,
-                )?;
-                let sid = target_ws
-                    .root()
-                    .find_group(indicator.target_group_id)
-                    .and_then(|g| g.active_slot)
-                    .unwrap_or(slot_id);
-                (sid, TopologyChangeKind::DockWithinWindow, evs)
+            (
+                _,
+                DockCandidate::RootEdge { .. }
+                | DockCandidate::NoOp
+                | DockCandidate::TearOut
+                | DockCandidate::UpgradeToWindowMove { .. },
+            ) => {
+                return Err(LiveTabDragError::UnsupportedDockCandidate(
+                    indicator.candidate.clone(),
+                ));
             }
         };
 
@@ -3258,107 +3229,25 @@ fn compute_vertical_insert_index(group: &GroupHitSnapshot, cursor_y: f64) -> usi
     group.tab_cards.len()
 }
 
-fn edge_zone_extents(content: LayoutRect, policy: &DragPolicy) -> (f64, f64) {
-    let edge_w = (content.width * policy.edge_zone_ratio)
-        .clamp(policy.edge_zone_min_dp, policy.edge_zone_max_dp)
-        .min(content.width * 0.45);
-    let edge_h = (content.height * policy.edge_zone_ratio)
-        .clamp(policy.edge_zone_min_dp, policy.edge_zone_max_dp)
-        .min(content.height * 0.45);
-    (edge_w, edge_h)
-}
-
-fn candidate_zone_rect(
-    group: &GroupHitSnapshot,
-    candidate: &DockCandidate,
-    policy: &DragPolicy,
-) -> LayoutRect {
-    let content = group.content_rect;
-    let (edge_w, edge_h) = edge_zone_extents(content, policy);
-    match candidate {
-        DockCandidate::EdgeSplit {
-            edge: DockEdge::Left,
-            ..
-        } => LayoutRect::new(content.x, content.y, edge_w, content.height),
-        DockCandidate::EdgeSplit {
-            edge: DockEdge::Right,
-            ..
-        } => LayoutRect::new(content.right() - edge_w, content.y, edge_w, content.height),
-        DockCandidate::EdgeSplit {
-            edge: DockEdge::Top,
-            ..
-        } => LayoutRect::new(content.x, content.y, content.width, edge_h),
-        DockCandidate::EdgeSplit {
-            edge: DockEdge::Bottom,
-            ..
-        } => LayoutRect::new(content.x, content.bottom() - edge_h, content.width, edge_h),
-        DockCandidate::TabBarInsert { .. } => group.tab_bar_rect,
-        DockCandidate::CenterMerge { .. } => LayoutRect::new(
-            content.x + edge_w,
-            content.y + edge_h,
-            (content.width - edge_w * 2.0).max(0.0),
-            (content.height - edge_h * 2.0).max(0.0),
-        ),
-        _ => content,
-    }
-}
-
-fn hit_content_edge(
-    content: LayoutRect,
-    cursor: Point2D,
-    policy: &DragPolicy,
-) -> Option<(DockEdge, LayoutRect)> {
-    let (edge_w, edge_h) = edge_zone_extents(content, policy);
-
-    let d_left = cursor.x - content.x;
-    let d_right = content.right() - cursor.x;
-    let d_top = cursor.y - content.y;
-    let d_bottom = content.bottom() - cursor.y;
-
-    let mut best: Option<(f64, DockEdge, LayoutRect)> = None;
-    let candidates = [
-        (
-            d_left <= edge_w,
-            d_left,
-            DockEdge::Left,
-            LayoutRect::new(content.x, content.y, content.width * 0.5, content.height),
-        ),
-        (
-            d_right <= edge_w,
-            d_right,
-            DockEdge::Right,
-            LayoutRect::new(
-                content.x + content.width * 0.5,
-                content.y,
-                content.width * 0.5,
-                content.height,
-            ),
-        ),
-        (
-            d_top <= edge_h,
-            d_top,
-            DockEdge::Top,
-            LayoutRect::new(content.x, content.y, content.width, content.height * 0.5),
-        ),
-        (
-            d_bottom <= edge_h,
-            d_bottom,
-            DockEdge::Bottom,
-            LayoutRect::new(
-                content.x,
-                content.y + content.height * 0.5,
-                content.width,
-                content.height * 0.5,
-            ),
-        ),
-    ];
-
-    for (in_zone, dist, edge, rect) in candidates {
-        if in_zone && best.as_ref().is_none_or(|(b_dist, _, _)| dist < *b_dist) {
-            best = Some((dist, edge, rect));
+fn edge_split_indicator_rect(content: LayoutRect, edge: DockEdge) -> LayoutRect {
+    match edge {
+        DockEdge::Left => {
+            LayoutRect::new(content.x, content.y, content.width * 0.5, content.height)
         }
+        DockEdge::Right => LayoutRect::new(
+            content.x + content.width * 0.5,
+            content.y,
+            content.width * 0.5,
+            content.height,
+        ),
+        DockEdge::Top => LayoutRect::new(content.x, content.y, content.width, content.height * 0.5),
+        DockEdge::Bottom => LayoutRect::new(
+            content.x,
+            content.y + content.height * 0.5,
+            content.width,
+            content.height * 0.5,
+        ),
     }
-    best.map(|(_, edge, rect)| (edge, rect))
 }
 
 /// 标签撕出独立窗口时的默认相对源窗口缩放比例。
@@ -4388,20 +4277,20 @@ mod tests {
             )
             .expect("detach");
 
-        // 窗口 B 内容区 x in [900, 1700]，edge_w = 120，右边缘热区为 [1580, 1700]。
-        // 在 x = 1620 驻留 80ms 触发实时右分屏。
+        // 窗口 B 内容区 x in [900, 1700], y in [36, 600]（800x564，u_threshold = 12/564 ≈ 0.02128）。
+        // 在右侧象限 (1620, 318) 驻留 80ms 触发实时右分屏。
         let _ = session
             .update_with_context(
-                Point2D::new(1620.0, 300.0),
+                Point2D::new(1620.0, 318.0),
                 false,
                 false,
                 100,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("enter right edge");
+            .expect("enter right quadrant");
         let docked = session
             .update_with_context(
-                Point2D::new(1620.0, 300.0),
+                Point2D::new(1620.0, 318.0),
                 false,
                 false,
                 180,
@@ -4424,18 +4313,19 @@ mod tests {
             .root()
             .clone();
 
-        // 在右边缘内界 x = 1580 附近 ±10dp（< 12dp 退出滞回带）往返抖动 20 次：零振荡！
+        // 在 Right/Top 对角线（u_right == u_top，取 y = 177 => u_top = 0.25，对应 x = 1500）
+        // 附近往返跨斜边抖动（x = 1492 => u_right = 0.26, u_cur - u_min = 0.01 <= 0.02128）：零振荡！
         for round in 0..20u64 {
-            let x = if round % 2 == 0 { 1570.0 } else { 1588.0 };
+            let x = if round % 2 == 0 { 1492.0 } else { 1508.0 };
             let step = session
                 .update_with_context(
-                    Point2D::new(x, 300.0),
+                    Point2D::new(x, 177.0),
                     false,
                     false,
                     200 + round * 16,
                     OsTopmostWindowHint::AppWindow(WindowId::new(2)),
                 )
-                .expect("jitter inside 12dp hysteresis");
+                .expect("jitter inside 12dp diagonal hysteresis");
             assert!(step.live_dock_applied);
             assert!(matches!(
                 session.active_live_dock_target(),
@@ -4457,16 +4347,17 @@ mod tests {
             );
         }
 
-        // 越过 12dp 退出滞回带（x = 1560 < 1568）后正常解除右分屏并恢复窗口 B。
+        // 越过 12dp 斜边滞回带进入 Top 象限（x = 1460 => u_right = 0.30, u_top = 0.25, 差 0.05 > 0.02128）
+        // 后立即退出原右分屏并进入 Top 象限 80ms 防掠过等待，随后切换为上分屏。
         let exited = session
             .update_with_context(
-                Point2D::new(1560.0, 300.0),
+                Point2D::new(1460.0, 177.0),
                 false,
                 false,
                 600,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("exit 12dp hysteresis");
+            .expect("exit 12dp diagonal hysteresis");
         assert!(!exited.live_dock_applied);
         assert!(matches!(
             session
@@ -4475,6 +4366,45 @@ mod tests {
                 .workspace
                 .root(),
             LayoutNode::TabGroup(_)
+        ));
+        let top_docked = session
+            .update_with_context(
+                Point2D::new(1460.0, 177.0),
+                false,
+                false,
+                680,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("apply live top split");
+        assert!(top_docked.live_dock_applied);
+        assert!(matches!(
+            session.active_live_dock_target(),
+            Some(LiveDockIndicator {
+                candidate: DockCandidate::EdgeSplit {
+                    edge: DockEdge::Top,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        // 从 Top 分屏向上拖入窗口 B 标签栏 ±8dp 磁吸带（y = 42 <= 36 + 8）：
+        // 标签栏磁吸带严格优先于内容区斜边滞回，0ms 立即吸回标签栏！
+        let reattached = session
+            .update_with_context(
+                Point2D::new(1300.0, 42.0),
+                false,
+                false,
+                700,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("reattach tab bar overrides content hysteresis");
+        assert!(matches!(
+            reattached.phase,
+            Some(LiveTabDragPhase::AttachedInTabStrip {
+                window_id,
+                ..
+            }) if window_id == WindowId::new(2)
         ));
     }
 
@@ -4676,7 +4606,7 @@ mod tests {
             &orig_b_root
         );
 
-        // 3. 移入窗口 C 中心合入（80ms）。
+        // 3. 移入窗口 C 内容区中心（80ms）：内容区全域触发四向分屏而非中心合入。
         let _ = session
             .update_with_context(
                 Point2D::new(1950.0, 300.0),
@@ -4694,8 +4624,16 @@ mod tests {
                 380,
                 OsTopmostWindowHint::AppWindow(WindowId::new(3)),
             )
-            .expect("dock C center");
+            .expect("dock C center split");
         assert!(dock_c_center.live_dock_applied);
+        assert!(matches!(
+            session
+                .window(WindowId::new(3))
+                .expect("win C")
+                .workspace
+                .root(),
+            LayoutNode::Split(_)
+        ));
         assert_eq!(
             session
                 .window(WindowId::new(3))
@@ -5849,8 +5787,7 @@ mod tests {
     }
 
     #[test]
-    fn begin_whole_window_multi_tab_group_flattens_into_tab_bar_and_center_and_splits_as_independent_group()
-     {
+    fn begin_whole_window_multi_tab_group_flattens_into_tab_bar_and_splits_in_content_area() {
         let (mut win_src, src_slots) = make_window(
             1,
             false,
@@ -5921,7 +5858,7 @@ mod tests {
         );
         assert_eq!(dst_ws.undo_stack().undo_len(), 0);
 
-        // 2. 移入内容区中心（越过标签栏 12dp 滞回带并满 80ms）：按序展平追加到末尾。
+        // 2. 移入内容区中心（越过标签栏 12dp 滞回带并满 80ms）：内容区全域触发四向分屏，形成独立分屏组而非展平合入。
         let _ = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -5939,23 +5876,15 @@ mod tests {
                 180,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("center flatten");
+            .expect("center split");
         assert!(center_dock.live_dock_applied);
-        assert_eq!(
-            session
-                .window(WindowId::new(2))
-                .expect("dst")
-                .workspace
-                .root()
-                .collect_content_ids(),
-            vec![
-                ContentId::new(201),
-                ContentId::new(202),
-                ContentId::new(101),
-                ContentId::new(102),
-                ContentId::new(103),
-            ]
-        );
+        let dst_after_center = session
+            .window(WindowId::new(2))
+            .expect("dst")
+            .workspace
+            .root();
+        assert!(matches!(dst_after_center, LayoutNode::Split(_)));
+        assert_eq!(dst_after_center.collect_top_level_group_ids().len(), 2);
 
         // 3. 移入内容区右边缘（满 80ms）：形成独立分屏组，目标窗拆分为 Split。
         let _ = session
@@ -6022,7 +5951,7 @@ mod tests {
     }
 
     #[test]
-    fn begin_whole_window_split_subtree_preserves_split_on_edge_and_wraps_nested_on_tab_bar_and_center()
+    fn begin_whole_window_split_subtree_preserves_split_in_content_and_wraps_nested_on_tab_bar_or_alt()
      {
         let (mut win_src, _) = make_window(
             1,
@@ -6142,7 +6071,7 @@ mod tests {
                 .any(|s| matches!(s.kind, TabSlotKind::Nested(ref sub) if matches!(sub.as_ref(), LayoutNode::Split(_))))
         );
 
-        // 4. 拖入目标窗内容区中心（满 80ms）：含分屏整窗包装为嵌套工作台追加。
+        // 4. 拖入目标窗内容区中心（未按 Alt，满 80ms）：按四象限分屏保留完整分屏子树（3 个顶层组）。
         let _ = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6152,7 +6081,7 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("enter center");
-        let center_nested = session
+        let center_split = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
                 false,
@@ -6160,14 +6089,15 @@ mod tests {
                 330,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("center wrap nested");
-        assert!(center_nested.live_dock_applied);
+            .expect("center split subtree");
+        assert!(center_split.live_dock_applied);
         let dst_after_center = session
             .window(WindowId::new(2))
             .expect("dst")
             .workspace
             .root();
-        assert_eq!(dst_after_center.top_level_slot_count(), 3);
+        assert!(matches!(dst_after_center, LayoutNode::Split(_)));
+        assert_eq!(dst_after_center.collect_top_level_group_ids().len(), 3);
         for cid in [301, 302, 303, 401, 402] {
             assert!(
                 dst_after_center
@@ -6175,6 +6105,36 @@ mod tests {
                     .contains(&ContentId::new(cid))
             );
         }
+
+        // 4b. 在内容区中心按住 Alt（满 80ms）：含分屏整窗包装为嵌套工作台。
+        let _ = session
+            .update_with_context(
+                Point2D::new(1100.0, 320.0),
+                false,
+                true,
+                350,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("enter alt nest");
+        let alt_nested = session
+            .update_with_context(
+                Point2D::new(1100.0, 320.0),
+                false,
+                true,
+                430,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("alt wrap nested");
+        assert!(alt_nested.live_dock_applied);
+        assert!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst")
+                .workspace
+                .root()
+                .max_nesting_depth()
+                >= 1
+        );
 
         // 5. 取消回滚：全多窗拓扑与可见性 100% 原子复原，撤销栈零污染。
         let cancelled = session.cancel();

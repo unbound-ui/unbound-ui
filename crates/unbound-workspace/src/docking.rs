@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ContentId, NodeId, SlotId, WindowId};
-use crate::policy::{CloseActivationOrder, DragPolicy, WorkspacePolicy};
+use crate::policy::{CloseActivationOrder, WorkspacePolicy};
 use crate::tree::{
     LayoutNode, SplitDirection, SplitNode, TabGroupNode, TabSlot, TabSlotKind, normalize_tree,
 };
@@ -515,14 +515,7 @@ pub enum DockCandidate {
         /// 目标窗口根边缘。
         edge: DockEdge,
     },
-    /// 区域 3：合入目标窗格内容区中心（等价于并入目标标签组）。
-    CenterMerge {
-        /// 目标窗口标识。
-        window_id: WindowId,
-        /// 目标标签组标识。
-        target_group_id: NodeId,
-    },
-    /// 区域 4：单标签源组拖回自身四边或中心的自停靠保护空操作。
+    /// 区域 4：单标签源组拖回自身内容区的自停靠保护空操作。
     NoOp,
     /// 区域 5：落在所有窗口之外的自由空间，撕出为独立窗口。
     TearOut,
@@ -1155,12 +1148,6 @@ impl Workspace {
                     Ok(events)
                 }
             }
-            DockCandidate::CenterMerge {
-                target_group_id, ..
-            } => {
-                let events = self.dock_tab_within_window(source.slot_id, *target_group_id, None)?;
-                Ok(events)
-            }
             DockCandidate::EdgeSplit {
                 target_group_id,
                 edge,
@@ -1426,7 +1413,6 @@ impl DockSession {
                 if prev.candidate != raw_hit.candidate
                     && should_retain_with_hysteresis(
                         &self.snapshot,
-                        &self.baseline_workspace.policy().drag,
                         prev,
                         &raw_hit,
                         cursor,
@@ -1752,7 +1738,6 @@ fn build_candidate_stack(
             .any(|g| g.nesting_depth == 0 && g.group_id == source.source_group_id);
 
     let mut stack = Vec::new();
-    let policy = baseline.policy();
 
     // 当光标位于窗口极边（<= 20.0dp）、非标签条区域且源不受 RootEdge 免疫保护时：
     // 若当前无多层嵌套则直接命中 RootEdge；若存在多层嵌套则将 RootEdge 置于最外层供上浮切换。
@@ -1778,7 +1763,7 @@ fn build_candidate_stack(
     }
 
     for group in &matched_groups {
-        let candidate = classify_group_hit(group, source, cursor, modifiers, &policy.drag);
+        let candidate = classify_group_hit(group, source, cursor, modifiers);
         let validity = evaluate_candidate_validity(baseline, source, &candidate);
         let label = format_group_level_label(group);
         stack.push(EvaluatedDockCandidate {
@@ -1809,13 +1794,12 @@ fn build_candidate_stack(
     stack
 }
 
-/// 对单个命中窗格执行 5 区热区判定（标签条、四边分屏、中心合并、Alt 嵌套、单标签自停靠 NoOp）。
+/// 对单个命中窗格执行热区判定（标签条合入、内容区全域对角线四象限分屏、Alt 嵌套、单标签自停靠 NoOp）。
 fn classify_group_hit(
     group: &GroupHitSnapshot,
     source: &DragSource,
     cursor: Point2D,
     modifiers: DragModifiers,
-    drag_policy: &DragPolicy,
 ) -> DockCandidate {
     // 区域 1：标签条内。
     if group.tab_bar_rect.contains(cursor) {
@@ -1838,7 +1822,7 @@ fn classify_group_hit(
         };
     }
 
-    // 区域 4：单标签源组自停靠 No-Op 保护（拖回自身内容区四边或中心均返回 NoOp）。
+    // 区域 4：单标签源组自停靠 No-Op 保护（拖回自身内容区任意位置均返回 NoOp）。
     if group.window_id == source.source_window_id
         && group.group_id == source.source_group_id
         && source.source_group_slot_count <= 1
@@ -1846,16 +1830,7 @@ fn classify_group_hit(
         return DockCandidate::NoOp;
     }
 
-    // 区域 2：窗格内容区四边（外圈 ratio 钳制在 [min_dp, max_dp]）。
-    if let Some(edge) = detect_content_edge(group.content_rect, cursor, drag_policy) {
-        return DockCandidate::EdgeSplit {
-            window_id: group.window_id,
-            target_group_id: group.group_id,
-            edge,
-        };
-    }
-
-    // 区域 3：窗格内容区中心（按住 Alt 切为 Nest，否则为 CenterMerge）。
+    // 区域 2（按住 Alt）：窗格内容区按住 Alt 切为 Nest（锚点为当前激活槽位）。
     if modifiers.alt {
         if let Some(target_slot_id) = group.active_slot_id {
             if target_slot_id != source.slot_id {
@@ -1868,10 +1843,16 @@ fn classify_group_hit(
         }
     }
 
-    DockCandidate::CenterMerge {
-        window_id: group.window_id,
-        target_group_id: group.group_id,
+    // 区域 2：窗格内容区全域对角线四象限分屏。
+    if let Some(edge) = detect_content_quadrant_edge(group.content_rect, cursor) {
+        return DockCandidate::EdgeSplit {
+            window_id: group.window_id,
+            target_group_id: group.group_id,
+            edge,
+        };
     }
+
+    DockCandidate::NoOp
 }
 
 /// 根据光标横坐标计算标签条插入索引，并严格遵守固定标签分区边界。
@@ -1918,54 +1899,82 @@ fn detect_root_edge(window_bounds: LayoutRect, cursor: Point2D) -> Option<DockEd
         .map(|(edge, _)| edge)
 }
 
-/// 计算窗格内容区水平与垂直边缘热区厚度（按 `edge_zone_ratio` 计算并钳制在 `[min_dp, max_dp]`）。
-fn compute_edge_zone_thickness(content_rect: LayoutRect, drag_policy: &DragPolicy) -> (f64, f64) {
-    let edge_w = (content_rect.width * drag_policy.edge_zone_ratio)
-        .clamp(drag_policy.edge_zone_min_dp, drag_policy.edge_zone_max_dp)
-        .min(content_rect.width * 0.5);
-    let edge_h = (content_rect.height * drag_policy.edge_zone_ratio)
-        .clamp(drag_policy.edge_zone_min_dp, drag_policy.edge_zone_max_dp)
-        .min(content_rect.height * 0.5);
-    (edge_w, edge_h)
-}
-
-/// 检测光标是否落在窗格内容区四边热区内，若同时命中相邻两边则按归一化相对深度最浅者胜出。
-fn detect_content_edge(
+/// 计算光标到内容区四边的归一化距离（`u_left`, `u_right`, `u_top`, `u_bottom`）。
+///
+/// 当内容区宽高非正时返回 `None`。
+fn normalized_content_edge_distances(
     content_rect: LayoutRect,
     cursor: Point2D,
-    drag_policy: &DragPolicy,
-) -> Option<DockEdge> {
+) -> Option<[(DockEdge, f64); 4]> {
+    if content_rect.width <= 0.0 || content_rect.height <= 0.0 {
+        return None;
+    }
+    let u_left = (cursor.x - content_rect.x) / content_rect.width;
+    let u_right = (content_rect.right() - cursor.x) / content_rect.width;
+    let u_top = (cursor.y - content_rect.y) / content_rect.height;
+    let u_bottom = (content_rect.bottom() - cursor.y) / content_rect.height;
+    Some([
+        (DockEdge::Left, u_left),
+        (DockEdge::Right, u_right),
+        (DockEdge::Top, u_top),
+        (DockEdge::Bottom, u_bottom),
+    ])
+}
+
+/// 按对角线四象限归一化距离判定窗格内容区的四向分屏边缘。
+///
+/// 对 `content_rect` 内任意点计算四边归一化距离 `u_left/u_right/u_top/u_bottom`，
+/// 最小边胜出（几何上等价于两条对角线划分的 4 个等面积三角形象限）；
+/// 严格等距时按固定序 `Left < Right < Top < Bottom` 决胜。
+#[must_use]
+pub fn detect_content_quadrant_edge(content_rect: LayoutRect, cursor: Point2D) -> Option<DockEdge> {
     if !content_rect.contains(cursor) {
         return None;
     }
-    let (edge_w, edge_h) = compute_edge_zone_thickness(content_rect, drag_policy);
-    if edge_w <= 0.0 || edge_h <= 0.0 {
-        return None;
+    let distances = normalized_content_edge_distances(content_rect, cursor)?;
+    let mut best_edge = distances[0].0;
+    let mut best_u = distances[0].1;
+    for &(edge, u) in &distances[1..] {
+        if u < best_u {
+            best_u = u;
+            best_edge = edge;
+        }
     }
+    Some(best_edge)
+}
 
-    let dist_left = cursor.x - content_rect.x;
-    let dist_right = content_rect.right() - cursor.x;
-    let dist_top = cursor.y - content_rect.y;
-    let dist_bottom = content_rect.bottom() - cursor.y;
-
-    let candidates = [
-        (DockEdge::Left, dist_left, edge_w),
-        (DockEdge::Right, dist_right, edge_w),
-        (DockEdge::Top, dist_top, edge_h),
-        (DockEdge::Bottom, dist_bottom, edge_h),
-    ];
-
-    candidates
-        .into_iter()
-        .filter(|(_, dist, limit)| *dist >= 0.0 && *dist <= *limit)
-        .min_by(|a, b| {
-            let ratio_a = a.1 / a.2;
-            let ratio_b = b.1 / b.2;
-            ratio_a
-                .total_cmp(&ratio_b)
-                .then_with(|| a.1.total_cmp(&b.1))
-        })
-        .map(|(edge, _, _)| edge)
+/// 判断光标是否仍处于当前内容区四象限分屏边的斜边滞回包络内。
+///
+/// 当光标落在 `content_rect` 向外膨胀 `margin_dp` 的范围内，且当前边的归一化距离
+/// 与最近边归一化距离之差不超过 `margin_dp / min(w, h)` 时，保持原分屏边不振荡。
+#[must_use]
+pub fn is_within_content_quadrant_hysteresis(
+    content_rect: LayoutRect,
+    cursor: Point2D,
+    active_edge: DockEdge,
+    margin_dp: f64,
+) -> bool {
+    let margin = margin_dp.max(0.0);
+    if !content_rect.contains_expanded(cursor, margin) {
+        return false;
+    }
+    let Some(distances) = normalized_content_edge_distances(content_rect, cursor) else {
+        return false;
+    };
+    let min_extent = content_rect.width.min(content_rect.height);
+    if min_extent <= 0.0 {
+        return false;
+    }
+    let u_cur = distances
+        .iter()
+        .find(|(edge, _)| *edge == active_edge)
+        .map_or(f64::INFINITY, |(_, u)| *u);
+    let u_min = distances
+        .iter()
+        .map(|(_, u)| *u)
+        .fold(f64::INFINITY, f64::min);
+    let u_threshold = margin / min_extent;
+    (u_cur - u_min) <= u_threshold
 }
 
 /// 评估候选停靠语义的合法性（深度上限、防循环自嵌套、策略开关与 `RootEdge` 免疫）。
@@ -2021,10 +2030,7 @@ fn evaluate_candidate_validity(
             }
             check_target_group_depth(root, policy, source, *target_group_id, 0)
         }
-        DockCandidate::CenterMerge {
-            target_group_id, ..
-        }
-        | DockCandidate::EdgeSplit {
+        DockCandidate::EdgeSplit {
             target_group_id, ..
         } => {
             if is_target_inside_nested_body(root, source.slot_id, *target_group_id) {
@@ -2078,7 +2084,6 @@ fn check_target_group_depth(
 /// 判断新光标是否仍落在前次候选热区的膨胀滞回包络内，从而抑制边界抖动。
 fn should_retain_with_hysteresis(
     snapshot: &BaselineHitSnapshot,
-    drag_policy: &DragPolicy,
     prev: &EvaluatedDockCandidate,
     raw: &EvaluatedDockCandidate,
     cursor: Point2D,
@@ -2099,38 +2104,25 @@ fn should_retain_with_hysteresis(
             target_group_id,
             edge,
         } => {
+            // 仅在同窗格内容区四向分屏之间切换时应用斜边裕度滞回；
+            // 拖入标签栏（TabBarInsert）或窗口极边（RootEdge）时立即切换不被阻挡。
+            if !matches!(
+                raw.candidate,
+                DockCandidate::EdgeSplit {
+                    window_id: raw_wid,
+                    target_group_id: raw_gid,
+                    ..
+                } if raw_wid == *window_id && raw_gid == *target_group_id
+            ) {
+                return false;
+            }
             let Some(group) = snapshot.find_group(*window_id, *target_group_id) else {
                 return false;
             };
             if !group.content_rect.contains(cursor) {
                 return false;
             }
-            let (edge_w, edge_h) = compute_edge_zone_thickness(group.content_rect, drag_policy);
-            let dist = distance_to_rect_edge(group.content_rect, cursor, *edge);
-            let limit = match edge {
-                DockEdge::Left | DockEdge::Right => edge_w,
-                DockEdge::Top | DockEdge::Bottom => edge_h,
-            };
-            dist >= 0.0 && dist <= limit + margin_dp
-        }
-        DockCandidate::CenterMerge {
-            window_id,
-            target_group_id,
-        } => {
-            let Some(group) = snapshot.find_group(*window_id, *target_group_id) else {
-                return false;
-            };
-            if !group.content_rect.contains(cursor) {
-                return false;
-            }
-            let (edge_w, edge_h) = compute_edge_zone_thickness(group.content_rect, drag_policy);
-            let inner = LayoutRect::new(
-                group.content_rect.x + edge_w,
-                group.content_rect.y + edge_h,
-                (group.content_rect.width - edge_w * 2.0).max(0.0),
-                (group.content_rect.height - edge_h * 2.0).max(0.0),
-            );
-            inner.contains_expanded(cursor, margin_dp)
+            is_within_content_quadrant_hysteresis(group.content_rect, cursor, *edge, margin_dp)
         }
         DockCandidate::RootEdge { window_id, edge } => {
             let Some(win) = snapshot.window(*window_id) else {
@@ -2646,10 +2638,11 @@ mod tests {
             }
         );
 
-        // 区域 2b：宽窗格边缘钳制上限 120.0dp（x = 115.0 命中 EdgeSplit，x = 135.0 落入 CenterMerge）。
-        let edge_max = session.update_pointer(Point2D::new(115.0, 300.0), DragModifiers::default());
+        // 区域 2b：宽窗格内容区全域按对角线四象限分屏（中心偏左仍为 Left，正中心按 Left < Right < Top < Bottom 决胜为 Left）。
+        let edge_left =
+            session.update_pointer(Point2D::new(115.0, 300.0), DragModifiers::default());
         assert_eq!(
-            edge_max.hit.candidate,
+            edge_left.hit.candidate,
             DockCandidate::EdgeSplit {
                 window_id: WindowId(1),
                 target_group_id: g0,
@@ -2657,12 +2650,23 @@ mod tests {
             }
         );
         let center_hit =
-            session.update_pointer(Point2D::new(135.0, 300.0), DragModifiers::default());
+            session.update_pointer(Point2D::new(500.0, 318.0), DragModifiers::default());
         assert_eq!(
             center_hit.hit.candidate,
-            DockCandidate::CenterMerge {
+            DockCandidate::EdgeSplit {
                 window_id: WindowId(1),
                 target_group_id: g0,
+                edge: DockEdge::Left,
+            }
+        );
+        let right_quad =
+            session.update_pointer(Point2D::new(850.0, 318.0), DragModifiers::default());
+        assert_eq!(
+            right_quad.hit.candidate,
+            DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Right,
             }
         );
 
@@ -2690,7 +2694,7 @@ mod tests {
         let tear_out = session.update_pointer(Point2D::new(-10.0, 300.0), DragModifiers::default());
         assert_eq!(tear_out.hit.candidate, DockCandidate::TearOut);
 
-        // 2. 窄窗格（160x300）：0.25*160=40 -> 钳制到下限 48.0dp。
+        // 2. 窄窗格（160x300，内容区 y in [36, 300]）：四象限分屏同样全域生效，无中心合入。
         let narrow_bounds = LayoutRect::new(0.0, 0.0, 160.0, 300.0);
         let mut narrow_session = DockSession::from_workspace(
             &ws,
@@ -2699,23 +2703,34 @@ mod tests {
             slots[2],
         )
         .expect("narrow session");
-        let narrow_edge =
-            narrow_session.update_pointer(Point2D::new(45.0, 150.0), DragModifiers::default());
+        let narrow_left =
+            narrow_session.update_pointer(Point2D::new(45.0, 168.0), DragModifiers::default());
         assert_eq!(
-            narrow_edge.hit.candidate,
+            narrow_left.hit.candidate,
             DockCandidate::EdgeSplit {
                 window_id: WindowId(1),
                 target_group_id: g0,
                 edge: DockEdge::Left,
             }
         );
-        let narrow_center =
-            narrow_session.update_pointer(Point2D::new(80.0, 150.0), DragModifiers::default());
+        let narrow_top =
+            narrow_session.update_pointer(Point2D::new(80.0, 80.0), DragModifiers::default());
         assert_eq!(
-            narrow_center.hit.candidate,
-            DockCandidate::CenterMerge {
+            narrow_top.hit.candidate,
+            DockCandidate::EdgeSplit {
                 window_id: WindowId(1),
                 target_group_id: g0,
+                edge: DockEdge::Top,
+            }
+        );
+        let narrow_bottom =
+            narrow_session.update_pointer(Point2D::new(80.0, 260.0), DragModifiers::default());
+        assert_eq!(
+            narrow_bottom.hit.candidate,
+            DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Bottom,
             }
         );
     }
@@ -2744,15 +2759,15 @@ mod tests {
     #[test]
     fn hysteresis_margin_prevents_boundary_oscillation() {
         let (ws, g0, slots) = make_workspace_with_tabs(&[1, 2]);
-        // 内容区宽 400dp -> edge_w = 100.0dp，默认滞回边距 7.0dp。
-        let bounds = LayoutRect::new(0.0, 0.0, 400.0, 400.0);
+        // 内容区为 x in [0, 400], y in [36, 436]（400x400 正方形），默认滞回边距 7.0dp（u_threshold = 7/400 = 0.0175）。
+        let bounds = LayoutRect::new(0.0, 0.0, 400.0, 436.0);
         let mut session =
             DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), slots[1])
                 .expect("session");
         assert!((session.hysteresis_margin_dp() - DEFAULT_HYSTERESIS_MARGIN_DP).abs() < 1e-6);
 
-        // 先落入左侧 EdgeSplit（x = 95.0 <= 100.0）。
-        let u1 = session.update_pointer(Point2D::new(95.0, 200.0), DragModifiers::default());
+        // 先落入左侧象限（u_left = 96/400 = 0.24 < u_top = 100/400 = 0.25）。
+        let u1 = session.update_pointer(Point2D::new(96.0, 136.0), DragModifiers::default());
         assert_eq!(
             u1.hit.candidate,
             DockCandidate::EdgeSplit {
@@ -2763,23 +2778,92 @@ mod tests {
         );
         assert_eq!(session.simulation_count(), 1);
 
-        // 在边界外抖动 4.0dp（x = 104.0 <= 100.0 + 7.0）：滞回保持 EdgeSplit，不重复调用 simulate_drop。
-        let u2 = session.update_pointer(Point2D::new(104.0, 200.0), DragModifiers::default());
+        // 越过 Left/Top 对角线 4.0dp（u_left = 104/400 = 0.26, u_top = 0.25, 差 0.01 <= 0.0175）：
+        // 斜边滞回保持 Left，不重复调用 simulate_drop。
+        let u2 = session.update_pointer(Point2D::new(104.0, 136.0), DragModifiers::default());
         assert_eq!(u2.hit.candidate, u1.hit.candidate);
         assert!(!u2.candidate_changed);
         assert_eq!(session.simulation_count(), 1);
 
-        // 继续移动越过滞回带（x = 110.0 > 107.0）：切换为 CenterMerge 并触发一次新的预测。
-        let u3 = session.update_pointer(Point2D::new(110.0, 200.0), DragModifiers::default());
+        // 继续移动越过斜边滞回带（u_left = 112/400 = 0.28, u_top = 0.25, 差 0.03 > 0.0175）：
+        // 切换为 Top 并触发一次新的预测。
+        let u3 = session.update_pointer(Point2D::new(112.0, 136.0), DragModifiers::default());
         assert_eq!(
             u3.hit.candidate,
-            DockCandidate::CenterMerge {
+            DockCandidate::EdgeSplit {
                 window_id: WindowId(1),
                 target_group_id: g0,
+                edge: DockEdge::Top,
             }
         );
         assert!(u3.candidate_changed);
         assert_eq!(session.simulation_count(), 2);
+
+        // 从 Top 拖入标签栏时立即切换为 TabBarInsert，不被内容区斜边滞回阻挡。
+        let u4 = session.update_pointer(Point2D::new(112.0, 20.0), DragModifiers::default());
+        assert!(matches!(
+            u4.hit.candidate,
+            DockCandidate::TabBarInsert {
+                window_id: WindowId(1),
+                target_group_id,
+                ..
+            } if target_group_id == g0
+        ));
+    }
+
+    #[test]
+    fn content_quadrant_edge_covers_all_four_quadrants_and_tie_breaks_deterministically() {
+        let rect = LayoutRect::new(100.0, 50.0, 800.0, 400.0);
+
+        // 宽屏四象限正常归属。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(200.0, 250.0)),
+            Some(DockEdge::Left)
+        );
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(800.0, 250.0)),
+            Some(DockEdge::Right)
+        );
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(500.0, 100.0)),
+            Some(DockEdge::Top)
+        );
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(500.0, 400.0)),
+            Some(DockEdge::Bottom)
+        );
+
+        // 严格等距 tie-break：Left < Right < Top < Bottom。
+        // 正中心：四边均为 0.5 -> Left。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(500.0, 250.0)),
+            Some(DockEdge::Left)
+        );
+        // 左上对角线（u_left = u_top = 0.25）-> Left。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(300.0, 150.0)),
+            Some(DockEdge::Left)
+        );
+        // 右上对角线（u_right = u_top = 0.25）-> Right。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(700.0, 150.0)),
+            Some(DockEdge::Right)
+        );
+        // 左下对角线（u_left = u_bottom = 0.25）-> Left。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(300.0, 350.0)),
+            Some(DockEdge::Left)
+        );
+        // 右下对角线（u_right = u_bottom = 0.25）-> Right。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(700.0, 350.0)),
+            Some(DockEdge::Right)
+        );
+        // 内容区外部返回 None。
+        assert_eq!(
+            detect_content_quadrant_edge(rect, Point2D::new(99.0, 250.0)),
+            None
+        );
     }
 
     #[test]
@@ -2828,7 +2912,7 @@ mod tests {
         assert_eq!(u0.breadcrumb.active_index, 0);
         assert!(matches!(
             u0.hit.candidate,
-            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g2
+            DockCandidate::EdgeSplit { target_group_id, .. } if target_group_id == g2
         ));
 
         // WheelUp 上浮到 g1（level 1）。
@@ -2837,7 +2921,7 @@ mod tests {
         assert_eq!(u1.breadcrumb.active_index, 1);
         assert!(matches!(
             u1.hit.candidate,
-            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g1
+            DockCandidate::EdgeSplit { target_group_id, .. } if target_group_id == g1
         ));
 
         // ArrowUp / ArrowLeft 上浮到最外层 g0（level 2）。
@@ -2846,7 +2930,7 @@ mod tests {
         assert_eq!(u2.breadcrumb.active_index, 2);
         assert!(matches!(
             u2.hit.candidate,
-            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g0
+            DockCandidate::EdgeSplit { target_group_id, .. } if target_group_id == g0
         ));
 
         // ArrowDown 下钻回 g1（level 1），ArrowRight 再下钻回 g2（level 0），ArrowLeft 再上浮回 g1。
@@ -2881,7 +2965,7 @@ mod tests {
         assert_eq!(reset.breadcrumb.active_index, 0);
         assert!(matches!(
             reset.hit.candidate,
-            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g2
+            DockCandidate::EdgeSplit { target_group_id, .. } if target_group_id == g2
         ));
     }
 

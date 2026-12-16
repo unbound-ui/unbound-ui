@@ -1511,9 +1511,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     DockCandidate::RootEdge { edge, .. } => {
                         (workspace_edge_name(edge, true).to_owned(), None)
                     }
-                    DockCandidate::CenterMerge {
-                        target_group_id, ..
-                    } => ("center".to_owned(), Some(target_group_id.raw())),
                     DockCandidate::NoOp => ("noOp".to_owned(), None),
                     DockCandidate::TearOut => ("tearOut".to_owned(), None),
                     DockCandidate::UpgradeToWindowMove { .. } => {
