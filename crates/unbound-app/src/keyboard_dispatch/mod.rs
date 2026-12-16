@@ -755,6 +755,16 @@ impl<A: Application> AppRuntime<A> {
         if let Some(exploded_flags) = self.handle_exploded_escape(key, pressed) {
             return (exploded_flags, true);
         }
+        if pressed
+            && key == AppKey::Escape
+            && (self.external_drag_hover_active
+                || self.managed_external_drag_hud.is_some()
+                || self.pending_path_picker_drop.is_some())
+        {
+            flags = flags.merge(self.cancel_external_drag_session());
+            self.mark(flags);
+            return (flags, true);
+        }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
             self.exit_auto_scroll();
             return (DirtyFlags::PAINT, true);

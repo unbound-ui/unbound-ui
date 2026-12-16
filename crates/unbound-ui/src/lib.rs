@@ -127,14 +127,14 @@ pub use unbound_app::{
     LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MAX_ANIMATED_ITEMS,
     MAX_STAGGER_SECS, MotionCategory, MotionPolicy, OFFSCREEN_SLIDE_DISTANCE_DP,
     OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
-    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetsHandle,
-    PathPickerOverlayLayer, ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec,
-    ResourceRegistry, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIconMotion,
-    SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
-    TabNavigationMode, TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
-    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
-    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
-    strip_framework_args,
+    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetSnapshot,
+    PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
+    ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
+    RovingPolicy, ScopeId, SemanticIconMotion, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+    StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode, TextOverflow, Toggled,
+    WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
+    evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
+    path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -170,11 +170,12 @@ pub use unbound_theme::{
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
-    PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP,
-    PathPickerDesc, PathPickerDropRejection, PathPickerDropVisualState, PathPickerDropZoneDesc,
-    PathPickerLabels, PathPickerMode, PathValidationError, PathValidationStatus,
-    append_subdir_if_missing, emit_path_picker_drop_zone, evaluate_path_status,
-    format_extension_list, normalize_accept_extensions, normalize_path_input,
+    PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
+    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerDropRejection,
+    PathPickerDropVisualState, PathPickerDropZoneDesc, PathPickerLabels, PathPickerMode,
+    PathPickerStandbyOutlineDesc, PathValidationError, PathValidationStatus,
+    append_subdir_if_missing, emit_path_picker_drop_zone, emit_path_picker_standby_outline,
+    evaluate_path_status, format_extension_list, normalize_accept_extensions, normalize_path_input,
     path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
 };
 pub use unbound_widgets::title_bar::{

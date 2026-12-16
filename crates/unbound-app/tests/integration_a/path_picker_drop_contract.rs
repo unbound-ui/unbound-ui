@@ -194,7 +194,7 @@ fn path_picker_two_stage_morph_zero_height_shift_and_disabled_readonly_guard() {
         Some(KEY_DIR_PICKER)
     );
 
-    // 阶段 1：窗口级 DragEnter（光标在所有 PathPicker 外部），可见可编辑 PathPicker 全部变形为待命虚线区。
+    // 阶段 1：窗口级 DragEnter（光标在所有 PathPicker 外部），可见可编辑 PathPicker 保持输入框可见并叠加浅主色虚线外框提示。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((10.0, 580.0)),
@@ -206,17 +206,28 @@ fn path_picker_two_stage_morph_zero_height_shift_and_disabled_readonly_guard() {
     let _ = rt.step_logic_frame(0.016);
 
     assert!(
-        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
             .is_some(),
-        "editable PathPicker must morph into drop zone on window DragEnter"
+        "editable PathPicker must show gentle standby dashed outline on window DragEnter"
     );
     assert!(
         rt.widget_rect(PathPickerDesc::input_key(KEY_DIR_PICKER))
-            .is_none(),
-        "input must be hidden while morphed"
+            .is_some(),
+        "input must remain visible during Stage 1 standby hint"
     );
-    // 禁用/只读/drop_enabled=false 绝不变形。
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+            .is_none(),
+        "drop zone morph must wait until cursor hovers the PathPicker rect"
+    );
+    assert!(!rt.last_inbound_drag_consumed_by_widget());
+    // 禁用/只读/drop_enabled=false 绝不显示提示框也不变形。
     for locked_key in [KEY_DISABLED_PICKER, KEY_READONLY_PICKER, KEY_NO_DROP_PICKER] {
+        assert!(
+            rt.widget_rect(PathPickerDesc::drop_hint_key(locked_key))
+                .is_none(),
+            "locked PathPicker {locked_key} must not show standby hint"
+        );
         assert!(
             rt.widget_rect(PathPickerDesc::drop_zone_key(locked_key))
                 .is_none(),
@@ -233,31 +244,67 @@ fn path_picker_two_stage_morph_zero_height_shift_and_disabled_readonly_guard() {
         file_rect_normal
     );
 
-    // 阶段 2a：光标悬停进入目录选择器（匹配目录 -> HoverAccept）。
+    // 阶段 2a：光标悬停进入 32px 单行目录选择器（匹配目录 -> HoverAccept 原位 DropZone 变形，隐藏输入框）。
     let dir_center = dir_rect_normal.center();
-    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+    let (_, consumed) = rt.notify_inbound_drag_event_with_consumption(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((dir_center.x, dir_center.y)),
         negotiated_effect: DropEffect::Copy,
         payload: PlatformDragPayload::from_files(vec![folder.clone()]),
         ..InboundDragEvent::default()
     });
+    assert!(
+        consumed,
+        "hovering active PathPicker must set consumed_by_widget"
+    );
+    let snap = rt.path_picker_drop_target_snapshot();
+    assert_eq!(snap.hovered_target_root, Some(KEY_DIR_PICKER));
+    assert_eq!(
+        snap.hovered_drop_effect,
+        Some(unbound_workspace::DropEffect::Copy)
+    );
+    assert!(snap.hovered_rejection.is_none());
+    assert!(snap.consumed_by_widget);
     let _ = rt.step_logic_frame(0.016);
+    let dir_dz_rect = rt
+        .widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+        .expect("hovered PathPicker must morph into in-place DropZone");
+    assert_eq!(dir_dz_rect.height(), 32.0);
+    assert!(
+        rt.widget_rect(PathPickerDesc::input_key(KEY_DIR_PICKER))
+            .is_none(),
+        "input must be hidden during Stage 2 DropZone morph"
+    );
     assert_eq!(
         rt.widget_rect(KEY_DIR_PICKER).expect("dir hover rect"),
         dir_rect_normal
     );
 
-    // 阶段 2b：光标悬停进入文件选择器（拖入目录 -> HoverReject），高度仍严格 52px 零跳动。
+    // 阶段 2b：光标悬停进入 52px 双行文件选择器（拖入目录 -> HoverReject），外盒与 DropZone 均严格保持 52px 零跳动。
     let file_center = file_rect_normal.center();
-    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+    let (_, consumed_reject) = rt.notify_inbound_drag_event_with_consumption(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((file_center.x, file_center.y)),
         negotiated_effect: DropEffect::Copy,
         payload: PlatformDragPayload::from_files(vec![folder]),
         ..InboundDragEvent::default()
     });
+    assert!(consumed_reject);
+    let reject_snap = rt.path_picker_drop_target_snapshot();
+    assert_eq!(reject_snap.hovered_target_root, Some(KEY_FILE_PICKER));
+    assert_eq!(
+        reject_snap.hovered_drop_effect,
+        Some(unbound_workspace::DropEffect::None)
+    );
+    assert_eq!(
+        reject_snap.hovered_rejection,
+        Some(PathPickerDropRejection::RequiresFile)
+    );
     let _ = rt.step_logic_frame(0.016);
+    let file_dz_rect = rt
+        .widget_rect(PathPickerDesc::drop_zone_key(KEY_FILE_PICKER))
+        .expect("52px PathPicker must morph into two-line DropZone");
+    assert_eq!(file_dz_rect.height(), 52.0);
     assert_eq!(
         rt.widget_rect(KEY_FILE_PICKER).expect("file reject rect"),
         file_rect_normal
@@ -577,4 +624,163 @@ fn modal_overlay_blocks_underlying_flow_path_pickers_from_hit_testing() {
             .map(|t| t.root_key),
         Some(KEY_MODAL_PICKER)
     );
+}
+
+#[test]
+fn escape_and_window_focus_loss_immediately_reset_drop_zone_and_snapshot() {
+    let tmp = TestTempDir::new("escape_and_blur");
+    let folder = tmp.path().join("ResetFolder");
+    std::fs::create_dir(&folder).expect("create folder");
+
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+    let dir_center = rt.widget_rect(KEY_DIR_PICKER).unwrap().center();
+
+    // 1. 悬停进入 DropZone 形态后按下 Esc，立即复位为普通输入框并清理快照。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((dir_center.x, dir_center.y)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder.clone()]),
+        ..InboundDragEvent::default()
+    });
+    wait_probe_done(&rt);
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+            .is_some()
+    );
+
+    let (_, esc_consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(esc_consumed, "Esc must cancel active external drag session");
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+            .is_none()
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::input_key(KEY_DIR_PICKER))
+            .is_some()
+    );
+    assert!(!rt.last_inbound_drag_consumed_by_widget());
+    assert_eq!(
+        rt.path_picker_drop_target_snapshot().hovered_target_root,
+        None
+    );
+
+    // 2. 再次悬停进入 DropZone 形态后触发窗口失焦，立即复位为普通输入框。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((dir_center.x, dir_center.y)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder]),
+        ..InboundDragEvent::default()
+    });
+    wait_probe_done(&rt);
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+            .is_some()
+    );
+
+    let _ = rt.set_window_focused(false);
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_DIR_PICKER))
+            .is_none()
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::input_key(KEY_DIR_PICKER))
+            .is_some()
+    );
+    assert!(!rt.last_inbound_drag_consumed_by_widget());
+}
+
+#[test]
+fn scrolled_out_path_picker_is_culled_by_clipped_rect_and_not_hit() {
+    const KEY_SCROLL: u64 = 9001;
+    const KEY_OFFSCREEN_PICKER: u64 = 9002;
+
+    #[derive(Default)]
+    struct ScrollDropApp;
+
+    impl Application for ScrollDropApp {
+        type State = String;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            "/initial".to_owned()
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let root = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(400.0))
+                .height(Dim::px(120.0));
+            view.container(9000, root, |col| {
+                col.scroll_view(KEY_SCROLL, true, |scroll| {
+                    // 顶部占位把 PathPicker 推到滚动视口之外（y = 300..332 > 100）。
+                    let spacer = RawNodeDesc::container()
+                        .width(Dim::px(360.0))
+                        .height(Dim::px(300.0));
+                    scroll.container(9003, spacer, |_| {});
+                    scroll.path_picker(
+                        KEY_OFFSCREEN_PICKER,
+                        PathPickerDesc::directory(state.clone()),
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ScrollDropApp, Vec2::new(600.0, 500.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    assert!(
+        rt.path_picker_drop_targets()
+            .iter()
+            .all(|t| t.root_key != KEY_OFFSCREEN_PICKER),
+        "PathPicker clipped outside ScrollableArea viewport must not be collected as drop target"
+    );
+    assert!(
+        rt.hit_test_path_picker_drop_target(Vec2::new(100.0, 316.0))
+            .is_none()
+    );
+}
+
+#[test]
+fn runtime_locale_auto_injects_five_language_path_picker_drop_labels() {
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let mut seen_release_labels = std::collections::HashSet::new();
+    for locale in [
+        Locale::EnUs,
+        Locale::ZhCn,
+        Locale::ZhTw,
+        Locale::JaJp,
+        Locale::KoKr,
+    ] {
+        rt.set_locale(locale.tag());
+        let _ = rt.step_logic_frame(0.016);
+        let dir_target = rt
+            .path_picker_drop_targets()
+            .iter()
+            .find(|t| t.root_key == KEY_DIR_PICKER)
+            .expect("dir target present");
+        let expected = unbound_app::path_picker_labels(locale);
+        assert_eq!(dir_target.labels, expected);
+        assert!(!dir_target.labels.drop_standby_directory.is_empty());
+        assert!(!dir_target.labels.drop_release_directory.is_empty());
+        assert!(!dir_target.labels.drop_reject_multiple_directory.is_empty());
+        seen_release_labels.insert(dir_target.labels.drop_release_directory.clone());
+    }
+    assert_eq!(seen_release_labels.len(), 5);
 }

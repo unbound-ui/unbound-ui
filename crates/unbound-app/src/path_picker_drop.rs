@@ -41,13 +41,25 @@ pub enum PathPickerOverlayLayer {
 }
 
 impl PathPickerOverlayLayer {
-    /// 返回用于重叠命中排序的层级优先级（`Modal > Overlay > Flow`）。
+    /// 返回用于重叠命中排序的 Z 序层级优先级（`Modal > Popup > WindowOverlay > Flow`）。
     #[must_use]
     pub const fn layer_priority(self) -> u8 {
         match self {
             Self::Flow => 0,
-            Self::Overlay { .. } => 1,
-            Self::Modal { .. } => 2,
+            Self::Overlay {
+                kind: OverlayKind::WindowOverlay | OverlayKind::FloatingChrome,
+                ..
+            } => 1,
+            Self::Overlay {
+                kind:
+                    OverlayKind::Popover | OverlayKind::Menu | OverlayKind::Tooltip | OverlayKind::Toast,
+                ..
+            } => 2,
+            Self::Overlay {
+                kind: OverlayKind::Modal,
+                ..
+            }
+            | Self::Modal { .. } => 3,
         }
     }
 }
@@ -200,10 +212,52 @@ pub fn hit_test_path_picker_targets(
         .map(|(_, target)| target)
 }
 
-/// 跨线程非阻塞只读句柄：供宿主 Win32 同步协商与模态隔离零阻塞查询最新一帧 `PathPicker` 命中表。
+/// 供宿主 OS `IDropTarget` 同步返回准确 `*pdwEffect` 与查询消费状态的只读 `PathPicker` 拖放快照。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PathPickerDropTargetSnapshot {
+    /// 当前帧可见、非禁用、非只读且经 `widget_clipped_rect` 裁剪后的全部候选目标。
+    pub targets: Vec<PathPickerDropTargetInfo>,
+    /// 当前光标命中的最顶层 `PathPicker` 根键（若有）。
+    pub hovered_target_root: Option<u64>,
+    /// 当前悬停命中目标对应的建议 OS 拖放效果（未命中时为 `None`）。
+    pub hovered_drop_effect: Option<DropEffect>,
+    /// 当前悬停命中目标的拒绝原因（未命中或合法时为 `None`）。
+    pub hovered_rejection: Option<PathPickerDropRejection>,
+    /// 最近一次 `InboundDragEvent` 是否已被框架级 `PathPicker` 命中消费。
+    pub consumed_by_widget: bool,
+}
+
+impl PathPickerDropTargetSnapshot {
+    /// 按 `Modal > Popup > WindowOverlay > Flow` Z 序命中测试覆盖 `pos` 的最顶层目标。
+    #[must_use]
+    pub fn hit_test(&self, pos: Vec2) -> Option<&PathPickerDropTargetInfo> {
+        hit_test_path_picker_targets(&self.targets, pos)
+    }
+
+    /// 对覆盖 `pos` 的最顶层 `PathPicker` 执行零 I/O 载荷校验（未命中时返回 `None`）。
+    #[must_use]
+    pub fn evaluate_at(
+        &self,
+        pos: Vec2,
+        payload: &PlatformDragPayload,
+        probe_snapshot: Option<&ExternalDragProbeSnapshot>,
+        elevated_mode: bool,
+    ) -> Option<PathPickerDropEvaluation> {
+        let target = self.hit_test(pos)?;
+        Some(evaluate_path_picker_drop(
+            target.mode,
+            &target.accept_extensions,
+            payload,
+            probe_snapshot,
+            elevated_mode,
+        ))
+    }
+}
+
+/// 跨线程非阻塞只读句柄：供宿主 Win32 同步协商与模态隔离零阻塞查询最新一帧 `PathPicker` 命中表与快照。
 #[derive(Clone, Debug, Default)]
 pub struct PathPickerDropTargetsHandle {
-    inner: Arc<Mutex<Vec<PathPickerDropTargetInfo>>>,
+    inner: Arc<Mutex<PathPickerDropTargetSnapshot>>,
 }
 
 impl PathPickerDropTargetsHandle {
@@ -213,24 +267,64 @@ impl PathPickerDropTargetsHandle {
         Self::default()
     }
 
+    /// 非阻塞读取最新只读 [`PathPickerDropTargetSnapshot`]（锁竞争时返回 `None`，绝不阻塞）。
+    #[must_use]
+    pub fn try_snapshot(&self) -> Option<PathPickerDropTargetSnapshot> {
+        self.inner.try_lock().ok().map(|guard| guard.clone())
+    }
+
     /// 非阻塞读取最新一帧 `PathPicker` 命中表快照（锁竞争时返回 `None`，绝不阻塞）。
     #[must_use]
     pub fn try_targets(&self) -> Option<Vec<PathPickerDropTargetInfo>> {
-        self.inner.try_lock().ok().map(|guard| guard.clone())
+        self.inner
+            .try_lock()
+            .ok()
+            .map(|guard| guard.targets.clone())
     }
 
     /// 非阻塞命中查询：返回覆盖 `pos` 且未被模态阻断的最顶层 `PathPicker` 目标。
     #[must_use]
     pub fn try_hit_test(&self, pos: Vec2) -> Option<PathPickerDropTargetInfo> {
         let guard = self.inner.try_lock().ok()?;
-        hit_test_path_picker_targets(&guard, pos).cloned()
+        hit_test_path_picker_targets(&guard.targets, pos).cloned()
     }
 
-    /// 由 `AppRuntime` 在每帧布局求解完成后刷新快照（主线程统一使用非阻塞 `try_lock`）。
+    /// 由 `AppRuntime` 在每帧布局求解完成后刷新目标列表（主线程统一使用非阻塞 `try_lock`）。
     pub(crate) fn update(&self, targets: Vec<PathPickerDropTargetInfo>) {
         if let Ok(mut guard) = self.inner.try_lock() {
-            *guard = targets;
+            guard.targets = targets;
+            if let Some(root) = guard.hovered_target_root
+                && !guard
+                    .targets
+                    .iter()
+                    .any(|t| t.root_key == root && !t.blocked_by_modal)
+            {
+                guard.hovered_target_root = None;
+                guard.hovered_drop_effect = None;
+                guard.hovered_rejection = None;
+            }
         }
+    }
+
+    /// 更新最近一次外部拖拽事件命中的悬停目标、拖放效果与消费标志。
+    pub(crate) fn update_hover_state(
+        &self,
+        hovered_target_root: Option<u64>,
+        hovered_drop_effect: Option<DropEffect>,
+        hovered_rejection: Option<PathPickerDropRejection>,
+        consumed_by_widget: bool,
+    ) {
+        if let Ok(mut guard) = self.inner.try_lock() {
+            guard.hovered_target_root = hovered_target_root;
+            guard.hovered_drop_effect = hovered_drop_effect;
+            guard.hovered_rejection = hovered_rejection;
+            guard.consumed_by_widget = consumed_by_widget;
+        }
+    }
+
+    /// 清空悬停态与消费标志（用于 `DragLeave`、`Esc`、失焦复位）。
+    pub(crate) fn clear_hover_state(&self) {
+        self.update_hover_state(None, None, None, false);
     }
 }
 
@@ -447,8 +541,71 @@ mod tests {
             blocked_by_modal: false,
             labels: PathPickerLabels::default(),
         };
-        let targets = [flow, modal];
+        let window_overlay = PathPickerDropTargetInfo {
+            root_key: 3,
+            input_key: 33,
+            rect,
+            z: 20_000,
+            mode: PathPickerMode::Directory,
+            accept_extensions: Vec::new(),
+            overlay_layer: PathPickerOverlayLayer::Overlay {
+                overlay_key: 70,
+                kind: OverlayKind::WindowOverlay,
+            },
+            blocked_by_modal: false,
+            labels: PathPickerLabels::default(),
+        };
+        let popup = PathPickerDropTargetInfo {
+            root_key: 4,
+            input_key: 44,
+            rect,
+            z: 30_000,
+            mode: PathPickerMode::File,
+            accept_extensions: Vec::new(),
+            overlay_layer: PathPickerOverlayLayer::Overlay {
+                overlay_key: 80,
+                kind: OverlayKind::Popover,
+            },
+            blocked_by_modal: false,
+            labels: PathPickerLabels::default(),
+        };
+        // 严格验证 Modal > Popup > WindowOverlay > Flow 四层 Z 序。
+        let mut flow_unblocked = flow.clone();
+        flow_unblocked.blocked_by_modal = false;
+        assert_eq!(
+            hit_test_path_picker_targets(
+                &[flow_unblocked.clone(), window_overlay.clone()],
+                Vec2::new(50.0, 16.0)
+            )
+            .map(|t| t.root_key),
+            Some(3)
+        );
+        assert_eq!(
+            hit_test_path_picker_targets(
+                &[flow_unblocked, window_overlay.clone(), popup.clone()],
+                Vec2::new(50.0, 16.0)
+            )
+            .map(|t| t.root_key),
+            Some(4)
+        );
+        let targets = [flow, window_overlay, popup, modal];
         let hit = hit_test_path_picker_targets(&targets, Vec2::new(50.0, 16.0));
         assert_eq!(hit.map(|t| t.root_key), Some(2));
+
+        let handle = PathPickerDropTargetsHandle::new();
+        handle.update(targets.to_vec());
+        handle.update_hover_state(Some(2), Some(DropEffect::Copy), None, true);
+        let snap = handle.try_snapshot().expect("snapshot available");
+        assert_eq!(snap.hovered_target_root, Some(2));
+        assert_eq!(snap.hovered_drop_effect, Some(DropEffect::Copy));
+        assert!(snap.consumed_by_widget);
+        assert_eq!(
+            snap.hit_test(Vec2::new(50.0, 16.0)).map(|t| t.root_key),
+            Some(2)
+        );
+        handle.clear_hover_state();
+        let cleared = handle.try_snapshot().expect("cleared snapshot");
+        assert!(!cleared.consumed_by_widget);
+        assert_eq!(cleared.hovered_target_root, None);
     }
 }

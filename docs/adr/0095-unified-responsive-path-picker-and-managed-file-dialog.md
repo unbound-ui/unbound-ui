@@ -48,8 +48,15 @@
 - 托管异步对话框与 `unbound-platform` 无头模拟桩共享同一回填链路，使集成测试与端到端测试无需弹出系统模态窗口即可覆盖防重入、取消、子目录补全与回调触发全路径。
 - 关联架构基线：承接 ADR-0062（状态持久化与零磁盘 I/O 红线）、ADR-0071（同帧有界二趟收敛）、ADR-0079（模块化 Win11 设置系统与零 I/O 边界）与 ADR-0086（零布局偏移不变量），不改写任何既有 ADR 正文。
 
-### 外部拖入双阶段 Fluent 变形与框架级自动命中回填（补充）
+### 外部拖放两级递进激活、零抖动 Fluent DropZone 与 Z 序优先消费（#1931 补充）
 
-- **双阶段变形与零高度跳动**：窗口级外部拖拽（`DragEnter`/`Hover`）期间，可见、非禁用、非只读且启用拖放的 `PathPicker` 自动隐藏内部输入框与浏览按钮，变形为 Fluent 2 风格虚线待命接收区（`PathPickerDropZoneDesc`，`4px` 圆角、解析虚线描边 `dashed_line_stroke`、语义图标 + 可选 `description` 摘要 + 5 语言引导文案）；光标悬停命中时切换 Accent 激活态或 Error 红色拒绝态；`DragLeave` / `Drop` 立即恢复标准形态。全程严格保持 `0×0px` 零高度跳动（单行 `32px`，含辅助文本槽 `52px`），且常规与变形态 24-state 图元数恒定。
-- **框架级自动命中收集与严格边缘语义**：`AppRuntime` 每帧布局求解后自动收集可见可编辑 `PathPicker` 的矩形、绘制深度 `z`、模式、扩展名白名单与所属浮层/模态层级，并通过 `PathPickerDropTargetsHandle`（`try_lock` 零阻塞）暴露给宿主同步协商与模态隔离。仅接受单条本地 `CF_HDROP` 路径，严格拒绝多选、类型不匹配、扩展名不命中及虚拟文件/文本/URL/图片，`SaveFile` 与 `File` 规则一致。
-- **异步探测与极速 Drop**：消费后台限时异步 `symlink_metadata` 探测内存快照，探测未完成前乐观返回接受态，极速 Drop 时挂起等待该世代异步探测完成后在主循环校验并复用既有 `form_binding` / `commit` 管道回填，主线程严禁同步读盘。
+- **单一统一组件定位与扩展字段**：严守 `PathPicker` 单一统一组件定位（不新增 `WidgetCatalogId`），扩展 `drop_enabled` / `with_accept_drop`、`description` / `with_drop_description`、`accept_extensions`（扩展名白名单），并在 `unbound-widgets` / `unbound-app::i18n` 补齐 5+ 语言（`EnUs` / `ZhCn` / `ZhTw` / `JaJp` / `KoKr` 等）`PathPickerLabels` DropZone 引导与拒收文案，由 `ViewBuilder::path_picker` 按 `ctx.locale` 无环自动注入（`unbound-widgets` 不反向依赖 `unbound-app`）。
+- **两级递进激活与 `0×0px` 零抖动 Fluent DropZone 变形**：
+  - **阶段 1（温和可投放提示态）**：外部拖拽含本地文件/文件夹进入窗口、光标尚未进入具体 `PathPicker` 时，可见、非禁用、非只读且启用拖放的 `PathPicker` **保持原输入框与浏览按钮可见**，叠加 `POINTER_THROUGH` 浅主色解析虚线外框（`PathPickerStandbyOutlineDesc`，`0×0px` 零布局偏移）；
+  - **阶段 2（原位 Fluent DropZone 变形）**：光标进入该 `PathPicker` 裁剪后有效矩形时，原位变形为 `PathPickerDropZoneDesc`（隐藏原输入框与浏览按钮，严格继承原外盒总高度实现 `0×0px` 零抖动）：高度 `< 48px`（如 `32px` 标准行）单行水平紧凑排布「语义图标 + 原介绍 · 松开以填入…」；高度 `>= 48px`（如含辅助文案槽 `52px`）双行垂直居中排布（上行原介绍/辅助说明，下行拖拽引导或拒收原因）；
+  - **严格拒收与合规门禁**：类型不匹配（纯文本/URL/图像/虚拟文件、`Directory` 拖入文件、`File`/`SaveFile` 拖入目录、扩展名不符合 `accept_extensions` 白名单）或**多选拖入单路径 `PathPicker`** 一律切为错误拒收态（`Token::ERROR` 虚线框 + `FluentIcon::Error` 禁止图标 + 本地化拒收原因），松手时吞掉事件、不穿透底层、不改原值（绝不静默截断取首项）；全形态 100% 通过 `stable_shape` 24 态图元数恒定与 `fluent_conformance`（零硬编码 RGB、圆角字面量仅 `0`/`4`/`8`）。
+- **`AppRuntime` Z 序优先命中消费、裁剪剔除与生命周期复位**：
+  - 每帧布局求解后基于祖先 `SCROLL` / `CLIP` 视口与窗口视口裁剪（`runtime_widget_clipped_rect`）剔除滚出视口的 `PathPicker`，按 `Modal > Popup > WindowOverlay > Flow` 四层 Z 序优先命中活跃且未禁用的目标；
+  - 在 `InboundDragEvent` 分发前命中即由框架消费：合法释放执行 `normalize_path_input` + 写回 `input_key` + 触发 `on_change` 与 `on_commit`（极速 `Drop` 在后台异步探盘未完成时主线程零阻塞挂起，待异步收口后再提交或拒收）；
+  - 向宿主暴露 `last_inbound_drag_consumed_by_widget()` / `notify_inbound_drag_event_with_consumption()` 与只读 `PathPickerDropTargetSnapshot`（含 `PathPickerDropTargetsHandle::try_snapshot()` 非阻塞接口，供 OS `IDropTarget` 同步返回准确 `*pdwEffect`）；
+  - `DragLeave`、窗外松手、窗口失焦（`set_window_focused(false)`）或键盘 `Esc` 取消拖拽时，经 `cancel_external_drag_session()` 立即复位为普通输入框态并清理异步探测与挂起状态。
