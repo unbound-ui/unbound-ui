@@ -1638,6 +1638,8 @@ impl Gpu {
         };
         store_init_diagnostics(&diag);
 
+        disable_rtss_vulkan_layer_by_default();
+
         let entry = ash::Entry::load().map_err(|e| {
             let msg = format!("{e} (failed to load vulkan-1.dll / libvulkan)");
             store_init_diagnostics(&diag);
@@ -3092,11 +3094,82 @@ impl Gpu {
         }
     }
 
+    /// 在检测到不可安全销毁的设备丢失（如 `RTSSVkLayer64.dll` 注入态触发 `VK_ERROR_DEVICE_LOST`）后，
+    /// 放弃对失活 Vulkan 设备与表面句柄的显式销毁，防止 `vkDestroySurfaceKHR`/`vkDestroyDevice`
+    /// 经由驱动层在 `NtGdiDdDDIDestroyAllocation2` 陷入不可中断内核态死锁。
+    ///
+    /// 调用后会将 `destroyed` 标记置为 `true` 并失效 `lifetime`，后续 `Drop` 将跳过全部 Vulkan 销毁调用，
+    /// 交由操作系统在进程退出时统一回收句柄。
+    pub fn abandon_after_device_lost(&self) {
+        self.destroyed.store(true, Ordering::Release);
+        self.lifetime.invalidate();
+    }
+
+    /// 返回当前设备是否已被标记为已销毁或放弃释放。
+    #[must_use]
+    pub fn is_destroyed(&self) -> bool {
+        self.destroyed.load(Ordering::Acquire)
+    }
+
     /// 销毁全部设备资源。可安全显式调用；若经 `Arc<Gpu>` 共享，则在最后引用释放时自动触发。
     pub fn destroy(mut self) {
         self.destroy_inner();
     }
 }
+
+/// Windows 上 RTSS Vulkan 隐式层（`RTSSVkLayer64.json`）声明的官方禁用环境变量名。
+#[cfg(any(windows, test))]
+pub const RTSS_LAYER_DISABLE_ENV_VAR: &str = "DISABLE_RTSS_LAYER";
+
+/// Windows 上在加载 `vulkan-1.dll` 前默认写入 `DISABLE_RTSS_LAYER=1`（仅当外部未显式配置时），
+/// 令 Khronos Vulkan Loader 跳过 `RTSSVkLayer64.dll` 隐式层加载，避免设备丢失销毁或重建时在
+/// NVIDIA 驱动内核态（`NtGdiDdDDIDestroyAllocation2`）发生不可中断死锁。
+///
+/// 若调用方或用户已显式设置 `DISABLE_RTSS_LAYER`（例如 `0` 用于主动联调），则严格尊重外部配置。
+#[cfg(windows)]
+fn disable_rtss_vulkan_layer_by_default() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetEnvironmentVariableW(lp_name: *const u16, lp_buffer: *mut u16, n_size: u32) -> u32;
+        fn SetEnvironmentVariableW(lp_name: *const u16, lp_value: *const u16) -> i32;
+    }
+
+    const NAME_UTF16: &[u16] = &[
+        b'D' as u16,
+        b'I' as u16,
+        b'S' as u16,
+        b'A' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'E' as u16,
+        b'_' as u16,
+        b'R' as u16,
+        b'T' as u16,
+        b'S' as u16,
+        b'S' as u16,
+        b'_' as u16,
+        b'L' as u16,
+        b'A' as u16,
+        b'Y' as u16,
+        b'E' as u16,
+        b'R' as u16,
+        0,
+    ];
+    const VALUE_ONE_UTF16: &[u16] = &[b'1' as u16, 0];
+
+    // SAFETY: `NAME_UTF16` 与 `VALUE_ONE_UTF16` 均为静态 NUL 结尾 UTF-16 字符串；
+    // Win32 `GetEnvironmentVariableW`/`SetEnvironmentVariableW` 由进程 PEB 锁保护，线程安全。
+    unsafe {
+        let existing_len = GetEnvironmentVariableW(NAME_UTF16.as_ptr(), core::ptr::null_mut(), 0);
+        if existing_len == 0 {
+            let _ = SetEnvironmentVariableW(NAME_UTF16.as_ptr(), VALUE_ONE_UTF16.as_ptr());
+        }
+    }
+}
+
+/// 非 Windows 平台不存在 `RTSSVkLayer64.dll` 隐式层，无需设置禁用环境变量。
+#[cfg(not(windows))]
+fn disable_rtss_vulkan_layer_by_default() {}
 
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -4259,5 +4332,39 @@ mod tests {
         assert_eq!(core_only_exts, vec!["VK_KHR_swapchain".to_string()]);
         assert!(core_only_diag.rtss_vulkan_layer_loaded);
         assert!(!core_only_diag.rtss_optional_present_extensions_stripped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disable_rtss_vulkan_layer_by_default_sets_env_only_when_unset() {
+        let prev = std::env::var_os(RTSS_LAYER_DISABLE_ENV_VAR);
+        // SAFETY: 仅在单元测试内串行验证环境变量默认写入语义，测试结束立即恢复原值。
+        unsafe {
+            std::env::remove_var(RTSS_LAYER_DISABLE_ENV_VAR);
+        }
+        disable_rtss_vulkan_layer_by_default();
+        assert_eq!(
+            std::env::var(RTSS_LAYER_DISABLE_ENV_VAR).as_deref(),
+            Ok("1")
+        );
+
+        // 若外部显式指定了 `0`，不得被覆盖。
+        // SAFETY: 同上，测试结束立即恢复原值。
+        unsafe {
+            std::env::set_var(RTSS_LAYER_DISABLE_ENV_VAR, "0");
+        }
+        disable_rtss_vulkan_layer_by_default();
+        assert_eq!(
+            std::env::var(RTSS_LAYER_DISABLE_ENV_VAR).as_deref(),
+            Ok("0")
+        );
+
+        // SAFETY: 恢复测试前环境状态。
+        unsafe {
+            match prev {
+                Some(val) => std::env::set_var(RTSS_LAYER_DISABLE_ENV_VAR, val),
+                None => std::env::remove_var(RTSS_LAYER_DISABLE_ENV_VAR),
+            }
+        }
     }
 }
