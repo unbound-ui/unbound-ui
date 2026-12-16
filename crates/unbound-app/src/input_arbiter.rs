@@ -252,6 +252,22 @@ impl InputArbiter {
         )
     }
 
+    /// 判断按键是否满足 Step 3.5 `KeyCapturePolicy::CAPTURE_PAGE_KEYS`（`Home`/`End`/`PageUp`/`PageDown`）。
+    ///
+    /// - `PageUp` / `PageDown`：不含 `Ctrl`/`Alt`/`Meta`（允许裸按与 `Shift` 扩展选区）；
+    /// - `Home` / `End`：不含 `Alt`/`Meta`（允许裸按、`Shift` 与 `Ctrl` 组合）。
+    #[must_use]
+    pub const fn is_page_capture_key(key: AppKey, modifiers: Modifiers) -> bool {
+        if modifiers.alt || modifiers.meta {
+            return false;
+        }
+        match key {
+            AppKey::PageUp | AppKey::PageDown => !modifiers.ctrl,
+            AppKey::Home | AppKey::End => true,
+            _ => false,
+        }
+    }
+
     /// 判断按键是否满足 Step 3.5 `KeyCapturePolicy::TYPE_TO_FILTER` 严格门控：
     /// 仅在 `TextInputMode::None`、`!ime_preedit_active` 且无 `Ctrl`/`Alt`/`Meta` 时匹配可打印字符。
     #[must_use]

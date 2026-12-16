@@ -1149,6 +1149,14 @@ fn key_capture_policy_bitflag_operations_and_truncation() {
     mutable.remove(KeyCapturePolicy::CAPTURE_SPACE);
     assert_eq!(mutable, KeyCapturePolicy::CAPTURE_TAB);
 
+    assert!(KeyCapturePolicy::ALL.contains(KeyCapturePolicy::CAPTURE_PAGE_KEYS));
+    let with_page = flags | KeyCapturePolicy::CAPTURE_PAGE_KEYS;
+    assert!(with_page.contains(KeyCapturePolicy::CAPTURE_PAGE_KEYS));
+    assert_eq!(
+        with_page.difference(KeyCapturePolicy::CAPTURE_PAGE_KEYS),
+        flags
+    );
+
     // 高位未定义标志位必须被截断。
     let truncated = KeyCapturePolicy::from_bits_truncate(0xFF);
     assert_eq!(truncated, KeyCapturePolicy::ALL);

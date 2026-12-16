@@ -196,12 +196,15 @@ impl KeyCapturePolicy {
     pub const CAPTURE_SPACE: Self = Self(1 << 2);
     /// 捕获可打印字符用于列表/树型控件的即时键入过滤（受 `TextInputMode::None` 与非 IME 门控）。
     pub const TYPE_TO_FILTER: Self = Self(1 << 3);
+    /// 捕获 `Home` / `End` / `PageUp` / `PageDown` 翻页导航键交由作用域宿主处理（抑制 Step 4h 框架滚动容器默认翻页）。
+    pub const CAPTURE_PAGE_KEYS: Self = Self(1 << 4);
     /// 全部有效捕获位标志并集。
     pub const ALL: Self = Self(
         Self::CAPTURE_TAB.0
             | Self::CAPTURE_ARROWS.0
             | Self::CAPTURE_SPACE.0
-            | Self::TYPE_TO_FILTER.0,
+            | Self::TYPE_TO_FILTER.0
+            | Self::CAPTURE_PAGE_KEYS.0,
     );
 
     /// 返回空标志集。
