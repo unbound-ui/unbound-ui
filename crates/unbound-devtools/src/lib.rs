@@ -45,8 +45,9 @@ pub mod widget_adapter;
 
 pub use frame_emit::{
     FRAME_MEDIUM_BREAKPOINT, FRAME_WIDE_BREAKPOINT, FrameLayoutTier, FramePanelLayout,
-    capture_has_warnings, compute_frame_panel_layout, compute_frame_shell_layout,
-    frame_texture_inspector_keys, resolve_visible_frame_events,
+    build_compare_slot_b_options, capture_has_warnings, compute_frame_panel_layout,
+    compute_frame_shell_layout, frame_texture_inspector_keys, resolve_frame_texture_source,
+    resolve_visible_frame_events,
 };
 pub use i18n::{DevToolsLocale, DevToolsStrings};
 pub use texture_inspector::{
@@ -191,6 +192,9 @@ pub const fn is_devtools_focus_id(id: unbound_input::FocusId) -> bool {
             | DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID
             | DEVTOOLS_VRAM_PROPS_FOCUS_ID
             | DEVTOOLS_FRAME_SEARCH_FOCUS_ID
+            | DEVTOOLS_FRAME_EVENTS_FOCUS_ID
+            | DEVTOOLS_FRAME_CANVAS_FOCUS_ID
+            | DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID
             | DEVTOOLS_ELEMENTS_TREE_FOCUS_ID
             | DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID
             | DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID
@@ -244,6 +248,7 @@ const KIND_FRAME_HISTORY_OPTION: u64 = 0x0000_0000_1400_0000;
 const KIND_FRAME_RT_SNAPSHOT: u64 = 0x0000_0000_1500_0000;
 const KIND_FRAME_JUMP_ELEMENT: u64 = 0x0000_0000_1600_0000;
 const KIND_FRAME_JUMP_VRAM: u64 = 0x0000_0000_1700_0000;
+const KIND_FRAME_COMPARE_B_OPTION: u64 = 0x0000_0000_1800_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -251,6 +256,24 @@ pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
 /// `Frame` 面板事件搜索框的稳定焦点标识（与宿主 `DEVTOOLS_*_FOCUS_ID` 命名空间对齐）。
 pub const DEVTOOLS_FRAME_SEARCH_FOCUS_ID: unbound_input::FocusId =
     unbound_input::FocusId::new(0xDE07_0001_0000_0006);
+/// `Frame` 面板左栏事件树 `F6` 地标作用域标识。
+pub const DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0140);
+/// `Frame` 面板左栏事件树容器焦点标识。
+pub const DEVTOOLS_FRAME_EVENTS_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0141);
+/// `Frame` 面板中栏画布 `F6` 地标作用域标识。
+pub const DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0142);
+/// `Frame` 面板中栏画布容器焦点标识。
+pub const DEVTOOLS_FRAME_CANVAS_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0143);
+/// `Frame` 面板右栏检查器 `F6` 地标作用域标识。
+pub const DEVTOOLS_FRAME_INSPECTOR_LANDMARK_SCOPE_ID: unbound_input::ScopeId =
+    unbound_input::ScopeId::from_raw(0xDE07_0001_0000_0144);
+/// `Frame` 面板右栏检查器容器焦点标识。
+pub const DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID: unbound_input::FocusId =
+    unbound_input::FocusId::new(0xDE07_0001_0000_0145);
 
 const STATIC_PANEL: u64 = 0x0001;
 const STATIC_PICK_BUTTON: u64 = 0x0002;
@@ -396,6 +419,22 @@ const STATIC_FRAME_CROSSHAIR_TOGGLE: u64 = 0x00BA;
 const STATIC_FRAME_TOAST: u64 = 0x00BB;
 const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x00BC;
 const STATIC_VRAM_PROPS_AREA: u64 = 0x00BD;
+const STATIC_FRAME_REPLAY_STAGE: u64 = 0x00BE;
+const STATIC_FRAME_PIPELINE_INDIRECT: u64 = 0x00BF;
+const STATIC_FRAME_UNPIN_RT: u64 = 0x00C0;
+const STATIC_FRAME_TEX_MORE_MENU: u64 = 0x00C1;
+const STATIC_FRAME_TEX_MORE_POPUP: u64 = 0x00C2;
+const STATIC_FRAME_COMPARE_SLOT_B_BTN: u64 = 0x00C3;
+const STATIC_FRAME_COMPARE_SLOT_B_MENU: u64 = 0x00C4;
+const STATIC_FRAME_DEPTH_MIN_DEC: u64 = 0x00C5;
+const STATIC_FRAME_DEPTH_MIN_INC: u64 = 0x00C6;
+const STATIC_FRAME_DEPTH_MAX_DEC: u64 = 0x00C7;
+const STATIC_FRAME_DEPTH_MAX_INC: u64 = 0x00C8;
+const STATIC_FRAME_DEPTH_RESET: u64 = 0x00C9;
+const STATIC_FRAME_HDR_EV_DEC: u64 = 0x00CA;
+const STATIC_FRAME_HDR_EV_INC: u64 = 0x00CB;
+const STATIC_FRAME_HDR_GAMMA_DEC: u64 = 0x00CC;
+const STATIC_FRAME_HDR_GAMMA_INC: u64 = 0x00CD;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -1057,6 +1096,22 @@ pub struct FrameHistorySummary {
     pub mode: unbound_gpu::CaptureMode,
 }
 
+/// `Frame` 面板卷帘对比 B 槽目标选择。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FrameCompareTarget {
+    /// 自动匹配（事件重放时对比 FinalColor，RT 快照时对比下一快照）。
+    #[default]
+    Auto,
+    /// 对比当前抓帧的最终合成颜色目标（FinalColor）。
+    FinalColor,
+    /// 对比当前选中事件的前一事件（Before Event）。
+    PreviousEvent,
+    /// 对比当前抓帧的指定下标锚点 RT 快照。
+    RtSnapshot(usize),
+    /// 对比另一历史抓帧（capture_id）。
+    HistoryCapture(u64),
+}
+
 /// `Frame` 顶层面板独立交互状态（纯内存瞬态，严格遵守 ADR-0062）。
 #[derive(Clone, Debug)]
 pub struct FrameInspectorState {
@@ -1094,6 +1149,14 @@ pub struct FrameInspectorState {
     pub inspector_scroll_persistence: ScrollPersistence,
     /// 共享零拷贝纹理检视器交互状态。
     pub texture: TextureInspectorState,
+    /// 单步事件重放是否切换为事件执行前（Before）状态。
+    pub replay_before_event: bool,
+    /// 卷帘对比 B 槽目标选择。
+    pub compare_target_b: FrameCompareTarget,
+    /// 卷帘对比 B 槽下拉菜单是否展开。
+    pub compare_slot_b_menu_open: bool,
+    /// Pipeline 页签 Indirect/Draw 明细是否展开。
+    pub pipeline_indirect_expanded: bool,
     /// 非阻断轻提示（文案与剩余展示帧数）。
     pub toast: Option<(String, u8)>,
 }
@@ -1126,6 +1189,10 @@ impl FrameInspectorState {
             inspector_scroll: ScrollState::new(),
             inspector_scroll_persistence: ScrollPersistence::Ephemeral,
             texture: TextureInspectorState::new(),
+            replay_before_event: false,
+            compare_target_b: FrameCompareTarget::Auto,
+            compare_slot_b_menu_open: false,
+            pipeline_indirect_expanded: false,
             toast: None,
         }
     }
@@ -2140,6 +2207,36 @@ pub enum DevToolsHitTarget {
     FrameTexDiagnosticSurfaceButton,
     /// Frame 共享纹理检视器：像素十字准星开关。
     FrameTexCrosshairToggle,
+    /// Frame 单步重放 Before/After 阶段切换按钮。
+    FrameReplayStageToggle,
+    /// Frame Pipeline 页签 Indirect/Draw 明细折叠开关。
+    FramePipelineIndirectToggle,
+    /// Frame Resources 页签取消钉选 RT 并跟随事件重放按钮。
+    FrameUnpinRtButton,
+    /// Frame 共享纹理检视器：窄屏工具栏溢出“更多”按钮。
+    FrameTexMoreMenuButton,
+    /// Frame 共享纹理检视器：卷帘对比 B 槽选择按钮。
+    FrameTexCompareSlotBButton,
+    /// Frame 共享纹理检视器：卷帘对比 B 槽下拉选项（携带菜单项索引）。
+    FrameTexCompareSlotBOption(usize),
+    /// Frame 共享纹理检视器：深度下限减小。
+    FrameTexDepthMinDec,
+    /// Frame 共享纹理检视器：深度下限增大。
+    FrameTexDepthMinInc,
+    /// Frame 共享纹理检视器：深度上限减小。
+    FrameTexDepthMaxDec,
+    /// Frame 共享纹理检视器：深度上限增大。
+    FrameTexDepthMaxInc,
+    /// Frame 共享纹理检视器：重置深度区间。
+    FrameTexDepthReset,
+    /// Frame 共享纹理检视器：HDR 曝光 EV 减小。
+    FrameTexHdrEvDec,
+    /// Frame 共享纹理检视器：HDR 曝光 EV 增大。
+    FrameTexHdrEvInc,
+    /// Frame 共享纹理检视器：HDR Gamma 减小。
+    FrameTexHdrGammaDec,
+    /// Frame 共享纹理检视器：HDR Gamma 增大。
+    FrameTexHdrGammaInc,
 }
 
 /// 解码由 `unbound-widgets::scroll::emit_scrollbar` 衍生的 DevTools 滚动条滑块/轨道热区键，
@@ -3046,6 +3143,108 @@ pub const fn devtools_frame_toast_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TOAST
 }
 
+/// 返回 `Frame` 面板单步重放 Before/After 切换热区键。
+#[must_use]
+pub const fn devtools_frame_replay_stage_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_REPLAY_STAGE
+}
+
+/// 返回 `Frame` 面板 Pipeline 页签 Indirect/Draw 折叠开关热区键。
+#[must_use]
+pub const fn devtools_frame_pipeline_indirect_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_PIPELINE_INDIRECT
+}
+
+/// 返回 `Frame` 面板 Resources 页签取消钉选 RT 按钮热区键。
+#[must_use]
+pub const fn devtools_frame_unpin_rt_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_UNPIN_RT
+}
+
+/// 返回 `Frame` 面板纹理工具栏溢出“更多”菜单按钮热区键。
+#[must_use]
+pub const fn devtools_frame_tex_more_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TEX_MORE_MENU
+}
+
+/// 返回 `Frame` 面板纹理工具栏溢出“更多”菜单浮层容器键。
+#[must_use]
+pub const fn devtools_frame_tex_more_popup_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_TEX_MORE_POPUP
+}
+
+/// 返回 `Frame` 面板卷帘对比 B 槽选择按钮热区键。
+#[must_use]
+pub const fn devtools_frame_compare_slot_b_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_COMPARE_SLOT_B_BTN
+}
+
+/// 返回 `Frame` 面板卷帘对比 B 槽下拉菜单容器键。
+#[must_use]
+pub const fn devtools_frame_compare_slot_b_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_COMPARE_SLOT_B_MENU
+}
+
+/// 返回 `Frame` 面板卷帘对比 B 槽下拉选项热区键。
+#[must_use]
+pub const fn devtools_frame_compare_slot_b_option_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_COMPARE_B_OPTION | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 返回 `Frame` 面板深度下限减小按钮热区键。
+#[must_use]
+pub const fn devtools_frame_depth_min_dec_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_MIN_DEC
+}
+
+/// 返回 `Frame` 面板深度下限增大按钮热区键。
+#[must_use]
+pub const fn devtools_frame_depth_min_inc_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_MIN_INC
+}
+
+/// 返回 `Frame` 面板深度上限减小按钮热区键。
+#[must_use]
+pub const fn devtools_frame_depth_max_dec_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_MAX_DEC
+}
+
+/// 返回 `Frame` 面板深度上限增大按钮热区键。
+#[must_use]
+pub const fn devtools_frame_depth_max_inc_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_MAX_INC
+}
+
+/// 返回 `Frame` 面板重置深度区间按钮热区键。
+#[must_use]
+pub const fn devtools_frame_depth_reset_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_DEPTH_RESET
+}
+
+/// 返回 `Frame` 面板 HDR 曝光 EV 减小按钮热区键。
+#[must_use]
+pub const fn devtools_frame_hdr_ev_dec_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_EV_DEC
+}
+
+/// 返回 `Frame` 面板 HDR 曝光 EV 增大按钮热区键。
+#[must_use]
+pub const fn devtools_frame_hdr_ev_inc_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_EV_INC
+}
+
+/// 返回 `Frame` 面板 HDR Gamma 减小按钮热区键。
+#[must_use]
+pub const fn devtools_frame_hdr_gamma_dec_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_GAMMA_DEC
+}
+
+/// 返回 `Frame` 面板 HDR Gamma 增大按钮热区键。
+#[must_use]
+pub const fn devtools_frame_hdr_gamma_inc_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_GAMMA_INC
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -3171,6 +3370,23 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::FrameTexDiagnosticModeButton => devtools_frame_diag_mode_key(),
         DevToolsHitTarget::FrameTexDiagnosticSurfaceButton => devtools_frame_diag_surface_key(),
         DevToolsHitTarget::FrameTexCrosshairToggle => devtools_frame_crosshair_toggle_key(),
+        DevToolsHitTarget::FrameReplayStageToggle => devtools_frame_replay_stage_key(),
+        DevToolsHitTarget::FramePipelineIndirectToggle => devtools_frame_pipeline_indirect_key(),
+        DevToolsHitTarget::FrameUnpinRtButton => devtools_frame_unpin_rt_key(),
+        DevToolsHitTarget::FrameTexMoreMenuButton => devtools_frame_tex_more_menu_key(),
+        DevToolsHitTarget::FrameTexCompareSlotBButton => devtools_frame_compare_slot_b_key(),
+        DevToolsHitTarget::FrameTexCompareSlotBOption(idx) => {
+            devtools_frame_compare_slot_b_option_key(idx)
+        }
+        DevToolsHitTarget::FrameTexDepthMinDec => devtools_frame_depth_min_dec_key(),
+        DevToolsHitTarget::FrameTexDepthMinInc => devtools_frame_depth_min_inc_key(),
+        DevToolsHitTarget::FrameTexDepthMaxDec => devtools_frame_depth_max_dec_key(),
+        DevToolsHitTarget::FrameTexDepthMaxInc => devtools_frame_depth_max_inc_key(),
+        DevToolsHitTarget::FrameTexDepthReset => devtools_frame_depth_reset_key(),
+        DevToolsHitTarget::FrameTexHdrEvDec => devtools_frame_hdr_ev_dec_key(),
+        DevToolsHitTarget::FrameTexHdrEvInc => devtools_frame_hdr_ev_inc_key(),
+        DevToolsHitTarget::FrameTexHdrGammaDec => devtools_frame_hdr_gamma_dec_key(),
+        DevToolsHitTarget::FrameTexHdrGammaInc => devtools_frame_hdr_gamma_inc_key(),
     }
 }
 
@@ -3412,6 +3628,20 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_FRAME_DIAG_MODE => Some(DevToolsHitTarget::FrameTexDiagnosticModeButton),
             STATIC_FRAME_DIAG_SURFACE => Some(DevToolsHitTarget::FrameTexDiagnosticSurfaceButton),
             STATIC_FRAME_CROSSHAIR_TOGGLE => Some(DevToolsHitTarget::FrameTexCrosshairToggle),
+            STATIC_FRAME_REPLAY_STAGE => Some(DevToolsHitTarget::FrameReplayStageToggle),
+            STATIC_FRAME_PIPELINE_INDIRECT => Some(DevToolsHitTarget::FramePipelineIndirectToggle),
+            STATIC_FRAME_UNPIN_RT => Some(DevToolsHitTarget::FrameUnpinRtButton),
+            STATIC_FRAME_TEX_MORE_MENU => Some(DevToolsHitTarget::FrameTexMoreMenuButton),
+            STATIC_FRAME_COMPARE_SLOT_B_BTN => Some(DevToolsHitTarget::FrameTexCompareSlotBButton),
+            STATIC_FRAME_DEPTH_MIN_DEC => Some(DevToolsHitTarget::FrameTexDepthMinDec),
+            STATIC_FRAME_DEPTH_MIN_INC => Some(DevToolsHitTarget::FrameTexDepthMinInc),
+            STATIC_FRAME_DEPTH_MAX_DEC => Some(DevToolsHitTarget::FrameTexDepthMaxDec),
+            STATIC_FRAME_DEPTH_MAX_INC => Some(DevToolsHitTarget::FrameTexDepthMaxInc),
+            STATIC_FRAME_DEPTH_RESET => Some(DevToolsHitTarget::FrameTexDepthReset),
+            STATIC_FRAME_HDR_EV_DEC => Some(DevToolsHitTarget::FrameTexHdrEvDec),
+            STATIC_FRAME_HDR_EV_INC => Some(DevToolsHitTarget::FrameTexHdrEvInc),
+            STATIC_FRAME_HDR_GAMMA_DEC => Some(DevToolsHitTarget::FrameTexHdrGammaDec),
+            STATIC_FRAME_HDR_GAMMA_INC => Some(DevToolsHitTarget::FrameTexHdrGammaInc),
             p if p >= STATIC_FRAME_CH_BASE && p < STATIC_FRAME_CH_BASE + 7 => {
                 let idx = (p - STATIC_FRAME_CH_BASE) as usize;
                 match VramChannelFilter::from_index(idx) {
@@ -3447,6 +3677,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             Some(DevToolsHitTarget::FrameJumpElementButton(payload as usize))
         }
         KIND_FRAME_JUMP_VRAM => Some(DevToolsHitTarget::FrameJumpVramButton(payload as usize)),
+        KIND_FRAME_COMPARE_B_OPTION => Some(DevToolsHitTarget::FrameTexCompareSlotBOption(
+            payload as usize,
+        )),
         _ => None,
     }
 }
@@ -3997,6 +4230,22 @@ pub enum DevToolsAction {
     FrameExportPng,
     /// 在 `Frame` 面板展示非阻断 Toast 轻提示。
     FrameShowToast(String),
+    /// 切换 `Frame` 单步重放阶段（Before / After 当前事件）。
+    FrameToggleReplayStage,
+    /// 切换 `Frame` Pipeline 页签 Indirect/Draw 明细折叠状态。
+    FrameTogglePipelineIndirect,
+    /// 取消 `Resources` 页签 RT 钉选，恢复跟随选中事件重放。
+    FrameClearRtSnapshot,
+    /// 显式设置 `Frame` 卷帘对比 B 槽目标。
+    FrameSetCompareTargetB(FrameCompareTarget),
+    /// 展开或收起 `Frame` 卷帘对比 B 槽下拉菜单。
+    FrameToggleCompareSlotBMenu,
+    /// 展开或收起 `Frame` 纹理检视器窄屏溢出“更多”菜单。
+    FrameTexToggleMoreMenu,
+    /// 设置 `Frame` HDR 色调映射曝光 EV（`-12.0..=12.0`）。
+    FrameTexSetHdrExposure(f32),
+    /// 设置 `Frame` HDR 显示 Gamma（`0.1..=4.0`）。
+    FrameTexSetHdrGamma(f32),
     /// 点击顶部 12 类堆叠条切换分类筛选。
     VramToggleCategoryFilter(VramCategory),
     /// 显式设置分类筛选（`None` 表示全部 12 类）。
@@ -5980,6 +6229,7 @@ impl DevToolsState {
             }
             DevToolsAction::FrameSelectEvent(event_id) => {
                 self.frame.selected_event_id = Some(event_id);
+                self.frame.selected_rt_snapshot = None;
                 self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::FrameToggleEventExpand(event_id) => {
@@ -6151,6 +6401,44 @@ impl DevToolsState {
             }
             DevToolsAction::FrameShowToast(msg) => {
                 self.frame.toast = Some((msg, 120));
+            }
+            DevToolsAction::FrameToggleReplayStage => {
+                self.frame.replay_before_event = !self.frame.replay_before_event;
+            }
+            DevToolsAction::FrameTogglePipelineIndirect => {
+                self.frame.pipeline_indirect_expanded = !self.frame.pipeline_indirect_expanded;
+            }
+            DevToolsAction::FrameClearRtSnapshot => {
+                self.frame.selected_rt_snapshot = None;
+            }
+            DevToolsAction::FrameSetCompareTargetB(target) => {
+                self.frame.compare_target_b = target;
+                self.frame.compare_slot_b_menu_open = false;
+                if !self.frame.texture.compare_enabled {
+                    self.frame.texture.compare_enabled = true;
+                }
+            }
+            DevToolsAction::FrameToggleCompareSlotBMenu => {
+                self.frame.compare_slot_b_menu_open = !self.frame.compare_slot_b_menu_open;
+                self.frame.texture.more_menu_open = false;
+                self.frame.texture.channel_dropdown_open = false;
+                self.frame.history_dropdown_open = false;
+            }
+            DevToolsAction::FrameTexToggleMoreMenu => {
+                self.frame.texture.more_menu_open = !self.frame.texture.more_menu_open;
+                self.frame.compare_slot_b_menu_open = false;
+                self.frame.texture.channel_dropdown_open = false;
+                self.frame.history_dropdown_open = false;
+            }
+            DevToolsAction::FrameTexSetHdrExposure(ev) => {
+                if ev.is_finite() {
+                    self.frame.texture.exposure_ev = ev.clamp(-12.0, 12.0);
+                }
+            }
+            DevToolsAction::FrameTexSetHdrGamma(gamma) => {
+                if gamma.is_finite() {
+                    self.frame.texture.gamma = gamma.clamp(0.1, 4.0);
+                }
             }
             DevToolsAction::VramToggleCategoryFilter(cat) => {
                 if self.vram.category_filter == Some(cat) {

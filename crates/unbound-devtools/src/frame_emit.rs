@@ -7,10 +7,16 @@
 //!
 //! 所有滚动区均显式注册 `ScrollPersistence::Ephemeral`（ADR-0062），裁剪全走 `output.clips`。
 
-use unbound_gpu::data::GpuClipNode;
-use unbound_gpu::{CaptureMode, PassEventKind, PixelHistoryKind, RenderFrameCapture, RtAnchorKind};
+use unbound_gpu::data::{BlendMode, GpuClipNode, PrimType};
+use unbound_gpu::{
+    CaptureMode, GpuMetricAvailability, PassEventKind, PixelHistoryKind, PixelRejectReason,
+    RenderFrameCapture, RtAnchorKind, vk,
+};
 use unbound_icons::FluentIcon;
-use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
+use unbound_input::{
+    ActivationPolicy, ClipRect, CursorKind, DEBUG_LAYER, FocusNode, FocusScope, HitRegion,
+    TextInputMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::badge::BadgeVariant;
@@ -19,8 +25,8 @@ use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, PointerPhase, Severity, TextEditState, TextInputDesc,
-    TextInputVisual, ToastEntry, ToastSpring, WidgetOutput,
+    BadgeDesc, ButtonDesc, ControlState, FocusVisualMargin, FocusVisualSpec, PointerPhase,
+    Severity, TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToastSpring, WidgetOutput,
 };
 
 use super::emit::{
@@ -28,32 +34,43 @@ use super::emit::{
     emit_dock_dropdown_menu, emit_kv_row, emit_native_badge, emit_native_button,
     emit_native_button_with_tokens, emit_native_text_input, emit_native_toast, emit_native_tooltip,
     emit_target_window_dropdown_menu, emit_toolbar_dropdown_list_with_enabled,
-    emit_top_panel_toolbar, push_fluent_icon, soft_primary_button_tokens,
+    emit_top_panel_toolbar, push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
+use super::perf_emit::format_bytes;
 use super::texture_inspector::{
     TextureInspectorCaps, TextureInspectorKeys, TextureInspectorSource, emit_texture_inspector,
 };
 use super::{
+    DEVTOOLS_FRAME_CANVAS_FOCUS_ID, DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID,
+    DEVTOOLS_FRAME_EVENTS_FOCUS_ID, DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID,
+    DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID, DEVTOOLS_FRAME_INSPECTOR_LANDMARK_SCOPE_ID,
     DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DevToolsDockSide, DevToolsPickMode, DevToolsSnapshot,
-    DevToolsSpanSection, DevToolsState, FrameInspectorTab, FrameNarrowDrawerTab, VramChannelFilter,
-    devtools_frame_capture_inspect_key, devtools_frame_capture_timing_key,
-    devtools_frame_channel_dropdown_key, devtools_frame_channel_key,
-    devtools_frame_channel_menu_key, devtools_frame_checkerboard_key,
-    devtools_frame_compare_handle_key, devtools_frame_compare_toggle_key,
-    devtools_frame_crosshair_toggle_key, devtools_frame_depth_remap_key,
-    devtools_frame_diag_mode_key, devtools_frame_diag_surface_key, devtools_frame_event_row_key,
-    devtools_frame_event_toggle_key, devtools_frame_events_scroll_key,
-    devtools_frame_export_png_key, devtools_frame_hdr_tonemap_key,
+    DevToolsSpanSection, DevToolsState, FrameCompareTarget, FrameInspectorTab,
+    FrameNarrowDrawerTab, VramChannelFilter, devtools_frame_capture_inspect_key,
+    devtools_frame_capture_timing_key, devtools_frame_channel_dropdown_key,
+    devtools_frame_channel_key, devtools_frame_channel_menu_key, devtools_frame_checkerboard_key,
+    devtools_frame_compare_handle_key, devtools_frame_compare_slot_b_key,
+    devtools_frame_compare_slot_b_menu_key, devtools_frame_compare_slot_b_option_key,
+    devtools_frame_compare_toggle_key, devtools_frame_crosshair_toggle_key,
+    devtools_frame_depth_max_dec_key, devtools_frame_depth_max_inc_key,
+    devtools_frame_depth_min_dec_key, devtools_frame_depth_min_inc_key,
+    devtools_frame_depth_remap_key, devtools_frame_depth_reset_key, devtools_frame_diag_mode_key,
+    devtools_frame_diag_surface_key, devtools_frame_event_row_key, devtools_frame_event_toggle_key,
+    devtools_frame_events_scroll_key, devtools_frame_export_png_key, devtools_frame_hdr_ev_dec_key,
+    devtools_frame_hdr_ev_inc_key, devtools_frame_hdr_gamma_dec_key,
+    devtools_frame_hdr_gamma_inc_key, devtools_frame_hdr_tonemap_key,
     devtools_frame_history_dropdown_key, devtools_frame_history_menu_key,
     devtools_frame_history_option_key, devtools_frame_inspector_scroll_key,
     devtools_frame_inspector_tab_key, devtools_frame_jump_element_key,
     devtools_frame_jump_vram_key, devtools_frame_left_splitter_key, devtools_frame_narrow_tab_key,
-    devtools_frame_pick_pixel_key, devtools_frame_right_splitter_key,
+    devtools_frame_pick_pixel_key, devtools_frame_pipeline_indirect_key,
+    devtools_frame_replay_stage_key, devtools_frame_right_splitter_key,
     devtools_frame_rt_snapshot_key, devtools_frame_search_box_key, devtools_frame_search_clear_key,
     devtools_frame_step_next_key, devtools_frame_step_prev_key, devtools_frame_tex_canvas_key,
-    devtools_frame_tex_fit_key, devtools_frame_tex_one_to_one_key, devtools_frame_toast_key,
-    devtools_panel_key, devtools_resize_handle_key,
+    devtools_frame_tex_fit_key, devtools_frame_tex_more_menu_key,
+    devtools_frame_tex_more_popup_key, devtools_frame_tex_one_to_one_key, devtools_frame_toast_key,
+    devtools_frame_unpin_rt_key, devtools_panel_key, devtools_resize_handle_key,
 };
 
 /// 宽屏三栏响应式断点（逻辑像素）。
@@ -121,6 +138,8 @@ pub struct FramePanelLayout {
     pub compare_res_mismatch_badge_rect: Option<Rect>,
     /// 双槽卷帘对比异分辨率角标文案（同分辨率或未启用对比时为 `None`）。
     pub compare_res_mismatch_badge_text: Option<String>,
+    /// 纹理在中间画布中的实际绘制矩形（供宿主统一归一化 `compare_wipe` 拖拽比例）。
+    pub full_tex_rect: Rect,
 }
 
 /// 判断给定抓帧是否存在任一非阻断状态告警（视口缩放、资源过期、时间戳截断或 RT 预算截断）。
@@ -153,6 +172,17 @@ pub fn frame_texture_inspector_keys() -> TextureInspectorKeys {
         diagnostic_mode: Some(devtools_frame_diag_mode_key()),
         diagnostic_surface: Some(devtools_frame_diag_surface_key()),
         crosshair_toggle: Some(devtools_frame_crosshair_toggle_key()),
+        more_menu: Some(devtools_frame_tex_more_menu_key()),
+        compare_slot_b: Some(devtools_frame_compare_slot_b_key()),
+        depth_min_dec: Some(devtools_frame_depth_min_dec_key()),
+        depth_min_inc: Some(devtools_frame_depth_min_inc_key()),
+        depth_max_dec: Some(devtools_frame_depth_max_dec_key()),
+        depth_max_inc: Some(devtools_frame_depth_max_inc_key()),
+        depth_reset: Some(devtools_frame_depth_reset_key()),
+        hdr_ev_dec: Some(devtools_frame_hdr_ev_dec_key()),
+        hdr_ev_inc: Some(devtools_frame_hdr_ev_inc_key()),
+        hdr_gamma_dec: Some(devtools_frame_hdr_gamma_dec_key()),
+        hdr_gamma_inc: Some(devtools_frame_hdr_gamma_inc_key()),
     }
 }
 
@@ -552,9 +582,22 @@ pub(super) fn emit_frame_panel(
         );
     }
 
-    // 6. 中央/主共享纹理检视器（全开 TextureInspectorCaps::FRAME）。
+    // 6. 中央/主共享纹理检视器（全开 TextureInspectorCaps::FRAME + F6 画布地标）。
+    let has_canvas_landmark =
+        frame_layout.canvas_pane_rect.size.x > 4.0 && frame_layout.canvas_pane_rect.size.y > 4.0;
+    if has_canvas_landmark {
+        emitter.focus_payload.begin_scope(
+            FocusScope::new(DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID).with_landmark(true),
+        );
+        emitter.focus_payload.push_node(
+            FocusNode::new(DEVTOOLS_FRAME_CANVAS_FOCUS_ID)
+                .with_activation(ActivationPolicy::Custom),
+        );
+    }
     let (src_a, src_b) = resolve_frame_texture_source(snapshot, state);
     let tex_keys = frame_texture_inspector_keys();
+    let compare_b_label =
+        describe_compare_target_b(state.frame.compare_target_b, snapshot, strings);
     let tex_res = emit_texture_inspector(
         frame_layout.canvas_pane_rect,
         TextureInspectorCaps::FRAME,
@@ -562,6 +605,7 @@ pub(super) fn emit_frame_panel(
         src_a.as_ref(),
         src_b.as_ref(),
         &tex_keys,
+        Some(compare_b_label.as_str()),
         state.hovered_key,
         strings,
         z_chrome,
@@ -571,6 +615,20 @@ pub(super) fn emit_frame_panel(
         &mut emitter,
         &mut tooltips,
     );
+    if has_canvas_landmark {
+        let visual_rect = if tex_res.canvas_rect.size.x > 4.0 && tex_res.canvas_rect.size.y > 4.0 {
+            tex_res.canvas_rect
+        } else {
+            frame_layout.canvas_pane_rect
+        };
+        emitter.focus_payload.push_visual(
+            DEVTOOLS_FRAME_CANVAS_FOCUS_ID,
+            FocusVisualSpec::new(visual_rect, 2.0).with_margin(FocusVisualMargin::Standard),
+            None,
+        );
+        emitter.focus_payload.end_scope();
+    }
+    frame_layout.full_tex_rect = tex_res.full_tex_rect;
     frame_layout.compare_res_mismatch_badge_rect = tex_res.compare_res_mismatch_badge_rect;
     frame_layout.compare_res_mismatch_badge_text = tex_res.compare_res_mismatch_badge_text;
 
@@ -592,7 +650,31 @@ pub(super) fn emit_frame_panel(
             0.0
         };
 
-    // 8. 右栏/底栏属性检查器 Tab 栏与内容区。
+    // 8. 右栏/底栏属性检查器 Tab 栏与内容区（含 F6 检查器地标）。
+    let has_inspector_landmark = (frame_layout.inspector_tab_bar_rect.size.x > 4.0
+        && frame_layout.inspector_tab_bar_rect.size.y > 4.0)
+        || (frame_layout.inspector_body_rect.size.x > 4.0
+            && frame_layout.inspector_body_rect.size.y > 4.0);
+    if has_inspector_landmark {
+        emitter.focus_payload.begin_scope(
+            FocusScope::new(DEVTOOLS_FRAME_INSPECTOR_LANDMARK_SCOPE_ID).with_landmark(true),
+        );
+        emitter
+            .focus_payload
+            .push_node(FocusNode::new(DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID));
+        let insp_visual_rect = if frame_layout.inspector_body_rect.size.y > 4.0 {
+            frame_layout
+                .inspector_tab_bar_rect
+                .union(&frame_layout.inspector_body_rect)
+        } else {
+            frame_layout.inspector_tab_bar_rect
+        };
+        emitter.focus_payload.push_visual(
+            DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID,
+            FocusVisualSpec::new(insp_visual_rect, 2.0),
+            None,
+        );
+    }
     if frame_layout.inspector_tab_bar_rect.size.x > 4.0
         && frame_layout.inspector_tab_bar_rect.size.y > 4.0
     {
@@ -624,15 +706,23 @@ pub(super) fn emit_frame_panel(
     } else {
         0.0
     };
+    if has_inspector_landmark {
+        emitter.focus_payload.end_scope();
+    }
 
-    // 9. 下拉菜单（历史抓帧、窄屏通道、Dock、TargetWindow）。
+    // 9. 下拉菜单（历史抓帧、窄屏通道、溢出更多菜单、卷帘对比 B 槽、Dock、TargetWindow）。
     if state.frame.history_dropdown_open && history_btn_rect.size.x > 1.0 {
         let mut items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = Vec::new();
         for (idx, item) in snapshot.frame_history.iter().enumerate() {
-            let pin_mark = if item.pinned { " [Pin]" } else { "" };
-            let ms_str = item
-                .total_gpu_ms
-                .map_or_else(|| "N/A".to_owned(), |m| format!("{m:.2}ms"));
+            let pin_mark = if item.pinned {
+                format!(" [{}]", strings.frame_pin_badge)
+            } else {
+                String::new()
+            };
+            let ms_str = item.total_gpu_ms.map_or_else(
+                || strings.frame_timing_unavailable.to_owned(),
+                |m| format!("{m:.2}ms"),
+            );
             let label = format!(
                 "#{} ({}×{}, {}){}",
                 item.frame_index, item.viewport_extent.0, item.viewport_extent.1, ms_str, pin_mark
@@ -693,6 +783,72 @@ pub(super) fn emit_frame_panel(
         );
     }
 
+    if state.frame.texture.more_menu_open
+        && !tex_res.overflow_items.is_empty()
+        && tex_res.more_menu_btn_rect.size.x > 1.0
+    {
+        let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = tex_res
+            .overflow_items
+            .iter()
+            .map(|item| {
+                (
+                    item.key,
+                    item.label.clone(),
+                    item.active,
+                    !item.disabled,
+                    None,
+                )
+            })
+            .collect();
+        emit_toolbar_dropdown_list_with_enabled(
+            devtools_frame_tex_more_popup_key(),
+            &items,
+            state.hovered_key,
+            Vec2::new(
+                tex_res.more_menu_btn_rect.origin.x,
+                tex_res.more_menu_btn_rect.max().y + 2.0,
+            ),
+            snapshot.viewport,
+            160.0,
+            z_handle + 22,
+            &mut out,
+            &mut emitter,
+        );
+    }
+
+    if state.frame.compare_slot_b_menu_open && tex_res.compare_slot_b_btn_rect.size.x > 1.0 {
+        let options = build_compare_slot_b_options(snapshot, state, strings);
+        if !options.is_empty() {
+            let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = options
+                .iter()
+                .enumerate()
+                .map(|(idx, (target, label))| {
+                    (
+                        devtools_frame_compare_slot_b_option_key(idx),
+                        label.clone(),
+                        state.frame.compare_target_b == *target,
+                        true,
+                        None,
+                    )
+                })
+                .collect();
+            emit_toolbar_dropdown_list_with_enabled(
+                devtools_frame_compare_slot_b_menu_key(),
+                &items,
+                state.hovered_key,
+                Vec2::new(
+                    tex_res.compare_slot_b_btn_rect.origin.x,
+                    tex_res.compare_slot_b_btn_rect.max().y + 2.0,
+                ),
+                snapshot.viewport,
+                tex_res.compare_slot_b_btn_rect.size.x.max(150.0),
+                z_handle + 22,
+                &mut out,
+                &mut emitter,
+            );
+        }
+    }
+
     if state.dock_menu_open {
         emit_dock_dropdown_menu(
             state,
@@ -751,6 +907,8 @@ pub(super) fn emit_frame_panel(
         && !state.target_menu_open
         && !state.frame.history_dropdown_open
         && !state.frame.texture.channel_dropdown_open
+        && !state.frame.texture.more_menu_open
+        && !state.frame.compare_slot_b_menu_open
         && let Some(hovered_key) = state.hovered_key
         && let Some(&(_, anchor_rect, label)) = tooltips.iter().find(|(k, _, _)| *k == hovered_key)
     {
@@ -982,8 +1140,65 @@ fn emit_frame_sub_toolbar(
             );
         }
         tooltips.push((key, r, strings.frame_pick_pixel));
-        let _ = z_text;
+        x += pick_w + 6.0;
     }
+
+    // 5. Before/After 单步重放阶段切换（选中事件且未钉选 RT 时可见）。
+    if state.frame.selected_event_id.is_some() && state.frame.selected_rt_snapshot.is_none() {
+        let stage_label = if state.frame.replay_before_event {
+            strings.frame_replay_before
+        } else {
+            strings.frame_replay_after
+        };
+        let stage_w = (emitter.measure_width(stage_label, 10.5, 600) + 16.0).max(58.0);
+        if x + stage_w <= max_x {
+            let r = Rect::new(x, y, stage_w, h);
+            let key = devtools_frame_replay_stage_key();
+            let active = state.frame.replay_before_event;
+            let mut desc = ButtonDesc::new(r, stage_label).with_variant(ButtonVariant::Secondary);
+            desc.radius = 4.0;
+            let ctrl = ControlState {
+                phase: if state.hovered_key == Some(key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                focused: false,
+                focus_visible: false,
+                disabled: false,
+                selected: active,
+            };
+            if active {
+                emit_native_button_with_tokens(
+                    out,
+                    emitter,
+                    key,
+                    &desc,
+                    ctrl,
+                    soft_primary_button_tokens(),
+                    stage_label,
+                    10.5,
+                    600,
+                    z_chrome + 1,
+                    None,
+                );
+            } else {
+                emit_native_button(
+                    out,
+                    emitter,
+                    key,
+                    &desc,
+                    ctrl,
+                    stage_label,
+                    10.5,
+                    500,
+                    z_chrome + 1,
+                    None,
+                );
+            }
+        }
+    }
+    let _ = z_text;
 
     history_btn_rect
 }
@@ -1176,7 +1391,14 @@ fn emit_frame_events_pane(
         (input_rect.size.x - 12.0).max(0.0),
         input_rect.size.y,
     );
-    let _ = DEVTOOLS_FRAME_SEARCH_FOCUS_ID;
+    emitter.focus_payload.push_node(
+        FocusNode::new(DEVTOOLS_FRAME_SEARCH_FOCUS_ID).with_text_input(TextInputMode::active(true)),
+    );
+    emitter.focus_payload.push_visual(
+        DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
+        FocusVisualSpec::new(input_rect, 4.0),
+        None,
+    );
     emit_native_text_input(
         out,
         emitter,
@@ -1224,6 +1446,18 @@ fn emit_frame_events_pane(
         return 0.0;
     }
 
+    emitter
+        .focus_payload
+        .begin_scope(FocusScope::new(DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID).with_landmark(true));
+    emitter
+        .focus_payload
+        .push_node(FocusNode::new(DEVTOOLS_FRAME_EVENTS_FOCUS_ID));
+    emitter.focus_payload.push_visual(
+        DEVTOOLS_FRAME_EVENTS_FOCUS_ID,
+        FocusVisualSpec::new(list_rect, 2.0),
+        None,
+    );
+
     // 独立裁剪节点 + ADR-0062 显式瞬态滚动注册。
     let list_clip_idx = out.clips.len() as u32;
     let list_clip = ClipRect::new(list_rect);
@@ -1252,10 +1486,66 @@ fn emit_frame_events_pane(
             list_rect.size.y,
             ScrollPersistence::Ephemeral,
         ));
+        emitter.focus_payload.end_scope();
         return 0.0;
     };
 
+    if cap.events.is_empty() {
+        let hint = if cap.gpu_timing_availability != GpuMetricAvailability::Available {
+            strings.frame_events_timing_unavailable_hint
+        } else {
+            strings.frame_events_empty_hint
+        };
+        emitter.push_selectable(
+            out,
+            hint,
+            Rect::new(
+                list_rect.origin.x + 8.0,
+                list_rect.origin.y,
+                (list_rect.size.x - 16.0).max(0.0),
+                list_rect.size.y,
+            ),
+            10.5,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text,
+            DevToolsSpanSection::FrameInspector,
+            None,
+            None,
+            true,
+            Some(list_clip),
+        );
+        out.scroll_areas.push(ScrollableArea::vertical(
+            devtools_frame_events_scroll_key(),
+            list_rect,
+            list_rect.size.y,
+            ScrollPersistence::Ephemeral,
+        ));
+        emitter.focus_payload.end_scope();
+        return 0.0;
+    }
+
     let visible = resolve_visible_frame_events(cap, state);
+    if visible.is_empty() {
+        emitter.push_plain(
+            out,
+            strings.frame_events_no_match_hint,
+            Rect::new(
+                list_rect.origin.x + 8.0,
+                list_rect.origin.y,
+                (list_rect.size.x - 16.0).max(0.0),
+                list_rect.size.y,
+            ),
+            10.5,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text,
+        );
+    }
     let content_h = (visible.len() as f32 * FRAME_EVENT_ROW_HEIGHT).max(0.0);
     out.scroll_areas.push(ScrollableArea::vertical(
         devtools_frame_events_scroll_key(),
@@ -1387,6 +1677,7 @@ fn emit_frame_events_pane(
         }
     }
 
+    emitter.focus_payload.end_scope();
     content_h
 }
 
@@ -1570,7 +1861,7 @@ fn emit_inspector_body(
                 let id_val = format!("#{}", ev.event_id);
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "Event",
+                    strings.frame_pipe_event,
                     &ev.name,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1581,7 +1872,7 @@ fn emit_inspector_body(
                 y += 20.0;
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "Event ID",
+                    strings.frame_pipe_event_id,
                     &id_val,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1596,7 +1887,7 @@ fn emit_inspector_body(
                 );
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "GPU Time",
+                    strings.frame_pipe_gpu_time,
                     &gpu_str,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1613,7 +1904,7 @@ fn emit_inspector_body(
                 );
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "Primitives",
+                    strings.frame_pipe_primitives,
                     &prim_str,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1622,25 +1913,13 @@ fn emit_inspector_body(
                     emitter,
                 );
                 y += 20.0;
-                if let Some(ind) = &ev.indirect {
-                    let ind_str =
-                        format!("{} draws / {} vis", ind.draw_count, ind.visible_primitives);
-                    emit_kv_row(
-                        Rect::new(x, y, w, 20.0),
-                        "Indirect",
-                        &ind_str,
-                        DevToolsSpanSection::FrameInspector,
-                        body_clip,
-                        z_text,
-                        out,
-                        emitter,
-                    );
-                    y += 20.0;
-                }
+                let clip_count = capture
+                    .and_then(|c| c.frozen_scene.as_ref())
+                    .map_or(0, |s| s.clips.len());
                 let kind_str = describe_pass_kind(&ev.kind);
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "Kind",
+                    strings.frame_pipe_kind,
                     &kind_str,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1648,124 +1927,355 @@ fn emit_inspector_body(
                     out,
                     emitter,
                 );
-                y += 24.0;
+                y += 20.0;
+                let (shader_name, blend_summary, depth_summary, scissor_summary) =
+                    describe_pipeline_state(&ev.kind, clip_count);
+                emit_kv_row(
+                    Rect::new(x, y, w, 20.0),
+                    strings.frame_pipe_shader,
+                    &shader_name,
+                    DevToolsSpanSection::FrameInspector,
+                    body_clip,
+                    z_text,
+                    out,
+                    emitter,
+                );
+                y += 20.0;
+                emit_kv_row(
+                    Rect::new(x, y, w, 20.0),
+                    strings.frame_pipe_blend,
+                    &blend_summary,
+                    DevToolsSpanSection::FrameInspector,
+                    body_clip,
+                    z_text,
+                    out,
+                    emitter,
+                );
+                y += 20.0;
+                emit_kv_row(
+                    Rect::new(x, y, w, 20.0),
+                    strings.frame_pipe_depth,
+                    &depth_summary,
+                    DevToolsSpanSection::FrameInspector,
+                    body_clip,
+                    z_text,
+                    out,
+                    emitter,
+                );
+                y += 20.0;
+                emit_kv_row(
+                    Rect::new(x, y, w, 20.0),
+                    strings.frame_pipe_scissor_clip,
+                    &scissor_summary,
+                    DevToolsSpanSection::FrameInspector,
+                    body_clip,
+                    z_text,
+                    out,
+                    emitter,
+                );
+                y += 20.0;
+                if let Some(ind) = ev.indirect.as_ref() {
+                    let ind_str = format!(
+                        "{}: {} / {}",
+                        strings.frame_pipe_draws_vis, ind.draw_count, ind.visible_primitives
+                    );
+                    emit_kv_row(
+                        Rect::new(x, y, w, 20.0),
+                        strings.frame_pipe_indirect,
+                        &ind_str,
+                        DevToolsSpanSection::FrameInspector,
+                        body_clip,
+                        z_text,
+                        out,
+                        emitter,
+                    );
+                    y += 22.0;
+                    if !ind.commands.is_empty() {
+                        let arrow = if state.frame.pipeline_indirect_expanded {
+                            "[-]"
+                        } else {
+                            "[+]"
+                        };
+                        let toggle_label = format!(
+                            "{arrow} {} ({})",
+                            strings.frame_pipe_indirect_details,
+                            ind.commands.len()
+                        );
+                        let toggle_rect = Rect::new(x, y, w.min(220.0), 22.0);
+                        let mut desc = ButtonDesc::new(toggle_rect, &toggle_label)
+                            .with_variant(ButtonVariant::Secondary);
+                        desc.radius = 4.0;
+                        emit_native_button(
+                            out,
+                            emitter,
+                            devtools_frame_pipeline_indirect_key(),
+                            &desc,
+                            ControlState::default(),
+                            &toggle_label,
+                            10.0,
+                            500,
+                            z_chrome + 1,
+                            Some(body_clip),
+                        );
+                        y += 24.0;
+                        if state.frame.pipeline_indirect_expanded {
+                            for (cmd_idx, cmd) in ind.commands.iter().enumerate() {
+                                let cmd_line = format!(
+                                    "[{cmd_idx}] vtx={} inst={} first_v={} first_i={}",
+                                    cmd.vertex_count,
+                                    cmd.instance_count,
+                                    cmd.first_vertex,
+                                    cmd.first_instance
+                                );
+                                emitter.push_selectable(
+                                    out,
+                                    &cmd_line,
+                                    Rect::new(x + 8.0, y, (w - 8.0).max(0.0), 18.0),
+                                    10.0,
+                                    400,
+                                    AlignX::Left,
+                                    AlignY::Middle,
+                                    Token::TEXT_SECONDARY,
+                                    z_text,
+                                    DevToolsSpanSection::FrameInspector,
+                                    None,
+                                    None,
+                                    true,
+                                    Some(body_clip),
+                                );
+                                y += 18.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        FrameInspectorTab::Resources => {
+            if state.frame.selected_rt_snapshot.is_some() {
+                let unpin_rect = Rect::new(x, y, w.min(180.0), 22.0);
+                let mut desc = ButtonDesc::new(unpin_rect, strings.frame_unpin_rt)
+                    .with_variant(ButtonVariant::Secondary);
+                desc.radius = 4.0;
+                emit_native_button(
+                    out,
+                    emitter,
+                    devtools_frame_unpin_rt_key(),
+                    &desc,
+                    ControlState::default(),
+                    strings.frame_unpin_rt,
+                    10.0,
+                    500,
+                    z_chrome + 1,
+                    Some(body_clip),
+                );
+                y += 26.0;
             } else {
                 emitter.push_plain(
                     out,
-                    strings.frame_empty_hint,
-                    Rect::new(x, y, w, 28.0),
-                    10.5,
+                    strings.frame_res_following_event,
+                    Rect::new(x, y, w, 20.0),
+                    10.0,
                     500,
                     AlignX::Left,
                     AlignY::Middle,
                     Token::TEXT_SECONDARY,
                     z_text,
                 );
-                y += 28.0;
+                y += 22.0;
             }
-        }
-        FrameInspectorTab::Resources => {
+
             if let Some(cap) = capture {
-                if cap.mode == CaptureMode::TimingOnly && cap.rt_snapshots.is_empty() {
-                    emitter.push_plain(
+                emitter.push_plain(
+                    out,
+                    strings.frame_res_rt_snapshots,
+                    Rect::new(x, y, w, 18.0),
+                    10.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                    Token::TEXT_PRIMARY,
+                    z_text,
+                );
+                y += 20.0;
+                for (idx, rt) in cap.rt_snapshots.iter().enumerate() {
+                    let selected = state.frame.selected_rt_snapshot == Some(idx);
+                    let anchor_lbl = describe_rt_anchor_localized(&rt.anchor, strings);
+                    let size_lbl = format_bytes(rt.allocation_bytes);
+                    let fmt_str = format_vk_format(rt.format);
+                    let label = format!(
+                        "{anchor_lbl} · {}×{} · {fmt_str} ({size_lbl})",
+                        rt.width, rt.height
+                    );
+                    let card_rect = Rect::new(x, y, w, 24.0);
+                    let key = devtools_frame_rt_snapshot_key(idx);
+                    let mut desc = ButtonDesc::new(card_rect, &label).with_variant(if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    });
+                    desc.radius = 4.0;
+                    emit_native_button(
                         out,
-                        strings.frame_timing_only_hint,
-                        Rect::new(x, y, w, 28.0),
-                        10.5,
-                        500,
+                        emitter,
+                        key,
+                        &desc,
+                        ControlState {
+                            selected,
+                            ..ControlState::default()
+                        },
+                        &label,
+                        10.0,
+                        if selected { 600 } else { 500 },
+                        z_chrome + 1,
+                        Some(body_clip),
+                    );
+                    y += 25.0;
+                    let meta_line = format!("{fmt_str} · {size_lbl}");
+                    emitter.push_selectable(
+                        out,
+                        &meta_line,
+                        Rect::new(x + 4.0, y, (w - 4.0).max(0.0), 16.0),
+                        9.5,
+                        400,
                         AlignX::Left,
                         AlignY::Middle,
                         Token::TEXT_SECONDARY,
                         z_text,
+                        DevToolsSpanSection::FrameInspector,
+                        None,
+                        None,
+                        true,
+                        Some(body_clip),
                     );
-                    y += 28.0;
-                } else {
-                    for (idx, rt) in cap.rt_snapshots.iter().enumerate() {
-                        let row_rect = Rect::new(x, y, w, 24.0);
-                        let key = devtools_frame_rt_snapshot_key(idx);
-                        let selected = state.frame.selected_rt_snapshot == Some(idx);
-                        if selected || state.hovered_key == Some(key) {
-                            out.primitives.push(surface(
-                                row_rect,
-                                4.0,
-                                if selected {
-                                    Token::PRIMARY_SOFT
-                                } else {
-                                    Token::HOVER
-                                },
-                                z_chrome,
-                            ));
-                        }
-                        let label = format!(
-                            "{} ({}×{})",
-                            describe_rt_anchor(&rt.anchor),
-                            rt.width,
-                            rt.height
+                    y += 18.0;
+                }
+
+                if let Some(scene) = cap.frozen_scene.as_ref()
+                    && !scene.external_resources.is_empty()
+                {
+                    y += 4.0;
+                    emitter.push_plain(
+                        out,
+                        strings.frame_res_external,
+                        Rect::new(x, y, w, 18.0),
+                        10.5,
+                        600,
+                        AlignX::Left,
+                        AlignY::Middle,
+                        Token::TEXT_PRIMARY,
+                        z_text,
+                    );
+                    y += 20.0;
+                    for (idx, ext) in scene.external_resources.iter().enumerate() {
+                        let stale_warn = cap
+                            .stale_resources
+                            .iter()
+                            .find(|w_item| w_item.resource_label == ext.label);
+                        let ext_line = format!(
+                            "{} · {} #{} · {} {} (cgen {})",
+                            ext.label,
+                            strings.frame_res_slot,
+                            ext.slot,
+                            strings.frame_res_gen,
+                            ext.generation,
+                            ext.content_generation
                         );
-                        emitter.push_plain(
+                        emitter.push_selectable(
                             out,
-                            &label,
-                            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), 24.0),
-                            10.5,
-                            if selected { 600 } else { 400 },
+                            &ext_line,
+                            Rect::new(x, y, w, 18.0),
+                            10.0,
+                            500,
                             AlignX::Left,
                             AlignY::Middle,
-                            if selected {
-                                Token::PRIMARY
-                            } else {
-                                Token::TEXT_PRIMARY
-                            },
+                            Token::TEXT_PRIMARY,
                             z_text,
+                            DevToolsSpanSection::FrameInspector,
+                            None,
+                            None,
+                            true,
+                            Some(body_clip),
                         );
-                        out.sub_hits.push(
-                            HitRegion::new(key, DEBUG_LAYER, u32::from(z_chrome + 1), row_rect)
-                                .with_clip(body_clip)
-                                .with_cursor(CursorKind::Pointer),
+                        y += 20.0;
+                        if let Some(stale) = stale_warn {
+                            let badge_text = format!(
+                                "{}: gen {} -> {:?}",
+                                strings.frame_res_stale_badge,
+                                stale.captured_generation,
+                                stale.current_generation
+                            );
+                            let badge_rect = Rect::new(x, y, w.min(200.0), 18.0);
+                            let mut badge = BadgeDesc::new(badge_rect, &badge_text);
+                            badge.variant = BadgeVariant::Warning;
+                            emit_native_badge(
+                                out,
+                                emitter,
+                                &badge,
+                                &badge_text,
+                                9.5,
+                                600,
+                                z_chrome + 1,
+                            );
+                            y += 20.0;
+                        }
+                        let btn_rect = Rect::new(x, y, w.min(170.0), 22.0);
+                        let mut desc = ButtonDesc::new(btn_rect, strings.frame_jump_vram)
+                            .with_variant(ButtonVariant::Secondary);
+                        desc.radius = 4.0;
+                        emit_native_button(
+                            out,
+                            emitter,
+                            devtools_frame_jump_vram_key(idx),
+                            &desc,
+                            ControlState::default(),
+                            strings.frame_jump_vram,
+                            10.0,
+                            500,
+                            z_chrome + 1,
+                            Some(body_clip),
                         );
                         y += 26.0;
                     }
-                    // 外部资源快捷跳转 VRAM 按钮。
-                    if let Some(scene) = cap.frozen_scene.as_ref() {
-                        for (idx, ext) in scene.external_resources.iter().enumerate() {
-                            let btn_rect = Rect::new(x, y, w.min(180.0), 22.0);
-                            let key = devtools_frame_jump_vram_key(idx);
-                            let label = if ext.label.is_empty() {
-                                format!("{} #{}", strings.frame_jump_vram, ext.slot)
-                            } else {
-                                format!("{} {}", strings.frame_jump_vram, ext.label)
-                            };
-                            let mut desc = ButtonDesc::new(btn_rect, &label)
-                                .with_variant(ButtonVariant::Secondary);
-                            desc.radius = 4.0;
-                            emit_native_button(
-                                out,
-                                emitter,
-                                key,
-                                &desc,
-                                ControlState::default(),
-                                &label,
-                                10.0,
-                                500,
-                                z_chrome + 1,
-                                Some(body_clip),
-                            );
-                            y += 26.0;
-                        }
+                } else if !cap.stale_resources.is_empty() {
+                    y += 4.0;
+                    for stale in &cap.stale_resources {
+                        let badge_rect = Rect::new(x, y, 54.0, 18.0);
+                        let mut badge = BadgeDesc::new(badge_rect, strings.frame_res_stale_badge);
+                        badge.variant = BadgeVariant::Warning;
+                        emit_native_badge(
+                            out,
+                            emitter,
+                            &badge,
+                            strings.frame_res_stale_badge,
+                            9.5,
+                            600,
+                            z_chrome + 1,
+                        );
+                        let warn_text = format!(
+                            "{} (gen {} -> {:?})",
+                            stale.resource_label,
+                            stale.captured_generation,
+                            stale.current_generation
+                        );
+                        emitter.push_selectable(
+                            out,
+                            &warn_text,
+                            Rect::new(x + 60.0, y, (w - 60.0).max(0.0), 18.0),
+                            10.0,
+                            500,
+                            AlignX::Left,
+                            AlignY::Middle,
+                            Token::TEXT_PRIMARY,
+                            z_text,
+                            DevToolsSpanSection::FrameInspector,
+                            None,
+                            None,
+                            true,
+                            Some(body_clip),
+                        );
+                        y += 20.0;
                     }
                 }
-            } else {
-                emitter.push_plain(
-                    out,
-                    strings.frame_empty_hint,
-                    Rect::new(x, y, w, 28.0),
-                    10.5,
-                    500,
-                    AlignX::Left,
-                    AlignY::Middle,
-                    Token::TEXT_SECONDARY,
-                    z_text,
-                );
-                y += 28.0;
             }
         }
         FrameInspectorTab::Pixel => {
@@ -1773,7 +2283,7 @@ fn emit_inspector_body(
                 let coord = format!("({px}, {py})");
                 emit_kv_row(
                     Rect::new(x, y, w, 20.0),
-                    "Pixel",
+                    strings.frame_pixel_coord,
                     &coord,
                     DevToolsSpanSection::FrameInspector,
                     body_clip,
@@ -1798,27 +2308,58 @@ fn emit_inspector_body(
                 y += 28.0;
             } else {
                 for (idx, entry) in snapshot.active_pixel_history.iter().enumerate() {
-                    let line = match &entry.kind {
+                    let (summary, reject_badge, node_opt) = match &entry.kind {
                         PixelHistoryKind::UiPrimitive {
                             primitive_index,
+                            node_id,
+                            prim_type,
+                            blend_mode,
                             passed,
-                            ..
-                        } => format!(
-                            "#{} Prim {} [{}]",
-                            entry.event_id,
-                            primitive_index,
-                            if *passed { "PASS" } else { "REJECT" }
+                            reject_reason,
+                        } => {
+                            let prim_name = describe_prim_type(*prim_type);
+                            let blend_name = describe_blend_mode(*blend_mode);
+                            let status = if *passed {
+                                strings.frame_pixel_passed
+                            } else {
+                                strings.frame_pixel_rejected
+                            };
+                            let node_label = node_id
+                                .and_then(|nid| resolve_human_readable_node_label(snapshot, nid));
+                            let line = format!(
+                                "#{} {} #{} · {prim_name} · {blend_name} [{status}]",
+                                entry.event_id, strings.frame_pixel_prim, primitive_index
+                            );
+                            let r_badge = reject_reason.map(|rr| match rr {
+                                PixelRejectReason::EarlyZ => strings.frame_reject_early_z,
+                                PixelRejectReason::Clipped => strings.frame_reject_clipped,
+                                PixelRejectReason::Culled => strings.frame_reject_culled,
+                                PixelRejectReason::ZeroAlpha => strings.frame_reject_zero_alpha,
+                                PixelRejectReason::Scissor => strings.frame_reject_scissor,
+                            });
+                            (line, r_badge, node_label)
+                        }
+                        PixelHistoryKind::BackdropComposite { split_z, .. } => (
+                            format!(
+                                "#{} {} z={split_z}",
+                                entry.event_id, strings.frame_pixel_backdrop
+                            ),
+                            None,
+                            None,
                         ),
-                        PixelHistoryKind::BackdropComposite { split_z, .. } => {
-                            format!("#{} Backdrop z={split_z}", entry.event_id)
-                        }
-                        PixelHistoryKind::CustomViewportOpaque { debug_label, .. } => {
-                            format!("#{} 3D Viewport {debug_label}", entry.event_id)
-                        }
+                        PixelHistoryKind::CustomViewportOpaque { debug_label, .. } => (
+                            format!(
+                                "#{} {} {debug_label}",
+                                entry.event_id, strings.frame_pixel_viewport
+                            ),
+                            None,
+                            None,
+                        ),
                     };
-                    emitter.push_plain(
+
+                    emitter.push_selectable(
                         out,
-                        &line,
+                        &summary,
                         Rect::new(x, y, w, 20.0),
                         10.5,
                         500,
@@ -1826,16 +2367,88 @@ fn emit_inspector_body(
                         AlignY::Middle,
                         Token::TEXT_PRIMARY,
                         z_text,
+                        DevToolsSpanSection::FrameInspector,
+                        None,
+                        None,
+                        true,
+                        Some(body_clip),
                     );
                     y += 20.0;
-                    if let PixelHistoryKind::UiPrimitive {
-                        node_id: Some(node_key),
-                        ..
-                    } = &entry.kind
-                    {
-                        let btn_rect = Rect::new(x, y, w.min(160.0), 22.0);
+
+                    if let Some(r_text) = reject_badge {
+                        let badge_rect = Rect::new(x, y, w.min(180.0), 18.0);
+                        let mut badge = BadgeDesc::new(badge_rect, r_text);
+                        badge.variant = BadgeVariant::Warning;
+                        emit_native_badge(out, emitter, &badge, r_text, 9.5, 600, z_chrome + 1);
+                        y += 20.0;
+                    }
+
+                    // Dual color swatches: before_rgba -> after_rgba + numeric values
+                    let sw_y = y + 2.0;
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        Rect::new(x, sw_y, 12.0, 12.0),
+                        rgba_f32_to_u8(entry.before_rgba),
+                        2.0,
+                        z_chrome + 1,
+                    );
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        Rect::new(x + 16.0, sw_y, 12.0, 12.0),
+                        rgba_f32_to_u8(entry.after_rgba),
+                        2.0,
+                        z_chrome + 1,
+                    );
+                    let rgba_str = format!(
+                        "({:.2},{:.2},{:.2},{:.2}) -> ({:.2},{:.2},{:.2},{:.2})",
+                        entry.before_rgba[0],
+                        entry.before_rgba[1],
+                        entry.before_rgba[2],
+                        entry.before_rgba[3],
+                        entry.after_rgba[0],
+                        entry.after_rgba[1],
+                        entry.after_rgba[2],
+                        entry.after_rgba[3],
+                    );
+                    emitter.push_selectable(
+                        out,
+                        &rgba_str,
+                        Rect::new(x + 34.0, y, (w - 34.0).max(0.0), 18.0),
+                        9.5,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                        Token::TEXT_SECONDARY,
+                        z_text,
+                        DevToolsSpanSection::FrameInspector,
+                        None,
+                        None,
+                        true,
+                        Some(body_clip),
+                    );
+                    y += 20.0;
+
+                    if let Some(node_lbl) = node_opt {
+                        emitter.push_selectable(
+                            out,
+                            &node_lbl,
+                            Rect::new(x, y, w, 18.0),
+                            10.0,
+                            500,
+                            AlignX::Left,
+                            AlignY::Middle,
+                            Token::TEXT_PRIMARY,
+                            z_text,
+                            DevToolsSpanSection::FrameInspector,
+                            None,
+                            None,
+                            true,
+                            Some(body_clip),
+                        );
+                        y += 18.0;
+                        let btn_rect = Rect::new(x, y, w.min(220.0), 22.0);
                         let key = devtools_frame_jump_element_key(idx);
-                        let label = format!("{} #{node_key}", strings.frame_jump_elements);
+                        let label = format!("{}: {node_lbl}", strings.frame_jump_elements);
                         let mut desc = ButtonDesc::new(btn_rect, &label)
                             .with_variant(ButtonVariant::Secondary);
                         desc.radius = 4.0;
@@ -1851,13 +2464,13 @@ fn emit_inspector_body(
                             z_chrome + 1,
                             Some(body_clip),
                         );
-                        y += 24.0;
+                        y += 26.0;
                     }
+                    y += 4.0;
                 }
             }
         }
     }
-
     for p in &mut out.primitives[prim_start..] {
         if p.clip_idx == unbound_gpu::CLIP_NONE {
             p.clip_idx = body_clip_idx;
@@ -1874,7 +2487,38 @@ fn emit_inspector_body(
     content_h
 }
 
-fn resolve_frame_texture_source(
+fn resolve_replay_event_id(
+    cap: &RenderFrameCapture,
+    selected_event_id: u32,
+    before_event: bool,
+) -> u32 {
+    if !before_event {
+        return selected_event_id;
+    }
+    if let Some(pos) = cap
+        .events
+        .iter()
+        .position(|e| e.event_id == selected_event_id)
+    {
+        if pos > 0 {
+            cap.events[pos - 1].event_id
+        } else {
+            0
+        }
+    } else {
+        selected_event_id.saturating_sub(1)
+    }
+}
+
+fn find_final_color_rt_index(cap: &RenderFrameCapture) -> Option<usize> {
+    cap.rt_snapshots
+        .iter()
+        .position(|rt| rt.anchor == RtAnchorKind::FinalColor && !rt.is_depth)
+        .or_else(|| (!cap.rt_snapshots.is_empty()).then_some(0))
+}
+
+#[must_use]
+pub fn resolve_frame_texture_source(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> (
@@ -1896,6 +2540,18 @@ fn resolve_frame_texture_source(
             is_depth: rt.is_depth,
             is_hdr: false,
         })
+    } else if cap.mode == CaptureMode::Inspect
+        && let Some(ev_id) = state.frame.selected_event_id
+    {
+        let replay_ev_id = resolve_replay_event_id(cap, ev_id, state.frame.replay_before_event);
+        Some(TextureInspectorSource::ReplayedTarget {
+            capture_id,
+            event_id: replay_ev_id,
+            bindless_slot: snapshot.frame_preview_slots[0],
+            extent: cap.viewport_extent,
+            is_depth: false,
+            is_hdr: false,
+        })
     } else if let Some(rt) = cap.rt_snapshots.first() {
         Some(TextureInspectorSource::CapturedRt {
             capture_id,
@@ -1906,10 +2562,9 @@ fn resolve_frame_texture_source(
             is_hdr: false,
         })
     } else if cap.mode == CaptureMode::Inspect {
-        let ev_id = state.frame.selected_event_id.unwrap_or(0);
         Some(TextureInspectorSource::ReplayedTarget {
             capture_id,
-            event_id: ev_id,
+            event_id: 0,
             bindless_slot: snapshot.frame_preview_slots[0],
             extent: cap.viewport_extent,
             is_depth: false,
@@ -1920,23 +2575,333 @@ fn resolve_frame_texture_source(
     };
 
     let slot_b = if state.frame.texture.compare_enabled {
-        if let Some(rt) = cap.rt_snapshots.get(1) {
-            Some(TextureInspectorSource::CapturedRt {
-                capture_id,
-                snapshot_index: 1,
-                bindless_slot: snapshot.frame_preview_slots[1],
-                extent: (rt.width, rt.height),
-                is_depth: rt.is_depth,
-                is_hdr: false,
-            })
-        } else {
-            slot_a.clone()
+        match state.frame.compare_target_b {
+            FrameCompareTarget::Auto => {
+                if matches!(slot_a, Some(TextureInspectorSource::ReplayedTarget { .. })) {
+                    if let Some(fc_idx) = find_final_color_rt_index(cap)
+                        && let Some(rt) = cap.rt_snapshots.get(fc_idx)
+                    {
+                        Some(TextureInspectorSource::CapturedRt {
+                            capture_id,
+                            snapshot_index: fc_idx,
+                            bindless_slot: snapshot.frame_preview_slots[1],
+                            extent: (rt.width, rt.height),
+                            is_depth: rt.is_depth,
+                            is_hdr: false,
+                        })
+                    } else {
+                        slot_a.clone()
+                    }
+                } else if let Some(rt) = cap.rt_snapshots.get(1) {
+                    Some(TextureInspectorSource::CapturedRt {
+                        capture_id,
+                        snapshot_index: 1,
+                        bindless_slot: snapshot.frame_preview_slots[1],
+                        extent: (rt.width, rt.height),
+                        is_depth: rt.is_depth,
+                        is_hdr: false,
+                    })
+                } else {
+                    slot_a.clone()
+                }
+            }
+            FrameCompareTarget::FinalColor => find_final_color_rt_index(cap)
+                .and_then(|fc_idx| {
+                    cap.rt_snapshots
+                        .get(fc_idx)
+                        .map(|rt| TextureInspectorSource::CapturedRt {
+                            capture_id,
+                            snapshot_index: fc_idx,
+                            bindless_slot: snapshot.frame_preview_slots[1],
+                            extent: (rt.width, rt.height),
+                            is_depth: rt.is_depth,
+                            is_hdr: false,
+                        })
+                })
+                .or_else(|| slot_a.clone()),
+            FrameCompareTarget::PreviousEvent => {
+                if cap.mode == CaptureMode::Inspect
+                    && let Some(ev_id) = state.frame.selected_event_id
+                {
+                    let prev_id = resolve_replay_event_id(cap, ev_id, true);
+                    Some(TextureInspectorSource::ReplayedTarget {
+                        capture_id,
+                        event_id: prev_id,
+                        bindless_slot: snapshot.frame_preview_slots[1],
+                        extent: cap.viewport_extent,
+                        is_depth: false,
+                        is_hdr: false,
+                    })
+                } else {
+                    slot_a.clone()
+                }
+            }
+            FrameCompareTarget::RtSnapshot(idx) => cap
+                .rt_snapshots
+                .get(idx)
+                .map(|rt| TextureInspectorSource::CapturedRt {
+                    capture_id,
+                    snapshot_index: idx,
+                    bindless_slot: snapshot.frame_preview_slots[1],
+                    extent: (rt.width, rt.height),
+                    is_depth: rt.is_depth,
+                    is_hdr: false,
+                })
+                .or_else(|| slot_a.clone()),
+            FrameCompareTarget::HistoryCapture(hist_cap_id) => snapshot
+                .frame_history
+                .iter()
+                .find(|h| h.capture_id == hist_cap_id)
+                .map(|h| TextureInspectorSource::CapturedRt {
+                    capture_id: hist_cap_id,
+                    snapshot_index: 0,
+                    bindless_slot: snapshot.frame_preview_slots[1],
+                    extent: h.viewport_extent,
+                    is_depth: false,
+                    is_hdr: false,
+                })
+                .or_else(|| slot_a.clone()),
         }
     } else {
         None
     };
 
     (slot_a, slot_b)
+}
+
+/// 构造卷帘对比 B 槽可选目标列表（供菜单发射与点击索引复用）。
+#[must_use]
+pub fn build_compare_slot_b_options(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    strings: &DevToolsStrings,
+) -> Vec<(FrameCompareTarget, String)> {
+    let mut options = vec![
+        (
+            FrameCompareTarget::Auto,
+            strings.tex_compare_auto.to_owned(),
+        ),
+        (
+            FrameCompareTarget::FinalColor,
+            strings.tex_compare_final_color.to_owned(),
+        ),
+    ];
+    if state.frame.selected_event_id.is_some() {
+        options.push((
+            FrameCompareTarget::PreviousEvent,
+            strings.tex_compare_prev_event.to_owned(),
+        ));
+    }
+    if let Some(cap) = snapshot.active_frame_capture.as_ref() {
+        for (idx, rt) in cap.rt_snapshots.iter().enumerate() {
+            options.push((
+                FrameCompareTarget::RtSnapshot(idx),
+                format!(
+                    "RT #{idx}: {} ({}×{})",
+                    describe_rt_anchor_localized(&rt.anchor, strings),
+                    rt.width,
+                    rt.height
+                ),
+            ));
+        }
+    }
+    let cur_cap_id = snapshot.active_capture_id.or_else(|| {
+        snapshot
+            .active_frame_capture
+            .as_ref()
+            .map(|c| c.frame_index)
+    });
+    for hist in &snapshot.frame_history {
+        if Some(hist.capture_id) != cur_cap_id && hist.mode == CaptureMode::Inspect {
+            options.push((
+                FrameCompareTarget::HistoryCapture(hist.capture_id),
+                format!(
+                    "Frame #{} ({}×{})",
+                    hist.frame_index, hist.viewport_extent.0, hist.viewport_extent.1
+                ),
+            ));
+        }
+    }
+    options
+}
+
+fn describe_compare_target_b(
+    target: FrameCompareTarget,
+    snapshot: &DevToolsSnapshot,
+    strings: &DevToolsStrings,
+) -> String {
+    match target {
+        FrameCompareTarget::Auto => strings.tex_compare_auto.to_owned(),
+        FrameCompareTarget::FinalColor => strings.tex_compare_final_color.to_owned(),
+        FrameCompareTarget::PreviousEvent => strings.tex_compare_prev_event.to_owned(),
+        FrameCompareTarget::RtSnapshot(idx) => snapshot
+            .active_frame_capture
+            .as_ref()
+            .and_then(|c| c.rt_snapshots.get(idx))
+            .map_or_else(
+                || format!("RT #{idx}"),
+                |rt| describe_rt_anchor_localized(&rt.anchor, strings),
+            ),
+        FrameCompareTarget::HistoryCapture(cap_id) => snapshot
+            .frame_history
+            .iter()
+            .find(|h| h.capture_id == cap_id)
+            .map_or_else(
+                || format!("Capture #{cap_id}"),
+                |h| format!("Frame #{}", h.frame_index),
+            ),
+    }
+}
+
+fn resolve_human_readable_node_label(snapshot: &DevToolsSnapshot, node_key: u64) -> Option<String> {
+    let node = snapshot.nodes.iter().find(|n| n.key == node_key)?;
+    if let Some(dn) = node.display_name.as_deref()
+        && !dn.is_empty()
+    {
+        return Some(dn.to_owned());
+    }
+    if !node.label.is_empty() {
+        return Some(format!("{} ({})", node.tag, node.label));
+    }
+    if !node.tag.is_empty() {
+        return Some(node.tag.clone());
+    }
+    None
+}
+
+fn rgba_f32_to_u8(rgba: [f32; 4]) -> [u8; 4] {
+    [
+        (rgba[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+fn describe_prim_type(raw: u8) -> &'static str {
+    match PrimType::from_u8(raw) {
+        PrimType::RoundedRect => "RoundedRect",
+        PrimType::Image => "Image",
+        PrimType::Glyph => "Glyph",
+        PrimType::GlyphColor => "GlyphColor",
+        PrimType::Curve => "Curve",
+        PrimType::Stroke => "Stroke",
+        PrimType::Shadow => "Shadow",
+        PrimType::Line => "Line",
+        PrimType::ProceduralGrid => "ProceduralGrid",
+        PrimType::Triangle => "Triangle",
+        PrimType::Arc => "Arc",
+        PrimType::ConcaveCorner => "ConcaveCorner",
+    }
+}
+
+fn describe_blend_mode(raw: u8) -> &'static str {
+    match BlendMode::from_u8(raw) {
+        BlendMode::Normal => "SourceOver",
+        BlendMode::Additive => "Additive",
+        BlendMode::Multiply => "Multiply",
+        BlendMode::Replace => "Replace",
+    }
+}
+
+fn describe_pipeline_state(
+    kind: &PassEventKind,
+    clip_count: usize,
+) -> (String, String, String, String) {
+    match kind {
+        PassEventKind::UiPass { min_z, max_z, .. } => (
+            "uber_normal (vert/frag)".to_owned(),
+            "Premultiplied / Per-Prim".to_owned(),
+            "Reverse-Z GreaterEqual (RW)".to_owned(),
+            format!("Viewport + {clip_count} Clips (z={min_z}..{max_z})"),
+        ),
+        PassEventKind::CanvasPass { .. } => (
+            "uber_normal (canvas)".to_owned(),
+            "Premultiplied / Multiply".to_owned(),
+            "Reverse-Z GreaterEqual (RW)".to_owned(),
+            format!("Viewport + {clip_count} Clips"),
+        ),
+        PassEventKind::Cull { .. } => (
+            "cull.comp".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "Frustum / Viewport Bounds".to_owned(),
+        ),
+        PassEventKind::Sort { .. } => (
+            "radix_sort.comp".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "N/A".to_owned(),
+        ),
+        PassEventKind::Indirect { .. } => (
+            "indirect.comp".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "N/A".to_owned(),
+        ),
+        PassEventKind::BackdropBlur { split_z } => (
+            "dual_kawase_blur".to_owned(),
+            "Opaque".to_owned(),
+            format!("Disabled (split_z={split_z})"),
+            "Full Target".to_owned(),
+        ),
+        PassEventKind::BackdropComposite { split_z } => (
+            "backdrop_composite".to_owned(),
+            "Premultiplied SourceOver".to_owned(),
+            format!("Disabled (split_z={split_z})"),
+            "Full Target".to_owned(),
+        ),
+        PassEventKind::CustomViewport { .. }
+        | PassEventKind::CustomViewportPreRender { .. }
+        | PassEventKind::CustomViewportRecordPass { .. } => {
+            let lbl = match kind {
+                PassEventKind::CustomViewport { debug_label, .. } => debug_label.as_str(),
+                _ => "CustomViewportPass",
+            };
+            (
+                format!("External ({lbl})"),
+                "External 3D Pass".to_owned(),
+                "External 3D Depth".to_owned(),
+                "Viewport Scissor".to_owned(),
+            )
+        }
+        PassEventKind::Upload => (
+            "Staging Copy / Atlas Upload".to_owned(),
+            "Transfer".to_owned(),
+            "N/A".to_owned(),
+            "N/A".to_owned(),
+        ),
+        PassEventKind::Scatter => (
+            "scatter.comp".to_owned(),
+            "Compute (N/A)".to_owned(),
+            "N/A".to_owned(),
+            "N/A".to_owned(),
+        ),
+        PassEventKind::PresentBlit => (
+            "Present Blit".to_owned(),
+            "Opaque Copy".to_owned(),
+            "Disabled".to_owned(),
+            "Swapchain Extent".to_owned(),
+        ),
+        PassEventKind::FrameRoot => (
+            "Frame Graph Root".to_owned(),
+            "N/A".to_owned(),
+            "Reverse-Z".to_owned(),
+            format!("Viewport + {clip_count} Clips"),
+        ),
+    }
+}
+
+fn format_vk_format(format: vk::Format) -> String {
+    match format {
+        vk::Format::R8G8B8A8_SRGB => "R8G8B8A8_SRGB".to_owned(),
+        vk::Format::R8G8B8A8_UNORM => "R8G8B8A8_UNORM".to_owned(),
+        vk::Format::B8G8R8A8_SRGB => "B8G8R8A8_SRGB".to_owned(),
+        vk::Format::B8G8R8A8_UNORM => "B8G8R8A8_UNORM".to_owned(),
+        vk::Format::D32_SFLOAT => "D32_SFLOAT".to_owned(),
+        vk::Format::R16G16B16A16_SFLOAT => "R16G16B16A16_SFLOAT".to_owned(),
+        _ => format!("{format:?}"),
+    }
 }
 
 fn describe_pass_kind(kind: &PassEventKind) -> String {
@@ -1947,12 +2912,8 @@ fn describe_pass_kind(kind: &PassEventKind) -> String {
         PassEventKind::CustomViewport { debug_label, .. } => {
             format!("CustomViewport({debug_label})")
         }
-        PassEventKind::CustomViewportPreRender { viewport_id } => {
-            format!("CustomViewportPreRender({viewport_id:?})")
-        }
-        PassEventKind::CustomViewportRecordPass { viewport_id } => {
-            format!("CustomViewportRecordPass({viewport_id:?})")
-        }
+        PassEventKind::CustomViewportPreRender { .. } => "CustomViewportPreRender".to_owned(),
+        PassEventKind::CustomViewportRecordPass { .. } => "CustomViewportRecordPass".to_owned(),
         PassEventKind::Cull { pass_index } => format!("Cull(pass={pass_index})"),
         PassEventKind::Sort { pass_index } => format!("Sort(pass={pass_index})"),
         PassEventKind::Indirect { pass_index } => format!("Indirect(pass={pass_index})"),
@@ -1968,18 +2929,21 @@ fn describe_pass_kind(kind: &PassEventKind) -> String {
     }
 }
 
-fn describe_rt_anchor(anchor: &RtAnchorKind) -> String {
+fn describe_rt_anchor_localized(anchor: &RtAnchorKind, strings: &DevToolsStrings) -> String {
     match anchor {
         RtAnchorKind::CustomViewportColor { debug_label, .. } => {
-            format!("Viewport Color ({debug_label})")
+            format!("{} ({debug_label})", strings.frame_pixel_viewport)
         }
         RtAnchorKind::CustomViewportDepth { debug_label, .. } => {
-            format!("Viewport Depth ({debug_label})")
+            format!("{} Depth ({debug_label})", strings.frame_pixel_viewport)
         }
         RtAnchorKind::BackdropPreComposite { split_z } => {
-            format!("Backdrop PreComposite (z={split_z})")
+            format!(
+                "{} PreComposite (z={split_z})",
+                strings.frame_pixel_backdrop
+            )
         }
-        RtAnchorKind::FinalColor => "Final Color".to_owned(),
+        RtAnchorKind::FinalColor => strings.tex_compare_final_color.to_owned(),
         RtAnchorKind::FinalDepth => "Final Depth (D32)".to_owned(),
     }
 }

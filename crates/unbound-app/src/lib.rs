@@ -17676,6 +17676,8 @@ pub struct AppRuntime<A: Application> {
     frame_pixel_history_cache: Option<(u64, [u32; 2], Vec<unbound_gpu::PixelHistoryEntry>)>,
     /// 待在下一 GPU 帧执行的 Pixel History 查询请求 `(capture_id, [px, py])`。
     pending_frame_pixel_history: Option<(u64, [u32; 2])>,
+    /// 待在下一 GPU 帧执行的 Frame 面板当前纹理 PNG 私有目录导出请求。
+    pending_frame_export: bool,
     /// `Frame` 面板画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     frame_last_canvas_click_ms: Option<u64>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
@@ -18090,6 +18092,7 @@ impl<A: Application> AppRuntime<A> {
             last_bound_frame_preview_slots: [None, None],
             frame_pixel_history_cache: None,
             pending_frame_pixel_history: None,
+            pending_frame_export: false,
             frame_last_canvas_click_ms: None,
             pending_vram_export: None,
             active_vram_readback: None,

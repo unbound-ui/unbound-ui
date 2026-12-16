@@ -809,7 +809,7 @@ pub(crate) fn execute_render_pixel_history<A: Application>(
 }
 
 /// 将 `D32_SFLOAT` 深度数组线性映射为灰度 RGBA8 以便编码为可视化 PNG。
-fn depth_f32_to_grayscale_rgba8(depths: &[f32]) -> Vec<u8> {
+pub(crate) fn depth_f32_to_grayscale_rgba8(depths: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(depths.len().saturating_mul(4));
     for &d in depths {
         let v = if d.is_finite() {

@@ -584,3 +584,284 @@ fn l3_cross_panel_anchoring_and_keyboard_guard_fix() {
         "layered Escape in Frame must NEVER close F12 DevTools"
     );
 }
+
+#[test]
+fn frame_1862_wires_actions_vram_routing_undocked_a11y_and_f6_landmarks() {
+    use unbound_devtools::{
+        DEVTOOLS_FRAME_CANVAS_FOCUS_ID, DEVTOOLS_FRAME_EVENTS_FOCUS_ID,
+        DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID, FrameCompareTarget, FrameInspectorTab,
+        devtools_frame_event_row_key, devtools_frame_inspector_tab_key,
+        devtools_frame_search_box_key,
+    };
+    use unbound_gpu::capture::{
+        DualLayerEpoch, FrozenExternalResourceRef, FrozenSceneData, PassEventKind, PassEventNode,
+        RenderFrameCapture,
+    };
+
+    let Some(mut harness) = init_harness() else {
+        return;
+    };
+    harness.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = harness.render_frame(1.0 / 60.0).expect("render devtools");
+
+    let mut cap = RenderFrameCapture::unavailable(
+        CaptureMode::Inspect,
+        42,
+        DualLayerEpoch::new(0, 0),
+        (VIEWPORT.x as u32, VIEWPORT.y as u32),
+    );
+    cap.events.push(PassEventNode {
+        event_id: 1,
+        parent_id: None,
+        name: "UI Pass".to_owned(),
+        kind: PassEventKind::UiPass {
+            pass_index: 0,
+            min_z: 0,
+            max_z: u32::from(u16::MAX),
+        },
+        start_mark: None,
+        end_mark: None,
+        gpu_ms: Some(0.15),
+        primitive_start: 0,
+        primitive_count: 1,
+        indirect: None,
+        rt_snapshot_indices: Vec::new(),
+    });
+    cap.frozen_scene = Some(FrozenSceneData {
+        primitives: Vec::new(),
+        transforms: Vec::new(),
+        clips: Vec::new(),
+        payloads: Vec::new(),
+        backdrops: Vec::new(),
+        camera: unbound_gpu::Camera::ui((VIEWPORT.x, VIEWPORT.y), 1.0),
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+        key_prefix: 0,
+        viewport_extent: (VIEWPORT.x as u32, VIEWPORT.y as u32),
+        external_resources: vec![
+            FrozenExternalResourceRef {
+                slot: 7,
+                label: "video_frame_0".to_owned(),
+                generation: 1,
+                content_generation: 1,
+            },
+            FrozenExternalResourceRef {
+                slot: 9,
+                label: "custom_viewport_main".to_owned(),
+                generation: 2,
+                content_generation: 2,
+            },
+        ],
+    });
+    harness.runtime_mut().render_captures_mut().insert_capture(
+        unbound_gpu::capture::FrameCaptureResult {
+            capture: cap,
+            rt_textures: Vec::new(),
+        },
+        false,
+        0,
+        [0.0, 0.0],
+        std::time::Instant::now(),
+        None,
+    );
+
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::SelectPanel(DevToolsPanel::Frame), VIEWPORT);
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameSelectEvent(1), VIEWPORT);
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameToggleReplayStage, VIEWPORT);
+    assert!(
+        harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .replay_before_event
+    );
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameTogglePipelineIndirect, VIEWPORT);
+    assert!(
+        harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .pipeline_indirect_expanded
+    );
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameTexToggleMoreMenu, VIEWPORT);
+    assert!(
+        harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .texture
+            .more_menu_open
+    );
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameToggleCompareSlotBMenu, VIEWPORT);
+    assert!(
+        harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .compare_slot_b_menu_open
+    );
+    let _ = harness.runtime_mut().dispatch_devtools_action(
+        DevToolsAction::FrameSetCompareTargetB(FrameCompareTarget::FinalColor),
+        VIEWPORT,
+    );
+    assert_eq!(
+        harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .compare_target_b,
+        FrameCompareTarget::FinalColor
+    );
+    let _ = harness.runtime_mut().dispatch_devtools_action(
+        DevToolsAction::FrameTexSetDepthRange { min: 0.2, max: 0.8 },
+        VIEWPORT,
+    );
+    assert!(
+        (harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .texture
+            .depth_range_min
+            - 0.2)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .texture
+            .depth_range_max
+            - 0.8)
+            .abs()
+            < 1e-4
+    );
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameTexSetHdrExposure(1.5), VIEWPORT);
+    assert!(
+        (harness
+            .runtime()
+            .inspector()
+            .devtools()
+            .frame
+            .texture
+            .exposure_ev
+            - 1.5)
+            .abs()
+            < 1e-4
+    );
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameTexSetHdrGamma(2.4), VIEWPORT);
+    assert!((harness.runtime().inspector().devtools().frame.texture.gamma - 2.4).abs() < 1e-4);
+
+    // FrameExportPng must queue cleanly when active capture exists.
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::FrameExportPng, VIEWPORT);
+
+    // FrameSelectInspectorTab(Resources) switches inspector tab cleanly.
+    let _ = harness.runtime_mut().dispatch_devtools_action(
+        DevToolsAction::FrameSelectInspectorTab(FrameInspectorTab::Resources),
+        VIEWPORT,
+    );
+    assert_eq!(
+        harness.runtime().inspector().devtools().frame.active_tab,
+        FrameInspectorTab::Resources
+    );
+
+    // Switch back to Frame, undock, and verify Undocked a11y roles & non-debug labels.
+    let _ = harness
+        .runtime_mut()
+        .dispatch_devtools_action(DevToolsAction::SelectPanel(DevToolsPanel::Frame), VIEWPORT);
+    let _ = harness.runtime_mut().dispatch_devtools_action(
+        DevToolsAction::SetDockSide(unbound_devtools::DevToolsDockSide::Undocked),
+        VIEWPORT,
+    );
+    let mut text_engine = unbound_text::TextEngine::new();
+    let mut glyph_cache = unbound_text::GlyphCache::new();
+    let _ = harness.runtime_mut().render_undocked_devtools_frame(
+        VIEWPORT,
+        1.0,
+        &mut text_engine,
+        &mut glyph_cache,
+    );
+    let update = harness
+        .runtime_mut()
+        .take_devtools_accessibility_update(1.0, "DevTools", (VIEWPORT.x, VIEWPORT.y))
+        .expect("undocked a11y update must be produced");
+
+    let search_key = devtools_frame_search_box_key();
+    let event_key = devtools_frame_event_row_key(1);
+    let tab_key = devtools_frame_inspector_tab_key(FrameInspectorTab::Pipeline);
+    let search_node = update
+        .nodes
+        .iter()
+        .find(|(id, _)| id.0 == search_key)
+        .map(|(_, n)| n)
+        .expect("FrameSearchBox must exist in undocked a11y tree");
+    assert_eq!(search_node.role(), accesskit::Role::TextInput);
+    let event_node = update
+        .nodes
+        .iter()
+        .find(|(id, _)| id.0 == event_key)
+        .map(|(_, n)| n)
+        .expect("FrameEventRow(1) must exist in undocked a11y tree");
+    assert_eq!(event_node.role(), accesskit::Role::TreeItem);
+    assert!(
+        event_node.value().is_none()
+            && !format!("{:?}", event_node.label()).contains("FrameEventRow"),
+        "a11y label must not leak debug enum name"
+    );
+    let tab_node = update
+        .nodes
+        .iter()
+        .find(|(id, _)| id.0 == tab_key)
+        .map(|(_, n)| n)
+        .expect("FrameInspectorTabButton(Pipeline) must exist in undocked a11y tree");
+    assert_eq!(tab_node.role(), accesskit::Role::Tab);
+
+    // Dock back and check F6 cycles through the 3 Frame pane landmark focus ids.
+    let _ = harness.runtime_mut().dispatch_devtools_action(
+        DevToolsAction::SetDockSide(unbound_devtools::DevToolsDockSide::Bottom),
+        VIEWPORT,
+    );
+    let _ = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render docked frame");
+    let mut visited_landmarks = Vec::new();
+    for _ in 0..8 {
+        harness.key_tap(AppKey::F(6), Modifiers::default());
+        if let Some(id) = harness.runtime().focus().focused() {
+            visited_landmarks.push(id);
+        }
+    }
+    assert!(
+        visited_landmarks.contains(&DEVTOOLS_FRAME_EVENTS_FOCUS_ID)
+            && visited_landmarks.contains(&DEVTOOLS_FRAME_CANVAS_FOCUS_ID)
+            && visited_landmarks.contains(&DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID),
+        "F6 cycling in Frame panel must visit all 3 Frame pane landmarks, got: {visited_landmarks:?}"
+    );
+}

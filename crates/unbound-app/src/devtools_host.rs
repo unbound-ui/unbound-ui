@@ -395,14 +395,10 @@ impl<A: Application> AppRuntime<A> {
                     .events
                     .iter()
                     .find(|e| e.event_id == event_id)
-                    .map_or(unbound_gpu::ReplayTarget::FullFrame, |ev| {
-                        let upto = ev.primitive_start.saturating_add(ev.primitive_count);
-                        if upto > 0 {
-                            unbound_gpu::ReplayTarget::PrimitiveStep { up_to_index: upto }
-                        } else {
-                            unbound_gpu::ReplayTarget::FullFrame
-                        }
-                    });
+                    .map_or(
+                        unbound_gpu::ReplayTarget::FullFrame,
+                        resolve_replay_target_for_event,
+                    );
                 let req = unbound_gpu::ReplayRequest {
                     target,
                     diagnostic_mode: diag_mode,
@@ -514,6 +510,118 @@ impl<A: Application> AppRuntime<A> {
             return true;
         }
         false
+    }
+
+    /// 轮询并执行待处理的 `FrameExportPng` 私有目录落盘（`<runtime_base>/render-captures/<pid>/`，`0700`/`0600`）。
+    pub fn poll_pending_frame_export(&mut self, renderer: &mut unbound_gpu::Renderer) -> bool {
+        if !self.pending_frame_export {
+            return false;
+        }
+        self.pending_frame_export = false;
+        let strings =
+            unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+        let active_cid = self
+            .inspector
+            .devtools()
+            .frame
+            .selected_capture_id
+            .or_else(|| self.render_captures.latest_capture_id());
+        let Some(cid) = active_cid else {
+            let msg = format!("{}: {}", strings.tex_export_png, strings.frame_empty_hint);
+            self.inspector.devtools_mut().frame.toast = Some((msg, 180));
+            let _ = self.mark_devtools_paint();
+            return true;
+        };
+        let Some(stored) = self.render_captures.peek(cid) else {
+            let msg = format!("{}: {}", strings.tex_export_png, strings.frame_empty_hint);
+            self.inspector.devtools_mut().frame.toast = Some((msg, 180));
+            let _ = self.mark_devtools_paint();
+            return true;
+        };
+
+        let selected_rt = self.inspector.devtools().frame.selected_rt_snapshot;
+        let selected_ev = self.inspector.devtools().frame.selected_event_id;
+        let replay_before = self.inspector.devtools().frame.replay_before_event;
+        let diag_mode = if matches!(
+            self.inspector.devtools().frame.texture.diagnostic_surface,
+            unbound_gpu::DiagnosticSurface::FrozenCanvas
+        ) {
+            self.inspector.devtools().frame.texture.diagnostic_mode
+        } else {
+            unbound_gpu::DiagnosticViewMode::Normal
+        };
+
+        let (tag, readback_res) = if let Some(rt_idx) = selected_rt
+            && let Some(tex) = stored.result.rt_textures.get(rt_idx)
+        {
+            (
+                format!("snap-{rt_idx}"),
+                readback_captured_texture_to_rgba8(&renderer.gpu, tex),
+            )
+        } else if stored.result.capture.mode == unbound_gpu::CaptureMode::Inspect
+            && let Some(ev_id) = selected_ev
+            && let Some(frozen) = stored.result.capture.frozen_scene.as_ref()
+        {
+            let target = stored
+                .result
+                .capture
+                .events
+                .iter()
+                .position(|e| e.event_id == ev_id)
+                .and_then(|pos| {
+                    if replay_before {
+                        pos.checked_sub(1)
+                            .and_then(|p| stored.result.capture.events.get(p))
+                    } else {
+                        stored.result.capture.events.get(pos)
+                    }
+                })
+                .map_or(
+                    unbound_gpu::ReplayTarget::FullFrame,
+                    resolve_replay_target_for_event,
+                );
+            let req = unbound_gpu::ReplayRequest {
+                target,
+                diagnostic_mode: diag_mode,
+                extent_override: None,
+            };
+            let gpu = renderer.shared_gpu();
+            let res = renderer
+                .replay_frozen_scene_cached(stored.result.capture.frame_index, frozen, req)
+                .map_err(|err| err.to_string())
+                .and_then(|entry| readback_captured_texture_to_rgba8(&gpu, &entry.texture));
+            (format!("event-{ev_id}"), res)
+        } else if let Some(tex) = stored.result.rt_textures.first() {
+            (
+                "color".to_owned(),
+                readback_captured_texture_to_rgba8(&renderer.gpu, tex),
+            )
+        } else {
+            (
+                "empty".to_owned(),
+                Err("no captured render target available".to_owned()),
+            )
+        };
+
+        let toast = match readback_res.and_then(|(w, h, rgba)| {
+            let png_bytes = crate::control_plane::encode_rgba_png(w, h, &rgba)?;
+            let file_name = format!("capture-{cid}-{tag}.png");
+            self.render_captures
+                .write_private_export_for_capture(
+                    cid,
+                    &file_name,
+                    &png_bytes,
+                    std::time::Instant::now(),
+                    None,
+                )
+                .map_err(|err| err.to_string())
+        }) {
+            Ok(path) => format!("{}: {}", strings.tex_export_png, path.display()),
+            Err(err) => format!("{}: {err}", strings.tex_export_failed),
+        };
+        self.inspector.devtools_mut().frame.toast = Some((toast, 240));
+        let _ = self.mark_devtools_paint();
+        true
     }
 
     /// 同步 `ConsoleLogStore` 订阅守卫生命周期：DevTools 打开时持有守卫，关闭时立即释放恢复零唤醒。
@@ -982,8 +1090,7 @@ impl<A: Application> AppRuntime<A> {
             }
             if self.inspector.is_frame_wipe_dragging() {
                 if let Some(fl) = self.inspector.last_frame_layout().cloned() {
-                    let w = fl.canvas_pane_rect.size.x.max(1.0);
-                    let ratio = ((pos.x - fl.canvas_pane_rect.origin.x) / w).clamp(0.05, 0.95);
+                    let ratio = normalize_compare_wipe_x(&fl, pos.x);
                     let viewport = self.full_viewport;
                     let _ = self.handle_devtools_action(
                         unbound_devtools::DevToolsAction::FrameTexSetCompareWipe(ratio),
@@ -1386,6 +1493,26 @@ impl<A: Application> AppRuntime<A> {
                     .apply_action(unbound_devtools::DevToolsAction::FrameClearPixel, viewport);
                 self.frame_pixel_history_cache = None;
                 self.pending_frame_pixel_history = None;
+            }
+            unbound_devtools::DevToolsAction::FrameExportPng => {
+                let has_capture = self
+                    .inspector
+                    .devtools()
+                    .frame
+                    .selected_capture_id
+                    .or_else(|| self.render_captures.latest_capture_id())
+                    .is_some_and(|cid| self.render_captures.peek(cid).is_some());
+                if has_capture {
+                    self.pending_frame_export = true;
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                } else {
+                    let strings = unbound_devtools::DevToolsStrings::for_locale(
+                        self.inspector.devtools().locale,
+                    );
+                    let msg = format!("{}: {}", strings.tex_export_png, strings.frame_empty_hint);
+                    self.inspector.devtools_mut().frame.toast = Some((msg, 180));
+                }
             }
             unbound_devtools::DevToolsAction::LocateNodeInFrame(node_key) => {
                 if self.render_captures.is_empty() {
@@ -1792,6 +1919,27 @@ impl<A: Application> AppRuntime<A> {
             )
         {
             self.inspector.devtools_mut().vram.sort_dropdown_open = false;
+            changed = true;
+        }
+        if self.inspector.devtools().frame.compare_slot_b_menu_open
+            && !matches!(
+                target,
+                Some(
+                    unbound_devtools::DevToolsHitTarget::FrameTexCompareSlotBButton
+                        | unbound_devtools::DevToolsHitTarget::FrameTexCompareSlotBOption(_)
+                )
+            )
+        {
+            self.inspector.devtools_mut().frame.compare_slot_b_menu_open = false;
+            changed = true;
+        }
+        if self.inspector.devtools().frame.texture.more_menu_open
+            && !matches!(
+                target,
+                Some(unbound_devtools::DevToolsHitTarget::FrameTexMoreMenuButton)
+            )
+        {
+            self.inspector.devtools_mut().frame.texture.more_menu_open = false;
             changed = true;
         }
         if self.inspector.devtools().vram.channel_dropdown_open
@@ -2785,9 +2933,17 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameStepPrevButton) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_EVENTS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 changed = self.step_frame_event(-1);
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameStepNextButton) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_EVENTS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 changed = self.step_frame_event(1);
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameSearchBox) => {
@@ -2817,6 +2973,10 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameEventRow(event_id)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_EVENTS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FrameSelectEvent(event_id),
                     viewport,
@@ -2824,6 +2984,10 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameEventToggle(event_id)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_EVENTS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FrameToggleEventExpand(event_id),
                     viewport,
@@ -2831,6 +2995,10 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameInspectorTabButton(tab)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FrameSelectInspectorTab(tab),
                     viewport,
@@ -2845,6 +3013,10 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameRtSnapshotRow(idx)) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FrameSelectRtSnapshot(idx),
                     viewport,
@@ -2876,34 +3048,7 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameJumpVramButton(idx)) => {
-                let focus_cat = self
-                    .inspector
-                    .last_snapshot()
-                    .and_then(|s| s.active_frame_capture.as_ref())
-                    .and_then(|cap| cap.rt_snapshots.get(idx))
-                    .map(|rt| match rt.anchor {
-                        unbound_gpu::RtAnchorKind::CustomViewportColor { .. }
-                        | unbound_gpu::RtAnchorKind::CustomViewportDepth { .. } => {
-                            unbound_gpu::VramCategory::CustomViewport
-                        }
-                        unbound_gpu::RtAnchorKind::BackdropPreComposite { .. } => {
-                            unbound_gpu::VramCategory::BackdropBlur
-                        }
-                        unbound_gpu::RtAnchorKind::FinalColor => {
-                            unbound_gpu::VramCategory::Swapchain
-                        }
-                        unbound_gpu::RtAnchorKind::FinalDepth => {
-                            unbound_gpu::VramCategory::CustomViewport
-                        }
-                    });
-                let focus_res = focus_cat.and_then(|cat| {
-                    self.inspector.vram_inventory().and_then(|inv| {
-                        inv.resources
-                            .iter()
-                            .find(|r| r.category == cat)
-                            .map(|r| r.id)
-                    })
-                });
+                let (focus_cat, focus_res) = self.resolve_frame_external_vram_target(idx);
                 // 若为瞬态 RT 且当前活跃 VRAM 中无精确资源，传入哨兵 ID 触发分类落位 + Toast 提示。
                 let missing_transient =
                     focus_res.is_none() && self.inspector.vram_inventory().is_some();
@@ -2921,6 +3066,10 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameTexCanvas) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_CANVAS_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
                 let now_ms = self.now_ms();
                 let is_double_click = self
                     .frame_last_canvas_click_ms
@@ -3027,6 +3176,150 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::FrameTexCrosshairToggle) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FrameTexToggleCrosshair,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameReplayStageToggle) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameToggleReplayStage,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FramePipelineIndirectToggle) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTogglePipelineIndirect,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameUnpinRtButton) => {
+                self.set_devtools_focus(
+                    Some(unbound_devtools::DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID),
+                    FocusCause::Pointer,
+                );
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameClearRtSnapshot,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexMoreMenuButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexToggleMoreMenu,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexCompareSlotBButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameToggleCompareSlotBMenu,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexCompareSlotBOption(idx)) => {
+                let target_b = self.inspector.last_snapshot().and_then(|snap| {
+                    let strings = unbound_devtools::DevToolsStrings::for_locale(
+                        self.inspector.devtools().locale,
+                    );
+                    let opts = unbound_devtools::build_compare_slot_b_options(
+                        snap,
+                        self.inspector.devtools(),
+                        strings,
+                    );
+                    opts.get(idx).map(|(t, _)| *t)
+                });
+                if let Some(t) = target_b {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::FrameSetCompareTargetB(t),
+                        viewport,
+                    );
+                    changed = true;
+                }
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexDepthMinDec) => {
+                let tex = &self.inspector.devtools().frame.texture;
+                let min = (tex.depth_range_min - 0.05).clamp(0.0, tex.depth_range_max);
+                let max = tex.depth_range_max;
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetDepthRange { min, max },
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexDepthMinInc) => {
+                let tex = &self.inspector.devtools().frame.texture;
+                let min = (tex.depth_range_min + 0.05).clamp(0.0, tex.depth_range_max);
+                let max = tex.depth_range_max;
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetDepthRange { min, max },
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexDepthMaxDec) => {
+                let tex = &self.inspector.devtools().frame.texture;
+                let min = tex.depth_range_min;
+                let max = (tex.depth_range_max - 0.05).clamp(min, 1.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetDepthRange { min, max },
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexDepthMaxInc) => {
+                let tex = &self.inspector.devtools().frame.texture;
+                let min = tex.depth_range_min;
+                let max = (tex.depth_range_max + 0.05).clamp(min, 1.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetDepthRange { min, max },
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexDepthReset) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetDepthRange { min: 0.0, max: 1.0 },
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrEvDec) => {
+                let ev =
+                    (self.inspector.devtools().frame.texture.exposure_ev - 0.5).clamp(-12.0, 12.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetHdrExposure(ev),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrEvInc) => {
+                let ev =
+                    (self.inspector.devtools().frame.texture.exposure_ev + 0.5).clamp(-12.0, 12.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetHdrExposure(ev),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrGammaDec) => {
+                let gamma = (self.inspector.devtools().frame.texture.gamma - 0.1).clamp(0.1, 4.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetHdrGamma(gamma),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrGammaInc) => {
+                let gamma = (self.inspector.devtools().frame.texture.gamma + 0.1).clamp(0.1, 4.0);
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetHdrGamma(gamma),
                     viewport,
                 );
                 changed = true;
@@ -4048,23 +4341,31 @@ impl<A: Application> AppRuntime<A> {
             };
             let mut base_actions = A11yActions::single(A11yAction::Focus);
             base_actions.insert(A11yAction::Click);
-            let (role, label, focusable, actions) = match decoded {
+            let label = self.describe_devtools_hit_target_label(decoded);
+            let (role, focusable, actions) = match decoded {
                 unbound_devtools::DevToolsHitTarget::SearchBox
-                | unbound_devtools::DevToolsHitTarget::StyleFilterBox => {
+                | unbound_devtools::DevToolsHitTarget::StyleFilterBox
+                | unbound_devtools::DevToolsHitTarget::ConsoleSearchBox
+                | unbound_devtools::DevToolsHitTarget::VramSearchBox
+                | unbound_devtools::DevToolsHitTarget::FrameSearchBox => {
                     let mut text_actions = base_actions;
                     text_actions.insert(A11yAction::SetValue);
-                    (Role::TextInput, format!("{decoded:?}"), true, text_actions)
+                    (Role::TextInput, true, text_actions)
                 }
-                unbound_devtools::DevToolsHitTarget::Tab(_) => {
-                    (Role::Tab, format!("{decoded:?}"), true, base_actions)
+                unbound_devtools::DevToolsHitTarget::Tab(_)
+                | unbound_devtools::DevToolsHitTarget::PerfSubViewTab(_)
+                | unbound_devtools::DevToolsHitTarget::FrameInspectorTabButton(_)
+                | unbound_devtools::DevToolsHitTarget::FrameNarrowTabButton(_) => {
+                    (Role::Tab, true, base_actions)
                 }
-                unbound_devtools::DevToolsHitTarget::Panel => (
-                    Role::GenericContainer,
-                    "DevTools Panel".to_owned(),
-                    false,
-                    A11yActions::NONE,
-                ),
-                _ => (Role::Button, format!("{decoded:?}"), true, base_actions),
+                unbound_devtools::DevToolsHitTarget::VramRow(_)
+                | unbound_devtools::DevToolsHitTarget::FrameEventRow(_) => {
+                    (Role::TreeItem, true, base_actions)
+                }
+                unbound_devtools::DevToolsHitTarget::Panel => {
+                    (Role::GenericContainer, false, A11yActions::NONE)
+                }
+                _ => (Role::Button, true, base_actions),
             };
             let mut node = unbound_a11y::A11yNode::new(role, label, region.bounds);
             node.focusable = focusable;
@@ -4078,6 +4379,151 @@ impl<A: Application> AppRuntime<A> {
         let active = self.devtools_undocked_focus.window_active();
         self.devtools_undocked_semantics.sync_focus(focused, active);
         self.devtools_undocked_semantics.end_frame();
+    }
+
+    /// 按 `frozen_scene.external_resources[idx]` 的 Bindless 槽位与语义标签路由至对应 VRAM 分类及资源 ID。
+    pub(crate) fn resolve_frame_external_vram_target(
+        &self,
+        idx: usize,
+    ) -> (Option<unbound_gpu::VramCategory>, Option<u64>) {
+        let ext = self
+            .inspector
+            .last_snapshot()
+            .and_then(|s| s.active_frame_capture.as_ref())
+            .and_then(|cap| cap.frozen_scene.as_ref())
+            .and_then(|scene| scene.external_resources.get(idx));
+        let Some(ext) = ext else {
+            return (None, None);
+        };
+        if let Some(inv) = self.inspector.vram_inventory() {
+            if let Some(res) = inv
+                .resources
+                .iter()
+                .find(|r| r.bindless_slot == Some(ext.slot))
+                .or_else(|| {
+                    inv.resources.iter().find(|r| {
+                        !ext.label.is_empty()
+                            && r.debug_label.as_deref() == Some(ext.label.as_str())
+                    })
+                })
+            {
+                return (Some(res.category), Some(res.id));
+            }
+        }
+        let focus_cat = infer_vram_category_from_label(&ext.label);
+        let focus_res = self.inspector.vram_inventory().and_then(|inv| {
+            inv.resources
+                .iter()
+                .find(|r| r.category == focus_cat)
+                .map(|r| r.id)
+        });
+        (Some(focus_cat), focus_res)
+    }
+
+    /// 为独立 DevTools 窗口的无障碍树生成本地化/可读标签，严禁直接暴露调试枚举名。
+    #[must_use]
+    pub(crate) fn describe_devtools_hit_target_label(
+        &self,
+        target: unbound_devtools::DevToolsHitTarget,
+    ) -> String {
+        let strings =
+            unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+        match target {
+            unbound_devtools::DevToolsHitTarget::Panel => "DevTools Panel".to_owned(),
+            unbound_devtools::DevToolsHitTarget::Tab(tab) => match tab {
+                unbound_devtools::DevToolsTab::StylesAndLayout => strings.tab_styles.to_owned(),
+                unbound_devtools::DevToolsTab::A11y => strings.tab_a11y.to_owned(),
+                unbound_devtools::DevToolsTab::EventsAndHealth => strings.tab_events.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::PanelTab(panel) => match panel {
+                unbound_devtools::DevToolsPanel::Elements => strings.panel_elements.to_owned(),
+                unbound_devtools::DevToolsPanel::Console => strings.panel_console.to_owned(),
+                unbound_devtools::DevToolsPanel::Performance => {
+                    strings.panel_performance.to_owned()
+                }
+                unbound_devtools::DevToolsPanel::Frame => strings.panel_frame.to_owned(),
+                unbound_devtools::DevToolsPanel::Vram => strings.panel_vram.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::SearchBox => strings.search_placeholder.to_owned(),
+            unbound_devtools::DevToolsHitTarget::StyleFilterBox => {
+                strings.style_filter_placeholder.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::ConsoleSearchBox => {
+                strings.console_search_placeholder.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::VramSearchBox => {
+                strings.vram_search_placeholder.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameSearchBox => {
+                strings.frame_events_search_placeholder.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameEventRow(event_id) => self
+                .inspector
+                .last_snapshot()
+                .and_then(|s| s.active_frame_capture.as_ref())
+                .and_then(|c| c.events.iter().find(|e| e.event_id == event_id))
+                .map_or_else(
+                    || format!("{} #{event_id}", strings.frame_pipe_event),
+                    |e| format!("#{event_id} {}", e.name),
+                ),
+            unbound_devtools::DevToolsHitTarget::FrameInspectorTabButton(tab) => match tab {
+                unbound_devtools::FrameInspectorTab::Pipeline => {
+                    strings.frame_tab_pipeline.to_owned()
+                }
+                unbound_devtools::FrameInspectorTab::Resources => {
+                    strings.frame_tab_resources.to_owned()
+                }
+                unbound_devtools::FrameInspectorTab::Pixel => strings.frame_tab_pixel.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::FrameNarrowTabButton(tab) => match tab {
+                unbound_devtools::FrameNarrowDrawerTab::Events => {
+                    strings.frame_tab_events.to_owned()
+                }
+                unbound_devtools::FrameNarrowDrawerTab::Pipeline => {
+                    strings.frame_tab_pipeline.to_owned()
+                }
+                unbound_devtools::FrameNarrowDrawerTab::Resources => {
+                    strings.frame_tab_resources.to_owned()
+                }
+                unbound_devtools::FrameNarrowDrawerTab::Pixel => strings.frame_tab_pixel.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::FrameCaptureInspectButton => {
+                strings.frame_capture_inspect.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameCaptureTimingButton => {
+                strings.frame_capture_timing.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameHistoryDropdownButton => {
+                strings.frame_history_label.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FramePickPixelButton => {
+                strings.frame_pick_pixel.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameStepPrevButton => {
+                strings.frame_step_prev.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameStepNextButton => {
+                strings.frame_step_next.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameTexExportPngButton => {
+                strings.tex_export_png.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameTexMoreMenuButton => {
+                strings.tex_more_menu.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameUnpinRtButton => {
+                strings.frame_unpin_rt.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameJumpVramButton(_) => {
+                strings.frame_jump_vram.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameJumpElementButton(_) => {
+                strings.frame_jump_elements.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::CloseButton => strings.close.to_owned(),
+            unbound_devtools::DevToolsHitTarget::PickButton => strings.pick.to_owned(),
+            _ => "DevTools Control".to_owned(),
+        }
     }
 
     /// 取出独立 DevTools 窗口待推送给平台无障碍栈的增量 `TreeUpdate`（出口按 DPI 缩放并回填根标题）。
@@ -4256,8 +4702,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if self.inspector.is_frame_wipe_dragging() {
                     if let Some(fl) = self.inspector.last_frame_layout().cloned() {
-                        let w = fl.canvas_pane_rect.size.x.max(1.0);
-                        let ratio = ((pos.x - fl.canvas_pane_rect.origin.x) / w).clamp(0.05, 0.95);
+                        let ratio = normalize_compare_wipe_x(&fl, pos.x);
                         let _ = self.handle_devtools_action(
                             unbound_devtools::DevToolsAction::FrameTexSetCompareWipe(ratio),
                             devtools_viewport,
@@ -5489,6 +5934,86 @@ fn translate_platform_key_for_devtools(key: &unbound_platform::PlatformKey) -> A
     }
 }
 
+/// 将 `compare_wipe` 指针坐标按实际纹理绘制矩形 `full_tex_rect` 归一化至 `0.05..=0.95`。
+#[must_use]
+pub(crate) fn normalize_compare_wipe_x(fl: &unbound_devtools::FramePanelLayout, pos_x: f32) -> f32 {
+    let base = if fl.full_tex_rect.size.x > 1.0 {
+        fl.full_tex_rect
+    } else {
+        fl.canvas_pane_rect
+    };
+    let w = base.size.x.max(1.0);
+    ((pos_x - base.origin.x) / w).clamp(0.05, 0.95)
+}
+
+/// 根据 `FrozenExternalResourceRef` 语义标签推导所属 VRAM 分类。
+#[must_use]
+pub(crate) fn infer_vram_category_from_label(label: &str) -> unbound_gpu::VramCategory {
+    let lower = label.to_ascii_lowercase();
+    if lower.contains("video") {
+        unbound_gpu::VramCategory::VideoSurface
+    } else if lower.contains("viewport") {
+        unbound_gpu::VramCategory::CustomViewport
+    } else if lower.contains("backdrop") || lower.contains("blur") {
+        unbound_gpu::VramCategory::BackdropBlur
+    } else if lower.contains("glyph") {
+        unbound_gpu::VramCategory::GlyphAtlas
+    } else if lower.contains("tile") {
+        unbound_gpu::VramCategory::TileAtlas
+    } else if lower.contains("bc7") {
+        unbound_gpu::VramCategory::Bc7Atlas
+    } else if lower.contains("image") || lower.contains("atlas") {
+        unbound_gpu::VramCategory::ImageAtlas
+    } else {
+        unbound_gpu::VramCategory::ExternalTexture
+    }
+}
+
+/// 根据录制事件节点构造离屏重放目标，并在无图元事件处于帧中后段时回退到前一图元。
+fn resolve_replay_target_for_event(ev: &unbound_gpu::PassEventNode) -> unbound_gpu::ReplayTarget {
+    if ev.primitive_count > 0 {
+        let up_to_index = ev
+            .primitive_start
+            .saturating_add(ev.primitive_count)
+            .saturating_sub(1);
+        unbound_gpu::ReplayTarget::PrimitiveStep { up_to_index }
+    } else if ev.primitive_start > 0 {
+        unbound_gpu::ReplayTarget::PrimitiveStep {
+            up_to_index: ev.primitive_start.saturating_sub(1),
+        }
+    } else {
+        unbound_gpu::ReplayTarget::FullFrame
+    }
+}
+
+/// 将已捕获的 GPU 纹理（Color 或 Depth）回读为紧凑 RGBA8 像素缓冲。
+fn readback_captured_texture_to_rgba8(
+    gpu: &unbound_gpu::device::Gpu,
+    tex: &unbound_gpu::capture::CapturedRtTexture,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let width = tex.meta.width.max(1);
+    let height = tex.meta.height.max(1);
+    if tex.meta.is_depth {
+        let depths = tex.readback_depth_f32(gpu).map_err(|err| err.to_string())?;
+        let rgba = crate::control_plane::render_handlers::depth_f32_to_grayscale_rgba8(&depths);
+        Ok((width, height, rgba))
+    } else {
+        let is_bgra = matches!(
+            tex.meta.format,
+            unbound_gpu::vk::Format::B8G8R8A8_SRGB | unbound_gpu::vk::Format::B8G8R8A8_UNORM
+        );
+        let mut bytes = tex
+            .readback_color_bytes(gpu)
+            .map_err(|err| err.to_string())?;
+        if is_bgra {
+            for px in bytes.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        Ok((width, height, bytes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use unbound_devtools::{
@@ -5879,5 +6404,63 @@ mod tests {
         let desc = ManagedExternalTextureDesc::new(2, 2, true);
         let handle = hub.upload_external_texture_labeled("Hero Banner", desc, vec![255; 16]);
         assert_eq!(hub.external_texture_label(handle), Some("Hero Banner"));
+    }
+
+    #[test]
+    fn frame_1862_helpers_normalize_wipe_and_infer_vram_category() {
+        use crate::devtools_host::{infer_vram_category_from_label, normalize_compare_wipe_x};
+        let fl = unbound_devtools::FramePanelLayout {
+            canvas_pane_rect: Rect::new(100.0, 0.0, 400.0, 300.0),
+            full_tex_rect: Rect::new(200.0, 20.0, 200.0, 200.0),
+            ..Default::default()
+        };
+        assert!((normalize_compare_wipe_x(&fl, 200.0) - 0.05).abs() < 1e-4);
+        assert!((normalize_compare_wipe_x(&fl, 300.0) - 0.5).abs() < 1e-4);
+        assert!((normalize_compare_wipe_x(&fl, 400.0) - 0.95).abs() < 1e-4);
+        assert!((normalize_compare_wipe_x(&fl, 50.0) - 0.05).abs() < 1e-4);
+        assert!((normalize_compare_wipe_x(&fl, 500.0) - 0.95).abs() < 1e-4);
+
+        assert_eq!(
+            infer_vram_category_from_label("custom_viewport_main"),
+            unbound_gpu::VramCategory::CustomViewport
+        );
+        assert_eq!(
+            infer_vram_category_from_label("video_frame_0"),
+            unbound_gpu::VramCategory::VideoSurface
+        );
+        assert_eq!(
+            infer_vram_category_from_label("backdrop_blur_pass"),
+            unbound_gpu::VramCategory::BackdropBlur
+        );
+    }
+
+    #[test]
+    fn resolve_replay_target_for_event_handles_zero_count_boundary() {
+        use crate::devtools_host::resolve_replay_target_for_event;
+        let make_ev = |primitive_start, primitive_count| unbound_gpu::PassEventNode {
+            event_id: 1,
+            parent_id: None,
+            name: "draw".to_owned(),
+            kind: unbound_gpu::PassEventKind::Upload,
+            start_mark: None,
+            end_mark: None,
+            gpu_ms: None,
+            primitive_start,
+            primitive_count,
+            indirect: None,
+            rt_snapshot_indices: Vec::new(),
+        };
+        assert_eq!(
+            resolve_replay_target_for_event(&make_ev(10, 4)),
+            unbound_gpu::ReplayTarget::PrimitiveStep { up_to_index: 13 }
+        );
+        assert_eq!(
+            resolve_replay_target_for_event(&make_ev(10, 0)),
+            unbound_gpu::ReplayTarget::PrimitiveStep { up_to_index: 9 }
+        );
+        assert_eq!(
+            resolve_replay_target_for_event(&make_ev(0, 0)),
+            unbound_gpu::ReplayTarget::FullFrame
+        );
     }
 }

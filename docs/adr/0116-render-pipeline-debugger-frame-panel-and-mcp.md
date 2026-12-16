@@ -49,7 +49,7 @@
   - `device_epoch` 递增（ADR-0102 `DeviceLost` 恢复）或窗口关闭时强作废：解绑预览、取消在飞读回并清空 Store，返回 `CAPTURE_ABORTED_DEVICE_LOST`。
   - `surface_epoch` 递增（Resize / Swapchain 重建）仅取消在飞任务并返回可重试的 `CAPTURE_ABORTED_RESIZE`，完整保留已落库历史 `capture_id` 及离屏快照，并打标 `viewport_resized_since_capture: true` 供 UI 展示非阻断告警。
 - **宿主叠层硬隔离与私有落盘目录**：
-  - 默认 `includeDevtools = false` 时透传 `host_primitive_count` 至 `Renderer`，宿主图元绘制完毕立即封口 `CaptureSink` 与 Color RT，随后再向 Swapchain 绘制 DevTools 高亮/停靠面板与 F9 浮层；仅 `test_injectors_enabled()` 或 Debug 模式允许 `includeDevtools: true`。
+  - 默认 `includeDevtools = false` 时透传 `host_primitive_count` 至 `Renderer`，宿主图元绘制完毕立即封口 `CaptureSink` 与 Color RT，随后再向 Swapchain 绘制 DevTools 高亮/停靠面板与 F9 浮层；在 Docked DevTools 存在叠层时，`render_frame_with_capture_isolation` 按扣除面板占用区后的宿主内容区物理尺寸 `host_extent` 与对应 `camera` / `host_offset` 偏移执行离屏裁剪捕获，使 `FinalColor`/`FinalDepth`、`frozen_scene`、`TextureInspector` 预览与 `render_pixel_history` 统一至 `(0..host_w, 0..host_h)` 宿主物理像素坐标系；仅 `test_injectors_enabled()` 或 Debug 模式允许 `includeDevtools: true`。
   - 读回 PNG 统一落盘于用户私有运行时目录 `<runtime_base>/render-captures/<pid>/`（目录 `0700`、文件 `0600`，严禁客户端传入路径，条目淘汰与进程退出自动清理），并同步迁移既有 `vram_export_dir`。
 
 ### 3. F12 第 5 顶层 `Frame` 工作台、共享 `TextureInspector` 与交互联动（`unbound-devtools` + `unbound-app`）
@@ -58,7 +58,7 @@
   - `DevToolsPanel::ALL` 扩展为 `[Elements, Console, Performance, Frame, Vram]`（双语 `"Frame"` / `"帧调试"`，`show_tab_icons` 折叠阈值由 `360px` 提至 `440px`），彻底删除 `PerformanceSubView::FrameCapture`（`Performance` 顶栏仅保留「Capture Frame →」快捷跳转）。
   - `TelemetryConsumer::DevToolsPerf` 严格保持仅 `Performance` 激活；`Frame` 使用独立 `frame_panel_active` 守卫，切入 `Frame` 绝不触发空闲持续采样。
 - **共享 `TextureInspector` 与双路径对称透传**：
-  - 从 `Vram` 面板抽取共享 `TextureInspector`（经 `TextureInspectorCaps` 裁剪显隐，保证 `Vram` 零回归），支持 7 通道过滤、锚定缩放平移、棋盘格、PNG 导出、`D32_SFLOAT` 值域重映射、HDR ToneMap、双槽卷帘对比（Wipe Compare）与像素十字准星；在 Docked 与 Undocked 两条路径对称补齐 `GpuInspectorParams` 与双预览槽透传。
+  - 从 `Vram` 面板抽取共享 `TextureInspector`（经 `TextureInspectorCaps` 裁剪显隐，保证 `Vram` 零回归），支持 7 通道过滤、锚定缩放平移、棋盘格、PNG 导出、`D32_SFLOAT` 值域重映射与参数条、HDR ToneMap 与 EV/Gamma 调节、显式 A/B 槽位卷帘对比（Wipe Compare，Docked 与 Undocked 双路径统一按 `full_tex_rect` 归一化拖拽比例）与像素十字准星；窄/中宽画布下溢出工具收敛进「更多」菜单而非静默跳过，诊断作用面文案统一使用 `Target: Canvas` / `Target: Live`（避免与画面冻结混淆），并在 Docked 与 Undocked 两条路径对称补齐 `GpuInspectorParams`、双预览槽透传与 `F6` 三栏地标 / Undocked 无障碍语义角色。
 - **三档响应式断点与 ADR-0062 滚动治理**：
   - `>= 960px` 三栏（事件树 | 画布 | 右侧 3 Tab `Pipeline`/`Resources`/`Pixel` + 双拖拽分割条）；`640..960px` 两栏（事件树 | 上画布 + 下 3 Tab）；`< 640px` 顶部步进条 + 抓帧 + 一键 Undock、中部常驻画布（通道条 `< 420px` 自动折叠为下拉）+ 底部 4 Tab 抽屉（`Events`/`Pipeline`/`Resources`/`Pixel`）。
   - 裁剪统一走 `output.clips`，DevTools 滚动区扩为 8 区（新增 `frame_events_scroll`、`frame_inspector_scroll`）且全部显式声明 `ScrollPersistence::Ephemeral`（ADR-0062）。

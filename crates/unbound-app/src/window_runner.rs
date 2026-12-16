@@ -3995,6 +3995,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         self.runtime.prepare_docked_vram_preview(renderer);
                         let _ = self.runtime.prepare_docked_preview_slots(renderer);
                         let _ = self.runtime.poll_pending_frame_pixel_history(renderer);
+                        let _ = self.runtime.poll_pending_frame_export(renderer);
                         renderer
                             .set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
@@ -4002,6 +4003,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let host_primitive_count = self.runtime.host_primitive_count();
                         let host_backdrop_count = self.runtime.host_backdrop_count();
                         let host_offset = self.runtime.last_host_offset();
+                        let content_vp = self.runtime.devtools_content_viewport();
+                        let host_extent = crate::render_capture_store::compute_host_capture_extent(
+                            swapchain.extent(),
+                            (content_vp.size.x, content_vp.size.y),
+                            self.runtime.ctx.effective_scale(),
+                        );
                         let capture_armed = self.runtime.render_captures().is_armed();
                         let capture_custom_viewports = if capture_armed {
                             crate::render_capture_store::snapshot_custom_viewports(
@@ -4056,6 +4063,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 host_primitive_count,
                                 host_backdrop_count,
                                 [host_offset.x, host_offset.y],
+                                host_extent,
                                 capture_node_spans,
                                 capture_custom_viewports,
                                 render_started,

@@ -534,3 +534,315 @@ fn wipe_compare_resolution_mismatch_badge_same_vs_different_rt() {
         assert!(badge_rect.max().y <= diff_layout.canvas_pane_rect.max().y);
     }
 }
+
+#[test]
+fn frame_event_replay_routing_and_empty_state_hints_1861() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let snap = make_frame_snapshot(viewport);
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+    state.frame.selected_event_id = Some(2);
+    state.frame.selected_rt_snapshot = None;
+
+    // 1. 选中事件且未钉选 RT 时优先路由到 ReplayedTarget（支持 Before/After 切换）
+    let (src_a, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        src_a,
+        Some(unbound_devtools::TextureInspectorSource::ReplayedTarget { event_id: 2, .. })
+    ));
+    assert!(!state.frame.replay_before_event);
+
+    state.apply_action(DevToolsAction::FrameToggleReplayStage, viewport);
+    assert!(state.frame.replay_before_event);
+
+    // 2. 在 Resources 中显式钉选 RtSnapshot 时路由到 CapturedRt；再次点击事件时解除钉选并恢复 ReplayedTarget
+    state.apply_action(DevToolsAction::FrameSelectRtSnapshot(0), viewport);
+    let (src_a_pinned, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        src_a_pinned,
+        Some(unbound_devtools::TextureInspectorSource::CapturedRt {
+            snapshot_index: 0,
+            ..
+        })
+    ));
+
+    state.apply_action(DevToolsAction::FrameSelectEvent(3), viewport);
+    assert_eq!(state.frame.selected_rt_snapshot, None);
+    let (src_a_before_ev3, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        src_a_before_ev3,
+        Some(unbound_devtools::TextureInspectorSource::ReplayedTarget { event_id: 2, .. })
+    ));
+    state.apply_action(DevToolsAction::FrameToggleReplayStage, viewport);
+    let (src_a_after_ev3, _) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        src_a_after_ev3,
+        Some(unbound_devtools::TextureInspectorSource::ReplayedTarget { event_id: 3, .. })
+    ));
+
+    // 3. cap.events.is_empty() 时在双语下均渲染明确的空状态提示（禁止留白）
+    let mut empty_snap = make_frame_snapshot(viewport);
+    if let Some(cap) = empty_snap.active_frame_capture.as_mut() {
+        cap.events.clear();
+    }
+    for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+        state.locale = locale;
+        let strings = unbound_devtools::DevToolsStrings::for_locale(locale);
+        let out = emit_devtools_panel(&empty_snap, &state);
+        let texts: Vec<&str> = out
+            .selectable_spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(strings.frame_events_empty_hint)),
+            "empty events pane must render localized hint for {locale:?}"
+        );
+    }
+}
+
+#[test]
+fn frame_compare_slot_b_and_full_tex_rect_1861() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let snap = make_frame_snapshot(viewport);
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+    state.frame.selected_event_id = Some(3);
+    state.frame.texture.compare_enabled = true;
+
+    let strings = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+    let options = unbound_devtools::build_compare_slot_b_options(&snap, &state, strings);
+    assert!(options.len() >= 4);
+
+    // 切换至 PreviousEvent / RtSnapshot / HistoryCapture
+    state.apply_action(
+        DevToolsAction::FrameSetCompareTargetB(unbound_devtools::FrameCompareTarget::PreviousEvent),
+        viewport,
+    );
+    let (_, b_prev) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        b_prev,
+        Some(unbound_devtools::TextureInspectorSource::ReplayedTarget { event_id: 2, .. })
+    ));
+
+    state.apply_action(
+        DevToolsAction::FrameSetCompareTargetB(unbound_devtools::FrameCompareTarget::RtSnapshot(1)),
+        viewport,
+    );
+    let (_, b_rt) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        b_rt,
+        Some(unbound_devtools::TextureInspectorSource::CapturedRt {
+            snapshot_index: 1,
+            ..
+        })
+    ));
+
+    state.apply_action(
+        DevToolsAction::FrameSetCompareTargetB(
+            unbound_devtools::FrameCompareTarget::HistoryCapture(1),
+        ),
+        viewport,
+    );
+    let (_, b_hist) = unbound_devtools::resolve_frame_texture_source(&snap, &state);
+    assert!(matches!(
+        b_hist,
+        Some(unbound_devtools::TextureInspectorSource::CapturedRt { capture_id: 1, .. })
+    ));
+
+    // full_tex_rect 必须非零并位于 canvas_pane_rect 内，供宿主归一化 compare_wipe
+    let out = emit_devtools_panel(&snap, &state);
+    let layout = out.frame_layout.expect("frame_layout expected");
+    assert!(layout.full_tex_rect.size.x > 10.0);
+    assert!(layout.full_tex_rect.size.y > 10.0);
+    assert!(layout.full_tex_rect.origin.x >= layout.canvas_pane_rect.origin.x);
+    assert!(layout.full_tex_rect.max().x <= layout.canvas_pane_rect.max().x);
+}
+
+#[test]
+fn frame_narrow_toolbar_overflow_and_param_strips_and_diag_label_1861() {
+    // 1. 窄屏下将溢出工具收入更多菜单（严禁静默跳过 diagnostic_mode / export_png）
+    let narrow_viewport = Vec2::new(640.0, 720.0);
+    let snap = make_frame_snapshot(narrow_viewport);
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+    state.frame.texture.more_menu_open = true;
+    state.frame.texture.depth_range_enabled = true;
+    state.frame.texture.hdr_enabled = true;
+    state.frame.texture.compare_enabled = true;
+
+    let out = emit_devtools_panel(&snap, &state);
+    let texts: Vec<&str> = out
+        .selectable_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    let en = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+    let zh = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+
+    // 确认诊断表面开关文案已消除“冻结画面”歧义
+    assert!(!en.tex_diag_surface_frozen.contains("Frozen"));
+    assert_ne!(zh.tex_diag_surface_frozen, zh.tex_diag_surface_live);
+    let hit_targets: Vec<DevToolsHitTarget> = out
+        .output
+        .sub_hits
+        .iter()
+        .filter_map(|h| decode_devtools_key(h.node))
+        .collect();
+    assert!(hit_targets.contains(&DevToolsHitTarget::FrameTexDiagnosticModeButton));
+    assert!(hit_targets.contains(&DevToolsHitTarget::FrameTexExportPngButton));
+    let _ = texts;
+
+    // 2. Depth/HDR 参数条动作生效
+    state.apply_action(
+        DevToolsAction::FrameTexSetDepthRange { min: 0.1, max: 0.9 },
+        narrow_viewport,
+    );
+    assert!((state.frame.texture.depth_range_min - 0.1).abs() < 1e-5);
+    assert!((state.frame.texture.depth_range_max - 0.9).abs() < 1e-5);
+
+    state.apply_action(DevToolsAction::FrameTexSetHdrExposure(1.5), narrow_viewport);
+    assert!((state.frame.texture.exposure_ev - 1.5).abs() < 1e-5);
+
+    state.apply_action(DevToolsAction::FrameTexSetHdrGamma(2.4), narrow_viewport);
+    assert!((state.frame.texture.gamma - 2.4).abs() < 1e-5);
+}
+
+#[test]
+fn frame_inspector_three_tabs_density_and_no_raw_node_id_1861() {
+    let viewport = Vec2::new(1400.0, 800.0);
+    let mut snap = make_frame_snapshot(viewport);
+    snap.nodes = vec![DevToolsNodeItem {
+        key: 987_654_321,
+        parent_key: None,
+        depth: 0,
+        has_children: false,
+        tag: "Button".to_owned(),
+        label: "ConfirmBtn".to_owned(),
+        semantic_id: Some("confirm-btn".to_owned()),
+        display_name: Some("Confirm Order".to_owned()),
+        tree_path: "Root > Button".to_owned(),
+        world_rect: Rect::new(10.0, 10.0, 120.0, 32.0),
+        primitive_count: 2,
+        has_violation: false,
+        is_hidden: false,
+        is_portal: false,
+        exploded_layer: 0,
+        z_band: unbound_devtools::ExplodedZBand::default(),
+    }];
+    snap.active_pixel_history = vec![PixelHistoryEntry {
+        event_id: 2,
+        kind: PixelHistoryKind::UiPrimitive {
+            primitive_index: 7,
+            node_id: Some(987_654_321),
+            prim_type: 1,
+            blend_mode: 0,
+            passed: false,
+            reject_reason: Some(unbound_gpu::PixelRejectReason::EarlyZ),
+        },
+        before_rgba: [0.10, 0.20, 0.30, 1.0],
+        after_rgba: [0.10, 0.20, 0.30, 1.0],
+    }];
+    if let Some(cap) = snap.active_frame_capture.as_mut()
+        && let Some(ev) = cap.events.iter_mut().find(|e| e.event_id == 2)
+    {
+        ev.indirect = Some(unbound_gpu::IndirectDrawReadback {
+            pass_index: 0,
+            draw_count: 3,
+            visible_primitives: 80,
+            commands: vec![unbound_gpu::DrawIndirectCommand::new(80, 0)],
+        });
+    }
+
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+    state.frame.selected_event_id = Some(2);
+    state.frame.selected_pixel = Some([100, 200]);
+
+    // 1. Pixel 页签：双色块数值 + reject_reason 徽标 + 人类可读节点名（严禁裸露 u64 node_id）
+    state.frame.active_tab = FrameInspectorTab::Pixel;
+    let out_pixel = emit_devtools_panel(&snap, &state);
+    let pixel_texts: Vec<&str> = out_pixel
+        .selectable_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    let a11y_dbg = format!("{:?}", out_pixel.output.sub_a11y);
+    assert!(pixel_texts.iter().any(|t| t.contains("Confirm Order")));
+    assert!(pixel_texts.iter().any(|t| t.contains("0.10")));
+    assert!(
+        !pixel_texts.iter().any(|t| t.contains("987654321")) && !a11y_dbg.contains("987654321"),
+        "raw u64 node_id must never be exposed in Pixel tab"
+    );
+
+    // 2. Pipeline 页签：Blend/Depth/Scissor/Clip/Shader 摘要 + 可折叠 Indirect 明细
+    state.frame.active_tab = FrameInspectorTab::Pipeline;
+    state.apply_action(DevToolsAction::FrameTogglePipelineIndirect, viewport);
+    assert!(state.frame.pipeline_indirect_expanded);
+    let out_pipe = emit_devtools_panel(&snap, &state);
+    let pipe_texts: Vec<&str> = out_pipe
+        .selectable_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(pipe_texts.iter().any(|t| t.contains("Blend")));
+    assert!(pipe_texts.iter().any(|t| t.contains("Indirect")));
+    assert!(pipe_texts.iter().any(|t| t.contains("inst=80")));
+
+    // 3. Resources 页签：格式/字节数/代次/stale 告警
+    state.frame.active_tab = FrameInspectorTab::Resources;
+    let out_res = emit_devtools_panel(&snap, &state);
+    let res_texts: Vec<&str> = out_res
+        .selectable_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(res_texts.iter().any(|t| t.contains("glyph-atlas-0")));
+    assert!(res_texts.iter().any(|t| t.contains("R8G8B8A8_SRGB")));
+}
+
+#[test]
+fn frame_focus_emit_and_f6_landmarks_1861() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let snap = make_frame_snapshot(viewport);
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.dock = DevToolsDockSide::Undocked;
+    state.active_panel = DevToolsPanel::Frame;
+
+    let out = emit_devtools_panel(&snap, &state);
+    let emits = &out.focus_payload.focus_emits;
+
+    let search_count = emits
+        .iter()
+        .filter(|e| matches!(e, unbound_widgets::FocusEmit::Node(n) if n.id == DEVTOOLS_FRAME_SEARCH_FOCUS_ID))
+        .count();
+    assert_eq!(
+        search_count, 1,
+        "DEVTOOLS_FRAME_SEARCH_FOCUS_ID must be emitted exactly once"
+    );
+
+    for scope_id in [
+        unbound_devtools::DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID,
+        unbound_devtools::DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID,
+        unbound_devtools::DEVTOOLS_FRAME_INSPECTOR_LANDMARK_SCOPE_ID,
+    ] {
+        assert!(
+            emits.iter().any(|e| matches!(
+                e,
+                unbound_widgets::FocusEmit::BeginScope(s) if s.id == scope_id && s.is_landmark
+            )),
+            "landmark scope {scope_id:?} must be emitted with landmark=true"
+        );
+    }
+}

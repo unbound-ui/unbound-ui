@@ -395,14 +395,22 @@ pub(super) fn finalize_devtools_focus_payload(
             );
         }
         DevToolsPanel::Frame => {
-            let frame_search_rect = find_hit_rect(super::devtools_frame_search_box_key());
-            push_search_node(
-                &mut payload,
-                &mut declared_ids,
-                super::DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
-                frame_search_rect,
-                None,
-            );
+            let has_child_search = child_payload.focus_emits.iter().any(|e| {
+                matches!(
+                    e,
+                    unbound_widgets::FocusEmit::Node(n) if n.id == super::DEVTOOLS_FRAME_SEARCH_FOCUS_ID
+                )
+            });
+            if !has_child_search {
+                let frame_search_rect = find_hit_rect(super::devtools_frame_search_box_key());
+                push_search_node(
+                    &mut payload,
+                    &mut declared_ids,
+                    super::DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
+                    frame_search_rect,
+                    None,
+                );
+            }
         }
         DevToolsPanel::Performance => {
             // Performance 面板无专属搜索框，严禁发射其他隐藏面板的搜索框节点。
@@ -6366,7 +6374,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
 
     /// 发射可选中文本跨度：计算每字符精确 X 坐标表、绘制选区高亮背景并按需发射 `CursorKind::Text` 热区。
     #[expect(clippy::too_many_arguments)]
-    fn push_selectable(
+    pub(super) fn push_selectable(
         &mut self,
         out: &mut WidgetOutput,
         text: &str,

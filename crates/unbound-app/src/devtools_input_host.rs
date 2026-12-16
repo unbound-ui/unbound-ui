@@ -13,15 +13,17 @@
 use unbound_devtools::{
     DEVTOOLS_CONSOLE_LIST_FOCUS_ID, DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID,
     DEVTOOLS_ELEMENTS_BOX_MODEL_FOCUS_ID, DEVTOOLS_ELEMENTS_EVENTS_LIST_FOCUS_ID,
-    DEVTOOLS_ELEMENTS_TREE_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_SEARCH_FOCUS_ID,
-    DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_PERF_LIST_FOCUS_ID,
-    DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_LIST_FOCUS_ID,
-    DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID, DEVTOOLS_VRAM_PROPS_FOCUS_ID,
-    DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsContextTarget,
-    DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsPickMode, DevToolsStrings,
-    DevToolsVramCategory, EXPLODED_HUD_Z_MAX, ExplodedHudControl, FocusPayload, PerformanceSubView,
-    VRAM_ROW_HEIGHT, VramChannelFilter, VramExportFormat, VramSelection, VramSortBy, VramViewMode,
-    VramVisibleRowKind, compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
+    DEVTOOLS_ELEMENTS_TREE_FOCUS_ID, DEVTOOLS_FOCUS_SCOPE_ID, DEVTOOLS_FRAME_CANVAS_FOCUS_ID,
+    DEVTOOLS_FRAME_EVENTS_FOCUS_ID, DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID,
+    DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_PANEL_Z_MAX,
+    DEVTOOLS_PERF_LIST_FOCUS_ID, DEVTOOLS_SEARCH_FOCUS_ID, DEVTOOLS_STYLE_FILTER_FOCUS_ID,
+    DEVTOOLS_VRAM_LIST_FOCUS_ID, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
+    DEVTOOLS_VRAM_PROPS_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID, DevToolsAction,
+    DevToolsContextAction, DevToolsContextTarget, DevToolsDockSide, DevToolsHitTarget,
+    DevToolsPanel, DevToolsPickMode, DevToolsStrings, DevToolsVramCategory, EXPLODED_HUD_Z_MAX,
+    ExplodedHudControl, FocusPayload, PerformanceSubView, VRAM_ROW_HEIGHT, VramChannelFilter,
+    VramExportFormat, VramSelection, VramSortBy, VramViewMode, VramVisibleRowKind,
+    compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
     devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
     devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
@@ -227,6 +229,59 @@ const fn is_vram_hit_target(target: DevToolsHitTarget) -> bool {
     )
 }
 
+fn is_frame_hit_target(target: DevToolsHitTarget) -> bool {
+    matches!(
+        target,
+        DevToolsHitTarget::FrameCaptureInspectButton
+            | DevToolsHitTarget::FrameCaptureTimingButton
+            | DevToolsHitTarget::FrameHistoryDropdownButton
+            | DevToolsHitTarget::FrameHistoryOption(_)
+            | DevToolsHitTarget::FramePickPixelButton
+            | DevToolsHitTarget::FrameStepPrevButton
+            | DevToolsHitTarget::FrameStepNextButton
+            | DevToolsHitTarget::FrameSearchBox
+            | DevToolsHitTarget::FrameSearchClearButton
+            | DevToolsHitTarget::FrameLeftSplitter
+            | DevToolsHitTarget::FrameRightSplitter
+            | DevToolsHitTarget::FrameEventRow(_)
+            | DevToolsHitTarget::FrameEventToggle(_)
+            | DevToolsHitTarget::FrameInspectorTabButton(_)
+            | DevToolsHitTarget::FrameNarrowTabButton(_)
+            | DevToolsHitTarget::FrameRtSnapshotRow(_)
+            | DevToolsHitTarget::FrameJumpElementButton(_)
+            | DevToolsHitTarget::FrameJumpVramButton(_)
+            | DevToolsHitTarget::FrameTexCanvas
+            | DevToolsHitTarget::FrameTexFitButton
+            | DevToolsHitTarget::FrameTexOneToOneButton
+            | DevToolsHitTarget::FrameTexChannelButton(_)
+            | DevToolsHitTarget::FrameTexChannelDropdownButton
+            | DevToolsHitTarget::FrameTexCheckerboardToggle
+            | DevToolsHitTarget::FrameTexExportPngButton
+            | DevToolsHitTarget::FrameTexDepthRemapToggle
+            | DevToolsHitTarget::FrameTexHdrToneMapButton
+            | DevToolsHitTarget::FrameTexCompareToggle
+            | DevToolsHitTarget::FrameTexCompareHandle
+            | DevToolsHitTarget::FrameTexDiagnosticModeButton
+            | DevToolsHitTarget::FrameTexDiagnosticSurfaceButton
+            | DevToolsHitTarget::FrameTexCrosshairToggle
+            | DevToolsHitTarget::FrameReplayStageToggle
+            | DevToolsHitTarget::FramePipelineIndirectToggle
+            | DevToolsHitTarget::FrameUnpinRtButton
+            | DevToolsHitTarget::FrameTexMoreMenuButton
+            | DevToolsHitTarget::FrameTexCompareSlotBButton
+            | DevToolsHitTarget::FrameTexCompareSlotBOption(_)
+            | DevToolsHitTarget::FrameTexDepthMinDec
+            | DevToolsHitTarget::FrameTexDepthMinInc
+            | DevToolsHitTarget::FrameTexDepthMaxDec
+            | DevToolsHitTarget::FrameTexDepthMaxInc
+            | DevToolsHitTarget::FrameTexDepthReset
+            | DevToolsHitTarget::FrameTexHdrEvDec
+            | DevToolsHitTarget::FrameTexHdrEvInc
+            | DevToolsHitTarget::FrameTexHdrGammaDec
+            | DevToolsHitTarget::FrameTexHdrGammaInc
+    )
+}
+
 fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) -> bool {
     match focus_id {
         DEVTOOLS_SEARCH_FOCUS_ID
@@ -242,7 +297,10 @@ fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) ->
         | DEVTOOLS_VRAM_LIST_FOCUS_ID
         | DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID
         | DEVTOOLS_VRAM_PROPS_FOCUS_ID => matches!(panel, DevToolsPanel::Vram),
-        DEVTOOLS_FRAME_SEARCH_FOCUS_ID => matches!(panel, DevToolsPanel::Frame),
+        DEVTOOLS_FRAME_SEARCH_FOCUS_ID
+        | DEVTOOLS_FRAME_EVENTS_FOCUS_ID
+        | DEVTOOLS_FRAME_CANVAS_FOCUS_ID
+        | DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID => matches!(panel, DevToolsPanel::Frame),
         _ => match decode_devtools_key(focus_id.raw()) {
             Some(
                 DevToolsHitTarget::Tab(_)
@@ -269,6 +327,7 @@ fn is_devtools_focus_valid_for_panel(focus_id: FocusId, panel: DevToolsPanel) ->
                 | DevToolsHitTarget::ConsoleCopyAllButton,
             ) => matches!(panel, DevToolsPanel::Console),
             Some(target) if is_vram_hit_target(target) => matches!(panel, DevToolsPanel::Vram),
+            Some(target) if is_frame_hit_target(target) => matches!(panel, DevToolsPanel::Frame),
             _ => is_devtools_focus_id(focus_id),
         },
     }
