@@ -9,6 +9,10 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_anim::{
+    DurationToken, EasingToken, IconMotionSlot, IconMotionSpec, IconMotionTier, InterruptPolicy,
+    MorphTrigger, MotionCategory,
+};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
@@ -21,8 +25,8 @@ use crate::ergonomics::{
     AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
     WidgetReduceOutcome,
 };
-use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
+use crate::icon_renderer::{IconDrawCommand, IconMotionBinding};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::selectable_text::ReadOnlyTextSelection;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
@@ -304,15 +308,47 @@ pub(crate) fn emit_compact_copy_button(
     } else {
         FluentIcon::Copy
     };
-    icons.push(IconDrawCommand::centered(
-        IconSource::fluent(icon),
-        rect,
-        COMPACT_COPY_ICON_SIZE,
-        IconRenderOptions::new(icon_color)
-            .with_opacity(clamped_opacity)
-            .with_disabled(control.disabled)
-            .with_z(z.saturating_add(1)),
-    ));
+    icons.push(
+        IconDrawCommand::centered(
+            IconSource::fluent(icon),
+            rect,
+            COMPACT_COPY_ICON_SIZE,
+            IconRenderOptions::new(icon_color)
+                .with_opacity(clamped_opacity)
+                .with_disabled(control.disabled)
+                .with_z(z.saturating_add(1)),
+        )
+        .with_motion_slot(copy_check_motion_binding(0, None, copied, control.disabled)),
+    );
+}
+
+/// 构造 `Copy -> Check` 的 M3 `StateMorph`（`Movement`）专属动效绑定（禁用态强制归零 M0）。
+#[must_use]
+const fn copy_check_motion_binding(
+    slot_id: u16,
+    trigger_node: Option<u64>,
+    copied: bool,
+    disabled: bool,
+) -> IconMotionBinding {
+    let slot = if disabled {
+        IconMotionSlot::new(IconMotionTier::M0)
+    } else {
+        IconMotionSlot::new(IconMotionTier::M3)
+    };
+    let spec = IconMotionSpec::StateMorph {
+        category: MotionCategory::Movement,
+        trigger: MorphTrigger::StateChange,
+        enter_duration: DurationToken::Medium,
+        exit_duration: DurationToken::Quick,
+        easing: EasingToken::FastOutSlowIn,
+        interrupt: InterruptPolicy::ReverseSmooth,
+    };
+    let binding = IconMotionBinding::new(slot_id, slot, spec)
+        .with_state_target(if copied { 1.0 } else { 0.0 });
+    match trigger_node {
+        Some(node_key) => binding.with_trigger_node(node_key),
+        None => binding,
+    }
 }
 
 /// 控件标准圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
@@ -568,8 +604,9 @@ pub fn emit_copy_button(
 ) -> WidgetOutput {
     let r = desc.rect;
     let z = desc.z;
-    let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(2 + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(2 + label_glyphs.len());
+    let mut payloads = Vec::with_capacity(label_glyphs.len());
+    let mut icons = Vec::with_capacity(1);
 
     let (fill, border, icon_color) = if state.disabled {
         (
@@ -602,54 +639,33 @@ pub fn emit_copy_button(
 
     primitives.push(outlined(r, COPY_CONTROL_RADIUS, fill, border, 1.0, 0.0, z));
 
-    // 图标区域：无论是否已复制，均固定发射 2 条线段图元，确保 24 态与反馈态图元数恒定。
-    let cx = if label_glyphs.is_empty() {
-        r.origin.x + r.width() * 0.5
+    // 统一图标管线：`Copy -> Check` 绑定 M3 CheckmarkDraw StateMorph（24 态与反馈态图元数恒定）。
+    let icon_rect = if label_glyphs.is_empty() {
+        r
     } else {
-        r.origin.x + 8.0 + COPY_BUTTON_ICON_SIZE * 0.5
+        Rect::new(
+            r.origin.x + 8.0,
+            r.origin.y + (r.height() - COPY_BUTTON_ICON_SIZE) * 0.5,
+            COPY_BUTTON_ICON_SIZE,
+            COPY_BUTTON_ICON_SIZE,
+        )
     };
-    let cy = r.origin.y + r.height() * 0.5;
-    if desc.copied {
-        // 勾选图标（两段折线）。
-        curve_stroke(
-            [cx - 4.0, cy],
-            [cx - 1.0, cy + 3.0],
-            1.6,
-            icon_color,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
-        curve_stroke(
-            [cx - 1.0, cy + 3.0],
-            [cx + 4.5, cy - 3.0],
-            1.6,
-            icon_color,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
+    let icon = if desc.copied {
+        FluentIcon::Check
     } else {
-        // 剪贴板/双页图标简化双线段（与勾选态保持相同的 2 个 Curve 图元计数）。
-        curve_stroke(
-            [cx - 3.5, cy - 3.5],
-            [cx + 3.5, cy - 3.5],
-            1.5,
-            icon_color,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
-        curve_stroke(
-            [cx - 3.5, cy + 2.5],
-            [cx + 3.5, cy + 2.5],
-            1.5,
-            icon_color,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
+        FluentIcon::Copy
+    };
+    icons.push(
+        IconDrawCommand::centered(
+            IconSource::fluent(icon),
+            icon_rect,
+            COPY_BUTTON_ICON_SIZE,
+            IconRenderOptions::new(icon_color)
+                .with_disabled(state.disabled)
+                .with_z(z + 1),
+        )
+        .with_motion_slot(copy_check_motion_binding(0, None, desc.copied, state.disabled)),
+    );
 
     let hit_rect = copy_hit_rect(r);
     let focus_visual = (state.focus_visible && !state.disabled)
@@ -685,6 +701,7 @@ pub fn emit_copy_button(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
@@ -1090,7 +1107,7 @@ pub fn emit_read_only_input(
     copy_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, copy_alpha);
     primitives.push(copy_prim);
 
-    // 内嵌复制按钮图标（固定 2 条线段：常态剪贴板图标 / 成功态勾选图标）。
+    // 内嵌复制按钮图标：只读表单附带的 CopyButton 在未禁用且可见时保持 M3 可动，隐藏时透明占位守住 Stable Shape。
     let copy_icon_tok = if state.disabled {
         Token::TEXT_DISABLED
     } else if desc.copied {
@@ -1098,53 +1115,29 @@ pub fn emit_read_only_input(
     } else {
         Token::TEXT_PRIMARY
     };
-    let icx = copy_r.origin.x + copy_r.width() * 0.5;
-    let icy = copy_r.origin.y + copy_r.height() * 0.5;
-    let icon_start = primitives.len();
-    if desc.copied {
-        curve_stroke(
-            [icx - 3.5, icy],
-            [icx - 1.0, icy + 2.5],
-            1.5,
-            copy_icon_tok,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
-        curve_stroke(
-            [icx - 1.0, icy + 2.5],
-            [icx + 4.0, icy - 2.5],
-            1.5,
-            copy_icon_tok,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
+    let copy_icon = if desc.copied {
+        FluentIcon::Check
     } else {
-        curve_stroke(
-            [icx - 3.0, icy - 2.5],
-            [icx + 3.0, icy - 2.5],
-            1.4,
-            copy_icon_tok,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
-        curve_stroke(
-            [icx - 3.0, icy + 2.5],
-            [icx + 3.0, icy + 2.5],
-            1.4,
-            copy_icon_tok,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
-    if !desc.show_copy_button {
-        for p in &mut primitives[icon_start..] {
-            p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, 0.0);
-        }
-    }
+        FluentIcon::Copy
+    };
+    let copy_id = read_only_copy_node(node);
+    let icons = vec![
+        IconDrawCommand::centered(
+            IconSource::fluent(copy_icon),
+            copy_r,
+            COMPACT_COPY_ICON_SIZE,
+            IconRenderOptions::new(copy_icon_tok)
+                .with_opacity(copy_alpha)
+                .with_disabled(state.disabled)
+                .with_z(z + 2),
+        )
+        .with_motion_slot(copy_check_motion_binding(
+            0,
+            Some(copy_id),
+            desc.copied,
+            state.disabled || !desc.show_copy_button,
+        )),
+    ];
 
     // 聚焦底部强调线（2px PRIMARY，未聚焦时透明保持固定形状）。
     let mut underline = surface(
@@ -1200,6 +1193,7 @@ pub fn emit_read_only_input(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
@@ -1214,7 +1208,6 @@ pub fn emit_read_only_input(
     }
 
     if desc.show_copy_button && !state.disabled {
-        let copy_id = read_only_copy_node(node);
         let builtin = crate::BuiltinWidgetLabels::current();
         let btn_label = if desc.copied {
             builtin.copied
@@ -1505,12 +1498,83 @@ mod tests {
             rest_out.primitives[0].fill_token_or_uv,
             emph_out.primitives[0].fill_token_or_uv
         );
-        assert_ne!(
-            rest_out.primitives[1].fill_token_or_uv,
-            emph_out.primitives[1].fill_token_or_uv
-        );
+        assert_eq!(rest_out.icons.len(), 1);
+        assert_eq!(emph_out.icons.len(), 1);
+        assert_ne!(rest_out.icons[0].options.color, emph_out.icons[0].options.color);
         // 按钮在两种卡片态下都可见，绝不靠纯悬停才出现。
         assert!(rest_out.hit.is_some());
         assert!(emph_out.hit.is_some());
+    }
+
+    #[test]
+    fn copy_button_binds_m3_checkmark_draw_and_read_only_stays_animated() {
+        use std::time::Instant;
+        use unbound_anim::{IconMotionEvent, IconMotionState, MotionPolicy};
+        use unbound_icons::{AnimatedIconPreset, IconMotionRig};
+
+        // 1. Copy / Check 均命中修债后的 Tier C CheckmarkDraw Rig
+        assert_eq!(
+            FluentIcon::Copy.motion_rig(),
+            Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
+        );
+        assert_eq!(
+            FluentIcon::Check.motion_rig(),
+            Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
+        );
+
+        // 2. 独立 CopyButton：正常态 M3 Movement StateMorph，禁用态强制 M0 静默
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let normal = emit_copy_button(1, &CopyButtonDesc::new(rect), ControlState::default(), &[]);
+        let copied = emit_copy_button(
+            1,
+            &CopyButtonDesc::new(rect).with_copied(true),
+            ControlState::default(),
+            &[],
+        );
+        let disabled = emit_copy_button(
+            1,
+            &CopyButtonDesc::new(rect),
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+        );
+
+        let b_normal = normal.icons[0].motion_slot.expect("copy binding");
+        let b_copied = copied.icons[0].motion_slot.expect("copied binding");
+        let b_disabled = disabled.icons[0].motion_slot.expect("disabled binding");
+        assert_eq!(b_normal.max_tier(), IconMotionTier::M3);
+        assert_eq!(b_normal.state_target, Some(0.0));
+        assert_eq!(b_copied.state_target, Some(1.0));
+        assert!(b_disabled.slot.is_silent());
+
+        // 3. 只读表单附带的 CopyButton：read_only=true 时保持 M3 可动，disabled=true 时强制 M0 抑制
+        let ro_desc = ReadOnlyInputDesc::new(Rect::new(0.0, 0.0, 280.0, 32.0), "token-123");
+        let ro_active = emit_read_only_input(20, &ro_desc, ControlState::default(), &[]);
+        let ro_disabled = emit_read_only_input(
+            20,
+            &ro_desc,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let ro_b = ro_active.icons[0].motion_slot.expect("read_only copy slot");
+        assert_eq!(ro_b.trigger_node, Some(read_only_copy_node(20)));
+        assert_eq!(ro_b.max_tier(), IconMotionTier::M3);
+        assert!(ro_disabled.icons[0].motion_slot.expect("disabled ro slot").slot.is_silent());
+
+        // 4. reduced_motion 下 Copy -> Check StateMorph 直接瞬切终态 1.0
+        let mut morph = IconMotionState::new(b_normal.spec);
+        let outcome = morph.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            Instant::now(),
+            MotionPolicy::reduced(),
+            MotionCategory::Movement,
+        );
+        assert!(!outcome.is_animating);
+        assert!((outcome.progress - 1.0).abs() < 1e-6);
     }
 }

@@ -19,10 +19,14 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, instance, surface};
+use unbound_anim::{
+    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
+    IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
+    SemanticIconMotion,
+};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use crate::IconDrawCommand;
+use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::reorder::{
     DragFinish, DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
     PersistedReorderLayout, REORDER_INSERTION_LINE_THICKNESS_DP, ReorderAxis, ReorderDragSession,
@@ -32,6 +36,7 @@ use crate::reorder::{
 use crate::scroll::PersistKey;
 use crate::table::SortDir;
 use crate::{ControlState, WidgetOutput};
+use crate::{IconDrawCommand, IconMotionBinding};
 
 const LAYER: u8 = 1;
 
@@ -502,8 +507,8 @@ fn compute_column_header_layout_for_order(
             right_limit = fr.origin.x - 2.0;
         }
 
-        let is_sorted = desc.sort.is_some_and(|(sort_idx, _)| sort_idx == idx);
-        let sort_arrow_rect = is_sorted.then(|| {
+        // 所有可排序列恒定预留排序双箭头槽位，守住 ADR-0025 Stable Shape 恒定图元数与布局零跳动。
+        let sort_arrow_rect = col.sortable.then(|| {
             let arrow_x = (right_limit - SORT_ARROW_SIZE).max(cursor_x + 4.0);
             let arrow_y = bar_y + (bar_h - SORT_ARROW_SIZE) * 0.5;
             right_limit = arrow_x - 4.0;
@@ -1328,28 +1333,81 @@ pub fn emit_column_header_bar_chrome(
             primitives.push(surface(cell.cell_rect, 4.0, cell_bg, z));
         }
 
-        // 2. 独立排序矢量箭头（零字体依赖）
+        // 2. 独立排序双箭头槽位（所有可排序列恒定发射 `FluentIcon::Sort` 守住 Stable Shape）
         if let Some(arrow_rect) = cell.sort_arrow_rect {
-            if let Some((_, dir)) = desc.sort {
-                let icon = match dir {
-                    SortDir::Ascending => FluentIcon::ChevronUp,
-                    SortDir::Descending => FluentIcon::ChevronDown,
-                };
-                let arrow_color = if control.disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::TEXT_PRIMARY
-                };
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(icon),
+            let col_key = column_header_sub_node(node, ColumnHeaderHitKind::Column(cell.index));
+            let col_sort_dir = desc
+                .sort
+                .and_then(|(sort_idx, dir)| (sort_idx == cell.index).then_some(dir));
+            let (arrow_color, arrow_opacity, sort_spec, sort_target) = match col_sort_dir {
+                Some(dir) => (
+                    if control.disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_PRIMARY
+                    },
+                    1.0,
+                    IconMotionSpec::StateMorph {
+                        category: MotionCategory::Movement,
+                        trigger: MorphTrigger::StateChange,
+                        enter_duration: DurationToken::Medium,
+                        exit_duration: DurationToken::Medium,
+                        easing: EasingToken::FastOutSlowIn,
+                        interrupt: InterruptPolicy::ReverseSmooth,
+                    },
+                    Some(match dir {
+                        SortDir::Ascending => 0.0,
+                        SortDir::Descending => 1.0,
+                    }),
+                ),
+                None => {
+                    let hover_visible = !control.disabled && (cell_hovered || cell_pressed);
+                    (
+                        if control.disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::TEXT_SECONDARY
+                        },
+                        if hover_visible { 1.0 } else { 0.0 },
+                        IconMotionSpec::OneShot {
+                            category: MotionCategory::Decorative,
+                            trigger: OneShotTrigger::HoverEnter,
+                            playback: OneShotPlayback::PingPong,
+                            duration: DurationToken::Short,
+                            easing: EasingToken::FastOutSlowIn,
+                            enter_delay: EnterDelayToken::Micro,
+                            cooldown: CooldownToken::Standard,
+                            interrupt: InterruptPolicy::FinishCurrent,
+                        },
+                        None,
+                    )
+                }
+            };
+            let sort_slot = if control.disabled {
+                IconMotionSlot::new(IconMotionTier::M0)
+            } else {
+                IconMotionSlot::new(IconMotionTier::M3)
+            };
+            let mut sort_binding = IconMotionBinding::new(cell.index as u16, sort_slot, sort_spec)
+                .with_trigger_node(col_key);
+            if let Some(target) = sort_target {
+                sort_binding = sort_binding.with_state_target(target);
+            }
+            icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Sort),
                     arrow_rect,
                     12.0,
-                    IconRenderOptions::new(arrow_color).with_z(z + 2),
-                ));
-            }
+                    IconRenderOptions::new(arrow_color)
+                        .with_opacity(arrow_opacity)
+                        .with_disabled(control.disabled)
+                        .with_z(z + 2),
+                )
+                .with_motion_slot(sort_binding),
+            );
         }
 
-        // 3. 列尾 `⌄` 下拉过滤子热区（悬停该列、点击按压或已激活过滤时显示）
+        // 3. 列尾 `⌄` 下拉过滤子热区（悬停该列、点击按压或已激活过滤时显示，动效严格封顶 M1）
         if let Some(fr) = cell.filter_rect {
             let show_filter = col.filter_active
                 || cell_hovered
@@ -1378,12 +1436,30 @@ pub fn emit_column_header_bar_chrome(
                 } else {
                     Token::TEXT_SECONDARY
                 };
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::ChevronDown),
-                    fr,
-                    12.0,
-                    IconRenderOptions::new(chev_color).with_z(z + 2),
-                ));
+                let filter_key =
+                    column_header_sub_node(node, ColumnHeaderHitKind::FilterButton(cell.index));
+                let filter_slot = if control.disabled {
+                    IconMotionSlot::new(IconMotionTier::M0)
+                } else {
+                    IconMotionSlot::new(IconMotionTier::M1)
+                };
+                let filter_binding = IconMotionBinding::new(
+                    0x8000 | (cell.index as u16),
+                    filter_slot,
+                    SemanticIconMotion::SubtlePress.default_spec(),
+                )
+                .with_trigger_node(filter_key);
+                icons.push(
+                    IconDrawCommand::centered(
+                        IconSource::fluent(FluentIcon::ChevronDown),
+                        fr,
+                        12.0,
+                        IconRenderOptions::new(chev_color)
+                            .with_disabled(control.disabled)
+                            .with_z(z + 2),
+                    )
+                    .with_motion_slot(filter_binding),
+                );
             }
         }
 
@@ -1632,11 +1708,15 @@ mod tests {
         let r0 = c0.resize_rect.expect("column 0 resize handle");
         assert!((r0.size.x - 8.0).abs() < 0.01);
         assert!((r0.origin.x - 172.0).abs() < 0.01);
-        // 排序列具备独立排序箭头与列尾过滤按钮
+        // 所有可排序列恒定分配排序双箭头槽位以守住 Stable Shape
         assert!(c0.sort_arrow_rect.is_some());
         assert!(c0.filter_rect.is_some());
-        // 非排序列不生成排序箭头
-        assert!(layout.cells[1].sort_arrow_rect.is_none());
+        assert!(layout.cells[1].sort_arrow_rect.is_some());
+        // 不可排序列（sortable=false）不生成排序箭头
+        let mut unsortable = sample_desc();
+        unsortable.columns[1].sortable = false;
+        let unsortable_layout = compute_column_header_layout(&unsortable);
+        assert!(unsortable_layout.cells[1].sort_arrow_rect.is_none());
         assert_eq!(desc.columns[2].align, ColumnHeaderAlign::Right);
     }
 
@@ -1833,16 +1913,15 @@ mod tests {
             == column_header_sub_node(10, ColumnHeaderHitKind::FilterButton(1))
             && h.cursor == Some(CursorKind::Pointer)));
 
-        // 独立排序箭头 + 悬停列过滤 `⌄` 均应作为统一延迟图标指令发射
-        assert_eq!(out.icons.len(), 2);
+        // 3 个可排序列恒定发射 `FluentIcon::Sort` 双箭头 + 悬停列 1 过滤 `⌄` = 4 条延迟图标指令
+        assert_eq!(out.icons.len(), 4);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Sort));
+        assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::Sort));
         assert_eq!(
-            out.icons[0].source,
-            IconSource::fluent(FluentIcon::ChevronUp)
-        );
-        assert_eq!(
-            out.icons[1].source,
+            out.icons[2].source,
             IconSource::fluent(FluentIcon::ChevronDown)
         );
+        assert_eq!(out.icons[3].source, IconSource::fluent(FluentIcon::Sort));
 
         // 3 条 1px 竖分隔线 + 1 条底部分隔线 = 4 个 Border 子元素
         let border_count = out
@@ -2103,5 +2182,134 @@ mod tests {
         assert_eq!(state.projected_column_indices(&desc), vec![1, 2, 0]);
         assert!(!state.is_persisted_reorder_dirty());
         assert_eq!(state.persisted_reorder_revision(), 0);
+    }
+
+    #[test]
+    fn column_header_sort_stable_shape_hover_fade_and_state_morph() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_gpu::data::GpuTransform;
+        use unbound_icons::IconAtlas;
+
+        let node = 10u64;
+        let unsorted_desc = sample_desc().with_sort(None);
+        let asc_desc = sample_desc().with_sort(Some((0, SortDir::Ascending)));
+        let desc_desc = sample_desc().with_sort(Some((0, SortDir::Descending)));
+
+        let idle_state = ColumnHeaderBarState::new();
+        let mut hover_col1 = ColumnHeaderBarState::new();
+        hover_col1.hovered_hit = Some(ColumnHeaderHitKind::Column(1));
+
+        // 1. 未排序静息态：所有 3 个可排序列均恒定发射 FluentIcon::Sort，且 opacity == 0.0 透明占位
+        let out_unsorted = emit_column_header_bar(
+            node,
+            &unsorted_desc,
+            &idle_state,
+            ControlState::default(),
+            &[],
+        );
+        assert_eq!(out_unsorted.icons.len(), 3);
+        for (idx, cmd) in out_unsorted.icons.iter().enumerate() {
+            assert_eq!(cmd.source, IconSource::fluent(FluentIcon::Sort));
+            assert_eq!(cmd.options.opacity, 0.0);
+            let binding = cmd.motion_slot.expect("sort slot binding");
+            assert_eq!(
+                binding.trigger_node,
+                Some(column_header_sub_node(
+                    node,
+                    ColumnHeaderHitKind::Column(idx)
+                ))
+            );
+            assert_eq!(binding.max_tier(), IconMotionTier::M3);
+            assert_eq!(binding.state_target, None);
+            assert!(matches!(
+                binding.spec,
+                IconMotionSpec::OneShot {
+                    category: MotionCategory::Decorative,
+                    trigger: OneShotTrigger::HoverEnter,
+                    playback: OneShotPlayback::PingPong,
+                    duration: DurationToken::Short,
+                    enter_delay: EnterDelayToken::Micro,
+                    cooldown: CooldownToken::Standard,
+                    ..
+                }
+            ));
+        }
+
+        // 2. 未排序列悬停：淡入 TEXT_TERTIARY (opacity=1.0)，且过滤按钮严格封顶 M1
+        let out_hover = emit_column_header_bar(
+            node,
+            &unsorted_desc,
+            &hover_col1,
+            ControlState::default(),
+            &[],
+        );
+        let sort_icons: Vec<_> = out_hover
+            .icons
+            .iter()
+            .filter(|c| c.source == IconSource::fluent(FluentIcon::Sort))
+            .collect();
+        assert_eq!(sort_icons.len(), 3);
+        assert_eq!(sort_icons[0].options.opacity, 0.0);
+        assert_eq!(sort_icons[1].options.opacity, 1.0);
+        assert_eq!(sort_icons[1].options.color, Token::TEXT_SECONDARY);
+        assert_eq!(sort_icons[2].options.opacity, 0.0);
+
+        let filter_icon = out_hover
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::ChevronDown))
+            .expect("hovered column filter chevron");
+        let filter_binding = filter_icon.motion_slot.expect("filter M1 binding");
+        assert_eq!(filter_binding.max_tier(), IconMotionTier::M1);
+
+        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，点击切换升降序走 Movement StateMorph (Medium 180ms)
+        let out_asc =
+            emit_column_header_bar(node, &asc_desc, &idle_state, ControlState::default(), &[]);
+        let out_desc =
+            emit_column_header_bar(node, &desc_desc, &idle_state, ControlState::default(), &[]);
+        assert_eq!(out_asc.icons[0].options.opacity, 1.0);
+        assert_eq!(out_asc.icons[0].options.color, Token::TEXT_PRIMARY);
+        let asc_binding = out_asc.icons[0].motion_slot.expect("asc binding");
+        let desc_binding = out_desc.icons[0].motion_slot.expect("desc binding");
+        assert_eq!(asc_binding.state_target, Some(0.0));
+        assert_eq!(desc_binding.state_target, Some(1.0));
+        assert!(matches!(
+            asc_binding.spec,
+            IconMotionSpec::StateMorph {
+                category: MotionCategory::Movement,
+                trigger: MorphTrigger::StateChange,
+                enter_duration: DurationToken::Medium,
+                exit_duration: DurationToken::Medium,
+                ..
+            }
+        ));
+
+        // 4. 禁用态：全部槽位降为 M0 静默
+        let out_disabled = emit_column_header_bar(
+            node,
+            &asc_desc,
+            &idle_state,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        for cmd in &out_disabled.icons {
+            assert!(cmd.motion_slot.expect("disabled binding").slot.is_silent());
+        }
+
+        // 5. 未排序 / 升序 / 降序解析后图元数与载荷数严格恒定（Stable Shape）
+        let mut atlas = IconAtlas::new();
+        let mut resolved_shapes = Vec::new();
+        for mut out in [out_unsorted, out_asc, out_desc] {
+            IconEmitContext::new(&mut atlas, 1.0)
+                .resolve_widget_output(&mut out, &mut vec![GpuTransform::IDENTITY]);
+            resolved_shapes.push((out.primitives.len(), out.payloads.len()));
+        }
+        assert!(
+            resolved_shapes.windows(2).all(|w| w[0] == w[1]),
+            "sort states must keep constant resolved shape: {resolved_shapes:?}"
+        );
     }
 }

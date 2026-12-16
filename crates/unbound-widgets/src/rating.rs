@@ -2,16 +2,18 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
+use unbound_anim::{
+    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
+    IconMotionTier, InterruptPolicy, MotionCategory, OneShotPlayback, OneShotTrigger,
+};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, outlined};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-
-use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, TextCtx, WidgetOutput};
+use crate::{ControlState, IconDrawCommand, IconMotionBinding, PointerPhase, TextCtx, WidgetOutput};
 
 const MAX_STARS: usize = 5;
 /// 实心星形符号字体码点（WinUI 3 `SolidStar` `U+E735`）。
@@ -149,12 +151,35 @@ fn emit_rating_inner(
             } else {
                 FluentIcon::Star
             };
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(icon),
-                r,
-                sz,
-                IconRenderOptions::new(star_tok).with_z(desc.z + 1),
-            ));
+            let suppressed = state.disabled || desc.read_only;
+            let star_slot = if suppressed {
+                IconMotionSlot::new(IconMotionTier::M0)
+            } else {
+                IconMotionSlot::new(IconMotionTier::M3)
+            };
+            let star_spec = IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PingPong,
+                duration: DurationToken::Short,
+                easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            };
+            let star_binding = IconMotionBinding::new(i as u16, star_slot, star_spec)
+                .with_state_target(if filled { 1.0 } else { 0.0 });
+            icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(icon),
+                    r,
+                    sz,
+                    IconRenderOptions::new(star_tok)
+                        .with_disabled(state.disabled)
+                        .with_z(desc.z + 1),
+                )
+                .with_motion_slot(star_binding),
+            );
         }
     }
 
@@ -194,5 +219,80 @@ fn emit_rating_inner(
         focusable: interactive,
         focus_visual,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icon_renderer::IconEmitContext;
+    use unbound_gpu::data::GpuTransform;
+    use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconMotionRig};
+
+    #[test]
+    fn rating_stars_bind_m3_star_pop_and_suppress_when_disabled_or_read_only() {
+        let desc = RatingDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), 3.0);
+
+        // 正常态：5 颗星绑定 M3 专属槽位（过冲硬钳制 <= 8%），且 FluentIcon::Star / StarFilled 命中 StarPop Rig。
+        let normal = emit_rating(1, &desc, ControlState::default());
+        assert_eq!(normal.icons.len(), MAX_STARS);
+        assert!(IconMotionTier::M3.limits().max_overshoot <= 0.08 + 1e-6);
+        assert_eq!(
+            FluentIcon::Star.motion_rig(),
+            Some(IconMotionRig::Analytic(AnimatedIconPreset::StarPop))
+        );
+        assert_eq!(
+            FluentIcon::StarFilled.motion_rig(),
+            Some(IconMotionRig::Analytic(AnimatedIconPreset::StarPop))
+        );
+        for (i, cmd) in normal.icons.iter().enumerate() {
+            let binding = cmd.motion_slot.expect("rating star must bind motion slot");
+            assert_eq!(binding.slot_id, i as u16);
+            assert_eq!(binding.max_tier(), IconMotionTier::M3);
+            assert_eq!(binding.state_target, Some(if i < 3 { 1.0 } else { 0.0 }));
+        }
+
+        // 禁用态：全部星星强制归零 M0。
+        let disabled = emit_rating(
+            1,
+            &desc,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+        );
+        for cmd in &disabled.icons {
+            let binding = cmd.motion_slot.expect("disabled star keeps slot");
+            assert!(binding.slot.is_silent());
+            assert_eq!(binding.max_tier(), IconMotionTier::M0);
+        }
+
+        // 只读态：本体交互强制归零 M0。
+        let mut ro_desc = desc.clone();
+        ro_desc.read_only = true;
+        let read_only = emit_rating(1, &ro_desc, ControlState::default());
+        for cmd in &read_only.icons {
+            let binding = cmd.motion_slot.expect("read_only star keeps slot");
+            assert!(binding.slot.is_silent());
+            assert_eq!(binding.max_tier(), IconMotionTier::M0);
+        }
+
+        // reduced_motion 下 StarPop 瞬切静息态，且解析图元数跨态恒定。
+        assert_eq!(
+            AnimatedIconSource::new(AnimatedIconPreset::StarPop, 0.5).effective_progress(true),
+            0.0
+        );
+        let mut atlas = IconAtlas::new();
+        let mut out_normal = normal;
+        let mut out_disabled = disabled;
+        let mut out_ro = read_only;
+        IconEmitContext::new(&mut atlas, 1.0)
+            .resolve_widget_output(&mut out_normal, &mut vec![GpuTransform::IDENTITY]);
+        IconEmitContext::new(&mut atlas, 1.0)
+            .resolve_widget_output(&mut out_disabled, &mut vec![GpuTransform::IDENTITY]);
+        IconEmitContext::new(&mut atlas, 1.0)
+            .resolve_widget_output(&mut out_ro, &mut vec![GpuTransform::IDENTITY]);
+        assert_eq!(out_normal.primitives.len(), out_disabled.primitives.len());
+        assert_eq!(out_normal.primitives.len(), out_ro.primitives.len());
     }
 }
