@@ -359,6 +359,18 @@ pub struct SettingsStrings {
     pub focus_policy_auto: &'static str,
     /// 焦点显示策略：始终显示（Always）。
     pub focus_policy_always: &'static str,
+    /// 外观「标签宽度模式」设置项标题。
+    pub tab_width_mode_label: &'static str,
+    /// 外观「标签宽度模式」设置项说明文案。
+    pub tab_width_mode_description: &'static str,
+    /// 外观「标签宽度模式」选项：自适应。
+    pub tab_width_mode_adaptive: &'static str,
+    /// 外观「标签宽度模式」选项：固定宽度。
+    pub tab_width_mode_fixed: &'static str,
+    /// 外观「固定标签宽度」滑块行标题。
+    pub tab_fixed_width_label: &'static str,
+    /// 外观「固定标签宽度」滑块行说明文案。
+    pub tab_fixed_width_description: &'static str,
 
     // ── 背景模块选项标签 ──
     /// 背景模式标题。
@@ -966,6 +978,12 @@ impl SettingsStrings {
         focus_visual_policy_description: "Show high-contrast focus ring only on keyboard navigation or always (selection outline is unaffected)",
         focus_policy_auto: "Keyboard only (Auto)",
         focus_policy_always: "Always show",
+        tab_width_mode_label: "Tab width mode",
+        tab_width_mode_description: "Choose whether tabs size dynamically to their titles or keep a uniform fixed width",
+        tab_width_mode_adaptive: "Adaptive",
+        tab_width_mode_fixed: "Fixed width",
+        tab_fixed_width_label: "Fixed tab width",
+        tab_fixed_width_description: "Set the uniform width (100–280 dp) used for tabs in fixed width mode",
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
@@ -1316,6 +1334,12 @@ impl SettingsStrings {
         focus_visual_policy_description: "选择高对比双层焦点环仅在键盘导航时显现，或聚焦时始终显示（不影响选中外框）",
         focus_policy_auto: "仅键盘触发",
         focus_policy_always: "始终显示",
+        tab_width_mode_label: "标签宽度模式",
+        tab_width_mode_description: "选择标签按标题长度自适应排布，或统一使用固定宽度",
+        tab_width_mode_adaptive: "自适应",
+        tab_width_mode_fixed: "固定宽度",
+        tab_fixed_width_label: "固定标签宽度",
+        tab_fixed_width_description: "设置固定宽度模式下单个标签的统一宽度（100–280 dp）",
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",
@@ -1666,6 +1690,12 @@ impl SettingsStrings {
         focus_visual_policy_description: "選擇高對比雙層焦點環僅在鍵盤導覽時顯示，或聚焦時始終顯示（不影響選取外框）",
         focus_policy_auto: "僅鍵盤觸發",
         focus_policy_always: "始終顯示",
+        tab_width_mode_label: "分頁寬度模式",
+        tab_width_mode_description: "選擇分頁依標題長度自動調整，或統一使用固定寬度",
+        tab_width_mode_adaptive: "自動調整",
+        tab_width_mode_fixed: "固定寬度",
+        tab_fixed_width_label: "固定分頁寬度",
+        tab_fixed_width_description: "設定固定寬度模式下單一分頁的統一寬度（100–280 dp）",
 
         background_mode_label: "個人化您的背景",
         background_follow_desktop: "跟隨桌面",
@@ -2016,6 +2046,12 @@ impl SettingsStrings {
         focus_visual_policy_description: "高コントラストのフォーカスリングをキーボード操作時のみ表示するか常に表示するか選択します（選択アウトラインには影響しません）",
         focus_policy_auto: "キーボード操作時のみ",
         focus_policy_always: "常に表示",
+        tab_width_mode_label: "タブ幅モード",
+        tab_width_mode_description: "タブをタイトルに応じて自動調整するか、一定の固定幅にするかを選択します",
+        tab_width_mode_adaptive: "自動調整",
+        tab_width_mode_fixed: "固定幅",
+        tab_fixed_width_label: "固定タブ幅",
+        tab_fixed_width_description: "固定幅モードで使用するタブ幅（100–280 dp）を設定します",
 
         background_mode_label: "背景をカスタマイズ",
         background_follow_desktop: "デスクトップに従う",
@@ -2366,6 +2402,12 @@ impl SettingsStrings {
         focus_visual_policy_description: "고대비 포커스 링을 키보드 탐색 시에만 표시하거나 항상 표시합니다(선택 외곽선에는 영향을 주지 않음)",
         focus_policy_auto: "키보드 탐색 시에만",
         focus_policy_always: "항상 표시",
+        tab_width_mode_label: "탭 너비 모드",
+        tab_width_mode_description: "탭 너비를 제목 길이에 맞춰 자동 조정할지 또는 균일한 고정 너비로 유지할지 선택합니다",
+        tab_width_mode_adaptive: "자동 맞춤",
+        tab_width_mode_fixed: "고정 너비",
+        tab_fixed_width_label: "고정 탭 너비",
+        tab_fixed_width_description: "고정 너비 모드에서 사용할 균일한 탭 너비(100–280 dp)를 설정합니다",
 
         background_mode_label: "배경 개인 설정",
         background_follow_desktop: "데스크톱 따르기",
@@ -2744,6 +2786,12 @@ mod tests {
                 s.focus_visual_policy_label,
                 s.focus_policy_auto,
                 s.focus_policy_always,
+                s.tab_width_mode_label,
+                s.tab_width_mode_description,
+                s.tab_width_mode_adaptive,
+                s.tab_width_mode_fixed,
+                s.tab_fixed_width_label,
+                s.tab_fixed_width_description,
                 s.background_mode_label,
                 s.ui_scale_label,
                 s.display_language_label,

@@ -83,8 +83,10 @@ pub use unbound_app::prompt_decisions::{
     window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
-    DateFormatPreference, DateTimeFormatSettings, DateTimeParts, DateTimeRegionPolicy,
-    LoadingFeedbackPolicy, LoadingFeedbackSettings, TimeClockPreference, TimeSecondsPreference,
+    DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH, DateFormatPreference,
+    DateTimeFormatSettings, DateTimeParts, DateTimeRegionPolicy, LoadingFeedbackPolicy,
+    LoadingFeedbackSettings, MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, TabSizingSettings,
+    TabWidthModePreference, TimeClockPreference, TimeSecondsPreference,
 };
 pub use unbound_widgets::PreviewBackdropVisual;
 pub use view::{
@@ -112,17 +114,19 @@ pub use view::{
     SETTINGS_SELECT_NETWORK_PROFILE_KEY, SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
     SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
     SETTINGS_SELECT_REDUCED_MOTION_KEY, SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY,
-    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT,
-    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
-    SETTINGS_SLIDER_LOADING_DELAY_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
-    SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_TAB_WIDTH_MODE_KEY,
+    SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_SLIDER_LOADING_DELAY_KEY,
+    SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
+    SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
     SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
     SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
     SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
     SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsBadge, SettingsExtensionSlot,
     SettingsKeyOutcome, SettingsRenderHooks, SettingsSearchResultMode, SettingsSidebarSurface,
-    SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
+    SettingsViewBuilderExt, SettingsViewConfig, TAB_FIXED_WIDTH_UI_STEP_DP, UI_FONT_PRESETS,
+    UI_SCALE_DROPDOWN_PRESETS,
     UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, mirror_rule_key_hash,
     mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card, render_settings_view,
     render_theme_preview_card_selector, settings_install_artifact_repair_key,

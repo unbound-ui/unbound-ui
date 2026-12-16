@@ -372,6 +372,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             show_accent_on_title_bar: true,
             corner: unbound_theme::CornerSettings::default(),
             outline_focus: super::OutlineFocusSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
         },
         background: BackgroundSettings {
             mode: BackgroundMode::Picture,
@@ -7025,7 +7026,7 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
         }
     }
 
-    // 1. 外观模块 6 张核心设置卡均位于 settings_card_stack 内且相邻外框间距严格为 3px。
+    // 1. 外观模块 7 张核心设置卡均位于 settings_card_stack 内且相邻外框间距严格为 3px。
     let mut rt_app = AppRuntime::new(
         StackSpacingApp {
             module: BuiltinSettingsModule::Appearance,
@@ -7041,8 +7042,8 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
     let app_children: Vec<_> = rt_app.world().children(app_stack_id).collect();
     assert_eq!(
         app_children.len(),
-        6,
-        "Appearance settings_card_stack must contain all 6 core cards"
+        7,
+        "Appearance settings_card_stack must contain all 7 core cards"
     );
     for pair in app_children.windows(2) {
         let prev = rt_app.world().get(pair[0]).unwrap().world_rect;
@@ -8040,4 +8041,274 @@ fn prompts_and_behavior_single_click_cooldown_defaults_roundtrips_and_syncs_cont
     super::apply_settings_to_context(&state, &mut ctx, true, None);
     assert_eq!(ctx.single_click_cooldown_ms(), 0);
     assert_eq!(ctx.take_pending_single_click_cooldown_ms(), Some(0));
+}
+
+#[test]
+fn appearance_tab_sizing_legacy_json_compat_and_sanitize() {
+    use unbound_theme::{
+        DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH,
+        MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, TabSizingSettings, TabWidthModePreference,
+    };
+
+    // 历史 JSON 缺失 tab_sizing 字段时必须安全回退为默认值（Adaptive / 140 / 100 / 240）。
+    let legacy: SettingsState = serde_json::from_str(r#"{"appearance":{"theme":"Dark"}}"#)
+        .expect("legacy appearance json should deserialize");
+    assert_eq!(legacy.appearance.theme, ThemePreference::Dark);
+    assert_eq!(legacy.appearance.tab_sizing, TabSizingSettings::default());
+    assert_eq!(
+        legacy.appearance.tab_sizing.mode,
+        TabWidthModePreference::Adaptive
+    );
+    assert!((legacy.appearance.tab_sizing.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!((legacy.appearance.tab_sizing.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+    assert!((legacy.appearance.tab_sizing.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+
+    // 验证 AppearanceSettings::sanitize() 钳制越界值、NaN/Inf 并保证 min_width <= max_width。
+    let mut dirty = AppearanceSettings {
+        tab_sizing: TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 420.0,
+            min_width: 260.0,
+            max_width: 120.0,
+        },
+        ..AppearanceSettings::default()
+    };
+    dirty.sanitize();
+    assert!((dirty.tab_sizing.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!(dirty.tab_sizing.min_width <= dirty.tab_sizing.max_width);
+
+    dirty.tab_sizing = TabSizingSettings {
+        mode: TabWidthModePreference::Fixed,
+        fixed_width: 12.0,
+        min_width: f32::NAN,
+        max_width: f32::INFINITY,
+    };
+    dirty.sanitize();
+    assert!((dirty.tab_sizing.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!((dirty.tab_sizing.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+    assert!((dirty.tab_sizing.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+}
+
+#[test]
+fn appearance_tab_sizing_apply_event_and_reset_module() {
+    use unbound_theme::{
+        DEFAULT_TAB_FIXED_WIDTH, MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, TabSizingSettings,
+        TabWidthModePreference,
+    };
+
+    let mut state = SettingsState::default();
+    assert_eq!(
+        state.appearance.tab_sizing.mode,
+        TabWidthModePreference::Adaptive
+    );
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::TabWidthModeChanged(TabWidthModePreference::Fixed),
+    );
+    assert_eq!(
+        state.appearance.tab_sizing.mode,
+        TabWidthModePreference::Fixed
+    );
+
+    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(180.0));
+    assert!((state.appearance.tab_sizing.fixed_width - 180.0).abs() < 1e-6);
+
+    // 越界与非有限值均应被纯归约器安全钳制或回退。
+    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(40.0));
+    assert!((state.appearance.tab_sizing.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
+
+    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(999.0));
+    assert!((state.appearance.tab_sizing.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
+
+    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(f32::NAN));
+    assert!((state.appearance.tab_sizing.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::TabSizingChanged(TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 220.0,
+            min_width: 110.0,
+            max_width: 260.0,
+        }),
+    );
+    assert_eq!(
+        state.appearance.tab_sizing.mode,
+        TabWidthModePreference::Fixed
+    );
+    assert!((state.appearance.tab_sizing.fixed_width - 220.0).abs() < 1e-6);
+
+    // 重置外观模块时同步恢复标签宽度模式与尺寸为默认值。
+    apply_event(
+        &mut state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
+    );
+    assert_eq!(state.appearance.tab_sizing, TabSizingSettings::default());
+}
+
+#[test]
+fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
+        settings::select_option_key,
+    };
+    use unbound_math::Vec2;
+    use unbound_theme::TabWidthModePreference;
+
+    use super::{
+        NoopSettingsHooks, SETTINGS_SELECT_TAB_WIDTH_MODE_KEY,
+        SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, SettingsActionDecoder, SettingsViewConfig,
+        render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_9720;
+
+    struct TabSizingViewTestApp {
+        state: SettingsState,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+    }
+
+    impl Application for TabSizingViewTestApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            (
+                self.state.clone(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    let mut view_state = SettingsViewState::new();
+    view_state.navigate_to(BuiltinSettingsModule::Appearance, None);
+
+    // Adaptive 模式下必须渲染模式选择器，且不展示固定宽度滑块。
+    let mut rt_adaptive = AppRuntime::new(
+        TabSizingViewTestApp {
+            state: state.clone(),
+            view_state: view_state.clone(),
+            registry: registry.clone(),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt_adaptive.frame(0.0);
+    assert!(
+        rt_adaptive
+            .widget_rect(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY)
+            .is_some(),
+        "Appearance must render SETTINGS_SELECT_TAB_WIDTH_MODE_KEY"
+    );
+    assert!(
+        rt_adaptive
+            .widget_rect(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY)
+            .is_none(),
+        "Adaptive mode must hide SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY"
+    );
+
+    // 验证下拉解码切到 Fixed 模式后，视图条件渲染固定宽度滑块并注册为可拖拽控件。
+    let decoded_fixed = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        decoded_fixed,
+        Some(SettingsEvent::TabWidthModeChanged(
+            TabWidthModePreference::Fixed
+        ))
+    );
+    apply_event(&mut state, &decoded_fixed.expect("decoded mode event"));
+
+    let mut rt_fixed = AppRuntime::new(
+        TabSizingViewTestApp {
+            state: state.clone(),
+            view_state: view_state.clone(),
+            registry: registry.clone(),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt_fixed.frame(0.0);
+    assert!(
+        rt_fixed
+            .widget_rect(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY)
+            .is_some(),
+        "Fixed mode must render SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY"
+    );
+    assert!(
+        SettingsActionDecoder::is_draggable_control_key(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY),
+        "tab fixed width slider must be registered as draggable control"
+    );
+
+    view_state.tab_fixed_width_input = 200.0;
+    let decoded_slider = SettingsActionDecoder::decode(
+        SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY,
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(decoded_slider, Some(SettingsEvent::TabFixedWidthChanged(200.0)));
+}
+
+#[test]
+fn appearance_tab_sizing_search_keywords_and_five_locale_i18n() {
+    let reg = SettingsRegistry::with_default_modules();
+    for (query, locale) in [
+        ("tab width", Locale::EnUs),
+        ("fixed width", Locale::EnUs),
+        ("标签宽度", Locale::ZhCn),
+        ("固定宽度", Locale::ZhCn),
+        ("自适应", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&reg, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| h.item_id == "appearance.tab_sizing"),
+            "query `{query}` should hit `appearance.tab_sizing`, got: {:?}",
+            hits.iter().map(|h| &h.item_id).collect::<Vec<_>>()
+        );
+    }
+
+    for locale in [
+        Locale::EnUs,
+        Locale::ZhCn,
+        Locale::ZhTw,
+        Locale::JaJp,
+        Locale::KoKr,
+    ] {
+        let strings = SettingsStrings::for_locale(locale);
+        for field in [
+            strings.tab_width_mode_label,
+            strings.tab_width_mode_description,
+            strings.tab_width_mode_adaptive,
+            strings.tab_width_mode_fixed,
+            strings.tab_fixed_width_label,
+            strings.tab_fixed_width_description,
+        ] {
+            assert!(
+                !field.trim().is_empty(),
+                "tab sizing i18n string must be non-empty for {locale:?}"
+            );
+        }
+    }
 }
