@@ -3,7 +3,7 @@
 //! 本模块定义跨 `unbound-theme`、`unbound-widgets`、`unbound-app` 与 `unbound-ui` 四层共享的
 //! 表面材质契约，使应用内部容器（卡片、侧栏面板、浮层弹窗）与窗口级后景（`WindowBackdropMaterial`）
 //! 及自定义壁纸（`BackgroundSettings`）正交解耦：
-//! - [`SurfaceRole`]：三层语义表面角色（`Card` / `Panel` / `Overlay`）；
+//! - [`SurfaceRole`]：四层语义表面角色（`Card` / `Panel` / `Overlay` / `Dialog`）；
 //! - [`SurfaceStyle`]：四档内置表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）；
 //! - [`SurfaceOverride`]：局部控件材质逃生舱（锁定风格或自定义物理配方）；
 //! - [`SurfaceRecipe`]：经主题、风格、角色与系统透明策略确定性解析后的物理材质配方。
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AcrylicPreset, ThemeKind, Token};
 
-/// 应用内部容器的三层语义表面角色（ADR-0085）。
+/// 应用内部容器的四层语义表面角色（ADR-0085）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SurfaceRole {
     /// 常规内容卡片、设置卡片与分组容器（`Acrylic` 下采用透底薄纱 + 1px 顶部高光，0 常驻模糊 Pass）。
@@ -20,13 +20,15 @@ pub enum SurfaceRole {
     Card,
     /// 侧栏、抽屉、工作台与浮岛等大面积结构面板（`Acrylic` 下启用 `Pane` 档应用内亚克力模糊）。
     Panel,
-    /// 菜单、Popover、ComboBox、HoverCard、OSD 与模态对话框等浮层（`Acrylic` 下启用 `Transient` 档应用内亚克力模糊）。
+    /// 菜单、Popover、ComboBox、HoverCard、OSD 等瞬态浮层（`Acrylic` 下启用 `Transient` 档应用内亚克力模糊）。
     Overlay,
+    /// 模态对话框与确认弹窗（浅色与深色主题下均解析为不透明高对比实底卡片，0 模糊 Pass，符合 Win11 Fluent 2 `ContentDialog`）。
+    Dialog,
 }
 
 impl SurfaceRole {
-    /// 全部三类语义表面角色，用于矩阵测试与遍历。
-    pub const ALL: [Self; 3] = [Self::Card, Self::Panel, Self::Overlay];
+    /// 全部四类语义表面角色，用于矩阵测试与遍历。
+    pub const ALL: [Self; 4] = [Self::Card, Self::Panel, Self::Overlay, Self::Dialog];
 
     /// 角色稳定英文标识符。
     #[must_use]
@@ -35,6 +37,7 @@ impl SurfaceRole {
             Self::Card => "card",
             Self::Panel => "panel",
             Self::Overlay => "overlay",
+            Self::Dialog => "dialog",
         }
     }
 }
@@ -255,6 +258,30 @@ impl SurfaceRecipe {
                 acrylic_preset: None,
                 blur_radius: None,
             },
+            (
+                SurfaceStyle::Acrylic | SurfaceStyle::Solid | SurfaceStyle::Translucent,
+                SurfaceRole::Dialog,
+            ) => Self {
+                // 模态对话框在深色遮罩之上始终采用不透明高对比实底与零模糊，避免浅色瞬态亚克力洗白透底。
+                fill_token: Token::ACRYLIC_FALLBACK,
+                fill_opacity: 1.0,
+                border_token: Token::FLYOUT_STROKE,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Flat, SurfaceRole::Dialog) => Self {
+                fill_token: Token::ACRYLIC_FALLBACK,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 0.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
         }
     }
 
@@ -347,7 +374,11 @@ mod tests {
                 let translucent =
                     SurfaceRecipe::resolve(theme, SurfaceStyle::Translucent, role, true);
                 assert_eq!(translucent.acrylic_preset, None);
-                assert!(translucent.fill_opacity > 0.5 && translucent.fill_opacity < 1.0);
+                if role == SurfaceRole::Dialog {
+                    assert_eq!(translucent.fill_opacity, 1.0);
+                } else {
+                    assert!(translucent.fill_opacity > 0.5 && translucent.fill_opacity < 1.0);
+                }
                 assert_eq!(translucent.shadow_scale, 1.0);
 
                 let flat = SurfaceRecipe::resolve(theme, SurfaceStyle::Flat, role, true);
@@ -462,6 +493,44 @@ mod tests {
             assert_eq!(no_trans.fill_opacity, 1.0);
             assert_eq!(no_trans.acrylic_preset, None);
         }
+    }
+
+    #[test]
+    fn dialog_role_resolves_to_opaque_zero_blur_while_overlay_remains_unchanged() {
+        for theme in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
+            for style in SurfaceStyle::ALL {
+                for trans in [true, false] {
+                    let dialog = SurfaceRecipe::resolve(theme, style, SurfaceRole::Dialog, trans);
+                    assert_eq!(dialog.fill_token, Token::ACRYLIC_FALLBACK);
+                    assert_eq!(dialog.fill_opacity, 1.0);
+                    assert_eq!(dialog.acrylic_preset, None);
+                    assert_eq!(dialog.effective_blur_radius(), None);
+                    assert_eq!(dialog.border_width, 1.0);
+                    assert_eq!(dialog.top_highlight_token, Token::NONE);
+                }
+            }
+        }
+
+        // 确保 SurfaceRole::Overlay 面向菜单/Flyout/Popover 的既有配方零回归。
+        let light_overlay = SurfaceRecipe::resolve(
+            ThemeKind::Light,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Overlay,
+            true,
+        );
+        assert_eq!(light_overlay.fill_token, Token::ACRYLIC_TINT_TRANSIENT);
+        assert_eq!(light_overlay.fill_opacity, 0.08);
+        assert_eq!(light_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
+
+        let dark_overlay = SurfaceRecipe::resolve(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Overlay,
+            true,
+        );
+        assert_eq!(dark_overlay.fill_token, Token::ACRYLIC_TINT_TRANSIENT);
+        assert_eq!(dark_overlay.fill_opacity, 0.38);
+        assert_eq!(dark_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
     }
 
     #[test]

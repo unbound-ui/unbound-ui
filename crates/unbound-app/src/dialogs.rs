@@ -634,6 +634,8 @@ pub struct StandardAlertDialog {
     pub default_action: Option<DefaultActionPolicy>,
     /// 显式覆盖弹窗 `Escape` 策略（未设置时由 `escape_dismissible` 映射为 `Dismiss` 或 `StrongModal`）。
     pub escape_policy: Option<EscapePolicy>,
+    /// 是否在头部显示严重级别彩色圆标（默认 `true`；设为 `false` 时呈现极简 Win11 `ContentDialog` 形态）。
+    pub show_severity_badge: bool,
 }
 
 impl StandardAlertDialog {
@@ -659,6 +661,7 @@ impl StandardAlertDialog {
             initial_focus: None,
             default_action: None,
             escape_policy: None,
+            show_severity_badge: true,
         }
     }
 
@@ -711,6 +714,13 @@ impl StandardAlertDialog {
     #[must_use]
     pub fn destructive(self) -> Self {
         self.severity(AlertDialogSeverity::Destructive)
+    }
+
+    /// 设置是否在头部显示严重级别彩色圆标（默认 `true`；设为 `false` 时隐藏头部圆标）。
+    #[must_use]
+    pub const fn show_severity_badge(mut self, show: bool) -> Self {
+        self.show_severity_badge = show;
+        self
     }
 
     /// 设置取消/安全操作按钮键与标签。
@@ -1901,6 +1911,39 @@ impl<'a> ViewBuilder<'a> {
             .unwrap_or_else(|| self.world.root())
     }
 
+    /// 在模态遮罩层内为已创建的模态卡片容器插入统一的 `SurfaceChrome::dialog` 底板（`card_z = overlay.z_base + 10`）。
+    ///
+    /// 确保 `scrim_z (z_base) < card_surface_z (z_base + 10) < card_hit_z (z_base + 11) < child_z`。
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn insert_modal_card_surface_chrome(
+        &mut self,
+        surface_insert_idx: usize,
+        card_node: NodeId,
+        effective_card_key: u64,
+        radius: f32,
+        shadow: f32,
+        border_width: f32,
+        surface_override: Option<unbound_widgets::SurfaceOverride>,
+    ) -> u16 {
+        let card_z = self.z_base.saturating_add(10);
+        let chrome = unbound_widgets::SurfaceChrome::dialog(Rect::ZERO, card_z)
+            .with_node(effective_card_key)
+            .with_radius(radius)
+            .with_shadow(shadow)
+            .with_border_width(border_width)
+            .with_override_opt(surface_override);
+        self.pending.insert(
+            surface_insert_idx,
+            crate::PendingWidget {
+                key: effective_card_key,
+                node: card_node,
+                spec: crate::WidgetSpec::SurfaceChrome(chrome),
+                z_base: card_z,
+            },
+        );
+        card_z
+    }
+
     /// 沿父链推导当前节点可用的最大折行宽度（逻辑像素）。
     ///
     /// 结合显式祖先像素/百分比宽度、累计水平内边距/边框以及上一帧已求解布局矩形，
@@ -2058,11 +2101,10 @@ impl<'a> ViewBuilder<'a> {
             card_desc.min_height = Dim::px(140.0_f32.min(card_bounds.height()));
             card_desc.max_height = Dim::px(card_bounds.height());
             let surface_insert_idx = overlay.pending.len();
-            let card_z = overlay.z_base;
             let effective_card_key = overlay.scoped_key(card_key);
 
             let card_node = overlay.container(card_key, card_desc, |card| {
-                // 头部：严重级别图标 + 自动折行标题。
+                // 头部：可选严重级别图标 + 自动折行标题。
                 let mut header_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
@@ -2070,14 +2112,16 @@ impl<'a> ViewBuilder<'a> {
                     .gap(12.0);
                 header_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 1), header_desc, |hdr| {
-                    hdr.add(
-                        mix_key(dialog.key, 2),
-                        AlertSeverityBadge {
-                            severity: dialog.severity,
-                            size: DIALOG_ICON,
-                            z: 706,
-                        },
-                    );
+                    if dialog.show_severity_badge {
+                        hdr.add(
+                            mix_key(dialog.key, 2),
+                            AlertSeverityBadge {
+                                severity: dialog.severity,
+                                size: DIALOG_ICON,
+                                z: 706,
+                            },
+                        );
+                    }
                     hdr.col_grow(mix_key(dialog.key, 3), 0.0, |title_col| {
                         title_col.text_wrapped(
                             mix_key(dialog.key, 4),
@@ -2194,19 +2238,14 @@ impl<'a> ViewBuilder<'a> {
                 });
             });
 
-            let dialog_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
-                .with_node(effective_card_key)
-                .with_radius(DIALOG_RADIUS)
-                .with_shadow(DIALOG_SHADOW)
-                .with_border_width(DIALOG_BORDER_WIDTH);
-            overlay.pending.insert(
+            overlay.insert_modal_card_surface_chrome(
                 surface_insert_idx,
-                crate::PendingWidget {
-                    key: effective_card_key,
-                    node: card_node,
-                    spec: crate::WidgetSpec::SurfaceChrome(dialog_chrome),
-                    z_base: card_z,
-                },
+                card_node,
+                effective_card_key,
+                DIALOG_RADIUS,
+                DIALOG_SHADOW,
+                DIALOG_BORDER_WIDTH,
+                None,
             );
 
             // 为卡片补充 AlertDialog 无障碍语义标注。
@@ -2324,7 +2363,6 @@ impl<'a> ViewBuilder<'a> {
                 );
             }
             let surface_insert_idx = overlay.pending.len();
-            let card_z = overlay.z_base;
             let effective_card_key = overlay.scoped_key(card_key);
 
             let card_label = if a11y_label.is_empty() {
@@ -2455,24 +2493,17 @@ impl<'a> ViewBuilder<'a> {
                 || overlay
                     .popup_resize_session
                     .is_dragging_popup(effective_key);
-            let mut modal_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
-                .with_node(effective_card_key)
-                .with_radius(modal.radius)
-                .with_shadow(MODAL_SHADOW)
-                .with_border_width(MODAL_BORDER_WIDTH);
-            if is_dragging_or_resizing {
-                modal_chrome = modal_chrome.with_override(unbound_widgets::SurfaceOverride::Style(
-                    unbound_widgets::SurfaceStyle::Translucent,
-                ));
-            }
-            overlay.pending.insert(
+            let surface_override = is_dragging_or_resizing.then_some(
+                unbound_widgets::SurfaceOverride::Style(unbound_widgets::SurfaceStyle::Translucent),
+            );
+            overlay.insert_modal_card_surface_chrome(
                 surface_insert_idx,
-                crate::PendingWidget {
-                    key: effective_card_key,
-                    node: card_node,
-                    spec: crate::WidgetSpec::SurfaceChrome(modal_chrome),
-                    z_base: card_z,
-                },
+                card_node,
+                effective_card_key,
+                modal.radius,
+                MODAL_SHADOW,
+                MODAL_BORDER_WIDTH,
+                surface_override,
             );
 
             // 补充标准 Dialog 无障碍语义节点。

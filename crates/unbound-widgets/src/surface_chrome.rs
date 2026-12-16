@@ -1,6 +1,6 @@
 //! 声明式表面材质原语（`SurfaceChrome`，ADR-0085）。
 //!
-//! 控件层只需声明自身语义角色（`Card` / `Panel` / `Overlay`）、几何矩形、圆角、
+//! 控件层只需声明自身语义角色（`Card` / `Panel` / `Overlay` / `Dialog`）、几何矩形、圆角、
 //! 海拔阴影、深度键与可选的局部 [`SurfaceOverride`] 逃生舱；由 [`SceneCollector`]
 //! 与运行时结合当前 [`SurfaceContext`]（`ThemeKind` + `SurfaceStyle` + 只读系统透明策略）
 //! 一次性解析并产出填充、描边、1px 顶部微高光、海拔阴影与按需的 [`BackdropRequest`]。
@@ -53,7 +53,7 @@ impl SurfaceContext {
 pub struct SurfaceChrome {
     /// 归属节点键（为 `0` 时由 [`crate::SceneCollector`] 自动回填为所属控件键或浮层键）。
     pub node: u64,
-    /// 表面语义角色（`Card` / `Panel` / `Overlay`）。
+    /// 表面语义角色（`Card` / `Panel` / `Overlay` / `Dialog`）。
     pub role: SurfaceRole,
     /// 逻辑像素边界矩形。
     pub rect: Rect,
@@ -121,6 +121,12 @@ impl SurfaceChrome {
     #[must_use]
     pub const fn overlay(rect: Rect, z: u16) -> Self {
         Self::new(SurfaceRole::Overlay, rect, z)
+    }
+
+    /// 构造 [`SurfaceRole::Dialog`] 语义模态对话框表面声明（全主题不透明高对比实底，0 模糊 Pass）。
+    #[must_use]
+    pub const fn dialog(rect: Rect, z: u16) -> Self {
+        Self::new(SurfaceRole::Dialog, rect, z)
     }
 
     /// 绑定显式归属节点键。

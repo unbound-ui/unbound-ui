@@ -8582,18 +8582,24 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
-        let hit_scrim = has_surface
-            && !is_interactive
+        // 门户层 `Token::SCRIM` 全屏遮罩的底板与命中区锁定在 `next_z_base`（`50_000`），
+        // 避免遮罩的 `surface_depth_z` / `depth_z` 反向压过 `card_z = overlay.z_base + 10` 的模态卡片。
+        let is_portal_scrim = has_surface
             && !pointer_through
             && i32::from(next_z_base) >= PORTAL_Z_BASE
             && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
+        let hit_scrim = is_portal_scrim && !is_interactive;
         let receive_ancestor_hover = desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER);
         let is_portal_barrier =
             desc.has(NodeFlags::PORTAL_ROOT) || i32::from(next_z_base) >= PORTAL_Z_BASE;
         let emits_interactive_hit =
             (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
-            let hit_z = next_z_base.saturating_add(depth_z);
+            let hit_z = if is_portal_scrim {
+                next_z_base
+            } else {
+                next_z_base.saturating_add(depth_z)
+            };
             self.pending.push(PendingWidget {
                 key: effective_key,
                 node,
@@ -8635,7 +8641,11 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let surface_z = next_z_base.saturating_add(surface_depth_z);
+            let surface_z = if is_portal_scrim {
+                next_z_base
+            } else {
+                next_z_base.saturating_add(surface_depth_z)
+            };
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -12514,22 +12524,16 @@ impl<'a> ViewBuilder<'a> {
                 FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
                 |vb| {
                     let surface_insert_idx = vb.pending.len();
-                    let card_z = vb.z_base;
                     let effective_dlg_key = vb.scoped_key(dialog_key);
                     let dlg_node = vb.container(dialog_key, dlg_desc, build);
-                    let dlg_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
-                        .with_node(effective_dlg_key)
-                        .with_radius(8.0)
-                        .with_shadow(24.0)
-                        .with_border_width(1.0);
-                    vb.pending.insert(
+                    vb.insert_modal_card_surface_chrome(
                         surface_insert_idx,
-                        PendingWidget {
-                            key: effective_dlg_key,
-                            node: dlg_node,
-                            spec: WidgetSpec::SurfaceChrome(dlg_chrome),
-                            z_base: card_z,
-                        },
+                        dlg_node,
+                        effective_dlg_key,
+                        8.0,
+                        24.0,
+                        1.0,
+                        None,
                     );
                 },
             );
