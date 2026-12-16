@@ -600,16 +600,16 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 内置工作区与强类型拖拽系统
 
 **内置工作区引擎（Built-in Workspace Engine）**：
-框架原生提供的零渲染依赖工作区内核（`unbound-workspace`），统一管理 N 路同向展平分屏、标签组、多层嵌套工作台、五步原子布局事务、无预览实时停靠与进程级标签关闭历史。
+框架原生提供的零渲染依赖工作区内核（`unbound-workspace`），统一管理 N 路同向展平分屏、标签组、多层嵌套工作台、五步原子布局事务、混合停靠预览与进程级标签关闭历史。
 *避免使用*：业务侧自建布局树、静态分屏同步队列
 
 **嵌套工作台（Nested Workbench）**：
 以 `TabSlot::Nested` 挂载于单个标签槽位内的递归工作区子树，支持受深度上限与防自嵌套约束的独立分屏、滚动层级切换、内部空间闭环（Root Edge 免疫）与单普通标签自动拆包坍缩。
 *避免使用*：无限套娃标签页、非隔离嵌套视图
 
-**无预览实时停靠（Preview-Less Live Docking）**：
-废除半透明区域预览框、高亮边框与标签栏 `2px` 插入线后，拖拽标签或窗口悬停于合法目标窗时完全由真实工作区布局实时让位呈现落点结果的停靠范式；仅目标标签栏（含 `±8dp` 磁吸带）触发即时合入标签组，内容区全域按对角线四象限触发四向分屏（按住 `Alt` 嵌套），命中严格基于冻结基准快照与斜边裕度滞回，禁止态仅保留系统 `CursorKind::NotAllowed` 光标。
-*避免使用*：半透明停靠预览框、高亮停靠边框、标签栏 2px 插入线、内容区中心合入、变形后反算热区
+**混合停靠预览（Hybrid Live-Strip & Deferred-Split Preview，ADR-0067 / Spec #1970）**：
+取代旧版全区域无预览实时分屏的统一工作区停靠范式：光标进入同窗或跨窗任意可见标签栏（含外层、嵌套内层 `tab_bar_rect` 与 `±8dp` 磁吸带）时执行 `0ms` 实时重排与即时合入（穿行外层内容区进入内层标签栏时 `0ms` 清除预览防抢占，且不含 `2px` 插入线）；悬停于内容区全域对角线四象限（`EdgeSplit`）或按住 `Alt` 嵌套（`Nest`）满足 `80ms` 防掠过驻留后，仅在目标窗 L2 `DockingOverlay`（`z = 620`）渲染单表面 Fluent 2 预览叠加层（`Token::ACCENT_SOFT` 填充 + `Token::ACCENT` 描边，`Alt` 嵌套附加 `z = 622` 双层内描边，零独立浮窗/幽灵窗、零 `HitRegion`），悬停期零拓扑变更与零撤销污染，仅在撒手 `commit()` 时二次校验 `accepts_dock_drop` 后原子写入布局树；禁止态保留系统 `CursorKind::NotAllowed` 光标。
+*避免使用*：悬停内容区即刻撕裂改树、独立浮窗/幽灵预览窗、标签栏 2px 插入线、内容区中心合入、变形后反算热区
 
 **工作区宿主代理（WorkspaceDelegate）**：
 宿主应用接入内置工作区引擎的唯一扩展 Trait，仅需实现标签元数据与内容渲染两项必填方法即可运行，单例规则、克隆、关闭前拦截、状态快照、生命周期回收与右键菜单扩展均提供开箱即用的默认实现。
@@ -907,9 +907,17 @@ GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Tr
 拖拽期间持有操作系统鼠标捕获（Win32 `SetCapture` / X11 `grab_pointer`）的源窗口在试停吸回目标窗时采用的无损隐身通道（ADR-0067 / Spec #1818）：在保持窗口操作系统可见态与鼠标捕获完整存活的前提下，通过全透明与鼠标穿透（Win32 `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `SetLayeredWindowAttributes(alpha = 0)`；X11 `_NET_WM_WINDOW_OPACITY = 0` + 空输入区域）使其从视觉与 Z 序命中中瞬时消失，绝不调用 `ShowWindow(SW_HIDE)` 破坏捕获，并在退出 `12dp` 滞回带、取消、看门狗中断或会话结束时 100% 幂等还原原始样式与透明度。
 *避免使用*：对持有鼠标捕获的拖拽源窗调用 `SW_HIDE` / `SetTargetVisible(false)`、试停前跨 HWND 强行转交捕获
 
+**保捕获半透明跟随（Capture-Preserving Translucent Drag，`alpha = 0.65`）**：
+内容区悬停预览期间（`step.should_dim_dragged_window() == true`），被拖窗口保持操作系统可见态与鼠标捕获存活，不进入全隐身，而是经 `WindowCommand::SetTargetVisualOpacity(0.65)`（常量 `PREVIEW_DRAGGED_WINDOW_ALPHA = 0.65`）降为半透明跟随以便用户透视目标窗 L2 预览；离开预览区、实时合入标签栏、松手提交、`Esc` 取消或看门狗中断时 100% 幂等复原为 `1.0`（ADR-0067 / Spec #1970）。
+*避免使用*：预览期间调用 `SW_HIDE` 破坏捕获、写死任意透明度且取消后残留半透明
+
 **标签栏槽位精确合并（Tab-Bar Slot Merge）**：
-将标签页或窗口直接拖入同窗其他标签组或他窗标签栏（含 `±8dp` 磁吸带）时，基于真实子项几何显示 `2px` 插入线并精确合入指定下标的交互语义。
-*避免使用*：必须拖到面板中心才能合并成标签组
+将标签页或窗口直接拖入同窗其他标签组、嵌套内层窗格或他窗标签栏（含 `±8dp` 磁吸带）时，基于真实子项几何以 `0ms` 真实布局让位精确合入指定下标的交互语义（不绘制 `2px` 插入线）。
+*避免使用*：必须拖到面板中心才能合并成标签组、保留过时的 2px 插入线
+
+**标签页宽度策略（`TabSizingSettings` / `TabWidthModePreference`）**：
+统一治理单窗与分屏窄窗格标签宽度的单源配置模型（挂载于 `AppearanceSettings::tab_sizing` 与 `WorkspaceShellConfig::tab_sizing`，经 `MultiWindowWorkspaceHost::set_tab_sizing` 实时同步，Spec #1970）：支持 `TabWidthModePreference::Adaptive`（窄分屏硬守 `min_width` 默认 `100dp`、上限 `max_width` 默认 `240dp`，不足时自动横向滚轮滚动并展示右侧溢出菜单）与 `TabWidthModePreference::Fixed`（锁定 `fixed_width` 默认 `140dp`，超窄视口按可用宽钳制），Pinned Tab 统一采用紧凑固定宽（`56dp`），且 `WorkspaceTabStripLayout` 与拖拽命中快照 `SnapshotLayoutMetrics` / `BaselineHitSnapshot` 保持 1:1 几何同源对齐。
+*避免使用*：在 `WorkspaceShellConfig` 中散落裸 `min_tab_width`/`max_tab_width` 字段、分屏窄窗格无限压扁标签或拖拽命中矩形与渲染宽度脱节
 
 **单窗围栏销毁（Per-Window Fence Teardown）**：
 多窗共享图形设备下关闭单个窗口时仅等待该窗口自身在途帧围栏完成后即销毁其交换链与表面，绝不阻塞全设备空闲。

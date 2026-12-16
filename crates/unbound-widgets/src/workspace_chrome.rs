@@ -2432,6 +2432,19 @@ impl WorkspaceDockingPreviewMotionState {
         self.visible_target || self.opacity > 0.001
     }
 
+    /// 返回当前已激活的目标预览规格（不受尚未步进首帧淡入动画影响；目标清空后立即返回 `None`）。
+    #[must_use]
+    pub fn active_target_spec(&self) -> Option<WorkspaceDockingPreviewSpec> {
+        if !self.visible_target {
+            return None;
+        }
+        let rect = self.target_rect.or(self.current_rect)?;
+        Some(WorkspaceDockingPreviewSpec {
+            rect,
+            is_nest: self.is_nest,
+        })
+    }
+
     /// 返回当前帧用于渲染的 `(插值矩形, is_nest, 不透明度)`。
     #[must_use]
     pub fn current_render_state(&self) -> Option<(Rect, bool, f32)> {

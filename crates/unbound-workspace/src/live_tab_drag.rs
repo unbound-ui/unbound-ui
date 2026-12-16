@@ -1396,15 +1396,35 @@ impl LiveTabDragSession {
             s.collect_content_ids(&mut content_ids);
         }
 
-        let new_window_id = WindowId::new(self.next_window_id);
-        self.next_window_id = self.next_window_id.saturating_add(1);
-        self.ephemeral_windows.push(new_window_id);
+        // 若此前单标签非临时源窗因吸回目标窗标签栏而停泊在隐藏保护区，再次拖出时优先复显原窗
+        // 以保持 OS 鼠标捕获（SetCapture）归属与视觉隐身幂等复原，绝不新建临时窗遗弃源窗。
+        let restored_hidden = if !do_duplicate {
+            self.hidden_windows
+                .iter()
+                .rposition(|h| !self.ephemeral_windows.contains(&h.window_id))
+                .map(|idx| self.hidden_windows.remove(idx))
+        } else {
+            None
+        };
 
+        let is_ephemeral_window = restored_hidden.is_none();
+        let new_window_id = if let Some(ref reused) = restored_hidden {
+            reused.window_id
+        } else {
+            let id = WindowId::new(self.next_window_id);
+            self.next_window_id = self.next_window_id.saturating_add(1);
+            self.ephemeral_windows.push(id);
+            id
+        };
+
+        let target_normal = restored_hidden
+            .as_ref()
+            .map_or(source_normal, |w| w.normal_bounds);
         let new_window_bounds = LayoutRect::new(
             cursor.x - self.grab_offset_in_tab.x,
             cursor.y - self.grab_offset_in_tab.y,
-            source_normal.width,
-            source_normal.height,
+            target_normal.width,
+            target_normal.height,
         );
         self.grab_offset_in_window = self.grab_offset_in_tab;
 
@@ -1473,13 +1493,21 @@ impl LiveTabDragSession {
             (ws, focused_gid, active_sid)
         };
 
-        let new_entry = LiveWindowEntry::new(
-            new_window_id,
-            false,
-            new_window_bounds,
-            new_workspace,
-            source_metrics,
-        );
+        let mut shown_windows = Vec::new();
+        let new_entry = if let Some(mut reused) = restored_hidden {
+            reused.workspace = new_workspace;
+            reused.bounds = new_window_bounds;
+            shown_windows.push(reused.window_id);
+            reused
+        } else {
+            LiveWindowEntry::new(
+                new_window_id,
+                false,
+                new_window_bounds,
+                new_workspace,
+                source_metrics,
+            )
+        };
 
         let mut hidden_windows = Vec::new();
         if source_became_empty {
@@ -1495,7 +1523,7 @@ impl LiveTabDragSession {
             group_id: new_group_id,
             slot_id: new_slot_id,
             window_bounds: new_window_bounds,
-            is_ephemeral_window: true,
+            is_ephemeral_window,
             hover_indicator: None,
         };
         self.phase = Some(next_phase.clone());
@@ -1515,6 +1543,7 @@ impl LiveTabDragSession {
             lifecycle_events,
         );
         step.hidden_windows = hidden_windows;
+        step.shown_windows = shown_windows;
         Ok(step)
     }
 

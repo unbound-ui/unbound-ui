@@ -649,26 +649,36 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
     );
     let _ = rig.flush_commands();
 
-    let _ = rig
+    let preview_step = rig
         .host
         .update_drag(
             Point2D::new(1650.0, 300.0),
             WorkspaceDragModifiers::default(),
             190,
         )
-        .expect("dwell >= 80ms triggers live edge split");
+        .expect("dwell >= 80ms triggers content hover preview");
+    assert!(preview_step.should_dim_dragged_window());
     assert!(
-        workspace_has_content(
+        !workspace_has_content(
             rig.host.window_shell(win2).unwrap().workspace(),
             ContentId::new(102)
         ),
-        "must live-split into win2 after 80ms dwell"
+        "content-area hover preview must not prematurely mutate win2"
     );
-    assert!(!rig.host.is_window_visible(temp2));
+    assert!(
+        rig.host
+            .window_shell(win2)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_some(),
+        "win2 must display L2 docking preview after 80ms dwell"
+    );
+    assert!(rig.host.is_window_visible(temp2));
+    assert!((rig.host.window_visual_opacity(temp2) - 0.65).abs() < 1e-3);
     let _ = rig.flush_commands();
 
-    // 5. 拖出 12dp 滞回带（移到 W2 右侧外部自由空间 x=1740）：无损回滚并复显临时窗。
-    let _ = rig
+    // 5. 拖出 12dp 滞回带（移到 W2 右侧外部自由空间 x=1740）：清除预览并幂等复原临时窗透明度 1.0。
+    let exit_step = rig
         .host
         .update_drag(
             Point2D::new(1740.0, 300.0),
@@ -676,16 +686,18 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
             220,
         )
         .expect("exit 12dp hysteresis band");
+    assert!(!exit_step.should_dim_dragged_window());
     assert!(
-        !workspace_has_content(
-            rig.host.window_shell(win2).unwrap().workspace(),
-            ContentId::new(102)
-        ),
-        "exiting 12dp hysteresis must rollback tentative split on win2"
+        rig.host
+            .window_shell(win2)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_none(),
+        "exiting 12dp hysteresis must clear L2 docking preview on win2"
     );
     assert!(
-        rig.host.is_window_visible(temp2),
-        "exiting 12dp hysteresis must re-show ephemeral window"
+        rig.host.is_window_visible(temp2) && (rig.host.window_visual_opacity(temp2) - 1.0).abs() < 1e-3,
+        "exiting 12dp hysteresis must restore ephemeral window opacity to 1.0"
     );
     let _ = rig.flush_commands();
 
@@ -818,15 +830,37 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
         .expect("start single tab window move");
     let _ = rig.flush_commands();
 
-    // 拖入 W1 内容区右缘试停：W2 必须走保捕获视觉隐身，绝不触发 SW_HIDE 陷阱。
+    // 1. 拖入 W1 内容区右缘悬停预览：W2 进入保捕获半透明（alpha = 0.65），绝不触发 SW_HIDE 陷阱。
     let _ = rig
         .host
         .update_drag(
             Point2D::new(720.0, 300.0),
             WorkspaceDragModifiers::default(),
+            12,
+        )
+        .expect("single tab window content hover preview");
+    let cmds_preview = rig.flush_commands();
+    assert!(
+        cmds_preview.iter().any(|c| matches!(
+            c,
+            WindowCommand::SetTargetVisualOpacity {
+                target,
+                opacity,
+            } if *target == win2_plat && (*opacity - 0.65).abs() < 1e-3
+        )),
+        "capture source W2 must dim to 0.65 during content-area hover preview"
+    );
+    assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
+
+    // 2. 拖入 W1 标签栏 0ms 实时合入：W2 必须走保捕获视觉隐身，绝不触发 SW_HIDE 陷阱。
+    let _ = rig
+        .host
+        .update_drag(
+            Point2D::new(180.0, 16.0),
+            WorkspaceDragModifiers::default(),
             16,
         )
-        .expect("single tab window tentative edge dock");
+        .expect("single tab window live tab-bar reattach");
     let cmds_dock = rig.flush_commands();
     assert!(
         cmds_dock.iter().any(|c| matches!(
@@ -836,7 +870,7 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
                 stealth: true
             } if *target == win2_plat
         )),
-        "capture source W2 must enter visual stealth"
+        "capture source W2 must enter visual stealth on live tab-bar reattach"
     );
     assert!(
         !cmds_dock.iter().any(|c| matches!(
@@ -853,7 +887,7 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
     assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
     assert!(rig.take_sw_hide_trap_and_tick_watchdog(20).is_none());
 
-    // 拖出 12dp 滞回带（移到 W1 右侧外部 x=840）：W2 瞬时退出隐身复显且捕获存活。
+    // 拖出至 W1 右侧外部 x=840：W2 瞬时退出隐身复显且捕获存活。
     let _ = rig
         .host
         .update_drag(
@@ -861,7 +895,7 @@ fn l1_single_tab_window_tentative_dock_uses_visual_stealth_never_sw_hide() {
             WorkspaceDragModifiers::default(),
             32,
         )
-        .expect("exit 12dp hysteresis");
+        .expect("detach out of W1 tab strip");
     let cmds_exit = rig.flush_commands();
     assert!(
         cmds_exit.iter().any(|c| matches!(
@@ -916,7 +950,7 @@ fn l1_whole_window_dock_visual_stealth_and_sw_hide_trap_counterproof() {
     let (win2_plat, _win2_hwnd) =
         rig.add_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0));
 
-    // 整窗标题栏拖拽 W2 试停到 W1 右缘：正常走保捕获视觉隐身，陷阱 0 触发。
+    // 整窗标题栏拖拽 W2 实时合入 W1 标签栏：正常走保捕获视觉隐身，陷阱 0 触发。
     let _ = rig
         .host
         .begin_titlebar_drag(win2, Point2D::new(1100.0, 16.0), 0)
@@ -926,11 +960,11 @@ fn l1_whole_window_dock_visual_stealth_and_sw_hide_trap_counterproof() {
     let _ = rig
         .host
         .update_drag(
-            Point2D::new(720.0, 300.0),
+            Point2D::new(180.0, 16.0),
             WorkspaceDragModifiers::default(),
             16,
         )
-        .expect("whole window tentative dock");
+        .expect("whole window live tab-bar reattach");
     let _ = rig.flush_commands();
     assert!(rig.host.is_window_visual_stealth(win2));
     assert_eq!(rig.sim.lock().unwrap().sw_hide_capture_trap_hits, 0);
@@ -1041,10 +1075,14 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
         last_px_150, expected_px_150,
         "PlatformDragProbe must receive exact physical screen_px on 150% monitor"
     );
-    assert!(workspace_has_content(
-        rig.host.window_shell(win2).unwrap().workspace(),
-        ContentId::new(102)
-    ));
+    assert!(
+        rig.host
+            .window_shell(win2)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_some(),
+        "150% monitor W2 must display L2 docking preview on content edge hover"
+    );
 
     // 2. 经 update_drag_with_screen_px 显式物理坐标跨入 200% 三屏 W3 右缘（逻辑 3940, 350 -> 物理 3840 + 740*2 = 5320, 700）。
     let dp_200 = Point2D::new(3940.0, 350.0);
@@ -1073,10 +1111,14 @@ fn l1_mixed_dpi_100_150_200_physical_screen_px_probe_alignment() {
         last_px_200, expected_px_200,
         "PlatformDragProbe must receive exact physical screen_px on 200% monitor"
     );
-    assert!(workspace_has_content(
-        rig.host.window_shell(win3).unwrap().workspace(),
-        ContentId::new(102)
-    ));
+    assert!(
+        rig.host
+            .window_shell(win3)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_some(),
+        "200% monitor W3 must display L2 docking preview on content edge hover"
+    );
 
     let _ = rig.host.cancel_drag(DragCancelReason::EscapeKey);
     rig.set_capture_owner(None);
@@ -1120,11 +1162,11 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
     let _ = rig
         .host
         .update_drag(
-            Point2D::new(720.0, 300.0),
+            Point2D::new(500.0, 16.0),
             WorkspaceDragModifiers::default(),
             16,
         )
-        .expect("dock to unoccluded right edge");
+        .expect("live reattach to unoccluded tab bar");
     let _ = rig.flush_commands();
     assert!(workspace_has_content(
         rig.host.window_shell(win1).unwrap().workspace(),
@@ -1201,11 +1243,11 @@ fn l1_external_occlusion_and_abort_paths_rollback_with_zero_stealth_or_click_thr
         let _ = rig
             .host
             .update_drag(
-                Point2D::new(720.0, 300.0),
+                Point2D::new(500.0, 16.0),
                 WorkspaceDragModifiers::default(),
                 base_t + 16,
             )
-            .expect("tentative dock before abort");
+            .expect("live tab-bar reattach before abort");
         let _ = rig.flush_commands();
         assert!(
             rig.host.is_window_visual_stealth(win2),

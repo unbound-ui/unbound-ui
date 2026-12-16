@@ -907,11 +907,9 @@ fn stationary_hover_reverts_live_dock_and_commit_guard_prevents_merge_on_dynamic
             ..
         })
     ));
-    assert!(
-        revert_step
-            .shown_windows
-            .contains(&WorkspaceWindowId::new(30))
-    );
+    // 混合停靠下内容区悬停预览期不隐藏被拖活窗（仅半透明跟随），禁入翻转时应清除预览并取消半透明。
+    assert!(!revert_step.should_dim_dragged_window());
+    assert!(revert_step.shown_windows.is_empty());
 
     // 随后直接松手提交 -> 降级为独立拆出窗原地提交，绝不合并进目标窗 B。
     let (commit_step, final_windows) = coord

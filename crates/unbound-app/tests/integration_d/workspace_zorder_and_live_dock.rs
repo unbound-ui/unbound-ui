@@ -943,23 +943,24 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             190,
         )
         .expect("apply live right split on B");
-    assert!(docked_b.live_dock_applied);
-    let docked_b_root = {
+    // 混合停靠下内容区 80ms 驻留仅激活 L2 悬停预览与被拖窗半透明（alpha = 0.65），不提前改树。
+    assert!(!docked_b.live_dock_applied);
+    assert!(docked_b.should_dim_dragged_window());
+    {
         let session = coord.live_tab_drag_session().expect("session");
         let ws_b = &session
             .window(WorkspaceWindowId::new(2))
             .expect("win B")
             .workspace;
-        assert!(matches!(ws_b.root(), LayoutNode::Split(_)));
+        assert!(matches!(ws_b.root(), LayoutNode::TabGroup(_)));
         assert_eq!(
             ws_b.undo_stack().undo_len(),
             0,
-            "live dock trial mutation must not push onto TopologyUndoStack"
+            "content hover preview must not push onto TopologyUndoStack"
         );
-        ws_b.root().clone()
-    };
+    }
 
-    // 在窗口 B 右边缘内界 x = 1580 附近 ±10dp（< 12dp 退出滞回带）往返抖动 20 次：严格零振荡。
+    // 在窗口 B 右边缘内界 x = 1580 附近 ±10dp（< 12dp 退出滞回带）往返抖动 20 次：预览稳定零振荡、树零改写。
     for round in 0..20u64 {
         let x = if round % 2 == 0 { 1570.0 } else { 1588.0 };
         let step = coord
@@ -969,10 +970,10 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
                 210 + round * 16,
             )
             .expect("jitter within 12dp exit hysteresis");
-        assert!(step.live_dock_applied);
+        assert!(step.should_dim_dragged_window());
         let session = coord.live_tab_drag_session().expect("session");
         assert!(matches!(
-            session.active_live_dock_target(),
+            session.active_content_preview(),
             Some(LiveDockIndicator {
                 target_window_id,
                 candidate: DockCandidate::EdgeSplit {
@@ -988,12 +989,12 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
                 .expect("win B")
                 .workspace
                 .root(),
-            &docked_b_root,
-            "round {round}: hysteresis band must keep B topology completely stable"
+            &initial_b_root,
+            "round {round}: hysteresis band must keep B topology untouched during preview"
         );
     }
 
-    // Part B：移出窗口 B -> 移入窗口 C 实时分屏 -> Esc 取消后 A/B/C 全量无损复原且撤销栈深度不变。
+    // Part B：移出窗口 B 清除预览 -> 移入窗口 C 悬停预览 -> Esc 取消后 A/B/C 全量无损复原且撤销栈深度不变。
     let left_b = coord
         .update_live_tab_drag_at(
             Point2D::new(1750.0, 300.0),
@@ -1001,7 +1002,14 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             600,
         )
         .expect("leave window B");
-    assert!(!left_b.live_dock_applied);
+    assert!(!left_b.should_dim_dragged_window());
+    assert!(
+        coord
+            .live_tab_drag_session()
+            .expect("session")
+            .active_content_preview()
+            .is_none()
+    );
     assert_eq!(
         coord
             .live_tab_drag_session()
@@ -1011,10 +1019,10 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             .workspace
             .root(),
         &initial_b_root,
-        "leaving window B must losslessly restore B to pre-hover topology"
+        "leaving window B must keep B at pre-hover topology"
     );
 
-    // 进入窗口 C 左边缘并满足 80ms 驻留。
+    // 进入窗口 C 左边缘并满足 80ms 驻留：激活窗口 C 内容区悬停预览。
     let _ = coord
         .update_live_tab_drag_at(
             Point2D::new(1860.0, 300.0),
@@ -1028,9 +1036,23 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             WorkspaceDragModifiers::default(),
             800,
         )
-        .expect("apply live left split on C");
-    assert!(docked_c.live_dock_applied);
+        .expect("preview left split on C");
+    assert!(docked_c.should_dim_dragged_window());
     assert!(matches!(
+        coord
+            .live_tab_drag_session()
+            .expect("session")
+            .active_content_preview(),
+        Some(LiveDockIndicator {
+            target_window_id,
+            candidate: DockCandidate::EdgeSplit {
+                edge: DockEdge::Left,
+                ..
+            },
+            ..
+        }) if *target_window_id == WorkspaceWindowId::new(3)
+    ));
+    assert_eq!(
         coord
             .live_tab_drag_session()
             .expect("session")
@@ -1038,8 +1060,8 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             .expect("win C")
             .workspace
             .root(),
-        LayoutNode::Split(_)
-    ));
+        &initial_c_root
+    );
 
     // Esc 取消并验证全部三个窗口 A/B/C 原子回滚。
     let rollback = coord
@@ -1127,34 +1149,30 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         )
         .expect("begin single-tab main window drag");
 
-    // 先拖出标签栏脱离阈值进入单标签整窗移动态，再进入目标窗 B 右边缘并驻留 >= 80ms 触发实时试停。
+    // 先拖出标签栏脱离阈值进入单标签整窗移动态，再直接拖入目标窗 B 标签栏（0ms 实时合入）验证保捕获视觉隐身。
     let _ = single_coord
         .update_live_tab_drag_at(
-            Point2D::new(1620.0, 300.0),
+            Point2D::new(840.0, 300.0),
             WorkspaceDragModifiers::default(),
             100,
         )
         .expect("upgrade single-tab main window to live move");
-    let _ = single_coord
+    let live_step = single_coord
         .update_live_tab_drag_at(
-            Point2D::new(1620.0, 300.0),
+            Point2D::new(1080.0, 18.0),
             WorkspaceDragModifiers::default(),
             200,
         )
-        .expect("arm 80ms dwell on B right edge");
-    let live_step = single_coord
-        .update_live_tab_drag_at(
-            Point2D::new(1620.0, 300.0),
-            WorkspaceDragModifiers::default(),
-            290,
-        )
-        .expect("trigger live split with single-tab main window");
-    assert!(live_step.live_dock_applied);
+        .expect("reattach single-tab main window into B tab strip");
+    assert!(matches!(
+        live_step.action,
+        LiveTabDragAction::ReattachedToTabStrip { .. }
+    ));
     assert!(
         live_step
             .hidden_windows
             .contains(&WorkspaceWindowId::new(1)),
-        "single-tab main window must enter hidden protection during live dock"
+        "single-tab main window must enter hidden protection during live tab-strip reattach"
     );
     assert!(
         single_coord

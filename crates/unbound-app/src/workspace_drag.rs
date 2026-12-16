@@ -2658,6 +2658,7 @@ mod tests {
             shown_windows: Vec::new(),
             destroyed_windows: Vec::new(),
             live_dock_applied: false,
+            dim_dragged_window: false,
         };
         let _ = drag.sync_live_tab_drag_step_to_multi_window(
             &detach_step,
@@ -2692,6 +2693,7 @@ mod tests {
             shown_windows: vec![src_ws],
             destroyed_windows: Vec::new(),
             live_dock_applied: false,
+            dim_dragged_window: false,
         };
         let _ = drag.sync_live_tab_drag_step_to_multi_window(
             &show_step,
@@ -2715,6 +2717,7 @@ mod tests {
             shown_windows: Vec::new(),
             destroyed_windows: Vec::new(),
             live_dock_applied: false,
+            dim_dragged_window: false,
         };
         let _ = drag.sync_live_tab_drag_step_to_multi_window(
             &commit_step,

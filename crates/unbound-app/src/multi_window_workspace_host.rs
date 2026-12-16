@@ -899,7 +899,25 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 let x = new_window_bounds.x.round() as i32;
                 let y = new_window_bounds.y.round() as i32;
 
-                if let Some(reused_id) = self.reusable_ephemeral_window.take()
+                if self.windows.contains_key(new_window_id) {
+                    // 复显此前吸回标签栏时隐身停泊的非临时单标签源窗：保持既有平台窗口与捕获归属，仅更新几何并移至顶层。
+                    self.z_order_counter = self.z_order_counter.saturating_add(1);
+                    let z_order = self.z_order_counter;
+                    if let Some(existing) = self.windows.get_mut(new_window_id) {
+                        *existing.shell.workspace_mut() = detached_ws;
+                        existing.bounds = *new_window_bounds;
+                        existing.z_order = z_order;
+                        if let Some(plat_id) = existing.platform_id {
+                            self.pending_commands
+                                .push(WindowCommand::SetTargetOuterPosition {
+                                    target: plat_id,
+                                    x,
+                                    y,
+                                });
+                        }
+                    }
+                    self.set_window_visibility(*new_window_id, true, true);
+                } else if let Some(reused_id) = self.reusable_ephemeral_window.take()
                     && let Some(mut reused) = self.windows.remove(&reused_id)
                 {
                     *reused.shell.workspace_mut() = detached_ws;
@@ -1043,7 +1061,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             self.set_window_visual_opacity(id, target_alpha);
         }
 
-        let preview_dispatch = if is_terminal {
+        // 仅在内容区延迟预览态（`should_dim_dragged_window()` 为真）分发目标窗 L2 预览；
+        // 整窗标签栏 0ms 实时合入（`live_dock_applied == true`）直接改树，严禁残留 L2 预览叠加层。
+        let preview_dispatch = if is_terminal || !step.should_dim_dragged_window() {
             None
         } else if let Some(LiveTabDragPhase::DetachedLiveWindow {
             hover_indicator: Some(indicator),
@@ -1548,47 +1568,65 @@ mod tests {
         // 绑定新拆出窗的平台 ID 与原生句柄，模拟原生建窗完成。
         host.bind_platform_window(detached_id, PlatformWindowId(3), Some(0x3003));
 
-        // 2. 移入 win2 内容区右缘：实时分屏试停，win2 立即持有 ContentId(102) 且拆出窗隐藏并写入排除集。
-        let _step_dock = host
+        // 2. 移入 win2 内容区右缘：混合停靠下仅触发 L2 悬停预览与被拖窗半透明（alpha = 0.65），绝不提前改树。
+        let step_dock = host
             .update_drag(
                 Point2D::new(1650.0, 300.0),
                 WorkspaceDragModifiers::default(),
                 48,
             )
-            .expect("live edge dock step");
+            .expect("content hover preview step");
+        assert!(step_dock.should_dim_dragged_window());
+        assert!(
+            !workspace_has_content(
+                host.window_shell(win2).unwrap().workspace(),
+                ContentId::new(102)
+            ),
+            "target window must not mutate layout tree during content-area hover preview"
+        );
+        assert!(
+            host.window_shell(win2)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_some(),
+            "target window must display L2 docking preview during content-area hover"
+        );
+        assert!(
+            host.is_window_visible(detached_id),
+            "detached window must remain visible (translucent alpha=0.65) during hover preview"
+        );
+        assert!(
+            (host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3,
+            "detached window opacity must dim to 0.65 during content-area hover preview"
+        );
+        let preview_cmds = host.drain_window_commands();
+        assert!(
+            preview_cmds.iter().any(|c| matches!(
+                c,
+                WindowCommand::SetTargetVisualOpacity {
+                    target: PlatformWindowId(3),
+                    opacity,
+                } if (*opacity - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
+            )),
+            "must emit SetTargetVisualOpacity(0.65) rather than hiding/destroying swapchain mid-drag"
+        );
+
+        // 3. 松手提交：原子写入分屏拓扑、清除 L2 预览，仅写入 1 条撤销记录并将临时窗排入延迟回收队列。
+        let _committed = host.commit_drag().expect("commit drag");
         assert!(
             workspace_has_content(
                 host.window_shell(win2).unwrap().workspace(),
                 ContentId::new(102)
             ),
-            "target window must immediately contain dragged ContentId(102) during live dock"
+            "commit must atomically apply deferred split into win2"
         );
         assert!(
-            !host.is_window_visible(detached_id),
-            "detached window must be hidden during tentative dock"
-        );
-        assert!(
-            host.drag_coordinator()
-                .lock()
+            host.window_shell(win2)
                 .unwrap()
-                .excluded_native_handles()
-                .contains(&0x3003),
-            "hidden detached window native handle must be synced to excluded_native_handles"
+                .active_docking_preview_spec()
+                .is_none(),
+            "commit must clear L2 docking preview on win2"
         );
-        let hide_cmds = host.drain_window_commands();
-        assert!(
-            hide_cmds.iter().any(|c| matches!(
-                c,
-                WindowCommand::SetTargetVisible {
-                    target: PlatformWindowId(3),
-                    visible: false
-                }
-            )),
-            "must emit SetTargetVisible(false) rather than destroying swapchain mid-drag"
-        );
-
-        // 3. 松手提交：仅写入 1 条原子撤销记录，且已隐藏临时窗进入单窗围栏延迟回收队列。
-        let _committed = host.commit_drag().expect("commit drag");
         assert_eq!(
             host.window_shell(win2)
                 .unwrap()
@@ -1642,7 +1680,7 @@ mod tests {
         host.register_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
         host.bind_platform_window(win2, PlatformWindowId(2), Some(0x2002));
 
-        // 整窗拖动 win2 试停至 win1 右侧未遮挡区。
+        // 整窗拖动 win2 实时合入 win1 右侧未遮挡标签栏（x=480, y=16），验证保捕获视觉隐身。
         let action = host
             .begin_titlebar_drag(win2, Point2D::new(1100.0, 16.0), 0)
             .expect("begin whole window drag");
@@ -1650,11 +1688,11 @@ mod tests {
 
         let _ = host
             .update_drag(
-                Point2D::new(720.0, 300.0),
+                Point2D::new(480.0, 16.0),
                 WorkspaceDragModifiers::default(),
                 16,
             )
-            .expect("tentative dock to win1 right edge");
+            .expect("live reattach to win1 unoccluded tab bar");
         assert!(workspace_has_content(
             host.window_shell(win1).unwrap().workspace(),
             ContentId::new(201)
@@ -1716,7 +1754,7 @@ mod tests {
             "external occlusion must re-show win2"
         );
 
-        // 再次试停至 win1 右缘，然后用看门狗 Esc 取消：必须 100% 原子回滚且零撤销栈污染。
+        // 再次悬停至 win1 内容区右缘触发预览（alpha = 0.65），随后用看门狗 Esc 取消：零脏树、零撤销污染且幂等复原透明度。
         let undo_before = host
             .window_shell(win1)
             .unwrap()
@@ -1728,7 +1766,9 @@ mod tests {
             WorkspaceDragModifiers::default(),
             48,
         );
-        assert!(!host.is_window_visible(win2));
+        assert!(host.is_window_visible(win2));
+        assert!((host.window_visual_opacity(win2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
+        assert!(host.window_shell(win1).unwrap().active_docking_preview_spec().is_some());
 
         let mut esc_input = WatchdogTickInput::healthy(64);
         esc_input.escape_pressed = true;
@@ -1738,6 +1778,8 @@ mod tests {
             WatchdogVerdict::CancelAndRollback(DragCancelReason::EscapeKey)
         );
         assert!(host.is_window_visible(win2));
+        assert!((host.window_visual_opacity(win2) - 1.0).abs() < 1e-3);
+        assert!(host.window_shell(win1).unwrap().active_docking_preview_spec().is_none());
         assert!(!workspace_has_content(
             host.window_shell(win1).unwrap().workspace(),
             ContentId::new(201),

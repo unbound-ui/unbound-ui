@@ -778,10 +778,18 @@ impl WorkspaceWindowShell {
         self.docking_preview_motion.set_target(spec, reduced_motion);
     }
 
-    /// 查询当前正在渲染的 L2 分屏预览叠加层状态 `(local_rect, is_nest, opacity)`。
+    /// 查询当前激活的 L2 分屏预览叠加层状态 `(local_rect, is_nest, opacity)`。
+    ///
+    /// 目标预览被清空时立即返回 `None`；已激活目标但尚未推进首帧淡入动画时，
+    /// 仍返回目标几何与 `is_nest`（不透明度取当前渲染态或 `0.0`）。
     #[must_use]
     pub fn active_docking_preview_spec(&self) -> Option<(Rect, bool, f32)> {
-        self.docking_preview_motion.current_render_state()
+        let target = self.docking_preview_motion.active_target_spec()?;
+        if let Some(rendered) = self.docking_preview_motion.current_render_state() {
+            Some(rendered)
+        } else {
+            Some((target.rect, target.is_nest, 0.0))
+        }
     }
 
     /// 返回窗口顶层左上角「命名工作区切换药丸」的唯一稳定节点键（每窗唯一，分屏零重复）。
@@ -5192,23 +5200,30 @@ impl WorkspaceWindowShell {
                 .live_tab_drag_session()
                 .and_then(|s| s.window(my_window_id))
                 .cloned();
-            let local_preview = coord.live_dock_indicator().and_then(|ind| {
-                if ind.target_window_id != my_window_id {
-                    return None;
-                }
-                let origin = synced_window
-                    .as_ref()
-                    .map_or((0.0, 0.0), |w| (w.bounds.x, w.bounds.y));
-                Some(WorkspaceDockingPreviewSpec {
-                    rect: Rect::new(
-                        (ind.indicator_rect.x - origin.0) as f32,
-                        (ind.indicator_rect.y - origin.1) as f32,
-                        ind.indicator_rect.width as f32,
-                        ind.indicator_rect.height as f32,
-                    ),
-                    is_nest: ind.is_nest,
+            let local_preview = if step
+                .as_ref()
+                .is_some_and(LiveTabDragStep::should_dim_dragged_window)
+            {
+                coord.live_dock_indicator().and_then(|ind| {
+                    if ind.target_window_id != my_window_id {
+                        return None;
+                    }
+                    let origin = synced_window
+                        .as_ref()
+                        .map_or((0.0, 0.0), |w| (w.bounds.x, w.bounds.y));
+                    Some(WorkspaceDockingPreviewSpec {
+                        rect: Rect::new(
+                            (ind.indicator_rect.x - origin.0) as f32,
+                            (ind.indicator_rect.y - origin.1) as f32,
+                            ind.indicator_rect.width as f32,
+                            ind.indicator_rect.height as f32,
+                        ),
+                        is_nest: ind.is_nest,
+                    })
                 })
-            });
+            } else {
+                None
+            };
             (step, synced_window, local_preview)
         };
         self.set_docking_preview_target(local_preview);
