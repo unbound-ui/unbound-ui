@@ -3788,7 +3788,7 @@ mod tests {
 
     #[test]
     fn all_overlay_primitives_honor_explicit_surface_override() {
-        use unbound_theme::{SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token};
+        use unbound_theme::{SurfaceOverride, SurfaceStyle, ThemeKind, Token};
 
         let acrylic_ctx = crate::surface_chrome::SurfaceContext {
             theme: ThemeKind::Dark,
@@ -3796,15 +3796,11 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
         };
-        let custom_recipe = SurfaceRecipe {
-            fill_token: Token::SURFACE_SUNKEN,
-            fill_opacity: 0.91,
-            border_token: Token::CARD_BORDER,
-            border_width: 1.5,
-            top_highlight_token: Token::NONE,
-            shadow_scale: 0.5,
-            acrylic_preset: None,
-            blur_radius: None,
+        let hc_ctx = crate::surface_chrome::SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         };
 
         for kind in ALL_OVERLAY_CASES {
@@ -3826,22 +3822,41 @@ mod tests {
                 "{kind}: SurfaceOverride::Style(Solid) must emit opaque ACRYLIC_FALLBACK"
             );
 
-            // 2. 显式锁定自定义配方：必须按自定义填充令牌与不透明度发射。
-            let locked_recipe = collect_overlay_case(
+            // 2. 显式锁定 Translucent：必须抑制模糊请求并按半透明回退底板发射。
+            let locked_translucent = collect_overlay_case(
                 kind,
                 acrylic_ctx,
-                Some(SurfaceOverride::Recipe(custom_recipe)),
+                Some(SurfaceOverride::Style(SurfaceStyle::Translucent)),
             );
             assert!(
-                locked_recipe.backdrops.is_empty(),
-                "{kind}: custom recipe without acrylic_preset must emit 0 BackdropRequests"
+                locked_translucent.backdrops.is_empty(),
+                "{kind}: SurfaceOverride::Style(Translucent) must emit 0 BackdropRequests"
             );
             assert!(
-                locked_recipe.primitives.iter().any(|p| {
-                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
-                        && (p.opacity() - 0.91).abs() < 0.02
+                locked_translucent.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                        && p.opacity() > 0.5
+                        && p.opacity() < 1.0
                 }),
-                "{kind}: custom recipe must emit SURFACE_SUNKEN with opacity 0.91"
+                "{kind}: SurfaceOverride::Style(Translucent) must emit translucent ACRYLIC_FALLBACK"
+            );
+
+            // 3. 高对比度下即使显式锁定 Acrylic 也必须强制降级为不透明纯色且无模糊请求。
+            let locked_hc = collect_overlay_case(
+                kind,
+                hc_ctx,
+                Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+            );
+            assert!(
+                locked_hc.backdrops.is_empty(),
+                "{kind}: HighContrast must override SurfaceOverride::Style(Acrylic) to 0 BackdropRequests"
+            );
+            assert!(
+                locked_hc.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                        && (p.opacity() - 1.0).abs() < 0.01
+                }),
+                "{kind}: HighContrast must keep opaque ACRYLIC_FALLBACK even with Acrylic override"
             );
         }
     }

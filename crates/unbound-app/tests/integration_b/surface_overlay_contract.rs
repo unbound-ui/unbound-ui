@@ -11,9 +11,7 @@
 
 use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome, FlyoutDesc, FlyoutSizing};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{
-    AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
-};
+use unbound_theme::{AcrylicPreset, SurfaceOverride, SurfaceStyle, ThemeKind, Token};
 use unbound_widgets::address_bar::{AddressBarDesc, AddressBarState, emit_address_bar};
 use unbound_widgets::alert_dialog::{AlertDialogDesc, emit_alert_dialog};
 use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup};
@@ -428,24 +426,29 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         );
     }
 
-    // 4. 显式自定义配方逃生舱
-    let custom = SurfaceRecipe {
-        fill_token: Token::SURFACE_SUNKEN,
-        fill_opacity: 0.89,
-        border_token: Token::CARD_BORDER,
-        border_width: 1.5,
-        top_highlight_token: Token::NONE,
-        shadow_scale: 0.0,
-        acrylic_preset: None,
-        blur_radius: None,
-    };
+    // 4. 显式风格覆写（Translucent 跳过模糊，且 HighContrast 下强制降级为不透明纯色）
     for kind in ALL_OVERLAY_KINDS {
-        let c =
-            collect_overlay_with_context(kind, acrylic_ctx, Some(SurfaceOverride::Recipe(custom)));
+        let c = collect_overlay_with_context(
+            kind,
+            acrylic_ctx,
+            Some(SurfaceOverride::Style(SurfaceStyle::Translucent)),
+        );
         assert!(c.backdrops.is_empty());
         assert!(c.primitives.iter().any(|p| {
-            p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
-                && (p.opacity() - 0.89).abs() < 0.02
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                && p.opacity() > 0.5
+                && p.opacity() < 1.0
+        }));
+
+        let c_hc = collect_overlay_with_context(
+            kind,
+            hc_ctx,
+            Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+        );
+        assert!(c_hc.backdrops.is_empty());
+        assert!(c_hc.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                && (p.opacity() - 1.0).abs() < 0.02
         }));
     }
 }

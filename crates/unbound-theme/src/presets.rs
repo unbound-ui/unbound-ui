@@ -424,6 +424,14 @@ mod tests {
                         if TRANSPARENT_BY_DESIGN.contains(&token) {
                             continue;
                         }
+                        if kind == ThemeKind::HighContrast && token == Token::SURFACE_TOP_HIGHLIGHT
+                        {
+                            assert_eq!(
+                                c.a, 0.0,
+                                "SURFACE_TOP_HIGHLIGHT must be transparent in HighContrast"
+                            );
+                            continue;
+                        }
                         assert!(c.a > 0.0, "token {:?} transparent in {:?}", token, kind);
                     }
                 }

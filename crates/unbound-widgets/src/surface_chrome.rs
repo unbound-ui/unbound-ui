@@ -256,7 +256,7 @@ impl SurfaceChrome {
         );
         primitives.push(base);
 
-        // `Acrylic` 风格下的 `Card` 附加 1px 顶部微高光描边，提升透底薄纱的边缘层次感。
+        // `Acrylic` / `Translucent` 风格下的 `Overlay` / `Panel` 附加 1px 顶部微高光描边，提升浮层边缘层次感。
         if recipe.top_highlight_token != Token::NONE {
             let inset_left = resolved_corner.radii[0].max(0.0);
             let inset_right = resolved_corner.radii[1].max(0.0);
