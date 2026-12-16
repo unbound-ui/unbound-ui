@@ -502,6 +502,10 @@ pub struct GpuInitDiagnostics {
     pub rejected_devices: Vec<String>,
     /// 缺失的必需硬件特性。
     pub missing_required_features: Vec<&'static str>,
+    /// `vkCreateInstance` 之后是否检测到 RTSS Vulkan 隐式层已加载至当前进程。
+    pub rtss_vulkan_layer_loaded: bool,
+    /// 是否因检测到 RTSS Vulkan 隐式层而在启动期自动剥离了可选呈现扩展。
+    pub rtss_optional_present_extensions_stripped: bool,
 }
 
 static LAST_INIT_DIAGNOSTICS: std::sync::Mutex<Option<GpuInitDiagnostics>> =
@@ -677,6 +681,13 @@ impl GpuError {
                     out,
                     "Skipped optional device extensions: [{}]",
                     diag.skipped_device_extensions.join("; ")
+                );
+            }
+            if diag.rtss_vulkan_layer_loaded {
+                let _ = writeln!(
+                    out,
+                    "RTSS Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}): loaded (optional_present_extensions_stripped={})",
+                    diag.rtss_optional_present_extensions_stripped
                 );
             }
             if !diag.missing_required_features.is_empty() {
@@ -912,6 +923,81 @@ pub fn strip_optional_present_extensions(device_extensions: &mut Vec<String>) {
             .iter()
             .any(|stripped| ext == stripped)
     });
+}
+
+/// RivaTuner Statistics Server（RTSS）Vulkan 隐式层模块文件名。
+pub const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
+
+/// Windows 下通过 `GetModuleHandleW("RTSSVkLayer64.dll")` 探测进程是否被注入 RTSS Vulkan 隐式层。
+///
+/// 零额外 crate 依赖，直接声明 `kernel32` 的只读查询接口，不改变模块引用计数。
+#[cfg(windows)]
+#[must_use]
+pub fn detect_rtss_vulkan_layer_loaded() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+    }
+
+    const RTSS_MODULE_UTF16: &[u16] = &[
+        b'R' as u16,
+        b'T' as u16,
+        b'S' as u16,
+        b'S' as u16,
+        b'V' as u16,
+        b'k' as u16,
+        b'L' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b'6' as u16,
+        b'4' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+
+    // SAFETY: `RTSS_MODULE_UTF16` 为以 NUL 结尾的静态 UTF-16 字符串；
+    // `GetModuleHandleW` 只读查询当前进程已加载模块表，不改变模块引用计数。
+    let handle = unsafe { GetModuleHandleW(RTSS_MODULE_UTF16.as_ptr()) };
+    !handle.is_null()
+}
+
+/// 非 Windows 平台不存在 `RTSSVkLayer64.dll`，恒返回 `false`。
+#[cfg(not(windows))]
+#[must_use]
+pub const fn detect_rtss_vulkan_layer_loaded() -> bool {
+    false
+}
+
+/// 在 `vkCreateInstance` 之后按 RTSS 隐式层加载状态决定是否剥离高风险可选呈现扩展。
+///
+/// 当 `rtss_loaded == true` 时，就地剥离 [`CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS`]
+/// 中的全部可选呈现扩展，并同步更新 `diag` 中的 RTSS 探测/剥离标记与请求扩展快照；
+/// 当 `rtss_loaded == false` 时仅记录探测结果为 `false`，对请求扩展列表零改动。
+///
+/// 返回本次是否实际剥离了至少一项可选呈现扩展。
+pub fn apply_rtss_startup_present_extension_demotion(
+    rtss_loaded: bool,
+    requested_device_extensions: &mut Vec<String>,
+    diag: &mut GpuInitDiagnostics,
+) -> bool {
+    diag.rtss_vulkan_layer_loaded = rtss_loaded;
+    if !rtss_loaded {
+        diag.rtss_optional_present_extensions_stripped = false;
+        return false;
+    }
+    let before_len = requested_device_extensions.len();
+    strip_optional_present_extensions(requested_device_extensions);
+    let stripped = requested_device_extensions.len() < before_len;
+    diag.rtss_optional_present_extensions_stripped = stripped;
+    if stripped {
+        diag.requested_device_extensions = requested_device_extensions.clone();
+    }
+    stripped
 }
 
 impl GpuConfig {
@@ -1531,7 +1617,7 @@ impl Gpu {
     }
 
     unsafe fn new_inner(config: GpuConfig) -> Result<Self, GpuError> {
-        let requested_device_extensions = {
+        let mut requested_device_extensions = {
             let mut exts = config.device_extensions.clone();
             push_unique(&mut exts, "VK_EXT_memory_budget");
             if exts.iter().any(|e| e == "VK_KHR_swapchain") {
@@ -1551,6 +1637,8 @@ impl Gpu {
             ..Default::default()
         };
         store_init_diagnostics(&diag);
+
+        disable_rtss_vulkan_layer_by_default();
 
         let entry = ash::Entry::load().map_err(|e| {
             let msg = format!("{e} (failed to load vulkan-1.dll / libvulkan)");
@@ -1650,6 +1738,23 @@ impl Gpu {
                 store_init_diagnostics(&diag);
                 GpuError::Vulkan(err)
             })?;
+
+        // ---- RTSS 隐式层启动期探测与高风险呈现扩展自动降级 ------------------
+        //
+        // `RTSSVkLayer64.dll` 作为 Vulkan 隐式层，由加载器在 `vkCreateInstance` 阶段动态
+        // 载入进程；在物理设备选择与 `resolve_device_extensions` 之前探测命中时自动剥离
+        // 4 项可选呈现扩展，降低 RTSS 注入态下触发 `VK_ERROR_DEVICE_LOST` 的概率。
+        let rtss_loaded = detect_rtss_vulkan_layer_loaded();
+        if apply_rtss_startup_present_extension_demotion(
+            rtss_loaded,
+            &mut requested_device_extensions,
+            &mut diag,
+        ) {
+            eprintln!(
+                "[unbound-gpu] Detected {RTSS_VULKAN_LAYER_MODULE} after vkCreateInstance; stripped optional present extensions for startup stability"
+            );
+        }
+        store_init_diagnostics(&diag);
 
         // ---- 调试信使 -------------------------------------------------------
         let debug = if enable_validation {
@@ -2989,11 +3094,82 @@ impl Gpu {
         }
     }
 
+    /// 在检测到不可安全销毁的设备丢失（如 `RTSSVkLayer64.dll` 注入态触发 `VK_ERROR_DEVICE_LOST`）后，
+    /// 放弃对失活 Vulkan 设备与表面句柄的显式销毁，防止 `vkDestroySurfaceKHR`/`vkDestroyDevice`
+    /// 经由驱动层在 `NtGdiDdDDIDestroyAllocation2` 陷入不可中断内核态死锁。
+    ///
+    /// 调用后会将 `destroyed` 标记置为 `true` 并失效 `lifetime`，后续 `Drop` 将跳过全部 Vulkan 销毁调用，
+    /// 交由操作系统在进程退出时统一回收句柄。
+    pub fn abandon_after_device_lost(&self) {
+        self.destroyed.store(true, Ordering::Release);
+        self.lifetime.invalidate();
+    }
+
+    /// 返回当前设备是否已被标记为已销毁或放弃释放。
+    #[must_use]
+    pub fn is_destroyed(&self) -> bool {
+        self.destroyed.load(Ordering::Acquire)
+    }
+
     /// 销毁全部设备资源。可安全显式调用；若经 `Arc<Gpu>` 共享，则在最后引用释放时自动触发。
     pub fn destroy(mut self) {
         self.destroy_inner();
     }
 }
+
+/// Windows 上 RTSS Vulkan 隐式层（`RTSSVkLayer64.json`）声明的官方禁用环境变量名。
+#[cfg(any(windows, test))]
+pub const RTSS_LAYER_DISABLE_ENV_VAR: &str = "DISABLE_RTSS_LAYER";
+
+/// Windows 上在加载 `vulkan-1.dll` 前默认写入 `DISABLE_RTSS_LAYER=1`（仅当外部未显式配置时），
+/// 令 Khronos Vulkan Loader 跳过 `RTSSVkLayer64.dll` 隐式层加载，避免设备丢失销毁或重建时在
+/// NVIDIA 驱动内核态（`NtGdiDdDDIDestroyAllocation2`）发生不可中断死锁。
+///
+/// 若调用方或用户已显式设置 `DISABLE_RTSS_LAYER`（例如 `0` 用于主动联调），则严格尊重外部配置。
+#[cfg(windows)]
+fn disable_rtss_vulkan_layer_by_default() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetEnvironmentVariableW(lp_name: *const u16, lp_buffer: *mut u16, n_size: u32) -> u32;
+        fn SetEnvironmentVariableW(lp_name: *const u16, lp_value: *const u16) -> i32;
+    }
+
+    const NAME_UTF16: &[u16] = &[
+        b'D' as u16,
+        b'I' as u16,
+        b'S' as u16,
+        b'A' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'E' as u16,
+        b'_' as u16,
+        b'R' as u16,
+        b'T' as u16,
+        b'S' as u16,
+        b'S' as u16,
+        b'_' as u16,
+        b'L' as u16,
+        b'A' as u16,
+        b'Y' as u16,
+        b'E' as u16,
+        b'R' as u16,
+        0,
+    ];
+    const VALUE_ONE_UTF16: &[u16] = &[b'1' as u16, 0];
+
+    // SAFETY: `NAME_UTF16` 与 `VALUE_ONE_UTF16` 均为静态 NUL 结尾 UTF-16 字符串；
+    // Win32 `GetEnvironmentVariableW`/`SetEnvironmentVariableW` 由进程 PEB 锁保护，线程安全。
+    unsafe {
+        let existing_len = GetEnvironmentVariableW(NAME_UTF16.as_ptr(), core::ptr::null_mut(), 0);
+        if existing_len == 0 {
+            let _ = SetEnvironmentVariableW(NAME_UTF16.as_ptr(), VALUE_ONE_UTF16.as_ptr());
+        }
+    }
+}
+
+/// 非 Windows 平台不存在 `RTSSVkLayer64.dll` 隐式层，无需设置禁用环境变量。
+#[cfg(not(windows))]
+fn disable_rtss_vulkan_layer_by_default() {}
 
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -4061,5 +4237,134 @@ mod tests {
         assert!(resolved.missing_required.is_empty());
         assert_eq!(resolved.enabled, vec!["VK_KHR_swapchain".to_string()]);
         assert!(!resolved.enabled.iter().any(|e| e == "VK_KHR_present_id"));
+    }
+
+    #[test]
+    fn rtss_startup_demotion_strips_all_four_optional_present_extensions_and_records_diagnostics() {
+        let initial_requested = vec![
+            "VK_KHR_swapchain".to_string(),
+            "VK_EXT_swapchain_maintenance1".to_string(),
+            "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+            "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+            "VK_KHR_present_wait".to_string(),
+            "VK_KHR_dynamic_rendering".to_string(),
+            "VK_KHR_synchronization2".to_string(),
+        ];
+
+        // 1. 非 RTSS 场景：保持请求扩展列表零改动，诊断标记均为 false。
+        let mut clean_exts = initial_requested.clone();
+        let mut clean_diag = GpuInitDiagnostics {
+            requested_device_extensions: clean_exts.clone(),
+            ..Default::default()
+        };
+        let clean_stripped =
+            apply_rtss_startup_present_extension_demotion(false, &mut clean_exts, &mut clean_diag);
+        assert!(!clean_stripped);
+        assert_eq!(clean_exts, initial_requested);
+        assert!(!clean_diag.rtss_vulkan_layer_loaded);
+        assert!(!clean_diag.rtss_optional_present_extensions_stripped);
+        assert_eq!(clean_diag.requested_device_extensions, initial_requested);
+
+        // 2. RTSS 命中场景：精确剥离全部 4 项可选呈现扩展、保留核心扩展并写入诊断标记。
+        let mut rtss_exts = initial_requested.clone();
+        let mut rtss_diag = GpuInitDiagnostics {
+            requested_device_extensions: rtss_exts.clone(),
+            ..Default::default()
+        };
+        let rtss_stripped =
+            apply_rtss_startup_present_extension_demotion(true, &mut rtss_exts, &mut rtss_diag);
+        assert!(rtss_stripped);
+        assert_eq!(
+            rtss_exts,
+            vec![
+                "VK_KHR_swapchain".to_string(),
+                "VK_KHR_dynamic_rendering".to_string(),
+                "VK_KHR_synchronization2".to_string(),
+            ]
+        );
+        for stripped in CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS {
+            assert!(
+                !rtss_exts.iter().any(|e| e == stripped),
+                "RTSS startup demotion must strip {stripped}"
+            );
+        }
+        assert!(rtss_diag.rtss_vulkan_layer_loaded);
+        assert!(rtss_diag.rtss_optional_present_extensions_stripped);
+        assert_eq!(rtss_diag.requested_device_extensions, rtss_exts);
+
+        // 3. 经 resolve_device_extensions 协商后，被剥离的 4 项呈现扩展与 VK_KHR_present_id 均不启用。
+        let all_available_dev_exts = vec![
+            "VK_KHR_swapchain".to_string(),
+            "VK_EXT_swapchain_maintenance1".to_string(),
+            "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+            "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+            "VK_KHR_present_wait".to_string(),
+            "VK_KHR_present_id".to_string(),
+            "VK_KHR_dynamic_rendering".to_string(),
+            "VK_KHR_synchronization2".to_string(),
+        ];
+        let resolved = resolve_device_extensions(
+            &rtss_exts,
+            &all_available_dev_exts,
+            &[
+                "VK_KHR_surface".to_string(),
+                "VK_KHR_get_surface_capabilities2".to_string(),
+                "VK_EXT_surface_maintenance1".to_string(),
+            ],
+            vk::API_VERSION_1_3,
+        );
+        assert!(resolved.missing_required.is_empty());
+        assert_eq!(resolved.enabled, vec!["VK_KHR_swapchain".to_string()]);
+        assert!(!resolved.enabled.iter().any(|e| e == "VK_KHR_present_id"));
+
+        // 4. RTSS 命中但请求列表本就不含可选呈现扩展时：记录已加载、未发生剥离且核心扩展不变。
+        let mut core_only_exts = vec!["VK_KHR_swapchain".to_string()];
+        let mut core_only_diag = GpuInitDiagnostics {
+            requested_device_extensions: core_only_exts.clone(),
+            ..Default::default()
+        };
+        let core_only_stripped = apply_rtss_startup_present_extension_demotion(
+            true,
+            &mut core_only_exts,
+            &mut core_only_diag,
+        );
+        assert!(!core_only_stripped);
+        assert_eq!(core_only_exts, vec!["VK_KHR_swapchain".to_string()]);
+        assert!(core_only_diag.rtss_vulkan_layer_loaded);
+        assert!(!core_only_diag.rtss_optional_present_extensions_stripped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disable_rtss_vulkan_layer_by_default_sets_env_only_when_unset() {
+        let prev = std::env::var_os(RTSS_LAYER_DISABLE_ENV_VAR);
+        // SAFETY: 仅在单元测试内串行验证环境变量默认写入语义，测试结束立即恢复原值。
+        unsafe {
+            std::env::remove_var(RTSS_LAYER_DISABLE_ENV_VAR);
+        }
+        disable_rtss_vulkan_layer_by_default();
+        assert_eq!(
+            std::env::var(RTSS_LAYER_DISABLE_ENV_VAR).as_deref(),
+            Ok("1")
+        );
+
+        // 若外部显式指定了 `0`，不得被覆盖。
+        // SAFETY: 同上，测试结束立即恢复原值。
+        unsafe {
+            std::env::set_var(RTSS_LAYER_DISABLE_ENV_VAR, "0");
+        }
+        disable_rtss_vulkan_layer_by_default();
+        assert_eq!(
+            std::env::var(RTSS_LAYER_DISABLE_ENV_VAR).as_deref(),
+            Ok("0")
+        );
+
+        // SAFETY: 恢复测试前环境状态。
+        unsafe {
+            match prev {
+                Some(val) => std::env::set_var(RTSS_LAYER_DISABLE_ENV_VAR, val),
+                None => std::env::remove_var(RTSS_LAYER_DISABLE_ENV_VAR),
+            }
+        }
     }
 }

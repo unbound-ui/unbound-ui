@@ -12,7 +12,10 @@ use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{
+    Gpu, GpuConfig, RTSS_VULKAN_LAYER_MODULE, detect_rtss_vulkan_layer_loaded,
+    last_init_diagnostics,
+};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer};
@@ -5157,6 +5160,76 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (strong_before, strong_after)
     }
 
+    /// 在检测到 `RTSSVkLayer64.dll` 注入且发生 `VK_ERROR_DEVICE_LOST` 时，放弃全部失活 Vulkan 句柄的显式销毁。
+    ///
+    /// 严禁调用 `vkDeviceWaitIdle`、`vkDestroySwapchainKHR`、`vkDestroySurfaceKHR` 或 `vkDestroyDevice`，
+    /// 仅执行纯 CPU 侧状态失效、应用预清理钩子与句柄剥离，交由进程退出时由操作系统统一回收。
+    pub(crate) fn abandon_all_shared_gpu_holders(&mut self) -> (usize, usize) {
+        let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        log::warn!(
+            "[unbound-app] Abandoning shared GPU holders without Vulkan destroy due to RTSS layer conflict (strong_count_before={strong_before})."
+        );
+        if let Some(gpu) = &self.shared_gpu {
+            gpu.abandon_after_device_lost();
+        }
+
+        self.devtools_window_to_target.clear();
+        self.pending_devtools_creations.clear();
+        for (_, surf) in self.devtools_windows.drain() {
+            let dt_wid = surf.window_id();
+            #[cfg(feature = "control-plane")]
+            if let Some(ref gw) = self.control_gateway {
+                gw.unbind_undocked_devtools_host(dt_wid.0);
+            }
+            // 失活表面严禁调用 `vkDestroySurfaceKHR`，仅脱离托管并请求关窗。
+            std::mem::forget(surf);
+            self.pending_window_close_requests.push(dt_wid);
+        }
+
+        if let Some(tray_surface) = self.tray_menu_surface.take() {
+            std::mem::forget(tray_surface);
+        }
+        if let Some(prewarmed_win) = self.tray_menu_host.prewarmed_window_id() {
+            self.pending_window_close_requests.push(prewarmed_win);
+            let _ = self.tray_menu_host.unbind_prewarmed_window(prewarmed_win);
+        } else {
+            self.tray_menu_host.dismiss();
+        }
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
+        self.tray_menu_last_surface_ctx = None;
+
+        self.active_drag_proxy_shared_snapshot = None;
+        self.active_drag_proxy_source_snapshot = None;
+        self.active_drag_composite = None;
+        self.active_drag_proxy_content = None;
+
+        for slot in self.registry.iter_mut() {
+            let ctx = &mut slot.context;
+            ctx.invalidate_gpu_state_for_device_lost();
+            // 剥离全部窗口级 Vulkan 句柄，避免后续 `WindowContext::drop` 触发 `destroy_vulkan`。
+            if let Some(renderer) = ctx.renderer.take() {
+                renderer.gpu.abandon_after_device_lost();
+                std::mem::forget(renderer);
+            }
+            if let Some(swapchain) = ctx.swapchain.take() {
+                std::mem::forget(swapchain);
+            }
+            let _ = ctx.surface.take();
+        }
+
+        if let Some(hook) = self.on_before_gpu_recovery.as_mut() {
+            hook();
+        }
+
+        let strong_after = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        log::warn!(
+            "[unbound-app] Shared GPU abandonment finished (strong_count_before={strong_before}, strong_count_after={strong_after})."
+        );
+        (strong_before, strong_after)
+    }
+
     /// 共享设备丢失时清理全部窗口与附加表面的失效 Vulkan 资源，通过准入熔断后以保守配置重建当前窗口设备，
     /// 其余窗口在下次重绘时惰性重绑（ADR-0069）。
     fn recover_shared_gpu(
@@ -5180,19 +5253,27 @@ impl<A: Application> MultiWindowCoordinator<A> {
         // 无论是否存在活跃视频表面，共享设备恢复后一律强制降级视频零拷贝上传为异步 staging。
         self.video_zero_copy_demoted = true;
 
-        let (strong_before, strong_after) = self.cleanup_all_shared_gpu_holders();
+        // 必须在任何 Vulkan 销毁调用（`wait_idle`/`vkDestroySwapchainKHR`/`vkDestroySurfaceKHR`）之前
+        // 探测 RTSS 隐式层：RTSS 注入态下销毁已丢失设备的 Surface/Swapchain 会经由 NVIDIA DXGI 桥
+        // 在内核态 `NtGdiDdDDIDestroyAllocation2` 发生不可中断死锁，导致进程彻底无法被终止。
         let rtss_loaded = detect_rtss_vulkan_layer_loaded();
-        if rtss_loaded {
+        let (_strong_before, _strong_after) = if rtss_loaded {
+            let counts = self.abandon_all_shared_gpu_holders();
             log::error!(
-                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery ({}, strong_count_before={strong_before}, strong_count_after={strong_after}); aborting vkCreateDevice.",
-                origin.format_origin()
+                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery ({}, strong_count_before={}, strong_count_after={}); skipping Vulkan teardown and aborting vkCreateDevice.",
+                origin.format_origin(),
+                counts.0,
+                counts.1,
             );
             crate::crash::record_breadcrumb(
                 origin.frame,
                 "gpu_recovery",
                 origin.breadcrumb_detail("abort_rtss_layer_conflict"),
             );
-        }
+            counts
+        } else {
+            self.cleanup_all_shared_gpu_holders()
+        };
 
         let old_gpu = self.shared_gpu.take();
         let result = run_gpu_recovery_gate(
@@ -6438,9 +6519,6 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
     }
 }
 
-/// Windows 上已知会与 NVIDIA 驱动在二次 `vkCreateDevice` 时产生死锁的隐式层模块名。
-pub(crate) const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
-
 /// 多窗帧循环中最初捕获到 `VK_ERROR_DEVICE_LOST` 的渲染阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceLostStage {
@@ -6525,8 +6603,10 @@ pub(crate) fn record_gpu_runtime_metadata(
 ) {
     let adapter = adapter_name.into();
     if rtss_layer_loaded {
+        let optional_present_extensions_stripped = last_init_diagnostics()
+            .is_some_and(|diag| diag.rtss_optional_present_extensions_stripped);
         log::warn!(
-            "[unbound-app] Detected RivaTuner Statistics Server (RTSS) Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}) during GPU initialization (adapter={adapter}); hot recovery after VK_ERROR_DEVICE_LOST is disabled to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None)."
+            "[unbound-app] Detected RivaTuner Statistics Server (RTSS) Vulkan layer ({RTSS_VULKAN_LAYER_MODULE}) during GPU initialization (adapter={adapter}, optional_present_extensions_stripped={optional_present_extensions_stripped}); hot recovery after VK_ERROR_DEVICE_LOST is disabled to prevent driver deadlock. Add this application to the RTSS exclusion list (Application Detection Level = None)."
         );
     }
     crate::crash::set_runtime_metadata(crate::crash::build_gpu_runtime_metadata(
@@ -6626,49 +6706,6 @@ pub(crate) fn conservative_recovery_gpu_config(
     .without_optional_present_extensions()
 }
 
-/// Windows 下通过 `GetModuleHandleW("RTSSVkLayer64.dll")` 探测进程是否被注入 RTSS Vulkan 隐式层。
-#[cfg(windows)]
-#[must_use]
-pub(crate) fn detect_rtss_vulkan_layer_loaded() -> bool {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
-    }
-
-    const RTSS_MODULE_UTF16: &[u16] = &[
-        b'R' as u16,
-        b'T' as u16,
-        b'S' as u16,
-        b'S' as u16,
-        b'V' as u16,
-        b'k' as u16,
-        b'L' as u16,
-        b'a' as u16,
-        b'y' as u16,
-        b'e' as u16,
-        b'r' as u16,
-        b'6' as u16,
-        b'4' as u16,
-        b'.' as u16,
-        b'd' as u16,
-        b'l' as u16,
-        b'l' as u16,
-        0,
-    ];
-
-    // SAFETY: `RTSS_MODULE_UTF16` 为以 NUL 结尾的静态 UTF-16 字符串；
-    // `GetModuleHandleW` 只读查询当前进程已加载模块表，不改变模块引用计数。
-    let handle = unsafe { GetModuleHandleW(RTSS_MODULE_UTF16.as_ptr()) };
-    !handle.is_null()
-}
-
-/// 非 Windows 平台不存在 `RTSSVkLayer64.dll`，恒返回 `false`。
-#[cfg(not(windows))]
-#[must_use]
-pub(crate) const fn detect_rtss_vulkan_layer_loaded() -> bool {
-    false
-}
-
 /// 执行共享 GPU 恢复准入与旧设备唯一释放门控。
 ///
 /// 硬不变量：
@@ -6688,11 +6725,9 @@ where
     let remaining_strong_count = shared_gpu.as_ref().map_or(0, Arc::strong_count);
     match evaluate_gpu_recovery_admission(rtss_layer_loaded, remaining_strong_count) {
         GpuRecoveryAdmission::AbortRtssLayerConflict => {
-            if let Some(gpu) = shared_gpu
-                && let Ok(owned) = Arc::try_unwrap(gpu)
-            {
-                destroy_old(owned);
-            }
+            // RTSS 注入态下严禁调用 `destroy_old`（`vkDeviceWaitIdle`/`vkDestroyDevice`），
+            // 防止驱动层在内核态不可中断死锁；调用方已通过 `abandon_after_device_lost` 屏蔽 `Drop`。
+            drop(shared_gpu);
             let (summary, detail) = rtss_recovery_abort_messages(Some(remaining_strong_count));
             return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail });
         }
@@ -13306,7 +13341,8 @@ mod tests {
     fn gpu_recovery_gate_never_invokes_rebuild_when_rtss_loaded_or_refs_remain() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 rebuild（vkCreateDevice 次数严格为 0）。
+        // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 destroy_old 或 rebuild，
+        // 防止在已丢失设备上触发内核态驱动死锁（destroy_old 与 vkCreateDevice 次数均严格为 0）。
         let destroyed = AtomicUsize::new(0);
         let rebuilds = AtomicUsize::new(0);
         let rtss_res = run_gpu_recovery_gate(
@@ -13321,7 +13357,7 @@ mod tests {
             },
         );
         assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
-        assert_eq!(destroyed.load(Ordering::SeqCst), 1);
+        assert_eq!(destroyed.load(Ordering::SeqCst), 0);
         match rtss_res {
             Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
                 assert!(summary.contains(RTSS_VULKAN_LAYER_MODULE));
@@ -13424,6 +13460,39 @@ mod tests {
         coord.pending_devtools_creations.push_back(WindowId(1));
 
         let (before, after) = coord.cleanup_all_shared_gpu_holders();
+        assert_eq!(before, 0);
+        assert_eq!(after, 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert!(!coord.tray_menu_shown);
+        assert!(!coord.tray_menu_dirty);
+        assert!(coord.pending_devtools_creations.is_empty());
+    }
+
+    #[test]
+    fn abandon_all_shared_gpu_holders_runs_hook_and_clears_framework_state_without_vulkan_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_clone = Arc::clone(&hook_calls);
+
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
+                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+            });
+
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            },
+        );
+        coord.on_before_gpu_recovery = cfg.on_before_gpu_recovery;
+        coord.tray_menu_shown = true;
+        coord.tray_menu_dirty = true;
+        coord.pending_devtools_creations.push_back(WindowId(1));
+
+        let (before, after) = coord.abandon_all_shared_gpu_holders();
         assert_eq!(before, 0);
         assert_eq!(after, 0);
         assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
