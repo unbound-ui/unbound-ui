@@ -11,6 +11,7 @@ use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
+use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSettingsBridge};
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
@@ -23,7 +24,6 @@ use unbound_theme::{
     CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
     typography,
 };
-use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSettingsBridge};
 use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
@@ -1171,11 +1171,9 @@ mod tests {
         );
 
         // 2. 注入模拟安装态桥接器后自动激活，并通过统一 handle_settings_click 闭环切换产物。
-        let bridge = InstallArtifactsSandboxBackend::new(
-            InstallArtifactsSandboxPreset::PerUser,
-            false,
-        )
-        .into_bridge();
+        let bridge =
+            InstallArtifactsSandboxBackend::new(InstallArtifactsSandboxPreset::PerUser, false)
+                .into_bridge();
         assert!(bridge.start_probe());
         assert!(bridge.wait_idle(Duration::from_secs(2)));
         bridge.sync(&mut state.settings_state);

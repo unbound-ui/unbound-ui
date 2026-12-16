@@ -22,12 +22,12 @@ pub mod canvas_graph_and_devtools;
 pub mod collections_and_data;
 pub mod date_and_time;
 pub mod dialogs_and_overlays;
+pub mod install_artifacts_sandbox;
 pub mod layout_and_containers;
 pub mod menus_and_toolbars;
 pub mod navigation;
 pub mod status_media_and_scrolling;
 pub mod text_and_form;
-pub mod install_artifacts_sandbox;
 pub mod update_sandbox;
 
 pub const COMPONENTS_INFO: PageInfo = PageInfo {

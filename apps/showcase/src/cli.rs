@@ -172,9 +172,8 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
                 options.demo = Some(take_value(args, &mut index, "--demo")?.to_string());
             }
             "--install-artifacts-preview" => {
-                options.install_artifacts_preview = Some(
-                    take_value(args, &mut index, "--install-artifacts-preview")?.to_string(),
-                );
+                options.install_artifacts_preview =
+                    Some(take_value(args, &mut index, "--install-artifacts-preview")?.to_string());
             }
             other => {
                 return Err(format!("unexpected argument `{other}`\n{USAGE}"));
@@ -248,9 +247,8 @@ fn parse_shot(args: &[String]) -> Result<ShotOptions, String> {
             "--height" => options.height = parse_number(args, &mut index, "--height")?,
             "--page" => options.page = Some(take_value(args, &mut index, "--page")?.to_string()),
             "--install-artifacts-preview" => {
-                options.install_artifacts_preview = Some(
-                    take_value(args, &mut index, "--install-artifacts-preview")?.to_string(),
-                );
+                options.install_artifacts_preview =
+                    Some(take_value(args, &mut index, "--install-artifacts-preview")?.to_string());
             }
             other if other.starts_with("--") => {
                 return Err(format!("unexpected argument `{other}` for shot\n{USAGE}"));

@@ -519,9 +519,10 @@ impl GalleryApp {
         state.text_render.report = labels.cache.report();
         let mut updater = crate::updater::ShowcaseUpdater::new_default();
         let _ = updater.sync_to_settings(&mut state.settings_state);
-        let install_artifacts = unbound_installer_bridge::InstallArtifactsSettingsBridge::from_config(
-            unbound_installer_bridge::InstallArtifactsConfig::new(),
-        );
+        let install_artifacts =
+            unbound_installer_bridge::InstallArtifactsSettingsBridge::from_config(
+                unbound_installer_bridge::InstallArtifactsConfig::new(),
+            );
         let install_artifacts_revision = install_artifacts.revision();
         // 保留默认桌面视口用于初始化 NavigationView 展开态，但跳过构造期冗余 1280×800 Taffy 预布局；
         // 首帧按真实窗口视口执行一次 Taffy 求值即可。
@@ -1441,7 +1442,9 @@ impl GalleryApp {
         let _ = bridge.wait_idle(std::time::Duration::from_secs(2));
         if matches!(preset, InstallArtifactsSandboxPreset::WindowsPerMachine) {
             bridge.runtime().stage_toggle("shortcut.start_menu", true);
-            bridge.runtime().stage_repair("integration.file_associations");
+            bridge
+                .runtime()
+                .stage_repair("integration.file_associations");
             if simulate_uac_cancel {
                 let pending = bridge.runtime().snapshot().pending_operations_vec();
                 let _ = bridge.runtime().apply_operations(pending);
@@ -1451,18 +1454,16 @@ impl GalleryApp {
         self.install_artifacts_preview_locked = true;
         self.set_install_artifacts_bridge(bridge);
         self.state.active_page = PageId::Settings;
-        self.state.settings_view_state.active_module = if matches!(
-            preset,
-            InstallArtifactsSandboxPreset::Unavailable
-        ) {
-            unbound_settings::SettingsModuleId::Builtin(
-                unbound_settings::BuiltinSettingsModule::Appearance,
-            )
-        } else {
-            unbound_settings::SettingsModuleId::Builtin(
-                unbound_settings::BuiltinSettingsModule::Installation,
-            )
-        };
+        self.state.settings_view_state.active_module =
+            if matches!(preset, InstallArtifactsSandboxPreset::Unavailable) {
+                unbound_settings::SettingsModuleId::Builtin(
+                    unbound_settings::BuiltinSettingsModule::Appearance,
+                )
+            } else {
+                unbound_settings::SettingsModuleId::Builtin(
+                    unbound_settings::BuiltinSettingsModule::Installation,
+                )
+            };
         self.state.content_scroll = 0.0;
         self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.state.bump();

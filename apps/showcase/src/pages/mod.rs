@@ -1350,6 +1350,8 @@ impl KnobSpec {
             "Speed scale" => "速度倍率",
             "TierPolicy" => "分层策略",
             "Transition" => "转场效果",
+            "Artifacts Preset" => "安装产物预设",
+            "Simulate UAC Cancel" => "模拟 UAC 取消",
             other => other,
         }
     }
@@ -1687,6 +1689,13 @@ impl KnobSpec {
             "TextBlock" => "文本块",
             "TieredSpinnerToSkeleton" => "骨架屏分层降级",
             "Visible" => "可见",
+            "SettingsCard" => "设置卡片",
+            "Install Artifacts" => "安装产物",
+            "Unavailable" => "不可用",
+            "PerUser" => "当前用户 (PerUser)",
+            "Win PerMachine" => "Win 机器级",
+            "Linux PerMachine" => "Linux 机器级",
+            "Unknown Ext" => "未知扩展",
             other => other,
         }
     }

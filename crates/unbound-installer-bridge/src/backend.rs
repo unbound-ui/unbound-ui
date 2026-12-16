@@ -185,9 +185,7 @@ impl DefaultInstallArtifactsBackend {
     /// 解析当前生效的临时父目录。
     #[must_use]
     fn resolved_temp_root(&self) -> PathBuf {
-        self.temp_root
-            .clone()
-            .unwrap_or_else(std::env::temp_dir)
+        self.temp_root.clone().unwrap_or_else(std::env::temp_dir)
     }
 
     /// 解析收据文件路径与维护代理路径；若收据不存在（单次 `metadata()` 检查），立即返回 `None`。
@@ -290,7 +288,9 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
         // 优先回读 `--result-file`：即使维护代理因 `partial` / `elevation_cancelled` / `failed`
         // 以非零状态码退出，仍可能已写出完整的结构化结果 JSON。
         let parsed = match fs::read_to_string(&result_path) {
-            Ok(raw) if !raw.trim().is_empty() => decode_apply_result(raw.trim()).map_err(Into::into),
+            Ok(raw) if !raw.trim().is_empty() => {
+                decode_apply_result(raw.trim()).map_err(Into::into)
+            }
             Ok(_) | Err(_) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let trimmed_stdout = stdout.trim();
@@ -320,13 +320,17 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
 
 /// 构造维护代理子进程命令并在 Windows 启用无控制台窗口标志。
 fn build_maintenance_command(stub_path: &Path) -> Command {
-    let mut cmd = Command::new(stub_path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(stub_path);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        Command::new(stub_path)
+    }
 }
 
 /// 以 `create_new(true)` 语义写入全新文件，拒绝覆写已存在路径或符号链接。

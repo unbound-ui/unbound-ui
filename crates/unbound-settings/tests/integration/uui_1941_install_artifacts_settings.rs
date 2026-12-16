@@ -17,8 +17,8 @@ use unbound_settings::{
     BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BUILTIN_ARTIFACT_KEY_PATH_ENTRY,
     BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BuiltinSettingsModule,
     DEFAULT_LINUX_READONLY_COMMAND_HINT, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
-    InstallArtifactAction, InstallArtifactCategory, InstallArtifactDescriptor,
-    InstallArtifactKind, InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsPhase,
+    InstallArtifactAction, InstallArtifactCategory, InstallArtifactDescriptor, InstallArtifactKind,
+    InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsPhase,
     InstallArtifactsStrings, InstallScope, LocalizedText, NoopSettingsHooks,
     SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY, SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
     SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY, SettingsActionDecoder, SettingsEvent, SettingsModuleId,
@@ -249,13 +249,8 @@ fn dual_layer_i18n_seven_locales_and_cross_locale_search() {
     assert_eq!(ext.resolved_label(Locale::JaJp), "Explorer context menu");
 
     // 跨语种检索：英文界面搜中文内置产物、英文界面搜中文未知扩展产物均须命中。
-    let hits_builtin = SettingsSearchIndex::search_for_state(
-        &registry,
-        &active,
-        "桌面快捷方式",
-        Locale::EnUs,
-        10,
-    );
+    let hits_builtin =
+        SettingsSearchIndex::search_for_state(&registry, &active, "桌面快捷方式", Locale::EnUs, 10);
     assert!(
         hits_builtin
             .iter()
@@ -298,6 +293,9 @@ fn per_user_immediate_and_mandatory_repair_only_contract() {
     );
     apply_event(&mut state, &toggle_ev.expect("toggle event"));
     assert!(state.install_artifacts.is_artifact_busy("shortcut.desktop"));
+    // 模拟首条单点操作回执完成，恢复空闲态后再验证强制产物修复动作。
+    state.install_artifacts.phase = InstallArtifactsPhase::Ready;
+    state.install_artifacts.busy_artifact_ids.clear();
 
     // 2. mandatory = true 产物禁止关闭，仅在 Drifted/Missing 时允许修复。
     assert_eq!(
@@ -381,7 +379,10 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
 
     // 模拟用户取消 UAC：优雅保留全部已暂存草稿。
     apply_event(&mut state, &batch_ev.expect("batch event"));
-    assert_eq!(state.install_artifacts.phase, InstallArtifactsPhase::Applying);
+    assert_eq!(
+        state.install_artifacts.phase,
+        InstallArtifactsPhase::Applying
+    );
     state
         .install_artifacts
         .mark_elevation_cancelled(Some("User cancelled UAC".to_owned()));
@@ -398,7 +399,10 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
         &mut view_state,
         &registry,
     );
-    assert_eq!(discard_ev, Some(SettingsEvent::InstallArtifactDiscardPending));
+    assert_eq!(
+        discard_ev,
+        Some(SettingsEvent::InstallArtifactDiscardPending)
+    );
     apply_event(&mut state, &discard_ev.expect("discard event"));
     assert!(!state.install_artifacts.has_pending_changes());
     assert_eq!(state.install_artifacts.phase, InstallArtifactsPhase::Ready);
@@ -509,7 +513,9 @@ fn headless_runtime_renders_all_three_modes_with_deterministic_keys() {
 
     // 1. Windows PerMachine + 待提交草稿 + UAC 取消态。
     let mut win_state = state_with_scope(InstallScope::PerMachine, true);
-    win_state.install_artifacts.stage_toggle("shortcut.desktop", false);
+    win_state
+        .install_artifacts
+        .stage_toggle("shortcut.desktop", false);
     win_state.install_artifacts.mark_elevation_cancelled(None);
     let mut vs = SettingsViewState::default();
     vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
@@ -524,7 +530,10 @@ fn headless_runtime_renders_all_three_modes_with_deterministic_keys() {
         Vec2::new(1280.0, 900.0),
     );
     let _ = rt.frame(1.0 / 60.0);
-    assert!(rt.widget_rect(SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY).is_some());
+    assert!(
+        rt.widget_rect(SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY)
+            .is_some()
+    );
     assert!(
         rt.widget_rect(SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY)
             .is_some()

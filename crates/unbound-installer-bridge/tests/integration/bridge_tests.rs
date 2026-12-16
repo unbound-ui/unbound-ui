@@ -183,7 +183,10 @@ fn protocol_v1_decodes_query_with_unknown_fields_and_extension_artifacts() {
     assert_eq!(decoded.artifacts.len(), 2);
 
     let settings_descs = decoded.to_settings_descriptors();
-    assert_eq!(settings_descs[0].category, InstallArtifactCategory::Shortcuts);
+    assert_eq!(
+        settings_descs[0].category,
+        InstallArtifactCategory::Shortcuts
+    );
     assert_eq!(settings_descs[0].kind, InstallArtifactKind::Toggle);
     assert_eq!(settings_descs[0].state, InstallArtifactStatus::Present);
 
@@ -194,14 +197,24 @@ fn protocol_v1_decodes_query_with_unknown_fields_and_extension_artifacts() {
     );
     assert_eq!(settings_descs[1].kind, InstallArtifactKind::Action);
     assert_eq!(settings_descs[1].state, InstallArtifactStatus::Unavailable);
-    assert_eq!(settings_descs[1].resolved_label(Locale::EnUs), "Future Extension");
-    assert_eq!(settings_descs[1].resolved_label(Locale::ZhCn), "未来扩展产物");
-    assert_eq!(settings_descs[1].resolved_label(Locale::JaJp), "Future Extension");
+    assert_eq!(
+        settings_descs[1].resolved_label(Locale::EnUs),
+        "Future Extension"
+    );
+    assert_eq!(
+        settings_descs[1].resolved_label(Locale::ZhCn),
+        "未来扩展产物"
+    );
+    assert_eq!(
+        settings_descs[1].resolved_label(Locale::JaJp),
+        "Future Extension"
+    );
 }
 
 #[test]
 fn protocol_v1_rejects_unsupported_version_and_covers_all_apply_statuses() {
-    let unsupported = r#"{"protocol_version": 2, "app_id": "x", "scope": "per_user", "artifacts": []}"#;
+    let unsupported =
+        r#"{"protocol_version": 2, "app_id": "x", "scope": "per_user", "artifacts": []}"#;
     assert_eq!(
         decode_query_response(unsupported),
         Err(ProtocolError::UnsupportedVersion {
@@ -222,7 +235,10 @@ fn protocol_v1_rejects_unsupported_version_and_covers_all_apply_statuses() {
     for (status_str, expected_status) in [
         ("ok", ArtifactsApplyStatus::Ok),
         ("partial", ArtifactsApplyStatus::Partial),
-        ("elevation_cancelled", ArtifactsApplyStatus::ElevationCancelled),
+        (
+            "elevation_cancelled",
+            ArtifactsApplyStatus::ElevationCancelled,
+        ),
         ("failed", ArtifactsApplyStatus::Failed),
     ] {
         let raw = format!(
@@ -260,7 +276,10 @@ fn default_backend_exits_early_without_spawning_when_receipt_is_missing() {
     {
         use std::os::unix::fs::PermissionsExt;
         let stub_path = dir.join("uninstall");
-        let script = format!("#!/bin/sh\necho invoked > \"{}\"\nexit 0\n", marker.display());
+        let script = format!(
+            "#!/bin/sh\necho invoked > \"{}\"\nexit 0\n",
+            marker.display()
+        );
         fs::write(&stub_path, script).expect("write stub script");
         fs::set_permissions(&stub_path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
     }
@@ -290,8 +309,11 @@ fn default_backend_degrades_silently_for_legacy_stub_and_cleans_random_temp_dir(
     let legacy_dir = unique_test_dir("legacy_stub");
     fs::write(legacy_dir.join(INSTALLER_RECEIPT_FILE_NAME), "{}").expect("write receipt");
     let legacy_stub = legacy_dir.join("uninstall");
-    fs::write(&legacy_stub, "#!/bin/sh\necho 'unknown subcommand' >&2\nexit 2\n")
-        .expect("write legacy stub");
+    fs::write(
+        &legacy_stub,
+        "#!/bin/sh\necho 'unknown subcommand' >&2\nexit 2\n",
+    )
+    .expect("write legacy stub");
     fs::set_permissions(&legacy_stub, fs::Permissions::from_mode(0o755))
         .expect("chmod legacy stub");
 
@@ -339,8 +361,8 @@ exit 1
     fs::write(&stub, script).expect("write active stub");
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod active stub");
 
-    let backend = DefaultInstallArtifactsBackend::for_install_dir(&active_dir)
-        .with_temp_root(&temp_root);
+    let backend =
+        DefaultInstallArtifactsBackend::for_install_dir(&active_dir).with_temp_root(&temp_root);
     let queried = backend
         .query()
         .expect("query active stub")
@@ -410,7 +432,10 @@ fn runtime_and_bridge_handle_per_user_immediate_apply_and_wake_callback() {
 
     assert!(settings.install_artifacts.is_available());
     assert_eq!(settings.install_artifacts.scope, InstallScope::PerUser);
-    assert_eq!(settings.install_artifacts.phase, InstallArtifactsPhase::Ready);
+    assert_eq!(
+        settings.install_artifacts.phase,
+        InstallArtifactsPhase::Ready
+    );
     assert!(wake_count.load(Ordering::SeqCst) >= 1);
 
     // 非安装产物事件必须返回 Ignored。
@@ -434,7 +459,10 @@ fn runtime_and_bridge_handle_per_user_immediate_apply_and_wake_callback() {
 
     assert_eq!(backend.apply_calls.load(Ordering::SeqCst), 1);
     assert!(wake_count.load(Ordering::SeqCst) > wake_before_apply);
-    assert_eq!(settings.install_artifacts.phase, InstallArtifactsPhase::Ready);
+    assert_eq!(
+        settings.install_artifacts.phase,
+        InstallArtifactsPhase::Ready
+    );
     assert!(
         settings
             .install_artifacts
@@ -611,7 +639,10 @@ fn linux_per_machine_readonly_blocks_mutations_and_enter_refresh_debounces() {
     assert!(bridge.poll_view_enter_refresh(&mut view_state, &mut settings, &registry, 2000));
     assert!(bridge.wait_idle(Duration::from_secs(5)));
     bridge.sync(&mut settings);
-    assert_eq!(backend.query_calls.load(Ordering::SeqCst), queries_before + 1);
+    assert_eq!(
+        backend.query_calls.load(Ordering::SeqCst),
+        queries_before + 1
+    );
 
     // 停留在同一页不再触发刷新。
     assert!(!bridge.poll_view_enter_refresh(&mut view_state, &mut settings, &registry, 5000));

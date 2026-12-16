@@ -478,8 +478,11 @@ impl Application for GalleryApp {
                 if updater_changed {
                     self.state.bump();
                 }
-                tick_moved =
-                    moved || vp_moved || updater_changed || install_artifacts_changed || badge_animating;
+                tick_moved = moved
+                    || vp_moved
+                    || updater_changed
+                    || install_artifacts_changed
+                    || badge_animating;
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
@@ -572,9 +575,8 @@ impl Application for GalleryApp {
         if self.state.active_page == PageId::Settings {
             let _ = crate::pages::settings::sync_settings_text_inputs(ctx, &mut self.state);
             if !self.install_artifacts_preview_locked {
-                let now_ms =
-                    u64::try_from(self.install_artifacts_clock.elapsed().as_millis())
-                        .unwrap_or(u64::MAX);
+                let now_ms = u64::try_from(self.install_artifacts_clock.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
                 if self.install_artifacts.poll_view_enter_refresh(
                     &mut self.state.settings_view_state,
                     &mut self.state.settings_state,

@@ -2399,6 +2399,7 @@ dependencies = [
  "unbound-headless",
  "unbound-icons",
  "unbound-input",
+ "unbound-installer-bridge",
  "unbound-layout",
  "unbound-math",
  "unbound-platform",
@@ -3218,6 +3219,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-installer-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "unbound-settings",
+ "unbound-workspace-hack",
+]
+
+[[package]]
 name = "unbound-kpi"
 version = "0.1.0"
 dependencies = [
@@ -3358,6 +3369,7 @@ dependencies = [
  "unbound-gpu",
  "unbound-headless",
  "unbound-icons",
+ "unbound-installer-bridge",
  "unbound-math",
  "unbound-platform",
  "unbound-settings",

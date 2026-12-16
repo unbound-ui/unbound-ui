@@ -517,7 +517,12 @@ pub fn render_install_artifacts_sandbox(
     let header_text = sandbox_header_summary(&simulated);
     let (hdr_g, _) = ctx.canvas.layout_text(
         &header_text,
-        Rect::new(start_x + 12.0, cursor_y, (card_w - 24.0).max(40.0), header_h),
+        Rect::new(
+            start_x + 12.0,
+            cursor_y,
+            (card_w - 24.0).max(40.0),
+            header_h,
+        ),
         11.5,
         AlignX::Start,
         AlignY::Center,
@@ -611,9 +616,9 @@ pub fn render_install_artifacts_sandbox(
                 )
             };
             let mut bar_out = WidgetOutput::default();
-            let (bar_g, _) = ctx
-                .canvas
-                .layout_text(&bar_text, bar_r, 11.0, AlignX::Start, AlignY::Center);
+            let (bar_g, _) =
+                ctx.canvas
+                    .layout_text(&bar_text, bar_r, 11.0, AlignX::Start, AlignY::Center);
             push_glyphs(
                 &bar_g,
                 Token::TEXT_SECONDARY,
@@ -626,11 +631,14 @@ pub fn render_install_artifacts_sandbox(
         } else if read_only {
             let bar_h = 22.0;
             let bar_r = Rect::new(start_x, cursor_y, card_w, bar_h);
-            let hint = format!("Read-only · {}", simulated.effective_readonly_command_hint());
+            let hint = format!(
+                "Read-only · {}",
+                simulated.effective_readonly_command_hint()
+            );
             let mut bar_out = WidgetOutput::default();
-            let (bar_g, _) = ctx
-                .canvas
-                .layout_text(&hint, bar_r, 10.5, AlignX::Start, AlignY::Center);
+            let (bar_g, _) =
+                ctx.canvas
+                    .layout_text(&hint, bar_r, 10.5, AlignX::Start, AlignY::Center);
             push_glyphs(
                 &bar_g,
                 Token::TEXT_SECONDARY,
@@ -786,7 +794,10 @@ mod tests {
             .find_artifact("ext.shell_context_menu")
             .expect("unknown extension descriptor");
         assert!(ext.builtin_i18n_key.is_none());
-        assert_eq!(ext.resolved_label(Locale::EnUs), "Explorer quick-open action");
+        assert_eq!(
+            ext.resolved_label(Locale::EnUs),
+            "Explorer quick-open action"
+        );
         assert_eq!(ext.resolved_label(Locale::ZhCn), "资源管理器右键快捷入口");
     }
 

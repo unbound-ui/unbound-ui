@@ -125,6 +125,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             "shortcuts",
             "network",
             "prompts_and_behavior",
+            "installation",
             "updates"
         ]
     );
@@ -1106,10 +1107,7 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
             BuiltinSettingsModule::PromptsAndBehavior,
             FluentColorIcon::Settings,
         ),
-        (
-            BuiltinSettingsModule::Installation,
-            FluentColorIcon::Apps,
-        ),
+        (BuiltinSettingsModule::Installation, FluentColorIcon::Apps),
     ];
 
     for (module, expected_color) in expected {

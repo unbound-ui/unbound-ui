@@ -395,9 +395,10 @@ impl SettingsModuleDescriptor {
     ) -> Self {
         let id = id.into();
         let (kind, conditional) = match &id {
-            SettingsModuleId::Builtin(builtin) => {
-                (SettingsModuleKind::Builtin(*builtin), builtin.is_conditional())
-            }
+            SettingsModuleId::Builtin(builtin) => (
+                SettingsModuleKind::Builtin(*builtin),
+                builtin.is_conditional(),
+            ),
             SettingsModuleId::Custom(_) => (SettingsModuleKind::Custom, false),
         };
         Self {
@@ -428,8 +429,8 @@ impl SettingsModuleDescriptor {
                 unique_builtins.push(builtin);
             }
         }
-        let conditional = !unique_builtins.is_empty()
-            && unique_builtins.iter().all(|b| b.is_conditional());
+        let conditional =
+            !unique_builtins.is_empty() && unique_builtins.iter().all(|b| b.is_conditional());
         Self {
             id: id.into(),
             kind: SettingsModuleKind::Composite {

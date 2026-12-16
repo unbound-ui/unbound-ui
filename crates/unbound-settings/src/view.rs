@@ -2765,7 +2765,8 @@ impl SettingsActionDecoder {
                 }
             }
             KIND_INSTALL_ARTIFACT_REFRESH => {
-                if !state.install_artifacts.is_available() || state.install_artifacts.phase.is_busy()
+                if !state.install_artifacts.is_available()
+                    || state.install_artifacts.phase.is_busy()
                 {
                     return None;
                 }
@@ -2798,8 +2799,7 @@ impl SettingsActionDecoder {
                     return None;
                 }
                 let artifact = state.install_artifacts.artifacts.get(payload as usize)?;
-                if !artifact.can_repair()
-                    || state.install_artifacts.is_artifact_busy(&artifact.id)
+                if !artifact.can_repair() || state.install_artifacts.is_artifact_busy(&artifact.id)
                 {
                     return None;
                 }
@@ -9410,7 +9410,6 @@ fn render_prompts_and_behavior_module(
 ///
 /// 严格遵循 ADR-0078 图标色彩红线：页面内部卡片、横幅与操作按钮全部使用单色 [`FluentIcon`]，
 /// 禁止在内容区内使用多色图标。
-#[expect(clippy::too_many_arguments)]
 fn render_installation_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -9443,8 +9442,8 @@ fn render_installation_module(
         },
     };
 
-    col.settings_card_stack(mix_key(mod_key, 0x01), |stack| {
-        stack.card_highlighted(
+    col.settings_card_group(mix_key(mod_key, 0x01), |group| {
+        group.card_highlighted(
             mix_key(mod_key, 0x02),
             SettingsIconSlot::fluent(FluentIcon::Package),
             scope_title,
@@ -9600,12 +9599,12 @@ fn render_installation_module(
 
     // 3. 按分类渲染全部安装产物卡片（含已知内置 7 语种与未来未知扩展产物）。
     for (cat_idx, category) in InstallArtifactCategory::ALL.into_iter().enumerate() {
-        let cat_artifacts: Vec<(usize, &super::install_artifacts::InstallArtifactDescriptor)> = inst
-            .artifacts
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.category == category)
-            .collect();
+        let cat_artifacts: Vec<(usize, &super::install_artifacts::InstallArtifactDescriptor)> =
+            inst.artifacts
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.category == category)
+                .collect();
         if cat_artifacts.is_empty() {
             continue;
         }
@@ -9688,7 +9687,8 @@ fn render_installation_module(
                                 }
 
                                 if artifact.can_repair() && !inst.is_read_only() {
-                                    let repair_key = settings_install_artifact_repair_key(artifact_idx);
+                                    let repair_key =
+                                        settings_install_artifact_repair_key(artifact_idx);
                                     let repair_btn = ButtonDesc::label(i18n.btn_repair)
                                         .variant(ButtonVariant::Subtle)
                                         .size(ButtonSize::Sm)

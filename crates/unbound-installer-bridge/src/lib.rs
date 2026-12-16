@@ -11,9 +11,7 @@ pub mod backend;
 pub mod protocol;
 pub mod runtime;
 
-pub use backend::{
-    DefaultInstallArtifactsBackend, InstallArtifactsBackend, InstallArtifactsError,
-};
+pub use backend::{DefaultInstallArtifactsBackend, InstallArtifactsBackend, InstallArtifactsError};
 pub use protocol::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,
     ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus, ArtifactsQueryResponse,

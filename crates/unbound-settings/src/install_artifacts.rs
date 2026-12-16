@@ -802,45 +802,101 @@ impl InstallArtifactsStrings {
 ///
 /// 未知扩展产物键返回 `None`，由调用方自动回退至协议下发的 `LocalizedText`。
 #[must_use]
-pub fn resolve_builtin_artifact_i18n(key: &str, locale: Locale) -> Option<(&'static str, &'static str)> {
+pub fn resolve_builtin_artifact_i18n(
+    key: &str,
+    locale: Locale,
+) -> Option<(&'static str, &'static str)> {
     match key {
         BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT => Some(match locale {
             Locale::EnUs => ("Desktop shortcut", "Create a shortcut on the desktop"),
             Locale::ZhCn => ("桌面快捷方式", "在桌面创建应用快捷方式"),
             Locale::ZhTw => ("桌面捷徑", "在桌面建立應用程式捷徑"),
-            Locale::JaJp => ("デスクトップショートカット", "デスクトップにアプリのショートカットを作成します"),
+            Locale::JaJp => (
+                "デスクトップショートカット",
+                "デスクトップにアプリのショートカットを作成します",
+            ),
             Locale::KoKr => ("바탕 화면 바로 가기", "바탕 화면에 앱 바로 가기를 만듭니다"),
-            Locale::DeDe => ("Desktop-Verknüpfung", "Eine Verknüpfung auf dem Desktop erstellen"),
+            Locale::DeDe => (
+                "Desktop-Verknüpfung",
+                "Eine Verknüpfung auf dem Desktop erstellen",
+            ),
             Locale::FrFr => ("Raccourci Bureau", "Créer un raccourci sur le bureau"),
         }),
         BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT => Some(match locale {
-            Locale::EnUs => ("Start Menu shortcut", "Create an entry in the Start Menu or app launcher"),
+            Locale::EnUs => (
+                "Start Menu shortcut",
+                "Create an entry in the Start Menu or app launcher",
+            ),
             Locale::ZhCn => ("开始菜单快捷方式", "在开始菜单或应用启动器中创建入口"),
             Locale::ZhTw => ("開始功能表捷徑", "在開始功能表或應用程式啟動器中建立項目"),
-            Locale::JaJp => ("スタートメニューショートカット", "スタートメニューまたはアプリランチャーに項目を作成します"),
-            Locale::KoKr => ("시작 메뉴 바로 가기", "시작 메뉴 또는 앱 런처에 항목을 만듭니다"),
-            Locale::DeDe => ("Startmenü-Verknüpfung", "Einen Eintrag im Startmenü oder App-Starter erstellen"),
-            Locale::FrFr => ("Raccourci du menu Démarrer", "Créer une entrée dans le menu Démarrer ou le lanceur"),
+            Locale::JaJp => (
+                "スタートメニューショートカット",
+                "スタートメニューまたはアプリランチャーに項目を作成します",
+            ),
+            Locale::KoKr => (
+                "시작 메뉴 바로 가기",
+                "시작 메뉴 또는 앱 런처에 항목을 만듭니다",
+            ),
+            Locale::DeDe => (
+                "Startmenü-Verknüpfung",
+                "Einen Eintrag im Startmenü oder App-Starter erstellen",
+            ),
+            Locale::FrFr => (
+                "Raccourci du menu Démarrer",
+                "Créer une entrée dans le menu Démarrer ou le lanceur",
+            ),
         }),
-        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path_entry" | "artifact.path" => Some(match locale {
-            Locale::EnUs => ("Add to PATH", "Make command-line tools available from any terminal"),
-            Locale::ZhCn => ("添加到环境变量 PATH", "允许在任意终端中直接调用命令行工具"),
-            Locale::ZhTw => ("加入環境變數 PATH", "允許在任意終端機中直接呼叫命令列工具"),
-            Locale::JaJp => ("PATH に追加", "任意の端末からコマンドラインツールを利用できるようにします"),
-            Locale::KoKr => ("PATH에 추가", "어느 터미널에서나 명령줄 도구를 사용할 수 있도록 합니다"),
-            Locale::DeDe => ("Zu PATH hinzufügen", "Befehlszeilenwerkzeuge in jedem Terminal verfügbar machen"),
-            Locale::FrFr => ("Ajouter au PATH", "Rendre les outils en ligne de commande accessibles depuis tout terminal"),
-        }),
+        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path_entry" | "artifact.path" => {
+            Some(match locale {
+                Locale::EnUs => (
+                    "Add to PATH",
+                    "Make command-line tools available from any terminal",
+                ),
+                Locale::ZhCn => ("添加到环境变量 PATH", "允许在任意终端中直接调用命令行工具"),
+                Locale::ZhTw => ("加入環境變數 PATH", "允許在任意終端機中直接呼叫命令列工具"),
+                Locale::JaJp => (
+                    "PATH に追加",
+                    "任意の端末からコマンドラインツールを利用できるようにします",
+                ),
+                Locale::KoKr => (
+                    "PATH에 추가",
+                    "어느 터미널에서나 명령줄 도구를 사용할 수 있도록 합니다",
+                ),
+                Locale::DeDe => (
+                    "Zu PATH hinzufügen",
+                    "Befehlszeilenwerkzeuge in jedem Terminal verfügbar machen",
+                ),
+                Locale::FrFr => (
+                    "Ajouter au PATH",
+                    "Rendre les outils en ligne de commande accessibles depuis tout terminal",
+                ),
+            })
+        }
         BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS
         | "artifact.file_associations"
         | "artifact.file_association" => Some(match locale {
-            Locale::EnUs => ("File associations", "Register supported file types to open with this app"),
+            Locale::EnUs => (
+                "File associations",
+                "Register supported file types to open with this app",
+            ),
             Locale::ZhCn => ("文件关联", "注册支持的文件类型以使用此应用打开"),
             Locale::ZhTw => ("檔案關聯", "註冊支援的檔案類型以使用此應用程式開啟"),
-            Locale::JaJp => ("ファイル関連付け", "対応するファイル形式をこのアプリで開くよう登録します"),
-            Locale::KoKr => ("파일 연결", "지원되는 파일 형식을 이 앱으로 열도록 등록합니다"),
-            Locale::DeDe => ("Dateizuordnungen", "Unterstützte Dateitypen zum Öffnen mit dieser App registrieren"),
-            Locale::FrFr => ("Associations de fichiers", "Associer les types de fichiers pris en charge à cette application"),
+            Locale::JaJp => (
+                "ファイル関連付け",
+                "対応するファイル形式をこのアプリで開くよう登録します",
+            ),
+            Locale::KoKr => (
+                "파일 연결",
+                "지원되는 파일 형식을 이 앱으로 열도록 등록합니다",
+            ),
+            Locale::DeDe => (
+                "Dateizuordnungen",
+                "Unterstützte Dateitypen zum Öffnen mit dieser App registrieren",
+            ),
+            Locale::FrFr => (
+                "Associations de fichiers",
+                "Associer les types de fichiers pris en charge à cette application",
+            ),
         }),
         _ => None,
     }
@@ -882,7 +938,10 @@ pub fn installation_module_title() -> LocalizedText {
     let mut text = LocalizedText::new(InstallArtifactsStrings::EN.module_title);
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(locale, InstallArtifactsStrings::for_locale(locale).module_title);
+            text = text.with(
+                locale,
+                InstallArtifactsStrings::for_locale(locale).module_title,
+            );
         }
     }
     text

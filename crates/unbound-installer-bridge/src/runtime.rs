@@ -558,9 +558,12 @@ impl InstallArtifactsSettingsBridge {
                 if current.uses_staged_batch_mode() {
                     self.runtime.stage_repair(id);
                 } else {
-                    let _ = self.runtime.apply_operations(vec![
-                        InstallArtifactOperation::new(id.clone(), InstallArtifactAction::Repair),
-                    ]);
+                    let _ = self
+                        .runtime
+                        .apply_operations(vec![InstallArtifactOperation::new(
+                            id.clone(),
+                            InstallArtifactAction::Repair,
+                        )]);
                 }
                 self.runtime.sync_to_settings(settings);
                 InstallArtifactsBridgeOutcome::Handled
@@ -600,7 +603,8 @@ impl InstallArtifactsSettingsBridge {
         registry: &SettingsRegistry,
         now_ms: u64,
     ) -> bool {
-        if let Some(event) = view_state.poll_install_artifacts_enter_refresh(settings, registry, now_ms)
+        if let Some(event) =
+            view_state.poll_install_artifacts_enter_refresh(settings, registry, now_ms)
         {
             let _ = self.handle_event(&event, settings);
             return true;
@@ -700,9 +704,7 @@ fn reconcile_apply_outcome(
                 }
                 let summary = result.message.unwrap_or_else(|| {
                     if failed_count > 0 {
-                        format!(
-                            "{failed_count} installation artifact change(s) failed to apply"
-                        )
+                        format!("{failed_count} installation artifact change(s) failed to apply")
                     } else {
                         "Some installation artifact changes failed to apply".to_owned()
                     }

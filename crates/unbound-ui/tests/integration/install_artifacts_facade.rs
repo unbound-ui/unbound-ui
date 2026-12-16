@@ -102,7 +102,10 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
     let mut settings = SettingsState::default();
     bridge.sync(&mut settings);
     assert!(settings.install_artifacts.is_available());
-    assert_eq!(settings.install_artifacts.phase, InstallArtifactsPhase::Ready);
+    assert_eq!(
+        settings.install_artifacts.phase,
+        InstallArtifactsPhase::Ready
+    );
 
     // 常规设置事件走回落归约，返回 false。
     let handled_theme = route_settings_event_with_install_artifacts(
