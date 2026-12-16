@@ -2324,6 +2324,12 @@ pub struct ComponentSandboxState {
     pub tab_hover_preview_card_node: Cell<Option<u64>>,
     /// `TabView` 悬停预览开关状态（与 `HoverPreview` 旋钮实时同步）。
     pub tab_hover_preview_enabled: Cell<bool>,
+    /// `TabView` 演示当前激活页的托管实时 ROI 捕获目标（由 `navigation.rs` 写入、宿主同步至 `AppRuntime`）。
+    pub tab_hover_preview_capture_target: Cell<Option<unbound_app::ActivePreviewCaptureTarget>>,
+    /// `TabView` 当前悬停目标对应的快照缓存键（由宿主解析 L1 托管热快照媒体）。
+    pub tab_hover_preview_hovered_key: Cell<Option<unbound_app::SnapshotCacheKey>>,
+    /// 宿主最新解析的 `TabView` 悬停预览媒体（L1 托管热快照或 L3 元数据兜底）。
+    pub tab_hover_preview_media: Cell<unbound_widgets::TabPreviewMedia>,
     /// `NavigationView` 演示窗格的展开/折叠状态。
     pub nav_demo_pane_open: bool,
     /// `AddressBar` 演示当前激活的路径段深度（兼容字段）。
@@ -2444,6 +2450,9 @@ impl Default for ComponentSandboxState {
             tab_hover_preview_targets: RefCell::new(Vec::new()),
             tab_hover_preview_card_node: Cell::new(None),
             tab_hover_preview_enabled: Cell::new(true),
+            tab_hover_preview_capture_target: Cell::new(None),
+            tab_hover_preview_hovered_key: Cell::new(None),
+            tab_hover_preview_media: Cell::new(unbound_widgets::TabPreviewMedia::MetadataFallback),
             nav_demo_pane_open: true,
             address_bar_depth: initial_segments.len(),
             address_bar_history: vec![initial_segments.clone()],

@@ -16,14 +16,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use unbound_abi::RawNodeDesc;
 use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness, shared_offscreen_gpu};
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DEFAULT_SNAPSHOT_POOL_MAX_BYTES, DirtyFlags,
-    Edges, EventOutcome, ExternalTextureDesc, ExternalTextureFilter, ExternalTextureHandle,
-    HoverPreviewPhase, HoverPreviewSession, HoverPreviewStepInput, HoverPreviewTarget,
-    MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
-    PreviewCaptureGate, ResolvedPreviewTexture, SnapshotCacheKey, SnapshotCachePool,
-    SnapshotCachePoolConfig, SnapshotEnvironment, SnapshotInsertOutcome, TabHoverPreviewCardDesc,
-    TabPreviewMedia, TabPreviewTier, ViewBuilder, emit_tab_hover_preview_card,
-    resolve_tab_preview_media,
+    ActivePreviewCaptureTarget, AppContext, AppEvent, AppRuntime, Application,
+    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, DirtyFlags, Edges, EventOutcome, ExternalTextureDesc,
+    ExternalTextureFilter, ExternalTextureHandle, HoverPreviewPhase, HoverPreviewSession,
+    HoverPreviewStepInput, HoverPreviewTarget, MAX_SNAPSHOT_POOL_SLOTS,
+    MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket, PreviewCaptureGate,
+    ResolvedPreviewTexture, SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig,
+    SnapshotEnvironment, SnapshotInsertOutcome, TabHoverPreviewCardDesc, TabPreviewMedia,
+    TabPreviewTier, ViewBuilder, emit_tab_hover_preview_card, resolve_tab_preview_media,
 };
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
@@ -1088,5 +1088,302 @@ fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
         renderer_opt.expect("renderer").retired_snapshot_count(),
         0,
         "DeferredDestroyQueue must drain after subsequent frames"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 7. AppRuntime 托管实时预览：内容 A -> 弹窗打开 -> 弹窗关闭 + 内容变更 B 尾帧必达与零自激
+// ---------------------------------------------------------------------------
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum LivePreviewContentPhase {
+    ContentA,
+    ContentC,
+    ContentB,
+}
+
+struct ManagedLivePreviewState {
+    phase: LivePreviewContentPhase,
+    dialog_open: bool,
+    l1_handle: Option<ExternalTextureHandle>,
+}
+
+impl Default for ManagedLivePreviewState {
+    fn default() -> Self {
+        Self {
+            phase: LivePreviewContentPhase::ContentA,
+            dialog_open: false,
+            l1_handle: None,
+        }
+    }
+}
+
+struct ManagedLivePreviewApp;
+
+impl Application for ManagedLivePreviewApp {
+    type State = ManagedLivePreviewState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        Self::State::default()
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let content_token = match state.phase {
+            LivePreviewContentPhase::ContentA => Token::SUCCESS,
+            LivePreviewContentPhase::ContentC => Token::WARNING,
+            LivePreviewContentPhase::ContentB => Token::ACCENT,
+        };
+        ui.container(
+            0x2008_1001,
+            RawNodeDesc::container()
+                .row()
+                .size(480.0, 240.0)
+                .fill(u32::from(Token::SURFACE.raw()))
+                .padding(Edges::all(16.0))
+                .gap(16.0),
+            |ui| {
+                // 左侧内容区 ROI（z < 1000，属于 Flow 内容层）
+                ui.container(
+                    0x2008_1002,
+                    RawNodeDesc::container()
+                        .size(200.0, 160.0)
+                        .fill(u32::from(content_token.raw())),
+                    |_| {},
+                );
+                // 右侧预览显示区（呈现 L1 托管热快照）
+                ui.container(
+                    0x2008_1003,
+                    RawNodeDesc::container()
+                        .size(200.0, 160.0)
+                        .fill(u32::from(Token::SURFACE_RAISED.raw())),
+                    |ui| {
+                        if let Some(handle) = state.l1_handle {
+                            let desc = ExternalTextureDesc::sharp(
+                                handle,
+                                Vec2::new(200.0, 160.0),
+                                ObjectFit::Fill,
+                            )
+                            .with_filter(ExternalTextureFilter::Bilinear);
+                            ui.image_external_with(0x2008_1004, desc);
+                        }
+                    },
+                );
+                // 模态弹窗浮层（z = MODAL_BASE = 50000 >= 1000，严格位于预浮层截断之上）
+                if state.dialog_open {
+                    ui.container(
+                        0x2008_1005,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 16.0, 200.0, 160.0)
+                            .z_index(i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF) + 500)
+                            .fill(u32::from(Token::ERROR.raw())),
+                        |_| {},
+                    );
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
+    let mut harness = match OffscreenTestHarness::try_new(ManagedLivePreviewApp, 480, 240) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+
+    let pool = SnapshotCachePool::with_defaults();
+    let key = SnapshotCacheKey::new(2008);
+    let roi = [16.0, 16.0, 200.0, 160.0];
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+    harness
+        .runtime_mut()
+        .set_active_preview_capture_target(Some(
+            ActivePreviewCaptureTarget::new(key, roi).with_hovering_active_tab(true),
+        ));
+
+    // 1. 内容 A 首帧：0ms 零延迟立即捕获入池，随后静止停表（next_deadline_ms == None）。
+    let frame_a = harness.render_frame(0.0).expect("render content A frame");
+    let color_a = frame_a.pixel(116, 96);
+    assert_eq!(
+        pool.used_slots(),
+        1,
+        "first frame must capture immediately at 0ms"
+    );
+    assert_eq!(
+        harness.runtime().active_preview_next_deadline_ms(),
+        None,
+        "steady state after capture must stop timer"
+    );
+    assert!(
+        !harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture()
+    );
+
+    // 绑定 L1 句柄并在右侧渲染预览，验证预览与内容 A 一致。
+    let handle = match harness.runtime_mut().resolve_preview_source(key, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for content A, got {other:?}"),
+    };
+    harness.runtime_mut().state_mut().l1_handle = Some(handle);
+    harness.runtime_mut().invalidate();
+    let frame_a_preview = harness.render_frame(0.050).expect("render A preview");
+    assert_rgb_within(
+        frame_a_preview.pixel(332, 96),
+        [color_a[0], color_a[1], color_a[2]],
+        3,
+        "initial L1 preview must match content A",
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "binding L1 preview outside ROI must not self-trigger recapture"
+    );
+
+    // 2. 弹窗打开（z = MODAL_BASE = 50000 覆盖 ROI 中心，但 z < 1000 内容层未变）：
+    //    主帧中心为弹窗色，但预浮层内容指纹不变，严禁触发重捕或唤醒。
+    harness.runtime_mut().state_mut().dialog_open = true;
+    harness.runtime_mut().invalidate();
+    let frame_dialog = harness.render_frame(0.050).expect("render dialog open");
+    let dialog_px = frame_dialog.pixel(116, 96);
+    assert_ne!(
+        [dialog_px[0], dialog_px[1], dialog_px[2]],
+        [color_a[0], color_a[1], color_a[2]],
+        "main frame ROI center must show open modal dialog"
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "opening modal overlay (z >= 1000) must not trigger recapture"
+    );
+    assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
+
+    // 3. 在弹窗开启期间触发一次内容变更为 C（间隔 >= 33ms 立即捕获），
+    //    随后 10ms 内（落入 33ms 节流窗）关闭弹窗并发生最终内容变更 B 后静止。
+    harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentC;
+    harness.runtime_mut().invalidate_paint();
+    let _ = harness.render_frame(0.050).expect("render content C");
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        1,
+        "content C after idle must capture immediately"
+    );
+
+    // 弹窗关闭 + 内容变更 B（距上次捕获仅 10ms < 33ms 悬停节流窗），落入节流窗后静止。
+    harness.runtime_mut().state_mut().dialog_open = false;
+    harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentB;
+    harness.runtime_mut().invalidate();
+    let frame_b_throttled = harness
+        .render_frame(0.010)
+        .expect("render throttled content B");
+    let color_b = frame_b_throttled.pixel(116, 96);
+    assert_ne!(
+        [color_b[0], color_b[1], color_b[2]],
+        [color_a[0], color_a[1], color_a[2]],
+        "content B color must differ from content A"
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        1,
+        "within 33ms throttle window capture must be deferred to trailing edge"
+    );
+    assert!(
+        harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture(),
+        "throttled real content change must arm pending_trailing_capture"
+    );
+    let trailing_deadline = harness
+        .runtime()
+        .active_preview_next_deadline_ms()
+        .expect("throttled change must expose next_deadline_ms()");
+    assert!(
+        harness.runtime().next_wake_in().is_some(),
+        "AppRuntime::next_wake_in() must surface trailing-edge wakeup"
+    );
+    assert!(trailing_deadline > 0.0);
+
+    // 4. 按 next_wake_in() 推进至尾帧截止时刻：自动补捕内容 B 并立即停表。
+    let wake_dt = harness
+        .runtime()
+        .next_wake_in()
+        .expect("trailing wake duration")
+        .as_secs_f32()
+        + 0.002;
+    let _ = harness.render_frame(wake_dt).expect("render trailing edge");
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        2,
+        "trailing-edge wakeup must capture final content B"
+    );
+    assert!(
+        !harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture(),
+        "pending_trailing_capture must clear once trailing frame is committed"
+    );
+    assert_eq!(
+        harness.runtime().active_preview_next_deadline_ms(),
+        None,
+        "timer must stop immediately after trailing-edge convergence"
+    );
+
+    // 同步原位覆写后的 L1 纹理并渲染验证预览严格收敛为内容 B（非旧弹窗、非旧内容 A/C）。
+    let frame_b_preview = harness
+        .render_frame(0.016)
+        .expect("render converged B preview");
+    assert_rgb_within(
+        frame_b_preview.pixel(332, 96),
+        [color_b[0], color_b[1], color_b[2]],
+        3,
+        "converged L1 preview must strictly match content B",
+    );
+
+    // 5. 静止稳态 + sync_snapshot_cache_pool 纯 PAINT 重绘：连续 5 帧零自激重捕、零唤醒。
+    for _ in 0..5 {
+        let _ = harness.runtime_mut().sync_snapshot_cache_pool();
+        harness.runtime_mut().invalidate_paint();
+        let _ = harness.render_frame(0.050).expect("render steady frame");
+    }
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        2,
+        "steady state and pure PAINT redraws must not self-excite recapture"
+    );
+    assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
+
+    // 6. purge_all() 1 帧内将池字节与渲染器回收池字节双双归零。
+    let _ = pool.purge_all();
+    let _ = harness
+        .render_frame(0.016)
+        .expect("render post-purge frame");
+    assert_eq!(pool.used_bytes(), 0);
+    assert_eq!(pool.used_slots(), 0);
+    let (_, renderer_opt) = harness.runtime_and_renderer_mut();
+    assert_eq!(
+        renderer_opt
+            .expect("renderer")
+            .snapshot_recycle_and_scratch_bytes(),
+        0,
+        "purge_all() must zero renderer recycle pool and scratch within 1 frame"
     );
 }

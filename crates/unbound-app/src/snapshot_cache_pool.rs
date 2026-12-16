@@ -7,19 +7,22 @@
 //!    双重约束；淘汰、覆写与清空后的旧纹理统一经 `DeferredDestroyQueue` 按 `frames_in_flight` 延迟销毁；
 //! 3. **原位覆写纯 `PAINT` 快路径**：[`WindowSnapshotPoolBinding`] 将池中更新映射到各窗 `AssetHub` 的
 //!    `overwrite_shared_snapshot_texture_arc`，维持 `Tier1ZeroLayout` 与 GPU `PartialRedraw`；
-//! 4. **激活态脏节流主帧 ROI Blit 调度**：[`ActivePreviewCaptureScheduler`] 在切入激活页稳定后立即
-//!    捕获首帧，后续内容脏变更按 `<= 2 Hz` 节流、悬停当前激活页或活跃播放态按 `<= 4 Hz` 轻量刷新；
+//! 4. **激活态实时与尾帧保底主帧 ROI Blit 调度**：[`ActivePreviewCaptureScheduler`] 在切页首帧
+//!    与离散内容变更时以 `0 ms` 零延迟立即捕获；连续高频变更默认按悬停/活跃播放 `33 ms`（`<= 30 Hz`）
+//!    与后台激活页 `100 ms`（`<= 10 Hz`）节流（支持配置 `0 ms` 逐帧 1:1 实时捕获），并通过
+//!    `pending_trailing_capture` 与 `next_deadline_ms()` 保证尾帧必达且静止即停表；
 //! 5. **通用生命周期治理**：提供 [`PreviewCaptureGate`] 准入回调、`invalidate(key)`、单帧归零
 //!    `purge_all()`、外部显存压力动态收紧回调，以及主题、DPI、Resize 与 `DeviceLost` 自动失效。
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use unbound_gpu::{
-    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
-    PostFrameRoiCaptureResult, SharedSnapshotTexture,
+    DEFAULT_PRE_OVERLAY_Z_CUTOFF, MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH,
+    PostFrameRoiCaptureRequest, PostFrameRoiCaptureResult, SharedSnapshotTexture,
 };
 
 use crate::assets::{AssetHub, ExternalTextureHandle, StaticSdrPreviewSlot};
@@ -30,14 +33,14 @@ pub const DEFAULT_SNAPSHOT_POOL_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 托管快照缓存池 Bindless 槽位绝对硬顶（`<= 48` 槽，占全局 512 槽 `< 10%`）。
 pub const MAX_SNAPSHOT_POOL_SLOTS: usize = 48;
 
-/// 切入新激活页后进入稳定态触发首帧捕获的默认延迟（毫秒）。
-pub const DEFAULT_ACTIVE_STABLE_DELAY_MS: f64 = 120.0;
+/// 切入新激活页后触发首帧捕获的默认延迟（`0 ms`：首帧与离散变化零延迟即捕）。
+pub const DEFAULT_ACTIVE_STABLE_DELAY_MS: f64 = 0.0;
 
-/// 激活页内容脏变更时的最小重捕间隔（`500 ms` 对应 `<= 2 Hz`）。
-pub const DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS: f64 = 500.0;
+/// 后台非悬停激活页连续内容脏变更的最小重捕间隔（`100 ms` 对应 `<= 10 Hz`）。
+pub const DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS: f64 = 100.0;
 
-/// 悬停当前激活页或活跃播放态时的最小重捕间隔（`250 ms` 对应 `<= 4 Hz`）。
-pub const DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS: f64 = 250.0;
+/// 悬停当前激活页或活跃播放态连续内容脏变更的最小重捕间隔（`33 ms` 对应 `<= 30 Hz`）。
+pub const DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS: f64 = 33.0;
 
 /// `SharedSnapshotTexture`（`B8G8R8A8_SRGB`）每像素显存字节数。
 pub const SNAPSHOT_BYTES_PER_PIXEL: usize = 4;
@@ -1316,11 +1319,11 @@ impl WindowSnapshotPoolBinding {
 /// 激活态主帧后 ROI Blit 捕获调度配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ActivePreviewCaptureConfig {
-    /// 切入新激活页后进入稳定态触发首帧捕获的延迟（毫秒）。
+    /// 切入新激活页后触发首帧捕获的延迟（毫秒，默认 `0 ms` 即捕）。
     pub stable_delay_ms: f64,
-    /// 内容脏变更低频节流最小间隔（毫秒，默认 `500 ms` 即 `<= 2 Hz`）。
+    /// 后台非悬停激活页连续脏变更节流最小间隔（毫秒，默认 `100 ms` 即 `<= 10 Hz`；设为 `0.0` 启用逐帧实时）。
     pub dirty_min_interval_ms: f64,
-    /// 悬停当前激活页或活跃播放态的轻量刷新最小间隔（毫秒，默认 `250 ms` 即 `<= 4 Hz`）。
+    /// 悬停当前激活页或活跃播放态连续脏变更节流最小间隔（毫秒，默认 `33 ms` 即 `<= 30 Hz`；设为 `0.0` 启用逐帧实时）。
     pub active_hover_or_playback_min_interval_ms: f64,
 }
 
@@ -1335,12 +1338,94 @@ impl Default for ActivePreviewCaptureConfig {
     }
 }
 
+impl ActivePreviewCaptureConfig {
+    /// 构造 `0 ms` 逐帧 1:1 实时捕获配置（仍严格受静止零捕获与内容层脏检测门控）。
+    #[must_use]
+    pub const fn realtime() -> Self {
+        Self {
+            stable_delay_ms: 0.0,
+            dirty_min_interval_ms: 0.0,
+            active_hover_or_playback_min_interval_ms: 0.0,
+        }
+    }
+}
+
+/// 供 [`crate::AppRuntime`] 托管实时悬停预览闭环使用的声明式捕获目标描述（ADR-0133）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ActivePreviewCaptureTarget {
+    /// 当前激活页对应的快照缓存键。
+    pub active_key: SnapshotCacheKey,
+    /// 目标内容区逻辑矩形 `[x, y, width, height]`（dp）。
+    pub roi_logical: [f32; 4],
+    /// 可选显式内容修订号（与运行时自动计算的内容层修订指纹合并为统一内容代次）。
+    pub content_revision: Option<u64>,
+    /// 指针是否正悬停在当前激活页标签上（放宽连续变化节流至默认 `33 ms`）。
+    pub hovering_active_tab: bool,
+    /// 当前激活页是否处于活跃播放态（放宽连续变化节流至默认 `33 ms` 并允许持续跟进）。
+    pub active_playback: bool,
+    /// 可选自定义目标最大物理尺寸（自动封顶 `<= 512×320`）。
+    pub max_target_size: Option<(u32, u32)>,
+    /// 预浮层深度截断阈值（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)` 即 `1000`；`None` 仅用于显式全帧截屏）。
+    pub max_z_cutoff: Option<u16>,
+}
+
+impl ActivePreviewCaptureTarget {
+    /// 以缓存键和内容区逻辑矩形构造声明式捕获目标（默认启用 `1000` 预浮层截断）。
+    #[must_use]
+    pub const fn new(active_key: SnapshotCacheKey, roi_logical: [f32; 4]) -> Self {
+        Self {
+            active_key,
+            roi_logical,
+            content_revision: None,
+            hovering_active_tab: false,
+            active_playback: false,
+            max_target_size: None,
+            max_z_cutoff: Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+        }
+    }
+
+    /// 附加可选显式内容修订号（将与运行时自动内容层指纹合并）。
+    #[must_use]
+    pub const fn with_content_revision(mut self, revision: u64) -> Self {
+        self.content_revision = Some(revision);
+        self
+    }
+
+    /// 标记指针当前是否悬停在激活页标签上。
+    #[must_use]
+    pub const fn with_hovering_active_tab(mut self, hovering: bool) -> Self {
+        self.hovering_active_tab = hovering;
+        self
+    }
+
+    /// 标记当前激活页是否处于活跃播放态。
+    #[must_use]
+    pub const fn with_active_playback(mut self, active_playback: bool) -> Self {
+        self.active_playback = active_playback;
+        self
+    }
+
+    /// 设置自定义目标最大物理尺寸（自动封顶 `<= 512×320`）。
+    #[must_use]
+    pub const fn with_max_target_size(mut self, width: u32, height: u32) -> Self {
+        self.max_target_size = Some((width, height));
+        self
+    }
+
+    /// 覆写预浮层截断深度（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)`，`None` 表示全帧截屏）。
+    #[must_use]
+    pub const fn with_max_z_cutoff(mut self, max_z_cutoff: Option<u16>) -> Self {
+        self.max_z_cutoff = max_z_cutoff;
+        self
+    }
+}
+
 /// 单帧主帧 ROI Blit 捕获调度输入。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ActiveCaptureInput {
     /// 当前激活页对应的缓存键。
     pub active_key: SnapshotCacheKey,
-    /// 当前激活页的内容修订号（内容脏变更时递增）。
+    /// 当前激活页的内容修订号（内容脏变更时变化）。
     pub content_revision: u64,
     /// 目标内容区逻辑矩形 `[x, y, width, height]`（dp）。
     pub roi_logical: [f32; 4],
@@ -1350,14 +1435,16 @@ pub struct ActiveCaptureInput {
     pub dpi_scale: f32,
     /// 当前主题世代号。
     pub theme_generation: u64,
-    /// 指针是否正悬停在当前激活页标签上（放宽节流至 `<= 4 Hz`）。
+    /// 指针是否正悬停在当前激活页标签上（放宽连续变化节流至 `<= 30 Hz`）。
     pub hovering_active_tab: bool,
-    /// 当前激活页是否处于活跃播放态（放宽节流至 `<= 4 Hz`）。
+    /// 当前激活页是否处于活跃播放态（放宽连续变化节流至 `<= 30 Hz` 并允许持续跟进）。
     pub active_playback: bool,
     /// 当前单调时间戳（毫秒）。
     pub now_ms: f64,
     /// 可选自定义目标最大物理尺寸（仍自动封顶 `<= 512×320`）。
     pub max_target_size: Option<(u32, u32)>,
+    /// 预浮层深度截断阈值（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)`）。
+    pub max_z_cutoff: Option<u16>,
 }
 
 /// 排入主帧渲染末端的 ROI Blit 捕获票据。
@@ -1392,7 +1479,7 @@ pub enum CaptureSkipReason {
     NotStabilized,
     /// 池中已有同修订号的新鲜热快照，无需重复捕获。
     UpToDate,
-    /// 受脏节流频率限制（`<= 2 Hz` 或 `<= 4 Hz`）暂缓刷新。
+    /// 处于连续变化节流窗内，已登记尾帧补捕截止时刻。
     Throttled,
 }
 
@@ -1407,14 +1494,20 @@ pub enum CaptureScheduleDecision {
 
 /// 激活态主帧后 ROI Blit 捕获调度器（ADR-0133）。
 ///
-/// 实现「切入稳定后首帧入池 + 脏变更 `<= 2 Hz` 节流 + 悬停当前激活页/活跃播放态 `<= 4 Hz`
-/// 轻量刷新」，使切离瞬间直接命中池中热快照，零切离竞态与卡顿。
+/// 实现「切页首帧与离散变化 `0 ms` 即捕 + 连续高频变化 `33 ms`/`100 ms`（可配 `0 ms`）稳态节流
+/// + `pending_trailing_capture` / `next_deadline_ms()` 尾帧保底与静止停表」，
+///
+/// 使切离与悬停始终呈现最新真实画面，静止零唤醒零开销。
 #[derive(Clone, Debug)]
 pub struct ActivePreviewCaptureScheduler {
     config: ActivePreviewCaptureConfig,
     observed_active_key: Option<SnapshotCacheKey>,
     active_since_ms: f64,
     last_capture_ms_by_key: FxHashMap<SnapshotCacheKey, f64>,
+    pending_trailing_capture: bool,
+    trailing_deadline_ms: Option<f64>,
+    pending_trailing_key: Option<SnapshotCacheKey>,
+    pending_trailing_revision: Option<u64>,
 }
 
 impl Default for ActivePreviewCaptureScheduler {
@@ -1432,14 +1525,58 @@ impl ActivePreviewCaptureScheduler {
             observed_active_key: None,
             active_since_ms: 0.0,
             last_capture_ms_by_key: FxHashMap::default(),
+            pending_trailing_capture: false,
+            trailing_deadline_ms: None,
+            pending_trailing_key: None,
+            pending_trailing_revision: None,
         }
     }
 
-    /// 重置内部跟踪状态（如窗口隐藏或重置后）。
+    /// 返回当前调度配置。
+    #[must_use]
+    pub const fn config(&self) -> ActivePreviewCaptureConfig {
+        self.config
+    }
+
+    /// 更新调度配置。
+    pub fn set_config(&mut self, config: ActivePreviewCaptureConfig) {
+        self.config = config;
+    }
+
+    /// 当前是否存在因节流跳过而登记的待补捕尾帧。
+    #[must_use]
+    pub const fn pending_trailing_capture(&self) -> bool {
+        self.pending_trailing_capture
+    }
+
+    /// 返回下一次尾帧补捕（或稳定延迟到期）的绝对单调时间戳（毫秒）；静止停表时为 `None`。
+    #[must_use]
+    pub const fn next_deadline_ms(&self) -> Option<f64> {
+        self.trailing_deadline_ms
+    }
+
+    /// 返回距离下一次尾帧定时唤醒的剩余时长（供 `AppRuntime::next_wake_in` 使用）；静止时为 `None`。
+    #[must_use]
+    pub fn next_wake_in(&self, now_ms: f64) -> Option<Duration> {
+        let deadline = self.trailing_deadline_ms?;
+        let remaining_ms = (deadline - now_ms).max(0.0).ceil() as u64;
+        Some(Duration::from_millis(remaining_ms))
+    }
+
+    /// 清除当前待补捕尾帧标记与定时器截止时刻（立即停表）。
+    pub fn clear_pending_trailing(&mut self) {
+        self.pending_trailing_capture = false;
+        self.trailing_deadline_ms = None;
+        self.pending_trailing_key = None;
+        self.pending_trailing_revision = None;
+    }
+
+    /// 重置内部跟踪状态（如窗口隐藏、`DeviceLost` 或重置后）。
     pub fn reset(&mut self) {
         self.observed_active_key = None;
         self.active_since_ms = 0.0;
         self.last_capture_ms_by_key.clear();
+        self.clear_pending_trailing();
     }
 
     /// 评估当前帧是否应当排入主帧后 ROI Blit 捕获。
@@ -1449,63 +1586,80 @@ impl ActivePreviewCaptureScheduler {
         input: ActiveCaptureInput,
     ) -> CaptureScheduleDecision {
         if pool.is_recovering_from_device_lost() {
+            self.clear_pending_trailing();
             return CaptureScheduleDecision::Skip(CaptureSkipReason::RecoveringFromDeviceLost);
         }
         if !pool.is_capture_allowed(input.active_key) {
+            self.clear_pending_trailing();
             return CaptureScheduleDecision::Skip(CaptureSkipReason::GateDenied);
         }
         if pool.effective_max_bytes() == 0 || pool.max_slots() == 0 {
+            self.clear_pending_trailing();
             return CaptureScheduleDecision::Skip(CaptureSkipReason::BudgetZero);
         }
         if !input.roi_logical.iter().all(|v| v.is_finite())
             || input.roi_logical[2] < 1.0
             || input.roi_logical[3] < 1.0
         {
+            self.clear_pending_trailing();
             return CaptureScheduleDecision::Skip(CaptureSkipReason::InvalidRoi);
         }
 
-        // 跟踪激活页切换时刻：刚切入新页时等待稳定延迟再捕获首帧。
+        // 跟踪激活页切换时刻：默认 stable_delay_ms = 0ms，切页首帧立即捕获；
+        // 若调用方显式配置了正延迟，则登记精确唤醒截止时刻。
         if self.observed_active_key != Some(input.active_key) {
             self.observed_active_key = Some(input.active_key);
             self.active_since_ms = input.now_ms;
+            self.clear_pending_trailing();
         }
+        let stable_delay_ms = self.config.stable_delay_ms.max(0.0);
         let elapsed_since_active = (input.now_ms - self.active_since_ms).max(0.0);
-        if elapsed_since_active < self.config.stable_delay_ms {
+        if stable_delay_ms > 0.0 && elapsed_since_active < stable_delay_ms {
+            self.pending_trailing_capture = false;
+            self.trailing_deadline_ms = Some(self.active_since_ms + stable_delay_ms);
+            self.pending_trailing_key = Some(input.active_key);
+            self.pending_trailing_revision = Some(input.content_revision);
             return CaptureScheduleDecision::Skip(CaptureSkipReason::NotStabilized);
         }
 
         let existing = pool.entry_status_and_revision(input.active_key);
         let min_interval_ms = if input.hovering_active_tab || input.active_playback {
-            self.config.active_hover_or_playback_min_interval_ms
+            self.config
+                .active_hover_or_playback_min_interval_ms
+                .max(0.0)
         } else {
-            self.config.dirty_min_interval_ms
+            self.config.dirty_min_interval_ms.max(0.0)
         };
         let last_capture_ms = self.last_capture_ms_by_key.get(&input.active_key).copied();
 
-        let should_capture = match existing {
-            // 池中尚无该页热快照，或因主题/DPI/Resize 已标记 Stale：稳定后立即首帧入池/刷新。
-            None | Some((SnapshotEntryStatus::Stale, _)) => true,
+        match existing {
+            // 池中尚无该页热快照，或因主题/DPI/Resize 已标记 Stale：零延迟立即捕获。
+            None | Some((SnapshotEntryStatus::Stale, _)) => {
+                self.clear_pending_trailing();
+            }
             Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
                 let dirty_changed = cached_rev != input.content_revision;
-                let live_refresh = input.hovering_active_tab || input.active_playback;
-                if !dirty_changed && !live_refresh {
+                if !dirty_changed && !input.active_playback {
+                    self.clear_pending_trailing();
                     return CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate);
                 }
-                match last_capture_ms {
-                    Some(last_ms) if (input.now_ms - last_ms) < min_interval_ms => {
-                        return CaptureScheduleDecision::Skip(CaptureSkipReason::Throttled);
-                    }
-                    _ => true,
+                if min_interval_ms > 0.0
+                    && let Some(last_ms) = last_capture_ms
+                    && (input.now_ms - last_ms) < min_interval_ms
+                {
+                    self.pending_trailing_capture = true;
+                    self.trailing_deadline_ms = Some(last_ms + min_interval_ms);
+                    self.pending_trailing_key = Some(input.active_key);
+                    self.pending_trailing_revision = Some(input.content_revision);
+                    return CaptureScheduleDecision::Skip(CaptureSkipReason::Throttled);
                 }
+                self.clear_pending_trailing();
             }
-        };
-
-        if !should_capture {
-            return CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate);
         }
 
         let mut request =
-            PostFrameRoiCaptureRequest::from_logical_rect(input.roi_logical, input.dpi_scale);
+            PostFrameRoiCaptureRequest::from_logical_rect(input.roi_logical, input.dpi_scale)
+                .with_max_z_cutoff(input.max_z_cutoff);
         let (cap_w, cap_h) = input
             .max_target_size
             .unwrap_or((MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT));
@@ -1530,7 +1684,7 @@ impl ActivePreviewCaptureScheduler {
         })
     }
 
-    /// 将主帧末产出的 [`PostFrameRoiCaptureResult`] 提交入池并更新节流时间戳。
+    /// 将主帧末产出的 [`PostFrameRoiCaptureResult`] 提交入池并更新节流时间戳与尾帧状态。
     ///
     /// 若捕获期间发生过 `purge_all()` 或 `DeviceLost`，自动丢弃在途结果避免脏回灌。
     pub fn commit_capture(
@@ -1540,9 +1694,11 @@ impl ActivePreviewCaptureScheduler {
         result: PostFrameRoiCaptureResult,
         now_ms: f64,
     ) -> SnapshotInsertOutcome {
-        if ticket.purge_epoch != pool.purge_epoch()
-            || ticket.env.device_epoch != pool.device_epoch()
-        {
+        if ticket.env.device_epoch != pool.device_epoch() {
+            // 旧设备已销毁，严禁将旧设备纹理送入新设备延迟销毁队列。
+            return SnapshotInsertOutcome::RejectedStaleDevice;
+        }
+        if ticket.purge_epoch != pool.purge_epoch() {
             let mut inner = pool.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.retire_payload(StoredPayload::Gpu(Arc::new(result.texture)));
             return SnapshotInsertOutcome::RejectedStaleDevice;
@@ -1559,6 +1715,13 @@ impl ActivePreviewCaptureScheduler {
                 | SnapshotInsertOutcome::OverwrittenInPlace { .. }
         ) {
             self.last_capture_ms_by_key.insert(ticket.key, now_ms);
+            if self.pending_trailing_key == Some(ticket.key)
+                && self
+                    .pending_trailing_revision
+                    .is_none_or(|rev| rev == ticket.content_revision)
+            {
+                self.clear_pending_trailing();
+            }
         }
         outcome
     }
@@ -1757,13 +1920,15 @@ mod tests {
     }
 
     #[test]
-    fn active_capture_scheduler_respects_stability_2hz_dirty_and_4hz_hover_throttle() {
+    fn active_capture_scheduler_supports_zero_ms_discrete_trailing_edge_and_realtime_mode() {
         let pool = SnapshotCachePool::with_defaults();
-        let mut sched = ActivePreviewCaptureScheduler::new(ActivePreviewCaptureConfig {
-            stable_delay_ms: 100.0,
-            dirty_min_interval_ms: 500.0,
-            active_hover_or_playback_min_interval_ms: 250.0,
-        });
+        let mut sched = ActivePreviewCaptureScheduler::default();
+        assert_eq!(sched.config().stable_delay_ms, 0.0);
+        assert_eq!(sched.config().dirty_min_interval_ms, 100.0);
+        assert_eq!(
+            sched.config().active_hover_or_playback_min_interval_ms,
+            33.0
+        );
 
         let base_input =
             |now_ms: f64, rev: u64, hovering: bool, playback: bool| ActiveCaptureInput {
@@ -1777,51 +1942,94 @@ mod tests {
                 active_playback: playback,
                 now_ms,
                 max_target_size: None,
+                max_z_cutoff: Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
             };
 
-        // t=0ms 切入激活页，未满稳定延迟跳过。
-        assert_eq!(
-            sched.evaluate(&pool, base_input(0.0, 1, false, false)),
-            CaptureScheduleDecision::Skip(CaptureSkipReason::NotStabilized)
-        );
-        // t=100ms 稳定后首帧立即排入捕获。
-        let CaptureScheduleDecision::Capture(ticket) =
-            sched.evaluate(&pool, base_input(100.0, 1, false, false))
+        // 1. 切页首帧 0ms 零延迟立即捕获。
+        let CaptureScheduleDecision::Capture(ticket0) =
+            sched.evaluate(&pool, base_input(0.0, 1, false, false))
         else {
-            panic!("expected first capture after stabilization");
+            panic!("expected immediate 0ms capture on first frame");
         };
-        assert_eq!(ticket.key, SnapshotCacheKey(7));
-        assert_eq!(ticket.request.max_target_size, (512, 320));
+        assert_eq!(ticket0.key, SnapshotCacheKey(7));
+        assert_eq!(ticket0.request.max_target_size, (512, 320));
+        assert_eq!(
+            ticket0.request.max_z_cutoff,
+            Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF)
+        );
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
 
-        // 模拟首帧入池并记录捕获时刻 t=100ms。
-        let _ = pool.insert_virtual_for_test(SnapshotCacheKey(7), 512, 304, 1, ticket.env);
+        // 模拟首帧入池并记录捕获时刻 t=0ms。
+        let _ = pool.insert_virtual_for_test(SnapshotCacheKey(7), 512, 304, 1, ticket0.env);
         sched
             .last_capture_ms_by_key
-            .insert(SnapshotCacheKey(7), 100.0);
+            .insert(SnapshotCacheKey(7), 0.0);
 
-        // 内容未变且未悬停/播放：UpToDate 跳过。
+        // 2. 静止帧（即使正悬停在当前激活页上）：内容未变更必须 UpToDate 且停表（零自激）。
         assert_eq!(
-            sched.evaluate(&pool, base_input(200.0, 1, false, false)),
+            sched.evaluate(&pool, base_input(50.0, 1, true, false)),
             CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate)
         );
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
 
-        // t=300ms 内容脏变更（间隔仅 200ms < 500ms）：受 2Hz 节流跳过。
+        // 3. 离散内容变化（t=120ms >= 100ms）：0ms 当帧即捕。
+        let CaptureScheduleDecision::Capture(ticket1) =
+            sched.evaluate(&pool, base_input(120.0, 2, false, false))
+        else {
+            panic!("expected 0ms immediate capture for discrete change after idle");
+        };
+        let _ = pool.insert_virtual_for_test(SnapshotCacheKey(7), 512, 304, 2, ticket1.env);
+        sched
+            .last_capture_ms_by_key
+            .insert(SnapshotCacheKey(7), 120.0);
+
+        // 4. 连续变化落入节流窗（悬停 33ms 窗内 t=130ms）：跳过并置位尾帧补捕 + 截止时刻 153ms。
         assert_eq!(
-            sched.evaluate(&pool, base_input(300.0, 2, false, false)),
+            sched.evaluate(&pool, base_input(130.0, 3, true, false)),
             CaptureScheduleDecision::Skip(CaptureSkipReason::Throttled)
         );
+        assert!(sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), Some(153.0));
 
-        // t=360ms 悬停当前激活页（间隔 260ms >= 250ms）：命中 4Hz 轻量刷新放行。
-        assert!(matches!(
-            sched.evaluate(&pool, base_input(360.0, 2, true, false)),
-            CaptureScheduleDecision::Capture(_)
-        ));
+        // 5. 尾帧截止时刻到期（t=153ms）：自动补捕并停表。
+        let CaptureScheduleDecision::Capture(ticket2) =
+            sched.evaluate(&pool, base_input(153.0, 3, true, false))
+        else {
+            panic!("expected trailing-edge capture at deadline");
+        };
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
+        let _ = pool.insert_virtual_for_test(SnapshotCacheKey(7), 512, 304, 3, ticket2.env);
+        sched
+            .last_capture_ms_by_key
+            .insert(SnapshotCacheKey(7), 153.0);
 
-        // t=600ms 普通脏变更（间隔 500ms >= 500ms）：命中 2Hz 放行。
-        assert!(matches!(
-            sched.evaluate(&pool, base_input(600.0, 2, false, false)),
-            CaptureScheduleDecision::Capture(_)
-        ));
+        // 6. 后台非悬停页连续变化受 100ms 节流并登记 253ms 尾帧截止时刻。
+        assert_eq!(
+            sched.evaluate(&pool, base_input(180.0, 4, false, false)),
+            CaptureScheduleDecision::Skip(CaptureSkipReason::Throttled)
+        );
+        assert!(sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), Some(253.0));
+
+        // 7. 0ms 逐帧实时配置：每次内容变化立即捕获，静止后立即停表。
+        sched.set_config(ActivePreviewCaptureConfig::realtime());
+        let CaptureScheduleDecision::Capture(ticket3) =
+            sched.evaluate(&pool, base_input(181.0, 4, false, false))
+        else {
+            panic!("expected 0ms realtime capture");
+        };
+        let _ = pool.insert_virtual_for_test(SnapshotCacheKey(7), 512, 304, 4, ticket3.env);
+        sched
+            .last_capture_ms_by_key
+            .insert(SnapshotCacheKey(7), 181.0);
+        assert_eq!(
+            sched.evaluate(&pool, base_input(182.0, 4, false, false)),
+            CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate)
+        );
+        assert_eq!(sched.next_deadline_ms(), None);
     }
 
     #[test]

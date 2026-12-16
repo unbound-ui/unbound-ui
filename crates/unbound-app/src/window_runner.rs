@@ -4161,13 +4161,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             Vec::new()
                         };
                         self.runtime.sync_renderer_exploded_view(renderer);
-                        if let Some(pool) = self.runtime.snapshot_cache_pool() {
-                            pool.flush_retired_to_renderer(renderer);
-                        }
-                        let pending_roi_ticket = self.runtime.take_pending_post_frame_roi_capture();
-                        if let Some(ticket) = pending_roi_ticket {
-                            renderer.request_post_frame_roi_capture(ticket.request);
-                        }
+                        let pending_roi_ticket =
+                            self.runtime.prepare_post_frame_roi_capture(renderer);
                         let (scene_data, render_captures) =
                             self.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {

@@ -8772,13 +8772,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Vec::new()
                         };
                         ctx.runtime.sync_renderer_exploded_view(renderer);
-                        if let Some(pool) = ctx.runtime.snapshot_cache_pool() {
-                            pool.flush_retired_to_renderer(renderer);
-                        }
-                        let pending_roi_ticket = ctx.runtime.take_pending_post_frame_roi_capture();
-                        if let Some(ticket) = pending_roi_ticket {
-                            renderer.request_post_frame_roi_capture(ticket.request);
-                        }
+                        let pending_roi_ticket =
+                            ctx.runtime.prepare_post_frame_roi_capture(renderer);
                         let (scene_data, render_captures) =
                             ctx.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
