@@ -1902,3 +1902,15 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## 双表变换脏区比对（Dual-Transform Damage Diff）
 
 将 `transforms_changed` 从整屏 `structure_changed` 解耦后，在 `diff_primitives_with_damage` 中同时传入上一帧 `previous_transforms` 与当前帧 `current_transforms`，对变换发生变化的图元分别按旧/新变换表求外扩 AABB 并集以生成局部 GPU 脏区且杜绝残影的增量比对算法。它区别于全屏重绘降级，也不同于不改动变换表的 CPU Tier 2 DirectPatch。
+
+## ConditionalBuiltinModule
+
+标记为 `conditional = true` 的设置中心内置模块（首个落地的为位于 `SettingsSidebarZone::System`、`Updates` 之上的 `BuiltinSettingsModule::Installation`，见 `ADR-0135`）。它在默认 `SettingsRegistry::project_sidebar`、视图渲染与 `SettingsSearchIndex` 中仅于对应运行期条件满足（如 `state.install_artifacts.is_available() == true`）时显现，条件不满足时彻底从侧栏与搜索索引隐藏，并在当前活跃页失效时自动回退至首个可见模块；宿主仍可通过 `without_module` 显式裁剪。
+
+## InstallArtifactsBridge
+
+位于独立零重依赖子 crate `crates/unbound-installer-bridge`（并由 `crates/unbound-ui` 门面默认重导出）的 Layer 2 安装产物运行时与事件桥接层（`InstallArtifactsRuntime` + `InstallArtifactsSettingsBridge`，见 `ADR-0135`）。它仅依赖标准库、`serde`/`serde_json` 与 `unbound-settings`，与 `updater` feature 完全解耦：启动时在后台线程先对 `.unbound-installer-receipt.json` 执行单次 `metadata()` 零子进程早退检查，安装态下通过 `WakeHandle` 唤醒界面并闭环 `PerUser` 即点即用、Windows `PerMachine` 暂存草稿单次 UAC 批量提交与 Linux 只读提示，经 `InstallArtifactsBackend` 接缝支持 100% 离线确定性测试与 Showcase 沙箱隔离。
+
+## InstallArtifactsProtocol
+
+`unbound-ui` 与 `unbound-installer` 之间用于彻底消除跨仓 Cargo 循环依赖的版本化声明式 CLI + JSON 维护协议（当前 `protocol_version = 1`，见 `ADR-0135` 与 `unbound-installer` `ADR-0005`）。由安装目录留存的维护代理（`uninstall.exe` / `uninstall`）提供 `artifacts query --json` 与 `artifacts apply --plan-file <p> --result-file <r>` 两个无头子命令，承载 `ArtifactsQueryResponse`、`ArtifactsApplyPlan` 与 `ArtifactsApplyResult`（含未知字段前向兼容、双层 i18n `builtin_i18n_key` + `LocalizedText` 兜底及 `ElevationCancelled` 语义），严禁将原始 `[[registry_entries]]` 一对一自动暴露为 UI 开关。

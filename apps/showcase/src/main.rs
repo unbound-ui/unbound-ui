@@ -1697,6 +1697,7 @@ fn render_shot_scene(
 }
 
 /// 离屏渲染展厅并写入 PNG（经由 `AppRuntime` 完整同步字形图集与 3D 视口离屏渲染）。
+#[expect(clippy::too_many_arguments)]
 fn render_to_png(
     path: &str,
     width: u32,
@@ -1705,6 +1706,7 @@ fn render_to_png(
     zoom_step: usize,
     show_hud: bool,
     page: Option<&str>,
+    install_artifacts_preview: Option<&str>,
 ) -> Result<(), String> {
     let gpu = create_headless_gpu(64 << 20, 4 << 20).map_err(|e| e.diagnostic_report())?;
     let mut renderer = Renderer::new(gpu, width, height).map_err(|e| e.diagnostic_report())?;
@@ -1737,6 +1739,16 @@ fn render_to_png(
         } else {
             return Err(format!("unknown page: {name}"));
         }
+    }
+    if let Some(slug) = install_artifacts_preview {
+        let Some((preset, simulate_uac_cancel)) =
+            showcase::pages::components::install_artifacts_sandbox::InstallArtifactsSandboxPreset::from_cli_slug(slug)
+        else {
+            return Err(format!(
+                "unknown install-artifacts-preview preset: {slug} (supported: unavailable, per-user, win-per-machine, win-per-machine-uac-cancel, linux-per-machine, unknown-ext)"
+            ));
+        };
+        app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
     }
     let zoom = app.state.zoom();
     app.set_effective_scale(zoom);
@@ -1937,6 +1949,19 @@ fn run_gallery(options: GalleryOptions) {
         return;
     }
 
+    let install_artifacts_preview = if let Some(slug) = options.install_artifacts_preview.as_deref()
+    {
+        let Some(parsed) = showcase::pages::components::install_artifacts_sandbox::InstallArtifactsSandboxPreset::from_cli_slug(slug) else {
+            eprintln!(
+                "unknown install-artifacts-preview preset: {slug} (supported: unavailable, per-user, win-per-machine, win-per-machine-uac-cancel, linux-per-machine, unknown-ext)"
+            );
+            std::process::exit(2);
+        };
+        Some(parsed)
+    } else {
+        None
+    };
+
     let initial_page = if let Some(name) = options.page.as_deref() {
         let Some(page) = page_by_name(name) else {
             eprintln!("unknown page: {name}");
@@ -2038,6 +2063,9 @@ fn run_gallery(options: GalleryOptions) {
                     }
                 } else if focus_icon_motion {
                     app.navigate_to_icon_motion_section();
+                }
+                if let Some((preset, simulate_uac_cancel)) = install_artifacts_preview {
+                    app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
                 }
                 app.set_external_diff(true);
                 app.arm_tray_rescue_force_exit(true);
@@ -2156,6 +2184,7 @@ fn run_shot(options: ShotOptions) {
         options.zoom_step,
         options.show_hud,
         options.page.as_deref(),
+        options.install_artifacts_preview.as_deref(),
     ) {
         Ok(()) => println!("wrote {path}"),
         Err(error) => eprintln!("could not render:\n{error}"),

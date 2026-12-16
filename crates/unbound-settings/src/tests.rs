@@ -24,7 +24,7 @@ use super::{
 fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     let registry = SettingsRegistry::with_default_modules();
     assert!(registry.search_enabled());
-    assert_eq!(registry.modules().len(), 7);
+    assert_eq!(registry.modules().len(), 8);
 
     let ids: Vec<SettingsModuleId> = registry.modules().iter().map(|m| m.id.clone()).collect();
     assert_eq!(
@@ -36,6 +36,7 @@ fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
             SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Installation),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
         ]
     );
@@ -65,7 +66,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     registry
         .without_module(BuiltinSettingsModule::Display)
         .without_module("background");
-    assert_eq!(registry.modules().len(), 5);
+    assert_eq!(registry.modules().len(), 6);
     assert!(
         registry
             .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Display))
@@ -124,6 +125,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             "shortcuts",
             "network",
             "prompts_and_behavior",
+            "installation",
             "updates"
         ]
     );
@@ -414,6 +416,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         network: super::NetworkSettingsState::default(),
         updates: super::UpdateSettingsState::default(),
         prompts_and_behavior: super::PromptsAndBehaviorSettings::default(),
+        install_artifacts: super::InstallArtifactsState::default(),
     };
 
     let json = match serde_json::to_string(&state) {
@@ -1104,6 +1107,7 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
             BuiltinSettingsModule::PromptsAndBehavior,
             FluentColorIcon::Settings,
         ),
+        (BuiltinSettingsModule::Installation, FluentColorIcon::Apps),
     ];
 
     for (module, expected_color) in expected {
@@ -3908,6 +3912,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
         },
         Vec2::new(1280.0, 900.0),
     );
+    rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
     let _ = rt.frame(1.0 / 60.0);
 
     let header_wrap_key = mix_key(ROOT_KEY, 0xc017_a001);
@@ -3968,9 +3973,9 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
 
 #[test]
 fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_works() {
-    // 1. 默认注册表维持平铺全部 8 个内置模块。
+    // 1. 默认注册表维持平铺全部 8 个内置模块（含条件内置模块 Installation）。
     let default_registry = SettingsRegistry::with_default_modules();
-    assert_eq!(default_registry.modules().len(), 7);
+    assert_eq!(default_registry.modules().len(), 8);
     for builtin in BuiltinSettingsModule::ALL {
         let id = SettingsModuleId::Builtin(builtin);
         assert!(default_registry.module_contains_builtin(&id, builtin));
@@ -4038,7 +4043,7 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
 #[test]
 fn builtin_seven_modules_and_items_have_complete_five_locale_metadata() {
     let registry = SettingsRegistry::with_default_modules();
-    assert_eq!(registry.modules().len(), 7);
+    assert_eq!(registry.modules().len(), 8);
 
     for module in registry.modules() {
         for locale in Locale::ALL {
@@ -5440,6 +5445,7 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
     };
 
     let mut rt = AppRuntime::new(ManagedTransitionApp, Vec2::new(1280.0, 860.0));
+    rt.set_motion_policy(MotionPolicy::normal());
     let _ = rt.frame(0.0);
 
     // 不得在 content_transition_host 内再嵌套手工 page_transition_container。
@@ -5546,6 +5552,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
         icon: WidgetIcon::from(FluentIcon::Warning),
         group_header: Some(LocalizedText::new("BadGroup")),
         placement: SettingsModulePlacement::PinnedBottom,
+        conditional: false,
         items: vec![SettingsItemMeta::new(
             "appearance.extra_probe",
             BuiltinSettingsModule::Appearance,

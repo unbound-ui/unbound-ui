@@ -38,6 +38,8 @@ pub struct GalleryOptions {
     pub section: Option<String>,
     /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome` / `icon-motion-qa`）。
     pub demo: Option<String>,
+    /// 安装产物设置页隔离预览预设（`unavailable` / `per-user` / `win-per-machine` / `win-per-machine-uac-cancel` / `linux-per-machine` / `unknown-ext`）。
+    pub install_artifacts_preview: Option<String>,
 }
 
 /// 差分参数：路径、缓存开关与用例筛选。
@@ -76,6 +78,8 @@ pub struct ShotOptions {
     pub height: u32,
     pub show_hud: bool,
     pub page: Option<String>,
+    /// 安装产物设置页隔离预览预设（供视觉交付离屏采集使用）。
+    pub install_artifacts_preview: Option<String>,
 }
 
 impl Default for ShotOptions {
@@ -89,6 +93,7 @@ impl Default for ShotOptions {
             height: 900,
             show_hud: false,
             page: None,
+            install_artifacts_preview: None,
         }
     }
 }
@@ -166,6 +171,10 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
             "--demo" => {
                 options.demo = Some(take_value(args, &mut index, "--demo")?.to_string());
             }
+            "--install-artifacts-preview" => {
+                options.install_artifacts_preview =
+                    Some(take_value(args, &mut index, "--install-artifacts-preview")?.to_string());
+            }
             other => {
                 return Err(format!("unexpected argument `{other}`\n{USAGE}"));
             }
@@ -237,6 +246,10 @@ fn parse_shot(args: &[String]) -> Result<ShotOptions, String> {
             "--width" => options.width = parse_number(args, &mut index, "--width")?,
             "--height" => options.height = parse_number(args, &mut index, "--height")?,
             "--page" => options.page = Some(take_value(args, &mut index, "--page")?.to_string()),
+            "--install-artifacts-preview" => {
+                options.install_artifacts_preview =
+                    Some(take_value(args, &mut index, "--install-artifacts-preview")?.to_string());
+            }
             other if other.starts_with("--") => {
                 return Err(format!("unexpected argument `{other}` for shot\n{USAGE}"));
             }
@@ -446,6 +459,7 @@ mod tests {
                 page: Some("Buttons".to_string()),
                 section: None,
                 demo: None,
+                install_artifacts_preview: None,
             })
         );
 
@@ -454,5 +468,35 @@ mod tests {
             parse(&smoke_stripped).unwrap(),
             Command::Gallery(GalleryOptions::default())
         );
+    }
+
+    #[test]
+    fn gallery_and_shot_accept_install_artifacts_preview_flag() {
+        assert_eq!(
+            parse_args(&[
+                "--page",
+                "Settings",
+                "--install-artifacts-preview",
+                "win-per-machine",
+            ])
+            .unwrap(),
+            Command::Gallery(GalleryOptions {
+                page: Some("Settings".to_string()),
+                install_artifacts_preview: Some("win-per-machine".to_string()),
+                ..Default::default()
+            })
+        );
+        let Command::Shot(shot) = parse_args(&[
+            "shot",
+            "target/out.png",
+            "--page",
+            "Settings",
+            "--install-artifacts-preview",
+            "per-user",
+        ])
+        .unwrap() else {
+            panic!("expected a shot command");
+        };
+        assert_eq!(shot.install_artifacts_preview.as_deref(), Some("per-user"));
     }
 }

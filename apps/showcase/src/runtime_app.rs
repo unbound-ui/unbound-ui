@@ -37,6 +37,9 @@ use crate::standalone_demo::{StandaloneDemoApp, StandaloneDemoKind};
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
 
+/// 安装产物后台探测与批量变更完成后的自定义事件唤醒标识。
+const INSTALL_ARTIFACTS_WAKE_EVENT_ID: u64 = 0x5348_494E_5354_0001;
+
 /// 由 [`unbound_app::AppRuntime`] 驱动的 showcase 外壳。
 ///
 /// 该别名让窗口宿主和测试保持相同的类型名，而类型本身即外壳。
@@ -251,6 +254,16 @@ impl Application for GalleryApp {
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
         let _ = self.updater.on_startup(&mut self.state.settings_state);
+        if let Some(sender) = ctx.event_sender() {
+            self.install_artifacts
+                .set_wake_callback(Some(Arc::new(move || {
+                    let _ = sender.send_custom(INSTALL_ARTIFACTS_WAKE_EVENT_ID, String::new());
+                })));
+        }
+        if !self.install_artifacts_preview_locked {
+            let _ = self.install_artifacts.start_probe();
+        }
+        let _ = self.sync_install_artifacts_to_settings();
         // 若启动时即停留在 `CustomViewport` 组件页（例如 `--shot` 或 L3 离屏测试），
         // 在初始化阶段同步注册自定义 Pass 工厂，确保首帧即完成离屏渲染。
         self.sync_custom_viewport_ops(ctx);
@@ -320,6 +333,7 @@ impl Application for GalleryApp {
                         &mut self.state,
                         ctx,
                         &mut self.updater,
+                        &self.install_artifacts,
                     ) {
                         crate::pages::settings::SettingsClickOutcome::Handled => {
                             self.sync_backdrop_plan();
@@ -354,6 +368,7 @@ impl Application for GalleryApp {
                         &mut self.state,
                         ctx,
                         &mut self.updater,
+                        &self.install_artifacts,
                     ) {
                         crate::pages::settings::SettingsClickOutcome::Handled => {
                             self.sync_backdrop_plan();
@@ -451,6 +466,7 @@ impl Application for GalleryApp {
                 let updater_changed = self
                     .updater
                     .sync_to_settings(&mut self.state.settings_state);
+                let install_artifacts_changed = self.sync_install_artifacts_to_settings();
                 let badge_animating = matches!(
                     self.updater.active_badge_state(self.updater_badge_phase),
                     unbound_widgets::UpdateStatusBadgeState::Downloading { .. }
@@ -462,7 +478,11 @@ impl Application for GalleryApp {
                 if updater_changed {
                     self.state.bump();
                 }
-                tick_moved = moved || vp_moved || updater_changed || badge_animating;
+                tick_moved = moved
+                    || vp_moved
+                    || updater_changed
+                    || install_artifacts_changed
+                    || badge_animating;
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
@@ -481,6 +501,10 @@ impl Application for GalleryApp {
             // 云母纹理已生成：下一帧 `view` 会把它提交给资产中心并绘制。
             AppEvent::Custom { id, .. } if unbound_app::is_mica_ready_event(id) => {
                 self.state.bump();
+            }
+            // 安装产物后台探测或批量变更完成：同步状态并触发重绘。
+            AppEvent::Custom { id, .. } if id == INSTALL_ARTIFACTS_WAKE_EVENT_ID => {
+                let _ = self.sync_install_artifacts_to_settings();
             }
             AppEvent::Timer { token } => {
                 let _ = self.handle_tooltip_timer(token);
@@ -546,9 +570,23 @@ impl Application for GalleryApp {
             }
         }
 
-        // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本。
+        // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本，
+        // 并在切页进入「安装」模块时触发防抖的后台刷新。
         if self.state.active_page == PageId::Settings {
             let _ = crate::pages::settings::sync_settings_text_inputs(ctx, &mut self.state);
+            if !self.install_artifacts_preview_locked {
+                let now_ms = u64::try_from(self.install_artifacts_clock.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                if self.install_artifacts.poll_view_enter_refresh(
+                    &mut self.state.settings_view_state,
+                    &mut self.state.settings_state,
+                    &self.state.settings_registry,
+                    now_ms,
+                ) {
+                    self.install_artifacts_revision = self.install_artifacts.revision();
+                    self.state.bump();
+                }
+            }
         }
 
         // 轮询零锁急救回调信号；若状态、待发通知或隐藏请求发生变更，立即同步托管托盘后端。
@@ -783,11 +821,12 @@ impl Application for GalleryApp {
         for area in self.scroll_areas() {
             view.register_scroll_area(area);
         }
-        // 当激活模块化设置页时，在主内容视口内通过 `ViewBuilder::settings_system` 声明式渲染完整设置界面。
+        // 当激活模块化设置页时，先同步最新安装产物快照，再声明式渲染完整设置界面。
         if self.state.active_page == PageId::Settings
             && self.layout.content.size.x > 0.0
             && self.layout.content.size.y > 0.0
         {
+            let _ = self.sync_install_artifacts_to_settings();
             crate::pages::settings::render_settings_page(
                 view,
                 self.layout.content,

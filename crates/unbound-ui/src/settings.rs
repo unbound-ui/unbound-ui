@@ -96,7 +96,30 @@ pub use unbound_widgets::{
     ThemeModeToggleDesc, emit_corner_preview, emit_settings_preview_card, emit_theme_mode_toggle,
 };
 
-use crate::app::{AppContext, BackdropPreference};
+pub use unbound_installer_bridge::{
+    ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,
+    ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus, ArtifactsQueryResponse,
+    DefaultInstallArtifactsBackend, INSTALLER_RECEIPT_FILE_NAME, InstallArtifactsBackend,
+    InstallArtifactsBridgeOutcome, InstallArtifactsConfig, InstallArtifactsError,
+    InstallArtifactsRuntime, InstallArtifactsSettingsBridge, MAINTENANCE_STUB_FILE_NAME,
+    ProtocolArtifactDescriptor, ProtocolError, WakeCallback, decode_apply_result,
+    decode_query_response, encode_apply_plan,
+};
+pub use unbound_settings::{
+    BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS,
+    BUILTIN_ARTIFACT_KEY_PATH_ENTRY, BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT,
+    DEFAULT_LINUX_READONLY_COMMAND_HINT, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
+    InstallArtifactAction, InstallArtifactCategory, InstallArtifactDescriptor, InstallArtifactKind,
+    InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsPhase, InstallArtifactsState,
+    InstallArtifactsStrings, InstallScope, SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+    SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY, SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
+    resolve_builtin_artifact_i18n, settings_install_artifact_repair_key,
+    settings_install_artifact_toggle_key,
+};
+
+use std::sync::Arc;
+
+use crate::app::{AppContext, BackdropPreference, WakeHandle};
 
 /// 可选 JSON 文件设置持久化适配器（仅存在于 `unbound-ui` 门面层，零强制 I/O）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +212,48 @@ pub fn apply_settings_to_facade_context(
     let resolved =
         ResolvedDateTimeFormat::resolve(state.language.date_time, app_locale, system_snapshot);
     unbound_app::set_global_date_time_format(resolved);
+}
+
+/// 零样板构造面向当前可执行文件目录的默认安装产物桥接器，并在后台立即启动探测。
+///
+/// - 若安装目录不存在 `.unbound-installer-receipt.json`（开发态、便携版或未接入安装器），
+///   后台首检在单次 `metadata()` 后零子进程立即隐身；
+/// - 传入 [`WakeHandle`] 时，后台探测与批量变更完成后自动唤醒静止的窗口事件循环。
+#[must_use]
+pub fn create_default_install_artifacts_bridge(
+    wake: Option<WakeHandle>,
+) -> InstallArtifactsSettingsBridge {
+    let on_wake: Option<WakeCallback> = wake.map(|handle| {
+        Arc::new(move || {
+            handle.wake();
+        }) as WakeCallback
+    });
+    InstallArtifactsSettingsBridge::default_for_current_exe(on_wake)
+}
+
+/// 将窗口 [`WakeHandle`] 绑定到既有 [`InstallArtifactsSettingsBridge`]（便于 `on_start` 延迟绑定）。
+pub fn bind_install_artifacts_wake(bridge: &InstallArtifactsSettingsBridge, wake: WakeHandle) {
+    bridge.set_wake_callback(Some(Arc::new(move || {
+        wake.wake();
+    })));
+}
+
+/// 统一路由单条 [`SettingsEvent`]：若为安装产物事件则交由 [`InstallArtifactsSettingsBridge`] 处理，
+/// 否则自动回落至纯内存 [`apply_event`] 归约。
+///
+/// 返回 `true` 表示该事件已由安装产物桥接器消费。
+pub fn route_settings_event_with_install_artifacts(
+    bridge: &InstallArtifactsSettingsBridge,
+    event: &SettingsEvent,
+    state: &mut SettingsState,
+) -> bool {
+    match bridge.handle_event(event, state) {
+        InstallArtifactsBridgeOutcome::Handled => true,
+        InstallArtifactsBridgeOutcome::Ignored => {
+            apply_event(state, event);
+            false
+        }
+    }
 }
 
 #[cfg(test)]

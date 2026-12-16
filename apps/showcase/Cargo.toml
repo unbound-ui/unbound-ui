@@ -24,6 +24,7 @@ unbound-math.workspace = true
 unbound-gpu.workspace = true
 unbound-app.workspace = true
 unbound-settings.workspace = true
+unbound-installer-bridge.workspace = true
 unbound-updater-ui.workspace = true
 unbound-updater-core.workspace = true
 unbound-workspace.workspace = true

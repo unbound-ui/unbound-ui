@@ -24,12 +24,13 @@ use unbound_widgets::{
 use unbound_app::prompt_decisions::PromptSuppressionScope;
 use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 
-use super::module::{BuiltinSettingsModule, SettingsModuleId};
+use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::reorder::SettingsSidebarReorderState;
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, MirrorRuleView,
-    NetworkProfileMode, NetworkSettingsState, SettingsState, UpdateChannel,
+    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
+    INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
+    MirrorRuleView, NetworkProfileMode, NetworkSettingsState, SettingsState, UpdateChannel,
     sanitize_backdrop_strength,
 };
 
@@ -215,6 +216,29 @@ pub enum SettingsEvent {
     /// 请求立即打开或切换 UI 调试工具面板（对应「打开 (F12)」按钮）。
     DevToolsOpenRequested,
 
+    // ── 安装产物模块：纯内存草稿与异步维护意图变体 ──
+    /// 请求后台重新探测安装产物状态（`artifacts query --json`）。
+    InstallArtifactRefresh,
+    /// 请求启用或禁用指定安装产物（`PerUser` 立即异步应用；Windows `PerMachine` 暂存草稿）。
+    InstallArtifactSetEnabled {
+        /// 目标产物稳定唯一标识。
+        id: String,
+        /// 目标启用态（`true` 启用，`false` 禁用）。
+        enabled: bool,
+    },
+    /// 请求修复缺失或漂移的安装产物（`PerUser` 立即异步修复；Windows `PerMachine` 暂存草稿）。
+    InstallArtifactRepair {
+        /// 目标产物稳定唯一标识。
+        id: String,
+    },
+    /// 请求以单次管理员提权（UAC）批量提交暂存的安装产物变更计划。
+    InstallArtifactApplyBatch {
+        /// 待执行的有序产物变更操作列表。
+        operations: Vec<InstallArtifactOperation>,
+    },
+    /// 放弃全部尚未提交的安装产物暂存草稿变更（纯内存归约）。
+    InstallArtifactDiscardPending,
+
     /// 导航切换至指定模块与可选子页面。
     ModuleNavigated {
         /// 目标模块标识。
@@ -315,6 +339,10 @@ pub struct SettingsViewState {
     pub network_save_error: Option<String>,
     /// 设置侧边栏与镜像规则列表的瞬态排序交互状态（拖拽预览、右键菜单、内联重命名）。
     pub sidebar_reorder: SettingsSidebarReorderState,
+    /// 上次切页进入「安装」模块触发自动防抖刷新的单调毫秒时间戳（纯内存）。
+    pub last_install_artifacts_refresh_ms: Option<u64>,
+    /// 记录上一轮轮询时活跃模块是否包含「安装」模块（用于识别进页边沿）。
+    pub(crate) was_on_installation_module: bool,
 }
 
 impl Default for SettingsViewState {
@@ -380,6 +408,8 @@ impl Default for SettingsViewState {
             pending_mirror_focus_key: None,
             network_save_error: None,
             sidebar_reorder: SettingsSidebarReorderState::default(),
+            last_install_artifacts_refresh_ms: None,
+            was_on_installation_module: false,
         }
     }
 }
@@ -499,6 +529,53 @@ impl SettingsViewState {
     #[must_use]
     pub fn is_section_expanded(&self, section_id: &str) -> bool {
         self.expanded_sections.contains(section_id)
+    }
+
+    /// 判定在给定单调毫秒时钟下，是否满足安装产物进页防抖刷新窗口；满足时更新时间戳并返回 `true`。
+    pub fn try_trigger_install_artifacts_refresh(
+        &mut self,
+        state: &SettingsState,
+        now_ms: u64,
+        debounce_ms: u64,
+    ) -> bool {
+        if !state.install_artifacts.is_available() || state.install_artifacts.phase.is_busy() {
+            return false;
+        }
+        if let Some(last_ms) = self.last_install_artifacts_refresh_ms
+            && now_ms.saturating_sub(last_ms) < debounce_ms
+        {
+            return false;
+        }
+        self.last_install_artifacts_refresh_ms = Some(now_ms);
+        true
+    }
+
+    /// 轮询“切页进入「安装」模块”边沿并在防抖窗口外自动发射 [`SettingsEvent::InstallArtifactRefresh`]。
+    ///
+    /// 停留在同一页面期间不会重复发射；离开并重新切入时受 [`INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS`] 防抖保护。
+    #[must_use]
+    pub fn poll_install_artifacts_enter_refresh(
+        &mut self,
+        state: &SettingsState,
+        registry: &SettingsRegistry,
+        now_ms: u64,
+    ) -> Option<SettingsEvent> {
+        let on_installation = registry
+            .module_contains_builtin(&self.active_module, BuiltinSettingsModule::Installation)
+            && state.install_artifacts.is_available();
+        let entered = on_installation && !self.was_on_installation_module;
+        self.was_on_installation_module = on_installation;
+        if entered
+            && self.try_trigger_install_artifacts_refresh(
+                state,
+                now_ms,
+                INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
+            )
+        {
+            Some(SettingsEvent::InstallArtifactRefresh)
+        } else {
+            None
+        }
     }
 }
 
@@ -683,6 +760,72 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         SettingsEvent::MirrorRulesSortedByLatency => {
             state.network.sort_mirrors_by_latency();
             state.network.is_dirty = true;
+        }
+        SettingsEvent::InstallArtifactRefresh => {
+            if state.install_artifacts.is_available() {
+                state.install_artifacts.phase = InstallArtifactsPhase::Refreshing;
+                state.install_artifacts.last_message = None;
+            }
+        }
+        SettingsEvent::InstallArtifactSetEnabled { id, enabled } => {
+            if state.install_artifacts.is_read_only() {
+                return;
+            }
+            let Some(artifact) = state.install_artifacts.find_artifact(id) else {
+                return;
+            };
+            if !artifact.is_toggleable() {
+                return;
+            }
+            if state.install_artifacts.uses_staged_batch_mode() {
+                state.install_artifacts.stage_toggle(id, *enabled);
+                if matches!(
+                    state.install_artifacts.phase,
+                    InstallArtifactsPhase::ElevationCancelled
+                ) {
+                    state.install_artifacts.phase = InstallArtifactsPhase::Ready;
+                }
+            } else {
+                state.install_artifacts.artifact_errors.remove(id);
+                state.install_artifacts.busy_artifact_ids.insert(id.clone());
+                state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+                state.install_artifacts.last_message = None;
+            }
+        }
+        SettingsEvent::InstallArtifactRepair { id } => {
+            if state.install_artifacts.is_read_only() {
+                return;
+            }
+            let Some(artifact) = state.install_artifacts.find_artifact(id) else {
+                return;
+            };
+            if !artifact.can_repair() {
+                return;
+            }
+            if state.install_artifacts.uses_staged_batch_mode() {
+                state.install_artifacts.stage_repair(id);
+                if matches!(
+                    state.install_artifacts.phase,
+                    InstallArtifactsPhase::ElevationCancelled
+                ) {
+                    state.install_artifacts.phase = InstallArtifactsPhase::Ready;
+                }
+            } else {
+                state.install_artifacts.artifact_errors.remove(id);
+                state.install_artifacts.busy_artifact_ids.insert(id.clone());
+                state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+                state.install_artifacts.last_message = None;
+            }
+        }
+        SettingsEvent::InstallArtifactApplyBatch { operations } => {
+            if state.install_artifacts.is_read_only() || operations.is_empty() {
+                return;
+            }
+            state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+            state.install_artifacts.last_message = None;
+        }
+        SettingsEvent::InstallArtifactDiscardPending => {
+            state.install_artifacts.discard_pending();
         }
         SettingsEvent::ResetRequested(None) => {
             state.reset_defaults();

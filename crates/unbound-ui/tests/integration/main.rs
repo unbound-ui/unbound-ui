@@ -5,6 +5,7 @@
 //! `cargo nextest run -p unbound-ui --test integration <module>`.
 
 mod control_plane_facade;
+mod install_artifacts_facade;
 mod scale_osd_facade;
 mod search_pinyin_facade;
 mod soft_wrap_facade;

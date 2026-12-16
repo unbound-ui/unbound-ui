@@ -15,6 +15,15 @@ use unbound_theme::{
     ThemeKind, ThemePreference,
 };
 
+pub use super::install_artifacts::{
+    BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS,
+    BUILTIN_ARTIFACT_KEY_PATH_ENTRY, BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT,
+    DEFAULT_LINUX_READONLY_COMMAND_HINT, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
+    InstallArtifactAction, InstallArtifactCategory, InstallArtifactDescriptor, InstallArtifactKind,
+    InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsPhase, InstallArtifactsState,
+    InstallArtifactsStrings, InstallScope, builtin_artifact_localized_description,
+    builtin_artifact_localized_label, resolve_builtin_artifact_i18n,
+};
 use super::module::BuiltinSettingsModule;
 
 /// 最近自定义强调色列表的最大保留条数。
@@ -1865,6 +1874,9 @@ pub struct SettingsState {
     pub updates: UpdateSettingsState,
     /// 提示与行为配置（已记忆弹窗决策与 UI 调试工具策略）。
     pub prompts_and_behavior: PromptsAndBehaviorSettings,
+    /// 安装产物管理纯内存运行态（由运行期安装目录探测填充，零磁盘 I/O 且不序列化落盘）。
+    #[serde(skip)]
+    pub install_artifacts: InstallArtifactsState,
 }
 
 impl SettingsState {
@@ -1912,9 +1924,12 @@ impl SettingsState {
         }
     }
 
-    /// 将全部七大内置模块重置为出厂默认值。
+    /// 将全部可持久化内置模块重置为出厂默认值（保留运行期探测到的安装产物快照并清空未提交草稿）。
     pub fn reset_defaults(&mut self) {
+        let mut preserved_install = core::mem::take(&mut self.install_artifacts);
+        preserved_install.discard_pending();
         *self = Self::default();
+        self.install_artifacts = preserved_install;
     }
 
     /// 仅将指定的单个内置模块重置为默认值，不影响其他模块配置。
@@ -1945,6 +1960,9 @@ impl SettingsState {
             }
             BuiltinSettingsModule::PromptsAndBehavior => {
                 self.prompts_and_behavior = PromptsAndBehaviorSettings::default();
+            }
+            BuiltinSettingsModule::Installation => {
+                self.install_artifacts.discard_pending();
             }
         }
     }
