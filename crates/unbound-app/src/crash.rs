@@ -13,8 +13,8 @@ use std::backtrace::Backtrace;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::panic::PanicHookInfo;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use unbound_platform::{ClipboardProvider, SystemClipboard, show_native_crash_dialog};
@@ -342,6 +342,10 @@ pub fn build_gpu_runtime_metadata(
 
 /// 更新运行期环境与 GPU 元数据摘要。
 pub fn set_runtime_metadata(metadata: RuntimeMetadata) {
+    GLOBAL_FLIGHT_RECORDER.set_gpu_metadata(
+        metadata.gpu_backend.as_deref().unwrap_or(""),
+        metadata.gpu_adapter.as_deref().unwrap_or(""),
+    );
     let mut guard = runtime_meta_store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -798,6 +802,7 @@ impl GpuRecoveryBreaker {
 }
 
 pub fn install_panic_hook(config: CrashReportConfig) {
+    install_ffi_panic_flight_observer();
     let config = Arc::new(config);
     std::panic::set_hook(Box::new(move |info| {
         handle_panic_with_guard(info, &config);
@@ -897,6 +902,886 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
+}
+
+// ============================================================================
+// 无锁帧飞行记录仪（ADR-0136）：固定 `#[repr(C)]` 布局、零堆分配与 Seqlock 原子同步
+// ============================================================================
+
+/// 黑匣子快照二进制魔数（ASCII `"UBFR"` 小端编码）。
+pub const FLIGHT_RECORDER_MAGIC: u32 = 0x5246_4255;
+
+/// 黑匣子快照二进制结构版本号。
+pub const FLIGHT_RECORDER_VERSION: u32 = 1;
+
+/// 黑匣子中 GPU 后端名称固定字节容量。
+pub const FLIGHT_GPU_BACKEND_CAP: usize = 32;
+
+/// 黑匣子中 GPU 适配器名称固定字节容量。
+pub const FLIGHT_GPU_ADAPTER_CAP: usize = 128;
+
+/// 黑匣子中最近一次 FFI panic 回调名称固定字节容量。
+pub const FLIGHT_FFI_CALLBACK_CAP: usize = 64;
+
+/// [`FrameFlightSnapshot`] 固定字节长度（无隐式对齐填充）。
+pub const FRAME_FLIGHT_SNAPSHOT_BYTES: usize = 320;
+
+/// 读侧 Seqlock 最大重试次数，确保写线程在致命崩溃中途死亡时读侧绝不死循环。
+const MAX_FLIGHT_SNAPSHOT_RETRIES: usize = 32;
+
+/// 帧主循环执行阶段（`#[repr(u8)]` 固定编码，供无锁黑匣子零拷贝记录）。
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FlightFramePhase {
+    /// 空闲或尚未进入主循环。
+    #[default]
+    Idle = 0,
+    /// 事件派发与归约阶段。
+    Event = 1,
+    /// 声明式视图构建阶段。
+    View = 2,
+    /// 布局求解阶段。
+    Layout = 3,
+    /// 图元绘制与合成准备阶段。
+    Paint = 4,
+    /// DevTools 面板或独立窗口发射阶段。
+    DevTools = 5,
+    /// 交换链重建或图像获取阶段。
+    Swapchain = 6,
+    /// 交换链图像呈现阶段。
+    Present = 7,
+}
+
+impl FlightFramePhase {
+    /// 返回稳定的 `u8` 判别值。
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// 从 `u8` 判别值还原帧阶段枚举；未知值回退为 [`Self::Idle`]。
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Event,
+            2 => Self::View,
+            3 => Self::Layout,
+            4 => Self::Paint,
+            5 => Self::DevTools,
+            6 => Self::Swapchain,
+            7 => Self::Present,
+            _ => Self::Idle,
+        }
+    }
+
+    /// 返回面向诊断报告的静态英文阶段名称。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Event => "event",
+            Self::View => "view",
+            Self::Layout => "layout",
+            Self::Paint => "paint",
+            Self::DevTools => "devtools",
+            Self::Swapchain => "swapchain",
+            Self::Present => "present",
+        }
+    }
+}
+
+impl core::fmt::Display for FlightFramePhase {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 无锁帧飞行记录仪导出的固定布局只读快照（`#[repr(C)]`、`Copy`、零堆分配）。
+///
+/// 布局不含隐式填充字节，携带魔数、版本与 Seqlock 偶数序列号，供宿主应用直接
+/// 按字节写入跨进程共享内存并在崩溃后安全反序列化。
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FrameFlightSnapshot {
+    /// 固定魔数（[`FLIGHT_RECORDER_MAGIC`]）。
+    pub magic: u32,
+    /// 布局版本号（[`FLIGHT_RECORDER_VERSION`]）。
+    pub version: u32,
+    /// Seqlock 序列号（偶数表示一致性快照；奇数表示写侧在写入途中中断）。
+    pub seq: u64,
+    /// 当前或最近一次进入的帧号。
+    pub frame_number: u64,
+    /// GPU 阶段面包屑单调切换序号。
+    pub gpu_transition_seq: u64,
+    /// 进程启动以来拦截到的 FFI 回调 panic 累计次数。
+    pub ffi_panic_count: u64,
+    /// 操作系统物理显示 DPI 缩放比（`os_scale`）。
+    pub os_scale: f32,
+    /// 界面逻辑缩放比（`ui_scale`）。
+    pub ui_scale: f32,
+    /// 生效总缩放比（`effective_scale`，统一钳制至 `[0.5, 4.0]`）。
+    pub effective_scale: f32,
+    /// 逻辑视口宽度（dp）。
+    pub logical_width: f32,
+    /// 逻辑视口高度（dp）。
+    pub logical_height: f32,
+    /// 物理视口宽度（px）。
+    pub physical_width: u32,
+    /// 物理视口高度（px）。
+    pub physical_height: u32,
+    /// GPU 交换链物理宽度（px）。
+    pub gpu_extent_width: u32,
+    /// GPU 交换链物理高度（px）。
+    pub gpu_extent_height: u32,
+    /// 显式 8 字节对齐保留字段（恒为 0）。
+    pub reserved_pad: u32,
+    /// 当前帧主循环阶段（[`FlightFramePhase`] 编码）。
+    pub frame_phase: u8,
+    /// DevTools 是否处于开启状态（`0` 关闭，`1` 开启）。
+    pub devtools_open: u8,
+    /// DevTools 窗口停靠态（[`unbound_gpu::DevToolsWindowState`] 编码）。
+    pub devtools_window_state: u8,
+    /// 当前 GPU 阶段面包屑（[`unbound_gpu::GpuPhaseBreadcrumb`] 编码）。
+    pub gpu_phase: u8,
+    /// 上一 GPU 阶段面包屑（[`unbound_gpu::GpuPhaseBreadcrumb`] 编码）。
+    pub gpu_previous_phase: u8,
+    /// 显式对齐保留字节（恒为 0）。
+    pub reserved0: [u8; 3],
+    /// `gpu_backend` 有效 UTF-8 字节长度。
+    pub gpu_backend_len: u16,
+    /// `gpu_adapter` 有效 UTF-8 字节长度。
+    pub gpu_adapter_len: u16,
+    /// `last_ffi_callback` 有效 UTF-8 字节长度。
+    pub last_ffi_callback_len: u16,
+    /// 显式对齐保留字段（恒为 0）。
+    pub reserved1: u16,
+    /// GPU 后端名称固定 UTF-8 缓冲区（如 `"Vulkan"`）。
+    pub gpu_backend: [u8; FLIGHT_GPU_BACKEND_CAP],
+    /// GPU 适配器名称固定 UTF-8 缓冲区。
+    pub gpu_adapter: [u8; FLIGHT_GPU_ADAPTER_CAP],
+    /// 最近一次被拦截的 FFI panic 回调名称固定 UTF-8 缓冲区。
+    pub last_ffi_callback: [u8; FLIGHT_FFI_CALLBACK_CAP],
+}
+
+const _: () = assert!(core::mem::size_of::<FrameFlightSnapshot>() == FRAME_FLIGHT_SNAPSHOT_BYTES);
+
+impl Default for FrameFlightSnapshot {
+    fn default() -> Self {
+        Self {
+            magic: FLIGHT_RECORDER_MAGIC,
+            version: FLIGHT_RECORDER_VERSION,
+            seq: 0,
+            frame_number: 0,
+            gpu_transition_seq: 0,
+            ffi_panic_count: 0,
+            os_scale: 1.0,
+            ui_scale: 1.0,
+            effective_scale: 1.0,
+            logical_width: 0.0,
+            logical_height: 0.0,
+            physical_width: 0,
+            physical_height: 0,
+            gpu_extent_width: 0,
+            gpu_extent_height: 0,
+            reserved_pad: 0,
+            frame_phase: FlightFramePhase::Idle.as_u8(),
+            devtools_open: 0,
+            devtools_window_state: unbound_gpu::DevToolsWindowState::Closed.as_u8(),
+            gpu_phase: unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8(),
+            gpu_previous_phase: unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8(),
+            reserved0: [0; 3],
+            gpu_backend_len: 0,
+            gpu_adapter_len: 0,
+            last_ffi_callback_len: 0,
+            reserved1: 0,
+            gpu_backend: [0; FLIGHT_GPU_BACKEND_CAP],
+            gpu_adapter: [0; FLIGHT_GPU_ADAPTER_CAP],
+            last_ffi_callback: [0; FLIGHT_FFI_CALLBACK_CAP],
+        }
+    }
+}
+
+impl FrameFlightSnapshot {
+    /// 校验快照头部魔数、版本号与缓冲区长度边界是否合法。
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.magic == FLIGHT_RECORDER_MAGIC
+            && self.version == FLIGHT_RECORDER_VERSION
+            && (self.gpu_backend_len as usize) <= FLIGHT_GPU_BACKEND_CAP
+            && (self.gpu_adapter_len as usize) <= FLIGHT_GPU_ADAPTER_CAP
+            && (self.last_ffi_callback_len as usize) <= FLIGHT_FFI_CALLBACK_CAP
+    }
+
+    /// 快照序列号是否为偶数（表示读侧未观测到并发写撕裂）。
+    #[must_use]
+    pub const fn is_consistent(&self) -> bool {
+        self.is_valid() && (self.seq & 1) == 0
+    }
+
+    /// 返回解码后的帧主循环阶段。
+    #[must_use]
+    pub const fn phase(&self) -> FlightFramePhase {
+        FlightFramePhase::from_u8(self.frame_phase)
+    }
+
+    /// 返回解码后的当前 GPU 阶段面包屑。
+    #[must_use]
+    pub const fn gpu_phase(&self) -> unbound_gpu::GpuPhaseBreadcrumb {
+        unbound_gpu::GpuPhaseBreadcrumb::from_u8(self.gpu_phase)
+    }
+
+    /// 返回解码后的上一 GPU 阶段面包屑。
+    #[must_use]
+    pub const fn gpu_previous_phase(&self) -> unbound_gpu::GpuPhaseBreadcrumb {
+        unbound_gpu::GpuPhaseBreadcrumb::from_u8(self.gpu_previous_phase)
+    }
+
+    /// 返回解码后的 DevTools 窗口停靠态。
+    #[must_use]
+    pub const fn devtools_state(&self) -> unbound_gpu::DevToolsWindowState {
+        unbound_gpu::DevToolsWindowState::from_u8(self.devtools_window_state)
+    }
+
+    /// 返回 DevTools 是否开启。
+    #[must_use]
+    pub const fn is_devtools_open(&self) -> bool {
+        self.devtools_open != 0
+    }
+
+    /// 零堆分配返回 GPU 后端名称字符串切片。
+    #[must_use]
+    pub fn gpu_backend_str(&self) -> &str {
+        let len = (self.gpu_backend_len as usize).min(FLIGHT_GPU_BACKEND_CAP);
+        core::str::from_utf8(&self.gpu_backend[..len]).unwrap_or("")
+    }
+
+    /// 零堆分配返回 GPU 适配器名称字符串切片。
+    #[must_use]
+    pub fn gpu_adapter_str(&self) -> &str {
+        let len = (self.gpu_adapter_len as usize).min(FLIGHT_GPU_ADAPTER_CAP);
+        core::str::from_utf8(&self.gpu_adapter[..len]).unwrap_or("")
+    }
+
+    /// 零堆分配返回最近一次被拦截的 FFI panic 回调名称切片。
+    #[must_use]
+    pub fn last_ffi_callback_str(&self) -> &str {
+        let len = (self.last_ffi_callback_len as usize).min(FLIGHT_FFI_CALLBACK_CAP);
+        core::str::from_utf8(&self.last_ffi_callback[..len]).unwrap_or("")
+    }
+
+    /// 零堆分配编码为固定 320 字节小端字节数组，供共享内存写入。
+    #[must_use]
+    pub fn to_le_bytes(&self) -> [u8; FRAME_FLIGHT_SNAPSHOT_BYTES] {
+        let mut buf = [0u8; FRAME_FLIGHT_SNAPSHOT_BYTES];
+        let mut cursor = 0usize;
+        let write_slice = |dst: &mut [u8], pos: &mut usize, src: &[u8]| {
+            let end = *pos + src.len();
+            dst[*pos..end].copy_from_slice(src);
+            *pos = end;
+        };
+        write_slice(&mut buf, &mut cursor, &self.magic.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.version.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.seq.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.frame_number.to_le_bytes());
+        write_slice(
+            &mut buf,
+            &mut cursor,
+            &self.gpu_transition_seq.to_le_bytes(),
+        );
+        write_slice(&mut buf, &mut cursor, &self.ffi_panic_count.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.os_scale.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.ui_scale.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.effective_scale.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.logical_width.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.logical_height.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.physical_width.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.physical_height.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.gpu_extent_width.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.gpu_extent_height.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.reserved_pad.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &[self.frame_phase]);
+        write_slice(&mut buf, &mut cursor, &[self.devtools_open]);
+        write_slice(&mut buf, &mut cursor, &[self.devtools_window_state]);
+        write_slice(&mut buf, &mut cursor, &[self.gpu_phase]);
+        write_slice(&mut buf, &mut cursor, &[self.gpu_previous_phase]);
+        write_slice(&mut buf, &mut cursor, &self.reserved0);
+        write_slice(&mut buf, &mut cursor, &self.gpu_backend_len.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.gpu_adapter_len.to_le_bytes());
+        write_slice(
+            &mut buf,
+            &mut cursor,
+            &self.last_ffi_callback_len.to_le_bytes(),
+        );
+        write_slice(&mut buf, &mut cursor, &self.reserved1.to_le_bytes());
+        write_slice(&mut buf, &mut cursor, &self.gpu_backend);
+        write_slice(&mut buf, &mut cursor, &self.gpu_adapter);
+        write_slice(&mut buf, &mut cursor, &self.last_ffi_callback);
+        debug_assert_eq!(cursor, FRAME_FLIGHT_SNAPSHOT_BYTES);
+        buf
+    }
+
+    /// 零堆分配从固定字节切片安全解码快照；魔数、版本或长度越界时返回 `None`。
+    #[must_use]
+    pub fn from_le_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < FRAME_FLIGHT_SNAPSHOT_BYTES {
+            return None;
+        }
+        let read_u32 = |offset: usize| -> u32 {
+            u32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        };
+        let read_u64 = |offset: usize| -> u64 {
+            u64::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+                bytes[offset + 4],
+                bytes[offset + 5],
+                bytes[offset + 6],
+                bytes[offset + 7],
+            ])
+        };
+        let read_u16 =
+            |offset: usize| -> u16 { u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) };
+        let read_f32 = |offset: usize| -> f32 { f32::from_bits(read_u32(offset)) };
+
+        let mut gpu_backend = [0u8; FLIGHT_GPU_BACKEND_CAP];
+        gpu_backend.copy_from_slice(&bytes[96..128]);
+        let mut gpu_adapter = [0u8; FLIGHT_GPU_ADAPTER_CAP];
+        gpu_adapter.copy_from_slice(&bytes[128..256]);
+        let mut last_ffi_callback = [0u8; FLIGHT_FFI_CALLBACK_CAP];
+        last_ffi_callback.copy_from_slice(&bytes[256..320]);
+
+        let snap = Self {
+            magic: read_u32(0),
+            version: read_u32(4),
+            seq: read_u64(8),
+            frame_number: read_u64(16),
+            gpu_transition_seq: read_u64(24),
+            ffi_panic_count: read_u64(32),
+            os_scale: read_f32(40),
+            ui_scale: read_f32(44),
+            effective_scale: read_f32(48),
+            logical_width: read_f32(52),
+            logical_height: read_f32(56),
+            physical_width: read_u32(60),
+            physical_height: read_u32(64),
+            gpu_extent_width: read_u32(68),
+            gpu_extent_height: read_u32(72),
+            reserved_pad: read_u32(76),
+            frame_phase: bytes[80],
+            devtools_open: bytes[81],
+            devtools_window_state: bytes[82],
+            gpu_phase: bytes[83],
+            gpu_previous_phase: bytes[84],
+            reserved0: [bytes[85], bytes[86], bytes[87]],
+            gpu_backend_len: read_u16(88),
+            gpu_adapter_len: read_u16(90),
+            last_ffi_callback_len: read_u16(92),
+            reserved1: read_u16(94),
+            gpu_backend,
+            gpu_adapter,
+            last_ffi_callback,
+        };
+        if snap.is_valid() { Some(snap) } else { None }
+    }
+}
+
+impl core::fmt::Display for FrameFlightSnapshot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "frame={} phase={} scale=(os={:.2}, ui={:.2}, eff={:.2}) logical={}x{} physical={}x{} devtools=(open={}, state={}) gpu=(phase={}, prev={}, extent={}x{}, seq={}, backend={}, adapter={}) ffi_panics={}",
+            self.frame_number,
+            self.phase(),
+            self.os_scale,
+            self.ui_scale,
+            self.effective_scale,
+            self.logical_width.round() as i64,
+            self.logical_height.round() as i64,
+            self.physical_width,
+            self.physical_height,
+            self.is_devtools_open(),
+            self.devtools_state(),
+            self.gpu_phase(),
+            self.gpu_previous_phase(),
+            self.gpu_extent_width,
+            self.gpu_extent_height,
+            self.gpu_transition_seq,
+            if self.gpu_backend_str().is_empty() {
+                "unknown"
+            } else {
+                self.gpu_backend_str()
+            },
+            if self.gpu_adapter_str().is_empty() {
+                "unknown"
+            } else {
+                self.gpu_adapter_str()
+            },
+            self.ffi_panic_count,
+        )?;
+        let cb = self.last_ffi_callback_str();
+        if !cb.is_empty() {
+            write!(f, " last_ffi_callback={cb}")?;
+        }
+        Ok(())
+    }
+}
+
+const fn zero_atomic_u8_array<const N: usize>() -> [AtomicU8; N] {
+    [const { AtomicU8::new(0) }; N]
+}
+
+fn sanitize_scale_bits(val: f32) -> u32 {
+    if val.is_finite() && val > 0.0 {
+        val.to_bits()
+    } else {
+        1.0_f32.to_bits()
+    }
+}
+
+fn sanitize_dim_bits(val: f32) -> u32 {
+    if val.is_finite() && val >= 0.0 {
+        val.to_bits()
+    } else {
+        0.0_f32.to_bits()
+    }
+}
+
+fn store_utf8_prefix(src: &str, dst: &[AtomicU8], len_slot: &AtomicU16) {
+    let mut n = src.len().min(dst.len());
+    while n > 0 && !src.is_char_boundary(n) {
+        n -= 1;
+    }
+    let raw = src.as_bytes();
+    for (slot, byte) in dst.iter().take(n).zip(raw.iter().copied()) {
+        slot.store(byte, Ordering::Relaxed);
+    }
+    for slot in dst.iter().skip(n) {
+        slot.store(0, Ordering::Relaxed);
+    }
+    len_slot.store(n as u16, Ordering::Relaxed);
+}
+
+fn load_bytes<const N: usize>(src: &[AtomicU8; N]) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (dst, atom) in out.iter_mut().zip(src.iter()) {
+        *dst = atom.load(Ordering::Relaxed);
+    }
+    out
+}
+
+/// 进程级无锁帧飞行记录仪（ADR-0136）。
+///
+/// 全字段采用纯原子存储 + Seqlock 偶数序列号保护，读写路径**零堆分配、零互斥锁**，
+/// 适用于主循环高频更新、First-Chance VEH / Dump 线程无锁采样与跨进程共享内存同步。
+pub struct FrameFlightRecorder {
+    seq: AtomicU64,
+    frame_number: AtomicU64,
+    gpu_transition_seq: AtomicU64,
+    ffi_panic_count: AtomicU64,
+    os_scale_bits: AtomicU32,
+    ui_scale_bits: AtomicU32,
+    effective_scale_bits: AtomicU32,
+    logical_width_bits: AtomicU32,
+    logical_height_bits: AtomicU32,
+    physical_width: AtomicU32,
+    physical_height: AtomicU32,
+    gpu_extent_width: AtomicU32,
+    gpu_extent_height: AtomicU32,
+    frame_phase: AtomicU8,
+    devtools_open: AtomicU8,
+    devtools_window_state: AtomicU8,
+    gpu_phase: AtomicU8,
+    gpu_previous_phase: AtomicU8,
+    gpu_backend_len: AtomicU16,
+    gpu_adapter_len: AtomicU16,
+    last_ffi_callback_len: AtomicU16,
+    gpu_backend: [AtomicU8; FLIGHT_GPU_BACKEND_CAP],
+    gpu_adapter: [AtomicU8; FLIGHT_GPU_ADAPTER_CAP],
+    last_ffi_callback: [AtomicU8; FLIGHT_FFI_CALLBACK_CAP],
+}
+
+/// 进程全局无锁帧飞行记录仪单例。
+pub static GLOBAL_FLIGHT_RECORDER: FrameFlightRecorder = FrameFlightRecorder::new();
+
+impl Default for FrameFlightRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameFlightRecorder {
+    /// 编译期常量构造一个全新黑匣子记录仪实例。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            frame_number: AtomicU64::new(0),
+            gpu_transition_seq: AtomicU64::new(0),
+            ffi_panic_count: AtomicU64::new(0),
+            os_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
+            ui_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
+            effective_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
+            logical_width_bits: AtomicU32::new(0.0_f32.to_bits()),
+            logical_height_bits: AtomicU32::new(0.0_f32.to_bits()),
+            physical_width: AtomicU32::new(0),
+            physical_height: AtomicU32::new(0),
+            gpu_extent_width: AtomicU32::new(0),
+            gpu_extent_height: AtomicU32::new(0),
+            frame_phase: AtomicU8::new(FlightFramePhase::Idle.as_u8()),
+            devtools_open: AtomicU8::new(0),
+            devtools_window_state: AtomicU8::new(unbound_gpu::DevToolsWindowState::Closed.as_u8()),
+            gpu_phase: AtomicU8::new(unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8()),
+            gpu_previous_phase: AtomicU8::new(unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8()),
+            gpu_backend_len: AtomicU16::new(0),
+            gpu_adapter_len: AtomicU16::new(0),
+            last_ffi_callback_len: AtomicU16::new(0),
+            gpu_backend: zero_atomic_u8_array(),
+            gpu_adapter: zero_atomic_u8_array(),
+            last_ffi_callback: zero_atomic_u8_array(),
+        }
+    }
+
+    fn with_seqlock(&self, update: impl FnOnce(&Self)) {
+        loop {
+            let cur = self.seq.load(Ordering::Relaxed);
+            if (cur & 1) != 0 {
+                core::hint::spin_loop();
+                continue;
+            }
+            if self
+                .seq
+                .compare_exchange_weak(
+                    cur,
+                    cur.wrapping_add(1),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                break;
+            }
+        }
+        core::sync::atomic::fence(Ordering::Release);
+        update(self);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// 帧入口批量刷新帧号、阶段、缩放、逻辑/物理视口与 DevTools 态（零堆分配）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_frame_state(
+        &self,
+        frame_number: u64,
+        phase: FlightFramePhase,
+        os_scale: f32,
+        ui_scale: f32,
+        effective_scale: f32,
+        logical_viewport: [f32; 2],
+        physical_viewport: [u32; 2],
+        devtools_open: bool,
+        devtools_window_state: unbound_gpu::DevToolsWindowState,
+    ) {
+        self.with_seqlock(|rec| {
+            rec.frame_number.store(frame_number, Ordering::Relaxed);
+            rec.frame_phase.store(phase.as_u8(), Ordering::Relaxed);
+            rec.os_scale_bits
+                .store(sanitize_scale_bits(os_scale), Ordering::Relaxed);
+            rec.ui_scale_bits
+                .store(sanitize_scale_bits(ui_scale), Ordering::Relaxed);
+            rec.effective_scale_bits
+                .store(sanitize_scale_bits(effective_scale), Ordering::Relaxed);
+            rec.logical_width_bits
+                .store(sanitize_dim_bits(logical_viewport[0]), Ordering::Relaxed);
+            rec.logical_height_bits
+                .store(sanitize_dim_bits(logical_viewport[1]), Ordering::Relaxed);
+            rec.physical_width
+                .store(physical_viewport[0], Ordering::Relaxed);
+            rec.physical_height
+                .store(physical_viewport[1], Ordering::Relaxed);
+            rec.devtools_open
+                .store(u8::from(devtools_open), Ordering::Relaxed);
+            rec.devtools_window_state
+                .store(devtools_window_state.as_u8(), Ordering::Relaxed);
+        });
+    }
+
+    /// 轻量切换当前帧主循环阶段（零堆分配）。
+    pub fn set_phase(&self, phase: FlightFramePhase) {
+        self.with_seqlock(|rec| {
+            rec.frame_phase.store(phase.as_u8(), Ordering::Relaxed);
+        });
+    }
+
+    /// 同步最新 GPU 阶段快照至黑匣子（零堆分配）。
+    pub fn sync_gpu_report(&self, report: unbound_gpu::DeviceLostReport) {
+        self.with_seqlock(|rec| {
+            rec.gpu_phase.store(report.phase.as_u8(), Ordering::Relaxed);
+            rec.gpu_previous_phase
+                .store(report.previous_phase.as_u8(), Ordering::Relaxed);
+            rec.gpu_transition_seq
+                .store(report.transition_seq, Ordering::Relaxed);
+            rec.gpu_extent_width
+                .store(report.extent_width, Ordering::Relaxed);
+            rec.gpu_extent_height
+                .store(report.extent_height, Ordering::Relaxed);
+        });
+    }
+
+    /// 写入 GPU 后端与适配器静态名称元数据（零堆分配，超长按 UTF-8 字符边界截断）。
+    pub fn set_gpu_metadata(&self, backend: &str, adapter: &str) {
+        self.with_seqlock(|rec| {
+            store_utf8_prefix(backend, &rec.gpu_backend, &rec.gpu_backend_len);
+            store_utf8_prefix(adapter, &rec.gpu_adapter, &rec.gpu_adapter_len);
+        });
+    }
+
+    /// 记录被拦截的 FFI 回调 panic 回调名称与累计次数（零堆分配）。
+    pub fn record_ffi_panic(&self, callback_name: &str, total_count: u64) {
+        self.with_seqlock(|rec| {
+            rec.ffi_panic_count.store(total_count, Ordering::Relaxed);
+            store_utf8_prefix(
+                callback_name,
+                &rec.last_ffi_callback,
+                &rec.last_ffi_callback_len,
+            );
+        });
+    }
+
+    /// 返回当前记录仪已写入的最新帧号。
+    #[must_use]
+    pub fn frame_number(&self) -> u64 {
+        self.frame_number.load(Ordering::Relaxed)
+    }
+
+    /// 返回当前 Seqlock 序列号。
+    #[must_use]
+    pub fn sequence(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
+    /// 重置全部记录字段至初始状态（主要用于测试隔离）。
+    pub fn reset(&self) {
+        self.with_seqlock(|rec| {
+            rec.frame_number.store(0, Ordering::Relaxed);
+            rec.gpu_transition_seq.store(0, Ordering::Relaxed);
+            rec.ffi_panic_count.store(0, Ordering::Relaxed);
+            rec.os_scale_bits
+                .store(1.0_f32.to_bits(), Ordering::Relaxed);
+            rec.ui_scale_bits
+                .store(1.0_f32.to_bits(), Ordering::Relaxed);
+            rec.effective_scale_bits
+                .store(1.0_f32.to_bits(), Ordering::Relaxed);
+            rec.logical_width_bits
+                .store(0.0_f32.to_bits(), Ordering::Relaxed);
+            rec.logical_height_bits
+                .store(0.0_f32.to_bits(), Ordering::Relaxed);
+            rec.physical_width.store(0, Ordering::Relaxed);
+            rec.physical_height.store(0, Ordering::Relaxed);
+            rec.gpu_extent_width.store(0, Ordering::Relaxed);
+            rec.gpu_extent_height.store(0, Ordering::Relaxed);
+            rec.frame_phase
+                .store(FlightFramePhase::Idle.as_u8(), Ordering::Relaxed);
+            rec.devtools_open.store(0, Ordering::Relaxed);
+            rec.devtools_window_state.store(
+                unbound_gpu::DevToolsWindowState::Closed.as_u8(),
+                Ordering::Relaxed,
+            );
+            rec.gpu_phase.store(
+                unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8(),
+                Ordering::Relaxed,
+            );
+            rec.gpu_previous_phase.store(
+                unbound_gpu::GpuPhaseBreadcrumb::Idle.as_u8(),
+                Ordering::Relaxed,
+            );
+            store_utf8_prefix("", &rec.gpu_backend, &rec.gpu_backend_len);
+            store_utf8_prefix("", &rec.gpu_adapter, &rec.gpu_adapter_len);
+            store_utf8_prefix("", &rec.last_ffi_callback, &rec.last_ffi_callback_len);
+        });
+    }
+
+    fn read_raw(&self, seq: u64) -> FrameFlightSnapshot {
+        FrameFlightSnapshot {
+            magic: FLIGHT_RECORDER_MAGIC,
+            version: FLIGHT_RECORDER_VERSION,
+            seq,
+            frame_number: self.frame_number.load(Ordering::Relaxed),
+            gpu_transition_seq: self.gpu_transition_seq.load(Ordering::Relaxed),
+            ffi_panic_count: self.ffi_panic_count.load(Ordering::Relaxed),
+            os_scale: f32::from_bits(self.os_scale_bits.load(Ordering::Relaxed)),
+            ui_scale: f32::from_bits(self.ui_scale_bits.load(Ordering::Relaxed)),
+            effective_scale: f32::from_bits(self.effective_scale_bits.load(Ordering::Relaxed)),
+            logical_width: f32::from_bits(self.logical_width_bits.load(Ordering::Relaxed)),
+            logical_height: f32::from_bits(self.logical_height_bits.load(Ordering::Relaxed)),
+            physical_width: self.physical_width.load(Ordering::Relaxed),
+            physical_height: self.physical_height.load(Ordering::Relaxed),
+            gpu_extent_width: self.gpu_extent_width.load(Ordering::Relaxed),
+            gpu_extent_height: self.gpu_extent_height.load(Ordering::Relaxed),
+            reserved_pad: 0,
+            frame_phase: self.frame_phase.load(Ordering::Relaxed),
+            devtools_open: self.devtools_open.load(Ordering::Relaxed),
+            devtools_window_state: self.devtools_window_state.load(Ordering::Relaxed),
+            gpu_phase: self.gpu_phase.load(Ordering::Relaxed),
+            gpu_previous_phase: self.gpu_previous_phase.load(Ordering::Relaxed),
+            reserved0: [0; 3],
+            gpu_backend_len: self.gpu_backend_len.load(Ordering::Relaxed),
+            gpu_adapter_len: self.gpu_adapter_len.load(Ordering::Relaxed),
+            last_ffi_callback_len: self.last_ffi_callback_len.load(Ordering::Relaxed),
+            reserved1: 0,
+            gpu_backend: load_bytes(&self.gpu_backend),
+            gpu_adapter: load_bytes(&self.gpu_adapter),
+            last_ffi_callback: load_bytes(&self.last_ffi_callback),
+        }
+    }
+
+    /// 零堆分配、无锁捕获一致性只读快照。
+    ///
+    /// 若写线程在崩溃中途死亡导致序列号长期为奇数，达到有界重试上限后自动回落为
+    /// 尽力读取，保证崩溃/转储线程绝不死锁。
+    #[must_use]
+    pub fn snapshot(&self) -> FrameFlightSnapshot {
+        for _ in 0..MAX_FLIGHT_SNAPSHOT_RETRIES {
+            let seq1 = self.seq.load(Ordering::Acquire);
+            if (seq1 & 1) != 0 {
+                core::hint::spin_loop();
+                continue;
+            }
+            let snap = self.read_raw(seq1);
+            core::sync::atomic::fence(Ordering::Acquire);
+            let seq2 = self.seq.load(Ordering::Relaxed);
+            if seq1 == seq2 {
+                return snap;
+            }
+            core::hint::spin_loop();
+        }
+        let seq = self.seq.load(Ordering::Acquire);
+        self.read_raw(seq)
+    }
+}
+
+/// 返回进程级全局无锁帧飞行记录仪引用。
+#[must_use]
+pub const fn flight_recorder() -> &'static FrameFlightRecorder {
+    &GLOBAL_FLIGHT_RECORDER
+}
+
+/// 零堆分配捕获全局最新黑匣子快照，并实时合并全局 GPU 阶段面包屑与 FFI panic 计数。
+#[must_use]
+pub fn capture_flight_snapshot() -> FrameFlightSnapshot {
+    let mut snap = GLOBAL_FLIGHT_RECORDER.snapshot();
+    let gpu = unbound_gpu::GLOBAL_GPU_PHASE_TRACKER.snapshot();
+    if gpu.transition_seq >= snap.gpu_transition_seq {
+        snap.gpu_phase = gpu.phase.as_u8();
+        snap.gpu_previous_phase = gpu.previous_phase.as_u8();
+        snap.gpu_transition_seq = gpu.transition_seq;
+        if gpu.extent_width > 0 || gpu.extent_height > 0 {
+            snap.gpu_extent_width = gpu.extent_width;
+            snap.gpu_extent_height = gpu.extent_height;
+        }
+    }
+    let live_ffi_panics = unbound_platform::crash_guard::ffi_panic_count();
+    if live_ffi_panics > snap.ffi_panic_count {
+        snap.ffi_panic_count = live_ffi_panics;
+    }
+    snap
+}
+
+/// 供宿主崩溃处理器消费的统一诊断导包（黑匣子快照 + GPU 上下文 + 元数据 + 面包屑）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBreadcrumbExport {
+    /// 最新无锁黑匣子快照。
+    pub flight: FrameFlightSnapshot,
+    /// 最新 `DeviceLostReport` GPU 阶段快照。
+    pub gpu: unbound_gpu::DeviceLostReport,
+    /// 运行期元数据摘要。
+    pub runtime: RuntimeMetadata,
+    /// 最近纯内存崩溃面包屑。
+    pub breadcrumbs: Vec<CrashBreadcrumb>,
+    /// 进程启动以来累计拦截的 FFI 回调 panic 次数。
+    pub ffi_panic_count: u64,
+}
+
+impl HostBreadcrumbExport {
+    /// 渲染为可直接嵌入宿主崩溃复盘或 Issue 报告的结构化 Markdown 片段。
+    #[must_use]
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        let _ = writeln!(out, "## Framework Flight Recorder");
+        let _ = writeln!(out, "- {}", self.flight);
+        let _ = writeln!(out, "- **GPU Phase Snapshot**: {}", self.gpu);
+        let _ = writeln!(
+            out,
+            "- **FFI Panics Intercepted**: {}",
+            self.ffi_panic_count
+        );
+        if let Some(backend) = self.runtime.gpu_backend.as_deref() {
+            let _ = writeln!(out, "- **GPU Backend**: {backend}");
+        }
+        if let Some(adapter) = self.runtime.gpu_adapter.as_deref() {
+            let _ = writeln!(out, "- **GPU Adapter**: {adapter}");
+        }
+        if let Some(extra) = self.runtime.extra.as_deref() {
+            let _ = writeln!(out, "- **Runtime Tag**: {extra}");
+        }
+        if !self.breadcrumbs.is_empty() {
+            let _ = writeln!(
+                out,
+                "\n### Framework Breadcrumbs ({})",
+                self.breadcrumbs.len()
+            );
+            for crumb in &self.breadcrumbs {
+                let _ = writeln!(
+                    out,
+                    "- frame={} phase={} {}",
+                    crumb.frame, crumb.phase, crumb.detail
+                );
+            }
+        }
+        out
+    }
+}
+
+/// 导出供宿主崩溃处理器合并的框架级黑匣子快照、GPU 阶段与内存面包屑。
+#[must_use]
+pub fn export_breadcrumbs_for_host() -> HostBreadcrumbExport {
+    let flight = capture_flight_snapshot();
+    let gpu = unbound_gpu::DeviceLostReport::capture();
+    let runtime = runtime_metadata();
+    let breadcrumbs = recent_breadcrumbs();
+    let ffi_panic_count = unbound_platform::crash_guard::ffi_panic_count();
+    HostBreadcrumbExport {
+        flight,
+        gpu,
+        runtime,
+        breadcrumbs,
+        ffi_panic_count,
+    }
+}
+
+static FFI_PANIC_OBSERVER_INIT: Once = Once::new();
+
+/// 幂等安装平台 FFI panic 闸门观察者：捕获 FFI 回调 panic 时同步更新黑匣子并记录面包屑。
+pub fn install_ffi_panic_flight_observer() {
+    FFI_PANIC_OBSERVER_INIT.call_once(|| {
+        unbound_platform::crash_guard::set_ffi_panic_observer(Some(Arc::new(|report| {
+            let count = unbound_platform::crash_guard::ffi_panic_count();
+            GLOBAL_FLIGHT_RECORDER.record_ffi_panic(report.callback_name, count);
+            record_breadcrumb(
+                GLOBAL_FLIGHT_RECORDER.frame_number(),
+                "ffi_panic",
+                format!(
+                    "callback={} ctx={} msg={}",
+                    report.callback_name, report.context, report.message
+                ),
+            );
+        })));
+    });
 }
 
 #[cfg(test)]
