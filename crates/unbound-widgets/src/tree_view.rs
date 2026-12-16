@@ -371,7 +371,10 @@ impl TreeViewDesc {
             scroll_offset,
             axis: unbound_anim::LayoutTransitionAxis::Vertical,
             items,
-            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+            suppression: crate::layout_transition::ReorderSuppressionSignal::new(
+                state.has_active_subtree_transitions(),
+                state.subtree_transition_settle_revision(),
+            ),
         }
     }
 

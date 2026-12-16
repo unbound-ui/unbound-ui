@@ -323,6 +323,8 @@ impl PointerState {
         // 写入左键双击所用的时间、位置与目标。
         //
         if button == PointerButton::Left {
+            // 正常放行新的左键按下时自愈清零残余冷却抑制标记，避免前序配对释放丢失导致卡死。
+            self.suppressed_left_chatter_down = false;
             let repeat = target.is_some()
                 && target == self.last_click_target
                 && now - self.last_click_time <= self.config.double_click_window
@@ -466,6 +468,9 @@ impl PointerState {
     /// 按物理按键位掩码同步 `buttons`；若当前主导按压键物理上已松开，则自愈取消捕获与拖拽。
     pub fn sync_buttons(&mut self, physical: Buttons) -> Option<PointerEvent> {
         self.buttons = physical;
+        if !physical.left {
+            self.suppressed_left_chatter_down = false;
+        }
         if self
             .press_button
             .is_some_and(|button| !self.buttons.is_pressed(button))
@@ -1268,5 +1273,78 @@ mod tests {
             p.on_down(Some(1), pos, PointerButton::Left, 1.060)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn single_click_cooldown_heals_stale_suppression_when_paired_up_is_lost() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 80,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(16.0, 16.0);
+
+        // 1. 首次单击写入冷却锚点（t=1.010），随后冷却内微动按下（t=1.030）被拦截但故意丢失配对 Up。
+        assert!(
+            p.on_down(Some(7), pos, PointerButton::Left, 1.000)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.010);
+        assert_eq!(p.on_down(Some(7), pos, PointerButton::Left, 1.030), None);
+
+        // 2. 冷却期满后直接到达新的正常左键按下（t=1.150）：on_down 必须自愈清零抑制标记，
+        // 使后续正常释放（t=1.160）正常派发 Up 与 Click/DoubleClick 而非被残余标记误吞。
+        let next_down = p.on_down(Some(7), pos, PointerButton::Left, 1.150);
+        assert!(matches!(
+            next_down,
+            Some(PointerEvent::Down {
+                target: Some(7),
+                click_count: 2,
+                ..
+            })
+        ));
+        let next_up = p.on_up(pos, PointerButton::Left, 1.160);
+        assert!(next_up.iter().any(|e| matches!(
+            e,
+            PointerEvent::Click {
+                target: 7,
+                count: 2,
+                ..
+            }
+        )));
+        assert!(
+            next_up
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 7, .. }))
+        );
+    }
+
+    #[test]
+    fn single_click_cooldown_sync_buttons_clears_suppression_when_left_physically_up() {
+        let mut p = PointerState::new(PointerConfig {
+            single_click_cooldown_ms: 80,
+            ..PointerConfig::default()
+        });
+        let pos = Vec2::new(16.0, 16.0);
+
+        // 首次单击后触发冷却拦截并故意丢失配对 Up。
+        assert!(
+            p.on_down(Some(8), pos, PointerButton::Left, 1.000)
+                .is_some()
+        );
+        let _ = p.on_up(pos, PointerButton::Left, 1.010);
+        assert_eq!(p.on_down(Some(8), pos, PointerButton::Left, 1.030), None);
+        assert!(p.buttons().left);
+
+        // 外部物理位掩码同步显示左键已松开：立即清零残余抑制标记，后续 Up 正常按无按压释放处理。
+        assert_eq!(p.sync_buttons(Buttons::default()), None);
+        assert!(!p.buttons().left);
+        let up = p.on_up(pos, PointerButton::Left, 1.040);
+        assert!(up.iter().any(|e| matches!(
+            e,
+            PointerEvent::Up {
+                button: PointerButton::Left,
+                ..
+            }
+        )));
     }
 }
