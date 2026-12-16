@@ -38,7 +38,7 @@
 | `CanvasToolbar` | 悬浮在 2D/3D 视口边缘的 `8px` 圆角工具条（内部收口至 `SurfaceChrome::overlay`） | 视口内工具切换（平移/选择/标注）；自定义悬浮浮岛改用 `ViewBuilder::floating_surface()` |
 | `CommandPalette` | `Ctrl+K` / `Ctrl+P` 键盘驱动全局命令与跳转检索（通过 `ViewBuilder::command_palette()` 托管焦点陷阱与 Esc 退栈） | 高级用户加速入口，不替代可见主导航 |
 | `ShortcutBar` / `ShortcutHint` / `ShortcutManager` | 快捷键提示条、键帽提示与全局快捷键配置管理 | 辅助发现与自定义绑定 |
-| `StatusBar` | 窗口底部 `24px` 常驻状态条（选中数、缩放、编码、状态灯） | 仅放只读指标与极轻量视图开关；严禁把多钮模式控制栏硬塞入窄窗 `StatusBar` |
+| `StatusBar` | 窗口底部 `24px` 常驻状态条（选中数、缩放、编码、状态灯） | 仅放只读指标与极轻量视图开关；遥测/告警去噪规范见 [visual-restraint-and-badges.md](visual-restraint-and-badges.md) |
 
 ### 工具栏开关、分段、单选列表与页内横幅选型边界
 
@@ -49,12 +49,12 @@
 | **浮层内单选预设/历史列表** | `ButtonDesc::list_item`（或 `ListView` 单选行） | `Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY` | 使用 `ButtonVariant::Primary` 整行实心蓝框堆砌多个单选选项 |
 | **工作区模式提示与页内横幅** | **FloatingSurface**（高频工作区）/ `InfoBar`（低频静态页） | 高频工作区用脱离文档流的底部/角落悬浮胶囊实现 `0px` 纵向推挤；`InfoBar` / `Callout` 仅用于静态页面流 | 在画廊/画布上方流内动态插入条件横幅或筛选芯片条下推主内容区 |
 
-### 反馈、提示与浮层（打断程度从低到高；完整契约见 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)）
+### 反馈、提示与浮层（打断程度从低到高；浮层契约见 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)，L0–L5 克制谱系与 Badge/Tag 边界见 [visual-restraint-and-badges.md](visual-restraint-and-badges.md)）
 
 | 控件 / 声明式原语 | 打断程度 | 适用意图 | 反模式与边界 |
 | :--- | :--- | :--- | :--- |
 | `ToolTip` | 零打断（悬停，提示与引导） | 图标按钮名称、快捷键提示、截断文本全称 | 塞入可点击链接或长段落 |
-| `InfoBadge` | 零打断（角标） | 导航项未读数、工具栏按钮不撑宽激活计数、状态小圆点 | 替代完整错误说明，或用文本拼入按钮导致扩宽 |
+| `InfoBadge` | 零打断（角标） | 导航项未读数、工具栏按钮不撑宽激活计数、状态小圆点（瞬态可消除、同容器禁混用，详参 [visual-restraint-and-badges.md](visual-restraint-and-badges.md)） | 替代完整错误说明、常驻不可消除，或用文本拼入按钮导致扩宽 |
 | `InfoBar` / `Callout` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载静态页面/设置页级通知与 1 个修复动作；`Callout` 为**页内**强调说明横幅 | 将 `Callout` 误当作锚定浮层弹窗使用，或在高频工作区动态插槽下推视口 |
 | `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误或高频工作区临时模式条 |
 | **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、扁平穿透控制胶囊、筛选回显胶囊、媒体播控条（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条，或塞回文档流下推主内容 |
@@ -129,4 +129,5 @@
 1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
 2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼；需要承载全宽路径选择器或长文本输入框（`TextBox`）时，使用 `SettingsSection::full_width_card()` / `SettingsSection::full_width_card_with_action()`（或 `SettingsCardGroup::full_width_card()` / `SettingsCardGroup::full_width_card_with_action()`），上行放置图标、标题说明与可选右侧操作按钮，下行全宽内容槽自动遵循有图标 `59px` / 无图标 `17px` 左缩进（ADR-0079），严禁将全宽输入框塞进单行设置卡尾部槽位。
 3. 若需要**任何浮层、抽屉、吐司或常驻悬浮工具条**，先核对 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md) 五类分类与反模式表：不把 `Callout` 当浮层、不新写已弃用的 `Popup` / `Growl`、常驻悬浮面统一走 `ViewBuilder::floating_surface()`，且每张浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA。
-4. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。
+4. 若需要**状态反馈、角标、短标签或 `Shield` / `Chip` / `TokenView` 选型**，先核对 [visual-restraint-and-badges.md](visual-restraint-and-badges.md) 的 L0–L5 反馈谱系与语义边界，不把静态属性写成彩色大药丸。
+5. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。
