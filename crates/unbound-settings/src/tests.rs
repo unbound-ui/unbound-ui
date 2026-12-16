@@ -7841,3 +7841,128 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
         "orphan prompt decision row must not render duplicate Neutral badge"
     );
 }
+
+#[test]
+fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_motion_disable() {
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+    use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings, ReducedMotionMode};
+
+    use super::{
+        NoopSettingsHooks, SETTINGS_SLIDER_LOADING_DELAY_KEY, SettingsActionDecoder,
+        SettingsViewConfig, apply_settings_to_context, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_8870;
+
+    struct LoadingDelayTestApp {
+        state: SettingsState,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+    }
+
+    impl Application for LoadingDelayTestApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            (
+                self.state.clone(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    // 关闭动画总开关并强制开启减弱动态，验证加载占位延迟控件绝不被禁用或锁死。
+    state.motion.enabled = false;
+    state.motion.reduced_motion = ReducedMotionMode::AlwaysOn;
+
+    let mut view_state = SettingsViewState::new();
+    view_state.navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
+
+    let mut rt = AppRuntime::new(
+        LoadingDelayTestApp {
+            state: state.clone(),
+            view_state: view_state.clone(),
+            registry: registry.clone(),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SLIDER_LOADING_DELAY_KEY).is_some(),
+        "PromptsAndBehavior must render SETTINGS_SLIDER_LOADING_DELAY_KEY even when motion is disabled"
+    );
+    assert!(
+        SettingsActionDecoder::is_draggable_control_key(SETTINGS_SLIDER_LOADING_DELAY_KEY),
+        "loading delay slider key must be registered as draggable control"
+    );
+
+    // 模拟滑块调节至 450ms，验证发射 SettingsEvent::LoadingFeedbackChanged 并保留 min_visible_ms。
+    view_state.loading_delay_ms_input = 450;
+    let decoded = SettingsActionDecoder::decode(
+        SETTINGS_SLIDER_LOADING_DELAY_KEY,
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        decoded,
+        Some(SettingsEvent::LoadingFeedbackChanged(
+            LoadingFeedbackSettings {
+                delay_ms: 450,
+                min_visible_ms: 200,
+            }
+        ))
+    );
+
+    apply_event(&mut state, &decoded.expect("decoded event"));
+    assert_eq!(state.prompts_and_behavior.loading_feedback.delay_ms, 450);
+    assert_eq!(
+        state.prompts_and_behavior.loading_feedback.min_visible_ms,
+        200
+    );
+
+    // 验证 apply_settings_to_context 同时同步 motion 与 loading_feedback。
+    let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+    apply_settings_to_context(&state, &mut ctx, true, None);
+    assert!(!ctx.motion_policy().enabled);
+    assert!(ctx.motion_policy().reduced_motion);
+    assert_eq!(
+        ctx.loading_feedback_policy(),
+        LoadingFeedbackPolicy::new(450, 200)
+    );
+
+    // 重置 PromptsAndBehavior 模块时同步复位加载延迟配置至默认 250ms / 200ms。
+    apply_event(
+        &mut state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::PromptsAndBehavior)),
+    );
+    assert_eq!(
+        state.prompts_and_behavior.loading_feedback,
+        LoadingFeedbackSettings::default()
+    );
+    apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.loading_feedback_policy(),
+        LoadingFeedbackPolicy::default()
+    );
+}

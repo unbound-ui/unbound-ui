@@ -533,6 +533,10 @@ enum PendingContextOp {
     SetCornerPreference(unbound_platform::WindowCornerPreference),
     SetBackdrop(BackdropPreference),
     SetBackdropStrength(f32),
+    SetMotionPolicy(unbound_app::MotionPolicy),
+    ApplyMotionSettings(unbound_theme::MotionSettings),
+    SetLoadingFeedbackPolicy(unbound_theme::LoadingFeedbackPolicy),
+    ApplyLoadingFeedbackSettings(unbound_theme::LoadingFeedbackSettings),
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -549,6 +553,8 @@ pub struct AppContext {
     surface_style: unbound_theme::SurfaceStyle,
     corner_settings: unbound_theme::CornerSettings,
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
+    motion_policy: unbound_app::MotionPolicy,
+    loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
     reduced_motion: bool,
     title_bar_height: f32,
     caption_buttons_width: f32,
@@ -1000,6 +1006,73 @@ impl AppContext {
             .push(PendingContextOp::SetCornerPreference(preference));
     }
 
+    /// 返回当前全局动效治理策略 [`unbound_app::MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> unbound_app::MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 结合操作系统减弱动态偏好解析 [`unbound_theme::MotionSettings`] 并注入门面与底层运行时。
+    pub fn apply_motion_settings(&mut self, settings: &unbound_theme::MotionSettings) {
+        let policy = settings.resolve_policy(unbound_platform::prefers_reduced_motion());
+        if self.motion_policy != policy {
+            self.motion_policy = policy;
+            self.reduced_motion = policy.reduced_motion;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::ApplyMotionSettings(settings.clone()));
+    }
+
+    /// 覆写全局 [`unbound_app::MotionPolicy`] 并入队同步至底层运行时。
+    pub fn set_motion_policy(&mut self, policy: unbound_app::MotionPolicy) {
+        let clamped = unbound_app::MotionPolicy::with_categories(
+            policy.enabled,
+            policy.reduced_motion,
+            policy.speed_scale,
+            policy.categories,
+        );
+        if self.motion_policy != clamped {
+            self.motion_policy = clamped;
+            self.reduced_motion = clamped.reduced_motion;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetMotionPolicy(clamped));
+    }
+
+    /// 返回当前全局加载占位防闪烁策略 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> unbound_theme::LoadingFeedbackPolicy {
+        self.loading_feedback_policy
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并注入门面与底层运行时。
+    pub fn apply_loading_feedback_settings(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        let normalized = settings.normalized();
+        let policy = normalized.resolve_policy();
+        if self.loading_feedback_policy != policy {
+            self.loading_feedback_policy = policy;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::ApplyLoadingFeedbackSettings(normalized));
+    }
+
+    /// 覆写全局 [`unbound_theme::LoadingFeedbackPolicy`] 并入队同步至底层运行时。
+    pub fn set_loading_feedback_policy(&mut self, policy: unbound_theme::LoadingFeedbackPolicy) {
+        let normalized = policy.normalized();
+        if self.loading_feedback_policy != normalized {
+            self.loading_feedback_policy = normalized;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetLoadingFeedbackPolicy(normalized));
+    }
+
     /// 取出待同步至原生窗口的圆角偏好变更。
     pub fn take_pending_corner_preference(
         &mut self,
@@ -1185,6 +1258,8 @@ impl AppContext {
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
+            motion_policy: unbound_app::MotionPolicy::normal(),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             reduced_motion: false,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
@@ -2265,6 +2340,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
             .with_corner_context(self.ctx.corner_context())
             .with_animation_context(elapsed_secs, self.ctx.reduced_motion)
+            .with_motion_policy(self.ctx.motion_policy)
             .with_viewport_slots(&self.viewport_slots);
 
         match splash_phase {
@@ -4350,6 +4426,8 @@ fn run_app_headless<A: UnboundApp>(
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
         corner_settings: unbound_theme::CornerSettings::default(),
         pending_corner_preference: None,
+        motion_policy: unbound_app::MotionPolicy::reduced(),
+        loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
         reduced_motion: true,
         title_bar_height,
         caption_buttons_width,
@@ -4668,6 +4746,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
         corner_settings: unbound_theme::CornerSettings::default(),
         pending_corner_preference: None,
+        motion_policy: unbound_app::MotionPolicy::normal(),
+        loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
         reduced_motion: false,
         title_bar_height,
         caption_buttons_width,
@@ -4819,6 +4899,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
+            motion_policy: unbound_app::MotionPolicy::normal(),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             reduced_motion: false,
             title_bar_height,
             caption_buttons_width,
@@ -4884,6 +4966,9 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.corner_settings = rt_ctx.corner_settings();
         self.ui_ctx.backdrop = BackdropPreference::from_window_backdrop(rt_ctx.backdrop());
         self.ui_ctx.backdrop_strength = rt_ctx.backdrop_strength();
+        self.ui_ctx.motion_policy = rt_ctx.motion_policy();
+        self.ui_ctx.reduced_motion = rt_ctx.motion_policy().reduced_motion;
+        self.ui_ctx.loading_feedback_policy = rt_ctx.loading_feedback_policy();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.window_maximized = rt_ctx.window_maximized;
         self.ui_ctx.layout_direction = rt_ctx.i18n.borrow().direction();
@@ -4958,6 +5043,18 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 }
                 PendingContextOp::SetBackdropStrength(strength) => {
                     rt_ctx.set_backdrop_strength(strength);
+                }
+                PendingContextOp::SetMotionPolicy(policy) => {
+                    rt_ctx.set_motion_policy(policy);
+                }
+                PendingContextOp::ApplyMotionSettings(settings) => {
+                    rt_ctx.apply_motion_settings(&settings);
+                }
+                PendingContextOp::SetLoadingFeedbackPolicy(policy) => {
+                    rt_ctx.set_loading_feedback_policy(policy);
+                }
+                PendingContextOp::ApplyLoadingFeedbackSettings(settings) => {
+                    rt_ctx.apply_loading_feedback_settings(&settings);
                 }
             }
         }
@@ -5146,6 +5243,8 @@ mod tests {
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
+            motion_policy: unbound_app::MotionPolicy::reduced(),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             reduced_motion: true,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),
@@ -5495,6 +5594,8 @@ mod tests {
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
+            motion_policy: unbound_app::MotionPolicy::reduced(),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             reduced_motion: true,
             title_bar_height: 32.0,
             caption_buttons_width: WindowCaptionButtons::new().total_width(),

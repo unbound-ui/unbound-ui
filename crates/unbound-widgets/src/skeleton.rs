@@ -1024,6 +1024,37 @@ impl LoadingTierPolicy {
         Self::silent_then_skeleton(0, preset)
     }
 
+    /// 继承全局 [`unbound_theme::LoadingFeedbackPolicy`] 静默等待后展示解析矢量 `Spinner`。
+    #[must_use]
+    pub fn from_policy_spinner(policy: unbound_theme::LoadingFeedbackPolicy) -> Self {
+        let normalized = policy.normalized();
+        Self::silent_then_spinner(normalized.delay_ms)
+            .with_min_visible_ms(normalized.min_visible_ms)
+    }
+
+    /// 继承全局 [`unbound_theme::LoadingFeedbackPolicy`] 静默等待后展示结构化骨架屏。
+    #[must_use]
+    pub fn from_policy_skeleton(
+        policy: unbound_theme::LoadingFeedbackPolicy,
+        preset: SkeletonPreset,
+    ) -> Self {
+        let normalized = policy.normalized();
+        Self::silent_then_skeleton(normalized.delay_ms, preset)
+            .with_min_visible_ms(normalized.min_visible_ms)
+    }
+
+    /// 将当前分级策略的静默延迟与最短停留时间同步为指定 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn with_feedback_policy(
+        mut self,
+        policy: unbound_theme::LoadingFeedbackPolicy,
+    ) -> Self {
+        let normalized = policy.normalized();
+        self.delay_ms = normalized.delay_ms;
+        self.min_visible_ms = normalized.min_visible_ms;
+        self
+    }
+
     /// 设置 T1 与 T2 共享的单次最短停留时长（毫秒）。
     #[must_use]
     pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
@@ -1089,6 +1120,18 @@ impl LoadingGateConfig {
         Self {
             delay_ms: 0,
             min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: None,
+            reveal_mode: LoadingRevealMode::Entrance,
+        }
+    }
+
+    /// 从运行时全局 [`unbound_theme::LoadingFeedbackPolicy`] 构建防闪烁加载门控配置。
+    #[must_use]
+    pub const fn from_policy(policy: unbound_theme::LoadingFeedbackPolicy) -> Self {
+        let normalized = policy.normalized();
+        Self {
+            delay_ms: normalized.delay_ms,
+            min_visible_ms: normalized.min_visible_ms,
             escalate_after_ms: None,
             reveal_mode: LoadingRevealMode::Entrance,
         }
@@ -2212,5 +2255,35 @@ mod tests {
         assert_eq!(t2_out.primitives.len(), t2_out.payloads.len());
         assert!(t2_out.primitives.iter().all(|p| p.prim_type() == PrimType::RoundedRect));
         assert!(t2_out.payloads.iter().all(|pl| pl.is_mirrored_gradient()));
+    }
+
+    #[test]
+    fn loading_gate_config_from_policy_inherits_and_clamps() {
+        let policy = unbound_theme::LoadingFeedbackPolicy {
+            delay_ms: 400,
+            min_visible_ms: 350,
+        };
+        let cfg = LoadingGateConfig::from_policy(policy);
+        assert_eq!(cfg.delay_ms, 400);
+        assert_eq!(cfg.min_visible_ms, 350);
+        assert_eq!(cfg.escalate_after_ms, None);
+
+        let clamped = LoadingGateConfig::from_policy(unbound_theme::LoadingFeedbackPolicy {
+            delay_ms: 9999,
+            min_visible_ms: 4096,
+        });
+        assert_eq!(clamped.delay_ms, unbound_theme::MAX_LOADING_FEEDBACK_MS);
+        assert_eq!(
+            clamped.min_visible_ms,
+            unbound_theme::MAX_LOADING_FEEDBACK_MS
+        );
+
+        let tier_spinner = LoadingTierPolicy::from_policy_spinner(policy);
+        assert_eq!(tier_spinner.delay_ms, 400);
+        assert_eq!(tier_spinner.min_visible_ms, 350);
+
+        let tier_skel = LoadingTierPolicy::from_policy_skeleton(policy, SkeletonPreset::list(3));
+        assert_eq!(tier_skel.delay_ms, 400);
+        assert_eq!(tier_skel.min_visible_ms, 350);
     }
 }

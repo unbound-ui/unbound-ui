@@ -455,3 +455,156 @@ fn button_with_loading_keeps_spinning_via_tier2_and_stops_on_reduced_motion() {
         "ButtonDesc::with_loading(true) must drop to 0-FPS under reduced_motion"
     );
 }
+
+struct InheritedHostApp {
+    loading: bool,
+    override_delay_ms: Option<u32>,
+}
+
+impl Application for InheritedHostApp {
+    type State = bool;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        self.loading
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut page = ContentPageSpec::new(1)
+            .with_loading(*state)
+            .with_loading_preset(SkeletonPreset::list(2));
+        if let Some(ms) = self.override_delay_ms {
+            page = page.with_loading_config(LoadingGateConfig::default().with_delay_ms(ms));
+        }
+        let desc = ContentTransitionHostDesc::tabs(vec![page], 1);
+        ui.content_transition_host(4001u64, desc, |page_ui, _id| {
+            page_ui.text(4002u64, "Inherited Host Ready", TextStyle::default());
+        });
+    }
+}
+
+#[test]
+fn content_transition_host_inherits_ctx_loading_feedback_policy_and_honors_override() {
+    use unbound_app::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
+
+    // 1. 未显式覆写延迟时继承 ctx.loading_feedback_policy()（设置为 600ms）。
+    let mut rt = AppRuntime::new(
+        InheritedHostApp {
+            loading: true,
+            override_delay_ms: None,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt.apply_loading_feedback_settings(&LoadingFeedbackSettings {
+        delay_ms: 600,
+        min_visible_ms: 200,
+    });
+    assert_eq!(
+        rt.loading_feedback_policy(),
+        LoadingFeedbackPolicy::new(600, 200)
+    );
+
+    let _ = rt.frame(0.0);
+    // 推进 300ms（已超过硬编码默认 250ms，但仍小于继承的 600ms）：应仍处于 PendingDelay，零连续保活。
+    let _ = rt.tick_with_clock(0.30, 0.30);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.has_active_animations(),
+        "inherited 600ms delay must keep host in silent PendingDelay at 300ms"
+    );
+
+    // 再推进 350ms（累计 650ms >= 600ms）：进入可见骨架阶段，开启连续保活。
+    let _ = rt.tick_with_clock(0.35, 0.35);
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.has_active_animations(),
+        "inherited 600ms delay must reveal placeholder after 650ms"
+    );
+
+    // 2. 显式覆写为 100ms 时优先于全局 600ms 策略。
+    let mut rt_override = AppRuntime::new(
+        InheritedHostApp {
+            loading: true,
+            override_delay_ms: Some(100),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt_override.set_loading_feedback_policy(LoadingFeedbackPolicy::new(600, 200));
+    let _ = rt_override.frame(0.0);
+    let _ = rt_override.tick_with_clock(0.15, 0.15);
+    let _ = rt_override.frame(0.0);
+    assert!(
+        rt_override.has_active_animations(),
+        "explicit 100ms loading_config override must take precedence over global 600ms policy"
+    );
+}
+
+struct InheritedScopeApp {
+    loading: bool,
+}
+
+impl Application for InheritedScopeApp {
+    type State = bool;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        self.loading
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.loading_scope_default(5001u64, *state, Some(SkeletonPreset::list(2)), |body| {
+            body.text(5002u64, "Scope Ready", TextStyle::default());
+        });
+    }
+}
+
+#[test]
+fn loading_scope_inherits_ctx_loading_feedback_policy_and_honors_override() {
+    use unbound_app::{LoadingFeedbackPolicy, LoadingScopeState};
+
+    // 1. 直接验证 LoadingScopeState::sync_with_loading_policy 继承与覆写优先级。
+    let global = LoadingFeedbackPolicy::new(500, 300);
+    let mut scope = LoadingScopeState::new();
+    let gate_inherited = scope.sync_with_loading_policy(true, None, global, MotionPolicy::normal());
+    assert_eq!(gate_inherited.config().delay_ms, 500);
+    assert_eq!(gate_inherited.config().min_visible_ms, 300);
+
+    let explicit = LoadingTierPolicy::silent_then_spinner(100).with_min_visible_ms(120);
+    let gate_override =
+        scope.sync_with_loading_policy(true, Some(&explicit), global, MotionPolicy::normal());
+    assert_eq!(gate_override.config().delay_ms, 100);
+    assert_eq!(gate_override.config().min_visible_ms, 120);
+
+    // 2. 验证 ViewBuilder::loading_scope_default 端到端继承运行时策略。
+    let mut rt = AppRuntime::new(InheritedScopeApp { loading: true }, Vec2::new(800.0, 600.0));
+    rt.set_loading_feedback_policy(LoadingFeedbackPolicy::new(500, 200));
+    let _ = rt.frame(0.0);
+    let _ = rt.tick_with_clock(0.30, 0.30);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.has_active_animations(),
+        "loading_scope_default must remain silent at 300ms under 500ms global policy"
+    );
+    let _ = rt.tick_with_clock(0.25, 0.25);
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.has_active_animations(),
+        "loading_scope_default must enter Visible phase at 550ms under 500ms global policy"
+    );
+}

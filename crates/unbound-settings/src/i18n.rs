@@ -824,6 +824,10 @@ pub struct SettingsStrings {
     pub prompts_devtools_disabled: &'static str,
     /// 分节 2：UI 调试工具快捷打开按钮标签。
     pub prompts_devtools_btn_open: &'static str,
+    /// 分节 2：全局加载占位延迟行标题。
+    pub prompts_loading_delay_label: &'static str,
+    /// 分节 2：全局加载占位延迟行说明副标题。
+    pub prompts_loading_delay_description: &'static str,
 
     // ── 侧栏排序右键菜单与自定义分组文案（ADR-0125） ──
     /// 侧栏右键菜单：在上方插入分隔线。
@@ -1185,6 +1189,8 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "Hotkey only (F12)",
         prompts_devtools_disabled: "Disabled",
         prompts_devtools_btn_open: "Open (F12)",
+        prompts_loading_delay_label: "Loading placeholder delay",
+        prompts_loading_delay_description: "Wait before showing loading spinners or skeletons to prevent flicker on fast operations",
         sidebar_reorder_insert_sep_above: "Insert Separator Above",
         sidebar_reorder_insert_sep_below: "Insert Separator Below",
         sidebar_reorder_move_into_new_group: "Move to New Group",
@@ -1532,6 +1538,8 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "仅热键启用 (F12)",
         prompts_devtools_disabled: "禁用",
         prompts_devtools_btn_open: "打开 (F12)",
+        prompts_loading_delay_label: "加载占位延迟",
+        prompts_loading_delay_description: "显示加载指示器或骨架屏前的静默等待时间，避免快速操作闪烁",
         sidebar_reorder_insert_sep_above: "在上方插入分隔线",
         sidebar_reorder_insert_sep_below: "在下方插入分隔线",
         sidebar_reorder_move_into_new_group: "移入新建分组",
@@ -1879,6 +1887,8 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "僅快速鍵啟用 (F12)",
         prompts_devtools_disabled: "停用",
         prompts_devtools_btn_open: "開啟 (F12)",
+        prompts_loading_delay_label: "載入佔位延遲",
+        prompts_loading_delay_description: "顯示載入指示器或骨架畫面前的靜默等待時間，避免快速操作閃爍",
         sidebar_reorder_insert_sep_above: "在上方插入分隔線",
         sidebar_reorder_insert_sep_below: "在下方插入分隔線",
         sidebar_reorder_move_into_new_group: "移入新建群組",
@@ -2226,6 +2236,8 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "ホットキーのみ (F12)",
         prompts_devtools_disabled: "無効",
         prompts_devtools_btn_open: "開く (F12)",
+        prompts_loading_delay_label: "読み込みプレースホルダー遅延",
+        prompts_loading_delay_description: "高速な操作でのちらつきを防ぐため、読み込みインジケーターやスケルトン表示までの待機時間を設定します",
         sidebar_reorder_insert_sep_above: "上に区切り線を挿入",
         sidebar_reorder_insert_sep_below: "下に区切り線を挿入",
         sidebar_reorder_move_into_new_group: "新しいグループに移動",
@@ -2573,6 +2585,8 @@ impl SettingsStrings {
         prompts_devtools_hotkey_only: "단축키만 사용 (F12)",
         prompts_devtools_disabled: "사용 안 함",
         prompts_devtools_btn_open: "열기 (F12)",
+        prompts_loading_delay_label: "로딩 자리 표시자 지연",
+        prompts_loading_delay_description: "빠른 작업 시 깜빡임을 방지하기 위해 로딩 표시기나 스켈레톤을 표시하기 전 대기 시간을 설정합니다",
         sidebar_reorder_insert_sep_above: "위에 구분선 삽입",
         sidebar_reorder_insert_sep_below: "아래에 구분선 삽입",
         sidebar_reorder_move_into_new_group: "새 그룹으로 이동",
@@ -2754,6 +2768,8 @@ mod tests {
                 s.prompts_section_remembered_title,
                 s.prompts_window_close_label,
                 s.prompts_devtools_label,
+                s.prompts_loading_delay_label,
+                s.prompts_loading_delay_description,
             ];
             for field in samples {
                 assert!(

@@ -2602,6 +2602,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.set_motion_policy_all(policy);
     }
 
+    /// 将统一的 [`unbound_theme::LoadingFeedbackPolicy`] 透传至全部已注册窗口运行时。
+    pub fn set_loading_feedback_policy_all(
+        &mut self,
+        policy: unbound_theme::LoadingFeedbackPolicy,
+    ) {
+        let normalized = policy.normalized();
+        for slot in self.registry.iter_mut() {
+            slot.context.runtime.set_loading_feedback_policy(normalized);
+        }
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并同步至全部已注册窗口运行时。
+    pub fn apply_loading_feedback_settings_all(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        self.set_loading_feedback_policy_all(settings.resolve_policy());
+    }
+
     /// 将源窗口局部逻辑坐标映射为屏幕物理坐标。
     #[must_use]
     pub fn local_to_screen_physical(
@@ -13423,5 +13442,57 @@ mod tests {
         assert_eq!(clean.gpu_backend.as_deref(), Some("Vulkan"));
         assert_eq!(clean.gpu_adapter.as_deref(), Some("AMD Radeon RX 7900"));
         assert_eq!(clean.extra.as_deref(), Some("rtss_layer_loaded=false"));
+    }
+
+    #[test]
+    fn multi_window_coordinator_broadcasts_loading_feedback_policy_to_all_windows() {
+        struct LoadingBroadcastApp;
+        impl crate::Application for LoadingBroadcastApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let main_cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(main_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                LoadingBroadcastApp
+            });
+        let win1 = WindowId(1);
+        let win2 = WindowId(2);
+        coord.register_headless_window(win1, main_cfg.clone());
+        coord.register_headless_window(win2, main_cfg);
+
+        coord.apply_loading_feedback_settings_all(&unbound_theme::LoadingFeedbackSettings {
+            delay_ms: 700,
+            min_visible_ms: 250,
+        });
+        let expected = unbound_theme::LoadingFeedbackPolicy::new(700, 250);
+        assert_eq!(
+            coord
+                .registry()
+                .get(win1)
+                .expect("win1")
+                .runtime
+                .loading_feedback_policy(),
+            expected
+        );
+        assert_eq!(
+            coord
+                .registry()
+                .get(win2)
+                .expect("win2")
+                .runtime
+                .loading_feedback_policy(),
+            expected
+        );
     }
 }

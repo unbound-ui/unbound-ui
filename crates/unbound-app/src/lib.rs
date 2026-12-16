@@ -244,6 +244,7 @@ pub use state_store::{
 };
 pub use unbound_anim::MotionPolicy;
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
+pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{
     DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
@@ -2343,6 +2344,8 @@ pub struct AppContext {
     pub follow_system_accent: bool,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
+    /// 全局加载占位防闪烁策略（默认 `250ms` 延迟 + `200ms` 最短停留，支持宿主与无头测试覆写）。
+    pub loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
     /// 框架级主题过渡配置（默认 240ms ease-out，设为 `0` 关闭过渡）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒，由运行器逐帧同步，供自绘后景叠化继承）。
@@ -2650,6 +2653,7 @@ impl AppContext {
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
             ),
+            loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
             theme_transition: unbound_theme::ThemeTransitionConfig::default(),
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
@@ -3826,6 +3830,25 @@ impl AppContext {
             policy.speed_scale,
             policy.categories,
         );
+    }
+
+    /// 返回当前统一治理的全局 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> unbound_theme::LoadingFeedbackPolicy {
+        self.loading_feedback_policy
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并注入 [`Self::loading_feedback_policy`]（单一注入闭环）。
+    pub fn apply_loading_feedback_settings(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        self.loading_feedback_policy = settings.resolve_policy();
+    }
+
+    /// 覆写全局 [`unbound_theme::LoadingFeedbackPolicy`]（自动钳制至 `0..=2000ms`）。
+    pub fn set_loading_feedback_policy(&mut self, policy: unbound_theme::LoadingFeedbackPolicy) {
+        self.loading_feedback_policy = policy.normalized();
     }
 
     /// 返回当前是否开启减弱动画。
@@ -5452,6 +5475,8 @@ pub struct ViewContext {
     pub theme: ThemeKind,
     /// 全局动效治理策略（与 [`AppContext::motion_policy`] 同步）。
     pub motion_policy: unbound_anim::MotionPolicy,
+    /// 全局加载占位防闪烁策略（与 [`AppContext::loading_feedback_policy`] 同步）。
+    pub loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
     /// 框架级主题过渡配置（与 [`AppContext::theme_transition`] 同步）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒），供自绘后景叠化继承。
@@ -13058,7 +13083,12 @@ impl<'a> ViewBuilder<'a> {
                 .unwrap_or_else(|| {
                     ContentTransitionHostState::new(desc.active_page_id, desc.default_mount_policy)
                 });
-            let result = host_state.sync(&desc, policy, &mut store);
+            let result = host_state.sync_with_loading_policy(
+                &desc,
+                policy,
+                self.ctx.loading_feedback_policy,
+                &mut store,
+            );
             let mut gates = FxHashMap::default();
             for &scope_id in &result.mount_outcome.render_scopes {
                 if let Some(gate) = host_state.loading_gate(scope_id) {
@@ -13323,6 +13353,26 @@ impl<'a> ViewBuilder<'a> {
                 );
             },
         )
+    }
+
+    /// 声明默认继承 `ctx.loading_feedback_policy()` 的独立加载作用域。
+    ///
+    /// 当 `preset` 为 `Some(preset)` 时展示结构化骨架屏，为 `None` 时展示解析矢量 `Spinner`；
+    /// 延迟显现阈值与最短停留时长自动跟随运行时全局加载反馈策略。
+    #[track_caller]
+    pub fn loading_scope_default(
+        &mut self,
+        key: impl KeyDiscriminator,
+        loading: bool,
+        preset: Option<unbound_widgets::SkeletonPreset>,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let default_policy = self.ctx.loading_feedback_policy;
+        let tier_policy = match preset {
+            Some(p) => unbound_widgets::LoadingTierPolicy::from_policy_skeleton(default_policy, p),
+            None => unbound_widgets::LoadingTierPolicy::from_policy_spinner(default_policy),
+        };
+        self.loading_scope(key, loading, tier_policy, content)
     }
 
     /// 声明独立容器/组件级分级加载作用域（脱离 `ContentTransitionHost` 独立使用 `LoadingTierPolicy` 与内置骨架）。
@@ -20654,6 +20704,7 @@ impl<A: Application> AppRuntime<A> {
             viewport: safe_vp,
             theme: self.ctx.theme,
             motion_policy: self.ctx.motion_policy,
+            loading_feedback_policy: self.ctx.loading_feedback_policy,
             theme_transition: self.ctx.theme_transition,
             theme_transition_remaining_secs: 0.0,
             hovered: None,
@@ -21283,6 +21334,30 @@ impl<A: Application> AppRuntime<A> {
         let mut policy = self.ctx.motion_policy;
         policy.reduced_motion = reduced_motion;
         self.set_motion_policy(policy);
+    }
+
+    /// 返回运行时当前生效的全局 [`unbound_theme::LoadingFeedbackPolicy`]。
+    #[must_use]
+    pub const fn loading_feedback_policy(&self) -> unbound_theme::LoadingFeedbackPolicy {
+        self.ctx.loading_feedback_policy
+    }
+
+    /// 解析 [`unbound_theme::LoadingFeedbackSettings`] 并更新运行时全局加载延迟策略。
+    pub fn apply_loading_feedback_settings(
+        &mut self,
+        settings: &unbound_theme::LoadingFeedbackSettings,
+    ) {
+        self.set_loading_feedback_policy(settings.resolve_policy());
+    }
+
+    /// 覆写运行时全局 [`unbound_theme::LoadingFeedbackPolicy`] 并在变化时标记场景重建。
+    pub fn set_loading_feedback_policy(&mut self, policy: unbound_theme::LoadingFeedbackPolicy) {
+        let normalized = policy.normalized();
+        if self.ctx.loading_feedback_policy != normalized {
+            self.ctx.loading_feedback_policy = normalized;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+        }
     }
 
     /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
@@ -25663,6 +25738,7 @@ impl<A: Application> AppRuntime<A> {
                 viewport: self.ctx.viewport,
                 theme: self.ctx.theme,
                 motion_policy: self.ctx.motion_policy,
+                loading_feedback_policy: self.ctx.loading_feedback_policy,
                 theme_transition: self.ctx.theme_transition,
                 theme_transition_remaining_secs: self.ctx.theme_transition_remaining_secs,
                 hovered: self.router.hover(),
