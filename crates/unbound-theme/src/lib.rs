@@ -518,6 +518,8 @@ impl Token {
     pub const CARD_BG_PRESSED: Self = Self(151);
     /// 滚动条滑块颜色（浅色对齐 Win11 实色中性灰 `#868686`，深色沿用半透明柔白）。
     pub const SCROLLBAR_THUMB: Self = Self(152);
+    /// 标准中性控件按压态表面底色（对齐 WinUI 3 `ControlFillColorTertiary` 半透明薄纱，保留 Mica 透传）。
+    pub const CONTROL_PRESSED: Self = Self(153);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -702,6 +704,7 @@ impl Token {
             Self::SETTINGS_CARD_DIVIDER => Some("SETTINGS_CARD_DIVIDER"),
             Self::CARD_BG_HOVER => Some("CARD_BG_HOVER"),
             Self::CARD_BG_PRESSED => Some("CARD_BG_PRESSED"),
+            Self::CONTROL_PRESSED => Some("CONTROL_PRESSED"),
             _ => None,
         }
     }
@@ -714,7 +717,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 150] = [
+pub const TOKENS: [Token; 151] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -865,6 +868,7 @@ pub const TOKENS: [Token; 150] = [
     Token::CARD_BG_HOVER,
     Token::CARD_BG_PRESSED,
     Token::SCROLLBAR_THUMB,
+    Token::CONTROL_PRESSED,
 ];
 
 /// 当前激活的主题。
@@ -932,13 +936,17 @@ impl Palette {
     /// 按当前窗口是否处于透明 DWM（Mica/Tabbed）后景态返回校准后的调色板（ADR-0128）。
     ///
     /// 透明预乘合成窗口已由 GPU sRGB-Premul Resolve Pass 保证 DWM 在 sRGB 空间执行标准预乘合成：
-    /// 浅色调色板本身即采用真实 WinUI 3 sRGB alpha 语义；深色调色板在 `transparent_backdrop == true`
-    /// 时从不透明画布的线性反解 `veil` 映射回真实 WinUI 3 sRGB alpha，使深浅双主题透明云母语义归一。
+    /// 当 `transparent_backdrop == true` 时，对 `ThemeKind::Light` 与 `ThemeKind::Dark` 执行全量
+    /// `light_base_veil` / `veil` 对偶 sRGB alpha 校准，使双主题透明云母与不透明底板视觉归一；
+    /// `ThemeKind::HighContrast` 保持原样不变。
     #[must_use]
     pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
         let mut calibrated = self.clone();
-        if transparent_backdrop && calibrated.kind == ThemeKind::Dark {
-            crate::win11::apply_transparent_mica_srgb_calibration(&mut calibrated.entries);
+        if transparent_backdrop && matches!(calibrated.kind, ThemeKind::Light | ThemeKind::Dark) {
+            crate::win11::apply_transparent_mica_srgb_calibration(
+                calibrated.kind,
+                &mut calibrated.entries,
+            );
         }
         calibrated
     }
@@ -1051,6 +1059,10 @@ impl ThemeSet {
                 (Token::CONTROL_TRACK, Color::from_srgb8(228, 231, 239, 255)),
                 (Token::CONTROL_THUMB, Color::from_srgb8(255, 255, 255, 255)),
                 (Token::CONTROL_HOVER, Color::from_srgb8(236, 239, 246, 255)),
+                (
+                    Token::CONTROL_PRESSED,
+                    Color::from_srgb8(226, 230, 238, 255),
+                ),
                 (Token::HEADER_BG, Color::from_srgb8(255, 255, 255, 0)),
                 (Token::NAV_BG, Color::from_srgb8(247, 248, 251, 255)),
                 (Token::NAV_HOVER, Color::from_srgb8(236, 238, 244, 255)),
@@ -1338,6 +1350,7 @@ impl ThemeSet {
                 (Token::CONTROL_TRACK, Color::from_srgb8(42, 45, 54, 255)),
                 (Token::CONTROL_THUMB, Color::from_srgb8(238, 240, 246, 255)),
                 (Token::CONTROL_HOVER, Color::from_srgb8(38, 41, 50, 255)),
+                (Token::CONTROL_PRESSED, Color::from_srgb8(24, 26, 32, 255)),
                 (Token::HEADER_BG, Color::from_srgb8(18, 18, 22, 0)),
                 (Token::NAV_BG, Color::from_srgb8(22, 22, 27, 255)),
                 (Token::NAV_HOVER, Color::from_srgb8(34, 36, 44, 255)),
@@ -1635,6 +1648,7 @@ impl ThemeSet {
             (Token::CONTROL_TRACK, Color::from_srgb8(48, 48, 48, 255)),
             (Token::CONTROL_THUMB, Color::WHITE),
             (Token::CONTROL_HOVER, Color::from_srgb8(64, 64, 64, 255)),
+            (Token::CONTROL_PRESSED, Color::from_srgb8(48, 48, 48, 255)),
             (Token::HEADER_BG, Color::BLACK),
             (Token::NAV_BG, Color::BLACK),
             (Token::NAV_HOVER, Color::from_srgb8(40, 40, 40, 255)),
@@ -1839,15 +1853,14 @@ impl ThemeSet {
         Self::for_product(crate::ProductPreset::Win11, crate::AccentBrand::Blue)
     }
 
-    /// 指定主题对应的调色板。
-    /// 返回按透明 DWM（Mica/Tabbed）后景态校准深色调色板后的主题集副本。
+    /// 返回按透明 DWM（Mica/Tabbed）后景态校准浅色与深色调色板后的主题集副本（高对比度保持不变）。
     #[must_use]
     pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
         if !transparent_backdrop {
             return self.clone();
         }
         Self {
-            light: self.light.clone(),
+            light: self.light.with_transparent_mica_calibration(true),
             dark: self.dark.with_transparent_mica_calibration(true),
             high_contrast: self.high_contrast.clone(),
         }
@@ -2434,6 +2447,7 @@ mod tests {
         );
         assert_eq!(Token::CARD_BG_HOVER.name(), Some("CARD_BG_HOVER"));
         assert_eq!(Token::CARD_BG_PRESSED.name(), Some("CARD_BG_PRESSED"));
+        assert_eq!(Token::CONTROL_PRESSED.name(), Some("CONTROL_PRESSED"));
 
         // 未分配的槽位 ID 必须返回 None。
         assert_eq!(Token::new(126).name(), None);
@@ -2597,6 +2611,7 @@ mod tests {
         assert!(TOKENS.contains(&Token::FOCUS_RING_INNER));
         assert!(TOKENS.contains(&Token::CARD_BG_HOVER));
         assert!(TOKENS.contains(&Token::CARD_BG_PRESSED));
+        assert!(TOKENS.contains(&Token::CONTROL_PRESSED));
 
         // ThemeSet::standard() 浅色调色板不得残留深色硬编码令牌（#1834）。
         let std_light = ThemeSet::standard().palette(ThemeKind::Light).clone();

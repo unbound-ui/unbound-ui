@@ -8,7 +8,7 @@
 
 1. **三层语义表面角色（`SurfaceRole`）**：按视觉层级与 GPU 成本将应用内容器底板划分为 `Card`（内容卡片与分组框）、`Panel`（侧栏、抽屉、工具面板等大面积结构面）与 `Overlay`（菜单、Popover、下拉框、对话框、OSD 等浮层）。
 2. **四档内置表面材质风格（`SurfaceStyle`）与开放物理配方（`SurfaceRecipe`）**：
-   - `Acrylic`（毛玻璃）：`Overlay` 与 `Panel` 启用 ADR-0069 应用内实时亚克力模糊、明度混合、微噪点与高光描边（并在透明 DWM Mica/Tabbed 穿透区通过预乘感知连续 Alpha 保留底层后景透出）；`Card` 默认采用半透明透底薄纱且取消顶部 1px 高光白线（静止页面 0 常驻模糊 Pass，透出底层 Mica 或自定义壁纸；悬浮于动态画布之上的卡片可升级为 `Panel` 或显式 `SurfaceOverride` 启用真实模糊）。
+   - `Acrylic`（毛玻璃）：`Overlay` 与 `Panel` 启用 ADR-0069 应用内实时亚克力模糊、明度混合、微噪点与高光描边（并在透明 DWM Mica/Tabbed 穿透区通过预乘感知连续 Alpha 保留底层后景透出）；`Card` 默认采用半透明透底薄纱且取消顶部 1px 高光白线（`fill_opacity = 1.0`，透明度由 `Token::CARD_BG*` / `Token::EXPANDER_CONTENT_BG` 语义令牌独占控制，避免着色器二次衰减；静止页面 0 常驻模糊 Pass，透出底层 Mica 或自定义壁纸；悬浮于动态画布之上的卡片可升级为 `Panel` 或显式 `SurfaceOverride` 启用真实模糊）。
    - `Solid`（不透明纯色）：全站零模糊不透明实色表面 + 1px 描边 + 海拔阴影。
    - `Translucent`（无模糊半透明薄纱）：保留通透透色感但不触发 GPU 模糊 Pass，无噪点、低功耗。
    - `Flat`（扁平纯色）：不透明实色 + 弱化/取消阴影，纯靠明度阶梯与细描边分层。
@@ -26,4 +26,4 @@
 
 - **统一底层架构与零视觉死角**：全部 `Overlay`、`Panel`、`Card` 核心原语一次性迁移至 `SurfaceChrome`，并消除此前关闭透明时浮层前景釉面与后端模糊不同步的隐患。
 - **与 ADR-0079 的演进关系**：本 ADR 更新了 ADR-0079 中外观设置页的控件布局，移除前端手动透明开关与顶层风格预设，仅保留正交的 `surface_style: SurfaceStyle` 与 `backdrop`；`unbound-platform::system_prefers_transparency()` 与 `PlatformEvent::TransparencyChanged` 继续作为只读系统策略信号保留。
-- **与 ADR-0128 的演进关系**：透明云母窗口下的 sRGB-Premul Resolve 管线契约、深浅透明云母真实 sRGB alpha 归一及 `Token::CARD_BG_HOVER` / `Token::CARD_BG_PRESSED` 卡片悬停解耦规范由 `ADR-0128` 补充定义。
+- **与 ADR-0128 的演进关系**：透明云母窗口下的 sRGB-Premul Resolve 管线契约、深浅双主题全量透明云母真实 sRGB alpha 对偶校准、`Token::CARD_BG_HOVER` / `Token::CARD_BG_PRESSED` / `Token::CONTROL_PRESSED` 交互令牌契约，以及 `(Acrylic | Translucent, SurfaceRole::Card)` 统一 `fill_opacity = 1.0`（由卡片语义令牌独占透明度控制）均由 `ADR-0128` 补充定义。
